@@ -1,0 +1,38 @@
+[package]
+name = "orbitd"
+version = "0.14.0"
+edition = "2021"
+description = "FreeOrbit host: embeds the MoonBit agent component and serves its imports"
+license = "MIT"
+
+[lib]
+name = "orbitd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orbitd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+# Unified diffs for the disposable workspace: pure Rust, no C, no build step.
+similar = "2"
+sha2 = "0.10"
+tar = "0.4"
+flate2 = "1"
+libc = "0.2"
+ureq = { version = "2", features = ["json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process", "io-util", "signal", "sync"] }
+# The shared session reader: the console and the `orbitd` terminal commands must not drift.
+orbit-session = { path = "../session" }
+
+# component-model-async is what makes `async func` imports servable and lets one host
+# drive several sessions without a process each.
+wasmtime = { version = "48", features = ["component-model-async"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

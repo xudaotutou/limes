@@ -1,0 +1,190 @@
+name: release
+
+# Builds the image once, proves it runs, and only then publishes it to GitHub Container
+# Registry. The image is not built by a Dockerfile alone: it needs three artifacts that
+# only exist after compilation (the static Rust host, the static MoonBit gateway, and the
+# MoonBit component), so the job compiles first, tests, builds, smoke-tests, and pushes.
+#
+#   tags v*        -> ghcr.io/<repo>:<version>, :<major.minor>, :latest, :sha-<short>
+#   manual run     -> ghcr.io/<repo>:edge, :sha-<short>  (unless push is disabled)
+#
+# amd64 only: the host is a musl cross-build and the gateway is a MoonBit native build
+# through the system C compiler. An arm64 image needs an aarch64 toolchain for both, which
+# is a separate job rather than a matrix that half-works.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "publish to ghcr.io (off = build and test only)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write # provenance attestation
+  attestations: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WASM_TOOLS_VERSION: 1.264.0
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host
+
+      - name: Install the musl linker
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build the component, the host and the gateway
+        # Every binary the image COPYs, not just the two that existed first: `make image`
+        # depends on all of them, and a missing musl artifact is a build failure at COPY time.
+        run: make kernel && make host && make host-musl && make gateway && make mcp-musl && make audit-musl && make console-musl
+
+      # Publishing an image that fails the offline suite would be worse than a slow
+      # release: the suite is a minute with a warm cargo cache, so it runs here too
+      # instead of trusting that the ci workflow happened to pass.
+      - name: Run the offline suite
+        run: make check
+
+      # The official path, and the reason it is the official path: a package pushed from the
+      # command line is not linked to a repository, and GITHUB_TOKEN may only write a linked
+      # one. `build-push-action` passes the labels from `metadata-action` — including
+      # org.opencontainers.image.source — so the push creates or links the package as part of
+      # publishing it, instead of being refused after every layer has been uploaded.
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # Tags and labels from the ref, so a tag push, a manual run and a pre-release each get
+      # the right set without hand-written shell. `latest` and the major.minor alias follow
+      # stable releases only: moving them to a pre-release is how people run one by accident.
+      - name: Image metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,format=short,prefix=sha-
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      # Build once into the local daemon so the smoke test runs the image that will ship.
+      - name: Build the image for the smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: container/Containerfile
+          load: true
+          tags: freeorbit:release
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test the image before publishing anything
+        run: |
+          docker run --rm freeorbit:release version
+          docker run --rm freeorbit:release doctor
+          # The two binaries the image grew in 0.11: if a COPY silently stops matching a
+          # build target, the image still builds and the tool is missing at run time.
+          docker run --rm --entrypoint /usr/local/bin/orbit-mcp freeorbit:release --version
+          docker run --rm --entrypoint /usr/local/bin/orbitd-audit freeorbit:release --help
+          docker run --rm -v "$PWD/tests:/tests:ro" \
+            -e ORBIT_MOCK=/tests/orbit-image-mock.txt \
+            freeorbit:release run "write a file in the container"
+          # the credential sidecar refuses to start without a credential, loudly
+          if docker run --rm --entrypoint /usr/local/bin/orbit-llm-gateway freeorbit:release; then
+            echo "the gateway started with no credential" >&2; exit 1
+          fi
+          # the source label is what links the package to this repository on GHCR
+          label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' freeorbit:release)
+          echo "org.opencontainers.image.source=$label"
+          case "$label" in
+            "https://github.com/${GITHUB_REPOSITORY}"|"https://github.com/${GITHUB_REPOSITORY}/") ;;
+            *) echo "::error title=missing image source label::expected https://github.com/${GITHUB_REPOSITORY}, got '$label'; GHCR links the package by this label and refuses the push without it" >&2
+               exit 1 ;;
+          esac
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push' || inputs.push
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          # A PAT with write:packages when the repository defines one (a package that exists
+          # but belongs to something else can only be written by such a token);
+          # GITHUB_TOKEN otherwise, which is enough now that the source label links the package.
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Publish to GHCR
+        id: push
+        if: github.event_name == 'push' || inputs.push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: container/Containerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Attest what was published
+        if: (github.event_name == 'push' || inputs.push) && steps.push.outputs.digest != ''
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Summary
+        env:
+          # Through the environment, not interpolated into the script: a multi-line output
+          # pasted into a run block becomes one command line per line (exit 127).
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### Image"
+            echo ""
+            echo '```'
+            printf '%s\n' "$TAGS"
+            echo '```'
+            echo ""
+            if [ -n "$DIGEST" ]; then
+              echo "digest: \`$DIGEST\`"
+              echo ""
+              echo "verify with:"
+              echo "\`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ${IMAGE}@${DIGEST}\`"
+            else
+              echo "not published (push disabled)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,239 @@
+# Deploying FreeOrbit
+
+One session is one **process pair**: the runtime (`orbitd`, which runs the model loop) and
+the credential gateway (`orbit-llm-gateway`, which holds the key). They share a network
+namespace and nothing else. Several sessions are several pairs — the runtime has no
+scheduler, so a deployment is a loop over pairs, not a service with a queue.
+
+Two manifests ship with the repository:
+
+| file | runs where | verified how |
+|---|---|---|
+| [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
+| [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
+| [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
+
+`make check` re-checks the manifests against the runtime on every run (19 checks: the key
+stays in the gateway, the handshake is on both sides, capabilities are dropped everywhere),
+so they cannot silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
+state split described below: it fails if the agent's `ORBIT_HOME` moves back under `/work`,
+or if the `/state` mount disappears from either manifest.
+
+Neither manifest was applied to a real Kubernetes cluster in this environment; the pod
+manifest was exercised through `podman play kube`, which consumes the same Pod spec.
+
+## Before the containers: what is in the workspace
+
+The workspace is bind-mounted, so every file in it is readable by every command the model
+runs. `container/run.sh` scans it first with `scripts/workspace-scan.sh`:
+
+```bash
+scripts/workspace-scan.sh /srv/project     # exit 1 if it finds something
+STRICT=1 WORKDIR=/srv/project ./container/run.sh "..."   # refuse to start instead
+```
+
+It reports `.env*`, private keys, `.npmrc`/`.netrc`/`.pgpass`/`.git-credentials`, cloud
+credential files, key material, unix sockets, and tokens embedded in `.git/config` remotes.
+Compose and Kubernetes start containers directly, so there it is the operator's step — run
+the scanner on `WORKDIR` before `docker compose up`, or on the directory you copy in.
+
+Prefer a copy over a mount when the directory matters: `cp -a project /tmp/session && WORKDIR=/tmp/session`.
+
+## Prerequisites
+
+```bash
+make image                     # ~2 minutes: musl binaries + Alpine image, 26.5 MB
+export ORBIT_API_KEY=sk-...    # the key never enters the agent container
+export ORBIT_MODEL=gpt-4o-mini
+```
+
+The image has to exist where the runtime looks for it: locally for Compose and
+`podman play kube` (`make image` builds `freeorbit:dev`, which both manifests use by
+default), in a registry or loaded with `kind load docker-image` for a cluster — in that case
+change the two `image:` lines to your tag.
+
+## Compose: one host, one session
+
+From the repository root:
+
+```bash
+mkdir -p workspace
+docker compose -f deploy/compose.yaml up
+```
+
+That is the whole deployment. It ends by itself: the agent writes `/session/agent.done`
+when its session finishes, and the gateway — which serves forever otherwise — exits when it
+sees that file. To get the session's exit code as the command's exit code (for scripts):
+
+```bash
+docker compose -f deploy/compose.yaml up --abort-on-container-exit --exit-code-from agent
+```
+
+What each service is:
+
+| service | holds | network |
+|---|---|---|
+| `gateway` | `ORBIT_API_KEY`; listens on `127.0.0.1:18990` | its own address on the compose network |
+| `agent` | the model loop and the model's `bash -lc` commands; no key | joins the gateway's namespace, so loopback only |
+
+Session state is kept apart from the workspace, on two separate mounts:
+
+| mount | holds |
+|---|---|
+| `${WORKDIR:-./workspace}` → `/work` (bind) | the project tree and everything the model writes |
+| `orbit-state` → `/state` (named volume) | `ORBIT_HOME`: transcripts, `meta.json`, logs |
+
+The split is the point: `/work` is writable by the model's commands, so a session record kept
+inside it could be rewritten by the model, and deleting the workspace would delete the record.
+`orbit-state` survives deleting `workspace/`; `docker compose down` keeps it, `down -v`
+deletes it. The image has to own `/state` for uid 1000; with an image that does not, make the
+fresh volume writable once:
+`docker run --rm -v freeorbit_orbit-state:/state alpine chown 1000:1000 /state`.
+
+Knobs, all environment variables on the `up` line:
+
+| variable | meaning | default |
+|---|---|---|
+| `ORBIT_TASK` | the task text | "say hello and write it to hello.txt" |
+| `WORKDIR` | host directory mounted at `/work` | `./workspace` (relative to `deploy/`) |
+| `ORBIT_MODEL` | model id | `gpt-4o-mini` |
+| `ORBIT_API_BASE`, `ORBIT_API_STYLE` | provider base and shape (`openai`/`anthropic`) | OpenAI |
+| `ORBIT_MAX_TURNS`, `ORBIT_MAX_COST` | ceilings; `ORBIT_MAX_COST` is micro-dollars | unset |
+| `AGENT_MEMORY`, `AGENT_CPUS` | container ceilings | `1g`, `1` |
+| `FREEORBIT_IMAGE` | image tag to run | `freeorbit:dev` |
+| `STRICT` | `1` makes the workspace scan refuse to start | unset (warn) |
+| `ORBIT_AGENT_SHA256` | pin the component: a different file refuses to run | unset (accept) |
+
+`podman` instead of Docker: the file works through the Docker-compatible API, e.g.
+`DOCKER_HOST=unix:///run/podman/podman.sock docker compose -f deploy/compose.yaml up`
+(this is how it was verified). `podman-compose` is not tested.
+
+### Where the results are
+
+- the session's exit code (and its one-line summary on stdout),
+- the session record on the `orbit-state` volume, at `/state/sessions/<id>/` inside the
+  container: `transcript.json`, `meta.json`, `log/tasks/index.jsonl`. It is outside `/work`,
+  so deleting `workspace/` does not delete the record,
+- whatever the model wrote into `workspace/`,
+- `orbitd sessions` / `orbitd show <id>` against that `ORBIT_HOME`, without starting the
+  stack again:
+
+  ```bash
+  docker run --rm -e ORBIT_HOME=/state -v freeorbit_orbit-state:/state \
+    --entrypoint orbitd freeorbit:dev sessions
+  ```
+
+  The same volume can be mounted on the host and read with
+  `ORBIT_HOME=<mount> orbitd sessions` (or followed with `orbitd watch`), or copied out with a
+  throwaway container.
+
+## Kubernetes: one session, one Pod
+
+The Pod has the same two containers. Containers in a Pod share a network namespace, which
+is exactly what the gateway arrangement needs.
+
+```bash
+# 1. make the image reachable by the cluster
+docker tag freeorbit:dev registry.example.com/freeorbit:0.14.0
+docker push registry.example.com/freeorbit:0.14.0
+#    or, with kind:
+#    kind load docker-image freeorbit:dev
+#    then edit both `image:` lines in deploy/kubernetes.yaml
+
+# 2. the key, once
+kubectl create secret generic freeorbit-credentials \
+  --from-literal=api-key="$ORBIT_API_KEY"
+
+# 3. run one session
+kubectl apply -f deploy/kubernetes.yaml
+kubectl logs -f freeorbit-session -c agent
+```
+
+The Pod reaches `Succeeded` on its own: the agent writes `/session/agent.done` (an
+`emptyDir` shared by the two containers) and the gateway exits when it appears. Without
+that handshake a sidecar that serves forever would keep the Pod `Running` after the session
+had finished.
+
+The Pod carries the same split as Compose: `workspace` (`emptyDir` at `/work`) for the
+project tree, `state` (`emptyDir` at `/state`, the agent's `ORBIT_HOME`) for the session
+record. `emptyDir` is deliberate for the state too — a session is one Pod, so its record
+needs no life beyond the Pod, and moving a session to another node is `orbitd ship` /
+`orbitd adopt` (a verified bundle), not a shared filesystem. Swap in a
+`PersistentVolumeClaim` when records must outlive the Pod on this cluster.
+
+Getting the work out:
+
+```bash
+kubectl cp freeorbit-session:/work ./session-output -c agent
+kubectl cp freeorbit-session:/state ./session-record -c agent
+kubectl logs freeorbit-session -c gateway        # the gateway's own errors, if any
+```
+
+Keeping it beyond the Pod: replace either `emptyDir` with a `PersistentVolumeClaim` (both
+have the lines to swap). For the memory ceiling, `emptyDir: { medium: Memory }` if you
+prefer tmpfs semantics.
+
+### As a Job instead of a bare Pod
+
+A bare Pod is the one kind both `kubectl apply` and `podman play kube` accept. On a real
+cluster you probably want a Job for completion tracking, retries and a deadline:
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: freeorbit-session
+spec:
+  backoffLimit: 0            # every retry spends tokens; retry only known-transient failures
+  activeDeadlineSeconds: 1800
+  template: <the Pod spec from deploy/kubernetes.yaml without its metadata>
+```
+
+A Job finishes when every container terminates, which is why the done-file handshake above
+matters here too.
+
+## podman, no cluster
+
+Two ways, both supported:
+
+```bash
+# the imperative one: it builds the same two containers with the same flags
+ORBIT_API_KEY=... ./container/run.sh "inspect this repository"
+
+# the kube one: the same manifest, no cluster
+sed "s|REPLACE_ME|$ORBIT_API_KEY|" deploy/secret.yaml > /tmp/freeorbit-secret.yaml
+podman secret create freeorbit-credentials /tmp/freeorbit-secret.yaml
+podman play kube deploy/kubernetes.yaml
+podman logs freeorbit-session-agent
+podman play kube --down deploy/kubernetes.yaml
+```
+
+Podman needs the key as a Kubernetes `Secret` object, which is why `deploy/secret.yaml`
+exists; `kubectl create secret` is not available without a cluster.
+
+## What a deployment does not give you
+
+- **Command egress is open.** The agent's container has a network so that the gateway (in the
+  same namespace) can reach the provider; a model command can reach the same network. See
+  [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md).
+- **The kernel is shared.** This is a container boundary, not a VM boundary.
+- **The workspace is disposable; the session record is not.** In Compose the workspace is a
+  bind mount while `ORBIT_HOME` is the `orbit-state` named volume; in Kubernetes they are two
+  separate `emptyDir`s. Delete or replace `workspace/` and the record survives, so
+  `orbitd sessions`, `show`, `ship` and `adopt` keep working. What does not survive is a
+  replaced Pod's `emptyDir`, or a compose `down -v` — move a session with
+  `orbitd ship` / `orbitd adopt` rather than with a shared filesystem.
+- **No queue and no scheduler.** Four tasks are four pairs; the runtime will not grow one.
+
+## Troubleshooting
+
+| symptom | cause |
+|---|---|
+| the agent waits ~10 s then exits "no credential gateway at 127.0.0.1:18990" | the gateway container did not start; check its logs |
+| gateway logs `Connection Failed` / `unreachable` and the agent reports a network error | the provider is not reachable from the container network (proxy, DNS, egress policy, or a wrong `ORBIT_API_BASE` — it must be reachable from *inside* the deployment, not from your shell) |
+| the stack hangs after the session's summary | the done file never appeared: check that both containers mount the same `/session` volume and have `ORBIT_DONE_FILE` / `ORBIT_GATEWAY_EXIT_FILE` set to the same path |
+| `Permission denied` writing the workspace | the image runs as uid 1000; `chown 1000 workspace` or mount a volume that allows it |
+| `Permission denied` writing `/state` (Compose) | the fresh named volume is root-owned and the image does not own `/state`; `docker run --rm -v freeorbit_orbit-state:/state alpine chown 1000:1000 /state` |
+| session records are gone after `docker compose down` | `down -v` deletes the `orbit-state` volume along with the handshake volume; plain `down` keeps it |
+| `the agent component does not match ORBIT_AGENT_SHA256` | the image's component is not the one you pinned: check the image tag, or unset the pin |
+| the Pod stays `Running` after the session ends | the gateway is still up — see the done-file row above |

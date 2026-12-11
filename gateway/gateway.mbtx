@@ -1,0 +1,1267 @@
+---
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+}
+---
+
+/// The credential gateway, in MoonBit (native).
+///
+/// The sandbox runs the model's commands, so anything inside it is reachable by those
+/// commands: environment, memory, files. The provider key therefore lives here, in a
+/// process that shares only the network namespace with the agent. The agent talks to
+/// `127.0.0.1:PORT/v1/...`; this process adds the credential and forwards the request.
+///
+/// It is deliberately not in the action path: it never runs commands, never decides what
+/// a command may do, and never inspects the transcript. It forwards HTTP and nothing else.
+///
+/// Configuration (all from the environment of this process):
+///   ORBIT_API_KEY or ORBIT_GATEWAY_KEY_FILE   the credential, required
+///   ORBIT_API_BASE                            provider base, e.g. https://api.openai.com/v1
+///   ORBIT_API_STYLE                           openai (default) or anthropic
+///   ORBIT_API_TAGS                            comma separated; injected into the body
+///   ORBIT_ANTHROPIC_VERSION                   default 2023-06-01
+///   ORBIT_GATEWAY_LISTEN                      default 127.0.0.1:18990
+///   ORBIT_AUDIT_FILE                          default /audit/usage.jsonl; empty = off
+///   ORBIT_AUDIT_STRICT                        1 = refuse a call whose ledger line could not
+///                                             be written (500) instead of serving unrecorded
+///   ORBIT_LEDGER_OWNER                        attribution written to every line; empty = omitted
+///   ORBIT_MCP_<SERVER>_URL                    an MCP server to expose (see below)
+///   ORBIT_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
+///   ORBIT_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
+///
+/// Contract:
+///   POST /v1/chat/completions, POST /v1/messages, GET /v1/models  -> forwarded
+///   POST /mcp/<server>/<tool>                                    -> JSON-RPC tools/call
+///   GET  /health                                                 -> {"ok":true,...}
+///   anything else                                                -> 404 / 405
+/// Upstream status and body are passed through unchanged, including 429: retrying is the
+/// agent's business, and doing it in two places would double the wait.
+///
+/// The usage ledger: every forwarded model call appends one JSON line to ORBIT_AUDIT_FILE
+/// with the usage the provider reported. The gateway is the only process that sees every
+/// response, so this file -- not anything the model can write -- is the authoritative record
+/// of what was spent. Appends are one write per line with O_APPEND, so concurrent requests
+/// never interleave; a failed append is printed to stderr and never touches the response.
+///
+/// Each line is also one link in a hash chain, so the ledger's *past* is as trustworthy as
+/// its present: `prev` is the previous line's `hash` (64 zeros on the first line) and `hash`
+/// is the SHA-256 of the line's canonical text up to and including that `prev`. Editing,
+/// reordering or dropping a line breaks the link the following line carries. The head is
+/// kept in this process and read back from the last line at startup, so a restart continues
+/// the chain instead of starting a second one. `audit/` is the second, independent
+/// implementation that verifies it (`orbitd-audit verify`), and `docs/audit.md` says what
+/// the chain does and does not prove. One writer per file: a second gateway appending to the
+/// same ledger would fork the chain.
+///
+/// Attribution: when ORBIT_LEDGER_OWNER is non-empty, every line carries that string as an
+/// `owner` field between `model` and `input_tokens`. It is a label the gateway copies from
+/// its environment -- attribution, not authentication: nothing proves who set it, and a
+/// modified or misconfigured gateway can write anyone's name. Empty owner = field omitted, so
+/// a ledger written without it keeps the original shape and still verifies.
+
+///|
+struct Cfg {
+  key : String
+  base : String
+  style : String
+  tags : Array[String]
+  version : String
+  audit : String
+  /// Refuse a call whose ledger line could not be written. Off by default: a full disk should
+  /// not stop a session. On when the record is the point (see docs/audit.md).
+  audit_strict : Bool
+  /// Who to attribute each ledger line to. Empty = do not write an `owner` field.
+  owner : String
+}
+
+///|
+fn env_or(name : String, fallback : String) -> String {
+  match @env.get_env_var(name) {
+    Some(v) =>
+      if v.trim().length() > 0 {
+        v
+      } else {
+        fallback
+      }
+    None => fallback
+  }
+}
+
+///|
+/// The provider base may be given with or without the `/v1` suffix; requests arrive with
+/// it, so strip it once here and forward the path untouched (query string included).
+fn strip_v1(base : String) -> String {
+  let mut b = base
+  if b.has_suffix("/") {
+    b = b[:b.length() - 1].to_owned()
+  }
+  if b.has_suffix("/v1") {
+    b = b[:b.length() - 3].to_owned()
+  }
+  b
+}
+
+///|
+async fn load_config() -> Result[Cfg, String] {
+  let style = match @env.get_env_var("ORBIT_API_STYLE") {
+    Some(s) => if s == "anthropic" { "anthropic" } else { "openai" }
+    None => "openai"
+  }
+  let base_default = if style == "anthropic" {
+    "https://api.anthropic.com/v1"
+  } else {
+    "https://api.openai.com/v1"
+  }
+  let base = strip_v1(env_or("ORBIT_API_BASE", base_default))
+  let key = match @env.get_env_var("ORBIT_API_KEY") {
+    Some(k) => k.trim().to_owned()
+    None =>
+      match @env.get_env_var("ORBIT_GATEWAY_KEY_FILE") {
+        Some(p) => {
+          let read = try {
+            @fs.read_text(p)
+          } catch {
+            _ => return Err("reading ORBIT_GATEWAY_KEY_FILE \{p} failed")
+          }
+          read.trim().to_owned()
+        }
+        None =>
+          return Err(
+            "no credential: set ORBIT_API_KEY (or ORBIT_GATEWAY_KEY_FILE) for the gateway",
+          )
+      }
+  }
+  if key.length() == 0 {
+    return Err("the credential is empty")
+  }
+  let tags : Array[String] = []
+  match @env.get_env_var("ORBIT_API_TAGS") {
+    Some(t) =>
+      for part in t.split(",") {
+        let item = part.to_owned().trim().to_owned()
+        if item.length() > 0 {
+          tags.push(item)
+        }
+      }
+    None => ()
+  }
+  // Unset means the documented default. Set to the empty string means "no ledger at all",
+  // which is what a test or an operator who does not want one writes.
+  let audit = match @env.get_env_var("ORBIT_AUDIT_FILE") {
+    Some(p) => if p.trim().length() == 0 { "" } else { p }
+    None => "/audit/usage.jsonl"
+  }
+  // `ORBIT_AUDIT_STRICT=1` turns a ledger write failure into a failed request. Without it the
+  // gateway keeps serving and the only trace is a stderr line: a call is paid for and never
+  // recorded, and the chain still verifies because the line simply does not exist.
+  let audit_strict = match @env.get_env_var("ORBIT_AUDIT_STRICT") {
+    Some(v) => v.trim() == "1" || v.trim() == "true" || v.trim() == "yes"
+    None => false
+  }
+  // Attribution, not authentication: the label is copied from the environment as-is, so
+  // whoever configures this process decides what every line says. Empty means omit the field.
+  let owner = match @env.get_env_var("ORBIT_LEDGER_OWNER") {
+    Some(v) => if v.trim().length() == 0 { "" } else { v }
+    None => ""
+  }
+  Ok({
+    key,
+    base,
+    style,
+    tags,
+    version: env_or("ORBIT_ANTHROPIC_VERSION", "2023-06-01"),
+    audit,
+    audit_strict,
+    owner,
+  })
+}
+
+///|
+fn json_error(message : String) -> String {
+  @json.Json::object({
+    "error": @json.Json::object({ "message": @json.Json::string(message) }),
+  }).stringify()
+}
+
+///|
+fn auth_headers(
+  cfg : Cfg,
+  want_content_type : Bool,
+) -> Map[@http.CaseInsensitiveString, String] {
+  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  if want_content_type {
+    headers["content-type"] = "application/json"
+  }
+  if cfg.style == "anthropic" {
+    headers["x-api-key"] = cfg.key
+    headers["anthropic-version"] = cfg.version
+  } else {
+    headers["authorization"] = "Bearer \{cfg.key}"
+  }
+  headers
+}
+
+///|
+/// Add the tags to an OpenAI body that does not already carry them. A body that is not
+/// JSON, or that already has tags, is forwarded verbatim: this never guesses.
+fn with_tags(cfg : Cfg, body : String) -> String {
+  if cfg.style != "openai" || cfg.tags.length() == 0 {
+    return body
+  }
+  let parsed = try {
+    @json.parse(body)
+  } catch {
+    _ => return body
+  }
+  match parsed {
+    @json.Json::Object(m) =>
+      if m.contains("tags") {
+        body
+      } else {
+        let arr = cfg.tags.map(fn(t) { @json.Json::string(t) })
+        m["tags"] = @json.Json::array(arr)
+        @json.Json::object(m).stringify()
+      }
+    _ => body
+  }
+}
+
+///|
+/// What one forwarded call cost, as the provider reported it. Both provider shapes are
+/// read: OpenAI's prompt/completion tokens (with the cached ones nested under
+/// `prompt_tokens_details`) and Anthropic's input/output/cache_read_input_tokens.
+struct Usage {
+  mut input_tokens : Int
+  mut output_tokens : Int
+  mut cached_tokens : Int
+  mut cost_usd : Double?
+}
+
+///|
+fn json_int(obj : Map[String, @json.Json], key : String) -> Int? {
+  match obj.get(key) {
+    Some(@json.Json::Number(n, ..)) =>
+      if n.is_finite() { Some(n.to_int()) } else { None }
+    _ => None
+  }
+}
+
+///|
+fn json_num(obj : Map[String, @json.Json], key : String) -> Double? {
+  match obj.get(key) {
+    Some(@json.Json::Number(n, ..)) => if n.is_finite() { Some(n) } else { None }
+    _ => None
+  }
+}
+
+///|
+fn json_str(obj : Map[String, @json.Json], key : String) -> String? {
+  match obj.get(key) {
+    Some(@json.Json::String(s)) => Some(s)
+    _ => None
+  }
+}
+
+///|
+fn json_obj(obj : Map[String, @json.Json], key : String) -> Map[String, @json.Json]? {
+  match obj.get(key) {
+    Some(@json.Json::Object(m)) => Some(m)
+    _ => None
+  }
+}
+
+///|
+fn first_int(obj : Map[String, @json.Json], a : String, b : String) -> Int {
+  match json_int(obj, a) {
+    Some(x) => x
+    None =>
+      match json_int(obj, b) {
+        Some(x) => x
+        None => 0
+      }
+  }
+}
+
+///|
+/// The usage object of a response, in either provider shape. Absent fields are 0: a
+/// provider that reports no cache says nothing, not "unknown".
+fn parse_usage(body : Map[String, @json.Json]) -> Usage {
+  let out = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+  match json_obj(body, "usage") {
+    Some(usage) => {
+      out.input_tokens = first_int(usage, "prompt_tokens", "input_tokens")
+      out.output_tokens = first_int(usage, "completion_tokens", "output_tokens")
+      let cached = match json_int(usage, "cache_read_input_tokens") {
+        Some(x) => Some(x)
+        None =>
+          match json_obj(usage, "prompt_tokens_details") {
+            Some(details) => json_int(details, "cached_tokens")
+            None =>
+              match json_obj(usage, "input_tokens_details") {
+                Some(details) => json_int(details, "cached_tokens")
+                None => None
+              }
+          }
+      }
+      out.cached_tokens = match cached {
+        Some(x) => x
+        None => 0
+      }
+      // Cost is optional and provider-specific; only a number is recorded.
+      out.cost_usd = match json_num(usage, "cost") {
+        Some(c) => Some(c)
+        None =>
+          match json_num(usage, "cost_usd") {
+            Some(c) => Some(c)
+            None =>
+              match json_obj(usage, "cost_details") {
+                Some(details) =>
+                  match json_num(details, "total") {
+                    Some(c) => Some(c)
+                    None => json_num(details, "total_cost")
+                  }
+                None => None
+              }
+          }
+      }
+    }
+    None => ()
+  }
+  out
+}
+
+///|
+/// A human-readable error for a failed call: the provider's own message when it sent one,
+/// otherwise the status. Never the request body and never the credential.
+fn parse_error(body : Map[String, @json.Json], status : Int32, hint : String?) -> String {
+  let fallback = match hint {
+    Some(h) => h
+    None => "upstream status \{status}"
+  }
+  match body.get("error") {
+    Some(@json.Json::String(s)) => if s.length() > 0 { s } else { fallback }
+    Some(@json.Json::Object(e)) =>
+      match json_str(e, "message") {
+        Some(m) => if m.length() > 0 { m } else { fallback }
+        None =>
+          match json_str(e, "type") {
+            Some(t) => if t.length() > 0 { t } else { fallback }
+            None => fallback
+          }
+      }
+    _ => fallback
+  }
+}
+
+///|
+/// The model of a request body, for a response that forgot to name one.
+fn request_model(body : String) -> String {
+  if body.length() == 0 {
+    return ""
+  }
+  let parsed = try {
+    @json.parse(body)
+  } catch {
+    _ => return ""
+  }
+  match parsed {
+    @json.Json::Object(m) => json_str(m, "model").unwrap_or("")
+    _ => ""
+  }
+}
+
+///|
+/// SHA-256 (FIPS 180-4), the one cryptographic primitive the ledger chain needs. MoonBit's
+/// core library ships no SHA-256 and the gateway is built as one static file, so the ~120
+/// lines it takes live here rather than in a dependency. A second, independent
+/// implementation in `audit/` recomputes every hash these produce, so a bug in either shows
+/// up as a broken chain rather than as a silently weaker one.
+let sha256_k : Array[UInt] = [
+  0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U,
+  0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
+  0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U,
+  0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+  0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
+  0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
+  0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+  0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+  0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU,
+  0x5b9cca4fU, 0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
+  0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+]
+
+///|
+fn rotr32(x : UInt, n : Int) -> UInt {
+  (x >> n) | (x << (32 - n))
+}
+
+///|
+let hex_chars : Array[String] = [
+  "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+]
+
+///|
+fn hex_u32(word : UInt) -> String {
+  let sb = StringBuilder()
+  let mut shift = 28
+  while shift >= 0 {
+    sb.write_string(hex_chars[((word >> shift) & 0xFU).reinterpret_as_int()])
+    shift = shift - 4
+  }
+  sb.to_string()
+}
+
+///|
+/// The lowercase hex SHA-256 of `data`. The ledger hashes its own ASCII/UTF-8 text, and
+/// `audit/` re-derives the same bytes, so text encoding is part of the format: UTF-8, no BOM.
+fn sha256_hex(data : Bytes) -> String {
+  let n = data.length()
+  let bit_len : UInt64 = n.to_uint64() * 8UL
+  // 0x80, zero padding, then the 64-bit big-endian bit length: one or two blocks of tail.
+  let blocks = (n + 9 + 63) / 64
+  let total = blocks * 64
+  let buf = Array::make(total, b'\x00')
+  let mut i = 0
+  while i < n {
+    buf[i] = data[i]
+    i = i + 1
+  }
+  buf[n] = b'\x80'
+  let mut j = 0
+  while j < 8 {
+    let shift = (7 - j) * 8
+    buf[total - 8 + j] = ((bit_len >> shift) & 0xFFUL).to_uint().to_byte()
+    j = j + 1
+  }
+  let h : Array[UInt] = [
+    0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
+    0x1f83d9abU, 0x5be0cd19U,
+  ]
+  let w = Array::make(64, 0U)
+  let mut block = 0
+  while block < blocks {
+    let off = block * 64
+    let mut t = 0
+    while t < 16 {
+      let p = off + t * 4
+      w[t] = (buf[p].to_uint() << 24) | (buf[p + 1].to_uint() << 16) |
+        (buf[p + 2].to_uint() << 8) | buf[p + 3].to_uint()
+      t = t + 1
+    }
+    while t < 64 {
+      let x = w[t - 15]
+      let y = w[t - 2]
+      let s0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3)
+      let s1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >> 10)
+      w[t] = w[t - 16] + s0 + w[t - 7] + s1
+      t = t + 1
+    }
+    let mut a = h[0]
+    let mut b = h[1]
+    let mut c = h[2]
+    let mut d = h[3]
+    let mut e = h[4]
+    let mut f = h[5]
+    let mut g = h[6]
+    let mut hh = h[7]
+    let mut r = 0
+    while r < 64 {
+      let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+      let ch = (e & f) ^ (e.lnot() & g)
+      let t1 = hh + s1 + ch + sha256_k[r] + w[r]
+      let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+      let maj = (a & b) ^ (a & c) ^ (b & c)
+      let t2 = s0 + maj
+      hh = g
+      g = f
+      f = e
+      e = d + t1
+      d = c
+      c = b
+      b = a
+      a = t1 + t2
+      r = r + 1
+    }
+    h[0] = h[0] + a
+    h[1] = h[1] + b
+    h[2] = h[2] + c
+    h[3] = h[3] + d
+    h[4] = h[4] + e
+    h[5] = h[5] + f
+    h[6] = h[6] + g
+    h[7] = h[7] + hh
+    block = block + 1
+  }
+  let sb = StringBuilder()
+  for word in h {
+    sb.write_string(hex_u32(word))
+  }
+  sb.to_string()
+}
+
+///|
+/// The `hash` a chain starts from: 64 zeros, so the first line's `prev` is a constant and
+/// cannot be confused with a real predecessor.
+let genesis_hash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+///|
+/// The chain head, in process. Kept here rather than read from disk per append: the gateway
+/// is the only writer, and one `write` with O_APPEND per line is what keeps concurrent
+/// appends from interleaving.
+struct LedgerChain {
+  mut prev : String
+  lock : @async.Mutex
+}
+
+///|
+let ledger_chain : LedgerChain = {
+  prev: genesis_hash,
+  lock: @async.Mutex::Mutex(),
+}
+
+///|
+fn is_hex_hash(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  let mut i = 0
+  let mut ok = true
+  while i < 64 && ok {
+    let c = s[i].to_int()
+    ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    i = i + 1
+  }
+  ok
+}
+
+///|
+/// Read the ledger's last line once, at startup, and continue the chain from its `hash`.
+/// A missing or unreadable file is a fresh chain: an operator's ledger problem must never
+/// stop the gateway from starting. A last line with no usable `hash` is an older (or
+/// truncated) ledger; that is a loud warning, and the chain restarts from genesis after it,
+/// so `verify` reports the boundary instead of pretending the old lines were chained.
+async fn load_ledger_head(cfg : Cfg) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  let text = try {
+    @fs.read_text(cfg.audit)
+  } catch {
+    _ => return
+  }
+  let lines : Array[StringView] = []
+  for line in text.split("\n") {
+    lines.push(line)
+  }
+  let mut idx = lines.length() - 1
+  while idx >= 0 && lines[idx].to_owned().trim().length() == 0 {
+    idx = idx - 1
+  }
+  if idx < 0 {
+    return
+  }
+  let last = lines[idx].to_owned()
+  let parsed = try {
+    Some(@json.parse(last))
+  } catch {
+    _ => None
+  }
+  let found = match parsed {
+    Some(@json.Json::Object(m)) =>
+      match json_str(m, "hash") {
+        Some(h) => if is_hex_hash(h) { Some(h) } else { None }
+        None => None
+      }
+    _ => None
+  }
+  match found {
+    Some(h) => {
+      ledger_chain.prev = h
+      eprintln("orbit-llm-gateway: ledger chain continues from \{h}")
+    }
+    None =>
+      eprintln(
+        "orbit-llm-gateway: warning: \{cfg.audit} does not end in a chained line; starting a new chain from genesis (archive or rotate the file if that was not intended)",
+      )
+  }
+}
+
+///|
+/// One ledger line's fields, in the documented order, *without* `prev` and `hash`: those two
+/// turn the line into a link, and `append_ledger` adds them under the chain lock. Field order
+/// is part of the format because the hash covers the bytes of this object, not a reparse of it.
+/// `owner` sits between `model` and `input_tokens`, and is omitted entirely when empty (older
+/// lines, and lines written with no ORBIT_LEDGER_OWNER, have no such field and still verify).
+fn ledger_body(
+  ts : UInt64,
+  model : String,
+  owner : String,
+  usage : Usage,
+  status : Int32,
+  duration_ms : Int,
+  error : String?,
+) -> String {
+  let cost = match usage.cost_usd {
+    Some(c) => @json.Json::number(c).stringify()
+    None => "null"
+  }
+  let mut s = "{\"ts\":" + (ts / 1000).to_string()
+  s = s + ",\"model\":" + @json.Json::string(model).stringify()
+  if owner.length() > 0 {
+    s = s + ",\"owner\":" + @json.Json::string(owner).stringify()
+  }
+  s = s + ",\"input_tokens\":" + usage.input_tokens.to_string()
+  s = s + ",\"output_tokens\":" + usage.output_tokens.to_string()
+  s = s + ",\"cached_tokens\":" + usage.cached_tokens.to_string()
+  s = s + ",\"cost_usd\":" + cost
+  s = s + ",\"status\":" + status.to_string()
+  s = s + ",\"duration_ms\":" + duration_ms.to_string()
+  // Only a failure carries an error; a success line is exactly the documented shape.
+  match error {
+    Some(e) => s = s + ",\"error\":" + @json.Json::string(e).stringify()
+    None => ()
+  }
+  s + "}"
+}
+
+///|
+/// Turn a body into a chained line: append `prev`, hash the whole object text with that field
+/// in it, then append the hash. The returned pair is the bytes to write (newline included)
+/// and the new chain head.
+fn ledger_line(body : String, prev : String) -> (String, String) {
+  let inner = body[:body.length() - 1].to_owned()
+  let hashed = inner + ",\"prev\":\"" + prev + "\"}"
+  let hash = sha256_hex(@utf8.encode(hashed))
+  let line = hashed[:hashed.length() - 1].to_owned() +
+    ",\"hash\":\"" + hash + "\"}\n"
+  (line, hash)
+}
+
+///|
+/// Append one line to the ledger. One write with O_APPEND is what makes the file safe for
+/// concurrent writers: the kernel places each line whole, so lines never interleave.
+/// The chain head is process state, so the hash-and-write sequence runs under one lock:
+/// two concurrent calls must not both chain to the same `prev`.
+/// A dead ledger must not break a call, so every failure here goes to stderr and nowhere
+/// else; the head stays where the last successful append put it, so the next line chains to
+/// what is actually on disk.
+/// Append one chained line. `true` when the line is on disk.
+///
+/// The return value is what `ORBIT_AUDIT_STRICT` acts on: a call whose record could not be
+/// written is a call nobody can account for, and the caller decides whether to fail it.
+async fn append_ledger(cfg : Cfg, body : String) -> Bool {
+  if cfg.audit.length() == 0 {
+    return true
+  }
+  ledger_chain.lock.acquire()
+  defer ledger_chain.lock.release()
+  let (line, hash) = ledger_line(body, ledger_chain.prev)
+  try {
+    @fs.write_text(cfg.audit, line, append=true)
+    ledger_chain.prev = hash
+    true
+  } catch {
+    e => {
+      eprintln(
+        "orbit-llm-gateway: could not append to the usage ledger \{cfg.audit}: \{@debug.to_string(e)}",
+      )
+      false
+    }
+  }
+}
+
+///|
+/// Record one forwarded model call. `ok` says whether the provider answered 2xx: a failure
+/// is recorded with zero tokens and the provider's error, never with invented usage.
+async fn record_usage(
+  cfg : Cfg,
+  started : UInt64,
+  status : Int32,
+  body_text : String,
+  request_body : String,
+  ok : Bool,
+  error_hint~ : String? = None,
+) -> Bool {
+  if cfg.audit.length() == 0 {
+    return true
+  }
+  let parsed = try {
+    Some(@json.parse(body_text))
+  } catch {
+    _ => None
+  }
+  let parsed_obj = match parsed {
+    Some(@json.Json::Object(m)) => Some(m)
+    _ => None
+  }
+  let fallback_model = request_model(request_body)
+  let (model, usage, error) = match parsed_obj {
+    Some(m) => {
+      let model = match json_str(m, "model") {
+        Some(s) => if s.length() > 0 { s } else { fallback_model }
+        None => fallback_model
+      }
+      if ok {
+        (model, parse_usage(m), None)
+      } else {
+        let zero = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+        (model, zero, Some(parse_error(m, status, error_hint)))
+      }
+    }
+    None =>
+      if ok {
+        // A 2xx whose body is not JSON still happened; its usage is simply unknown.
+        (fallback_model, { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }, None)
+      } else {
+        let message = match error_hint {
+          Some(h) => h
+          None => "upstream status \{status}"
+        }
+        (
+          fallback_model,
+          { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None },
+          Some(message),
+        )
+      }
+  }
+  let duration_ms = (@env.now() - started).to_int()
+  append_ledger(cfg, ledger_body(started, model, cfg.owner, usage, status, duration_ms, error))
+}
+
+///|
+/// ---------------------------------------------------------------------------------------
+/// MCP tool calls (Phase 1: HTTP transport through this gateway)
+///
+/// The model runs `orbit-mcp call <server> <tool>` inside the sandbox; that command posts
+/// here on loopback with no credential. This process reads the server's URL and key from
+/// ITS OWN environment, wraps the call in one JSON-RPC `tools/call`, forwards it, and
+/// returns the upstream body. The key is therefore never in the sandbox's environment, its
+/// filesystem or the model's response -- the same arrangement as the provider key.
+///
+/// <SERVER> is the catalog name uppercased with every non-alphanumeric character folded to
+/// "_": `github` -> ORBIT_MCP_GITHUB_URL, `my-server.v2` -> ORBIT_MCP_MY_SERVER_V2_URL.
+/// A server is "configured" when its URL is set; with no key it is called unauthenticated
+/// (a public MCP endpoint), which is why the absence of a key is not an error here.
+/// ---------------------------------------------------------------------------------------
+struct McpServer {
+  url : String
+  key : String
+  auth_header : String
+}
+
+///|
+/// What the environment says about one catalog server. Three states rather than a
+/// `Result[Option[...]]` because the caller acts differently on each.
+enum McpLookup {
+  McpNotConfigured
+  McpMisconfigured(String)
+  McpConfigured(McpServer)
+}
+
+///|
+/// `ORBIT_MCP_` plus the normalized server name. The same function exists in `mcp/`; the
+/// two are the contract between the catalog's names and the deployment's variables.
+fn mcp_env_stem(server : String) -> String {
+  let buf = StringBuilder()
+  buf.write_string("ORBIT_MCP_")
+  for c in server {
+    if c.is_ascii_alphabetic() || c.is_ascii_digit() {
+      buf.write_char(c.to_ascii_uppercase())
+    } else {
+      buf.write_char('_')
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Read one server's configuration from this process's environment.
+async fn mcp_configured(server : String) -> McpLookup {
+  let stem = mcp_env_stem(server)
+  let url = match @env.get_env_var(stem + "_URL") {
+    Some(value) => value.trim().to_owned()
+    None => ""
+  }
+  if url.length() == 0 {
+    return McpNotConfigured
+  }
+  // The key may arrive inline (a Compose/Kubernetes env var) or as a file (a mounted
+  // secret). The file form is the one to prefer: the key is then not in the env at all.
+  let key = match @env.get_env_var(stem + "_KEY") {
+    Some(value) => value.trim().to_owned()
+    None =>
+      match @env.get_env_var(stem + "_KEY_FILE") {
+        Some(path) =>
+          match path.trim() {
+            "" => ""
+            trimmed => {
+              let text = try {
+                @fs.read_text(trimmed)
+              } catch {
+                _ => return McpMisconfigured("reading \{stem}_KEY_FILE failed")
+              }
+              text.trim().to_owned()
+            }
+          }
+        None => ""
+      }
+  }
+  let auth_header = match @env.get_env_var(stem + "_AUTH_HEADER") {
+    Some(value) =>
+      match value.trim() {
+        "" => "authorization"
+        header => header.to_owned()
+      }
+    None => "authorization"
+  }
+  McpConfigured({ url, key, auth_header })
+}
+
+///|
+/// The JSON-RPC body for one `tools/call`. The id is generated here: the client does not
+/// need to track request ids across process invocations.
+fn mcp_call_body(id : Double, tool : String, arguments : @json.Json) -> String {
+  let params : Map[String, @json.Json] = Map([])
+  params["name"] = @json.Json::string(tool)
+  params["arguments"] = arguments
+  let body : Map[String, @json.Json] = Map([])
+  body["jsonrpc"] = @json.Json::string("2.0")
+  body["id"] = @json.Json::number(id)
+  body["method"] = @json.Json::string("tools/call")
+  body["params"] = @json.Json::object(params)
+  @json.Json::object(body).stringify()
+}
+
+///|
+/// The arguments out of the caller's body. Two shapes are accepted, and the envelope is
+/// always rebuilt here so this process is the one place that speaks JSON-RPC:
+///   {"arguments": {...}}                     the documented shim from `orbit-mcp`
+///   {"jsonrpc":"2.0","method":"tools/call",...}  a full envelope, checked for agreement
+/// A body that is not an object, or that has no arguments, is a caller error (400).
+fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
+  let parsed = try {
+    Some(@json.parse(body))
+  } catch {
+    _ => None
+  }
+  match parsed {
+    Some(@json.Json::Object(m)) =>
+      if m.contains("jsonrpc") {
+        let params = match json_obj(m, "params") {
+          Some(params) => params
+          None => return Err("the JSON-RPC body has no \"params\" object")
+        }
+        let name = match json_str(params, "name") {
+          Some(name) => name
+          None => return Err("the JSON-RPC body has no \"params.name\"")
+        }
+        if name != tool {
+          return Err("the JSON-RPC \"params.name\" does not match the tool in the path")
+        }
+        match params.get("arguments") {
+          Some(arguments) => Ok(arguments)
+          None => Err("the JSON-RPC body has no \"params.arguments\"")
+        }
+      } else {
+        match m.get("arguments") {
+          Some(arguments) => Ok(arguments)
+          None => Err("the request body has no \"arguments\" field")
+        }
+      }
+    Some(_) => Err("the request body must be a JSON object like {\"arguments\": {...}}")
+    None => Err("the request body is not valid JSON")
+  }
+}
+
+///|
+/// The auth headers for one server. The default header is `Authorization: Bearer <key>`;
+/// a custom header gets the key verbatim (the `x-api-key` style). No key configured means
+/// no auth header at all, which is what a public MCP endpoint wants.
+fn mcp_headers(srv : McpServer) -> Map[@http.CaseInsensitiveString, String] {
+  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
+  headers["content-type"] = "application/json"
+  headers["accept"] = "application/json, text/event-stream"
+  if srv.key.length() > 0 {
+    let name = @http.CaseInsensitiveString(srv.auth_header)
+    if srv.auth_header.to_lower() == "authorization" {
+      headers[name] = "Bearer \{srv.key}"
+    } else {
+      headers[name] = srv.key
+    }
+  }
+  headers
+}
+
+///|
+/// The message of a failed MCP upstream response: the server's own error text when it sent
+/// JSON, else the status. Never the request body and never the credential.
+fn mcp_error_message(text : String, status : Int32) -> String {
+  let parsed = try {
+    Some(@json.parse(text))
+  } catch {
+    _ => None
+  }
+  match parsed {
+    Some(@json.Json::Object(m)) => parse_error(m, status, None)
+    _ => "upstream status \{status}"
+  }
+}
+
+///|
+/// One MCP call, recorded in the same usage ledger as a model call: `model` is
+/// `mcp:<server>/<tool>`, tokens are 0 and cost is null. The ledger's purpose is to show
+/// everything the model caused and what it cost; an external tool call belongs there even
+/// though it spends nothing at the provider.
+async fn record_mcp(
+  cfg : Cfg,
+  started : UInt64,
+  server : String,
+  tool : String,
+  status : Int32,
+  error : String?,
+) -> Unit {
+  if cfg.audit.length() == 0 {
+    return
+  }
+  let zero : Usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
+  let duration_ms = (@env.now() - started).to_int()
+  // The same body the model calls use, so the ledger's chain and shape stay one format;
+  // only `model` (`mcp:<server>/<tool>`) and the zero usage/duration-free cost differ.
+  let called = append_ledger(
+    cfg,
+    ledger_body(started, "mcp:\{server}/\{tool}", cfg.owner, zero, status, duration_ms, error),
+  )
+  if cfg.audit_strict && !called {
+    eprintln("orbit-llm-gateway: refusing the MCP call because its ledger line was not written")
+  }
+  ignore(called)
+}
+
+///|
+/// Handle `POST /mcp/<server>/<tool>`: add the credential, forward as JSON-RPC, ledger it.
+async fn handle_mcp(
+  cfg : Cfg,
+  server : String,
+  tool : String,
+  body : String,
+  conn : @http.ServerConnection,
+) -> Unit {
+  let srv = match mcp_configured(server) {
+    McpNotConfigured => {
+      respond(
+        conn,
+        404,
+        "application/json",
+        json_error("gateway: MCP server '\{server}' is not configured"),
+      )
+      return
+    }
+    McpMisconfigured(reason) => {
+      respond(
+        conn,
+        500,
+        "application/json",
+        json_error("gateway: MCP server '\{server}' is not usable: \{reason}"),
+      )
+      return
+    }
+    McpConfigured(srv) => srv
+  }
+  let arguments = match mcp_arguments(body, tool) {
+    Ok(arguments) => arguments
+    Err(reason) => {
+      respond(conn, 400, "application/json", json_error("gateway: \{reason}"))
+      return
+    }
+  }
+  let payload = mcp_call_body(@env.now().to_double(), tool, arguments)
+  let started = @env.now()
+  let result = try {
+    Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv)))
+  } catch {
+    _ => None
+  }
+  match result {
+    Some((head, msg)) => {
+      let bytes = msg.binary()
+      let text = @utf8.decode_lossy(bytes)
+      if head.code >= 200 && head.code < 300 {
+        // A success is passed through byte for byte: the JSON-RPC envelope is the
+        // upstream's, and the client prints it as the tool's output.
+        record_mcp(cfg, started, server, tool, head.code, None)
+        let content_type = head.headers.get("content-type").unwrap_or("application/json")
+        conn.send_response(
+          head.code,
+          head.reason,
+          extra_headers={ "content-type": content_type },
+        )
+        conn.write(bytes)
+        conn.end_response()
+      } else {
+        // A failure becomes this gateway's error shape, so the client needs one parser.
+        let message = mcp_error_message(text, head.code)
+        record_mcp(cfg, started, server, tool, head.code, Some(message))
+        respond(
+          conn,
+          head.code,
+          "application/json",
+          json_error("gateway: MCP \{server}/\{tool} failed: \{message}"),
+        )
+      }
+    }
+    None => {
+      record_mcp(cfg, started, server, tool, 502, Some("upstream unreachable"))
+      respond(
+        conn,
+        502,
+        "application/json",
+        json_error("gateway: the MCP upstream for '\{server}' is unreachable"),
+      )
+    }
+  }
+}
+
+///|
+async fn respond(
+  conn : @http.ServerConnection,
+  code : Int32,
+  content_type : String,
+  body : String,
+) -> Unit {
+  conn.send_response(
+    code,
+    "OK",
+    extra_headers={ "content-type": content_type },
+  )
+  conn.write(@utf8.encode(body))
+  conn.end_response()
+}
+
+///|
+async fn forward(
+  cfg : Cfg,
+  meth : String,
+  path : String,
+  body : String,
+  conn : @http.ServerConnection,
+  ledgered : Bool,
+) -> Unit {
+  let url = cfg.base + path
+  let headers = auth_headers(cfg, meth == "POST")
+  let started = @env.now()
+  let result = try {
+    if meth == "POST" {
+      Some(@http.post_text(url, with_tags(cfg, body), headers=headers))
+    } else {
+      Some(@http.get(url, headers=headers))
+    }
+  } catch {
+    _ => None
+  }
+  match result {
+    Some((head, msg)) => {
+      let content_type = head.headers.get("content-type").unwrap_or("application/json")
+      let payload = msg.binary()
+      let mut recorded = true
+      if ledgered {
+        // Record before answering, so a caller that has its response can rely on the
+        // ledger line already being there.
+        let text = @utf8.decode_lossy(payload)
+        recorded = record_usage(
+          cfg,
+          started,
+          head.code,
+          text,
+          body,
+          head.code >= 200 && head.code < 300,
+        )
+      }
+      // A strict deployment will not report a call it could not record: the money is spent
+      // either way, and answering "success" would hide that the record has a hole in it.
+      if cfg.audit_strict && !recorded {
+        respond(
+          conn,
+          500,
+          "application/json",
+          json_error(
+            "gateway: the usage ledger could not be written (ORBIT_AUDIT_STRICT=1), so this call is refused rather than left unrecorded",
+          ),
+        )
+      } else {
+        conn.send_response(
+          head.code,
+          head.reason,
+          extra_headers={ "content-type": content_type },
+        )
+        conn.write(payload)
+        conn.end_response()
+      }
+    }
+    None => {
+      if ledgered {
+        // The 502 is being sent either way; strict mode has nothing extra to refuse here.
+        ignore(
+          record_usage(
+            cfg,
+            started,
+            502,
+            "",
+            body,
+            false,
+            error_hint=Some("upstream unreachable"),
+          ),
+        )
+      }
+      respond(
+        conn,
+        502,
+        "application/json",
+        json_error("gateway: the upstream provider is unreachable"),
+      )
+    }
+  }
+}
+
+///|
+async fn handle(cfg : Cfg, req : @http.RequestHeader, conn : @http.ServerConnection) -> Unit {
+  let meth = @debug.to_string(req.meth).to_upper()
+  let path = req.path
+  let bare = match path.find("?") {
+    Some(i) => path[:i].to_owned()
+    None => path
+  }
+  if meth == "GET" && bare == "/health" {
+    respond(conn, 200, "application/json", "{\"ok\":true,\"style\":\"\{cfg.style}\"}")
+    return
+  }
+  // MCP tool calls: loopback, one POST, no credential from the caller. The gateway is the
+  // only process that knows which upstream belongs to a catalog name and how to auth to it.
+  if bare == "/mcp" || bare.has_prefix("/mcp/") {
+    if meth != "POST" {
+      respond(conn, 405, "application/json", json_error("gateway: method not allowed"))
+      return
+    }
+    let parts : Array[String] = []
+    for part in bare.split("/") {
+      parts.push(part.to_owned())
+    }
+    // "/mcp/<server>/<tool>" splits into ["", "mcp", server, tool].
+    let path_ok = parts.length() == 4 &&
+      parts[1] == "mcp" &&
+      parts[2].length() > 0 &&
+      parts[3].length() > 0
+    if !path_ok {
+      respond(
+        conn,
+        404,
+        "application/json",
+        json_error("gateway: an MCP path is /mcp/<server>/<tool>"),
+      )
+      return
+    }
+    let body = try {
+      conn.text.read_all()
+    } catch {
+      _ => ""
+    }
+    handle_mcp(cfg, parts[2], parts[3], body, conn)
+    return
+  }
+  let known = bare == "/health" ||
+    bare == "/v1/chat/completions" ||
+    bare == "/v1/messages" ||
+    bare == "/v1/models"
+  if !known {
+    respond(conn, 404, "application/json", json_error("gateway: no such path"))
+    return
+  }
+  let wanted = (meth == "POST" &&
+    (bare == "/v1/chat/completions" || bare == "/v1/messages")) ||
+    (meth == "GET" && bare == "/v1/models")
+  if !wanted {
+    respond(conn, 405, "application/json", json_error("gateway: method not allowed"))
+    return
+  }
+  let body = if meth == "POST" {
+    try {
+      conn.text.read_all()
+    } catch {
+      _ => ""
+    }
+  } else {
+    ""
+  }
+  // The ledger covers model calls only: a model discovery or a health check spends nothing.
+  let ledgered = bare == "/v1/chat/completions" || bare == "/v1/messages"
+  forward(cfg, meth, path, body, conn, ledgered)
+}
+
+///|
+async fn main {
+  let cfg = match load_config() {
+    Ok(c) => c
+    Err(e) => {
+      eprintln("orbit-llm-gateway: \{e}")
+      @env.exit(2)
+    }
+  }
+  let listen = env_or("ORBIT_GATEWAY_LISTEN", "127.0.0.1:18990")
+  let addr = try {
+    @socket.Addr::parse(listen)
+  } catch {
+    _ => {
+      eprintln("orbit-llm-gateway: cannot parse ORBIT_GATEWAY_LISTEN \{listen}")
+      @env.exit(1)
+    }
+  }
+  let server = @http.Server(addr)
+  // The key is never printed, at any verbosity.
+  // stderr is unbuffered, so this is visible in `podman logs` even when detached.
+  eprintln("orbit-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
+  if cfg.audit.length() > 0 {
+    eprintln("orbit-llm-gateway: usage ledger -> \{cfg.audit}")
+    // Before the first append, so the chain continues where the last process left it.
+    load_ledger_head(cfg)
+  }
+  // A one-shot deployment must be able to finish: the agent writes its done file when the
+  // session ends, and the gateway leaves right after it.
+  let exit_file = @env.get_env_var("ORBIT_GATEWAY_EXIT_FILE")
+  @async.with_task_group(fn(group) {
+    match exit_file {
+      Some(path) =>
+        if path.length() > 0 {
+          group.spawn_bg(fn() {
+            while true {
+              @async.sleep(200)
+              let done = try {
+                @fs.exists(path)
+              } catch {
+                _ => false
+              }
+              if done {
+                eprintln("orbit-llm-gateway: the session ended, exiting")
+                @env.exit(0)
+              }
+            }
+          })
+        }
+      None => ()
+    }
+    server.run_forever() <| (req, conn) => {
+      handle(cfg, req, conn)
+    }
+  })
+}

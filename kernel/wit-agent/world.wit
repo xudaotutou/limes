@@ -1,0 +1,180 @@
+package freeorbit:agent@0.1.0;
+
+/// OS capabilities the guest cannot perform itself, injected as typed imports.
+/// The guest decides when and how to use them; the host only makes them possible.
+interface executor {
+    record exec-result {
+        exit-code: u32,
+        output: string,
+        /// True when the output matched the caller's stop pattern and the host killed it.
+        stopped-early: bool,
+    }
+
+    record command {
+        shell: string,
+        timeout-s: u32,
+    }
+
+    /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
+    /// how long a command deserves instead of polling against a fixed cutoff.
+    execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+
+    /// Run a command and stop it the moment its output contains `stop-on`. A build that
+    /// fails in the first seconds then ends in the first seconds instead of running to its
+    /// deadline; the partial output says what matched.
+    execute-until: async func(shell: string, timeout-s: u32, stop-on: string) -> result<exec-result, string>;
+
+    /// Run several commands at once and return their results in input order. This is what
+    /// the async import buys the model: build and test together, several searches at once.
+    execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
+}
+
+/// Background commands: the host owns the processes, the model owns the policy. Spawning
+/// returns a handle immediately, and the model decides when to poll, wait or cancel. Output
+/// goes to a log file rather than into the reply, so polling does not grow the transcript.
+///
+/// Every function is async: one async interface keeps a single lowering shape on both sides
+/// (the async trait), instead of mixing sync and async functions in one interface.
+/// Background work, of one of two kinds: a shell command, or another instance of this same
+/// agent. Both get a handle and the same four follow-up operations, because the lifecycle is
+/// identical — spawn, poll, wait, cancel — and only the payload differs. Keeping one
+/// interface is what stops the models' two copies of that lifecycle from drifting apart.
+interface tasks {
+    type task-id = u32;
+
+    variant task-kind {
+        /// A `bash -lc` command. Cheap: it spends CPU, not tokens. Its output goes to a log
+        /// file the model reads with an ordinary command.
+        shell,
+        /// Another instance of this agent with its own context and session directory.
+        /// Expensive: every turn is a model call.
+        agent,
+    }
+
+    record task-result {
+        /// Present for a shell task, absent for an agent task.
+        exit-code: option<u32>,
+        /// The summary an agent task finished with, or the log path of a shell task.
+        output: string,
+    }
+
+    variant task-state {
+        running,
+        done(task-result),
+        cancelled,
+        failed(string),
+    }
+
+    record task {
+        id: task-id,
+        kind: task-kind,
+        state: task-state,
+        /// Log path (shell) or session directory (agent), relative to the session.
+        at: string,
+    }
+
+    /// Start background work and return its handle immediately.
+    ///
+    /// `spec` is the shell line for a `shell` task, or the task text for an `agent` task.
+    /// `timeout-s` is the deadline after which the host kills a shell task's process group on
+    /// its own (ignored for agents, which stop by finishing or being cancelled). `workdir`
+    /// applies to an agent task: its commands run there instead of the parent's directory.
+    spawn: async func(
+        kind: task-kind,
+        spec: string,
+        timeout-s: option<u32>,
+        workdir: option<string>,
+    ) -> result<task, string>;
+
+    poll: async func(id: task-id) -> result<task-state, string>;
+    /// Wait until it ends or the caller's timeout expires; a timeout leaves it running.
+    wait: async func(id: task-id, timeout-s: u32) -> result<task-state, string>;
+    cancel: async func(id: task-id) -> result<task-state, string>;
+    all: async func() -> list<task>;
+}
+
+/// The agent's working memory, as the agent wants it. Read, then write back what to keep:
+/// no fixed-threshold compactor decides this for the model.
+interface memory {
+    /// The conversation so far, as a JSON array of {role, content} messages.
+    read: func() -> string;
+    /// Replace the conversation with exactly this array.
+    write: func(transcript: string) -> result<_, string>;
+}
+
+/// Things a person says to a session that is already running.
+///
+/// The human side is a file (`<session>/human/inbox.jsonl`, one message per line) because the
+/// transcript is the model's write surface and two writers would race: the guest reads it at
+/// the top of a turn and writes it back after the model replies, so anything written in
+/// between is lost. The path is deliberately **not** in the guest's environment: the model
+/// must not be able to write the other side of the conversation.
+/// `recv` parks this coroutine on the host — no polling, no thread.
+interface control {
+    /// Wait up to `timeout-s` for the next line the human wrote. `none` means "nothing yet".
+    recv: async func(timeout-s: u32) -> option<string>;
+}
+
+/// One model completion. The host owns transport, retries and usage accounting; it
+/// decides nothing about the conversation.
+interface llm {
+    complete: async func(messages: string) -> result<string, string>;
+}
+
+/// Bounds the host sets: they limit what the agent may spend, not how it should work.
+interface config {
+    record settings {
+        max-turns: u32,
+        context-limit: u32,
+        /// 0 means unlimited.
+        max-cost-micros: u64,
+        /// Whether this run may spawn sub-agents. Off by default: a sub-agent is a second
+        /// model loop, and that should be a deliberate choice, not something a session
+        /// discovers it has.
+        subagents: bool,
+    }
+
+    current: func() -> settings;
+}
+
+/// The meter: what the run has actually spent, as the provider reported it. The guest
+/// sees numbers, not rules — the same primitive Freehand gives its model.
+interface meter {
+    record usage {
+        input-tokens: u64,
+        output-tokens: u64,
+        cached-tokens: u64,
+        cost-micros: u64,
+        /// Wall time since the session started, so the model can see what it has spent.
+        elapsed-ms: u64,
+        /// Prompt tokens of the most recent call: the actual size of the model's context.
+        /// `input-tokens` is cumulative (for cost); this one is what the window is measured
+        /// against, and reporting the sum as "context" would inflate it every turn.
+        last-input-tokens: u64,
+    }
+
+    current: func() -> usage;
+}
+
+interface agent {
+    /// The whole agent: loop until the task is done and return the summary.
+    /// Async so a host can suspend this session and drive others meanwhile.
+    run: async func(task: string) -> result<string, string>;
+
+    /// The model-facing specification, owned here so a host never needs a second
+    /// component to print it.
+    prompt: async func() -> string;
+
+    version: async func() -> string;
+}
+
+world orbit-agent {
+    import executor;
+    import control;
+    import tasks;
+    import memory;
+    import llm;
+    import config;
+    import meter;
+    export agent;
+}

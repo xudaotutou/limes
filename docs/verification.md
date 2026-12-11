@@ -1,0 +1,121 @@
+# Verification
+
+Everything below is offline: no network, no model API, no container.
+
+```bash
+make check   # 727 shell checks + 205 Rust tests, all offline
+```
+
+- **59 protocol and loop checks**: the kernel fixture's ABI and zero imports, action
+  validation and clamping, batch validation (empty, oversized, missing shell, timeout
+  clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
+  rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
+  budget stops, session resume, `ship`/`adopt` between two nodes.
+- **95 embedded-runtime checks**: the guest loop really runs commands, its output reaches the
+  transcript the guest keeps, a prose reply is rejected inside the loop and the loop
+  continues, the meter charges reported usage, a turn-budget stop is a typed failure, a batch
+  of two 1 s commands finishes in ~1.15 s with both results in one turn, a timed-out
+  command's whole process group is killed, and background tasks behave: handle returned
+  without blocking, poll/wait report the real state, the log carries output, `cancel` and the
+  per-task deadline kill the group, a session reclaims its tasks, an unknown id is an error,
+  and the concurrency cap holds. A resumed session still reports how a finished task ended,
+  a task the process died in the middle of is reported as unfinished rather than unknown, and
+  a sub-agent cancelled the moment it was spawned ends as cancelled instead of running on. A resumed session keeps its start time and accumulates
+  its turns and spend, an interrupt exits 130, records `interrupted`, and stops the
+  in-flight command's whole group; and a `setsid` escapee is reclaimed by the subreaper
+  sweep without touching a running job, the escapee is reclaimed right after its deadline
+  rather than at session end, every observation carries the status footer, and the model's
+  own edit to its transcript survives the session, and a sub-agent gets its own session
+  directory, can be waited on or cancelled, cannot nest past the cap, and is stopped when
+  its parent ends. A command with `stop_on` stops on the pattern
+  (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion when the pattern
+  never appears.
+- **45 CLI checks**: one run one session, `sessions`/`show`, the refusal of a second task,
+  session ids that try to leave the sessions directory (including one arriving inside a bundle,
+  which must be refused *and* must leave the directory it named untouched), an error naming its
+  cause rather than only its action, `show` printing a readable time, and the stdout-is-the-
+  summary / stderr-is-progress split with `ORBIT_QUIET=1` silencing the latter,
+  `ship`/`adopt` including a damaged bundle, one-owner-per-session locking, `prompt`/`version`
+  coming from the component, `sessions --json` being parseable, `doctor` naming where the credential
+  lives (and warning when the model can read it), and the component pin: a wrong
+  `ORBIT_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
+  prints the hash.
+- **9 HTTP checks** against a local mock endpoint: request shape, usage decoding, errors.
+- **21 model-layer checks**: a 429 is retried and `Retry-After` honoured, a 400 is not
+  retried and is classified, a truncated reply becomes a correction instead of a dead run, a
+  context overflow makes the guest trim and recover, the Anthropic shape sends `system` at
+  the top level with `max_tokens` and reads its blocks/usage, and `orbitd models` reports the
+  endpoint's context windows.
+- **16 workspace-hygiene checks**: the scanner catches `.env*`, private keys, `.npmrc`,
+  `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
+  tree, skips `node_modules`, and `container/run.sh` actually consults it (pinned, because a
+  scanner nobody calls is a library).
+- **19 deployment checks**: the manifests agree with the runtime — the key is in the
+  gateway and never in the agent, the agent is keyless, the done-file handshake is on both
+  sides with one shared volume, every container drops all capabilities, and no literal key
+  is committed.
+- **27 credential-gateway checks**: the key is added by the gateway and absent from the
+  agent, an OpenAI body carries the injected tags, the Anthropic shape gets `x-api-key` and
+  a version header, a 429 is passed through rather than retried twice, an unreachable
+  provider is a 502 with no credential in the body, `/v1/models` is forwarded with the
+  credential, `/health` answers, an unknown path is a 404, a gateway with no key refuses to
+  start, a run with no key and no gateway fails with a message naming the alternative, the
+  same run completes through the gateway, `doctor` says where the key lives without printing
+  it, and a one-shot deployment can finish: the gateway exits when the session's done file
+  appears instead of serving forever.
+- **34 skills checks**: a catalog is scanned into `<session>/skills/index.json` with names,
+  descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
+  never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
+  the directory name; the prompt names the index exactly once and contains no skill content.
+- **50 credential-gateway ledger checks**: one line per forwarded call in both provider
+  shapes, a failure line with the status and no tokens, a discovery or health call that
+  writes nothing, `ORBIT_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests
+  producing ten whole JSON documents with no interleaving.
+- **98 host checks** including the human channel: a command no longer sees `$ORBIT_INBOX`,
+  writing through it fails, a decoy path exported by the deployment is not inherited, and a
+  message written to the isolated inbox still reaches the model.
+- **19 cancellation checks** (`tests/cancel_race_tests.sh`): twenty cancellations per round,
+  each leaving a readable terminal record for every agent task, including one cancelled while
+  it is still queued behind another agent — the case that used to produce no `meta.json` at
+  all.
+- **19 disposable-workspace checks**: the copy is what commands see, the source tree is
+  byte-identical afterwards, a same-size edit is still detected, `--apply` carries edits and
+  deletions back, `ORBIT_EPHEMERAL=1` does the same as the flag, and a missing source refuses
+  to run rather than editing the wrong tree.
+- **60 MCP checks**: `orbit-mcp list` and `call`, the JSON-RPC body the upstream really
+  receives, a bearer key injected by the gateway and never visible to the client, an
+  unconfigured server refused before any upstream call, and every MCP call appearing in the
+  ledger as `mcp:<server>/<tool>`.
+- **93 audit checks**: a real gateway and mock provider produce a ledger whose chain
+  `orbitd-audit verify` accepts; changing one digit or deleting a line is reported at the
+  line it happened; the chain continues across a gateway restart; `summary` totals match;
+  CSV export has a stable column order; and `seal` catches the tail truncation a chain cannot.
+- **36 console API tests** and **20 console launcher tests**: the API's auth split (data
+  needs the token, the page shell does not, 401 before 404), id and static-path traversal
+  refusal, the two writes only, no provider key in the crate, and — with a stub container
+  runtime — the launcher's argv: state and workspace mounts, `ORBIT_HOME=/state`, and no key
+  in the agent's command line or environment.
+- **45 UI wire assertions** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
+  `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
+  poll, and a 401 returning to the token form.
+- Plus three Rust integration tests (`cargo test --test concurrency`): two sessions in one
+  process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
+  (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
+  has exactly one owner.
+
+Every one of those suites is wired into `make check`; none is a side script someone has to
+remember. The Rust tests are run by the same target (`session`, `console`, `mcp`, `audit`), so a
+change that breaks one fails the loop.
+
+The offline suite never calls a model. For that there is `make smoke-model`: one small
+self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
+It skips unless `ORBIT_API_KEY` and `ORBIT_MODEL` are set, so CI and the local loop stay
+key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`
+(2 turns, $0, `hello.txt` written, record done with a finish time).
+
+The container is verified two ways: by the `release` workflow on a tag (green on `v0.9.0` — it
+builds the musl binaries, runs `version` and `doctor`, runs an offline session, and checks
+that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
+with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
+session through the gateway, and the hardened flag set.
+
