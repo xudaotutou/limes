@@ -3,7 +3,8 @@
 # numbers it appends to $LIMES_AUDIT_FILE are the authoritative record of what was spent.
 # These checks are about that file: one line per forwarded model call, in both provider
 # shapes, correct fields, no line for a discovery or a health check, failure lines with the
-# provider's status and error, and no interleaving under concurrent requests.
+# provider's status and error, and no interleaving under concurrent requests. The line's
+# exact field order, hash chain and optional `owner` are unit-tested in gateway/gateway.mbtx.
 #
 # Everything runs on loopback against mock providers: no key, no network, no container.
 set -eu
@@ -37,7 +38,6 @@ GW_BROKEN_PORT=${15}
 GW_DOWN_PORT=${16}
 MOCK_OWNER_PORT=${17}
 GW_OWNER_PORT=${18}
-GW_OWNER_FAIL_PORT=${19}
 MOCK_STRICT_PORT=${20}
 GW_STRICT_PORT=${21}
 
@@ -149,24 +149,17 @@ check "completion tokens are recorded" "30" "$(field "$LEDGER" 0 .output_tokens)
 check "cached tokens come from prompt_tokens_details" "7" "$(field "$LEDGER" 0 .cached_tokens)"
 check "status is the upstream status" "200" "$(field "$LEDGER" 0 .status)"
 check "a provider that reports no cost leaves cost_usd null" "null" "$(field "$LEDGER" 0 .cost_usd)"
-# The eight usage fields plus the two chain fields (`prev`, `hash`) is ten. `LIMES_LEDGER_OWNER`
-# is optional, so this no-owner gateway must still write ten fields; a gateway started WITH an
-# owner adds exactly one (`owner`, between `model` and `input_tokens`) and writes eleven (see
-# the LIMES_LEDGER_OWNER section below). Order and exact bytes are part of the format because
-# the hash covers them; `tests/audit_tests.sh` re-derives it.
-check "a success line has exactly the documented fields" \
-  "10" "$(field "$LEDGER" 0 'keys | length')"
-check "a line written without LIMES_LEDGER_OWNER has no owner field" \
-  "false" "$(field "$LEDGER" 0 'has("owner")')"
+# The success line's fields, their order and their exact bytes are unit-tested in
+# gateway/gateway.mbtx (and tests/audit_tests.sh re-derives the hash from the bytes written
+# here); what this section proves is that a forwarded call reaches the file on disk.
 check "the line carries a unix-seconds timestamp" "true" \
   "$(field "$LEDGER" 0 '(.ts | type == "number") and (.ts > 1700000000) and (.ts < 4102444800)')"
 check "the line carries a non-negative duration" "true" \
   "$(field "$LEDGER" 0 '(.duration_ms | type == "number") and .duration_ms >= 0')"
 
-# ---- LIMES_LEDGER_OWNER adds one attribution field in a fixed position ----------------
-# The contract: `owner` is optional and sits between `model` and `input_tokens`; when the
-# variable is empty the field is omitted and the line keeps the ten-field shape above. Field
-# position matters because the chain hashes the line text, not a reparse of it.
+# ---- LIMES_LEDGER_OWNER adds one attribution field ------------------------------------
+# The field's position and exact bytes are unit-tested in gateway/gateway.mbtx; here the
+# point is that the configured owner reaches the file this gateway actually writes.
 cat > "$TMP/replies-owner.jsonl" <<'MOCK'
 {"action":"done","summary":"owner"}
 MOCK
@@ -175,24 +168,8 @@ LEDGER_OWNER=$TMP/owner.jsonl
 start_gateway $GW_OWNER_PORT "http://127.0.0.1:$MOCK_OWNER_PORT/v1" "$LEDGER_OWNER" \
   LIMES_LEDGER_OWNER=alice
 request POST $GW_OWNER_PORT /v1/chat/completions "$body" > /dev/null
-check "an owner-configured gateway still forwards with 200" "200" "$(status)"
 check "an owner-configured gateway appends one line" "1" "$(line_count "$LEDGER_OWNER")"
-# Ten fields without an owner + one `owner` field = eleven.
-check "an owner line has exactly one more field" "11" "$(field "$LEDGER_OWNER" 0 'keys | length')"
 check "the line carries the configured owner" '"alice"' "$(field "$LEDGER_OWNER" 0 .owner)"
-check "the owner is the third field, after model" "true" \
-  "$(field "$LEDGER_OWNER" 0 'keys_unsorted == ["ts","model","owner","input_tokens","output_tokens","cached_tokens","cost_usd","status","duration_ms","prev","hash"]')"
-# A failure is attributed too: the owner is about who caused the call, not whether it worked.
-start_gateway $GW_OWNER_FAIL_PORT "http://127.0.0.1:1/v1" "$TMP/owner-fail.jsonl" \
-  LIMES_LEDGER_OWNER=alice
-request POST $GW_OWNER_FAIL_PORT /v1/chat/completions "$body" > /dev/null
-check "an owner-attributed failure appends one line" "1" "$(line_count "$TMP/owner-fail.jsonl")"
-check "a failure line carries the owner too" '"alice"' \
-  "$(field "$TMP/owner-fail.jsonl" 0 .owner)"
-# The failure line carries the extra `error` field the success line does not, so it is
-# twelve fields with an owner (eleven without the owner).
-check "a failure owner line has twelve fields" "12" \
-  "$(field "$TMP/owner-fail.jsonl" 0 'keys | length')"
 
 # ---- a discovery or a health check spends nothing, so it is not ledgered -------------
 LEDGER_QUIET=$TMP/quiet.jsonl

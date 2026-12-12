@@ -27,7 +27,7 @@ PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 CONSOLE_TARGET ?= $(HOME)/.cache/limes/target-console
 CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/limes/target-console-musl
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test
 
 all: kernel
 
@@ -57,6 +57,23 @@ bindings:
 		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-plan
 	@sh scripts/gen-abi-shim.sh
 
+# The MoonBit side is three artifacts: the root `moon.work` workspace contains the kernel
+# (the wasm component); `ui/` is its own js-target module and `gateway/gateway.mbtx` is a
+# standalone single-file package, so neither is a workspace member. `moon check` at the root
+# covers the kernel; the UI and gateway are checked by their own targets below.
+# `--deny-warn` is NOT usable yet: the vendored kernel/async-core async runtime still carries
+# upstream deprecation warnings, so `-d` would fail on code we do not own. First-party
+# packages are warning-free; the generated ones declare their own warning list.
+moon-check:
+	$(MOON) check
+
+# All three MoonBit test sets: the kernel workspace (default wasm target), the UI module
+# (js target, needs node), and the standalone gateway (native target, needs a C toolchain).
+moon-test:
+	$(MOON) test
+	$(MOON) test gateway/gateway.mbtx --target native
+	cd ui && $(MOON) test --target js
+
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
 # The suites inside `check` verify each other's files with each other's binaries: the exec
@@ -64,6 +81,10 @@ bindings:
 # them, instead of hoping an earlier step did.
 check: kernel gateway audit mcp
 	@if [ ! -x host/target/release/limes ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
+	# The MoonBit toolchain first: a broken workspace should be the first failure the loop
+	# reports, not something discovered after a minute of shell suites.
+	@$(MAKE) --no-print-directory moon-check
+	@$(MAKE) --no-print-directory moon-test
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh

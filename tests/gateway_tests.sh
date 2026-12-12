@@ -1,8 +1,9 @@
 #!/bin/sh
 # The credential gateway: the sandbox holds no key, a sidecar does, and the agent talks to
-# 127.0.0.1. These checks are about what the gateway adds (credential, version header, tags)
-# and what it must not change (status codes, bodies, paths) -- plus the agent's own keyless
-# mode, which is what makes the whole arrangement possible.
+# 127.0.0.1. These are end-to-end checks against a mock provider: what the gateway forwards
+# and what it must not change (status codes, bodies) -- plus the agent's own keyless mode,
+# which is what makes the whole arrangement possible. The pure decisions (config, auth
+# headers, tags, routes) are unit-tested in gateway/gateway.mbtx.
 #
 # Everything runs on loopback against a mock provider: no key, no network, no container.
 set -eu
@@ -113,18 +114,6 @@ print("" if value is None else value)
 PY
 }
 
-record_tags() {
-  python3 - "$RECORDS/$UPSTREAM_PORT.last_request" <<'PY'
-import json, sys
-try:
-    rec = json.load(open(sys.argv[1], encoding="utf-8"))
-    tags = json.loads(rec.get("body") or "{}").get("tags") or []
-    print(",".join(tags))
-except Exception:
-    print("")
-PY
-}
-
 body='{"model":"m","messages":[{"role":"user","content":"hi"}]}'
 
 # ---- the gateway is a credential, not a policy engine --------------------------------
@@ -140,24 +129,8 @@ esac
 
 request POST $(($BASE + 2)) /v1/chat/completions "$body" > /dev/null
 check "a chat completion is forwarded with 200" "200" "$(status)"
-check "the provider receives the OpenAI route" "/v1/chat/completions" "$(record path)"
 check "the key is added by the gateway" "Bearer sk-test-secret" "$(record authorization)"
 check "the body arrives unchanged when no tags are configured" "$body" "$(record body)"
-stop_gateway
-
-# ---- tags are added once, for the style that carries them in the body -----------------
-start_gateway $(($BASE + 3)) "http://127.0.0.1:$(($BASE + 1))/v1" LIMES_API_TAGS="user=abc,team=limes"
-request POST $(($BASE + 3)) /v1/chat/completions "$body" > /dev/null
-check "tags are injected into the body" "user=abc,team=limes" "$(record_tags)"
-stop_gateway
-
-# ---- the Anthropic shape gets its own headers, and its body untouched ----------------
-start_gateway $(($BASE + 4)) "http://127.0.0.1:$(($BASE + 1))/v1" LIMES_API_STYLE=anthropic
-anthropic_body='{"model":"claude","max_tokens":10,"messages":[]}'
-request POST $(($BASE + 4)) /v1/messages "$anthropic_body" > /dev/null
-check "the Anthropic style sends x-api-key" "sk-test-secret" "$(record x_api_key)"
-check "the Anthropic style sends a version header" "2023-06-01" "$(record anthropic_version)"
-check "the Anthropic body is not rewritten" "$anthropic_body" "$(record body)"
 stop_gateway
 
 # ---- an upstream error is the provider's, not the gateway's --------------------------
@@ -177,7 +150,6 @@ case $models in
   *mock-model*) ok "GET /v1/models is forwarded" ;;
   *) bad "models were not forwarded: $models" ;;
 esac
-check "the models call carried the credential" "Bearer sk-test-secret" "$(record authorization)"
 stop_gateway
 
 # ---- an unreachable provider is a 502 with no credential in it -----------------------
@@ -189,12 +161,6 @@ case $out in
   *unreachable*) ok "the 502 says the upstream is unreachable, without the key" ;;
   *) bad "unexpected 502 body: $out" ;;
 esac
-stop_gateway
-
-# ---- anything else is refused ---------------------------------------------------------
-start_gateway $(($BASE + 8)) "http://127.0.0.1:$(($BASE + 1))/v1"
-request POST $(($BASE + 8)) /admin "$body" > /dev/null
-check "an unknown path is a 404" "404" "$(status)"
 stop_gateway
 
 # ---- no key at all: the gateway refuses to start, and says nothing secret -------------

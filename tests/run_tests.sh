@@ -55,8 +55,11 @@ case $(k version) in
 esac
 
 # ---- typed action compilation --------------------------------------------------------
+# The action matrix, the clamps, every rejection and the escaping are unit-tested against
+# the pure protocol in kernel/src/protocol_test.mbt. What stays here is the host's
+# `limes kernel step` wiring: one of each wire shape crosses the component ABI.
 out=$(step 1 100 1000 '{"action":"exec","shell":"ls -la","timeout_s":30}')
-check "exec compiles" "exec" "$(printf '%s' "$out" | jq -r .action)"
+check "exec compiles through the host" "exec" "$(printf '%s' "$out" | jq -r .action)"
 check "exec keeps timeout" "30" "$(printf '%s' "$out" | jq -r .timeout_s)"
 check "no memory hint on a small context" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
 
@@ -64,87 +67,26 @@ check "no memory hint on a small context" "null" "$(printf '%s' "$out" | jq -r '
 # because what to remember is the model's decision, made by editing the transcript.
 out=$(step 9 950 1000 '{"action":"exec","shell":"echo hi"}')
 check "a full context does not trigger harness pruning" "null" "$(printf '%s' "$out" | jq -r '.memory // null')"
-check "missing timeout defaults" "120" "$(printf '%s' "$out" | jq -r .timeout_s)"
 
-out=$(step 1 1 10 '{"action":"exec","shell":"x","timeout_s":999999}')
-check "timeout is clamped to the maximum" "86400" "$(printf '%s' "$out" | jq -r .timeout_s)"
-
-out=$(step 1 1 10 'Sure, I will run ls now.')
-check "prose reply is rejected, not guessed at" "retry" "$(printf '%s' "$out" | jq -r .action)"
-check "rejection is typed" "not-json" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-out=$(step 1 1 10 '{"action":"exec","shell":""}')
-check "empty shell is rejected" "empty-shell" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-out=$(step 1 1 10 '{"action":"exec"}')
-check "missing shell is rejected" "missing-shell" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-out=$(step 1 1 10 '{"action":"done","summary":"finished"}')
-check "done compiles" "done" "$(printf '%s' "$out" | jq -r .action)"
-
-# ---- the batch form: several commands in one turn -----------------------------------
+# The batch form: several commands in one turn, and the one thing the batch form drops.
 batch='{"action":"exec","commands":[{"shell":"echo a","timeout_s":5},{"shell":"echo b","timeout_s":500000}]}'
 out=$(step 1 10 1000 "$batch")
-check "a batch compiles" "2" "$(printf '%s' "$out" | jq -r '.commands | length')"
-check "batch keeps the first timeout" "5" "$(printf '%s' "$out" | jq -r '.commands[0].timeout_s')"
-check "batch clamps every timeout" "86400" "$(printf '%s' "$out" | jq -r '.commands[1].timeout_s')"
-
-out=$(step 1 10 1000 '{"action":"exec","commands":[]}')
-check "an empty batch is rejected" "empty-batch" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-many='{"action":"exec","commands":[{"shell":"a"},{"shell":"b"},{"shell":"c"},{"shell":"d"},{"shell":"e"},{"shell":"f"},{"shell":"g"},{"shell":"h"},{"shell":"i"}]}'
-out=$(step 1 10 1000 "$many")
-check "more than eight commands is rejected" "too-many-commands" \
-  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a"},{"timeout_s":5}]}')
-check "a command without a shell is rejected" "missing-shell" \
-  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-
-# ---- background jobs and the job action ---------------------------------------------
-# `background: true` is sugared into the canonical task spawn, so the guest sees one action.
-out=$(step 1 10 1000 '{"action":"exec","shell":"cargo build","background":true,"timeout_s":600}')
-check "a single exec with background becomes a task" "task" "$(printf '%s' "$out" | jq -r .action)"
-check "the sugared task is a shell task" "shell" "$(printf '%s' "$out" | jq -r .kind)"
-check "the sugared task keeps the command" "cargo build" "$(printf '%s' "$out" | jq -r .spec)"
-check "the sugared task keeps the timeout" "600" "$(printf '%s' "$out" | jq -r .timeout_s)"
-
-out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","background":true},{"shell":"b","background":true}]}')
-check "every command in a background batch carries the flag" "true,true" \
-  "$(printf '%s' "$out" | jq -r '[.commands[].background] | join(",")')"
-
-out=$(step 1 10 1000 '{"action":"exec","shell":"make","stop_on":"error:","timeout_s":600}')
-check "a stop_on pattern compiles" "error:" "$(printf '%s' "$out" | jq -r .stop_on)"
-out=$(step 1 10 1000 '{"action":"exec","shell":"make","stop_on":"","timeout_s":600}')
-check "an empty stop_on is dropped" "null" "$(printf '%s' "$out" | jq -r '.stop_on // null')"
-long=$(printf 'x%.0s' $(seq 1 300))
-out=$(step 1 10 1000 "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":\"$long\"}")
-check "an over-long stop_on is rejected" "stop-on-too-long" \
-  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+check "a batch compiles through the host" "2" "$(printf '%s' "$out" | jq -r '.commands | length')"
+check "a batch clamps every timeout" "86400" "$(printf '%s' "$out" | jq -r '.commands[1].timeout_s')"
 out=$(step 1 10 1000 '{"action":"exec","commands":[{"shell":"a","stop_on":"x"}]}')
 check "a batch does not carry stop_on" "null" "$(printf '%s' "$out" | jq -r '.commands[0].stop_on // null')"
 
-out=$(step 1 10 1000 '{"action":"job","op":"poll","id":3}')
-check "a job poll compiles" "3" "$(printf '%s' "$out" | jq -r .id)"
-check "a job poll names its op" "poll" "$(printf '%s' "$out" | jq -r .op)"
-out=$(step 1 10 1000 '{"action":"job","op":"wait","id":3,"timeout_s":999999}')
-check "a job wait clamps its timeout" "86400" "$(printf '%s' "$out" | jq -r .timeout_s)"
-out=$(step 1 10 1000 '{"action":"job","op":"all"}')
-check "a job listing needs no id" "null" "$(printf '%s' "$out" | jq -r '.id // null')"
-out=$(step 1 10 1000 '{"action":"job","op":"explode","id":1}')
-check "an unknown job op is rejected" "bad-op" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
-out=$(step 1 10 1000 '{"action":"job","op":"poll"}')
-check "a job poll without an id is rejected" "missing-task-id" \
-  "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
+# `background: true` is sugared into the canonical task spawn, so the guest sees one action.
+out=$(step 1 10 1000 '{"action":"exec","shell":"cargo build","background":true,"timeout_s":600}')
+check "a single exec with background becomes a task" "task" "$(printf '%s' "$out" | jq -r .action)"
+check "the sugared task keeps the command" "cargo build" "$(printf '%s' "$out" | jq -r .spec)"
 
-# ---- the typed boundary survives awkward bytes ---------------------------------------
-quote_reply=$(jq -nc --arg sh "echo \"it's fine\" > q.txt" '{action: "exec", shell: $sh, timeout_s: 5}')
-out=$(step 7 10 1000 "$quote_reply")
-check "quotes in a shell survive the component ABI" "exec" "$(printf '%s' "$out" | jq -r .action)"
-check "the shell came back byte for byte" "echo \"it's fine\" > q.txt" \
-  "$(printf '%s' "$out" | jq -r .shell)"
-out=$(step 7 10 1000 '{"action":"done","summary":"写入了中文文件"}')
-check "utf-8 crosses the boundary intact" "写入了中文文件" "$(printf '%s' "$out" | jq -r .summary)"
+# The completion envelope and the typed rejection envelope cross the same boundary.
+out=$(step 1 1 10 '{"action":"done","summary":"finished"}')
+check "done compiles through the host" "done" "$(printf '%s' "$out" | jq -r .action)"
+out=$(step 1 1 10 'Sure, I will run ls now.')
+check "prose reply is rejected, not guessed at" "retry" "$(printf '%s' "$out" | jq -r .action)"
+check "rejection is typed" "not-json" "$(printf '%s' "$out" | jq -r .reason | cut -d: -f1)"
 
 # ---- the full loop against a scripted model ------------------------------------------
 work=$TMP/work && mkdir -p "$work"

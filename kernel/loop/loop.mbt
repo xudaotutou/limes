@@ -22,117 +22,8 @@ pub(all) struct Profile {
   checkpoint_every : Int
 }
 
-/// Append one provider-neutral message.
-fn message(role : String, content : String) -> Json {
-  let m : Map[String, Json] = Map::Map([])
-  m.set("role", Json::string(role))
-  m.set("content", Json::string(content))
-  Json::object(m)
-}
-
-fn messages_json(msgs : Array[Json]) -> String {
-  Json::array(msgs).stringify()
-}
-
-fn parse_messages(s : String) -> Array[Json] {
-  if s.length() == 0 {
-    return []
-  }
-  let parsed = try {
-    @json.parse(s)
-  } catch {
-    _ => return []
-  }
-  if parsed is Array(a) {
-    a
-  } else {
-    []
-  }
-}
-
-/// Parse a transcript, distinguishing "nothing usable" (missing or malformed) from "an
-/// empty array", which is a deliberate clear and must be honoured.
-fn parse_messages_opt(s : String) -> Array[Json]? {
-  if s.length() == 0 {
-    return None
-  }
-  let parsed = try {
-    @json.parse(s)
-  } catch {
-    _ => return None
-  }
-  if parsed is Array(a) {
-    Some(a)
-  } else {
-    None
-  }
-}
-
-fn field(j : Json, key : String) -> Json? {
-  if j is Object(obj) {
-    obj.get(key)
-  } else {
-    None
-  }
-}
-
-fn string_field(j : Json, key : String) -> String? {
-  match field(j, key) {
-    Some(v) => if v is String(s) { Some(s) } else { None }
-    None => None
-  }
-}
-
-fn bool_field(j : Json, key : String) -> Bool? {
-  match field(j, key) {
-    Some(v) =>
-      if v is True {
-        Some(true)
-      } else if v is False {
-        Some(false)
-      } else {
-        None
-      }
-    None => None
-  }
-}
-
-fn int_field(j : Json, key : String) -> Int? {
-  match field(j, key) {
-    Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
-    None => None
-  }
-}
-
-/// The kernel's advice on how much history to keep, if it gave any.
-fn keep_field(j : Json) -> Int {
-  match field(j, "memory") {
-    Some(mem) =>
-      match int_field(mem, "keep") {
-        Some(k) => k
-        None => 0
-      }
-    None => 0
-  }
-}
-
-/// Keep the system message and the most recent `keep` messages: the guest's own memory
-/// policy, applied because the kernel read the meter, not because a timer fired.
-fn trim(msgs : Array[Json], keep : Int) -> Array[Json] {
-  if keep <= 0 || msgs.length() <= keep + 1 {
-    return msgs
-  }
-  let out : Array[Json] = []
-  out.push(msgs[0])
-  let start = msgs.length() - keep
-  for i in start..<msgs.length() {
-    out.push(msgs[i])
-  }
-  out
-}
-
 fn persist(msgs : Array[Json]) -> Result[Unit, String] {
-  @memory.write(messages_json(msgs))
+  @memory.write(@protocol.messages_json(msgs))
 }
 
 /// Lines a person wrote while the run was going. The guest is single-threaded and the
@@ -144,7 +35,7 @@ fn drain_human(msgs : Array[Json]) -> Int {
   let mut taken = 0
   while human_queue.length() > 0 {
     let line = human_queue.remove(0)
-    msgs.push(message("user", "[human] " + line))
+    msgs.push(@protocol.message("user", "[human] " + line))
     taken = taken + 1
   }
   taken
@@ -154,12 +45,12 @@ fn drain_human(msgs : Array[Json]) -> Int {
 /// runtime description goes back in: without it the model no longer knows how this
 /// harness works, which is a worse outcome than "clearing did not fully clear".
 fn adopt(current : Array[Json], profile : Profile) -> (Array[Json], Bool) {
-  match parse_messages_opt(@memory.read()) {
+  match @protocol.parse_messages_opt(@memory.read()) {
     None => (current, false)
     Some(a) =>
       if a.length() == 0 {
         let fresh : Array[Json] = []
-        fresh.push(message("system", system_prompt(profile)))
+        fresh.push(@protocol.message("system", system_prompt(profile)))
         (fresh, true)
       } else {
         (a, false)
@@ -188,14 +79,14 @@ pub async fn run(
   profile : Profile,
 ) -> Result[String, String] {
   let cfg = @config.current()
-  let max_turns = cfg.max_turns.to_int()
-  let ctx_limit = cfg.context_limit.to_int()
-  let max_cost_micros = cfg.max_cost_micros.to_int64()
-  let mut msgs = parse_messages(@memory.read())
+  let max_turns = cfg.max_turns.reinterpret_as_int()
+  let ctx_limit = cfg.context_limit.reinterpret_as_int()
+  let max_cost_micros = cfg.max_cost_micros.reinterpret_as_int64()
+  let mut msgs = @protocol.parse_messages(@memory.read())
   if msgs.length() == 0 {
-    msgs.push(message("system", system_prompt(profile)))
+    msgs.push(@protocol.message("system", system_prompt(profile)))
   }
-  msgs.push(message("user", task))
+  msgs.push(@protocol.message("user", task))
 
   match persist(msgs) {
     Ok(_) => ()
@@ -223,18 +114,18 @@ pub async fn run(
     // the file with a shell command, and those edits must be what it sees next turn.
     let (adopted, cleared) = adopt(msgs, profile)
     msgs = adopted
-    let from_human = drain_human(msgs)
+    let _ = drain_human(msgs)
     let mut cleared_note = ""
     if cleared {
       cleared_note = "[harness] your transcript was empty, so the runtime description was re-added at the top.\n"
     }
-    let payload = messages_json(msgs)
+    let payload = @protocol.messages_json(msgs)
     let reply = match @llm.complete(payload) {
       Ok(r) => r
       Err(e) =>
         if e.has_prefix("truncated:") || e.has_prefix("tool-call:") {
           // The model's answer was unusable, but that is information it can act on.
-          msgs.push(message("user", "[harness] " + e))
+          msgs.push(@protocol.message("user", "[harness] " + e))
           match persist(msgs) {
             Ok(_) => ()
             Err(err) => return Err("could not persist the transcript: " + err)
@@ -242,9 +133,9 @@ pub async fn run(
           continue
         } else if e.has_prefix("context-overflow:") && !trimmed_once {
           trimmed_once = true
-          msgs = trim(msgs, 8)
+          msgs = @protocol.trim(msgs, 8)
           msgs.push(
-            message(
+            @protocol.message(
               "user",
               "[harness] the context was too long for this model; the oldest messages were dropped. Continue from here.",
             ),
@@ -261,7 +152,7 @@ pub async fn run(
     // The meter is the host's accounting of what this run has really spent. The guest
     // reads it and decides; the host never tells it what to do about the number.
     let spent = @meter.current()
-    if max_cost_micros > 0 && spent.cost_micros.to_int64() >= max_cost_micros {
+    if max_cost_micros > 0 && spent.cost_micros.reinterpret_as_int64() >= max_cost_micros {
       return Err(
         "stopped: spend reached the budget (" + spent.cost_micros.to_string() + " micros)",
       )
@@ -281,7 +172,7 @@ pub async fn run(
       _ => return Err("the kernel returned an action that is not JSON")
     }
     let action = parsed_action
-    let kind = match string_field(action, "action") {
+    let kind = match @protocol.string_field(action, "action") {
       Some(k) => k
       None => return Err("the kernel returned an action with no kind")
     }
@@ -295,7 +186,7 @@ pub async fn run(
         }
         continue
       }
-      let summary = match string_field(action, "summary") {
+      let summary = match @protocol.string_field(action, "summary") {
         Some(s) => s
         None => ""
       }
@@ -310,8 +201,8 @@ pub async fn run(
     // shell command, and its edit must not be overwritten by our in-memory copy.
     let mut note = ""
     if kind == "task" {
-      msgs.push(message("assistant", reply))
-      let op = match string_field(action, "op") {
+      msgs.push(@protocol.message("assistant", reply))
+      let op = match @protocol.string_field(action, "op") {
         Some(o) => o
         None => ""
       }
@@ -327,7 +218,7 @@ pub async fn run(
           text
         }
       } else if op == "spawn" {
-        let kind_text = match string_field(action, "kind") {
+        let kind_text = match @protocol.string_field(action, "kind") {
           Some(k) => k
           None => "shell"
         }
@@ -341,14 +232,14 @@ pub async fn run(
           "[harness] task kind must be shell or agent, got: " + kind_text
         }
       } else {
-        let id = match int_field(action, "id") {
+        let id = match @protocol.int_field(action, "id") {
           Some(i) => i
           None => -1
         }
         if id < 0 {
           "[harness] a task reply needs an integer id"
         } else if op == "wait" {
-          let timeout_s = match int_field(action, "timeout_s") {
+          let timeout_s = match @protocol.int_field(action, "timeout_s") {
             Some(t) => t
             None => 120
           }
@@ -371,13 +262,13 @@ pub async fn run(
         }
       }
     } else if kind == "exec" {
-      msgs.push(message("assistant", reply))
+      msgs.push(@protocol.message("assistant", reply))
       match persist(msgs) {
         Ok(_) => ()
         Err(e) => return Err("could not persist the transcript: " + e)
       }
       // Batch form: run them together and put every result in one turn.
-      let batch = field(action, "commands")
+      let batch = @protocol.field(action, "commands")
       if batch is Some(v) {
         match v {
           Array(list) => {
@@ -385,17 +276,17 @@ pub async fn run(
             let backgrounds : Array[Bool] = []
             let shells : Array[String] = []
             for item in list {
-              let shell = match string_field(item, "shell") {
+              let shell = match @protocol.string_field(item, "shell") {
                 Some(x) => x
                 None => ""
               }
-              let timeout_s = match int_field(item, "timeout_s") {
+              let timeout_s = match @protocol.int_field(item, "timeout_s") {
                 Some(t) => t
                 None => 120
               }
               commands.push({ shell: shell, timeout_s: timeout_s.reinterpret_as_uint() })
               shells.push(shell)
-              backgrounds.push(bool_field(item, "background") == Some(true))
+              backgrounds.push(@protocol.bool_field(item, "background") == Some(true))
             }
             let any_bg = backgrounds.contains(true)
             let any_fg = backgrounds.contains(false)
@@ -430,15 +321,15 @@ pub async fn run(
           _ => note = "[harness] malformed batch; one command per turn"
         }
       } else {
-        let shell = match string_field(action, "shell") {
+        let shell = match @protocol.string_field(action, "shell") {
           Some(s) => s
           None => return Err("the kernel returned an exec action with no shell")
         }
-        let timeout_s = match int_field(action, "timeout_s") {
+        let timeout_s = match @protocol.int_field(action, "timeout_s") {
           Some(t) => t
           None => 120
         }
-        let stop_on = match string_field(action, "stop_on") {
+        let stop_on = match @protocol.string_field(action, "stop_on") {
           Some(pattern) => pattern
           None => ""
         }
@@ -461,7 +352,7 @@ pub async fn run(
         }
       }
     } else {
-      let reason = match string_field(action, "reason") {
+      let reason = match @protocol.string_field(action, "reason") {
         Some(r) => r
         None => "rejected"
       }
@@ -480,36 +371,13 @@ pub async fn run(
     if profile.checkpoint_every > 0 && turn % profile.checkpoint_every == 0 {
       checkpoint = "\n[" + profile.name + "] checkpoint: say which step you are on and what the next one is, if that is still useful.\n"
     }
-    msgs.push(message("user", cleared_note + note + "\n" + footer + checkpoint))
+    msgs.push(@protocol.message("user", cleared_note + note + "\n" + footer + checkpoint))
     match persist(msgs) {
       Ok(_) => ()
       Err(e) => return Err("could not persist the transcript: " + e)
     }
   }
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
-}
-
-/// Format a token count the way a human skims it: 18.4k, 1.2M.
-fn human_tokens(n : Int) -> String {
-  if n >= 1000000 {
-    (n / 1000000).to_string() + "." + ((n / 100000) % 10).to_string() + "M"
-  } else if n >= 1000 {
-    (n / 1000).to_string() + "." + ((n / 100) % 10).to_string() + "k"
-  } else {
-    n.to_string()
-  }
-}
-
-/// Wall time as m/s or h/m, so the model can tell "this took a while" at a glance.
-fn human_duration(ms : Int64) -> String {
-  let secs = (ms / 1000L).to_int()
-  if secs >= 3600 {
-    (secs / 3600).to_string() + "h" + ((secs % 3600) / 60).to_string() + "m"
-  } else if secs >= 60 {
-    (secs / 60).to_string() + "m" + (secs % 60).to_string() + "s"
-  } else {
-    secs.to_string() + "s"
-  }
 }
 
 /// The one-line status footer: what the model has spent and where it stands.
@@ -525,7 +393,7 @@ fn status_line(
 ) -> String {
   let in_tokens = usage.input_tokens.to_int()
   let out_tokens = usage.output_tokens.to_int()
-  let cost = usage.cost_micros.to_int64().to_double() / 1000000.0
+  let cost = usage.cost_micros.reinterpret_as_int64().to_double() / 1000000.0
   let cost_text = if cost >= 0.01 {
     cost.to_string()
   } else {
@@ -533,10 +401,10 @@ fn status_line(
   }
   let mut line = "[turn " + turn.to_string()
   line = line + " | " + msgs.length().to_string() + " msgs"
-  line = line + " | ctx " + human_tokens(ctx_tokens) + "/" + human_tokens(ctx_limit)
-  line = line + " | " + human_tokens(in_tokens) + " in / " + human_tokens(out_tokens) + " out"
+  line = line + " | ctx " + @protocol.human_tokens(ctx_tokens) + "/" + @protocol.human_tokens(ctx_limit)
+  line = line + " | " + @protocol.human_tokens(in_tokens) + " in / " + @protocol.human_tokens(out_tokens) + " out"
   line = line + " | $" + cost_text
-  line = line + " | " + human_duration(usage.elapsed_ms.to_int64()) + "]"
+  line = line + " | " + @protocol.human_duration(usage.elapsed_ms.reinterpret_as_int64()) + "]"
   line
 }
 
@@ -556,19 +424,19 @@ fn task_state_text(state : @tasks.TaskState) -> String {
 
 /// Start background work from a task reply, and return the line the model reads.
 async fn spawn_task(action : Json, kind_text : String) -> String {
-  let spec = match string_field(action, "spec") {
+  let spec = match @protocol.string_field(action, "spec") {
     Some(v) => v
     None => ""
   }
-  let timeout_s = match int_field(action, "timeout_s") {
+  let timeout_s = match @protocol.int_field(action, "timeout_s") {
     Some(t) => Some(t.reinterpret_as_uint())
     None => None
   }
-  let workdir = match string_field(action, "workdir") {
+  let workdir = match @protocol.string_field(action, "workdir") {
     Some(w) => Some(w)
     None => None
   }
-  let harness = match string_field(action, "harness") {
+  let harness = match @protocol.string_field(action, "harness") {
     Some(h) => if h.length() == 0 { None } else { Some(h) }
     None => None
   }
@@ -603,22 +471,22 @@ async fn spawn_task(action : Json, kind_text : String) -> String {
 /// The (name, hint) pairs the prompt renders; keeps the prompt library free of the
 /// interface package.
 fn harness_pairs(offered : Array[@config.Harness]) -> Array[(String, String)] {
-  let pairs : Array[(String, String)] = []
+  let names : Array[String] = []
+  let hints : Array[String] = []
   for h in offered {
-    pairs.push((h.name, h.hint))
+    names.push(h.name)
+    hints.push(h.hint)
   }
-  pairs
+  @protocol.harness_pairs(names, hints)
 }
 
+/// The offered harness names, comma-joined for the message that lists them.
 fn harness_names(offered : Array[@config.Harness]) -> String {
-  let mut names = ""
-  for i in 0..<offered.length() {
-    if i > 0 {
-      names = names + ", "
-    }
-    names = names + offered[i].name
+  let names : Array[String] = []
+  for h in offered {
+    names.push(h.name)
   }
-  names
+  @protocol.harness_names(names)
 }
 
 fn task_kind_of(text : String) -> @tasks.TaskKind {

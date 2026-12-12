@@ -36,6 +36,36 @@ the operating system picks (`tests/ports.sh`), so they can run in parallel with 
 `make host-agent TASK="..." WORKDIR=...` builds the host and runs one session against a real
 model; `make run-hardened` does the same inside the two hardened containers.
 
+## MoonBit workspace and tests
+
+The MoonBit side is three artifacts. The root `moon.work` workspace contains the **kernel**
+(the wasm component). `ui/` is its own js-target module and `gateway/gateway.mbtx` is a
+standalone single-file package, so neither is a workspace member: each has its own commands.
+
+```bash
+make moon-check   # moon check at the root (the kernel, default wasm target)
+make moon-test    # the kernel, the UI's js tests (node) and the gateway's native tests
+make ui-check     # cd ui && moon check --target js (the UI module)
+make gateway      # the static gateway binary (tests are not in the release build)
+```
+
+MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
+`*_wbtest.mbt` (whitebox: its private members). `make check` runs `make moon-check` and
+`make moon-test` before the shell suites, so a workspace or toolchain failure is the first
+thing the loop reports. `moon check --deny-warn` is not wired yet: the vendored
+`kernel/async-core` runtime still carries upstream deprecation warnings, so `-d` would fail on
+code that is not ours to fix; first-party packages are warning-free.
+
+A fresh checkout needs network once for the UI's pre-1.0 mooncakes dependencies: `moon test`
+under `ui/` fetches them on first use, and CI warms the registry with `( cd ui && moon update )`
+before `make moon-test`. The kernel and gateway sets resolve from the committed lockfile/cache
+and stay offline.
+
+`moon` writes build output to the project root's `_build/` (and to each module's `_build/` for
+standalone files), so two runs in one checkout can collide: pass `--target-dir <dir>`
+(e.g. `moon test --target-dir /tmp/limes-moon`) to keep a scratch run out of the tree's
+`_build/`.
+
 ## Layout
 
 ```
