@@ -135,7 +135,7 @@ are the design:
   second capability.
 
 The pure kernel component still exists as a **test fixture**
-(`tests/fixtures/limes-kernel.component.wasm`): it is how the project keeps a working
+(`build/fixtures/limes-kernel.component.wasm`): it is how the project keeps a working
 example of "MoonBit produces a component with zero imports that stock wasmtime can run",
 which is the measurement ADR 0001 rests on. It is not in the image.
 
@@ -295,7 +295,7 @@ re-states its position every third turn).
 
 Which harness approaches a subtask is the **model's** decision, made when it delegates:
 
-- the operator loads a named set: `LIMES_HARNESSES="plan=dist/limes-harness-plan.component.wasm"`;
+- the operator loads a named set: `LIMES_HARNESSES="plan=build/components/limes-harness-plan.component.wasm"`;
 - `tasks.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
   unknown name is a refused turn that lists the set, and a `shell` task may not name one;
 - `config.current().harnesses` gives the model the names and one-line hints, which the shared

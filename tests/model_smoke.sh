@@ -16,7 +16,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
-AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/build/components/limes-agent.component.wasm}
 
 if [ -z "${LIMES_API_KEY:-}" ]; then
   echo "skipped: set LIMES_API_KEY (and LIMES_MODEL) to run the real-model smoke test"

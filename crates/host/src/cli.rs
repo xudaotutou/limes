@@ -20,7 +20,7 @@ pub fn component_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(format!(
-                "{}/../../dist/limes-agent.component.wasm",
+                "{}/../../build/components/limes-agent.component.wasm",
                 env!("CARGO_MANIFEST_DIR")
             ))
         })
@@ -645,7 +645,7 @@ async fn doctor() -> Result<()> {
             );
             println!(
                 "           for anything but development, use the credential gateway \
-                 (deploy/compose.yaml or container/run.sh)."
+                 (deploy/compose.yaml or deploy/container/run.sh)."
             );
         }
         println!("context:   {} tokens", crate::llm::resolve_context_limit());

@@ -9,8 +9,8 @@
 # synchronously, with the same filesystem. The gateway is not in that path -- it only sits
 # where `llm.complete` always sat, and the key it holds is the only thing the sandbox lacks.
 #
-#   ./container/run.sh "build the project and fix the failing test"
-#   WORKDIR=/srv/project SESSION=nightly ./container/run.sh "..."
+#   ./deploy/container/run.sh "build the project and fix the failing test"
+#   WORKDIR=/srv/project SESSION=nightly ./deploy/container/run.sh "..."
 #
 # Requires: podman, a built image (make image), LIMES_API_KEY in the environment.
 set -euo pipefail
@@ -56,7 +56,7 @@ mkdir -p "$STATE_DIR/sessions/$SESSION" "$STATE_DIR/ephemeral/$SESSION"
 
 # What the model can read is decided here, not by the container: a `.env` in the workspace is
 # a live credential for every command. Warn by default; STRICT=1 refuses to start.
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 if [ -x "$ROOT/scripts/workspace-scan.sh" ]; then
   set +e
   "$ROOT/scripts/workspace-scan.sh" "$WORKDIR"
@@ -122,8 +122,8 @@ trap cleanup EXIT INT TERM
 SESSION_ARGS=()
 if [ -n "$SESSION" ]; then SESSION_ARGS=(--session "$SESSION"); fi
 
-# The agent waits for the gateway's port before it execs limes (container/entry.sh), so the
-# start order below is not a race.
+# The agent waits for the gateway's port before it execs limes (deploy/container/entry.sh),
+# so the start order below is not a race.
 # The workspace is mounted read-only exactly when the session works on a copy; /state is
 # read-only with only this session's record and copy-workspace writable, so the model can
 # write its own transcript but not its record, a sibling session, or the human's side.

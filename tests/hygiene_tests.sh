@@ -74,15 +74,15 @@ check "a missing directory is a usage error" "2" "$rc"
 # ---- the launcher actually consults it ----------------------------------------------
 # A scanner nobody calls is a library. This pins the wiring, since running the container
 # here would need podman.
-if grep -q 'workspace-scan.sh' "$ROOT/container/run.sh" 2>/dev/null; then
-  ok "container/run.sh consults the scanner"
+if grep -q 'workspace-scan.sh' "$ROOT/deploy/container/run.sh" 2>/dev/null; then
+  ok "deploy/container/run.sh consults the scanner"
 else
-  bad "container/run.sh does not consult the scanner"
+  bad "deploy/container/run.sh does not consult the scanner"
 fi
-if grep -q 'STRICT' "$ROOT/container/run.sh" 2>/dev/null; then
-  ok "container/run.sh can refuse to start on findings"
+if grep -q 'STRICT' "$ROOT/deploy/container/run.sh" 2>/dev/null; then
+  ok "deploy/container/run.sh can refuse to start on findings"
 else
-  bad "container/run.sh has no strict mode"
+  bad "deploy/container/run.sh has no strict mode"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "all hygiene checks passed"; else echo "$fails hygiene check(s) failed"; exit 1; fi

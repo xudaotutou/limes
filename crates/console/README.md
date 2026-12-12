@@ -197,7 +197,7 @@ console restarting.
 
 ### The local backend
 
-`LocalLauncher` reproduces the shape of [`container/run.sh`](../../container/run.sh) with
+`LocalLauncher` reproduces the shape of [`deploy/container/run.sh`](../../../deploy/container/run.sh) with
 `run -d` instead of `run` + `wait`. One session is two containers that share a network
 namespace:
 
@@ -496,7 +496,7 @@ An explicitly supplied `session` id is never reused or adopted: an existing laun
 Stop a session **this console started**. Ownership comes first: a session belonging to
 another user is a 404 (indistinguishable from a nonexistent id) and the caller's own session
 proceeds. "Started by this console" is then answered by the console's own `launches.jsonl`, so
-a session started by hand with `container/run.sh` (or by another console) is a 409 for an
+a session started by hand with `deploy/container/run.sh` (or by another console) is a 409 for an
 administrator — the console has no handle it can honestly stop. For `local`, containers are
 removed with `<runtime> rm -f <agent> <gateway>`; for `k8s`, the Pod is deleted only after its
 ownership labels are verified. The names are rebuilt from the validated id and the recorded
@@ -718,7 +718,7 @@ linker.
   ends unless the operator ships it elsewhere. A PVC for `/audit`, or a collector that reads
   each Pod's ledger before deletion, is needed before spend can be charged back.
 - **The Kubernetes entrypoint handshake.** The Pod sets `command` (the `limes run ...` argv)
-  rather than the image's `args`, so `container/entry.sh` does not run: the gateway-port wait
+  rather than the image's `args`, so `deploy/container/entry.sh` does not run: the gateway-port wait
   and the `LIMES_DONE_FILE` → gateway-exit handshake are bypassed, and a Pod with a finished
   agent keeps its gateway running until it is deleted. Switching the manifest to
   `command: ["/usr/local/bin/limes-entrypoint"]` + `args: ["run","--session",...]` (the shape

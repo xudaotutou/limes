@@ -24,7 +24,7 @@ fn repo_root() -> PathBuf {
 fn component() -> PathBuf {
     std::env::var_os("LIMES_AGENT_COMPONENT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| repo_root().join("dist/limes-agent.component.wasm"))
+        .unwrap_or_else(|| repo_root().join("build/components/limes-agent.component.wasm"))
 }
 
 /// Two sessions, each waiting 1.5 s on a command. Serial would take >3 s.

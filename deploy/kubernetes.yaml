@@ -4,7 +4,7 @@
 #   agent    runs the model loop and the model's `bash -lc` commands
 #
 # Containers in a Pod share a network namespace, which is the arrangement
-# container/run.sh builds with podman: the agent reaches the gateway on 127.0.0.1 and has
+# deploy/container/run.sh builds with podman: the agent reaches the gateway on 127.0.0.1 and has
 # no address of its own.
 #
 # This is a Pod, not a Job, on purpose: a Pod is the one kind that both `kubectl apply` and

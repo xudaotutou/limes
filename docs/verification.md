@@ -78,7 +78,7 @@ sections below say what each suite covers, not how many lines it prints.
   endpoint's context windows.
 - **Workspace hygiene**: the scanner catches `.env*`, private keys, `.npmrc`,
   `.git-credentials`, key material and a token in `.git/config`; it stays silent on a clean
-  tree, skips `node_modules`, and `container/run.sh` actually consults it (pinned, because a
+  tree, skips `node_modules`, and `deploy/container/run.sh` actually consults it (pinned, because a
   scanner nobody calls is a library).
 - **Deployment**: the manifests agree with the runtime — the key is in the
   gateway and never in the agent, the agent is keyless, the done-file handshake is on both

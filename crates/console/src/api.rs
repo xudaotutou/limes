@@ -309,7 +309,7 @@ pub async fn create_session(
 ///
 /// "Started by this console" is answered by the console's own append-only launch record, not
 /// by anything in a session directory (a model can write those). A session started elsewhere
-/// (by hand with `container/run.sh`, or by another console) is a 409 for an administrator and
+/// (by hand with `deploy/container/run.sh`, or by another console) is a 409 for an administrator and
 /// invisible (404) to everyone else. The containers removed are rebuilt from the validated id,
 /// so a tampered record cannot point the stop at someone else's containers.
 pub async fn delete_session(

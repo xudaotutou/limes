@@ -15,7 +15,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 MCP=${LIMES_MCP:-$ROOT/target/release/limes-mcp}
-GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
+GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 MOCK=$ROOT/tests/mock_mcp.py
 TMP=$(mktemp -d)
 PIDS=""

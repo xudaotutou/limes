@@ -169,7 +169,7 @@ section_ok "the published version agrees with crates/host/Cargo.toml and the com
 # kind of sentence a security review will quote back at us.
 section
 hits=$(grep -nE 'cannot (edit|rewrite)[^.]*record' README.md deploy/compose.yaml \
-  deploy/kubernetes.yaml container/Containerfile 2>/dev/null || true)
+  deploy/kubernetes.yaml deploy/container/Containerfile 2>/dev/null || true)
 if [ -n "$hits" ]; then
   while IFS= read -r hit; do
     file=${hit%%:*}

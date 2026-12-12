@@ -254,7 +254,7 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
     assert_eq!(
         agent.arg_after("--name"),
         Some(format!("limes-{id}").as_str()),
-        "the agent container runs first, as in container/run.sh"
+        "the agent container runs first, as in deploy/container/run.sh"
     );
     assert_eq!(
         gateway.arg_after("--name"),

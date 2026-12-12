@@ -21,7 +21,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
+GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 AUDIT=${AUDIT:-$ROOT/target/release/limes-audit}
 MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)

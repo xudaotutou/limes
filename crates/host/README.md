@@ -10,7 +10,7 @@ calls `version()`, `prompt()` and `step()`:
 
 ```bash
 cargo build --release -p limes   # ~5-8 min the first time (wasmtime)
-cargo run --release -p limes -- dist/limes-kernel.component.wasm
+cargo run --release -p limes -- build/fixtures/limes-kernel.component.wasm
 ```
 
 The next step (ADR 0002) extends `kernel/wit/world.wit` with `executor`, `memory` and

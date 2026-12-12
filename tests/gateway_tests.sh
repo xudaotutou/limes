@@ -11,8 +11,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
-GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
-AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/build/components/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 # The mock provider records what it received next to where it runs; keep that in TMP.
 RECORDS=$TMP

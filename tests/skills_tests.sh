@@ -7,7 +7,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
-AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
+AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/build/components/limes-agent.component.wasm}
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT
 fails=0

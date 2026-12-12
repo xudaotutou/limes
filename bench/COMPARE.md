@@ -71,7 +71,7 @@ misattributed to whichever harness ran first; interleave, or don't report wall t
 ```bash
 export CMD_API_KEY=...                      # Command Code Provider API key
 MODEL=deepseek/deepseek-v4.1-flash \
-BENCH_BIN=./host/target/release/orbitd BENCH_COMPONENT=./dist/orbit-agent.component.wasm \
+BENCH_BIN=./target/release/limes BENCH_COMPONENT=./build/components/limes-agent.component.wasm \
   sh bench/compare.sh > bench/compare-results.jsonl
 python3 bench/compare_report.py bench/compare-results.jsonl > bench/COMPARE.md
 ```
