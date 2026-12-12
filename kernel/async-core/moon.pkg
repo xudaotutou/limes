@@ -4,5 +4,10 @@ import {
   "moonbitlang/core/set" @set,
 }
 
-warnings = "-44"
+// -44: inline wasm helpers the wasm backend warns about by design.
+// -deprecated: core 1.0 renamed the APIs this vendored runtime was written against
+// (`Set::add` -> `insert`, `@ref.new` -> `Ref(x)`). The aliases still compile, and the
+// README says not to hand-edit vendored sources, so the package silences that class
+// instead of diverging from upstream.
+warnings = "-44-deprecated"
 supported_targets = "wasm"
