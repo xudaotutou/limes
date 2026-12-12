@@ -36,24 +36,37 @@ the operating system picks (`tests/ports.sh`), so they can run in parallel with 
 `make host-agent TASK="..." WORKDIR=...` builds the host and runs one session against a real
 model; `make run-hardened` does the same inside the two hardened containers.
 
-## MoonBit workspace and tests
+## MoonBit modules and tests
 
-The MoonBit side is three artifacts. The root `moon.work` workspace contains the **kernel**
-(the wasm component). `ui/` is its own js-target module and `gateway/gateway.mbtx` is a
-standalone single-file package, so neither is a workspace member: each has its own commands.
+The MoonBit side is three modules, each a `moon.mod` that picks its own backend with
+`preferred_target`, so a per-module `moon` command takes no `--target` flag:
+
+| module | `preferred_target` | what it is |
+|---|---|---|
+| `kernel/` | `wasm` | the kernel component; the root `moon.work` workspace names it |
+| `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
+| `gateway/` | `native` | the credential gateway, one static binary (needs a C toolchain) |
+
+The root `moon.work` still lists only `./kernel`: a workspace cannot run mixed backends in
+one `moon test`, so each module is checked and tested on its own backend.
 
 ```bash
-make moon-check   # moon check at the root (the kernel, default wasm target)
-make moon-test    # the kernel, the UI's js tests (node) and the gateway's native tests
-make ui-check     # cd ui && moon check --target js (the UI module)
-make gateway      # the static gateway binary (tests are not in the release build)
+make moon-check     # moon check --deny-warn in kernel/, gateway/ and ui/
+make moon-test      # the kernel (wasm), the gateway (native) and the UI (js) tests
+make moon-info      # pkg.generated.mbti for all three modules (reading aid, not a gate)
+make moon-fmt       # format first-party sources; manual, see below
+make moon-fmt-check # report formatting drift; manual, currently red by design
+make ui-check       # cd ui && moon check (the UI module's js backend)
+make gateway        # the static gateway binary (tests are not in the release build)
 ```
 
 MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
-`*_wbtest.mbt` (whitebox: its private members). `make check` runs `make moon-check` and
-`make moon-test` before the shell suites, so a workspace or toolchain failure is the first
-thing the loop reports. The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
-where they come from code we do not own: `kernel/async-core` silences `deprecated` in its own
+`*_wbtest.mbt` (whitebox: its private members). The gateway's tests are still inline in
+`gateway/src/main.mbt`, moved with the source; splitting them into a `*_wbtest.mbt` companion
+is a follow-up. `make check` runs `make moon-check` and `make moon-test` before the shell
+suites, so a workspace or toolchain failure is the first thing the loop reports. The type
+check runs with `--deny-warn` for all three modules. Two warning classes are silenced where
+they come from code we do not own: `kernel/async-core` silences `deprecated` in its own
 `moon.pkg` (core 1.0 renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases
 still compile, and the README says not to hand-edit the vendored sources), and the generated
 FFI packages silence `unused_async` through `scripts/gen-abi-shim.sh`. No first-party package
@@ -61,13 +74,21 @@ warns.
 
 A fresh checkout needs network once for the UI's pre-1.0 mooncakes dependencies: `moon test`
 under `ui/` fetches them on first use, and CI warms the registry with `( cd ui && moon update )`
-before `make moon-test`. The kernel and gateway sets resolve from the committed lockfile/cache
-and stay offline.
+before `make moon-test`. The kernel and gateway modules have no third-party dependency
+(`gateway/` imports only core) and stay offline.
 
-`moon` writes build output to the project root's `_build/` (and to each module's `_build/` for
-standalone files), so two runs in one checkout can collide: pass `--target-dir <dir>`
-(e.g. `moon test --target-dir /tmp/limes-moon`) to keep a scratch run out of the tree's
-`_build/`.
+Formatting is deliberately not gated. On this tree `moon fmt` is a migration, not whitespace:
+on the first-party paths it rewrites `Int`/`UInt` to `Int32`/`UInt32` annotations (a different
+width on the native backend) and drops the explicit aliases in `moon.pkg` imports, and it
+touches 13 files / ~2.2k changed lines. So `make moon-fmt` and `make moon-fmt-check` are
+manual targets, neither is part of `make check` or CI, and `moon-fmt-check` is expected to
+report the backlog until that migration is done as its own reviewed change. Their scope is
+first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and the
+`kernel/interface` / `kernel/world` bindings are excluded.
+
+`moon` writes build output to each module's `_build/`, so two runs on the same module in one
+checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
+to keep a scratch run out of the tree's `_build/`.
 
 ## Layout
 
@@ -98,7 +119,8 @@ console/                          the control plane: API, auth, ownership, quota
 ui/                               the browser UI: MoonBit + luna, one static ES module
 mcp/                              limes-mcp: JSON-RPC through the gateway, no credential here
 audit/                            limes-audit: verify, summarize, export, seal a chained file
-gateway/gateway.mbtx              the credential gateway (MoonBit native): forwards model
+gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
+gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
                                   calls, holds the key
 tests/fixtures/                   the kernel component, built but never shipped
 tests/                            offline checks + mock OpenAI endpoint and mock provider

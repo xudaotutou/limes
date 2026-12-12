@@ -53,7 +53,7 @@ jobs:
         run: make kernel && make host && make gateway
 
       - name: Check the gateway source
-        run: cd gateway && moon check gateway.mbtx --target native
+        run: cd gateway && moon check --deny-warn
 
       - name: Type-check the MoonBit workspace
         run: make moon-check

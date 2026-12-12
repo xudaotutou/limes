@@ -27,15 +27,16 @@ PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 CONSOLE_TARGET ?= $(HOME)/.cache/limes/target-console
 CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/limes/target-console-musl
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info
 
 all: kernel
 
 # The kernel is a MoonBit WebAssembly component: wit-bindgen supplies the ABI, the
 # compiler emits core wasm, and wasm-tools turns it into a component whose typed
-# interface wasmtime can call without a custom host.
+# interface wasmtime can call without a custom host. `kernel/moon.mod` declares
+# `preferred_target = "wasm"`, so the backend is the module's choice, not a flag here.
 kernel:
-	cd kernel && $(MOON) build --target wasm --release
+	cd kernel && $(MOON) build --release
 	@mkdir -p $(DIST) $(FIXTURES)
 	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
 	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
@@ -57,26 +58,53 @@ bindings:
 		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-plan
 	@sh scripts/gen-abi-shim.sh
 
-# The MoonBit side is three artifacts: the root `moon.work` workspace contains the kernel
-# (the wasm component); `ui/` is its own js-target module and `gateway/gateway.mbtx` is a
-# standalone single-file package, so neither is a workspace member. `moon check` at the root
-# covers the kernel; the UI and gateway are checked by their own targets below.
+# The MoonBit side is three modules, each choosing its own backend in `moon.mod` through
+# `preferred_target`: the kernel workspace (wasm component), `ui/` (js) and `gateway/`
+# (native). A per-module `moon` command therefore takes no `--target` flag; the root
+# `moon.work` still names `./kernel` for tooling that opens the workspace.
 # The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
 # where they come from code we do not own: the vendored async-core package silences the
 # `deprecated` class in its own moon.pkg (core 1.0 renamed Set::add/@ref.new; the aliases
 # still compile), and the generated FFI packages silence `unused_async` through
 # scripts/gen-abi-shim.sh. No first-party package warns.
 moon-check:
-	$(MOON) check --deny-warn
-	cd ui && $(MOON) check --target js --deny-warn
-	$(MOON) check gateway/gateway.mbtx --target native --deny-warn
+	cd kernel && $(MOON) check --deny-warn
+	cd gateway && $(MOON) check --deny-warn
+	cd ui && $(MOON) check --deny-warn
 
-# All three MoonBit test sets: the kernel workspace (default wasm target), the UI module
-# (js target, needs node), and the standalone gateway (native target, needs a C toolchain).
+# All three MoonBit test sets, each on its module's own backend: the kernel (wasm), the
+# gateway (native, needs a C toolchain) and the UI (js, needs node).
 moon-test:
-	$(MOON) test
-	$(MOON) test gateway/gateway.mbtx --target native
-	cd ui && $(MOON) test --target js
+	cd kernel && $(MOON) test
+	cd gateway && $(MOON) test
+	cd ui && $(MOON) test
+
+# Formatting is deliberately NOT part of `make check` or CI. The tree predates the current
+# canonical form, and on the first-party paths below `moon fmt` does more than whitespace:
+# 13 files / ~2.2k changed lines, including `Int`/`UInt` -> `Int32`/`UInt32` annotations (a
+# different width on the native backend) and the explicit aliases in `moon.pkg` imports. That
+# is a migration to review as its own change; until then both targets are manual, with
+# `moon-fmt-check` expected to report the backlog. `moon-fmt` is the one that edits files.
+# Scope is first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and
+# the `kernel/interface` / `kernel/world` bindings are excluded on purpose.
+moon-fmt:
+	cd kernel && $(MOON) fmt src loop agent harnesses
+	cd gateway && $(MOON) fmt src
+	cd ui && $(MOON) fmt src
+
+moon-fmt-check:
+	@status=0; \
+	(cd kernel && $(MOON) fmt --check src loop agent harnesses) || status=1; \
+	(cd gateway && $(MOON) fmt --check src) || status=1; \
+	(cd ui && $(MOON) fmt --check src) || status=1; \
+	exit $$status
+
+# The public interface of each module as `pkg.generated.mbti`, on its own backend: a reading
+# aid for reviewers, not a gate.
+moon-info:
+	cd kernel && $(MOON) info
+	cd gateway && $(MOON) info
+	cd ui && $(MOON) info
 
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
@@ -145,9 +173,10 @@ host-run: host
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
 # The console UI: one static ES module, no Node, no bundler. `ui/dist/app.js` is what the
-# console service serves; `ui/site/index.html` is the page that loads it.
+# console service serves; `ui/site/index.html` is the page that loads it. `ui/moon.mod`
+# declares `preferred_target = "js"`, so no `--target` flag is needed here.
 ui:
-	cd ui && $(MOON) build --target js --release
+	cd ui && $(MOON) build --release
 	@mkdir -p ui/dist
 	@cp ui/_build/js/release/build/src/src.js ui/dist/app.js
 	@cp ui/site/index.html ui/dist/index.html
@@ -156,7 +185,7 @@ ui:
 # The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
 # Separate from `check` so a toolchain bump shows up as one failed target, not a mystery.
 ui-check:
-	cd ui && $(MOON) check --target js
+	cd ui && $(MOON) check
 
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
@@ -212,15 +241,15 @@ host-test: kernel host
 	cd host && cargo test --release --test concurrency
 
 # The credential gateway: it holds the provider key so the sandbox does not have to.
-# Written in MoonBit and built natively with -static, so the image gains one self-contained
-# file (~1.6 MB) and no runtime. It forwards HTTP and decides nothing.
+# Written in MoonBit as the module `gateway/` (`preferred_target = "native"`) and linked
+# natively with -static, so the image gains one self-contained file (~2.7 MB) and no
+# runtime. It forwards HTTP and decides nothing.
 MOONCC := $(CURDIR)/scripts/mooncc
 GATEWAY := gateway/limes-llm-gateway
 
 gateway:
-	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar \
-		$(MOON) build gateway.mbtx --target native --release
-	cp gateway/_build/gateway.mbtx/native/release/build/single/single.exe $(GATEWAY)
+	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release
+	cp gateway/_build/native/release/build/src/src.exe $(GATEWAY)
 	chmod 755 $(GATEWAY)
 	@printf 'built %s (%s bytes, static)\n' "$(GATEWAY)" "$$(wc -c < $(GATEWAY) | tr -d ' ')"
 
