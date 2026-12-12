@@ -80,7 +80,7 @@ project is going: **a model that spawns sub-agents**.
 
 A sub-agent is another instance of the same component with its own store, its own transcript
 and its own budget share. On a synchronous ABI each parked sub-agent needs a thread; on the
-async ABI they are fibers. Measured in `host/tests/concurrency.rs`: six instances parked on a
+async ABI they are fibers. Measured in `crates/host/tests/concurrency.rs`: six instances parked on a
 one-second command finish in ~1.4 s and the thread count does not move.
 
 Two consequences worth being precise about:
@@ -102,7 +102,7 @@ and it is also the acceptance criterion for sub-agents.
 ### Sub-agents: implemented (v0.12)
 
 The spike below became the feature. `subagents` is a WIT interface with the same shape as
-`jobs`, and the driver it describes is `host/src/subagents.rs`: one thread per session tree,
+`jobs`, and the driver it describes is `crates/host/src/subagents.rs`: one thread per session tree,
 created lazily when the session starts, driving every child store it is asked to run.
 
 Measured on the shipping build: a parent with four sub-agents runs on **10 threads** (9 for

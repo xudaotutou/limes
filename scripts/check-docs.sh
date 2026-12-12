@@ -120,7 +120,8 @@ section_ok "aggregate check counts in README.md and docs/ agree with $EXPECTED_C
 
 # ---- 5. no stale MoonBit test count --------------------------------------------------
 # The MoonBit tests are their own total, published next to (not instead of) the shell checks:
-# `make moon-test` runs `moon test` at the workspace root plus the gateway's native tests.
+# `make moon-test` runs three per-module sets on each module's own backend: the kernel's wasm
+# tests, the gateway's native tests and the UI's js tests.
 # Same rule as section 4 -- the number lives in this script and the prose reads it -- and,
 # until the count is measured, the prose carries the literal %%MOON_TESTS%% token. That token
 # must not survive a merge: a stale placeholder is how a published number stops being updated.
@@ -152,15 +153,15 @@ section_ok "MoonBit test counts in README.md and docs/ agree with $EXPECTED_MOON
 
 # ---- 6. the published version is the one the code reports ----------------------------
 section
-crate_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' host/Cargo.toml | head -1)
+crate_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' crates/host/Cargo.toml | head -1)
 kernel_version=$(sed -n 's/.*limes-kernel \([0-9][0-9.]*\) .*/\1/p' kernel/src/protocol.mbt | head -1)
 readme_version=$(sed -n 's/^| version | `\([0-9][0-9.]*\)`.*/\1/p' README.md | head -1)
 [ -n "$readme_version" ] || bad "README.md: no '| version | \`x.y.z\`' row to check"
 [ "$readme_version" = "$crate_version" ] \
-  || bad "README.md publishes $readme_version but host/Cargo.toml says $crate_version"
+  || bad "README.md publishes $readme_version but crates/host/Cargo.toml says $crate_version"
 [ "$readme_version" = "$kernel_version" ] \
   || bad "README.md publishes $readme_version but kernel/src/protocol.mbt says $kernel_version"
-section_ok "the published version agrees with host/Cargo.toml and the component ($readme_version)"
+section_ok "the published version agrees with crates/host/Cargo.toml and the component ($readme_version)"
 
 # ---- 7. the session record is memory, not evidence -----------------------------------
 # The hash chain makes an edit visible; it does not prevent one. Prose that says the record

@@ -137,7 +137,7 @@ every delegated task, `limes doctor` lists the set, and the console shows the lo
 session and on each subtask.
 
 The ceiling moved from the process to the tree: every agent under a session charges one counter
-(`host/src/budget.rs`), so a sub-agent can no longer spend a budget its parent already used, and
+(`crates/host/src/budget.rs`), so a sub-agent can no longer spend a budget its parent already used, and
 `meter.cost-micros` reports what the tree has spent. A resumed session keeps what earlier runs
 spent. The same pass removed the provider credential variables from every command's environment.
 

@@ -46,7 +46,7 @@
 - **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with backoff,
   honouring `Retry-After` and capped at 60 s (`LIMES_LLM_RETRIES`, default 3), but each process
   retries on its own: there is no tree-wide retry budget. The **spend** ceiling, unlike this,
-  is shared by the tree ([budget](../host/src/budget.rs)) — the two are separate mechanisms.
+  is shared by the tree ([budget](../crates/host/src/budget.rs)) — the two are separate mechanisms.
 - **The human's side is read-only to the session, and that is the wall.** Every command used
   to inherit `$ORBIT_INBOX`, the absolute path of the human's write surface, so
   `echo '{"pwned":1}' >> "$ORBIT_INBOX"` appended a line the host drained back as
@@ -91,7 +91,7 @@
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
 - **The session layout has two readers.** `limes-session` is what the terminal door, the console
-  API and the browser read; `host/src/sessions.rs` is what the host uses to take the lock, write
+  API and the browser read; `crates/host/src/sessions.rs` is what the host uses to take the lock, write
   `meta.json` and list sessions. Both parse the same small layout, so a new field has to be
   added in two places and both suites have to pass. Folding them would mean the host depending
   on the reader it feeds — worth doing only if the format grows.

@@ -55,11 +55,11 @@ a source records one (neither does today).
 ## Tests
 
 ```bash
-cd session && cargo test
+cargo test -p limes-session
 ```
 
 The demo prints a real session's timeline:
 
 ```bash
-cargo run --example timeline -- /path/to/.limes/sessions/<id>
+cargo run -p limes-session --example timeline -- /path/to/.limes/sessions/<id>
 ```

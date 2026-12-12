@@ -11,21 +11,22 @@ DIST := dist
 FIXTURES := tests/fixtures
 CORE := $(DIST)/limes-kernel.core.wasm
 COMPONENT := $(FIXTURES)/limes-kernel.component.wasm
-GEN_WASM := kernel/_build/wasm/release/build/gen/gen.wasm
+# `moon.work` at the repository root names `./kernel`, so the kernel module builds into the
+# workspace `_build/` at the root (not `kernel/_build/`); `cd kernel && moon build` is still
+# how the build is invoked.
+GEN_WASM := _build/wasm/release/build/gen/gen.wasm
 WIT := kernel/wit
 AGENT_CORE := $(DIST)/limes-agent.core.wasm
 AGENT_COMPONENT := $(DIST)/limes-agent.component.wasm
-AGENT_WASM := kernel/_build/wasm/release/build/gen-agent/gen-agent.wasm
+AGENT_WASM := _build/wasm/release/build/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 # The `plan` harness: same world, different entry package, so a second component.
 PLAN_CORE := $(DIST)/limes-harness-plan.core.wasm
 PLAN_COMPONENT := $(DIST)/limes-harness-plan.component.wasm
-PLAN_WASM := kernel/_build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
-# The console's own target directories, on the persistent disk rather than /tmp: a /tmp
-# target directory is lost when the machine or container restarts, which turns the next
-# build into a cold one (94 s measured). Override to keep several checkouts apart.
-CONSOLE_TARGET ?= $(HOME)/.cache/limes/target-console
-CONSOLE_MUSL_TARGET ?= $(HOME)/.cache/limes/target-console-musl
+PLAN_WASM := _build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
+# The five Rust crates live under `crates/` and share one Cargo workspace, so every cargo
+# command below runs from the repository root and writes to the root `target/`:
+# `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
 
 .PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info
 
@@ -112,7 +113,7 @@ moon-info:
 # record with `limes-audit`, the MCP bridge through the gateway. So the check target builds
 # them, instead of hoping an earlier step did.
 check: kernel gateway audit mcp
-	@if [ ! -x host/target/release/limes ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
+	@if [ ! -x target/release/limes ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	# The MoonBit toolchain first: a broken workspace should be the first failure the loop
 	# reports, not something discovered after a minute of shell suites.
 	@$(MAKE) --no-print-directory moon-check
@@ -129,7 +130,7 @@ check: kernel gateway audit mcp
 	@sh tests/hygiene_tests.sh
 	# The host's own unit tests (exec record, workspace, sessions). They were reachable only
 	# by hand before, which is the same as not having them.
-	@cd host && cargo test --release --lib --quiet
+	@cargo test --release --lib --quiet -p limes
 	@$(MAKE) --no-print-directory session-test
 	@$(MAKE) --no-print-directory console-test
 	@sh tests/workspace_tests.sh
@@ -156,19 +157,19 @@ check-imports: kernel
 # The embedded Rust host (ADR 0002): loads the same component in-process and calls its
 # typed interface, with no wasmtime CLI and no wave encoding in between.
 host: kernel
-	cd host && cargo build --release
+	cargo build --release -p limes
 
 # The static Linux build that ships: no libc, no OpenSSL, no curl in the image.
 MUSL_TARGET = x86_64-unknown-linux-musl
 host-musl: kernel
 	rustup target add $(MUSL_TARGET) >/dev/null
-	cd host && CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
-		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built host/target/$(MUSL_TARGET)/release/limes (%s bytes, static)\n' \
-		"$$(wc -c < host/target/$(MUSL_TARGET)/release/limes | tr -d ' ')"
+	CC_$(subst -,_,$(MUSL_TARGET))=musl-gcc \
+		cargo build --release --target $(MUSL_TARGET) -p limes
+	@printf 'built target/$(MUSL_TARGET)/release/limes (%s bytes, static)\n' \
+		"$$(wc -c < target/$(MUSL_TARGET)/release/limes | tr -d ' ')"
 
 host-run: host
-	cd host && LIMES_KERNEL=../$(COMPONENT) ./target/release/limes kernel version
+	LIMES_KERNEL=$(COMPONENT) target/release/limes kernel version
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
@@ -190,44 +191,44 @@ ui-check:
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
 session-test:
-	cd session && cargo test
+	cargo test -p limes-session
 
 # The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
 # the host uses, plus the static UI. It holds no provider key and refuses to start without
-# LIMES_CONSOLE_TOKEN. Its own target directory keeps it out of the host/ build.
+# LIMES_CONSOLE_TOKEN.
 #
-# The release profile carries LTO and `codegen-units = 1`, so a release relink costs ~40 s
-# (measured) even when one line changed: that is the shipping build, not the inner loop.
-# Use `console-check` while editing and `console-dev` when a debug binary is needed.
+# The workspace release profile carries LTO and `codegen-units = 1`, so a release relink
+# costs ~40 s (measured) even when one line changed: that is the shipping build, not the
+# inner loop. Use `console-check` while editing and `console-dev` when a debug binary is
+# needed.
 .PHONY: console console-dev console-check console-test console-musl
 
 console:
-	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build --release
-	@printf 'built $(CONSOLE_TARGET)/release/limes-console (%s bytes)\n' \
-		"$$(wc -c < $(CONSOLE_TARGET)/release/limes-console | tr -d ' ')"
+	cargo build --release -p limes-console
+	@printf 'built target/release/limes-console (%s bytes)\n' \
+		"$$(wc -c < target/release/limes-console | tr -d ' ')"
 
 # The development loop: type-check the API without linking it. Sub-second after the first
 # run, so it is cheap enough to run after every edit.
 console-check:
-	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo check
+	cargo check -p limes-console
 
 # A debug binary for running the service by hand: no LTO, no codegen-units=1.
 console-dev:
-	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo build
-	@printf 'built $(CONSOLE_TARGET)/debug/limes-console (%s bytes)\n' \
-		"$$(wc -c < $(CONSOLE_TARGET)/debug/limes-console | tr -d ' ')"
+	cargo build -p limes-console
+	@printf 'built target/debug/limes-console (%s bytes)\n' \
+		"$$(wc -c < target/debug/limes-console | tr -d ' ')"
 
 console-test:
-	cd console && CARGO_TARGET_DIR=$(CONSOLE_TARGET) cargo test
+	cargo test -p limes-console
 
 # The same static-Linux promise as host-musl. The dependency tree is pure Rust, so this needs
 # no OpenSSL and no C library beyond the linker.
 console-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
-	cd console && CARGO_TARGET_DIR=$(CONSOLE_MUSL_TARGET) \
-		cargo build --release --target $(MUSL_TARGET)
-	@printf 'built $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/limes-console (%s bytes, static)\n' \
-		"$$(wc -c < $(CONSOLE_MUSL_TARGET)/$(MUSL_TARGET)/release/limes-console | tr -d ' ')"
+	cargo build --release --target $(MUSL_TARGET) -p limes-console
+	@printf 'built target/$(MUSL_TARGET)/release/limes-console (%s bytes, static)\n' \
+		"$$(wc -c < target/$(MUSL_TARGET)/release/limes-console | tr -d ' ')"
 
 # Real-model smoke test: skipped unless LIMES_API_KEY (and LIMES_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
@@ -238,7 +239,7 @@ host-test: kernel host
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh
 	@sh tests/llm_tests.sh
-	cd host && cargo test --release --test concurrency
+	cargo test --release -p limes --test concurrency
 
 # The credential gateway: it holds the provider key so the sandbox does not have to.
 # Written in MoonBit as the module `gateway/` (`preferred_target = "native"`) and linked
@@ -270,18 +271,18 @@ gateway-ledger-test: gateway
 # it ships as a file, not a dependency tree.
 .PHONY: audit audit-test audit-musl
 audit:
-	cd audit && cargo build --release
-	@printf 'built audit/target/release/limes-audit (%s bytes)\n' \
-		"$$(wc -c < audit/target/release/limes-audit | tr -d ' ')"
+	cargo build --release -p limes-audit
+	@printf 'built target/release/limes-audit (%s bytes)\n' \
+		"$$(wc -c < target/release/limes-audit | tr -d ' ')"
 
 audit-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
-	cd audit && cargo build --release --target $(MUSL_TARGET)
-	@printf 'built audit/target/$(MUSL_TARGET)/release/limes-audit (%s bytes, static)\n' \
-		"$$(wc -c < audit/target/$(MUSL_TARGET)/release/limes-audit | tr -d ' ')"
+	cargo build --release --target $(MUSL_TARGET) -p limes-audit
+	@printf 'built target/$(MUSL_TARGET)/release/limes-audit (%s bytes, static)\n' \
+		"$$(wc -c < target/$(MUSL_TARGET)/release/limes-audit | tr -d ' ')"
 
 audit-test: audit gateway
-	cd audit && cargo test
+	cargo test -p limes-audit
 	@sh tests/audit_tests.sh
 
 # The MCP client (Phase 1): `limes-mcp list` reads the mounted catalog, `limes-mcp call`
@@ -289,23 +290,23 @@ audit-test: audit gateway
 # the sandbox, so it holds no credential and speaks only loopback HTTP.
 .PHONY: mcp mcp-musl mcp-test
 mcp:
-	cd mcp && cargo build --release
-	@printf 'built mcp/target/release/limes-mcp (%s bytes)\n' \
-		"$$(wc -c < mcp/target/release/limes-mcp | tr -d ' ')"
+	cargo build --release -p limes-mcp
+	@printf 'built target/release/limes-mcp (%s bytes)\n' \
+		"$$(wc -c < target/release/limes-mcp | tr -d ' ')"
 
 # The same static-Linux promise as the host and the console: the binary is COPYd into the
 # image, so it must not need a libc.
 mcp-musl:
 	rustup target add $(MUSL_TARGET) >/dev/null
-	cd mcp && cargo build --release --target $(MUSL_TARGET)
-	@printf 'built mcp/target/$(MUSL_TARGET)/release/limes-mcp (%s bytes, static)\n' \
-		"$$(wc -c < mcp/target/$(MUSL_TARGET)/release/limes-mcp | tr -d ' ')"
+	cargo build --release --target $(MUSL_TARGET) -p limes-mcp
+	@printf 'built target/$(MUSL_TARGET)/release/limes-mcp (%s bytes, static)\n' \
+		"$$(wc -c < target/$(MUSL_TARGET)/release/limes-mcp | tr -d ' ')"
 
 # Offline and key-free: a python mock MCP server, a real gateway that holds the fake
 # credential, and the real client on loopback. Also runs the crate's unit tests.
 mcp-test: gateway mcp
 	@sh tests/mcp_tests.sh
-	cd mcp && cargo test --release
+	cargo test --release -p limes-mcp
 
 # One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
 run-hardened: host-musl gateway
@@ -316,7 +317,7 @@ run-hardened: host-musl gateway
 WORKDIR ?= $(CURDIR)
 host-agent: host
 	@LIMES_AGENT_COMPONENT=$(abspath $(AGENT_COMPONENT)) LIMES_WORKDIR=$(WORKDIR) \
-		host/target/release/limes run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
+		target/release/limes run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
 image: kernel host-musl gateway mcp-musl audit-musl
 	$(PODMAN) build -t limes:dev -f container/Containerfile .
@@ -331,5 +332,5 @@ image-toolbox: image
 	$(PODMAN) build --build-arg BASE=limes:dev -t limes:toolbox -f container/Containerfile.toolbox .
 
 clean:
-	rm -rf $(DIST)
+	rm -rf $(DIST) target
 	cd kernel && $(MOON) clean

@@ -1,6 +1,6 @@
 //! Reading the ledger, parsing one chained line, and verifying the chain.
 //!
-//! The format is the gateway's (see the doc comment on `gateway/gateway.mbtx`). One line is one
+//! The format is the gateway's (see the doc comment on `gateway/src/main.mbt`). One line is one
 //! compact JSON object, a newline-terminated append, with a fixed field order:
 //!
 //! ```text

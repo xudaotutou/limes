@@ -201,7 +201,7 @@ cat > /tmp/mock.txt <<'EOF'
 {"action":"done","summary":"wrote out.txt"}
 EOF
 LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/dist/limes-agent.component.wasm \
-  ./host/target/release/limes run "write a greeting"
+  ./target/release/limes run "write a greeting"
 ```
 
 `limes doctor` says which component and harness set a run loads, and how processes are owned;
@@ -263,7 +263,7 @@ A short list; each line names the document that argues it.
 |---|---|
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the toolbox; the optional console |
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
-| [The console](console/README.md) | the API and its launcher backends: endpoints, auth, what it refuses |
+| [The console](crates/console/README.md) | the API and its launcher backends: endpoints, auth, what it refuses |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
 | [Multi-user console](docs/multi-user.md) | identity modes (token/header/jwt), ownership, quotas, retention, the console's audit trail |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
@@ -275,7 +275,7 @@ A short list; each line names the document that argues it.
 | doc | what it covers |
 |---|---|
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all seven imports, a turn's flow, the meter |
-| [The session reader](session/README.md) | the crate every reader uses: layout, timeline, the human channel |
+| [The session reader](crates/session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
 | [Verification](docs/verification.md) | exactly what the 780 checks cover |

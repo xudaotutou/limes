@@ -76,7 +76,7 @@
 #     # Dockerfile.console
 #     FROM alpine:3.20
 #     RUN apk add --no-cache kubectl ca-certificates && adduser -D -u 1000 limes
-#     COPY console/target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/
+#     COPY target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/
 #     COPY ui/dist /ui
 #     USER 1000
 #     ENTRYPOINT ["/usr/local/bin/limes-console"]
@@ -149,7 +149,7 @@ stringData:
 # a session's owner), console-audit.jsonl (who asked for what), an optional audit/usage.jsonl
 # for the spend quota, and ephemeral/ workspace copies for retention. The sessions started as
 # Pods keep their records inside the Pod; sharing those with the console needs an RWX volume
-# and is not wired up yet (see console/README.md).
+# and is not wired up yet (see crates/console/README.md).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

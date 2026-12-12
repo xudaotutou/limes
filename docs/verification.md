@@ -128,7 +128,7 @@ sections below say what each suite covers, not how many lines it prints.
 - **The MoonBit tests** (`make moon-test`): the kernel's `moon test` on the default wasm
   target covers typed action compilation and clamping, the prompt the model sees, and the
   wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
-  the console page (needs node); the standalone `gateway/gateway.mbtx` runs its tests on the
+  the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
   native target: request/response shapes, routes, the ledger line and config. They run before
   the shell suites, so a broken workspace fails first. Offline and key-free like everything
   else here.
@@ -152,7 +152,7 @@ sections below say what each suite covers, not how many lines it prints.
 - **The UI wire test** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
-- Plus the Rust integration tests (`cargo test --test concurrency`): two sessions in one
+- Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
   has exactly one owner. These run in CI rather than in `make check`.

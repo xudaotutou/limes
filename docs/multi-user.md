@@ -4,7 +4,7 @@ Status: implemented (Phase 1) — `LIMES_CONSOLE_AUTH`, ownership, per-owner quo
 console audit
 Date: 2026-12-11
 Related: [ADR 0006](adr/0006-console-control-plane.md), [the audit ledger](audit.md),
-[operations](operations.md), [the console README](../console/README.md)
+[operations](operations.md), [the console README](../crates/console/README.md)
 
 The console began as a single-user control plane: one shared bearer token, one operator, every
 session visible. A team needs more from it: **who started this session, who may see it, how
@@ -205,7 +205,7 @@ long-lived volume.
 - **Only `ephemeral/` is in scope.** `sessions/` holds the record — transcript, meta, logs, the
   evidence the audit talks about — and is never read, changed or removed by retention. The
   prune code builds every path below `$LIMES_HOME/ephemeral` and has no way to name a session
-  record (a source check in `console/tests/security.rs` fails if that changes).
+  record (a source check in `crates/console/tests/security.rs` fails if that changes).
 - **Age is the newest modification under the entry**, not the directory's own mtime: a
   workspace is written through nested directories, so a file touched a minute ago keeps its
   whole entry alive.
@@ -265,7 +265,7 @@ console audit says `alice` asked for the session that spent it.
 
 ## Tests
 
-`console/tests/multiuser.rs` (16 tests) drives the real router over a real socket:
+`crates/console/tests/multiuser.rs` (16 tests) drives the real router over a real socket:
 
 - token mode: unchanged 401/200 behaviour, the one identity sees a CLI session with
   `owner: null`;

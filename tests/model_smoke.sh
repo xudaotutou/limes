@@ -15,7 +15,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
 AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 
 if [ -z "${LIMES_API_KEY:-}" ]; then

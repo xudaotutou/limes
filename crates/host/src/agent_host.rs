@@ -19,7 +19,7 @@ use wasmtime::{Config, Engine, Store};
 
 pub mod bindings {
     wasmtime::component::bindgen!({
-        path: "../kernel/wit-agent",
+        path: "../../kernel/wit-agent",
         world: "limes-agent",
     });
 }

@@ -56,9 +56,10 @@ jobs:
         with:
           targets: x86_64-unknown-linux-musl
 
+      # One Cargo workspace at the repository root (see ci.yml).
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: host
+          workspaces: .
 
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools

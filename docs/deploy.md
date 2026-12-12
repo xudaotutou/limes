@@ -285,7 +285,7 @@ LIMES_LAUNCHER=none \
   `LIMES_PROVIDER_KEY_FILE`.
 - **It holds no provider key itself** and decides nothing from model-written content; the
   security model is [ADR 0006](adr/0006-console-control-plane.md) and the options are in
-  [console/README.md](../console/README.md) and [multi-user](multi-user.md).
+  [console/README.md](../crates/console/README.md) and [multi-user](multi-user.md).
 - **Kubernetes**: `deploy/console.yaml` is the Deployment, ServiceAccount and the minimal Role
   (create/get/delete Pods in one namespace). It needs an image that contains the console and
   `kubectl`; the workspace image does not.

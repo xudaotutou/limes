@@ -1,36 +1,25 @@
-# The image is assembled from three compiled artifacts, so the build context only needs
-# those plus the recipe. Without this, `docker build` uploads every cargo target dir.
+# The image is assembled from compiled artifacts, so the build context only needs those plus
+# the recipes. Without this, `docker build` uploads the whole workspace target tree.
 .git
-**/target/debug
-**/target/release
-host/target/x86_64-unknown-linux-gnu
-host/target/x86_64-apple-darwin
-host/target/aarch64-unknown-linux-musl
 kernel/_build
 kernel/.mooncakes
+# `moon.work` at the root makes the kernel module build into the root `_build/`, and resolved
+# packages land in the root `.mooncakes/`: neither is an input to the image.
+_build
+.mooncakes
 gateway/_build
 bench
 docs
-# Only the final static binary is needed from the musl target tree, not its dependency cache.
-host/target/x86_64-unknown-linux-musl/*
-!host/target/x86_64-unknown-linux-musl/release
-host/target/x86_64-unknown-linux-musl/release/*
-!host/target/x86_64-unknown-linux-musl/release/limes
-# The new binaries follow the same rule as the host: only the final static artifact, not the
-# dependency cache (which is ~135 MB per crate).
-mcp/target/debug
-mcp/target/release
-mcp/target/x86_64-unknown-linux-musl/*
-!mcp/target/x86_64-unknown-linux-musl/release
-mcp/target/x86_64-unknown-linux-musl/release/*
-!mcp/target/x86_64-unknown-linux-musl/release/limes-mcp
-audit/target/debug
-audit/target/release
-audit/target/x86_64-unknown-linux-musl/*
-!audit/target/x86_64-unknown-linux-musl/release
-audit/target/x86_64-unknown-linux-musl/release/*
-!audit/target/x86_64-unknown-linux-musl/release/limes-audit
-console/target
-session/target
 ui/_build
 ui/.mooncakes
+# The Cargo workspace keeps one `target/` at the repository root. Only the final static
+# binaries the Containerfile COPYs leave the context; the musl dependency cache is ~135 MB
+# per crate and the debug/release trees are larger still.
+target/*
+!target/x86_64-unknown-linux-musl
+target/x86_64-unknown-linux-musl/*
+!target/x86_64-unknown-linux-musl/release
+target/x86_64-unknown-linux-musl/release/*
+!target/x86_64-unknown-linux-musl/release/limes
+!target/x86_64-unknown-linux-musl/release/limes-mcp
+!target/x86_64-unknown-linux-musl/release/limes-audit

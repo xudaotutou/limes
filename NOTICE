@@ -9,4 +9,4 @@ It bundles third-party software under its own licence, kept with the source:
   original per-file headers and their own LICENSE (see kernel/async-core/LICENSE and
   kernel/async-core/README.md).
 - wasmtime — embedded in the host binary, Apache License 2.0 with the LLVM exception
-  (see host/Cargo.lock for the exact version).
+  (see Cargo.lock for the exact version).

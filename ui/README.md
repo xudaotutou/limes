@@ -10,7 +10,7 @@ ui/dist/index.html   the page shell (public: a browser cannot send a header befo
 ui/dist/app.js       one ES module, no imports, ~550 KB release
 ```
 
-The page talks to the JSON API in [`console/`](../console/README.md):
+The page talks to the JSON API in [`crates/console/`](../crates/console/README.md):
 
 | request | used for |
 |---|---|
@@ -72,7 +72,7 @@ export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 export LIMES_HOME="$PWD/.limes"          # where session directories live
 export LIMES_UI_DIST="$PWD/ui/dist"
 export LIMES_CONSOLE_LISTEN=127.0.0.1:18991
-cargo run --release --manifest-path console/Cargo.toml
+cargo run --release -p limes-console
 # limes-console listening on http://127.0.0.1:18991
 ```
 
@@ -96,7 +96,7 @@ container has no `libglib`/`nss`, so it cannot run a browser locally).
 
 
 `test/wire.test.mjs` drives the compiled bundle in [jsdom](https://github.com/jsdom/jsdom)
-with a stubbed `fetch` that returns the exact JSON shapes `console/src/api.rs` documents. It
+with a stubbed `fetch` that returns the exact JSON shapes `crates/console/src/api.rs` documents. It
 asserts the whole wiring: the no-token form, the bearer header, the rendered session list,
 selection loading `/api/sessions/{id}` and `/events`, incremental polling (`?since=`), Send
 POSTing `{"text":…}`, Stop POSTing, the 401 path, token restore from `sessionStorage`, and

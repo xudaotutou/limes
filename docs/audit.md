@@ -1,6 +1,6 @@
 # The usage ledger: a hash chain, and what it proves
 
-Status: implemented — gateway hash chain with optional owner attribution, `audit/` verifier,
+Status: implemented — gateway hash chain with optional owner attribution, `crates/audit/` verifier,
 `tests/audit_tests.sh`
 Date: 2026-12-11
 Related: [ADR 0005](adr/0005-security-posture.md), [ADR 0006](adr/0006-console-control-plane.md),
@@ -8,7 +8,7 @@ Related: [ADR 0005](adr/0005-security-posture.md), [ADR 0006](adr/0006-console-c
 
 ## Why this file is evidence and a transcript is not
 
-The gateway (`gateway/gateway.mbtx`) is the only process that sees every model response, and
+The gateway (`gateway/src/main.mbt`) is the only process that sees every model response, and
 it runs outside the sandbox: the model's commands cannot reach it or the file it writes. The
 ledger therefore records what was actually spent, in a place the thing being recorded cannot
 edit. ADR 0006 put it plainly: the transcript is the model's working memory, **not evidence** —
@@ -62,7 +62,7 @@ The same call with `LIMES_LEDGER_OWNER=alice` — the only difference is one opt
   so a restart continues the chain instead of starting a second one.
 
 Because the hash is over bytes, the writer and the verifier are deliberately separate
-implementations: MoonBit in `gateway/gateway.mbtx`, Rust in `audit/`. A bug in either shows up
+implementations: MoonBit in `gateway/src/main.mbt`, Rust in `crates/audit/`. A bug in either shows up
 as a broken chain instead of as two programs agreeing on the same mistake.
 
 ## Owner attribution: who spent
@@ -359,8 +359,8 @@ not the key.
 ## Tests
 
 ```
-make audit-test        # cargo test in audit/ (30 unit tests) + tests/audit_tests.sh (163 audit checks)
-make audit             # cargo build --release
+make audit-test        # cargo test -p limes-audit (30 unit tests) + tests/audit_tests.sh (163 audit checks)
+make audit             # cargo build --release -p limes-audit
 make audit-musl        # static x86_64-unknown-linux-musl build
 make gateway-ledger-test   # tests/gateway_ledger_tests.sh (the writer's field-level contract)
 ```

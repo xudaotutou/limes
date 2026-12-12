@@ -20,7 +20,7 @@ pub fn component_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(format!(
-                "{}/../dist/limes-agent.component.wasm",
+                "{}/../../dist/limes-agent.component.wasm",
                 env!("CARGO_MANIFEST_DIR")
             ))
         })

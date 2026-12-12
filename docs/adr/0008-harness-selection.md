@@ -40,7 +40,7 @@ runtime fixes the boundary it may choose within.**
   capability**: the contract, the tree budget, the credential boundary and the evidence
   chain are properties of the runtime, not of the loop.
 
-The tree budget ([`host/src/budget.rs`](../../host/src/budget.rs)) is the prerequisite that
+The tree budget ([`host/src/budget.rs`](../../crates/host/src/budget.rs)) is the prerequisite that
 made the numbers honest: every agent in the tree charges one counter, so a child cannot
 spend a ceiling a parent has already used, and `meter.cost-micros` reports the tree's spend.
 

@@ -3,14 +3,14 @@
 # 127.0.0.1. These are end-to-end checks against a mock provider: what the gateway forwards
 # and what it must not change (status codes, bodies) -- plus the agent's own keyless mode,
 # which is what makes the whole arrangement possible. The pure decisions (config, auth
-# headers, tags, routes) are unit-tested in gateway/gateway.mbtx.
+# headers, tags, routes) are unit-tested in gateway/src/main.mbt.
 #
 # Everything runs on loopback against a mock provider: no key, no network, no container.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
 GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
 AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
 TMP=$(mktemp -d)
