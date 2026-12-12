@@ -21,7 +21,7 @@ import {
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
-warnings = "-44"
+warnings = "-44-unused_async"
 PKG
 
 create kernel/gen/interface/limes/kernel/api/impl.mbt <<'MBT'
@@ -53,7 +53,7 @@ import {
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
-warnings = "-44"
+warnings = "-44-unused_async"
 PKG
 
 create kernel/gen-agent/interface/limes/agent/agent/impl.mbt <<'MBT'
@@ -88,7 +88,7 @@ import {
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
-warnings = "-44"
+warnings = "-44-unused_async"
 PKG
 
 create kernel/gen-agent-plan/interface/limes/agent/agent/impl.mbt <<'MBT'

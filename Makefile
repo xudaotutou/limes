@@ -61,11 +61,15 @@ bindings:
 # (the wasm component); `ui/` is its own js-target module and `gateway/gateway.mbtx` is a
 # standalone single-file package, so neither is a workspace member. `moon check` at the root
 # covers the kernel; the UI and gateway are checked by their own targets below.
-# `--deny-warn` is NOT usable yet: the vendored kernel/async-core async runtime still carries
-# upstream deprecation warnings, so `-d` would fail on code we do not own. First-party
-# packages are warning-free; the generated ones declare their own warning list.
+# The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
+# where they come from code we do not own: the vendored async-core package silences the
+# `deprecated` class in its own moon.pkg (core 1.0 renamed Set::add/@ref.new; the aliases
+# still compile), and the generated FFI packages silence `unused_async` through
+# scripts/gen-abi-shim.sh. No first-party package warns.
 moon-check:
-	$(MOON) check
+	$(MOON) check --deny-warn
+	cd ui && $(MOON) check --target js --deny-warn
+	$(MOON) check gateway/gateway.mbtx --target native --deny-warn
 
 # All three MoonBit test sets: the kernel workspace (default wasm target), the UI module
 # (js target, needs node), and the standalone gateway (native target, needs a C toolchain).

@@ -52,9 +52,12 @@ make gateway      # the static gateway binary (tests are not in the release buil
 MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
 `*_wbtest.mbt` (whitebox: its private members). `make check` runs `make moon-check` and
 `make moon-test` before the shell suites, so a workspace or toolchain failure is the first
-thing the loop reports. `moon check --deny-warn` is not wired yet: the vendored
-`kernel/async-core` runtime still carries upstream deprecation warnings, so `-d` would fail on
-code that is not ours to fix; first-party packages are warning-free.
+thing the loop reports. The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
+where they come from code we do not own: `kernel/async-core` silences `deprecated` in its own
+`moon.pkg` (core 1.0 renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases
+still compile, and the README says not to hand-edit the vendored sources), and the generated
+FFI packages silence `unused_async` through `scripts/gen-abi-shim.sh`. No first-party package
+warns.
 
 A fresh checkout needs network once for the UI's pre-1.0 mooncakes dependencies: `moon test`
 under `ui/` fetches them on first use, and CI warms the registry with `( cd ui && moon update )`

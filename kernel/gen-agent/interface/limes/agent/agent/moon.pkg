@@ -4,4 +4,4 @@ import {
 }
 
 // The generated FFI uses inline wasm helpers the wasm backend warns about by design.
-warnings = "-44"
+warnings = "-44-unused_async"
