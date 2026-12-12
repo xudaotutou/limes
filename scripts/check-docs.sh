@@ -6,8 +6,9 @@
 #      through the ADR row in README, not one row each);
 #   3. every docs/adr/*.md has a "Status:" and a "Date:" line;
 #   4. no aggregate check count is stale;
-#   5. the version README publishes is the version the host and the component report;
-#   6. no README, deployment doc or manifest claims the session record cannot be rewritten
+#   5. no MoonBit test count is stale and no %%MOON_TESTS%% placeholder is left;
+#   6. the version README publishes is the version the host and the component report;
+#   7. no README, deployment doc or manifest claims the session record cannot be rewritten
 #      (the chain makes an edit visible, it does not prevent one).
 #
 # Written to be read, not to be clever: failures name the file and line, a failure count is
@@ -28,7 +29,13 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
-EXPECTED_CHECKS=818
+EXPECTED_CHECKS=780
+
+# The other number: the MoonBit test total `make moon-test` reports — the kernel workspace,
+# the UI's js-target tests and the standalone gateway's native tests. Bump it with the test
+# sets in the same change; section 5 fails on a leftover %%MOON_TESTS%% placeholder or when
+# README/docs disagree with it.
+EXPECTED_MOON_TESTS=159
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -111,7 +118,39 @@ while IFS= read -r rec; do
 done < "$tmp/counts"
 section_ok "aggregate check counts in README.md and docs/ agree with $EXPECTED_CHECKS ($claims claims)"
 
-# ---- 5. the published version is the one the code reports ----------------------------
+# ---- 5. no stale MoonBit test count --------------------------------------------------
+# The MoonBit tests are their own total, published next to (not instead of) the shell checks:
+# `make moon-test` runs `moon test` at the workspace root plus the gateway's native tests.
+# Same rule as section 4 -- the number lives in this script and the prose reads it -- and,
+# until the count is measured, the prose carries the literal %%MOON_TESTS%% token. That token
+# must not survive a merge: a stale placeholder is how a published number stops being updated.
+section
+placeholders=$(grep -rnF '%%MOON_TESTS%%' README.md docs/*.md 2>/dev/null || true)
+if [ -n "$placeholders" ]; then
+  while IFS= read -r hit; do
+    file=${hit%%:*}
+    rest=${hit#*:}
+    line=${rest%%:*}
+    bad "$file:$line: unresolved placeholder %%MOON_TESTS%% (set EXPECTED_MOON_TESTS and replace it with the measured MoonBit test count)"
+  done <<EOF
+$placeholders
+EOF
+fi
+grep -rnoE '[0-9]+\*{0,2} MoonBit tests?' README.md docs/*.md 2>/dev/null \
+  | awk -F: '{ num = $3; sub(/[^0-9].*$/, "", num); key = $1 ":" $2 ":" num; if (!seen[key]++) print $1 ":" $2 ":" num }' \
+  > "$tmp/moon-counts" || true
+moon_claims=0
+while IFS= read -r rec; do
+  file=${rec%%:*}
+  rest=${rec#*:}
+  line=${rest%%:*}
+  number=${rest#*:}
+  moon_claims=$((moon_claims + 1))
+  [ "$number" = "$EXPECTED_MOON_TESTS" ] || bad "$file:$line: stale MoonBit test count '$number' (EXPECTED_MOON_TESTS in scripts/check-docs.sh is $EXPECTED_MOON_TESTS)"
+done < "$tmp/moon-counts"
+section_ok "MoonBit test counts in README.md and docs/ agree with $EXPECTED_MOON_TESTS ($moon_claims claims)"
+
+# ---- 6. the published version is the one the code reports ----------------------------
 section
 crate_version=$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' host/Cargo.toml | head -1)
 kernel_version=$(sed -n 's/.*limes-kernel \([0-9][0-9.]*\) .*/\1/p' kernel/src/protocol.mbt | head -1)
@@ -123,7 +162,7 @@ readme_version=$(sed -n 's/^| version | `\([0-9][0-9.]*\)`.*/\1/p' README.md | h
   || bad "README.md publishes $readme_version but kernel/src/protocol.mbt says $kernel_version"
 section_ok "the published version agrees with host/Cargo.toml and the component ($readme_version)"
 
-# ---- 6. the session record is memory, not evidence -----------------------------------
+# ---- 7. the session record is memory, not evidence -----------------------------------
 # The hash chain makes an edit visible; it does not prevent one. Prose that says the record
 # "cannot be rewritten" promises tamper-proofing the chain does not provide, and it is the
 # kind of sentence a security review will quote back at us.

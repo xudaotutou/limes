@@ -213,7 +213,11 @@ fn compile_batch(list : Array[Json]) -> String {
 }
 
 /// Compile the model's envelope into the canonical action for this turn.
-pub fn step(turn : Int, ctx_tokens : Int, ctx_limit : Int, reply : String) -> String {
+///
+/// `ctx_tokens`/`ctx_limit` are part of the step contract the host calls with, but the
+/// action compiler does not need them: the loop formats the status footer. The underscore
+/// keeps the positional API while saying so.
+pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> String {
   if turn <= 0 {
     return emit_error("bad-turn", "the turn number must be positive")
   }

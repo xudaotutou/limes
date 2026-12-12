@@ -1,3 +1,7 @@
 import {
   "moonbitlang/core/json",
 }
+
+import {
+  "limes/kernel/src" @protocol,
+} for "test"

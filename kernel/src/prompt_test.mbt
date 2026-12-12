@@ -1,0 +1,92 @@
+// Black-box tests for the model-facing prompt: the contract lines a model is given, the
+// status footer it is promised, and the way sub-agents appear only when this run can offer
+// them. Copy is part of the protocol, so it is asserted, not just checked for non-emptiness.
+
+test "prompt: the JSON-only reply contract is stated" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("Reply with exactly one JSON object and nothing else."))
+}
+
+test "prompt: the three exec shapes are documented" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("{\"action\":\"exec\",\"shell\":\"<a bash command>\""))
+  assert_true(p.contains("{\"action\":\"exec\",\"commands\":[{\"shell\":\"<cmd>\""))
+  assert_true(p.contains("\"stop_on\":\"<text>\""))
+}
+
+test "prompt: the task shapes are documented" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\""))
+  assert_true(p.contains("{\"action\":\"task\",\"op\":\"poll\"|\"wait\"|\"cancel\""))
+  assert_true(p.contains("{\"action\":\"task\",\"op\":\"all\"}"))
+}
+
+test "prompt: the done shape is documented" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("{\"action\":\"done\",\"summary\":\"<what was produced and where>\"}"))
+}
+
+test "prompt: the status footer example is promised verbatim" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("[turn 4 | 9 msgs | ctx 18.4k/128.0k | 22.1k in / 640 out | $0.0031 | 4m12s]"))
+  assert_true(p.contains("Every observation ends with one status line"))
+}
+
+test "prompt: the transcript contract is stated" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("$LIMES_TRANSCRIPT"))
+  assert_true(p.contains("$LIMES_SESSION_DIR"))
+  assert_true(p.contains("It is an array of {\"role\",\"content\"} messages"))
+  assert_true(p.contains("nothing overwrites them"))
+}
+
+test "prompt: the skills and external-tools lines are stated" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("$LIMES_SESSION_DIR/skills/index.json"))
+  assert_true(p.contains("SKILL.md"))
+  assert_true(p.contains("limes-mcp list"))
+  assert_true(p.contains("$LIMES_MCP_CATALOG"))
+}
+
+test "prompt: human messages are explained" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("\"[human] ...\""))
+  assert_true(p.contains("exit code 130"))
+}
+
+test "prompt: it ends on the work-until-done instruction" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.has_suffix("Work until the task is done, then reply with done and a short summary."))
+  assert_true(p.length() >= 3000)
+  assert_true(p.length() <= 6000)
+  assert_eq(@protocol.system_prompt(false, []), p)
+}
+
+test "prompt: without subagents there is no agent task at all" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(!p.contains("kind\":\"agent\""))
+  assert_true(!p.contains("harness"))
+}
+
+test "prompt: subagents with harnesses list every offered loop" {
+  let p = @protocol.system_prompt(
+    true,
+    [("plan", "re-state the plan"), ("minimal", "just do it")],
+  )
+  assert_true(p.contains("{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\""))
+  assert_true(p.contains("  - plan: re-state the plan"))
+  assert_true(p.contains("  - minimal: just do it"))
+  assert_true(p.contains("Every agent task must name its harness"))
+}
+
+test "prompt: subagents without harnesses offer no agent task" {
+  let with_none = @protocol.system_prompt(true, [])
+  assert_true(!with_none.contains("kind\":\"agent\""))
+  assert_eq(with_none, @protocol.system_prompt(false, []))
+}
+
+test "prompt: harness names never appear when subagents are off" {
+  let p = @protocol.system_prompt(false, [("plan", "re-state the plan")])
+  assert_true(!p.contains("plan"))
+  assert_true(!p.contains("\"harness\""))
+}

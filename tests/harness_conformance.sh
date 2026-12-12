@@ -84,23 +84,17 @@ conform() { # component, label
     *) bad "$label: the budget stop is unclear: $(cat "$TMP/$label-broke.err")" ;;
   esac
 
-  # The description a harness ships must describe that harness, not the last one.
-  prompt=$(cd "$dir" && LIMES_AGENT_COMPONENT="$component" LIMES_HARNESS_NAME="$label" \
-    "$LIMES_BIN" prompt 2>/dev/null)
-  case $label in
-    plan)
-      case $prompt in
-        *'running under the plan harness'*) ok "plan: its prompt describes the plan policy" ;;
-        *) bad "plan: its prompt does not describe the plan policy" ;;
-      esac
-      ;;
-    *)
-      case $prompt in
-        *'running under the plan harness'*) bad "$label: it describes the plan policy" ;;
-        *) ok "$label: its prompt does not claim another harness's policy" ;;
-      esac
-      ;;
-  esac
+  # The plan harness ships a prompt override; it must describe the policy that component
+  # actually runs. (The default prompt, and the fact that it never names a harness, are
+  # unit-tested in kernel/src/prompt_test.mbt.)
+  if [ "$label" = plan ]; then
+    prompt=$(cd "$dir" && LIMES_AGENT_COMPONENT="$component" LIMES_HARNESS_NAME="$label" \
+      "$LIMES_BIN" prompt 2>/dev/null)
+    case $prompt in
+      *'running under the plan harness'*) ok "plan: its prompt describes the plan policy" ;;
+      *) bad "plan: its prompt does not describe the plan policy" ;;
+    esac
+  fi
 }
 
 conform "$MINIMAL" minimal

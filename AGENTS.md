@@ -45,10 +45,12 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 
 | command | does | needs |
 |---|---|---|
-| `make check` | every offline shell suite + every crate's Rust tests | a previous `make host`; moon, wasm-tools, cargo, python3 |
+| `make check` | every offline shell suite + every crate's Rust tests + the MoonBit tests | a previous `make host`; moon, wasm-tools, cargo, python3, node |
 | `make host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`dist/`, `tests/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
+| `make moon-check` | `moon check` at the workspace root (the kernel, default wasm target); the UI module is checked by `make ui-check` | moon |
+| `make moon-test` | the kernel's tests, the UI's js-target tests and the standalone gateway's native tests | moon, node, a C toolchain |
 | `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
 | `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
@@ -116,6 +118,14 @@ import is a security decision, not plumbing: the list and the docs change togeth
 - Rust unit tests live in each crate; integration tests in `host/tests/` and `console/tests/`.
   The UI wire test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `make check`;
   `make smoke-model` is the only path that touches a real key — never make a test require one.
+- MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
+  `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The root
+  `moon.work` workspace contains the kernel (default wasm target); `ui/` is its own js-target
+  module and `gateway/gateway.mbtx` is a standalone single-file package. `make moon-test` runs
+  three sets: the kernel at the root, the UI with `cd ui && moon test --target js` (needs
+  node), and the gateway with `moon test gateway/gateway.mbtx --target native` (needs a C
+  toolchain). `make moon-check` is the root type check; `make check` runs both before the
+  shell suites so a broken workspace fails first.
 
 ## Documentation
 
@@ -126,10 +136,14 @@ import is a security decision, not plumbing: the list and the docs change togeth
   block or a new ADR.
 - **Do not sprinkle counts.** The aggregate `make check` total is published in README,
   `docs/verification.md` and `EXPECTED_CHECKS` in `scripts/check-docs.sh` — bump them together.
-  Per-suite counts are not published in prose at all: the suites print their own `ok` lines,
-  and a number in a paragraph rots faster than the total. The version in README must match
-  `host/Cargo.toml` and the component's version line; `check-docs.sh` fails otherwise.
+  The MoonBit test total is its own number: it is published in README and `EXPECTED_MOON_TESTS`
+  in the same script, and the prose carries a `%%MOON_TESTS%%` placeholder until it is measured
+  (a leftover placeholder fails the docs check). Per-suite counts are not published in prose at
+  all: the suites print their own `ok` lines, and a number in a paragraph rots faster than the
+  total. The version in README must match `host/Cargo.toml` and the component's version line;
+  `check-docs.sh` fails otherwise.
 - Run `sh scripts/check-docs.sh` (wired as `make docs-check`): relative links, page indexing,
-  ADR headers, stale aggregate counts. Fix the docs, don't weaken the check.
+  ADR headers, stale aggregate and MoonBit test counts (including a leftover
+  `%%MOON_TESTS%%` placeholder). Fix the docs, don't weaken the check.
 - Claims must be measurable: benchmark numbers come from `bench/`, and what is unsolved is
   stated in [docs/limitations.md](docs/limitations.md), not implied to be fixed.

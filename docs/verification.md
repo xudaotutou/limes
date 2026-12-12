@@ -3,11 +3,13 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 818 shell checks + 215 Rust tests, all offline
+make check   # 780 shell checks + 215 Rust tests + 159 MoonBit tests, all offline
+make moon-test   # the kernel, UI and gateway MoonBit tests
 ```
 
-The two totals are the only counts published here, and `scripts/check-docs.sh` fails if README
-and this page disagree with them. Every shell suite prints one `ok` line per check, so the
+The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
+page and `EXPECTED_CHECKS`/`EXPECTED_MOON_TESTS` disagree. The Rust total is published beside
+them. Every shell suite prints one `ok` line per check, so the
 split is visible in the output instead of being repeated in prose where it would rot. The
 sections below say what each suite covers, not how many lines it prints.
 
@@ -123,6 +125,13 @@ sections below say what each suite covers, not how many lines it prints.
   line it happened; a resumed run appends instead of truncating; `LIMES_EXEC_LOG` moves the
   record; an unwritable record does not fail the session; and the timeline shows the command
   with its exit code and duration.
+- **The MoonBit tests** (`make moon-test`): the kernel's `moon test` on the default wasm
+  target covers typed action compilation and clamping, the prompt the model sees, and the
+  wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
+  the console page (needs node); the standalone `gateway/gateway.mbtx` runs its tests on the
+  native target: request/response shapes, routes, the ledger line and config. They run before
+  the shell suites, so a broken workspace fails first. Offline and key-free like everything
+  else here.
 - **MCP**: `limes-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
@@ -150,9 +159,10 @@ sections below say what each suite covers, not how many lines it prints.
 
 Every shell suite above is wired into `make check`; none is a side script someone has to
 remember. The Rust tests are run by the same target (`host --lib`, `session`, `console`, `mcp`,
-`audit`), so a change that breaks one fails the loop. The one deliberate exception is the UI
-wire test: it needs node/jsdom and the MoonBit toolchain, so CI runs `make ui-check` and
-`node ui/test/wire.test.mjs` on every change instead.
+`audit`), and so are the MoonBit tests (`make moon-test`, before the shell suites), so a change
+that breaks one fails the loop. The one deliberate exception is the browser wire test: it
+needs node/jsdom, so CI runs `make ui-check` and `node ui/test/wire.test.mjs` on every change
+instead; the MoonBit UI tests run in `make moon-test`.
 
 The offline suite never calls a model. For that there is `make smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.

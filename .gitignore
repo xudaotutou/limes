@@ -21,3 +21,6 @@ audit/target/
 # MoonBit writes these next to every package it builds; they are not inputs.
 *_build/
 *.mbti
+
+# The workspace resolves third-party deps at the root.
+/.mooncakes/
