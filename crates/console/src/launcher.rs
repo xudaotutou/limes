@@ -17,7 +17,7 @@
 //!
 //! ## What the local backend runs
 //!
-//! It reproduces the shape of [`container/run.sh`](../../container/run.sh) with `run -d`
+//! It reproduces the shape of [`container/run.sh`](../../../container/run.sh) with `run -d`
 //! instead of `run` + `wait`: the agent container first (`<image> run --session <id> <task>`)
 //! and then the gateway sidecar in the agent's network namespace
 //! (`--network=container:<agent>`, `--entrypoint /usr/local/bin/limes-llm-gateway`). Both are
@@ -972,7 +972,7 @@ impl Launcher for K8sLauncher {
 ///
 /// Plain JSON, because that is what `kubectl create -f -` accepts and what `serde_json`
 /// produces; no YAML writer and no Kubernetes SDK are involved. The shape follows
-/// [`deploy/kubernetes.yaml`](../../deploy/kubernetes.yaml): the two containers share the
+/// [`deploy/kubernetes.yaml`](../../../deploy/kubernetes.yaml): the two containers share the
 /// Pod's network namespace (so the agent reaches the gateway on `127.0.0.1` and has no
 /// address of its own), the workspace and the session record are separate `emptyDir`
 /// volumes, and the provider key is in the **gateway** container's environment only.

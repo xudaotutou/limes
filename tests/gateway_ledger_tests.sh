@@ -4,7 +4,7 @@
 # These checks are about that file: one line per forwarded model call, in both provider
 # shapes, correct fields, no line for a discovery or a health check, failure lines with the
 # provider's status and error, and no interleaving under concurrent requests. The line's
-# exact field order, hash chain and optional `owner` are unit-tested in gateway/gateway.mbtx.
+# exact field order, hash chain and optional `owner` are unit-tested in gateway/src/main.mbt.
 #
 # Everything runs on loopback against mock providers: no key, no network, no container.
 set -eu
@@ -150,7 +150,7 @@ check "cached tokens come from prompt_tokens_details" "7" "$(field "$LEDGER" 0 .
 check "status is the upstream status" "200" "$(field "$LEDGER" 0 .status)"
 check "a provider that reports no cost leaves cost_usd null" "null" "$(field "$LEDGER" 0 .cost_usd)"
 # The success line's fields, their order and their exact bytes are unit-tested in
-# gateway/gateway.mbtx (and tests/audit_tests.sh re-derives the hash from the bytes written
+# gateway/src/main.mbt (and tests/audit_tests.sh re-derives the hash from the bytes written
 # here); what this section proves is that a forwarded call reaches the file on disk.
 check "the line carries a unix-seconds timestamp" "true" \
   "$(field "$LEDGER" 0 '(.ts | type == "number") and (.ts > 1700000000) and (.ts < 4102444800)')"
@@ -158,7 +158,7 @@ check "the line carries a non-negative duration" "true" \
   "$(field "$LEDGER" 0 '(.duration_ms | type == "number") and .duration_ms >= 0')"
 
 # ---- LIMES_LEDGER_OWNER adds one attribution field ------------------------------------
-# The field's position and exact bytes are unit-tested in gateway/gateway.mbtx; here the
+# The field's position and exact bytes are unit-tested in gateway/src/main.mbt; here the
 # point is that the configured owner reaches the file this gateway actually writes.
 cat > "$TMP/replies-owner.jsonl" <<'MOCK'
 {"action":"done","summary":"owner"}

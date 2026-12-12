@@ -140,7 +140,7 @@ about keeping data in:
 |---|---|---|---|
 | **availability** | `--memory`, `--cpus`, `--pids-limit`, tmpfs size | keeps the host up when a command misbehaves | does not stop exfiltration; a leak needs no memory |
 | **blast radius** | `LIMES_MAX_TASKS` (8), `LIMES_MAX_SUBAGENTS` (4), `LIMES_MAX_SUBAGENT_DEPTH` (2) | bounds how many independent actors one session can create, and keeps it observable | does not bound what they spend — the tree budget does |
-| **economic** | `LIMES_MAX_COST`, `LIMES_PRICE_*` | bounds what one **session tree** may spend: every agent in it charges one counter (`host/src/budget.rs`), and `meter.cost-micros` reports the tree's spend | does not price a call before it is made, so the tree can overshoot by at most one in-flight call per agent |
+| **economic** | `LIMES_MAX_COST`, `LIMES_PRICE_*` | bounds what one **session tree** may spend: every agent in it charges one counter (`crates/host/src/budget.rs`), and `meter.cost-micros` reports the tree's spend | does not price a call before it is made, so the tree can overshoot by at most one in-flight call per agent |
 
 The security properties come from the layers above these: no credential in the sandbox
 (the gateway), and a workspace with nothing secret in it (the scanner).
@@ -164,7 +164,7 @@ reach. That includes its environment: with `LIMES_API_KEY` in it, one command �
 could send it anywhere. Dropping the variable is not a fix either: a process can read the
 environment of another process with the same uid through `/proc`, so the key has to leave
 the sandbox, not just its argv. Two things are true and worth stating separately: commands no
-longer inherit the key variables at all (`host/src/agent_host.rs::command_env` removes them,
+longer inherit the key variables at all (`crates/host/src/agent_host.rs::command_env` removes them,
 measured by `tests/capability_tests.sh`), and a same-uid process can still read `/proc` of the
 host — which is why the deployment form, not the runtime, is the boundary.
 
@@ -345,7 +345,7 @@ limes kernel prompt|version|step …                      the kernel test fixtur
 
 `limes` is the runtime; `limes-console` is the control plane, `limes-audit` verifies the
 chained files and `limes-mcp` is the tool client the model runs. Each has its own README under
-its crate; the console's endpoints are in [console/README.md](../console/README.md).
+its crate; the console's endpoints are in [console/README.md](../crates/console/README.md).
 
 `run` takes one task. Several tasks are several processes:
 

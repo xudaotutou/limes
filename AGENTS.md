@@ -20,13 +20,14 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 
 | path | what it is |
 |---|---|
-| `host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `host/src/main.rs` and `host/src/cli.rs`; capability implementations in `host/src/agent_host.rs`; tasks/sub-agents in `host/src/tasks.rs`. |
+| `crates/` | the five Rust crates, one Cargo workspace: root `Cargo.toml`, one `Cargo.lock`, one `target/`. `host/`, `console/`, `session/`, `mcp/` and `audit/` live under it, so every cargo command runs from the repository root. |
+| `crates/host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
-| `session/` | `limes-session`: the one Rust reader of a session directory. |
-| `console/` | `limes-console`: control-plane JSON API over that reader; no provider key; starts sessions through a `Launcher`. [ADR 0006](docs/adr/0006-console-control-plane.md). |
+| `crates/session/` | `limes-session`: the one Rust reader of a session directory. |
+| `crates/console/` | `limes-console`: control-plane JSON API over that reader; no provider key; starts sessions through a `Launcher`. [ADR 0006](docs/adr/0006-console-control-plane.md). |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
-| `mcp/`, `audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
+| `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `deploy/`, `container/` | Compose/Kubernetes/ephemeral manifests; `Containerfile` (+`.toolbox`), `entry.sh`, hardened two-container `run.sh`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
@@ -77,7 +78,7 @@ fixture). Change it in this order:
    shims; `make kernel` builds both components. Its output ordering is not stable between
    runs, so reorder-only churn in `kernel/gen*` is expected: validate, do not chase the diff;
 3. update the guest (`kernel/agent/agent.mbt`, `kernel/src/`);
-4. implement the host side in `host/src/`;
+4. implement the host side in `crates/host/src/`;
 5. extend the tests (`tests/host_tests.sh`, crate test modules) and run `make check`;
 6. update the docs (`docs/architecture.md`, `docs/development.md`, README) and, if the shape
    changed, add an ADR update rather than rewriting an old ADR.
@@ -91,7 +92,7 @@ import is a security decision, not plumbing: the list and the docs change togeth
 
 - **Seven typed imports, no WASI in every agent component.** The deployment rests on the guest
   being unable to spawn processes, open sockets or read the key. A harness is a policy over
-  the same loop, never an extra capability: `host/` loads `LIMES_HARNESSES` components with
+  the same loop, never an extra capability: `crates/host/` loads `LIMES_HARNESSES` components with
   the same linker, and `tasks.spawn(kind=agent)` must name one of them.
 - **One root session per process, one human task per container.** No scheduler, no session
   multiplexer, no global budget shared across processes. Parallelism inside a task is the
@@ -117,7 +118,7 @@ import is a security decision, not plumbing: the list and the docs change togeth
 - Offline and deterministic: no model API, no network, no container. Scripted model via
   `LIMES_MOCK`; local mock servers (`tests/mock_llm.py`, `tests/mock_mcp.py`,
   `tests/mock_upstream.py`); fixtures built by `make kernel`.
-- Rust unit tests live in each crate; integration tests in `host/tests/` and `console/tests/`.
+- Rust unit tests live in each crate; integration tests in `crates/host/tests/` and `crates/console/tests/`.
   The UI wire test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `make check`;
   `make smoke-model` is the only path that touches a real key — never make a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
@@ -148,7 +149,7 @@ import is a security decision, not plumbing: the list and the docs change togeth
   in the same script, and the prose carries a `%%MOON_TESTS%%` placeholder until it is measured
   (a leftover placeholder fails the docs check). Per-suite counts are not published in prose at
   all: the suites print their own `ok` lines, and a number in a paragraph rots faster than the
-  total. The version in README must match `host/Cargo.toml` and the component's version line;
+  total. The version in README must match `crates/host/Cargo.toml` and the component's version line;
   `check-docs.sh` fails otherwise.
 - Run `sh scripts/check-docs.sh` (wired as `make docs-check`): relative links, page indexing,
   ADR headers, stale aggregate and MoonBit test counts (including a leftover

@@ -4,7 +4,8 @@
 .limes-state/
 human/inbox.jsonl
 dist/
-host/target/
+# One Cargo workspace at the repository root: every crate's build output lands in /target/.
+/target/
 kernel/.mooncakes/
 kernel/_build/
 ui/_build/
@@ -14,10 +15,6 @@ ui/.mooncakes/
 gateway/target/
 gateway/_build/
 gateway/limes-llm-gateway
-console/target/
-session/target/
-mcp/target/
-audit/target/
 # MoonBit writes these next to every package it builds; they are not inputs.
 *_build/
 *.mbti

@@ -1,6 +1,6 @@
 #!/bin/sh
 # The usage ledger as evidence: the hash chain the gateway writes, and the auditor that checks
-# it (`audit/`, a second independent implementation of the format).
+# it (`crates/audit/`, a second independent implementation of the format).
 #
 # What is pinned here, end to end against a real gateway and a scripted provider:
 #   1. three forwarded calls make a three-line ledger that verifies;
@@ -22,7 +22,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 GATEWAY=${GATEWAY:-$ROOT/gateway/limes-llm-gateway}
-AUDIT=${AUDIT:-$ROOT/audit/target/release/limes-audit}
+AUDIT=${AUDIT:-$ROOT/target/release/limes-audit}
 MOCK=$ROOT/tests/mock_llm.py
 TMP=$(mktemp -d)
 
@@ -83,7 +83,7 @@ run_rc() {
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provider; skipping"; exit 0; }
 [ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
 [ -x "$AUDIT" ] || {
-  echo "audit binary missing: $AUDIT (run: cd audit && cargo build --release)" >&2
+  echo "audit binary missing: $AUDIT (run: make audit)" >&2
   exit 1
 }
 

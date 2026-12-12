@@ -46,9 +46,3 @@ tokio = { version = "1", features = [
     # Retention's six-hour sweep is one `tokio::time::sleep` in a background task.
     "time",
 ] }
-
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-strip = true

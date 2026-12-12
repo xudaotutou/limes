@@ -4,7 +4,7 @@ The console is the service the browser UI talks to. It reads a Limes session dir
 and exposes it as JSON, serves the static UI `make ui` builds, appends a line to the human's
 inbox, touches the stop file, and — **when the deployment opts in** — starts and stops whole
 sessions. It is the implementation of
-[ADR 0006](../docs/adr/0006-console-control-plane.md): **a control plane outside the
+[ADR 0006](../../docs/adr/0006-console-control-plane.md): **a control plane outside the
 runtime, with its own network, no authority derived from anything the model can write, and
 scheduling in the console rather than in the runtime.**
 
@@ -12,7 +12,7 @@ It is multi-user since P2-4: `LIMES_CONSOLE_AUTH` selects the identity mode (`to
 `header` or `jwt`), sessions are owned by the person who started them, per-owner session and
 spend quotas are enforced on start, disposable workspace copies are pruned on a retention
 schedule, and every control action is appended to the console's own audit file. The full
-contract is [docs/multi-user.md](../docs/multi-user.md); this README is the operator's view.
+contract is [docs/multi-user.md](../../docs/multi-user.md); this README is the operator's view.
 
 ```
 console/
@@ -108,7 +108,7 @@ Read-only (the default; start/stop answer 501):
 ```sh
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 export LIMES_HOME="$PWD/.limes"
-cargo run --release            # from console/
+cargo run --release -p limes-console
 # limes-console listening on http://127.0.0.1:18991
 #   sessions: /path/to/.limes/sessions
 #   ui:       ui/dist (not built; / says how)
@@ -125,7 +125,7 @@ export LIMES_CONSOLE_LISTEN=127.0.0.1:18991        # required: a header off loop
 export LIMES_CONSOLE_USER_HEADER=X-Forwarded-User  # default
 # export LIMES_CONSOLE_PROXY_SECRET="$(openssl rand -hex 32)"   # optional, but recommended
 # export LIMES_CONSOLE_ADMIN_USER=ops                          # optional
-cargo run --release
+cargo run --release -p limes-console
 #   auth:     user from the "X-Forwarded-User" header on the loopback listener
 ```
 
@@ -147,7 +147,7 @@ export LIMES_AUDIT_FILE=/state/audit/usage.jsonl   # the gateway ledger, when it
 export LIMES_RETENTION_DAYS=30
 ```
 
-See [docs/multi-user.md](../docs/multi-user.md) for the mode matrix, the ownership rules, how
+See [docs/multi-user.md](../../docs/multi-user.md) for the mode matrix, the ownership rules, how
 each quota is counted, and what the spend quota can and cannot prove.
 
 Starting sessions needs a container runtime and the key file the gateway will receive:
@@ -159,7 +159,7 @@ export LIMES_LAUNCHER=local
 export LIMES_LAUNCHER_CMD=podman            # default
 export LIMES_LAUNCHER_IMAGE=limes:dev   # default
 export LIMES_PROVIDER_KEY_FILE=/run/secrets/limes-provider-key
-cargo run --release
+cargo run --release -p limes-console
 #   launcher: local (podman; image limes:dev)
 ```
 
@@ -173,7 +173,7 @@ export LIMES_LAUNCHER_CMD=kubectl                  # default; must be on PATH
 export LIMES_LAUNCHER_NAMESPACE=limes
 export LIMES_LAUNCHER_KEY_SECRET=limes-credentials   # or LIMES_PROVIDER_KEY_FILE
 export LIMES_LAUNCHER_IMAGE=limes:dev
-cargo run --release
+cargo run --release -p limes-console
 #   launcher: k8s (kubectl; image limes:dev; namespace limes; key from a Secret reference)
 ```
 
@@ -197,7 +197,7 @@ console restarting.
 
 ### The local backend
 
-`LocalLauncher` reproduces the shape of [`container/run.sh`](../container/run.sh) with
+`LocalLauncher` reproduces the shape of [`container/run.sh`](../../container/run.sh) with
 `run -d` instead of `run` + `wait`. One session is two containers that share a network
 namespace:
 
@@ -293,7 +293,7 @@ Two more owner artifacts:
 One session is one **Pod** with the same two containers; the Pod's network namespace is shared
 by construction, so the agent reaches the gateway on `127.0.0.1:18990` and has no address of
 its own. The manifest is built as JSON with `serde_json` and the shape follows
-[`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml).
+[`deploy/kubernetes.yaml`](../../deploy/kubernetes.yaml).
 
 ### Why `kubectl` and not a client library
 
@@ -420,7 +420,7 @@ authentication, so paths cannot be enumerated without an identity.
 **Visibility.** A regular user sees and can act on exactly the sessions they own; another
 user's session and a session with no owner both answer 404 with the same body as a nonexistent
 id (no existence oracle). An administrator sees every session. See
-[docs/multi-user.md](../docs/multi-user.md).
+[docs/multi-user.md](../../docs/multi-user.md).
 
 ### `GET /api/health` — public
 
@@ -624,9 +624,9 @@ with the file name in it.
 
 ## Building and testing
 
-The target directory lives on the persistent disk (`$HOME/.cache/limes/target-console`,
-overridable with `CONSOLE_TARGET`), not in `/tmp`: a `/tmp` target is lost on a restart, and
-the next build is a cold one. The release profile carries LTO and `codegen-units = 1`, so a
+The five crates share one Cargo workspace, so the console builds into the repository's
+`target/` next to the host's: dependencies compile once and a debug binary is always at
+`target/debug/<name>`. The release profile carries LTO and `codegen-units = 1`, so a
 one-line change costs a ~40 s relink — which is why the inner loop is `cargo check`:
 
 ```sh
@@ -655,8 +655,8 @@ The static Linux build (what a container image would copy):
 
 ```sh
 make console-musl
-# $HOME/.cache/limes/target-console-musl/x86_64-unknown-linux-musl/release/limes-console
-# (~1.2 MB, statically linked; CONSOLE_MUSL_TARGET moves it)
+# target/x86_64-unknown-linux-musl/release/limes-console
+# (~1.2 MB, statically linked)
 ```
 
 `make console-musl` does the same. The dependency tree is pure Rust (axum → hyper/tower/
@@ -734,7 +734,7 @@ linker.
   `$LIMES_HOME` read-only and can *read* its siblings' record directories (not write them),
   and Kubernetes session Pods still share a flat cluster network with no per-user namespace
   or `NetworkPolicy`. Per-user isolation is a runtime/platform concern that this phase did
-  not decide. See [docs/multi-user.md](../docs/multi-user.md), "Not here yet".
+  not decide. See [docs/multi-user.md](../../docs/multi-user.md), "Not here yet".
 - **RS256 and key rotation.** `jwt` mode verifies one HS256 secret: no JWKS, no `kid`, no
   rotation. Rotating invalidates every live token; RS256 is a documented future step, not a
   half-built verifier.

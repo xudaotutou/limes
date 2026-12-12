@@ -18,7 +18,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn component() -> PathBuf {

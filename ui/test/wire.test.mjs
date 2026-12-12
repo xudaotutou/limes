@@ -1,7 +1,7 @@
 // Wire test for the Limes console UI (luna.mbt compiled to one ES module).
 //
 // jsdom has no real network stack, so `fetch` is stubbed with the exact JSON shapes
-// `console/src/api.rs` returns. The test then drives the page the way a person does:
+// `crates/console/src/api.rs` returns. The test then drives the page the way a person does:
 // paste a token, connect, pick a session, type a message, ask for a stop, and finally
 // find out what a 401 does. Run it after the UI is built:
 //
@@ -69,7 +69,7 @@ if (!fs.existsSync(appPath)) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Fake console API: the JSON shapes console/src/api.rs documents.
+// Fake console API: the JSON shapes crates/console/src/api.rs documents.
 // ---------------------------------------------------------------------------------------
 
 const sessions = [

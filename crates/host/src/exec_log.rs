@@ -19,7 +19,7 @@
 //! What the chain buys: accidental damage and after-the-fact edits are visible, and a person
 //! reviewing a session gets a list the model did not compose. What it does not buy:
 //! accountability against a hostile model. That needs an executor outside the sandbox — the
-//! second execution boundary of [ADR 0004](../../docs/adr/0004-execution-boundary.md), which is
+//! second execution boundary of [ADR 0004](../../../docs/adr/0004-execution-boundary.md), which is
 //! deliberately not built until one of its triggers fires.
 
 use std::fs::{self, OpenOptions};

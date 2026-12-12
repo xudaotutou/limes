@@ -1,6 +1,6 @@
 //! The audit side of the gateway's usage ledger.
 //!
-//! The gateway (`gateway/gateway.mbtx`) is the one process that sees every model response, so
+//! The gateway (`gateway/src/main.mbt`) is the one process that sees every model response, so
 //! the JSON lines it appends to `LIMES_AUDIT_FILE` are the authoritative record of what a
 //! session spent. Each line is a link in a SHA-256 hash chain: `prev` is the previous line's
 //! `hash` (64 zeros on the first line) and `hash` is the SHA-256 of the line's JSON text with

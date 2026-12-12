@@ -17,9 +17,9 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
-LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
 AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
-AUDIT=${AUDIT:-$ROOT/audit/target/release/limes-audit}
+AUDIT=${AUDIT:-$ROOT/target/release/limes-audit}
 TMP=$(mktemp -d)
 trap cleanup EXIT
 
@@ -120,7 +120,7 @@ contains "the failure is reported on stderr" "$(cat "$TMP/err.s3")" "could not a
 cat > "$TMP/timeline.rs" <<'RUST'
 fn main() {}
 RUST
-( cd "$ROOT/session" && cargo run -q --example timeline -- "$TMP/state/sessions/s1" 2>/dev/null ) \
+( cd "$ROOT" && cargo run -q -p limes-session --example timeline -- "$TMP/state/sessions/s1" 2>/dev/null ) \
   > "$TMP/timeline.out" || true
 contains "the timeline shows the first command" "$(cat "$TMP/timeline.out")" 'printf hi > a.txt'
 contains "the timeline shows the exit code and duration" "$(cat "$TMP/timeline.out")" 'exit 0'

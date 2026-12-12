@@ -62,7 +62,7 @@ One JSON file, mounted read-only, named by `$LIMES_MCP_CATALOG` (default `/mcp/c
 
 ## `limes-mcp`
 
-A small static Rust binary (`mcp/`, `make mcp-musl`) that runs **inside the sandbox**. It
+A small static Rust binary (`crates/mcp/`, `make mcp-musl`) that runs **inside the sandbox**. It
 holds no credential and has no network route except loopback.
 
 ```sh
@@ -98,7 +98,7 @@ gateway design exists to prevent.
 
 ## The gateway route
 
-`POST /mcp/<server>/<tool>`, added to `gateway/gateway.mbtx`:
+`POST /mcp/<server>/<tool>`, added to `gateway/src/main.mbt`:
 
 - A server is configured when `LIMES_MCP_<SERVER>_URL` is set. With no key variable it is
   called unauthenticated (a public MCP endpoint). Unset URL → **404**
@@ -161,7 +161,7 @@ The catalog is read-only in the agent; the credentials are in the gateway.
   a ConfigMap/PVC for a real catalog); the gateway's MCP variables are commented examples,
   including a `secretKeyRef` for the key.
 - The `limes-mcp` binary must be in the **agent** image on `PATH`: `make mcp-musl` then
-  `COPY mcp/target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp` in
+  `COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp` in
   `container/Containerfile`. That file belongs to `container/`, which Phase 1 does not touch;
   until it is added, mount the static binary into the agent with a read-only volume. The
   gateway image does not need it.
@@ -170,7 +170,7 @@ Static-build check:
 
 ```sh
 $ make mcp-musl
-built mcp/target/x86_64-unknown-linux-musl/release/limes-mcp (844496 bytes, static)
+built target/x86_64-unknown-linux-musl/release/limes-mcp (844496 bytes, static)
 ```
 
 ## Tests
@@ -182,7 +182,7 @@ with trailing newline trimmed, custom header, no key for a public server); the c
 appears in neither `limes-mcp` output nor the gateway log; the ledger line is
 `mcp:<server>/<tool>` with zero tokens and null cost; an unconfigured server is 404 and not
 ledgered; an upstream failure maps to a clear error and a ledger line; unknown server/tool,
-bad arguments, a dead gateway and a timeout all fail clearly. `mcp/` also carries unit tests
+bad arguments, a dead gateway and a timeout all fail clearly. `crates/mcp/` also carries unit tests
 for catalog parsing, server-name normalization, JSON-RPC construction, timeout parsing and
 error mapping.
 

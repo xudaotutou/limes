@@ -86,9 +86,12 @@ report the backlog until that migration is done as its own reviewed change. Thei
 first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and the
 `kernel/interface` / `kernel/world` bindings are excluded.
 
-`moon` writes build output to each module's `_build/`, so two runs on the same module in one
+`moon` writes build output to a `_build/` directory, so two runs on the same module in one
 checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
-to keep a scratch run out of the tree's `_build/`.
+to keep a scratch run out of it. Because the root `moon.work` names `./kernel`, the kernel
+module's artifacts land in the workspace `_build/` at the repository root (that is what the
+`make kernel` recipe embeds); `gateway/` and `ui/` are not workspace members and each write
+their own `_build/` next to their `moon.mod`.
 
 ## Layout
 
@@ -102,23 +105,23 @@ kernel/src/protocol.mbt           typed action compilation and validation
 kernel/src/prompt.mbt             everything the model sees, ~450 words
 kernel/gen-agent/, kernel/gen-agent-plan/, kernel/gen/
                                   wit-bindgen output (committed; make bindings re-applies)
-host/src/main.rs                  the CLI entry point
-host/src/cli.rs                   run / sessions / show / watch / say / stop / ship / adopt / doctor
-host/src/agent_host.rs            the imports: process, batch, stop_on, disk, HTTP, meter
-host/src/tasks.rs                 background tasks and sub-agents, one driver thread per tree
-host/src/llm.rs                   provider shapes, retries, error codes, context discovery
-host/src/exec_log.rs              the chained record of every command the host started
-host/src/budget.rs                one spend ceiling for a whole session tree
-host/src/reaper.rs                subreaper: adopt, sweep and reap what a command left behind
-host/src/workspace.rs             the disposable workspace: copy in, diff out
-host/src/kernel_host.rs           drives the kernel test fixture
-host/src/sessions.rs              session layout, meta.json, the per-session flock
-host/tests/concurrency.rs         regression: sessions overlap, one owner per session
-session/                          the one reader of a session directory (timeline, human channel)
-console/                          the control plane: API, auth, ownership, quotas, launchers
-ui/                               the browser UI: MoonBit + luna, one static ES module
-mcp/                              limes-mcp: JSON-RPC through the gateway, no credential here
-audit/                            limes-audit: verify, summarize, export, seal a chained file
+crates/host/src/main.rs            the CLI entry point
+crates/host/src/cli.rs             run / sessions / show / watch / say / stop / ship / adopt / doctor
+crates/host/src/agent_host.rs      the imports: process, batch, stop_on, disk, HTTP, meter
+crates/host/src/tasks.rs           background tasks and sub-agents, one driver thread per tree
+crates/host/src/llm.rs             provider shapes, retries, error codes, context discovery
+crates/host/src/exec_log.rs        the chained record of every command the host started
+crates/host/src/budget.rs          one spend ceiling for a whole session tree
+crates/host/src/reaper.rs          subreaper: adopt, sweep and reap what a command left behind
+crates/host/src/workspace.rs       the disposable workspace: copy in, diff out
+crates/host/src/kernel_host.rs     drives the kernel test fixture
+crates/host/src/sessions.rs        session layout, meta.json, the per-session flock
+crates/host/tests/concurrency.rs   regression: sessions overlap, one owner per session
+crates/session/                     the one reader of a session directory (timeline, human channel)
+crates/console/                     the control plane: API, auth, ownership, quotas, launchers
+ui/                                 the browser UI: MoonBit + luna, one static ES module
+crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
+crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
                                   calls, holds the key

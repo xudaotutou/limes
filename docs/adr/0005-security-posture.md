@@ -111,7 +111,7 @@ should put it outside the runtime (a CI gate, a review queue), not inside the lo
 ## Update (v0.16.0 — economic authority)
 
 The correction table above records the spend ceiling as "currently per session", with a shared
-budget "on the roadmap". Both were closed by [`host/src/budget.rs`](../../host/src/budget.rs):
+budget "on the roadmap". Both were closed by [`host/src/budget.rs`](../../crates/host/src/budget.rs):
 one `Arc<TreeBudget>` — one `AtomicU64` inside — is created for a session tree and carried by
 every agent in it, so a child charges the same counter its parent does. The check runs before
 a call and the charge after it, because a call's price is only known once the provider answers

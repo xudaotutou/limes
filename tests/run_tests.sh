@@ -6,7 +6,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
 KERNEL=${LIMES_KERNEL:-$ROOT/tests/fixtures/limes-kernel.component.wasm}
-LIMES_BIN=${LIMES_BIN:-$ROOT/host/target/release/limes}
+LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
 LIMES=$LIMES_BIN
 TMP=$(mktemp -d)
 trap 'remove_tmp "$TMP"' EXIT

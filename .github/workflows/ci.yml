@@ -42,9 +42,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # The five Rust crates are one Cargo workspace at the repository root, so the cache
+      # covers the single root `target/` (rust-cache finds it through /Cargo.lock).
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: host
+          workspaces: .
 
       - name: Regenerate the typed bindings from the WIT
         run: make bindings
@@ -89,7 +91,7 @@ jobs:
         run: make check-imports
 
       - name: Rust integration tests (concurrency, session ownership)
-        run: cd host && cargo test --release --test concurrency
+        run: cargo test --release -p limes --test concurrency
 
 
 # Packaging lives in release.yml: it compiles the three artifacts, runs this suite, builds

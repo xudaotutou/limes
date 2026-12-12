@@ -165,7 +165,7 @@ them, so a choice the model made at delegation time is visible without reading t
 **One data model.** A session is a directory (`$LIMES_HOME/sessions/<id>/`) and one process
 owns it at a time (`flock`). Everyone who *displays* a session — the terminal door, the console
 API, the browser timeline — reads it through `limes-session`, so a change to the displayed
-format is one change. The host has its own reader (`host/src/sessions.rs`) because it owns the
+format is one change. The host has its own reader (`crates/host/src/sessions.rs`) because it owns the
 writer side and the lock; the two must be kept in step, which is a known cost of the split
 rather than a fiction of a single parser. A session the console starts is still that directory
 plus a record of who started it — the launcher does not invent a second kind of session.
@@ -190,7 +190,7 @@ at `/human`; a session started by hand keeps it under its own directory. Both ar
 session default), because the three doors used to disagree about it and a message could land in
 a file nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
 deployment shapes — `none`, `local`, `k8s` — are in the console's own
-[README](../console/README.md) and [deploying](deploy.md#the-console-optional).
+[README](../crates/console/README.md) and [deploying](deploy.md#the-console-optional).
 
 ## The contract
 
@@ -364,7 +364,7 @@ same as a synchronous call, because the guest has nothing else to do while it wa
 That one thing matters because a model can spawn sub-agents. Each
 sub-agent is another instance with its own store; a thread per sub-agent would cap parallelism
 at the thread count and cost a stack each. On the async ABI they are fibers — measured in
-`host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
+`crates/host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
 thread count unchanged.
 
 What the shipped CLI does *not* do today is use it for concurrent root sessions: `limes run`
