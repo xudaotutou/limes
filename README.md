@@ -81,7 +81,7 @@ names a **set** of loops, and the model chooses one when it delegates.
 
 ```bash
 # two loops available to this run; the run's own component is `minimal` by default
-export LIMES_HARNESSES="plan=$PWD/dist/limes-harness-plan.component.wasm"
+export LIMES_HARNESSES="plan=$PWD/build/components/limes-harness-plan.component.wasm"
 ```
 
 ```json
@@ -200,7 +200,7 @@ cat > /tmp/mock.txt <<'EOF'
 {"action":"exec","shell":"printf 'hi\n' > out.txt","timeout_s":10}
 {"action":"done","summary":"wrote out.txt"}
 EOF
-LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/dist/limes-agent.component.wasm \
+LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/build/components/limes-agent.component.wasm \
   ./target/release/limes run "write a greeting"
 ```
 

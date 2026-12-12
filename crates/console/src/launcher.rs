@@ -17,7 +17,7 @@
 //!
 //! ## What the local backend runs
 //!
-//! It reproduces the shape of [`container/run.sh`](../../../container/run.sh) with `run -d`
+//! It reproduces the shape of [`deploy/container/run.sh`](../../../deploy/container/run.sh) with `run -d`
 //! instead of `run` + `wait`: the agent container first (`<image> run --session <id> <task>`)
 //! and then the gateway sidecar in the agent's network namespace
 //! (`--network=container:<agent>`, `--entrypoint /usr/local/bin/limes-llm-gateway`). Both are
@@ -204,7 +204,7 @@ pub fn human_dir(home: &Path, session: &str) -> PathBuf {
 }
 
 /// Container names are `<prefix><session>` and `<prefix><session>-gateway`, matching
-/// `container/run.sh`'s naming so an operator can find a session with `podman ps`.
+/// `deploy/container/run.sh`'s naming so an operator can find a session with `podman ps`.
 pub const CONTAINER_PREFIX: &str = "limes-";
 
 /// The `SessionHandle.backend` value of the local backend.
@@ -431,7 +431,7 @@ impl LocalLauncher {
             gateway_arguments(&self.settings.image, gateway, agent, spec.owner.as_deref());
 
         // 4. Agent first, then the gateway in its network namespace — the same order as
-        //    container/run.sh. The image's entrypoint waits for the gateway's port, so the
+        //    deploy/container/run.sh. The image's entrypoint waits for the gateway's port, so the
         //    order is not a race.
         if let Err(error) = self.run_checked(&agent_args, None).await {
             return Err(error.context("could not start the agent container"));
@@ -1631,7 +1631,7 @@ pub fn read_launches(home: &Path) -> Result<HashMap<String, LaunchRecord>> {
 // executed, without a container runtime: in particular, that the agent arguments contain no
 // key and the gateway arguments carry the key *by name* only.
 
-/// The hardening every session container gets, copied from `container/run.sh`.
+/// The hardening every session container gets, copied from `deploy/container/run.sh`.
 fn hardening_arguments() -> Vec<String> {
     [
         "--userns=keep-id",

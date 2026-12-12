@@ -3,8 +3,8 @@
 # wasmtime CLI can run it with no custom host and no embedding: that is the invariant
 # the whole deployment rests on. Catch drift here instead of at runtime.
 set -eu
-KERNEL=${LIMES_KERNEL:-tests/fixtures/limes-kernel.component.wasm}
-AGENT=${LIMES_AGENT_COMPONENT:-dist/limes-agent.component.wasm}
+KERNEL=${LIMES_KERNEL:-build/fixtures/limes-kernel.component.wasm}
+AGENT=${LIMES_AGENT_COMPONENT:-build/components/limes-agent.component.wasm}
 [ -f "$KERNEL" ] || { echo "kernel not found: $KERNEL" >&2; exit 1; }
 command -v wasm-tools >/dev/null 2>&1 || {
   echo "wasm-tools not found: install it or put it on PATH — the import gate needs it" >&2

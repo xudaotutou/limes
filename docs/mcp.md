@@ -160,11 +160,10 @@ The catalog is read-only in the agent; the credentials are in the gateway.
 - `deploy/kubernetes.yaml`: agent mounts an `emptyDir` named `mcp` at `/mcp:ro` (replace with
   a ConfigMap/PVC for a real catalog); the gateway's MCP variables are commented examples,
   including a `secretKeyRef` for the key.
-- The `limes-mcp` binary must be in the **agent** image on `PATH`: `make mcp-musl` then
+- The `limes-mcp` binary is in the **agent** image on `PATH`: `make mcp-musl`, then
   `COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp` in
-  `container/Containerfile`. That file belongs to `container/`, which Phase 1 does not touch;
-  until it is added, mount the static binary into the agent with a read-only volume. The
-  gateway image does not need it.
+  `deploy/container/Containerfile`. The gateway image does not need it; where the binary is
+  missing from a deployment, mount it into the agent with a read-only volume.
 
 Static-build check:
 

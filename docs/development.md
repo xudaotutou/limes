@@ -36,6 +36,11 @@ the operating system picks (`tests/ports.sh`), so they can run in parallel with 
 `make host-agent TASK="..." WORKDIR=...` builds the host and runs one session against a real
 model; `make run-hardened` does the same inside the two hardened containers.
 
+Everything the Makefile builds lands under `build/`: `build/components/` holds the `minimal`
+and `plan` components (and the core wasm they are made from), `build/fixtures/` holds the pure
+kernel component, and `build/gateway/` holds the native gateway binary. That is separate from
+Cargo's root `target/` and from moon's `_build/`, which are toolchain output.
+
 ## MoonBit modules and tests
 
 The MoonBit side is three modules, each a `moon.mod` that picks its own backend with
@@ -125,14 +130,16 @@ crates/audit/                       limes-audit: verify, summarize, export, seal
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
                                   calls, holds the key
-tests/fixtures/                   the kernel component, built but never shipped
+build/components/                 the `minimal` and `plan` components (and their core wasm)
+build/fixtures/                   the kernel component, built but never shipped
+build/gateway/                    the native gateway binary (`make gateway`)
 tests/                            offline checks + mock OpenAI endpoint and mock provider
-container/Containerfile           Alpine + static limes + gateway + mcp + audit + both components
-container/Containerfile.toolbox   the shipped image + jj, deliberately no git:
-                                  manual only, never in a release (ADR 0007)
-container/entry.sh                waits for the gateway when keyless, then execs limes
-container/run.sh                  hardened two-container run: agent + credential sidecar
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
+deploy/container/Containerfile    Alpine + static limes + gateway + mcp + audit + both components
+deploy/container/Containerfile.toolbox  the shipped image + jj, deliberately no git:
+                                        manual only, never in a release (ADR 0007)
+deploy/container/entry.sh         waits for the gateway when keyless, then execs limes
+deploy/container/run.sh           hardened two-container run: agent + credential sidecar
 skills/jj/SKILL.md                the model's jj instructions: local only, no git, no remote
 bench/                            deterministic tasks, two timeout arms, a four-harness
                                   comparison, the three harness arms, and the numbers in

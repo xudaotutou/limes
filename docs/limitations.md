@@ -55,7 +55,7 @@
   and both inbox names are stripped even when the deployment exports them), the host reads
   `<session>/human/inbox.jsonl` or `$LIMES_HUMAN_DIR/inbox.jsonl`, and the shipped manifests
   mount that directory **read-only** into the agent container. So a model that guesses the path
-  still cannot write it. Every path sets it: both manifests, `container/run.sh` (one directory
+  still cannot write it. Every path sets it: both manifests, `deploy/container/run.sh` (one directory
   per session under `$STATE_DIR/human/<session>`), and both launchers (a per-session directory
   mounted at `/human:ro`). What remains: a deployment that starts the runtime by hand with no
   `LIMES_HUMAN_DIR` falls back to the session directory, where the model can write — the
@@ -68,13 +68,13 @@
   writes to `/work/...` writes to the real tree when that mount is writable. The shipped
   `compose.ephemeral.yaml` mounts the seed read-only, which is the version with a physical
   guarantee rather than a procedural one. The console's launchers always mount the seed
-  read-only; `container/run.sh` keeps the writable mount by default (`EPHEMERAL=1` switches
+  read-only; `deploy/container/run.sh` keeps the writable mount by default (`EPHEMERAL=1` switches
   it), because "work in this directory" is that script's bargain.
 - **Workspace hygiene is a step, not a boundary.** `scripts/workspace-scan.sh` reports the
   credential files it knows about (`.env*`, private keys, `.npmrc`, `.git-credentials`, cloud
   credential files, key material, tokens in `.git/config`, sockets) before a container starts,
   and `STRICT=1` refuses to start. It is a scanner: a secret it does not recognise, or a
-  workspace mounted by something other than `container/run.sh`, is not covered.
+  workspace mounted by something other than `deploy/container/run.sh`, is not covered.
 - **A harness is chosen at delegation time, and that is the only time it is chosen.** There
   is no hot swap: a session keeps the loop it started with, and a subtask keeps the loop it
   was delegated with. `LIMES_HARNESSES` is a launch-time list of files — no registry, no

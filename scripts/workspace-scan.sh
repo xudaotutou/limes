@@ -8,7 +8,7 @@
 #
 # This scans a directory for the things that are almost never meant to be in a workspace and
 # reports them. It does not redact, block, or upload anything; it prints a list and returns a
-# non-zero status so a launcher can decide (container/run.sh warns, or refuses with STRICT=1).
+# non-zero status so a launcher can decide (deploy/container/run.sh warns, or refuses with STRICT=1).
 #
 #   scripts/workspace-scan.sh <dir>
 #

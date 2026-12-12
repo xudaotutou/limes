@@ -20,7 +20,7 @@ fn fixture_path() -> std::path::PathBuf {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| {
             std::path::PathBuf::from(format!(
-                "{}/../../tests/fixtures/limes-kernel.component.wasm",
+                "{}/../../build/fixtures/limes-kernel.component.wasm",
                 env!("CARGO_MANIFEST_DIR")
             ))
         })

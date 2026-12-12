@@ -32,7 +32,7 @@ supplies — a contract that can be pointed at, inspected and verified.
 | environment variables | `ORBIT_*` (incl. `ORBIT_API_KEY`, `ORBIT_HOME`, `ORBIT_MODEL`) | `LIMES_*` (`LIMES_API_KEY`, `LIMES_HOME`, `LIMES_MODEL`, …) |
 | image override | `FREEORBIT_IMAGE` | `LIMES_IMAGE` |
 | default home | `./.orbit` | `./.limes` |
-| `container/run.sh` state dir | `./.orbit-state` | `./.limes-state` |
+| `deploy/container/run.sh` state dir | `./.orbit-state` | `./.limes-state` |
 | default session bundle | `<id>.orbitpack` | `<id>.limespack` |
 | Compose project / volumes | project `freeorbit`; volumes `freeorbit_orbit-state`, `freeorbit_orbit-audit`, `freeorbit_session` | project `limes`; volumes `limes_state`, `limes_audit`, `limes_session` |
 | image | `ghcr.io/xudaotutou/freeorbit` | `ghcr.io/xudaotutou/limes` |

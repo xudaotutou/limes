@@ -7,8 +7,12 @@ MOON ?= moon
 WASMTOOLS ?= wasm-tools
 WITBINDGEN ?= wit-bindgen
 PODMAN ?= podman
-DIST := dist
-FIXTURES := tests/fixtures
+# One directory for everything this Makefile produces: the components and the kernel fixture
+# from the MoonBit kernel, and the native gateway binary. (Cargo writes its own root
+# `target/`; moon's workspace output is `_build/`, which is a different thing.)
+BUILD := build
+DIST := $(BUILD)/components
+FIXTURES := $(BUILD)/fixtures
 CORE := $(DIST)/limes-kernel.core.wasm
 COMPONENT := $(FIXTURES)/limes-kernel.component.wasm
 # `moon.work` at the repository root names `./kernel`, so the kernel module builds into the
@@ -246,10 +250,11 @@ host-test: kernel host
 # natively with -static, so the image gains one self-contained file (~2.7 MB) and no
 # runtime. It forwards HTTP and decides nothing.
 MOONCC := $(CURDIR)/scripts/mooncc
-GATEWAY := gateway/limes-llm-gateway
+GATEWAY := $(BUILD)/gateway/limes-llm-gateway
 
 gateway:
 	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release
+	@mkdir -p $(BUILD)/gateway
 	cp gateway/_build/native/release/build/src/src.exe $(GATEWAY)
 	chmod 755 $(GATEWAY)
 	@printf 'built %s (%s bytes, static)\n' "$(GATEWAY)" "$$(wc -c < $(GATEWAY) | tr -d ' ')"
@@ -311,7 +316,7 @@ mcp-test: gateway mcp
 # One session, credential outside the sandbox, hardened container. TASK=... WORKDIR=...
 run-hardened: host-musl gateway
 	@IMAGE=$(IMAGE) WORKDIR=$(WORKDIR) TASK="$(TASK)" SESSION="$(SESSION)" \
-		sh container/run.sh "$(TASK)"
+		sh deploy/container/run.sh "$(TASK)"
 
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
 WORKDIR ?= $(CURDIR)
@@ -320,17 +325,17 @@ host-agent: host
 		target/release/limes run $(if $(SESSION),--session $(SESSION)) "$(TASK)"
 
 image: kernel host-musl gateway mcp-musl audit-musl
-	$(PODMAN) build -t limes:dev -f container/Containerfile .
+	$(PODMAN) build -t limes:dev -f deploy/container/Containerfile .
 
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
 # `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the
 # uid and the hardening. Manual only -- not in `all`, `check` or the release path, because a
-# session that wants version control should opt in to it. See container/Containerfile.toolbox
+# session that wants version control should opt in to it. See deploy/container/Containerfile.toolbox
 # and ADR 0007 for what it can and cannot do without git.
 .PHONY: image-toolbox
 image-toolbox: image
-	$(PODMAN) build --build-arg BASE=limes:dev -t limes:toolbox -f container/Containerfile.toolbox .
+	$(PODMAN) build --build-arg BASE=limes:dev -t limes:toolbox -f deploy/container/Containerfile.toolbox .
 
 clean:
-	rm -rf $(DIST) target
+	rm -rf $(BUILD) target
 	cd kernel && $(MOON) clean

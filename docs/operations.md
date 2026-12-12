@@ -16,7 +16,7 @@ delete session records: `limes sessions`, `show`, `ship` and `adopt` read that v
 and a record can be read from the host with `LIMES_HOME=<the mounted state volume>` and
 `limes sessions` (then `limes show <id>`), or followed live with `limes watch`.
 
-The manual `podman run` below and `container/run.sh` still keep session state inside the
+The manual `podman run` below and `deploy/container/run.sh` still keep session state inside the
 mounted workspace; use the manifests for the separated layout.
 
 ### The published image
@@ -59,11 +59,11 @@ In a rootless container, with the credential outside the sandbox:
 
 ```bash
 make image
-LIMES_API_KEY=... ./container/run.sh "inspect this repository"
-# WORKDIR=/srv/project SESSION=nightly LIMES_MODEL=... ./container/run.sh "..."
+LIMES_API_KEY=... ./deploy/container/run.sh "inspect this repository"
+# WORKDIR=/srv/project SESSION=nightly LIMES_MODEL=... ./deploy/container/run.sh "..."
 ```
 
-`container/run.sh` starts two containers that share a network namespace and nothing else:
+`deploy/container/run.sh` starts two containers that share a network namespace and nothing else:
 the agent (`uid 1000`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, read-only root
 filesystem with a 64 MB `/tmp`, and the availability ceilings below) and the gateway holding
 the key. Before starting, it scans the mounted directory with `scripts/workspace-scan.sh` and
@@ -294,13 +294,13 @@ A session tree runs one loop per agent, chosen by whoever delegated. The operato
 
 | variable | what it does | default |
 |---|---|---|
-| `LIMES_AGENT_COMPONENT` | the component the run itself starts with | `dist/limes-agent.component.wasm` |
+| `LIMES_AGENT_COMPONENT` | the component the run itself starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_HARNESS_NAME` | the name that component is offered under | `minimal` |
 | `LIMES_HARNESSES` | extra harnesses, `name=path` separated by commas | none |
 
 ```bash
 # one run, two loops: the model may delegate a subtask to `plan`
-LIMES_HARNESSES="plan=$PWD/dist/limes-harness-plan.component.wasm" \
+LIMES_HARNESSES="plan=$PWD/build/components/limes-harness-plan.component.wasm" \
   limes run --allow-subagents "migrate the config loader; split it if that helps"
 ```
 
@@ -308,7 +308,7 @@ A malformed list is a startup error, not a silently smaller set. `limes doctor` 
 run offers and what it was started with:
 
 ```
-component: dist/limes-agent.component.wasm
+component: build/components/limes-agent.component.wasm
   sha256:  bdf3545a…
 harnesses: minimal, plan (default: minimal)
 ```
@@ -359,7 +359,7 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 |---|---|---|
 | `LIMES_HOME` | where sessions live; the shipped manifests set `/state` | `./.limes` |
 | `LIMES_WORKDIR` | the directory commands run in | `.` |
-| `LIMES_AGENT_COMPONENT` | the component this run starts with | `dist/limes-agent.component.wasm` |
+| `LIMES_AGENT_COMPONENT` | the component this run starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |
 | `LIMES_HARNESSES`, `LIMES_HARNESS_NAME` | the extra loops a delegated task may name, and the name of the run's own | unset, `minimal` ([harnesses](#harnesses-what-a-run-may-load-and-what-it-records)) |
 | `LIMES_MAX_COST`, `LIMES_PRICE_IN/OUT/CACHED` | the tree's spend ceiling in USD and the per-1M-token prices that make it real | unset, `0.15/0.60` |
@@ -446,7 +446,7 @@ a `user=…` tag.
 
 The shipped image has no VCS at all, so a session that needs local history uses a second one:
 `make image-toolbox` builds `limes:toolbox` (63 MB, FROM the shipped image) from
-`container/Containerfile.toolbox` — the shipped image plus jj 0.48.0 (static musl, release
+`deploy/container/Containerfile.toolbox` — the shipped image plus jj 0.48.0 (static musl, release
 tarball pinned by sha256), and **deliberately no git**. It is manual only:
 `make image` does not build it, and neither `make check` nor the release workflow references
 it, so a mistake there cannot reach a published tag.

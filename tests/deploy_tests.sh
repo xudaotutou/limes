@@ -161,7 +161,7 @@ fi
 # claims the record cannot be rewritten describes a product this repository does not ship,
 # so catch that sentence in the places a person copies a deployment from.
 hits=$(grep -nE 'cannot (edit|rewrite)[^.]*record' \
-  "$ROOT/README.md" "$COMPOSE" "$K8S" "$ROOT/container/Containerfile" 2>/dev/null \
+  "$ROOT/README.md" "$COMPOSE" "$K8S" "$ROOT/deploy/container/Containerfile" 2>/dev/null \
   | sed "s|^$ROOT/||" || true)
 if [ -n "$hits" ]; then
   while IFS= read -r hit; do

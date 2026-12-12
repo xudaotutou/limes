@@ -29,11 +29,11 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
-| `deploy/`, `container/` | Compose/Kubernetes/ephemeral manifests; `Containerfile` (+`.toolbox`), `entry.sh`, hardened two-container `run.sh`. |
+| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the image: `Containerfile` (+`.toolbox`), `entry.sh`, hardened two-container `run.sh`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`. |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
-| `dist/`, `tests/fixtures/` | build output (`make kernel`), git-ignored. |
+| `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture) and `build/gateway/` (the native gateway binary). |
 | `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the image on a tag. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
@@ -48,7 +48,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 |---|---|---|
 | `make check` | every offline shell suite + every crate's Rust tests + the MoonBit tests | a previous `make host`; moon, wasm-tools, cargo, python3, node |
 | `make host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
-| `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`dist/`, `tests/fixtures/`) | moon, wasm-tools |
+| `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
 | `make moon-check` | `moon check --deny-warn` in `kernel/`, `gateway/` and `ui/` (each module on its own `preferred_target`) | moon |
 | `make moon-test` | the kernel's wasm tests, the gateway's native tests and the UI's js tests | moon, node, a C toolchain |
@@ -65,7 +65,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 
 `make check` and the crate test targets are offline and key-free. To run a session offline, use
 a scripted model:
-`LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/dist/limes-agent.component.wasm limes run "..."`.
+`LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/build/components/limes-agent.component.wasm limes run "..."`.
 
 ## Changing the WIT contract
 

@@ -22,8 +22,8 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$HERE/.." && pwd)
 BENCH_BIN=${BENCH_BIN:-$ROOT/target/release/limes}
-MINIMAL=${BENCH_COMPONENT:-$ROOT/dist/limes-agent.component.wasm}
-PLAN=${BENCH_PLAN_COMPONENT:-$ROOT/dist/limes-harness-plan.component.wasm}
+MINIMAL=${BENCH_COMPONENT:-$ROOT/build/components/limes-agent.component.wasm}
+PLAN=${BENCH_PLAN_COMPONENT:-$ROOT/build/components/limes-harness-plan.component.wasm}
 BENCH_ROUNDS=${BENCH_ROUNDS:-3}
 BENCH_GAP_S=${BENCH_GAP_S:-3}
 export BENCH_WORK=${BENCH_WORK:-$HERE/work-arms}

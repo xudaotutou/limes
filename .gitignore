@@ -1,23 +1,26 @@
-!docs/*.wasm
+# Build output. One `build/` at the repository root holds what the Makefile produces
+# (`build/components`, `build/fixtures`, `build/gateway`); the Cargo workspace writes its own
+# root `target/`. moon writes `_build/` next to each `moon.mod`, and because the root
+# `moon.work` names `./kernel`, the kernel module's output lands in the root `_build/`.
+# Resolved packages land in `.mooncakes/`.
+/build/
+/target/
+**/_build/
+**/.mooncakes/
+
+# `make ui` writes the compiled module next to its page; the console serves that directory at
+# runtime (`DEFAULT_UI_DIST = "ui/dist"`), so it is build output but a runtime input too.
+ui/dist/
+ui/site/app.js
+
+# Wasm components are build artifacts, except a documentation sample if one is ever added.
 *.wasm
+!docs/*.wasm
+
+# A session's state directory, and the one file a person writes.
 .limes/
 .limes-state/
 human/inbox.jsonl
-dist/
-# One Cargo workspace at the repository root: every crate's build output lands in /target/.
-/target/
-kernel/.mooncakes/
-kernel/_build/
-ui/_build/
-ui/dist/
-ui/site/app.js
-ui/.mooncakes/
-gateway/target/
-gateway/_build/
-gateway/limes-llm-gateway
-# MoonBit writes these next to every package it builds; they are not inputs.
-*_build/
-*.mbti
 
-# The workspace resolves third-party deps at the root.
-/.mooncakes/
+# MoonBit writes these next to every package it builds; they are not inputs.
+*.mbti

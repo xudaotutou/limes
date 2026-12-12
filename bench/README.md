@@ -40,7 +40,7 @@ report scripts map to `limes`, so regenerating a report from that data still wor
 
 ```bash
 export LIMES_API_KEY=... LIMES_MODEL=... LIMES_API_BASE=...
-BENCH_BIN=./target/release/limes BENCH_COMPONENT=./dist/limes-agent.component.wasm \
+BENCH_BIN=./target/release/limes BENCH_COMPONENT=./build/components/limes-agent.component.wasm \
 BENCH_ROUNDS=3 bench/run-all.sh > bench/results.jsonl
 python3 bench/report.py bench/results.jsonl > bench/REPORT.md
 ```

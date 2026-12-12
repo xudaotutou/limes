@@ -26,11 +26,11 @@ manifest was exercised through `podman play kube`, which consumes the same Pod s
 ## Before the containers: what is in the workspace
 
 The workspace is bind-mounted, so every file in it is readable by every command the model
-runs. `container/run.sh` scans it first with `scripts/workspace-scan.sh`:
+runs. `deploy/container/run.sh` scans it first with `scripts/workspace-scan.sh`:
 
 ```bash
 scripts/workspace-scan.sh /srv/project     # exit 1 if it finds something
-STRICT=1 WORKDIR=/srv/project ./container/run.sh "..."   # refuse to start instead
+STRICT=1 WORKDIR=/srv/project ./deploy/container/run.sh "..."   # refuse to start instead
 ```
 
 It reports `.env*`, private keys, `.npmrc`/`.netrc`/`.pgpass`/`.git-credentials`, cloud
@@ -279,7 +279,7 @@ LIMES_LAUNCHER=none \
 - **`LIMES_LAUNCHER=none` is the read-only default**: list, read, message, stop — but
   `POST /api/sessions` answers 501 and says why, so a console without a container runtime is
   still useful (and the browser shows that sentence verbatim).
-- **`local`** starts the same two containers `container/run.sh` starts, through podman or
+- **`local`** starts the same two containers `deploy/container/run.sh` starts, through podman or
   docker; **`k8s`** creates one Pod per session with `kubectl`. Both need a provider key they
   can hand to the gateway and nowhere else: `LIMES_LAUNCHER_KEY_SECRET` (preferred) or
   `LIMES_PROVIDER_KEY_FILE`.
@@ -298,7 +298,7 @@ Two ways, both supported:
 
 ```bash
 # the imperative one: it builds the same two containers with the same flags
-LIMES_API_KEY=... ./container/run.sh "inspect this repository"
+LIMES_API_KEY=... ./deploy/container/run.sh "inspect this repository"
 
 # the kube one: the same manifest, no cluster
 sed "s|REPLACE_ME|$LIMES_API_KEY|" deploy/secret.yaml > /tmp/limes-secret.yaml
