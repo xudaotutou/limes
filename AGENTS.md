@@ -22,7 +22,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 |---|---|
 | `host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `host/src/main.rs` and `host/src/cli.rs`; capability implementations in `host/src/agent_host.rs`; tasks/sub-agents in `host/src/tasks.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
-| `gateway/` | the credential gateway, MoonBit native (`gateway.mbtx`): holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
+| `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
 | `session/` | `limes-session`: the one Rust reader of a session directory. |
 | `console/` | `limes-console`: control-plane JSON API over that reader; no provider key; starts sessions through a `Launcher`. [ADR 0006](docs/adr/0006-console-control-plane.md). |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
@@ -49,8 +49,10 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`dist/`, `tests/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
-| `make moon-check` | `moon check --deny-warn` for the kernel workspace, the UI module (js target) and the gateway script (native) | moon |
-| `make moon-test` | the kernel's tests, the UI's js-target tests and the standalone gateway's native tests | moon, node, a C toolchain |
+| `make moon-check` | `moon check --deny-warn` in `kernel/`, `gateway/` and `ui/` (each module on its own `preferred_target`) | moon |
+| `make moon-test` | the kernel's wasm tests, the gateway's native tests and the UI's js tests | moon, node, a C toolchain |
+| `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; manual, not gated (see Tests) | moon |
+| `make moon-info` | writes `pkg.generated.mbti` for the three modules on their own backends; a reading aid | moon |
 | `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
 | `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
@@ -119,13 +121,19 @@ import is a security decision, not plumbing: the list and the docs change togeth
   The UI wire test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `make check`;
   `make smoke-model` is the only path that touches a real key — never make a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
-  `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The root
-  `moon.work` workspace contains the kernel (default wasm target); `ui/` is its own js-target
-  module and `gateway/gateway.mbtx` is a standalone single-file package. `make moon-test` runs
-  three sets: the kernel at the root, the UI with `cd ui && moon test --target js` (needs
-  node), and the gateway with `moon test gateway/gateway.mbtx --target native` (needs a C
-  toolchain). `make moon-check` is the root type check; `make check` runs both before the
-  shell suites so a broken workspace fails first.
+  `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The
+  MoonBit side is three modules, each declaring its backend in `moon.mod` with
+  `preferred_target`: `kernel/` (wasm, the root `moon.work` workspace names it), `gateway/`
+  (native) and `ui/` (js). A workspace cannot mix backends, so `make moon-test` runs three
+  per-module sets — `cd kernel && moon test`, `cd gateway && moon test` (needs a C toolchain)
+  and `cd ui && moon test` (needs node); `make moon-check` is the same three with
+  `moon check --deny-warn`, and `make check` runs both before the shell suites so a broken
+  module fails first. The gateway's tests are still inline in `gateway/src/main.mbt` (moved
+  with the source); splitting them into a `*_wbtest.mbt` companion is a follow-up.
+  Formatting is not gated: on this tree `moon fmt` is a migration, not whitespace (it rewrites
+  `Int`/`UInt` to `Int32`/`UInt32` and drops explicit `moon.pkg` import aliases across 13 files
+  / ~2.2k lines), so `make moon-fmt` / `make moon-fmt-check` stay manual and
+  `make moon-fmt-check` is expected to report that backlog until it is done as its own change.
 
 ## Documentation
 

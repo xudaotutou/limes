@@ -1,6 +1,7 @@
 name = "limes/ui"
 version = "0.1.0"
 license = "Apache-2.0"
+preferred_target = "js"
 description = "Limes console UI: luna.mbt rendering of a session timeline"
 import {
   "mizchi/luna@0.26.2",

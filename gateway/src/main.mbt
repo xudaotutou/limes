@@ -1,16 +1,3 @@
----
-import {
-  "moonbitlang/core/async",
-  "moonbitlang/core/async/http",
-  "moonbitlang/core/async/socket",
-  "moonbitlang/core/async/fs",
-  "moonbitlang/core/debug",
-  "moonbitlang/core/encoding/utf8",
-  "moonbitlang/core/env",
-  "moonbitlang/core/json",
-  "moonbitlang/core/string",
-}
----
 
 /// The credential gateway, in MoonBit (native).
 ///
@@ -1362,8 +1349,9 @@ async fn main {
 /// ---------------------------------------------------------------------------------------
 /// Tests. Pure functions only: no socket is bound, no file is written, no environment is read
 /// and `main` above is not run by `moon test` (the generated test entry replaces it). They
-/// live in this file rather than a separate module because the gateway ships as one
-/// standalone script. Run: `moon test gateway/gateway.mbtx --target native`.
+/// live in this file rather than in a `*_wbtest.mbt` companion for now: the gateway is one
+/// package and the tests were moved with the source; splitting them out is a follow-up.
+/// Run: `cd gateway && moon test` (the module's `preferred_target` is native).
 /// ---------------------------------------------------------------------------------------
 
 test "config: OpenAI defaults" {
