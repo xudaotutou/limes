@@ -29,7 +29,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
-| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the image: `Containerfile` (+`.toolbox`), `entry.sh`, hardened two-container `run.sh`. |
+| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime, +`.toolbox`), `Containerfile.console` (control plane + UI), `entry.sh`, hardened two-container `run.sh`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`. |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
@@ -61,6 +61,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make gateway` | the static MoonBit gateway binary | moon (native) + gcc/ar |
 | `make host-musl`, `console-musl`, `mcp-musl`, `audit-musl` | static Linux binaries for the image | rustup musl target + musl-gcc |
 | `make image` / `make image-toolbox` | the Alpine image / the shipped image + jj; `make run-hardened` runs it | podman, all musl builds, network for the base image |
+| `make console-image` | the console image: static console binary + `build/ui` + kubectl | podman, `make console-musl`, `make ui` |
 | `make host-agent TASK="..." WORKDIR=...` | one real session | a host build; optionally a real key |
 | `make smoke-model` | one task against a real endpoint; skips without a key | `LIMES_API_KEY` + `LIMES_MODEL` |
 

@@ -70,18 +70,10 @@
 #   this manifest never contains a key.
 #
 # The console image
-#   `make console-musl` builds the static binary; the image must also contain `kubectl`,
-#   because that is the backend's whole interface:
+#   deploy/container/Containerfile.console: the static console binary plus build/ui and
+#   kubectl, which is the backend's whole interface. `make console-image` builds it:
 #
-#     # Dockerfile.console
-#     FROM alpine:3.20
-#     RUN apk add --no-cache kubectl ca-certificates && adduser -D -u 1000 limes
-#     COPY target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/
-#     COPY build/ui /ui
-#     USER 1000
-#     ENTRYPOINT ["/usr/local/bin/limes-console"]
-#
-#     podman build -t limes-console:dev -f Dockerfile.console .
+#     podman build -t limes-console:dev -f deploy/container/Containerfile.console .
 #
 #   kubectl uses the in-cluster ServiceAccount automatically (no kubeconfig, no KUBECONFIG).
 #
@@ -191,7 +183,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: console
-          # Built from Dockerfile.console above; push it to the cluster's registry.
+          # Built by `make console-image`; push it to the cluster's registry.
           image: limes-console:dev
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/limes-console"]
