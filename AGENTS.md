@@ -129,8 +129,9 @@ import is a security decision, not plumbing: the list and the docs change togeth
   per-module sets — `cd kernel && moon test`, `cd gateway && moon test` (needs a C toolchain)
   and `cd ui && moon test` (needs node); `make moon-check` is the same three with
   `moon check --deny-warn`, and `make check` runs both before the shell suites so a broken
-  module fails first. The gateway's tests are still inline in `gateway/src/main.mbt` (moved
-  with the source); splitting them into a `*_wbtest.mbt` companion is a follow-up.
+  module fails first. The gateway's 40 tests live in `gateway/src/*_wbtest.mbt` (config,
+  auth/tags, route, ledger, MCP), split out of `main.mbt` so the implementation file stays
+  implementation.
   Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), scoped to
   first-party sources; generated `kernel/gen*`, vendored `kernel/async-core` and the
   `kernel/interface` / `kernel/world` bindings are excluded. The canonical form was applied
