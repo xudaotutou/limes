@@ -77,7 +77,7 @@
 #     FROM alpine:3.20
 #     RUN apk add --no-cache kubectl ca-certificates && adduser -D -u 1000 limes
 #     COPY target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/
-#     COPY ui/dist /ui
+#     COPY build/ui /ui
 #     USER 1000
 #     ENTRYPOINT ["/usr/local/bin/limes-console"]
 #

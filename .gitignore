@@ -9,8 +9,6 @@
 **/.mooncakes/
 
 # `make ui` writes the compiled module next to its page; the console serves that directory at
-# runtime (`DEFAULT_UI_DIST = "ui/dist"`), so it is build output but a runtime input too.
-ui/dist/
 ui/site/app.js
 
 # Wasm components are build artifacts, except a documentation sample if one is ever added.

@@ -272,7 +272,7 @@ starts the containers itself.
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"   # required; it refuses to start without
 LIMES_LAUNCHER=none \
   LIMES_HOME=/var/lib/limes \
-  LIMES_UI_DIST=ui/dist \
+  LIMES_UI_DIST=build/ui \
   limes-console                                          # listens on 127.0.0.1:18991
 ```
 

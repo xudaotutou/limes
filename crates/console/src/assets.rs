@@ -1,4 +1,4 @@
-//! Serving the built UI (`ui/dist`) — or saying, in one line, that it was never built.
+//! Serving the built UI (`build/ui`) — or saying, in one line, that it was never built.
 //!
 //! The front end is a static ES module (`ui/README.md`): `index.html` plus `app.js`, no
 //! bundler, no Node in production. So serving it is a file read behind the same auth
@@ -9,10 +9,10 @@
 //!
 //! 1. it splits into plain, non-hidden segments (no `..`, no `.`, no separators after
 //!    percent-decoding, no backslashes, no NUL);
-//! 2. the joined path, canonicalized (symlinks followed), still lies under `ui/dist`; and
+//! 2. the joined path, canonicalized (symlinks followed), still lies under `build/ui`; and
 //! 3. it names a regular file.
 //!
-//! Missing `ui/dist` is not an error on `/`: the API is the product, the UI is an artifact
+//! Missing `build/ui` is not an error on `/`: the API is the product, the UI is an artifact
 //! `make ui` produces, and a deploy that has not built it should still answer with a line
 //! that says so.
 

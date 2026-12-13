@@ -26,7 +26,7 @@ console/
   src/console_audit.rs the console's own append-only action audit
   src/quota.rs        reading the gateway's ledger for the per-owner spend quota
   src/retention.rs    pruning disposable ephemeral/ workspace copies, never session records
-  src/assets.rs       static files from ui/dist, with a traversal-proof resolver
+  src/assets.rs       static files from build/ui, with a traversal-proof resolver
   src/main.rs         the binary: config, bind, print, serve, retention timer
   tests/common/       fixture home, ephemeral server, hand-written HTTP/1.1 client
   tests/http.rs       the HTTP contract and the security cases
@@ -54,7 +54,7 @@ Everything below is enforced by code and by tests in `tests/`.
 | Constant-time comparison | The token comparison does not return early on the first mismatching byte (`auth::constant_time_eq`). The token is also redacted from `Config`'s `Debug` output. |
 | Loopback by default | `LIMES_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has no TLS, so put it behind a proxy that terminates TLS or on a private network. `header` mode refuses a non-loopback listener outright. |
 | Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$LIMES_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
-| Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `ui/dist`. |
+| Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `build/ui`. |
 | Read-mostly | Session writes are still only `limes_session::send_human` (append one line to the session's human channel) and touching `stop`. `meta.json` and `transcript.json` are never written. The console's one own file is `$LIMES_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
 | Starting is opt-in | `LIMES_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. `local` and `k8s` are the two opt-in backends; each validates its own command (`podman` / `kubectl`) at startup. |
 | Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. |
@@ -90,7 +90,7 @@ export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 | `LIMES_RETENTION_DAYS` | `0` (never prune) | Prune disposable `$LIMES_HOME/ephemeral/<session>` workspace copies whose newest modification is older than this, once at startup and every 6 hours. Session records are never pruned. |
 | `LIMES_CONSOLE_LISTEN` | `127.0.0.1:18991` | Socket address to bind (`host:port`, literal IP; not a hostname). `header` mode requires a loopback address. |
 | `LIMES_HOME` | `./.limes` | Sessions live at `$LIMES_HOME/sessions/<id>`, the same rule the host and `limes watch` use. The launch record is `$LIMES_HOME/launches.jsonl`. |
-| `LIMES_UI_DIST` | `ui/dist` | Where the built static UI lives, if it exists. |
+| `LIMES_UI_DIST` | `build/ui` | Where the built static UI lives, if it exists. |
 | `LIMES_LAUNCHER` | `none` | `none` (read-only: start/stop answer 501), `local` (one container pair per session via a runtime) or `k8s` (one Pod per session via `kubectl`). An unknown value refuses startup. |
 | `LIMES_LAUNCHER_CMD` | `podman` (`kubectl` for `k8s`) | The command the backend executes: a container runtime for `local`, `kubectl` for `k8s`. An absolute path or a name on `PATH`; a wrapper script works. `k8s` fails startup if it is not executable. |
 | `LIMES_LAUNCHER_IMAGE` | `limes:dev` | The image a launched session's agent and gateway containers run. |
@@ -111,7 +111,7 @@ export LIMES_HOME="$PWD/.limes"
 cargo run --release -p limes-console
 # limes-console listening on http://127.0.0.1:18991
 #   sessions: /path/to/.limes/sessions
-#   ui:       ui/dist (not built; / says how)
+#   ui:       build/ui (not built; / says how)
 #   auth:     bearer token required for everything except /api/health
 #   launcher: none (read-only; POST /api/sessions answers 501)
 ```
@@ -610,15 +610,15 @@ nothing.
 
 ### Static UI
 
-`GET /` serves `$LIMES_UI_DIST/index.html` (default `ui/dist`), and any other path serves the
+`GET /` serves `$LIMES_UI_DIST/index.html` (default `build/ui`), and any other path serves the
 matching file from that directory. With no build present, `GET /` returns 200 with one line
 saying how to build it (`make ui`) and every other asset path is a 404. Static files sit
 behind the same bearer token as the API.
 
-One integration detail today: `make ui` writes the compiled module to `ui/dist/app.js`, while
+One integration detail today: `make ui` writes the compiled module to `build/ui/app.js`, while
 the page that loads it is `ui/site/index.html` (and `ui/site/app.js`). So the service can be
 pointed at either — `LIMES_UI_DIST=ui/site` serves the working pair today, and
-`LIMES_UI_DIST=ui/dist` (the default) will serve the page once the UI build copies
+`LIMES_UI_DIST=build/ui` (the default) will serve the page once the UI build copies
 `index.html` next to `app.js`. The console does not guess: a missing `index.html` is a 404
 with the file name in it.
 
