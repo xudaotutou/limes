@@ -1,4 +1,3 @@
-
 /// The credential gateway, in MoonBit (native).
 ///
 /// The sandbox runs the model's commands, so anything inside it is reachable by those
@@ -72,12 +71,7 @@ struct Cfg {
 ///|
 fn env_or(name : String, fallback : String) -> String {
   match @env.get_env_var(name) {
-    Some(v) =>
-      if v.trim().length() > 0 {
-        v
-      } else {
-        fallback
-      }
+    Some(v) => if v.trim().length() > 0 { v } else { fallback }
     None => fallback
   }
 }
@@ -86,7 +80,11 @@ fn env_or(name : String, fallback : String) -> String {
 /// `env_or` over an environment already read into a map: same rule, "set but blank" is the
 /// fallback. Split out so the configuration parsing below can be tested without the process
 /// environment.
-fn env_or_map(env : Map[String, String], name : String, fallback : String) -> String {
+fn env_or_map(
+  env : Map[String, String],
+  name : String,
+  fallback : String,
+) -> String {
   match env.get(name) {
     Some(v) => if v.trim().length() > 0 { v } else { fallback }
     None => fallback
@@ -97,14 +95,8 @@ fn env_or_map(env : Map[String, String], name : String, fallback : String) -> St
 /// Every environment variable `load_config` looks at. Reading them in one place keeps the
 /// pure parser below a function of a map.
 let config_env_names : Array[String] = [
-  "LIMES_API_KEY",
-  "LIMES_GATEWAY_KEY_FILE",
-  "LIMES_API_BASE",
-  "LIMES_API_STYLE",
-  "LIMES_API_TAGS",
-  "LIMES_ANTHROPIC_VERSION",
-  "LIMES_AUDIT_FILE",
-  "LIMES_AUDIT_STRICT",
+  "LIMES_API_KEY", "LIMES_GATEWAY_KEY_FILE", "LIMES_API_BASE", "LIMES_API_STYLE",
+  "LIMES_API_TAGS", "LIMES_ANTHROPIC_VERSION", "LIMES_AUDIT_FILE", "LIMES_AUDIT_STRICT",
   "LIMES_LEDGER_OWNER",
 ]
 
@@ -113,7 +105,10 @@ let config_env_names : Array[String] = [
 /// impure step -- reading `LIMES_GATEWAY_KEY_FILE` -- stays in `load_config`, which passes the
 /// resolved credential as `key` (`None` when neither variable is set). Splitting it out keeps
 /// the defaults, the style switch and the parsing rules testable without the environment.
-fn config_from_env(env : Map[String, String], key : String?) -> Result[Cfg, String] {
+fn config_from_env(
+  env : Map[String, String],
+  key : String?,
+) -> Result[Cfg, String] {
   let style = match env.get("LIMES_API_STYLE") {
     Some(s) => if s == "anthropic" { "anthropic" } else { "openai" }
     None => "openai"
@@ -209,9 +204,7 @@ async fn load_config() -> Result[Cfg, String] {
     None =>
       match env.get("LIMES_GATEWAY_KEY_FILE") {
         Some(p) => {
-          let read = try {
-            @fs.read_text(p)
-          } catch {
+          let read = @fs.read_text(p) catch {
             _ => return Err("reading LIMES_GATEWAY_KEY_FILE \{p} failed")
           }
           Some(read.trim().to_owned())
@@ -254,11 +247,7 @@ fn with_tags(cfg : Cfg, body : String) -> String {
   if cfg.style != "openai" || cfg.tags.length() == 0 {
     return body
   }
-  let parsed = try {
-    @json.parse(body)
-  } catch {
-    _ => return body
-  }
+  let parsed = @json.parse(body) catch { _ => return body }
   match parsed {
     @json.Json::Object(m) =>
       if m.contains("tags") {
@@ -277,17 +266,21 @@ fn with_tags(cfg : Cfg, body : String) -> String {
 /// read: OpenAI's prompt/completion tokens (with the cached ones nested under
 /// `prompt_tokens_details`) and Anthropic's input/output/cache_read_input_tokens.
 struct Usage {
-  mut input_tokens : Int
-  mut output_tokens : Int
-  mut cached_tokens : Int
+  mut input_tokens : Int32
+  mut output_tokens : Int32
+  mut cached_tokens : Int32
   mut cost_usd : Double?
 }
 
 ///|
-fn json_int(obj : Map[String, @json.Json], key : String) -> Int? {
+fn json_int(obj : Map[String, @json.Json], key : String) -> Int32? {
   match obj.get(key) {
     Some(@json.Json::Number(n, ..)) =>
-      if n.is_finite() { Some(n.to_int()) } else { None }
+      if n.is_finite() {
+        Some(n.to_int())
+      } else {
+        None
+      }
     _ => None
   }
 }
@@ -295,7 +288,12 @@ fn json_int(obj : Map[String, @json.Json], key : String) -> Int? {
 ///|
 fn json_num(obj : Map[String, @json.Json], key : String) -> Double? {
   match obj.get(key) {
-    Some(@json.Json::Number(n, ..)) => if n.is_finite() { Some(n) } else { None }
+    Some(@json.Json::Number(n, ..)) =>
+      if n.is_finite() {
+        Some(n)
+      } else {
+        None
+      }
     _ => None
   }
 }
@@ -309,7 +307,10 @@ fn json_str(obj : Map[String, @json.Json], key : String) -> String? {
 }
 
 ///|
-fn json_obj(obj : Map[String, @json.Json], key : String) -> Map[String, @json.Json]? {
+fn json_obj(
+  obj : Map[String, @json.Json],
+  key : String,
+) -> Map[String, @json.Json]? {
   match obj.get(key) {
     Some(@json.Json::Object(m)) => Some(m)
     _ => None
@@ -317,7 +318,7 @@ fn json_obj(obj : Map[String, @json.Json], key : String) -> Map[String, @json.Js
 }
 
 ///|
-fn first_int(obj : Map[String, @json.Json], a : String, b : String) -> Int {
+fn first_int(obj : Map[String, @json.Json], a : String, b : String) -> Int32 {
   match json_int(obj, a) {
     Some(x) => x
     None =>
@@ -332,7 +333,12 @@ fn first_int(obj : Map[String, @json.Json], a : String, b : String) -> Int {
 /// The usage object of a response, in either provider shape. Absent fields are 0: a
 /// provider that reports no cache says nothing, not "unknown".
 fn parse_usage(body : Map[String, @json.Json]) -> Usage {
-  let out = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+  let out = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
   match json_obj(body, "usage") {
     Some(usage) => {
       out.input_tokens = first_int(usage, "prompt_tokens", "input_tokens")
@@ -379,7 +385,11 @@ fn parse_usage(body : Map[String, @json.Json]) -> Usage {
 ///|
 /// A human-readable error for a failed call: the provider's own message when it sent one,
 /// otherwise the status. Never the request body and never the credential.
-fn parse_error(body : Map[String, @json.Json], status : Int32, hint : String?) -> String {
+fn parse_error(
+  body : Map[String, @json.Json],
+  status : Int32,
+  hint : String?,
+) -> String {
   let fallback = match hint {
     Some(h) => h
     None => "upstream status \{status}"
@@ -405,11 +415,7 @@ fn request_model(body : String) -> String {
   if body.length() == 0 {
     return ""
   }
-  let parsed = try {
-    @json.parse(body)
-  } catch {
-    _ => return ""
-  }
+  let parsed = @json.parse(body) catch { _ => return "" }
   match parsed {
     @json.Json::Object(m) => json_str(m, "model").unwrap_or("")
     _ => ""
@@ -422,22 +428,21 @@ fn request_model(body : String) -> String {
 /// lines it takes live here rather than in a dependency. A second, independent
 /// implementation in `audit/` recomputes every hash these produce, so a bug in either shows
 /// up as a broken chain rather than as a silently weaker one.
-let sha256_k : Array[UInt] = [
-  0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U,
-  0x923f82a4U, 0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U,
-  0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U,
-  0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-  0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U,
-  0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U,
-  0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
-  0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-  0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU,
-  0x5b9cca4fU, 0x682e6ff3U, 0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U,
-  0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+let sha256_k : Array[UInt32] = [
+  0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U,
+  0xab1c5ed5U, 0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU,
+  0x9bdc06a7U, 0xc19bf174U, 0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU,
+  0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU, 0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U,
+  0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U, 0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU,
+  0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U, 0xa2bfe8a1U, 0xa81a664bU,
+  0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U, 0x19a4c116U,
+  0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+  0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U,
+  0xc67178f2U,
 ]
 
 ///|
-fn rotr32(x : UInt, n : Int) -> UInt {
+fn rotr32(x : UInt32, n : Int32) -> UInt32 {
   (x >> n) | (x << (32 - n))
 }
 
@@ -447,7 +452,7 @@ let hex_chars : Array[String] = [
 ]
 
 ///|
-fn hex_u32(word : UInt) -> String {
+fn hex_u32(word : UInt32) -> String {
   let sb = StringBuilder()
   let mut shift = 28
   while shift >= 0 {
@@ -479,7 +484,7 @@ fn sha256_hex(data : Bytes) -> String {
     buf[total - 8 + j] = ((bit_len >> shift) & 0xFFUL).to_uint().to_byte()
     j = j + 1
   }
-  let h : Array[UInt] = [
+  let h : Array[UInt32] = [
     0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU,
     0x1f83d9abU, 0x5be0cd19U,
   ]
@@ -490,8 +495,10 @@ fn sha256_hex(data : Bytes) -> String {
     let mut t = 0
     while t < 16 {
       let p = off + t * 4
-      w[t] = (buf[p].to_uint() << 24) | (buf[p + 1].to_uint() << 16) |
-        (buf[p + 2].to_uint() << 8) | buf[p + 3].to_uint()
+      w[t] = (buf[p].to_uint() << 24) |
+        (buf[p + 1].to_uint() << 16) |
+        (buf[p + 2].to_uint() << 8) |
+        buf[p + 3].to_uint()
       t = t + 1
     }
     while t < 64 {
@@ -590,11 +597,7 @@ async fn load_ledger_head(cfg : Cfg) -> Unit {
   if cfg.audit.length() == 0 {
     return
   }
-  let text = try {
-    @fs.read_text(cfg.audit)
-  } catch {
-    _ => return
-  }
+  let text = @fs.read_text(cfg.audit) catch { _ => return }
   let lines : Array[StringView] = []
   for line in text.split("\n") {
     lines.push(line)
@@ -607,11 +610,7 @@ async fn load_ledger_head(cfg : Cfg) -> Unit {
     return
   }
   let last = lines[idx].to_owned()
-  let parsed = try {
-    Some(@json.parse(last))
-  } catch {
-    _ => None
-  }
+  let parsed = Some(@json.parse(last)) catch { _ => None }
   let found = match parsed {
     Some(@json.Json::Object(m)) =>
       match json_str(m, "hash") {
@@ -644,7 +643,7 @@ fn ledger_body(
   owner : String,
   usage : Usage,
   status : Int32,
-  duration_ms : Int,
+  duration_ms : Int32,
   error : String?,
 ) -> String {
   let cost = match usage.cost_usd {
@@ -679,7 +678,9 @@ fn ledger_line(body : String, prev : String) -> (String, String) {
   let hashed = inner + ",\"prev\":\"" + prev + "\"}"
   let hash = sha256_hex(@utf8.encode(hashed))
   let line = hashed[:hashed.length() - 1].to_owned() +
-    ",\"hash\":\"" + hash + "\"}\n"
+    ",\"hash\":\"" +
+    hash +
+    "\"}\n"
   (line, hash)
 }
 
@@ -731,11 +732,7 @@ async fn record_usage(
   if cfg.audit.length() == 0 {
     return true
   }
-  let parsed = try {
-    Some(@json.parse(body_text))
-  } catch {
-    _ => None
-  }
+  let parsed = Some(@json.parse(body_text)) catch { _ => None }
   let parsed_obj = match parsed {
     Some(@json.Json::Object(m)) => Some(m)
     _ => None
@@ -750,14 +747,28 @@ async fn record_usage(
       if ok {
         (model, parse_usage(m), None)
       } else {
-        let zero = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+        let zero = {
+          input_tokens: 0,
+          output_tokens: 0,
+          cached_tokens: 0,
+          cost_usd: None,
+        }
         (model, zero, Some(parse_error(m, status, error_hint)))
       }
     }
     None =>
       if ok {
         // A 2xx whose body is not JSON still happened; its usage is simply unknown.
-        (fallback_model, { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }, None)
+        (
+          fallback_model,
+          {
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cost_usd: None,
+          },
+          None,
+        )
       } else {
         let message = match error_hint {
           Some(h) => h
@@ -765,13 +776,21 @@ async fn record_usage(
         }
         (
           fallback_model,
-          { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None },
+          {
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cost_usd: None,
+          },
           Some(message),
         )
       }
   }
   let duration_ms = (@env.now() - started).to_int()
-  append_ledger(cfg, ledger_body(started, model, cfg.owner, usage, status, duration_ms, error))
+  append_ledger(
+    cfg,
+    ledger_body(started, model, cfg.owner, usage, status, duration_ms, error),
+  )
 }
 
 ///|
@@ -841,9 +860,7 @@ async fn mcp_configured(server : String) -> McpLookup {
           match path.trim() {
             "" => ""
             trimmed => {
-              let text = try {
-                @fs.read_text(trimmed)
-              } catch {
+              let text = @fs.read_text(trimmed) catch {
                 _ => return McpMisconfigured("reading \{stem}_KEY_FILE failed")
               }
               text.trim().to_owned()
@@ -860,7 +877,7 @@ async fn mcp_configured(server : String) -> McpLookup {
       }
     None => "authorization"
   }
-  McpConfigured({ url, key, auth_header })
+  McpConfigured({ url, key, auth_header, })
 }
 
 ///|
@@ -885,11 +902,7 @@ fn mcp_call_body(id : Double, tool : String, arguments : @json.Json) -> String {
 ///   {"jsonrpc":"2.0","method":"tools/call",...}  a full envelope, checked for agreement
 /// A body that is not an object, or that has no arguments, is a caller error (400).
 fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
-  let parsed = try {
-    Some(@json.parse(body))
-  } catch {
-    _ => None
-  }
+  let parsed = Some(@json.parse(body)) catch { _ => None }
   match parsed {
     Some(@json.Json::Object(m)) =>
       if m.contains("jsonrpc") {
@@ -902,7 +915,9 @@ fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
           None => return Err("the JSON-RPC body has no \"params.name\"")
         }
         if name != tool {
-          return Err("the JSON-RPC \"params.name\" does not match the tool in the path")
+          return Err(
+            "the JSON-RPC \"params.name\" does not match the tool in the path",
+          )
         }
         match params.get("arguments") {
           Some(arguments) => Ok(arguments)
@@ -914,7 +929,8 @@ fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
           None => Err("the request body has no \"arguments\" field")
         }
       }
-    Some(_) => Err("the request body must be a JSON object like {\"arguments\": {...}}")
+    Some(_) =>
+      Err("the request body must be a JSON object like {\"arguments\": {...}}")
     None => Err("the request body is not valid JSON")
   }
 }
@@ -942,11 +958,7 @@ fn mcp_headers(srv : McpServer) -> Map[@http.CaseInsensitiveString, String] {
 /// The message of a failed MCP upstream response: the server's own error text when it sent
 /// JSON, else the status. Never the request body and never the credential.
 fn mcp_error_message(text : String, status : Int32) -> String {
-  let parsed = try {
-    Some(@json.parse(text))
-  } catch {
-    _ => None
-  }
+  let parsed = Some(@json.parse(text)) catch { _ => None }
   match parsed {
     Some(@json.Json::Object(m)) => parse_error(m, status, None)
     _ => "upstream status \{status}"
@@ -980,10 +992,20 @@ async fn record_mcp(
   // only `model` (`mcp:<server>/<tool>`) and the zero usage/duration-free cost differ.
   let called = append_ledger(
     cfg,
-    ledger_body(started, "mcp:\{server}/\{tool}", cfg.owner, zero, status, duration_ms, error),
+    ledger_body(
+      started,
+      "mcp:\{server}/\{tool}",
+      cfg.owner,
+      zero,
+      status,
+      duration_ms,
+      error,
+    ),
   )
   if cfg.audit_strict && !called {
-    eprintln("limes-llm-gateway: refusing the MCP call because its ledger line was not written")
+    eprintln(
+      "limes-llm-gateway: refusing the MCP call because its ledger line was not written",
+    )
   }
   ignore(called)
 }
@@ -1027,9 +1049,7 @@ async fn handle_mcp(
   }
   let payload = mcp_call_body(@env.now().to_double(), tool, arguments)
   let started = @env.now()
-  let result = try {
-    Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv)))
-  } catch {
+  let result = Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv))) catch {
     _ => None
   }
   match result {
@@ -1040,12 +1060,12 @@ async fn handle_mcp(
         // A success is passed through byte for byte: the JSON-RPC envelope is the
         // upstream's, and the client prints it as the tool's output.
         record_mcp(cfg, started, server, tool, head.code, None)
-        let content_type = head.headers.get("content-type").unwrap_or("application/json")
-        conn.send_response(
-          head.code,
-          head.reason,
-          extra_headers={ "content-type": content_type },
-        )
+        let content_type = head.headers
+          .get("content-type")
+          .unwrap_or("application/json")
+        conn.send_response(head.code, head.reason, extra_headers={
+          "content-type": content_type,
+        })
         conn.write(bytes)
         conn.end_response()
       } else {
@@ -1079,11 +1099,7 @@ async fn respond(
   content_type : String,
   body : String,
 ) -> Unit {
-  conn.send_response(
-    code,
-    "OK",
-    extra_headers={ "content-type": content_type },
-  )
+  conn.send_response(code, "OK", extra_headers={ "content-type": content_type })
   conn.write(@utf8.encode(body))
   conn.end_response()
 }
@@ -1119,16 +1135,18 @@ async fn forward(
   let started = @env.now()
   let result = try {
     if meth == "POST" {
-      Some(@http.post_text(url, with_tags(cfg, body), headers=headers))
+      Some(@http.post_text(url, with_tags(cfg, body), headers~))
     } else {
-      Some(@http.get(url, headers=headers))
+      Some(@http.get(url, headers~))
     }
   } catch {
     _ => None
   }
   match result {
     Some((head, msg)) => {
-      let content_type = head.headers.get("content-type").unwrap_or("application/json")
+      let content_type = head.headers
+        .get("content-type")
+        .unwrap_or("application/json")
       let payload = msg.binary()
       let mut recorded = true
       if ledgered {
@@ -1148,13 +1166,16 @@ async fn forward(
       // either way, and answering "success" would hide that the record has a hole in it.
       match unrecorded_status(cfg, recorded) {
         Some(code) =>
-          respond(conn, code, "application/json", json_error(unrecorded_refusal_message))
-        None => {
-          conn.send_response(
-            head.code,
-            head.reason,
-            extra_headers={ "content-type": content_type },
+          respond(
+            conn,
+            code,
+            "application/json",
+            json_error(unrecorded_refusal_message),
           )
+        None => {
+          conn.send_response(head.code, head.reason, extra_headers={
+            "content-type": content_type,
+          })
           conn.write(payload)
           conn.end_response()
         }
@@ -1230,7 +1251,9 @@ fn classify_route(meth : String, path : String) -> Route {
       parts.push(part.to_owned())
     }
     // "/mcp/<server>/<tool>" splits into ["", "mcp", server, tool].
-    if parts.length() == 4 && parts[1] == "mcp" && parts[2].length() > 0 &&
+    if parts.length() == 4 &&
+      parts[1] == "mcp" &&
+      parts[2].length() > 0 &&
       parts[3].length() > 0 {
       return Mcp(parts[2], parts[3])
     }
@@ -1243,7 +1266,8 @@ fn classify_route(meth : String, path : String) -> Route {
   if !known {
     return NoSuchPath
   }
-  if meth == "POST" && (bare == "/v1/chat/completions" || bare == "/v1/messages") {
+  if meth == "POST" &&
+    (bare == "/v1/chat/completions" || bare == "/v1/messages") {
     return ModelPost(path)
   }
   if meth == "GET" && bare == "/v1/models" {
@@ -1253,31 +1277,43 @@ fn classify_route(meth : String, path : String) -> Route {
 }
 
 ///|
-async fn handle(cfg : Cfg, req : @http.RequestHeader, conn : @http.ServerConnection) -> Unit {
+async fn handle(
+  cfg : Cfg,
+  req : @http.RequestHeader,
+  conn : @http.ServerConnection,
+) -> Unit {
   let meth = @debug.to_string(req.meth).to_upper()
   match classify_route(meth, req.path) {
     Health =>
-      respond(conn, 200, "application/json", "{\"ok\":true,\"style\":\"\{cfg.style}\"}")
+      respond(
+        conn,
+        200,
+        "application/json",
+        "{\"ok\":true,\"style\":\"\{cfg.style}\"}",
+      )
     Mcp(server, tool) => {
-      let body = try {
-        conn.text.read_all()
-      } catch {
-        _ => ""
-      }
+      let body = conn.text.read_all() catch { _ => "" }
       handle_mcp(cfg, server, tool, body, conn)
     }
     ModelPost(path) => {
-      let body = try {
-        conn.text.read_all()
-      } catch {
-        _ => ""
-      }
+      let body = conn.text.read_all() catch { _ => "" }
       forward(cfg, meth, path, body, conn, true)
     }
     ModelList(path) => forward(cfg, meth, path, "", conn, false)
     MethodNotAllowed =>
-      respond(conn, 405, "application/json", json_error("gateway: method not allowed"))
-    NoSuchPath => respond(conn, 404, "application/json", json_error("gateway: no such path"))
+      respond(
+        conn,
+        405,
+        "application/json",
+        json_error("gateway: method not allowed"),
+      )
+    NoSuchPath =>
+      respond(
+        conn,
+        404,
+        "application/json",
+        json_error("gateway: no such path"),
+      )
     BadMcpPath =>
       respond(
         conn,
@@ -1298,9 +1334,7 @@ async fn main {
     }
   }
   let listen = env_or("LIMES_GATEWAY_LISTEN", "127.0.0.1:18990")
-  let addr = try {
-    @socket.Addr::parse(listen)
-  } catch {
+  let addr = @socket.Addr::parse(listen) catch {
     _ => {
       eprintln("limes-llm-gateway: cannot parse LIMES_GATEWAY_LISTEN \{listen}")
       @env.exit(1)
@@ -1309,7 +1343,9 @@ async fn main {
   let server = @http.Server(addr)
   // The key is never printed, at any verbosity.
   // stderr is unbuffered, so this is visible in `podman logs` even when detached.
-  eprintln("limes-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})")
+  eprintln(
+    "limes-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})",
+  )
   if cfg.audit.length() > 0 {
     eprintln("limes-llm-gateway: usage ledger -> \{cfg.audit}")
     // Before the first append, so the chain continues where the last process left it.
@@ -1325,11 +1361,7 @@ async fn main {
           group.spawn_bg(async fn() {
             while true {
               @async.sleep(200)
-              let done = try {
-                @fs.exists(path)
-              } catch {
-                _ => false
-              }
+              let done = @fs.exists(path) catch { _ => false }
               if done {
                 eprintln("limes-llm-gateway: the session ended, exiting")
                 @env.exit(0)
@@ -1339,9 +1371,7 @@ async fn main {
         }
       None => ()
     }
-    server.run_forever() <| (req, conn) => {
-      handle(cfg, req, conn)
-    }
+    server.run_forever() <| ((req, conn) => handle(cfg, req, conn))
   })
 }
 
@@ -1353,7 +1383,6 @@ async fn main {
 /// package and the tests were moved with the source; splitting them out is a follow-up.
 /// Run: `cd gateway && moon test` (the module's `preferred_target` is native).
 /// ---------------------------------------------------------------------------------------
-
 test "config: OpenAI defaults" {
   let env : Map[String, String] = Map([])
   let cfg = match config_from_env(env, Some("sk-test")) {
@@ -1370,6 +1399,7 @@ test "config: OpenAI defaults" {
   @debug.assert_eq(cfg.tags.length(), 0)
 }
 
+///|
 test "config: anthropic defaults, and an explicit base still wins" {
   let env : Map[String, String] = Map([])
   env["LIMES_API_STYLE"] = "anthropic"
@@ -1389,6 +1419,7 @@ test "config: anthropic defaults, and an explicit base still wins" {
   @debug.assert_eq(cfg2.base, "https://proxy.example")
 }
 
+///|
 test "config: the base loses a trailing slash and a /v1 suffix" {
   let cases : Array[(String, String)] = [
     ("https://api.example/v1", "https://api.example"),
@@ -1409,6 +1440,7 @@ test "config: the base loses a trailing slash and a /v1 suffix" {
   @debug.assert_eq(strip_v1("x/v1/"), "x")
 }
 
+///|
 test "config: tags are split, trimmed and empty ones dropped" {
   let env : Map[String, String] = Map([])
   env["LIMES_API_TAGS"] = " limes , team ,, "
@@ -1421,6 +1453,7 @@ test "config: tags are split, trimmed and empty ones dropped" {
   @debug.assert_eq(cfg.tags[1], "team")
 }
 
+///|
 test "config: version, audit, strict and owner are parsed as documented" {
   let env : Map[String, String] = Map([])
   env["LIMES_ANTHROPIC_VERSION"] = "2024-06-01"
@@ -1459,6 +1492,7 @@ test "config: version, audit, strict and owner are parsed as documented" {
   @debug.assert_eq(cfg3.audit_strict, true)
 }
 
+///|
 test "config: an unknown style is OpenAI, not anthropic" {
   let env : Map[String, String] = Map([])
   env["LIMES_API_STYLE"] = "Anthropic"
@@ -1470,6 +1504,7 @@ test "config: an unknown style is OpenAI, not anthropic" {
   @debug.assert_eq(cfg.base, "https://api.openai.com")
 }
 
+///|
 test "config: a missing or empty credential is an error" {
   let env : Map[String, String] = Map([])
   match config_from_env(env, None) {
@@ -1482,6 +1517,7 @@ test "config: a missing or empty credential is an error" {
   }
 }
 
+///|
 test "auth: OpenAI POST gets a bearer token and a content-type" {
   let cfg : Cfg = {
     key: "sk-test",
@@ -1502,9 +1538,13 @@ test "auth: OpenAI POST gets a bearer token and a content-type" {
     headers.get(@http.CaseInsensitiveString("content-type")).unwrap_or(""),
     "application/json",
   )
-  @debug.assert_eq(headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""), "")
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""),
+    "",
+  )
 }
 
+///|
 test "auth: OpenAI GET carries the token but no content-type" {
   let cfg : Cfg = {
     key: "sk-test",
@@ -1521,9 +1561,13 @@ test "auth: OpenAI GET carries the token but no content-type" {
     headers.get(@http.CaseInsensitiveString("Authorization")).unwrap_or(""),
     "Bearer sk-test",
   )
-  @debug.assert_eq(headers.get(@http.CaseInsensitiveString("content-type")).unwrap_or(""), "")
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("content-type")).unwrap_or(""),
+    "",
+  )
 }
 
+///|
 test "auth: Anthropic uses x-api-key and anthropic-version, never a bearer token" {
   let cfg : Cfg = {
     key: "sk-ant",
@@ -1536,14 +1580,21 @@ test "auth: Anthropic uses x-api-key and anthropic-version, never a bearer token
     owner: "",
   }
   let headers = auth_headers(cfg, true)
-  @debug.assert_eq(headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""), "sk-ant")
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""),
+    "sk-ant",
+  )
   @debug.assert_eq(
     headers.get(@http.CaseInsensitiveString("anthropic-version")).unwrap_or(""),
     "2024-06-01",
   )
-  @debug.assert_eq(headers.get(@http.CaseInsensitiveString("authorization")).unwrap_or(""), "")
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("authorization")).unwrap_or(""),
+    "",
+  )
 }
 
+///|
 test "tags: an OpenAI body gets the configured tags array" {
   let cfg : Cfg = {
     key: "k",
@@ -1562,8 +1613,14 @@ test "tags: an OpenAI body gets the configured tags array" {
       match m.get("tags") {
         Some(@json.Json::Array(tags)) => {
           @debug.assert_eq(tags.length(), 2)
-          @debug.assert_eq(json_str({ "t": tags[0] }, "t").unwrap_or(""), "limes")
-          @debug.assert_eq(json_str({ "t": tags[1] }, "t").unwrap_or(""), "sess-7")
+          @debug.assert_eq(
+            json_str({ "t": tags[0] }, "t").unwrap_or(""),
+            "limes",
+          )
+          @debug.assert_eq(
+            json_str({ "t": tags[1] }, "t").unwrap_or(""),
+            "sess-7",
+          )
         }
         _ => fail("expected a tags array")
       }
@@ -1572,6 +1629,7 @@ test "tags: an OpenAI body gets the configured tags array" {
   }
 }
 
+///|
 test "tags: a body that already carries tags is forwarded verbatim" {
   let cfg : Cfg = {
     key: "k",
@@ -1587,6 +1645,7 @@ test "tags: a body that already carries tags is forwarded verbatim" {
   @debug.assert_eq(with_tags(cfg, body), body)
 }
 
+///|
 test "tags: Anthropic bodies, untagged configs and non-object bodies are untouched" {
   let anthropic : Cfg = {
     key: "k",
@@ -1598,7 +1657,10 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     audit_strict: false,
     owner: "",
   }
-  @debug.assert_eq(with_tags(anthropic, "{\"model\":\"m\"}"), "{\"model\":\"m\"}")
+  @debug.assert_eq(
+    with_tags(anthropic, "{\"model\":\"m\"}"),
+    "{\"model\":\"m\"}",
+  )
   let untagged : Cfg = {
     key: "k",
     base: "b",
@@ -1609,7 +1671,10 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     audit_strict: false,
     owner: "",
   }
-  @debug.assert_eq(with_tags(untagged, "{\"model\":\"m\"}"), "{\"model\":\"m\"}")
+  @debug.assert_eq(
+    with_tags(untagged, "{\"model\":\"m\"}"),
+    "{\"model\":\"m\"}",
+  )
   // never guess: invalid JSON and JSON that is not an object go through as sent.
   @debug.assert_eq(with_tags(untagged, "{not json"), "{not json")
   let tagged : Cfg = {
@@ -1625,6 +1690,7 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
   @debug.assert_eq(with_tags(tagged, "[1,2,3]"), "[1,2,3]")
 }
 
+///|
 test "route: GET /health is the only health route, query ignored" {
   match classify_route("GET", "/health") {
     Health => ()
@@ -1636,6 +1702,7 @@ test "route: GET /health is the only health route, query ignored" {
   }
 }
 
+///|
 test "route: the two model POST paths are forwarded and ledgered" {
   match classify_route("POST", "/v1/chat/completions") {
     ModelPost(path) => @debug.assert_eq(path, "/v1/chat/completions")
@@ -1647,6 +1714,7 @@ test "route: the two model POST paths are forwarded and ledgered" {
   }
 }
 
+///|
 test "route: GET /v1/models is forwarded with its query string" {
   match classify_route("GET", "/v1/models") {
     ModelList(path) => @debug.assert_eq(path, "/v1/models")
@@ -1658,6 +1726,7 @@ test "route: GET /v1/models is forwarded with its query string" {
   }
 }
 
+///|
 test "route: a known path with the wrong method is 405" {
   let cases : Array[(String, String)] = [
     ("POST", "/v1/models"),
@@ -1675,16 +1744,12 @@ test "route: a known path with the wrong method is 405" {
   }
 }
 
+///|
 test "route: unknown paths are 404 and never forwarded" {
   let methods : Array[String] = ["GET", "POST", "DELETE"]
   let paths : Array[String] = [
-    "/",
-    "/v1",
-    "/v1/embeddings",
-    "/v1/chat/completions/extra",
-    "/health/extra",
-    "/mcpX/github/tool",
-    "/v2/models",
+    "/", "/v1", "/v1/embeddings", "/v1/chat/completions/extra", "/health/extra",
+    "/mcpX/github/tool", "/v2/models",
   ]
   for meth in methods {
     for path in paths {
@@ -1696,6 +1761,7 @@ test "route: unknown paths are 404 and never forwarded" {
   }
 }
 
+///|
 test "route: POST /mcp/<server>/<tool> names the server and the tool" {
   match classify_route("POST", "/mcp/github/list_issues") {
     Mcp(server, tool) => {
@@ -1713,6 +1779,7 @@ test "route: POST /mcp/<server>/<tool> names the server and the tool" {
   }
 }
 
+///|
 test "route: an MCP path with a non-POST method is 405" {
   match classify_route("GET", "/mcp/github/list_issues") {
     MethodNotAllowed => ()
@@ -1724,14 +1791,10 @@ test "route: an MCP path with a non-POST method is 405" {
   }
 }
 
+///|
 test "route: a malformed MCP path is 404, not a forward" {
   let paths : Array[String] = [
-    "/mcp",
-    "/mcp/",
-    "/mcp/github",
-    "/mcp/github/",
-    "/mcp//tool",
-    "/mcp/github/tool/extra",
+    "/mcp", "/mcp/", "/mcp/github", "/mcp/github/", "/mcp//tool", "/mcp/github/tool/extra",
   ]
   for path in paths {
     match classify_route("POST", path) {
@@ -1741,6 +1804,7 @@ test "route: a malformed MCP path is 404, not a forward" {
   }
 }
 
+///|
 test "error body: one JSON object with an escaped error.message" {
   let msg = "gateway: bad \"thing\"\nhappened"
   let text = json_error(msg)
@@ -1762,6 +1826,7 @@ test "error body: one JSON object with an escaped error.message" {
   @debug.assert_eq(text.contains("\\n"), true)
 }
 
+///|
 test "ledger: sha256 matches the FIPS 180-4 test vectors" {
   @debug.assert_eq(
     sha256_hex(@utf8.encode("")),
@@ -1774,50 +1839,107 @@ test "ledger: sha256 matches the FIPS 180-4 test vectors" {
   // Two-block message: exercises the padding boundary.
   @debug.assert_eq(
     sha256_hex(
-      @utf8.encode(
-        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
-      ),
+      @utf8.encode("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
     ),
     "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
   )
 }
 
+///|
 test "ledger: is_hex_hash accepts exactly 64 lowercase hex chars" {
   @debug.assert_eq(is_hex_hash(genesis_hash), true)
-  @debug.assert_eq(is_hex_hash("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), true)
-  @debug.assert_eq(is_hex_hash("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"), false)
+  @debug.assert_eq(
+    is_hex_hash(
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ),
+    true,
+  )
+  @debug.assert_eq(
+    is_hex_hash(
+      "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef",
+    ),
+    false,
+  )
   @debug.assert_eq(is_hex_hash("abc"), false)
-  @debug.assert_eq(is_hex_hash("g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"), false)
+  @debug.assert_eq(
+    is_hex_hash(
+      "g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ),
+    false,
+  )
   @debug.assert_eq(is_hex_hash(""), false)
 }
 
+///|
 test "ledger: the body's field order is the documented format" {
-  let usage : Usage = { input_tokens: 12, output_tokens: 34, cached_tokens: 5, cost_usd: Some(0.25) }
-  let body = ledger_body(1_700_000_123_456UL, "gpt-4o", "alice", usage, 200, 7, None)
+  let usage : Usage = {
+    input_tokens: 12,
+    output_tokens: 34,
+    cached_tokens: 5,
+    cost_usd: Some(0.25),
+  }
+  let body = ledger_body(
+    1_700_000_123_456UL,
+    "gpt-4o",
+    "alice",
+    usage,
+    200,
+    7,
+    None,
+  )
   @debug.assert_eq(
-    body,
-    "{\"ts\":1700000123,\"model\":\"gpt-4o\",\"owner\":\"alice\",\"input_tokens\":12,\"output_tokens\":34,\"cached_tokens\":5,\"cost_usd\":0.25,\"status\":200,\"duration_ms\":7}",
+    body, "{\"ts\":1700000123,\"model\":\"gpt-4o\",\"owner\":\"alice\",\"input_tokens\":12,\"output_tokens\":34,\"cached_tokens\":5,\"cost_usd\":0.25,\"status\":200,\"duration_ms\":7}",
   )
 }
 
+///|
 test "ledger: owner sits between model and input_tokens, and is omitted when empty" {
-  let usage : Usage = { input_tokens: 1, output_tokens: 2, cached_tokens: 0, cost_usd: None }
+  let usage : Usage = {
+    input_tokens: 1,
+    output_tokens: 2,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
   let with_owner = ledger_body(1_000UL, "m", "alice", usage, 200, 3, None)
   @debug.assert_eq(
-    with_owner.contains(",\"model\":\"m\",\"owner\":\"alice\",\"input_tokens\":1"),
+    with_owner.contains(
+      ",\"model\":\"m\",\"owner\":\"alice\",\"input_tokens\":1",
+    ),
     true,
   )
   let without_owner = ledger_body(1_000UL, "m", "", usage, 200, 3, None)
   @debug.assert_eq(without_owner.contains("\"owner\""), false)
-  @debug.assert_eq(without_owner.contains(",\"model\":\"m\",\"input_tokens\":1"), true)
+  @debug.assert_eq(
+    without_owner.contains(",\"model\":\"m\",\"input_tokens\":1"),
+    true,
+  )
 }
 
+///|
 test "ledger: cost is null or a number, and error only on a failure" {
-  let zero : Usage = { input_tokens: 0, output_tokens: 0, cached_tokens: 0, cost_usd: None }
+  let zero : Usage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
   let ok = ledger_body(2_000UL, "m", "", zero, 200, 1, None)
   @debug.assert_eq(ok.contains("\"cost_usd\":null"), true)
   @debug.assert_eq(ok.contains("\"error\""), false)
-  let priced = ledger_body(2_000UL, "m", "", { input_tokens: 3, output_tokens: 4, cached_tokens: 0, cost_usd: Some(0.5) }, 200, 1, None)
+  let priced = ledger_body(
+    2_000UL,
+    "m",
+    "",
+    {
+      input_tokens: 3,
+      output_tokens: 4,
+      cached_tokens: 0,
+      cost_usd: Some(0.5),
+    },
+    200,
+    1,
+    None,
+  )
   @debug.assert_eq(priced.contains("\"cost_usd\":0.5"), true)
   // A failure is the same line with zero usage, non-2xx status and the provider's message last.
   let failed = ledger_body(2_000UL, "m", "", zero, 429, 1, Some("rate limited"))
@@ -1825,8 +1947,14 @@ test "ledger: cost is null or a number, and error only on a failure" {
   @debug.assert_eq(failed.has_suffix(",\"error\":\"rate limited\"}"), true)
 }
 
+///|
 test "ledger: the line links prev and hashes the text up to it" {
-  let usage : Usage = { input_tokens: 1, output_tokens: 2, cached_tokens: 0, cost_usd: None }
+  let usage : Usage = {
+    input_tokens: 1,
+    output_tokens: 2,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
   let body = ledger_body(1_000UL, "m", "", usage, 200, 3, None)
   let (line, hash) = ledger_line(body, genesis_hash)
   // The canonical text is the body with prev added, still ending in one `}`.
@@ -1848,8 +1976,14 @@ test "ledger: the line links prev and hashes the text up to it" {
   }
 }
 
+///|
 test "ledger: two lines chain through the first hash" {
-  let usage : Usage = { input_tokens: 1, output_tokens: 2, cached_tokens: 0, cost_usd: None }
+  let usage : Usage = {
+    input_tokens: 1,
+    output_tokens: 2,
+    cached_tokens: 0,
+    cost_usd: None,
+  }
   let body1 = ledger_body(1_000UL, "m", "", usage, 200, 1, None)
   let body2 = ledger_body(2_000UL, "m", "", usage, 200, 2, None)
   let (line1, hash1) = ledger_line(body1, genesis_hash)
@@ -1860,15 +1994,22 @@ test "ledger: two lines chain through the first hash" {
   @debug.assert_eq(line2.contains("\"prev\":\"" + hash1 + "\""), true)
   // Independently: the second hash covers the second body plus the first line's hash.
   let inner2 = body2[:body2.length() - 1].to_owned()
-  @debug.assert_eq(hash2, sha256_hex(@utf8.encode(inner2 + ",\"prev\":\"" + hash1 + "\"}")))
+  @debug.assert_eq(
+    hash2,
+    sha256_hex(@utf8.encode(inner2 + ",\"prev\":\"" + hash1 + "\"}")),
+  )
   match @json.parse(line1[:line1.length() - 1]) {
-    @json.Json::Object(m) => @debug.assert_eq(json_str(m, "prev").unwrap_or(""), genesis_hash)
+    @json.Json::Object(m) =>
+      @debug.assert_eq(json_str(m, "prev").unwrap_or(""), genesis_hash)
     _ => fail("the first ledger line is not a JSON object")
   }
 }
 
+///|
 test "usage: both provider shapes are read, including cached tokens" {
-  let openai = @json.parse("{\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":3}}}")
+  let openai = @json.parse(
+    "{\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":3}}}",
+  )
   match openai {
     @json.Json::Object(m) => {
       let u = parse_usage(m)
@@ -1882,7 +2023,9 @@ test "usage: both provider shapes are read, including cached tokens" {
     }
     _ => fail("expected a JSON object")
   }
-  let anthropic = @json.parse("{\"usage\":{\"input_tokens\":7,\"output_tokens\":8,\"cache_read_input_tokens\":9}}")
+  let anthropic = @json.parse(
+    "{\"usage\":{\"input_tokens\":7,\"output_tokens\":8,\"cache_read_input_tokens\":9}}",
+  )
   match anthropic {
     @json.Json::Object(m) => {
       let u = parse_usage(m)
@@ -1894,6 +2037,7 @@ test "usage: both provider shapes are read, including cached tokens" {
   }
 }
 
+///|
 test "usage: absent fields are zero and cost can come from three names" {
   let empty = @json.parse("{}")
   match empty {
@@ -1910,24 +2054,25 @@ test "usage: absent fields are zero and cost can come from three names" {
     _ => fail("expected a JSON object")
   }
   let names : Array[String] = [
-    "{\"usage\":{\"cost\":0.5}}",
-    "{\"usage\":{\"cost_usd\":0.25}}",
-    "{\"usage\":{\"cost_details\":{\"total\":0.75}}}",
+    "{\"usage\":{\"cost\":0.5}}", "{\"usage\":{\"cost_usd\":0.25}}", "{\"usage\":{\"cost_details\":{\"total\":0.75}}}",
     "{\"usage\":{\"cost_details\":{\"total_cost\":1.5}}}",
   ]
   for body in names {
     match @json.parse(body) {
-      @json.Json::Object(m) => match parse_usage(m).cost_usd {
-        Some(_) => ()
-        None => fail("expected a cost from " + body)
-      }
+      @json.Json::Object(m) =>
+        match parse_usage(m).cost_usd {
+          Some(_) => ()
+          None => fail("expected a cost from " + body)
+        }
       _ => fail("expected a JSON object")
     }
   }
 }
 
+///|
 test "error: a provider message, a type, a string and the status fallback" {
-  let message = match @json.parse("{\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}") {
+  let message = match
+    @json.parse("{\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}") {
     @json.Json::Object(m) => m
     _ => fail("expected a JSON object")
   }
@@ -1947,7 +2092,10 @@ test "error: a provider message, a type, a string and the status fallback" {
     _ => fail("expected a JSON object")
   }
   @debug.assert_eq(parse_error(empty, 429, None), "upstream status 429")
-  @debug.assert_eq(parse_error(empty, 502, Some("upstream unreachable")), "upstream unreachable")
+  @debug.assert_eq(
+    parse_error(empty, 502, Some("upstream unreachable")),
+    "upstream unreachable",
+  )
   let blank = match @json.parse("{\"error\":{\"message\":\"\"}}") {
     @json.Json::Object(m) => m
     _ => fail("expected a JSON object")
@@ -1955,14 +2103,19 @@ test "error: a provider message, a type, a string and the status fallback" {
   @debug.assert_eq(parse_error(blank, 500, None), "upstream status 500")
 }
 
+///|
 test "model: request_model reads only a JSON object's model field" {
-  @debug.assert_eq(request_model("{\"model\":\"claude-3-5-sonnet\"}"), "claude-3-5-sonnet")
+  @debug.assert_eq(
+    request_model("{\"model\":\"claude-3-5-sonnet\"}"),
+    "claude-3-5-sonnet",
+  )
   @debug.assert_eq(request_model(""), "")
   @debug.assert_eq(request_model("{not json"), "")
   @debug.assert_eq(request_model("[1,2]"), "")
   @debug.assert_eq(request_model("{}"), "")
 }
 
+///|
 test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
   let lenient : Cfg = {
     key: "k",
@@ -2002,28 +2155,32 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
   }
 }
 
+///|
 test "strict: the refusal carries the gateway's error shape, not the upstream's" {
   let text = json_error(unrecorded_refusal_message)
   match @json.parse(text) {
-    @json.Json::Object(m) => match m.get("error") {
-      Some(@json.Json::Object(e)) => {
-        let message = json_str(e, "message").unwrap_or("")
-        @debug.assert_eq(message, unrecorded_refusal_message)
-        @debug.assert_eq(message.contains("LIMES_AUDIT_STRICT=1"), true)
-        @debug.assert_eq(message.contains("refused"), true)
+    @json.Json::Object(m) =>
+      match m.get("error") {
+        Some(@json.Json::Object(e)) => {
+          let message = json_str(e, "message").unwrap_or("")
+          @debug.assert_eq(message, unrecorded_refusal_message)
+          @debug.assert_eq(message.contains("LIMES_AUDIT_STRICT=1"), true)
+          @debug.assert_eq(message.contains("refused"), true)
+        }
+        _ => fail("expected error to be an object")
       }
-      _ => fail("expected error to be an object")
-    }
     _ => fail("expected a JSON object")
   }
 }
 
+///|
 test "mcp: the env stem uppercases and folds non-alphanumerics" {
   @debug.assert_eq(mcp_env_stem("github"), "LIMES_MCP_GITHUB")
   @debug.assert_eq(mcp_env_stem("my-server.v2"), "LIMES_MCP_MY_SERVER_V2")
   @debug.assert_eq(mcp_env_stem("a b/c"), "LIMES_MCP_A_B_C")
 }
 
+///|
 test "mcp: headers carry accept, content-type and the right auth style" {
   let bearer : McpServer = {
     url: "https://mcp.example/rpc",
@@ -2049,7 +2206,10 @@ test "mcp: headers carry accept, content-type and the right auth style" {
     auth_header: "x-api-key",
   }
   let custom_headers = mcp_headers(custom)
-  @debug.assert_eq(custom_headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""), "k-9")
+  @debug.assert_eq(
+    custom_headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""),
+    "k-9",
+  )
   // No key: a public endpoint, called unauthenticated.
   let anon : McpServer = {
     url: "https://mcp.example/rpc",
@@ -2067,8 +2227,10 @@ test "mcp: headers carry accept, content-type and the right auth style" {
   )
 }
 
+///|
 test "mcp: the upstream body is one JSON-RPC tools/call" {
-  let arguments = match mcp_arguments("{\"arguments\":{\"owner\":\"me\"}}", "list_issues") {
+  let arguments = match
+    mcp_arguments("{\"arguments\":{\"owner\":\"me\"}}", "list_issues") {
     Ok(a) => a
     Err(e) => fail(e)
   }
@@ -2080,7 +2242,10 @@ test "mcp: the upstream body is one JSON-RPC tools/call" {
       @debug.assert_eq(json_num(m, "id"), Some(42.0))
       match json_obj(m, "params") {
         Some(params) => {
-          @debug.assert_eq(json_str(params, "name").unwrap_or(""), "list_issues")
+          @debug.assert_eq(
+            json_str(params, "name").unwrap_or(""),
+            "list_issues",
+          )
           match params.get("arguments") {
             Some(@json.Json::Object(a)) =>
               @debug.assert_eq(json_str(a, "owner").unwrap_or(""), "me")
@@ -2094,15 +2259,19 @@ test "mcp: the upstream body is one JSON-RPC tools/call" {
   }
 }
 
+///|
 test "mcp: arguments accept the documented shape and a matching envelope" {
   match mcp_arguments("{\"arguments\":{\"owner\":\"me\"}}", "list_issues") {
-    Ok(arguments) => match arguments {
-      @json.Json::Object(m) => @debug.assert_eq(json_str(m, "owner").unwrap_or(""), "me")
-      _ => fail("expected the arguments object")
-    }
+    Ok(arguments) =>
+      match arguments {
+        @json.Json::Object(m) =>
+          @debug.assert_eq(json_str(m, "owner").unwrap_or(""), "me")
+        _ => fail("expected the arguments object")
+      }
     Err(e) => fail(e)
   }
-  match mcp_arguments(
+  match
+    mcp_arguments(
       "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_issues\",\"arguments\":{\"x\":1}}}",
       "list_issues",
     ) {
@@ -2111,23 +2280,23 @@ test "mcp: arguments accept the documented shape and a matching envelope" {
   }
 }
 
+///|
 test "mcp: arguments reject a mismatch, a missing field and a malformed body" {
   let cases : Array[String] = [
     // envelope names a different tool
     "{\"jsonrpc\":\"2.0\",\"params\":{\"name\":\"other\",\"arguments\":{}}}",
     // envelope without params.name
-    "{\"jsonrpc\":\"2.0\",\"params\":{\"arguments\":{}}}",
+     "{\"jsonrpc\":\"2.0\",\"params\":{\"arguments\":{}}}",
     // envelope without params.arguments
-    "{\"jsonrpc\":\"2.0\",\"params\":{\"name\":\"list_issues\"}}",
+     "{\"jsonrpc\":\"2.0\",\"params\":{\"name\":\"list_issues\"}}",
     // envelope without params
-    "{\"jsonrpc\":\"2.0\"}",
+     "{\"jsonrpc\":\"2.0\"}",
     // documented shape without arguments
-    "{\"x\":1}",
+     "{\"x\":1}",
     // not a JSON object
-    "[]",
-    "42",
+     "[]", "42",
     // not JSON at all
-    "not json",
+     "not json",
   ]
   for body in cases {
     match mcp_arguments(body, "list_issues") {

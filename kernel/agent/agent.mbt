@@ -5,8 +5,9 @@
 // Everything that makes it a harness lives here rather than in the loop, so that adding a
 // second one is a new entry package and not a branch in shared code.
 
+///|
 fn profile() -> @loop.Profile {
-  { name: "minimal", prompt_suffix: "", checkpoint_every: 0 }
+  { name: "minimal", prompt_suffix: "", checkpoint_every: 0, }
 }
 
 ///|

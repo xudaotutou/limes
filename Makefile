@@ -84,14 +84,11 @@ moon-test:
 	cd gateway && $(MOON) test
 	cd ui && $(MOON) test
 
-# Formatting is deliberately NOT part of `make check` or CI. The tree predates the current
-# canonical form, and on the first-party paths below `moon fmt` does more than whitespace:
-# 13 files / ~2.2k changed lines, including `Int`/`UInt` -> `Int32`/`UInt32` annotations (a
-# different width on the native backend) and the explicit aliases in `moon.pkg` imports. That
-# is a migration to review as its own change; until then both targets are manual, with
-# `moon-fmt-check` expected to report the backlog. `moon-fmt` is the one that edits files.
-# Scope is first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and
-# the `kernel/interface` / `kernel/world` bindings are excluded on purpose.
+# Formatting is gated: `moon-fmt-check` runs in `make check` and CI. The tree was migrated to
+# the canonical form in one commit (mostly `Int`/`UInt` -> `Int32`/`UInt32` annotations and
+# the redundant `moon.pkg` import aliases), so from now on the check is whitespace-only.
+# `moon-fmt` edits files; scope is first-party source only: generated `kernel/gen*`, vendored
+# `kernel/async-core` and the `kernel/interface` / `kernel/world` bindings are excluded.
 moon-fmt:
 	cd kernel && $(MOON) fmt src loop agent harnesses
 	cd gateway && $(MOON) fmt src
@@ -122,6 +119,7 @@ check: kernel gateway audit mcp
 	# reports, not something discovered after a minute of shell suites.
 	@$(MAKE) --no-print-directory moon-check
 	@$(MAKE) --no-print-directory moon-test
+	@$(MAKE) --no-print-directory moon-fmt-check
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
 	@sh tests/cli_tests.sh

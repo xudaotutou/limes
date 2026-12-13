@@ -59,8 +59,8 @@ one `moon test`, so each module is checked and tested on its own backend.
 make moon-check     # moon check --deny-warn in kernel/, gateway/ and ui/
 make moon-test      # the kernel (wasm), the gateway (native) and the UI (js) tests
 make moon-info      # pkg.generated.mbti for all three modules (reading aid, not a gate)
-make moon-fmt       # format first-party sources; manual, see below
-make moon-fmt-check # report formatting drift; manual, currently red by design
+make moon-fmt       # format first-party sources
+make moon-fmt-check # report formatting drift; runs in make check
 make ui-check       # cd ui && moon check (the UI module's js backend)
 make gateway        # the static gateway binary (tests are not in the release build)
 ```
@@ -82,12 +82,10 @@ under `ui/` fetches them on first use, and CI warms the registry with `( cd ui &
 before `make moon-test`. The kernel and gateway modules have no third-party dependency
 (`gateway/` imports only core) and stay offline.
 
-Formatting is deliberately not gated. On this tree `moon fmt` is a migration, not whitespace:
-on the first-party paths it rewrites `Int`/`UInt` to `Int32`/`UInt32` annotations (a different
-width on the native backend) and drops the explicit aliases in `moon.pkg` imports, and it
-touches 13 files / ~2.2k changed lines. So `make moon-fmt` and `make moon-fmt-check` are
-manual targets, neither is part of `make check` or CI, and `moon-fmt-check` is expected to
-report the backlog until that migration is done as its own reviewed change. Their scope is
+Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), after the tests.
+The canonical form was applied in one migration commit (mostly `Int`/`UInt` ->
+`Int32`/`UInt32` annotations, which are the same type by alias, and the redundant explicit
+aliases in `moon.pkg` imports), so the check is whitespace-only from here on. Its scope is
 first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and the
 `kernel/interface` / `kernel/world` bindings are excluded.
 

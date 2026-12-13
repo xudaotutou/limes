@@ -52,7 +52,7 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
 | `make moon-check` | `moon check --deny-warn` in `kernel/`, `gateway/` and `ui/` (each module on its own `preferred_target`) | moon |
 | `make moon-test` | the kernel's wasm tests, the gateway's native tests and the UI's js tests | moon, node, a C toolchain |
-| `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; manual, not gated (see Tests) | moon |
+| `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; the check runs in `make check` (see Tests) | moon |
 | `make moon-info` | writes `pkg.generated.mbti` for the three modules on their own backends; a reading aid | moon |
 | `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
@@ -131,10 +131,10 @@ import is a security decision, not plumbing: the list and the docs change togeth
   `moon check --deny-warn`, and `make check` runs both before the shell suites so a broken
   module fails first. The gateway's tests are still inline in `gateway/src/main.mbt` (moved
   with the source); splitting them into a `*_wbtest.mbt` companion is a follow-up.
-  Formatting is not gated: on this tree `moon fmt` is a migration, not whitespace (it rewrites
-  `Int`/`UInt` to `Int32`/`UInt32` and drops explicit `moon.pkg` import aliases across 13 files
-  / ~2.2k lines), so `make moon-fmt` / `make moon-fmt-check` stay manual and
-  `make moon-fmt-check` is expected to report that backlog until it is done as its own change.
+  Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), scoped to
+  first-party sources; generated `kernel/gen*`, vendored `kernel/async-core` and the
+  `kernel/interface` / `kernel/world` bindings are excluded. The canonical form was applied
+  in one migration commit, so the check is whitespace-only from now on.
 
 ## Documentation
 
