@@ -19,6 +19,7 @@ make console-check # type-check the control-plane API: the inner loop, sub-secon
 make console      # the control-plane API, release with LTO (glibc, for local work)
 make console-dev  # the same, debug: when you need a binary to run by hand
 make console-musl # the same, static, for the console image
+make console-image # build the console image (needs podman)
 make ui           # build the browser UI into build/ui (MoonBit -> one ES module)
 make ui-check     # type-check the UI without building it
 make mcp          # limes-mcp: the client the model runs for external tools

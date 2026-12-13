@@ -37,7 +37,7 @@ PLAN_WASM := _build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update console-image
 
 all: kernel
 
@@ -343,6 +343,11 @@ host-agent: host
 
 image: kernel host-musl gateway mcp-musl audit-musl
 	$(PODMAN) build -t limes:dev -f deploy/container/Containerfile .
+
+# The console image is separate: the control plane carries kubectl and the static UI, never
+# the provider key. `deploy/console.yaml` is its Kubernetes manifest.
+console-image: console-musl ui
+	$(PODMAN) build -t limes-console:dev -f deploy/container/Containerfile.console .
 
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
 # `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the
