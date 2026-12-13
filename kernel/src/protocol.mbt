@@ -5,14 +5,28 @@
 // compiled into one canonical action; every rejection is a typed reason the loop feeds
 // back to the model, never something the driver has to guess about.
 
-const MAX_SHELL : Int = 8192
-const MAX_COMMANDS : Int = 8
-const MAX_STOP_ON : Int = 256
-const MAX_SUMMARY : Int = 4096
-const TIMEOUT_DEFAULT : Int = 120
-const TIMEOUT_MIN : Int = 1
-const TIMEOUT_MAX : Int = 86400
+///|
+const MAX_SHELL : Int32 = 8192
 
+///|
+const MAX_COMMANDS : Int32 = 8
+
+///|
+const MAX_STOP_ON : Int32 = 256
+
+///|
+const MAX_SUMMARY : Int32 = 4096
+
+///|
+const TIMEOUT_DEFAULT : Int32 = 120
+
+///|
+const TIMEOUT_MIN : Int32 = 1
+
+///|
+const TIMEOUT_MAX : Int32 = 86400
+
+///|
 fn obj_field(j : Json, k : String) -> Json? {
   if j is Object(obj) {
     obj.get(k)
@@ -21,6 +35,7 @@ fn obj_field(j : Json, k : String) -> Json? {
   }
 }
 
+///|
 fn field_str(j : Json, k : String) -> String? {
   match obj_field(j, k) {
     Some(v) => if v is String(s) { Some(s) } else { None }
@@ -28,13 +43,15 @@ fn field_str(j : Json, k : String) -> String? {
   }
 }
 
-fn field_int(j : Json, k : String) -> Int? {
+///|
+fn field_int(j : Json, k : String) -> Int32? {
   match obj_field(j, k) {
     Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
     None => None
   }
 }
 
+///|
 fn field_bool(j : Json, k : String) -> Bool? {
   match obj_field(j, k) {
     Some(v) =>
@@ -49,19 +66,20 @@ fn field_bool(j : Json, k : String) -> Bool? {
   }
 }
 
+///|
 fn parse_json(s : String) -> Json? {
-  try {
-    Some(@json.parse(s))
-  } catch {
+  Some(@json.parse(s)) catch {
     _ => None
   }
 }
 
+///|
 /// One JSON object out of typed fields, so escaping stays the JSON library's job.
 fn emit(fields : Map[String, Json]) -> String {
   Json::object(fields).stringify()
 }
 
+///|
 fn emit_error(kind : String, detail : String) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -70,6 +88,7 @@ fn emit_error(kind : String, detail : String) -> String {
   emit(m)
 }
 
+///|
 fn emit_done(summary : String) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
@@ -78,8 +97,9 @@ fn emit_done(summary : String) -> String {
   emit(m)
 }
 
+///|
 /// One command out of a batch action, canonicalised.
-fn emit_command(shell : String, timeout_s : Int, background : Bool) -> Json {
+fn emit_command(shell : String, timeout_s : Int32, background : Bool) -> Json {
   let c : Map[String, Json] = Map::Map([])
   c.set("shell", Json::string(shell))
   c.set("timeout_s", Json::number(timeout_s.to_double()))
@@ -89,10 +109,11 @@ fn emit_command(shell : String, timeout_s : Int, background : Bool) -> Json {
   Json::object(c)
 }
 
+///|
 /// Batch form for `execute-many`: several commands in one turn, run concurrently.
 fn emit_exec_many(
   commands : Array[String],
-  timeouts : Array[Int],
+  timeouts : Array[Int32],
   backgrounds : Array[Bool],
 ) -> String {
   let arr : Array[Json] = []
@@ -106,9 +127,10 @@ fn emit_exec_many(
   emit(m)
 }
 
+///|
 fn emit_exec(
   shell : String,
-  timeout_s : Int,
+  timeout_s : Int32,
   background : Bool,
   stop_on : String?,
 ) -> String {
@@ -126,13 +148,14 @@ fn emit_exec(
   emit(m)
 }
 
+///|
 /// Canonical form of background work: a shell command or a sub-agent, behind one action.
 fn emit_task(
   op : String,
-  id : Int?,
+  id : Int32?,
   kind : String?,
   spec : String?,
-  timeout_s : Int?,
+  timeout_s : Int32?,
   workdir : String?,
   harness : String?,
 ) -> String {
@@ -161,7 +184,8 @@ fn emit_task(
   emit(m)
 }
 
-fn clamp_timeout(raw : Int?) -> Int {
+///|
+fn clamp_timeout(raw : Int32?) -> Int32 {
   match raw {
     Some(t) =>
       if t < TIMEOUT_MIN {
@@ -175,11 +199,14 @@ fn clamp_timeout(raw : Int?) -> Int {
   }
 }
 
+///|
 /// Validate a batch and canonicalise it, or reject the whole turn with a typed reason.
 fn compile_batch(list : Array[Json]) -> String {
   let n = list.length()
   if n == 0 {
-    return emit_error("empty-batch", "commands was empty; use action done or one shell")
+    return emit_error(
+      "empty-batch", "commands was empty; use action done or one shell",
+    )
   }
   if n > MAX_COMMANDS {
     return emit_error(
@@ -188,7 +215,7 @@ fn compile_batch(list : Array[Json]) -> String {
     )
   }
   let shells : Array[String] = []
-  let timeouts : Array[Int] = []
+  let timeouts : Array[Int32] = []
   let backgrounds : Array[Bool] = []
   for i in 0..<n {
     let c = list[i]
@@ -212,24 +239,31 @@ fn compile_batch(list : Array[Json]) -> String {
   emit_exec_many(shells, timeouts, backgrounds)
 }
 
+///|
 /// Compile the model's envelope into the canonical action for this turn.
 ///
 /// `ctx_tokens`/`ctx_limit` are part of the step contract the host calls with, but the
 /// action compiler does not need them: the loop formats the status footer. The underscore
 /// keeps the positional API while saying so.
-pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> String {
+pub fn step(
+  turn : Int32,
+  _ctx_tokens : Int32,
+  _ctx_limit : Int32,
+  reply : String,
+) -> String {
   if turn <= 0 {
     return emit_error("bad-turn", "the turn number must be positive")
   }
   if reply.length() == 0 {
-    return emit_error("empty-reply", "reply with one JSON object as the protocol describes")
+    return emit_error(
+      "empty-reply", "reply with one JSON object as the protocol describes",
+    )
   }
   let env = match parse_json(reply) {
     Some(j) => j
     None =>
       return emit_error(
-        "not-json",
-        "the reply was not a JSON object; reply with exactly one JSON object and no other text",
+        "not-json", "the reply was not a JSON object; reply with exactly one JSON object and no other text",
       )
   }
   let action = match field_str(env, "action") {
@@ -239,13 +273,21 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
   if action == "done" {
     let summary = match field_str(env, "summary") {
       Some(s) => s
-      None => return emit_error("missing-summary", "a done reply needs a summary field")
+      None =>
+        return emit_error(
+          "missing-summary", "a done reply needs a summary field",
+        )
     }
     if summary.length() == 0 {
-      return emit_error("empty-summary", "a done reply needs a non-empty summary")
+      return emit_error(
+        "empty-summary", "a done reply needs a non-empty summary",
+      )
     }
     if summary.length() > MAX_SUMMARY {
-      return emit_error("summary-too-long", "the summary is longer than \{MAX_SUMMARY} characters")
+      return emit_error(
+        "summary-too-long",
+        "the summary is longer than \{MAX_SUMMARY} characters",
+      )
     }
     return emit_done(summary)
   }
@@ -257,11 +299,7 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
       None => return emit_error("missing-op", "a task reply needs an op field")
     }
     // `job` only ever meant a shell command; `subagent` only ever meant an agent.
-    let default_kind = if action == "subagent" {
-      "agent"
-    } else {
-      "shell"
-    }
+    let default_kind = if action == "subagent" { "agent" } else { "shell" }
     if op == "all" {
       return emit_task("all", None, None, None, None, None, None)
     }
@@ -271,7 +309,10 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
         None => default_kind
       }
       if kind != "shell" && kind != "agent" {
-        return emit_error("bad-kind", "kind must be shell or agent, got: " + kind)
+        return emit_error(
+          "bad-kind",
+          "kind must be shell or agent, got: " + kind,
+        )
       }
       // The old names called the payload `shell` (job) or `task` (subagent).
       let spec = match field_str(env, "spec") {
@@ -281,8 +322,7 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
             Some(v) => v
             None =>
               return emit_error(
-                "missing-spec",
-                "a spawn needs the command (shell) or the task text (agent)",
+                "missing-spec", "a spawn needs the command (shell) or the task text (agent)",
               )
           }
       }
@@ -295,7 +335,9 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
       let workdir = match field_str(env, "workdir") {
         Some(w) =>
           if w.length() > MAX_SHELL {
-            return emit_error("workdir-too-long", "the workdir path is too long")
+            return emit_error(
+              "workdir-too-long", "the workdir path is too long",
+            )
           } else if w.length() == 0 {
             None
           } else {
@@ -314,12 +356,23 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
         Some(h) => if h.length() == 0 { None } else { Some(h) }
         None => None
       }
-      return emit_task("spawn", None, Some(kind), Some(spec), timeout, workdir, harness)
+      return emit_task(
+        "spawn",
+        None,
+        Some(kind),
+        Some(spec),
+        timeout,
+        workdir,
+        harness,
+      )
     }
     if op == "poll" || op == "wait" || op == "cancel" {
       let id = match field_int(env, "id") {
         Some(i) => i
-        None => return emit_error("missing-task-id", "a task reply needs an integer id")
+        None =>
+          return emit_error(
+            "missing-task-id", "a task reply needs an integer id",
+          )
       }
       if id < 0 {
         return emit_error("bad-task-id", "the task id must not be negative")
@@ -349,21 +402,24 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
         Array(list) => compile_batch(list)
         _ =>
           emit_error(
-            "bad-commands",
-            "commands must be a list of {shell, timeout_s} objects",
+            "bad-commands", "commands must be a list of {shell, timeout_s} objects",
           )
       }
     None => ()
   }
   let shell = match field_str(env, "shell") {
     Some(s) => s
-    None => return emit_error("missing-shell", "an exec reply needs a shell field")
+    None =>
+      return emit_error("missing-shell", "an exec reply needs a shell field")
   }
   if shell.length() == 0 {
     return emit_error("empty-shell", "the shell command was empty")
   }
   if shell.length() > MAX_SHELL {
-    return emit_error("shell-too-long", "the shell command is longer than \{MAX_SHELL} characters")
+    return emit_error(
+      "shell-too-long",
+      "the shell command is longer than \{MAX_SHELL} characters",
+    )
   }
   let stop_on = match field_str(env, "stop_on") {
     Some(pattern) =>
@@ -392,14 +448,10 @@ pub fn step(turn : Int, _ctx_tokens : Int, _ctx_limit : Int, reply : String) -> 
       None,
     )
   }
-  emit_exec(
-    shell,
-    clamp_timeout(field_int(env, "timeout_s")),
-    false,
-    stop_on,
-  )
+  emit_exec(shell, clamp_timeout(field_int(env, "timeout_s")), false, stop_on)
 }
 
+///|
 pub fn version_line() -> String {
   "limes-kernel 0.17.0 (component model, wasi-preview2)"
 }

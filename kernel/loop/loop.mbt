@@ -9,6 +9,7 @@
 // capabilities a component cannot have (a process, the model connection, the disk).
 // Every capability is a typed import, so the boundary is checked by the toolchain.
 
+///|
 /// What makes one harness different from another: the words it adds to the model-facing
 /// description, and whether it asks the model to re-state its plan on a cadence.
 ///
@@ -19,19 +20,22 @@ pub(all) struct Profile {
   /// Appended to the standard capability notice, after a blank line.
   prompt_suffix : String
   /// Every N turns, add one line asking the model to say where it is. 0 = never.
-  checkpoint_every : Int
+  checkpoint_every : Int32
 }
 
+///|
 fn persist(msgs : Array[Json]) -> Result[Unit, String] {
   @memory.write(@protocol.messages_json(msgs))
 }
 
+///|
 /// Lines a person wrote while the run was going. The guest is single-threaded and the
 /// background coroutine only appends (never awaits mid-write), so a plain array is safe.
 let human_queue : Array[String] = []
 
+///|
 /// Move anything the human said into the transcript. Returns how many messages arrived.
-fn drain_human(msgs : Array[Json]) -> Int {
+fn drain_human(msgs : Array[Json]) -> Int32 {
   let mut taken = 0
   while human_queue.length() > 0 {
     let line = human_queue.remove(0)
@@ -41,6 +45,7 @@ fn drain_human(msgs : Array[Json]) -> Int {
   taken
 }
 
+///|
 /// Adopt what is on disk, if it is usable. A cleared transcript is honoured, but the
 /// runtime description goes back in: without it the model no longer knows how this
 /// harness works, which is a worse outcome than "clearing did not fully clear".
@@ -58,6 +63,7 @@ fn adopt(current : Array[Json], profile : Profile) -> (Array[Json], Bool) {
   }
 }
 
+///|
 /// The model-facing description for this harness: the shared capability notice plus this
 /// profile's own words, so a loaded loop always describes what it actually does.
 pub fn system_prompt(profile : Profile) -> String {
@@ -72,6 +78,7 @@ pub fn system_prompt(profile : Profile) -> String {
   }
 }
 
+///|
 /// The whole agent: replay the transcript from memory, then loop until the task is done.
 pub async fn run(
   task : String,
@@ -136,8 +143,7 @@ pub async fn run(
           msgs = @protocol.trim(msgs, 8)
           msgs.push(
             @protocol.message(
-              "user",
-              "[harness] the context was too long for this model; the oldest messages were dropped. Continue from here.",
+              "user", "[harness] the context was too long for this model; the oldest messages were dropped. Continue from here.",
             ),
           )
           match persist(msgs) {
@@ -152,9 +158,12 @@ pub async fn run(
     // The meter is the host's accounting of what this run has really spent. The guest
     // reads it and decides; the host never tells it what to do about the number.
     let spent = @meter.current()
-    if max_cost_micros > 0 && spent.cost_micros.reinterpret_as_int64() >= max_cost_micros {
+    if max_cost_micros > 0 &&
+      spent.cost_micros.reinterpret_as_int64() >= max_cost_micros {
       return Err(
-        "stopped: spend reached the budget (" + spent.cost_micros.to_string() + " micros)",
+        "stopped: spend reached the budget (" +
+        spent.cost_micros.to_string() +
+        " micros)",
       )
     }
     // The window is measured against what we just sent, not against everything this
@@ -166,9 +175,7 @@ pub async fn run(
       payload.length() / 4
     }
     let compiled = @protocol.step(turn, ctx_tokens, ctx_limit, reply)
-    let parsed_action = try {
-      @json.parse(compiled)
-    } catch {
+    let parsed_action = @json.parse(compiled) catch {
       _ => return Err("the kernel returned an action that is not JSON")
     }
     let action = parsed_action
@@ -213,7 +220,14 @@ pub async fn run(
         } else {
           let mut text = ""
           for item in items {
-            text = text + "#" + item.id.to_string() + " " + task_state_text(item.state) + " at " + item.at + "\n"
+            text = text +
+              "#" +
+              item.id.to_string() +
+              " " +
+              task_state_text(item.state) +
+              " at " +
+              item.at +
+              "\n"
           }
           text
         }
@@ -243,7 +257,11 @@ pub async fn run(
             Some(t) => t
             None => 120
           }
-          match @tasks.wait(id.reinterpret_as_uint(), timeout_s.reinterpret_as_uint()) {
+          match
+            @tasks.wait(
+              id.reinterpret_as_uint(),
+              timeout_s.reinterpret_as_uint(),
+            ) {
             Ok(state) => "task " + id.to_string() + " " + task_state_text(state)
             Err(e) => "[harness] " + e
           }
@@ -284,9 +302,14 @@ pub async fn run(
                 Some(t) => t
                 None => 120
               }
-              commands.push({ shell: shell, timeout_s: timeout_s.reinterpret_as_uint() })
+              commands.push({
+                shell,
+                timeout_s: timeout_s.reinterpret_as_uint(),
+              })
               shells.push(shell)
-              backgrounds.push(@protocol.bool_field(item, "background") == Some(true))
+              backgrounds.push(
+                @protocol.bool_field(item, "background") == Some(true),
+              )
             }
             let any_bg = backgrounds.contains(true)
             let any_fg = backgrounds.contains(false)
@@ -295,13 +318,14 @@ pub async fn run(
             } else if any_bg {
               // Every command becomes its own shell task; the turn ends with the handles.
               for i in 0..<commands.length() {
-                let started = match @tasks.spawn(
-                  @tasks.TaskKind::Shell,
-                  commands[i].shell,
-                  Some(commands[i].timeout_s),
-                  None,
-                  None,
-                ) {
+                let started = match
+                  @tasks.spawn(
+                    @tasks.TaskKind::Shell,
+                    commands[i].shell,
+                    Some(commands[i].timeout_s),
+                    None,
+                    None,
+                  ) {
                   Ok(task) => "[task " + task.id.to_string() + "] at " + task.at
                   Err(e) => "[harness] could not start the task: " + e
                 }
@@ -311,7 +335,8 @@ pub async fn run(
               let results = @executor.execute_many(commands)
               for i in 0..<results.length() {
                 let body = match results[i] {
-                  Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
+                  Ok(res) =>
+                    res.output + "\n[exit " + res.exit_code.to_string() + "]"
                   Err(e) => "[harness] this command could not run: " + e
                 }
                 note = note + "$ " + commands[i].shell + "\n" + body + "\n"
@@ -334,19 +359,18 @@ pub async fn run(
           None => ""
         }
         note = if stop_on.length() > 0 {
-          match @executor.execute_until(
-            shell,
-            timeout_s.reinterpret_as_uint(),
-            stop_on,
-          ) {
-            Ok(res) =>
-              res.output + "\n[exit " + res.exit_code.to_string() + "]"
+          match
+            @executor.execute_until(
+              shell,
+              timeout_s.reinterpret_as_uint(),
+              stop_on,
+            ) {
+            Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
             Err(e) => "[harness] the command could not run: " + e
           }
         } else {
           match @executor.execute(shell, timeout_s.reinterpret_as_uint()) {
-            Ok(res) =>
-              res.output + "\n[exit " + res.exit_code.to_string() + "]"
+            Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
             Err(e) => "[harness] the command could not run: " + e
           }
         }
@@ -369,9 +393,16 @@ pub async fn run(
     let footer = status_line(turn, msgs, ctx_tokens, ctx_limit, spent_now)
     let mut checkpoint = ""
     if profile.checkpoint_every > 0 && turn % profile.checkpoint_every == 0 {
-      checkpoint = "\n[" + profile.name + "] checkpoint: say which step you are on and what the next one is, if that is still useful.\n"
+      checkpoint = "\n[" +
+        profile.name +
+        "] checkpoint: say which step you are on and what the next one is, if that is still useful.\n"
     }
-    msgs.push(@protocol.message("user", cleared_note + note + "\n" + footer + checkpoint))
+    msgs.push(
+      @protocol.message(
+        "user",
+        cleared_note + note + "\n" + footer + checkpoint,
+      ),
+    )
     match persist(msgs) {
       Ok(_) => ()
       Err(e) => return Err("could not persist the transcript: " + e)
@@ -380,41 +411,52 @@ pub async fn run(
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
 }
 
+///|
 /// The one-line status footer: what the model has spent and where it stands.
 ///
 /// Freehand's A3 gives the model a meter instead of rules; a meter the model cannot read is
 /// not a meter. This line is appended to every observation.
 fn status_line(
-  turn : Int,
+  turn : Int32,
   msgs : Array[Json],
-  ctx_tokens : Int,
-  ctx_limit : Int,
+  ctx_tokens : Int32,
+  ctx_limit : Int32,
   usage : @meter.Usage,
 ) -> String {
   let in_tokens = usage.input_tokens.to_int()
   let out_tokens = usage.output_tokens.to_int()
   let cost = usage.cost_micros.reinterpret_as_int64().to_double() / 1000000.0
-  let cost_text = if cost >= 0.01 {
-    cost.to_string()
-  } else {
-    "\{cost}"
-  }
+  let cost_text = if cost >= 0.01 { cost.to_string() } else { "\{cost}" }
   let mut line = "[turn " + turn.to_string()
   line = line + " | " + msgs.length().to_string() + " msgs"
-  line = line + " | ctx " + @protocol.human_tokens(ctx_tokens) + "/" + @protocol.human_tokens(ctx_limit)
-  line = line + " | " + @protocol.human_tokens(in_tokens) + " in / " + @protocol.human_tokens(out_tokens) + " out"
+  line = line +
+    " | ctx " +
+    @protocol.human_tokens(ctx_tokens) +
+    "/" +
+    @protocol.human_tokens(ctx_limit)
+  line = line +
+    " | " +
+    @protocol.human_tokens(in_tokens) +
+    " in / " +
+    @protocol.human_tokens(out_tokens) +
+    " out"
   line = line + " | $" + cost_text
-  line = line + " | " + @protocol.human_duration(usage.elapsed_ms.reinterpret_as_int64()) + "]"
+  line = line +
+    " | " +
+    @protocol.human_duration(usage.elapsed_ms.reinterpret_as_int64()) +
+    "]"
   line
 }
 
+///|
 /// One line a model can read: what happened to a task handle.
 fn task_state_text(state : @tasks.TaskState) -> String {
   match state {
     Running => "running"
     Done(result) =>
       match result.exit_code {
-        Some(code) => "exited with code " + code.to_string() + "; log " + result.output
+        Some(code) =>
+          "exited with code " + code.to_string() + "; log " + result.output
         None => "finished: " + result.output
       }
     Cancelled => "cancelled"
@@ -422,6 +464,7 @@ fn task_state_text(state : @tasks.TaskState) -> String {
   }
 }
 
+///|
 /// Start background work from a task reply, and return the line the model reads.
 async fn spawn_task(action : Json, kind_text : String) -> String {
   let spec = match @protocol.string_field(action, "spec") {
@@ -455,19 +498,29 @@ async fn spawn_task(action : Json, kind_text : String) -> String {
           }
         }
         if !known {
-          return "[harness] unknown harness \"" + name + "\"; this run offers: " + harness_names(offered)
+          return "[harness] unknown harness \"" +
+            name +
+            "\"; this run offers: " +
+            harness_names(offered)
         }
       }
       None => return "[harness] an agent task needs a \"harness\""
     }
   }
-  match @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir, harness) {
+  match
+    @tasks.spawn(task_kind_of(kind_text), spec, timeout_s, workdir, harness) {
     Ok(task) =>
-      "[task " + task.id.to_string() + "] " + task_state_text(task.state) + "; at " + task.at
+      "[task " +
+      task.id.to_string() +
+      "] " +
+      task_state_text(task.state) +
+      "; at " +
+      task.at
     Err(e) => "[harness] could not start the task: " + e
   }
 }
 
+///|
 /// The (name, hint) pairs the prompt renders; keeps the prompt library free of the
 /// interface package.
 fn harness_pairs(offered : Array[@config.Harness]) -> Array[(String, String)] {
@@ -480,6 +533,7 @@ fn harness_pairs(offered : Array[@config.Harness]) -> Array[(String, String)] {
   @protocol.harness_pairs(names, hints)
 }
 
+///|
 /// The offered harness names, comma-joined for the message that lists them.
 fn harness_names(offered : Array[@config.Harness]) -> String {
   let names : Array[String] = []
@@ -489,6 +543,7 @@ fn harness_names(offered : Array[@config.Harness]) -> String {
   @protocol.harness_names(names)
 }
 
+///|
 fn task_kind_of(text : String) -> @tasks.TaskKind {
   if text == "agent" {
     @tasks.TaskKind::Agent
@@ -496,8 +551,6 @@ fn task_kind_of(text : String) -> @tasks.TaskKind {
     @tasks.TaskKind::Shell
   }
 }
-
-
 
 ///|
 pub fn version_line() -> String {

@@ -5,6 +5,7 @@
 // (de)serialisation, JSON field readers, the guest's memory trim, and the number formatting
 // the status footer shows. Nothing here talks to the host.
 
+///|
 /// Append one provider-neutral message.
 pub fn message(role : String, content : String) -> Json {
   let m : Map[String, Json] = Map::Map([])
@@ -13,11 +14,13 @@ pub fn message(role : String, content : String) -> Json {
   Json::object(m)
 }
 
+///|
 /// Serialise a transcript: a JSON array of messages, exactly as memory.write takes it.
 pub fn messages_json(msgs : Array[Json]) -> String {
   Json::array(msgs).stringify()
 }
 
+///|
 /// Parse a transcript, falling back to an empty array when there is nothing usable.
 pub fn parse_messages(s : String) -> Array[Json] {
   match parse_messages_opt(s) {
@@ -26,17 +29,14 @@ pub fn parse_messages(s : String) -> Array[Json] {
   }
 }
 
+///|
 /// Parse a transcript, distinguishing "nothing usable" (missing or malformed) from "an
 /// empty array", which is a deliberate clear and must be honoured.
 pub fn parse_messages_opt(s : String) -> Array[Json]? {
   if s.length() == 0 {
     return None
   }
-  let parsed = try {
-    @json.parse(s)
-  } catch {
-    _ => return None
-  }
+  let parsed = @json.parse(s) catch { _ => return None }
   if parsed is Array(a) {
     Some(a)
   } else {
@@ -44,6 +44,7 @@ pub fn parse_messages_opt(s : String) -> Array[Json]? {
   }
 }
 
+///|
 /// Read one field out of a JSON object; anything that is not an object has no fields.
 pub fn field(j : Json, key : String) -> Json? {
   if j is Object(obj) {
@@ -53,6 +54,7 @@ pub fn field(j : Json, key : String) -> Json? {
   }
 }
 
+///|
 /// Read a string field; a field of another type reads as absent.
 pub fn string_field(j : Json, key : String) -> String? {
   match field(j, key) {
@@ -61,6 +63,7 @@ pub fn string_field(j : Json, key : String) -> String? {
   }
 }
 
+///|
 /// Read a boolean field; a field of another type reads as absent.
 pub fn bool_field(j : Json, key : String) -> Bool? {
   match field(j, key) {
@@ -76,17 +79,19 @@ pub fn bool_field(j : Json, key : String) -> Bool? {
   }
 }
 
+///|
 /// Read an integer field; JSON numbers are truncated to Int, non-numbers read as absent.
-pub fn int_field(j : Json, key : String) -> Int? {
+pub fn int_field(j : Json, key : String) -> Int32? {
   match field(j, key) {
     Some(v) => if v is Number(n, ..) { Some(n.to_int()) } else { None }
     None => None
   }
 }
 
+///|
 /// Keep the system message and the most recent `keep` messages: the guest's own memory
 /// policy, applied because the kernel read the meter, not because a timer fired.
-pub fn trim(msgs : Array[Json], keep : Int) -> Array[Json] {
+pub fn trim(msgs : Array[Json], keep : Int32) -> Array[Json] {
   if keep <= 0 || msgs.length() <= keep + 1 {
     return msgs
   }
@@ -99,22 +104,24 @@ pub fn trim(msgs : Array[Json], keep : Int) -> Array[Json] {
   out
 }
 
+///|
 /// Format a token count the way a human skims it: 18.4k, 1.2M.
-pub fn human_tokens(n : Int) -> String {
+pub fn human_tokens(n : Int32) -> String {
   if n >= 1000000 {
-    (n / 1000000).to_string() + "." + ((n / 100000) % 10).to_string() + "M"
+    (n / 1000000).to_string() + "." + (n / 100000 % 10).to_string() + "M"
   } else if n >= 1000 {
-    (n / 1000).to_string() + "." + ((n / 100) % 10).to_string() + "k"
+    (n / 1000).to_string() + "." + (n / 100 % 10).to_string() + "k"
   } else {
     n.to_string()
   }
 }
 
+///|
 /// Wall time as m/s or h/m, so the model can tell "this took a while" at a glance.
 pub fn human_duration(ms : Int64) -> String {
   let secs = (ms / 1000L).to_int()
   if secs >= 3600 {
-    (secs / 3600).to_string() + "h" + ((secs % 3600) / 60).to_string() + "m"
+    (secs / 3600).to_string() + "h" + (secs % 3600 / 60).to_string() + "m"
   } else if secs >= 60 {
     (secs / 60).to_string() + "m" + (secs % 60).to_string() + "s"
   } else {
@@ -122,9 +129,13 @@ pub fn human_duration(ms : Int64) -> String {
   }
 }
 
+///|
 /// The (name, hint) pairs the prompt renders, zipping parallel lists; a missing hint reads
 /// as empty rather than dropping the harness.
-pub fn harness_pairs(names : Array[String], hints : Array[String]) -> Array[(String, String)] {
+pub fn harness_pairs(
+  names : Array[String],
+  hints : Array[String],
+) -> Array[(String, String)] {
   let pairs : Array[(String, String)] = []
   for i in 0..<names.length() {
     let hint = if i < hints.length() { hints[i] } else { "" }
@@ -133,6 +144,7 @@ pub fn harness_pairs(names : Array[String], hints : Array[String]) -> Array[(Str
   pairs
 }
 
+///|
 /// Comma-joined harness names, for the line that says what this run offers.
 pub fn harness_names(names : Array[String]) -> String {
   let mut text = ""

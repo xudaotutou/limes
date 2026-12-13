@@ -1,10 +1,10 @@
 import {
-  "mizchi/luna/js/resource" @resource,
+  "mizchi/luna/js/resource",
   "mizchi/luna/dom" @element,
-  "mizchi/js" @js,
+  "mizchi/js",
   "mizchi/js_core" @core,
   "mizchi/js_browser/dom" @doc,
-  "mizchi/js_web/http" @http,
+  "mizchi/js_web/http",
   "moonbitlang/core/json",
 }
 
