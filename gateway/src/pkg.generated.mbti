@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/gateway/src"
+
+// Values
+
+// Errors
+
+// Types and methods
+type Cfg
+
+type LedgerChain
+
+type McpLookup
+
+type McpServer
+
+type Route
+
+type Usage
+
+// Type aliases
+
+// Traits

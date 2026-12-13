@@ -58,7 +58,9 @@ one `moon test`, so each module is checked and tested on its own backend.
 ```bash
 make moon-check     # moon check --deny-warn in kernel/, gateway/ and ui/
 make moon-test      # the kernel (wasm), the gateway (native) and the UI (js) tests
-make moon-info      # pkg.generated.mbti for all three modules (reading aid, not a gate)
+make moon-info      # pkg.generated.mbti for all three modules
+make moon-info-check # fail if the tracked first-party interfaces drifted (runs in make check)
+make moon-info-update # refresh the tracked interfaces after an intentional API change
 make moon-fmt       # format first-party sources
 make moon-fmt-check # report formatting drift; runs in make check
 make ui-check       # cd ui && moon check (the UI module's js backend)
@@ -81,7 +83,10 @@ under `ui/` fetches them on first use, and CI warms the registry with `( cd ui &
 before `make moon-test`. The kernel and gateway modules have no third-party dependency
 (`gateway/` imports only core) and stay offline.
 
-Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), after the tests.
+Public interfaces are gated: the six first-party `pkg.generated.mbti` files are tracked,
+`make moon-info-check` runs in `make check` after the tests, and a drift fails the loop with
+the changed files; run `make moon-info-update` after an intentional API change and commit the
+result. Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), after the tests.
 The canonical form was applied in one migration commit (mostly `Int`/`UInt` ->
 `Int32`/`UInt32` annotations, which are the same type by alias, and the redundant explicit
 aliases in `moon.pkg` imports), so the check is whitespace-only from here on. Its scope is

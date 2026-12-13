@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/ui/src"
+
+// Values
+
+// Errors
+
+// Types and methods
+type App
+
+type SessionDetail
+
+type SessionInfo
+
+type Subtask
+
+type TimelineEvent
+
+// Type aliases
+
+// Traits

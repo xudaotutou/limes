@@ -53,7 +53,8 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make moon-check` | `moon check --deny-warn` in `kernel/`, `gateway/` and `ui/` (each module on its own `preferred_target`) | moon |
 | `make moon-test` | the kernel's wasm tests, the gateway's native tests and the UI's js tests | moon, node, a C toolchain |
 | `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; the check runs in `make check` (see Tests) | moon |
-| `make moon-info` | writes `pkg.generated.mbti` for the three modules on their own backends; a reading aid | moon |
+| `make moon-info` / `make moon-info-check` | write / verify the six tracked first-party `pkg.generated.mbti` files; the check runs in `make check` | moon |
+| `make moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
 | `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
 | `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
 | `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
@@ -136,6 +137,9 @@ import is a security decision, not plumbing: the list and the docs change togeth
   first-party sources; generated `kernel/gen*`, vendored `kernel/async-core` and the
   `kernel/interface` / `kernel/world` bindings are excluded. The canonical form was applied
   in one migration commit, so the check is whitespace-only from now on.
+  Public interfaces are gated too: the six first-party `pkg.generated.mbti` files are tracked,
+  `make moon-info-check` runs in `make check` and fails when they drift from the sources, and
+  `make moon-info-update` refreshes them after an intentional API change.
 
 ## Documentation
 
