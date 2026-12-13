@@ -40,7 +40,7 @@
 //! | [`console_audit`] | the console's own append-only action audit |
 //! | [`quota`] | reading the gateway's ledger for the per-owner spend quota |
 //! | [`retention`] | pruning disposable `ephemeral/` workspace copies, never session records |
-//! | [`assets`] | static files from `ui/dist`, with a traversal-proof resolver |
+//! | [`assets`] | static files from `build/ui`, with a traversal-proof resolver |
 //!
 //! The binary is [`main`](../src/main.rs): parse config, bind, print the address, serve.
 //! Tests drive the same router over a real TCP socket; `tests/` is the contract.

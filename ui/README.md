@@ -6,8 +6,8 @@ a live timeline, a message box and a stop button, compiled from MoonBit with
 bundler, no npm in production; the console service serves two static files:
 
 ```
-ui/dist/index.html   the page shell (public: a browser cannot send a header before it loads)
-ui/dist/app.js       one ES module, no imports, ~550 KB release
+build/ui/index.html   the page shell (public: a browser cannot send a header before it loads)
+build/ui/app.js       one ES module, no imports, ~550 KB release
 ```
 
 The page talks to the JSON API in [`crates/console/`](../crates/console/README.md):
@@ -61,7 +61,7 @@ cp _build/js/release/build/src/src.js dist/app.js
 cp site/index.html dist/index.html
 ```
 
-Or, from the repository root, `make ui` (the same three steps). `ui/dist/` is generated and
+Or, from the repository root, `make ui` (the same three steps). `build/ui/` is generated and
 git-ignored.
 
 ## Run it against a real console
@@ -70,7 +70,7 @@ git-ignored.
 # from the repository root
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 export LIMES_HOME="$PWD/.limes"          # where session directories live
-export LIMES_UI_DIST="$PWD/ui/dist"
+export LIMES_UI_DIST="$PWD/build/ui"
 export LIMES_CONSOLE_LISTEN=127.0.0.1:18991
 cargo run --release -p limes-console
 # limes-console listening on http://127.0.0.1:18991
@@ -107,7 +107,7 @@ read-only and `409` refusals shown verbatim with the form kept open), and Delete
 the `409` refusal leaving the list untouched and the 401 path for both actions.
 
 ```sh
-# from the repository root, after building ui/dist
+# from the repository root, after building build/ui
 node ui/test/wire.test.mjs
 ```
 
@@ -149,5 +149,5 @@ dev container here lacks `libglib`/`nss`).
   a tree built by the constructors is built once; and `ref_?` has awkward inference, so finding
   the container by id is simpler than capturing it. `text_dyn` is for changing text only.
 - **`ui/site/index.html` is the source page** (styles + `<div id="app">` + the module
-  script). Serve `ui/dist`, which `make ui` assembles; don't point the console at `ui/site`:
-  the compiled module is only ever written next to a copy of the page in `ui/dist`.
+  script). Serve `build/ui`, which `make ui` assembles; don't point the console at `ui/site`:
+  the compiled module is only ever written next to a copy of the page in `build/ui`.

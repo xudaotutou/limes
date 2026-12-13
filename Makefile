@@ -11,6 +11,7 @@ PODMAN ?= podman
 # from the MoonBit kernel, and the native gateway binary. (Cargo writes its own root
 # `target/`; moon's workspace output is `_build/`, which is a different thing.)
 BUILD := build
+UI_DIST := $(BUILD)/ui
 DIST := $(BUILD)/components
 FIXTURES := $(BUILD)/fixtures
 CORE := $(DIST)/limes-kernel.core.wasm
@@ -175,15 +176,15 @@ host-run: host
 
 # The agent runtime: the guest owns the loop, the host serves its imports. Offline with a
 # scripted model, so it runs in CI without a key.
-# The console UI: one static ES module, no Node, no bundler. `ui/dist/app.js` is what the
+# The console UI: one static ES module, no Node, no bundler. `$(UI_DIST)/app.js` is what the
 # console service serves; `ui/site/index.html` is the page that loads it. `ui/moon.mod`
 # declares `preferred_target = "js"`, so no `--target` flag is needed here.
 ui:
 	cd ui && $(MOON) build --release
-	@mkdir -p ui/dist
-	@cp ui/_build/js/release/build/src/src.js ui/dist/app.js
-	@cp ui/site/index.html ui/dist/index.html
-	@printf 'built ui/dist/app.js (%s bytes)\n' "$$(wc -c < ui/dist/app.js | tr -d ' ')"
+	@mkdir -p $(UI_DIST)
+	@cp ui/_build/js/release/build/src/src.js $(UI_DIST)/app.js
+	@cp ui/site/index.html $(UI_DIST)/index.html
+	@printf 'built $(UI_DIST)/app.js (%s bytes)\n' "$$(wc -c < $(UI_DIST)/app.js | tr -d ' ')"
 
 # The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
 # Separate from `check` so a toolchain bump shows up as one failed target, not a mystery.

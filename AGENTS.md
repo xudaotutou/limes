@@ -33,7 +33,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`. |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
-| `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture) and `build/gateway/` (the native gateway binary). |
+| `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture), `build/gateway/` (the native gateway binary) and `build/ui/` (the console's static UI bundle). |
 | `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the image on a tag. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`

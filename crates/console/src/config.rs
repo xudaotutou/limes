@@ -20,7 +20,7 @@ use anyhow::{anyhow, Result};
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:18991";
 
 /// The default static UI directory, as `make ui` builds it.
-pub const DEFAULT_UI_DIST: &str = "ui/dist";
+pub const DEFAULT_UI_DIST: &str = "build/ui";
 
 /// The bearer token every request except `GET /api/health` must carry.
 pub const TOKEN_VAR: &str = "LIMES_CONSOLE_TOKEN";
@@ -31,7 +31,7 @@ pub const LISTEN_VAR: &str = "LIMES_CONSOLE_LISTEN";
 /// The sessions root's parent, resolved exactly as the host resolves it.
 pub const HOME_VAR: &str = "LIMES_HOME";
 
-/// Optional override for the directory holding the built UI (`ui/dist` by default).
+/// Optional override for the directory holding the built UI (`build/ui` by default).
 pub const UI_DIST_VAR: &str = "LIMES_UI_DIST";
 
 /// Which launch backend to use: `none` (read-only, the default) or `local`.
@@ -1069,7 +1069,7 @@ mod tests {
     fn home_and_ui_dist_default_the_way_the_runtime_does() {
         let config = parse(&[(TOKEN_VAR, "t")]).unwrap();
         assert_eq!(config.home, PathBuf::from(".limes"));
-        assert_eq!(config.ui_dist, PathBuf::from("ui/dist"));
+        assert_eq!(config.ui_dist, PathBuf::from("build/ui"));
 
         let config = parse(&[
             (TOKEN_VAR, "t"),
