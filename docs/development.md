@@ -66,9 +66,8 @@ make gateway        # the static gateway binary (tests are not in the release bu
 ```
 
 MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
-`*_wbtest.mbt` (whitebox: its private members). The gateway's tests are still inline in
-`gateway/src/main.mbt`, moved with the source; splitting them into a `*_wbtest.mbt` companion
-is a follow-up. `make check` runs `make moon-check` and `make moon-test` before the shell
+`*_wbtest.mbt` (whitebox: its private members). The gateway's 40 tests live in
+`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP), split out of `main.mbt`. `make check` runs `make moon-check` and `make moon-test` before the shell
 suites, so a workspace or toolchain failure is the first thing the loop reports. The type
 check runs with `--deny-warn` for all three modules. Two warning classes are silenced where
 they come from code we do not own: `kernel/async-core` silences `deprecated` in its own
