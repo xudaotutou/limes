@@ -1,0 +1,26 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/kernel/loop"
+
+import {
+  "limes/kernel/async-core",
+}
+
+// Values
+pub async fn run(String, @async-core.TaskGroup[Unit], Profile) -> Result[String, String]
+
+pub fn system_prompt(Profile) -> String
+
+pub fn version_line() -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct Profile {
+  name : String
+  prompt_suffix : String
+  checkpoint_every : Int32
+}
+
+// Type aliases
+
+// Traits

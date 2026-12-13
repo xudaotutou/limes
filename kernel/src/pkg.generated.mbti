@@ -1,0 +1,47 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/kernel/src"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn bool_field(@json.Json, String) -> Bool?
+
+pub fn field(@json.Json, String) -> @json.Json?
+
+pub fn harness_names(Array[String]) -> String
+
+pub fn harness_pairs(Array[String], Array[String]) -> Array[(String, String)]
+
+pub fn human_duration(Int64) -> String
+
+pub fn human_tokens(Int32) -> String
+
+pub fn int_field(@json.Json, String) -> Int32?
+
+pub fn message(String, String) -> @json.Json
+
+pub fn messages_json(Array[@json.Json]) -> String
+
+pub fn parse_messages(String) -> Array[@json.Json]
+
+pub fn parse_messages_opt(String) -> Array[@json.Json]?
+
+pub fn step(Int32, Int32, Int32, String) -> String
+
+pub fn string_field(@json.Json, String) -> String?
+
+pub fn system_prompt(Bool, Array[(String, String)]) -> String
+
+pub fn trim(Array[@json.Json], Int32) -> Array[@json.Json]
+
+pub fn version_line() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

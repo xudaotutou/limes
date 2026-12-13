@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/kernel/harnesses/plan"
+
+import {
+  "limes/kernel/async-core",
+}
+
+// Values
+pub async fn run(String, @async-core.TaskGroup[Unit]) -> Result[String, String]
+
+pub fn system_prompt() -> String
+
+pub fn version_line() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
