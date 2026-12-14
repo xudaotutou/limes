@@ -9,7 +9,7 @@ starts before the container.**
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
 | checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
-| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + both harness components (200 KB and 201 KB); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
+| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + five harness components (minimal, plan, code, verify, research; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -55,7 +55,8 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │     ├── limes-agent.component.wasm       (MoonBit, 200 KB)   ← boundary 3: logic host
         │     │     the `minimal` harness: the loop with no extra policy
         │     │     imports 5 typed capabilities, exports run/prompt/version
-        │     └── limes-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     ├── limes-harness-code/verify/research.component.wasm (optional profiles)
         │           the `plan` harness: the same loop, a different policy
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential

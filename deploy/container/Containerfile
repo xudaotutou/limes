@@ -43,9 +43,12 @@ RUN apk add --no-cache bash ca-certificates bubblewrap \
 COPY target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
 COPY build/gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
 COPY build/components/limes-agent.component.wasm /opt/limes/limes-agent.component.wasm
-# The second harness is optional: a run reaches it only when LIMES_HARNESSES names it. It is
+# Extra loops are optional: a run reaches one only when LIMES_HARNESSES names it. They are
 # in the image so a deployment can opt in without building a second image.
 COPY build/components/limes-harness-plan.component.wasm /opt/limes/limes-harness-plan.component.wasm
+COPY build/components/limes-harness-code.component.wasm /opt/limes/limes-harness-code.component.wasm
+COPY build/components/limes-harness-verify.component.wasm /opt/limes/limes-harness-verify.component.wasm
+COPY build/components/limes-harness-research.component.wasm /opt/limes/limes-harness-research.component.wasm
 # The MCP client the model runs: it speaks loopback HTTP to the gateway and holds no
 # credential, so the key stays in the other container.
 COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp
