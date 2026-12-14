@@ -237,8 +237,9 @@ are implemented as experimental, opt-in code; the selector and consensus are the
    acts by writing and running code, `verify` drafts and checks with real commands and tests,
    `research` scopes, gathers, reads and cites, and `code-moonbit` edits and checks MoonBit.
    `code` and `verify` still need a toolchain-carrying image and a writable workspace;
-   `code-moonbit` checks for `moon` and installs the official toolchain at runtime, so it
-   fails cleanly offline; `research` still has no typed embedding or retrieval import. None has passed
+   `code-moonbit` has a dedicated Debian + MoonBit image (`make image-code-moonbit`) and a
+   runtime check/install fallback; `research` still has no typed embedding or retrieval
+   import. None has passed
    the bench gate.
 
 **Next.**
