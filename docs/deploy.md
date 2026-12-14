@@ -331,6 +331,8 @@ default), in a registry or loaded with `kind load docker-image` for a cluster â€
 change the two `image:` lines to your tag. The published v0.16.0 image stays under the
 pre-rename GHCR package and is verified under the pre-rename cosign identity; the two
 packages are separate, and [the rename](rename.md) has the mapping.
+`release.yml` publishes `ghcr.io/<repo>:edge` and `:sha-<short>` on every `main` push,
+and `:<version>` / `:latest` on `v*` tags.
 
 Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
 redistribution â€” `NOTICE` carries the attribution and the bundled third-party licences (the

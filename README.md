@@ -8,7 +8,7 @@ starts before the container.**
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
 | checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
-| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
+| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)). `make image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) for the MoonBit profile |
 | licence | Apache-2.0 |
 
