@@ -43,3 +43,20 @@ if [ "$wasi" -ne 0 ]; then
   exit 1
 fi
 printf 'agent imports exactly its five capabilities, no WASI\n'
+
+# ---- every shipped harness: same five capabilities, no WASI -------------------------
+for harness in build/components/limes-harness-*.component.wasm; do
+  [ -f "$harness" ] || continue
+  imports=$(wasm-tools component wit "$harness" | sed -n 's/^  import \(.*\);$/\1/p')
+  if [ "$(printf '%s' "$imports" | tr '\n' ' ' | sed 's/ *$//')" != "$expected" ]; then
+    echo "$harness imports drifted from the five capabilities:" >&2
+    printf '%s\n' "$imports" >&2
+    exit 1
+  fi
+  wasi=$(printf '%s\n' "$imports" | grep -c '^wasi:' || true)
+  if [ "$wasi" -ne 0 ]; then
+    echo "$harness imports WASI ($wasi interfaces); it must not" >&2
+    exit 1
+  fi
+  printf '%s imports exactly its five capabilities, no WASI\n' "$harness"
+done

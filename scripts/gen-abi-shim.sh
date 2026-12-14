@@ -1,8 +1,8 @@
 #!/bin/sh
-# wit-bindgen owns kernel/gen and kernel/gen-agent; the one hand-written thing in each is
-# the import that lets the generated ABI delegate to hand-written MoonBit. The agent shim
-# also needs the async runtime types (its export is an `async func`). Keeping this here
-# makes `make bindings` reproducible: regenerate, then re-apply this shim.
+# wit-bindgen owns kernel/gen and the kernel/gen-agent* trees; the one hand-written thing in
+# each is the import that lets the generated ABI delegate to hand-written MoonBit. The agent
+# and harness shims also need the async runtime types (their export is an `async func`).
+# Keeping this here makes `make bindings` reproducible: regenerate, then re-apply this shim.
 set -eu
 
 write() { # path, body
@@ -111,5 +111,110 @@ pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
   @plan.version_line()
+}
+MBT
+
+# The third harness (CodeAct) is the same world again: another generated tree, another shim,
+# with only the entry package below the ABI different.
+write kernel/gen-agent-code/interface/limes/agent/agent/moon.pkg <<'PKG'
+import {
+  "limes/kernel/harnesses/code" @code,
+  "limes/kernel/async-core" @async-core,
+}
+
+// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
+warnings = "-44-unused_async"
+PKG
+
+create kernel/gen-agent-code/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/loop and
+/// this harness is the policy limes/kernel/harnesses/code adds to it.
+
+///|
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @code.run(task, background_group)
+}
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @code.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @code.version_line()
+}
+MBT
+
+# The `verify` harness (critic) is the same world again: another generated tree, another shim,
+# with only the entry package below the ABI different.
+write kernel/gen-agent-verify/interface/limes/agent/agent/moon.pkg <<'PKG'
+import {
+  "limes/kernel/harnesses/verify" @verify,
+  "limes/kernel/async-core" @async-core,
+}
+
+// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
+warnings = "-44-unused_async"
+PKG
+
+create kernel/gen-agent-verify/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/loop and
+/// this harness is the policy limes/kernel/harnesses/verify adds to it.
+
+///|
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @verify.run(task, background_group)
+}
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @verify.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @verify.version_line()
+}
+MBT
+
+# The `research` harness is the same world again: another generated tree, another shim, with
+# only the entry package below the ABI different.
+write kernel/gen-agent-research/interface/limes/agent/agent/moon.pkg <<'PKG'
+import {
+  "limes/kernel/harnesses/research" @research,
+  "limes/kernel/async-core" @async-core,
+}
+
+// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
+warnings = "-44-unused_async"
+PKG
+
+create kernel/gen-agent-research/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/loop and
+/// this harness is the policy limes/kernel/harnesses/research adds to it.
+
+///|
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @research.run(task, background_group)
+}
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @research.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @research.version_line()
 }
 MBT
