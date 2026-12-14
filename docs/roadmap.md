@@ -148,17 +148,10 @@ links, page indexing, ADR headers and the published check counts cannot rot sile
 
 ## The contract regrouped: five imports (WIT 0.2.0)
 
-The agent contract was seven imports (`executor`, `control`, `tasks`, `memory`, `llm`,
-`config`, `meter`). It is now five: `work` (execution and background tasks, the old `executor`
-+ `tasks`), `control`, `memory`, `llm` and `state` (the operator's bounds and the meter, the old
-`config` + `meter`). This is a **pure regrouping** — the methods, records and fields keep their
-names and the runtime behaves the same — and it is a **breaking WIT change**: the package is
-`limes:agent@0.2.0`, so a component built for `0.1.0` (any prebuilt harness) must be rebuilt
-before a `0.2.0` host can load it. The Freehand invariants are untouched: the model still picks
-the command timeout, still asks for batches, still owns its memory (no host compaction), still
-reads raw meter numbers, the human channel stays separate from memory, and harness selection is
-still the model's decision at delegation time. [ADR 0002](adr/0002-rust-host.md) and the other
-ADRs carry the dated update.
+Seven imports became five by pure regrouping: `work` (`executor` + `tasks`), `control`,
+`memory`, `llm`, and `state` (`config` + `meter`). The package is `limes:agent@0.2.0`, so a
+harness built for `0.1.0` must be rebuilt; the Freehand invariants are unchanged. See the
+2026-12-14 update of [ADR 0002](adr/0002-rust-host.md).
 
 ## Reopened: the command runs in the agent's container, until a deployment opts in
 

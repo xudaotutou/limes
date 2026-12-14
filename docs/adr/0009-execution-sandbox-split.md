@@ -417,25 +417,9 @@ reference backend. It is now **removed**, not frozen and not deprecated:
   on this one point (the daemon's existence), and are kept as the record of what was decided
   at the time.
 
-## Update 2026-12-14: the contract is five imports (WIT 0.2.0)
+## Update 2026-12-14: the contract is five imports
 
-This ADR's context counts "the seven typed imports". The agent contract was regrouped to
-**five** — `executor` + `tasks` became `work`, `config` + `meter` became `state`, and
-`control`, `memory`, `llm` are unchanged — as a pure regrouping, not a capability change. The
-package is `limes:agent@0.2.0`.
-
-- **Pure regrouping.** Every `work`/`memory`/`control`/`llm` method keeps its name; the two state accessors are
-  deliberately renamed (`config.current` → `state.settings`, `meter.current` → `state.usage`)
-  because one interface cannot have two `current` methods; every record, variant and field keeps its name and shape, except that
-  the two state records are now `settings-snapshot` / `usage-snapshot` because the accessors
-  take the short names. The separation this ADR decides
-  — `work` implemented outside the agent container, `control`/`memory` remaining host-side, the
-  `SandboxProvider`/`SandboxSession` SPI, the Tier table, the gateway and egress posture — is
-  unchanged; the ADR's "component still imports `executor`/`tasks`" is now "imports `work`".
-- **Breaking for a component built against `0.1.0`.** A prebuilt harness (or any component
-  that imports the old interface names) is refused by a `0.2.0` host; rebuild it from the new
-  world before a split deployment loads it.
-- **The Freehand invariants the split must preserve did not move:** the model still picks the
-  command timeout, still asks for batches, still owns its memory (no host compaction), still
-  reads raw meter numbers, `control` stays a distinct channel from `memory`, and harness choice
-  stays the delegating model's. The host still decides nothing about the task.
+The agent contract moved from seven imports to five (`work`, `control`, `memory`, `llm`,
+`state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
+The mapping, the two renamed state accessors and the rebuild requirement are in the
+2026-12-14 update of [ADR 0002](0002-rust-host.md).
