@@ -134,10 +134,12 @@ impl Drop for Fixture {
 
 /// A stand-in for a running host process, for the soft-stop path.
 ///
-/// `/bin/sleep` is copied under the name `limes`, so `/proc/<pid>/cmdline` passes the session
+/// `/bin/sleep` with argv[0] set to `limes`, so `/proc/<pid>/cmdline` passes the session
 /// crate's "is this still a limes process" check before it signals. The real host's SIGUSR1
 /// listener is not needed: SIGUSR1's default action terminates the process, so the child dying
-/// is proof the console delivered the signal.
+/// is proof the console delivered the signal. Setting argv[0] avoids copying `/bin/sleep`,
+/// which on Ubuntu 24.04 is a coreutils multicall link: a copy invoked as `limes` exits with
+/// `coreutils: unknown program 'limes'`.
 #[cfg(unix)]
 pub struct DummyHost {
     child: std::process::Child,
@@ -146,12 +148,10 @@ pub struct DummyHost {
 #[cfg(unix)]
 impl DummyHost {
     /// Spawn the stand-in under `home` (the fixture removes it on drop).
-    pub fn spawn(home: &Path) -> Self {
-        let dir = home.join("dummy-host");
-        std::fs::create_dir_all(&dir).expect("create the dummy host dir");
-        let exe = dir.join("limes");
-        std::fs::copy("/bin/sleep", &exe).expect("copy /bin/sleep to a process named limes");
-        let child = std::process::Command::new(&exe)
+    pub fn spawn(_home: &Path) -> Self {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sleep")
+            .arg0("limes")
             .arg("60")
             .spawn()
             .expect("spawn the dummy limes host");
