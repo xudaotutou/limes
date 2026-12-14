@@ -28,10 +28,13 @@
 #             implemented in this build (see docs/multi-user.md) — do not set
 #             LIMES_CONSOLE_JWT_JWKS_FILE.
 #
-#   In token mode create the token Secret out of band (the placeholder below is never a
-#   real token):
+#   In token mode create the token Secret out of band, BEFORE applying this manifest. It is
+#   deliberately not part of this file, so `kubectl apply -f deploy/console.yaml` can never
+#   overwrite a real token. deploy/console-secret.example.yaml is only a copyable template:
+#   never apply it over an existing Secret.
 #
-#     kubectl create secret generic limes-console-token -n limes \
+#     kubectl --context <context> create namespace limes   # if it does not exist yet
+#     kubectl --context <context> -n limes create secret generic limes-console-token \
 #       --from-literal=token="$(openssl rand -hex 32)"
 #
 #   The browser asks for the token once and keeps it in sessionStorage; `/` and the built
@@ -56,11 +59,11 @@
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
-#   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the gateway container's
-#   environment — the kubelet resolves it, not the console, so this Role grants no access to
-#   Secrets:
+#   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the session gateway
+#   container's environment — the kubelet resolves it, not the console, so this Role grants no
+#   access to Secrets. Create it before applying this manifest, in the same namespace:
 #
-#     kubectl create secret generic limes-credentials -n limes \
+#     kubectl --context <context> -n limes create secret generic limes-credentials \
 #       --from-file=provider-key=/secure/limes-provider-key
 #
 #   The data key must be `provider-key` (launcher::KEY_SECRET_FIELD). The alternative is
@@ -123,20 +126,9 @@ roleRef:
   kind: Role
   name: limes-console
 ---
-# A template, not a credential: `REPLACE_ME` is not a token and never becomes one. Replace
-# this object out of band, or delete it from this file and create the Secret before the
-# Deployment:
-#   kubectl create secret generic limes-console-token -n limes \
-#     --from-literal=token="$(openssl rand -hex 32)"
-apiVersion: v1
-kind: Secret
-metadata:
-  name: limes-console-token
-  namespace: limes
-type: Opaque
-stringData:
-  token: REPLACE_ME
----
+# No Secret object is defined in this manifest: create limes-console-token before applying it
+# (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
+# a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
 # The console's own state: launches.jsonl (the evidence a DELETE needs, and the authority for
 # a session's owner), console-audit.jsonl (who asked for what), an optional audit/usage.jsonl
 # for the spend quota, and ephemeral/ workspace copies for retention. The sessions started as
@@ -196,7 +188,8 @@ spec:
             # `header` would require LIMES_CONSOLE_LISTEN=127.0.0.1 plus a proxy sidecar in
             # this Pod, and `jwt` would need LIMES_CONSOLE_JWT_SECRET from a Secret.
             - { name: LIMES_CONSOLE_AUTH, value: "token" }
-            # Auth. The only variable that carries a secret in token mode.
+            # Auth. The only variable that carries a secret in token mode. This references the
+            # existing limes-console-token Secret; create it before applying this manifest.
             - name: LIMES_CONSOLE_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -234,6 +227,21 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            # The model endpoint each session Pod's gateway calls. These are launcher settings,
+            # copied into every session gateway container as LIMES_API_BASE / LIMES_API_STYLE;
+            # the agent still talks to its own gateway on http://127.0.0.1:18990/v1. Both are
+            # unset by default and passed through verbatim: unset leaves the image's gateway
+            # default (the console invents no URL or style).
+            #   - in-cluster Magpie: its Service DNS, e.g.
+            #       http://magpie.<namespace>.svc.cluster.local:<port>/v1
+            #     (or http://magpie:<port>/v1 from a Pod in the same namespace)
+            #   - outside the cluster: the public URL session Pods can reach
+            # Never use 127.0.0.1 for Magpie: inside a Pod, 127.0.0.1 is that Pod itself, not
+            # the node or your workstation.
+            # - { name: LIMES_LAUNCHER_API_BASE, value: "http://magpie.<namespace>.svc.cluster.local:<port>/v1" }
+            # API style for that endpoint: openai | anthropic | auto (lower-case exactly);
+            # unset leaves the gateway's own default.
+            # - { name: LIMES_LAUNCHER_API_STYLE, value: "openai" }
             # The key: a Secret reference, so the console never reads it. Create the Secret
             # first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted file.
             - { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }
@@ -274,7 +282,7 @@ spec:
 # ClusterIP only: the console has one shared token and no TLS. Put a TLS-terminating proxy
 # (or an SSO proxy that injects the Authorization header) in front of it, or port-forward for
 # a one-off:
-#   kubectl port-forward -n limes svc/limes-console 18991:18991
+#   kubectl --context <context> -n limes port-forward svc/limes-console 18991:18991
 apiVersion: v1
 kind: Service
 metadata:

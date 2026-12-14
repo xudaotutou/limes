@@ -66,6 +66,27 @@ pub const LAUNCHER_KEY_SECRET_VAR: &str = "LIMES_LAUNCHER_KEY_SECRET";
 /// The `imagePullPolicy` for a session Pod: `Always`, `IfNotPresent` (default) or `Never`.
 pub const LAUNCHER_PULL_POLICY_VAR: &str = "LIMES_LAUNCHER_PULL_POLICY";
 
+/// The model API base a launched session's **gateway** container is configured with.
+///
+/// The console only transports this value: whatever the operator names — an in-cluster
+/// Service DNS address, a sidecar's address or an external endpoint — is copied into the
+/// gateway container's environment as `LIMES_API_BASE`, and unset means the gateway image's
+/// own default. It is never parsed as a URL and no default is invented, because a plausible
+/// wrong URL would make every launched session fail at its first model call. The **agent**
+/// never receives it either: its `LIMES_API_BASE` stays the loopback gateway address.
+pub const LAUNCHER_API_BASE_VAR: &str = "LIMES_LAUNCHER_API_BASE";
+
+/// The model API wire style a launched session's **gateway** container is configured with.
+///
+/// Exactly one of `openai`, `anthropic` or `auto`, lower case; copied into the gateway
+/// container's environment as `LIMES_API_STYLE`. Unset means the gateway image's own default.
+/// Any other value refuses startup: a typo here would otherwise surface as every launched
+/// session failing its first model call, far from the configuration mistake.
+pub const LAUNCHER_API_STYLE_VAR: &str = "LIMES_LAUNCHER_API_STYLE";
+
+/// The wire styles a gateway can be configured with (see [`LAUNCHER_API_STYLE_VAR`]).
+pub const API_STYLES: [&str; 3] = ["openai", "anthropic", "auto"];
+
 /// CPU request for a session Pod's agent container (`250m` by default for `k8s`).
 pub const LAUNCHER_CPU_REQUEST_VAR: &str = "LIMES_LAUNCHER_CPU_REQUEST";
 
@@ -435,6 +456,12 @@ pub struct LauncherSettings {
     pub key_secret: Option<String>,
     /// The Pod's `imagePullPolicy`.
     pub image_pull_policy: String,
+    /// The model API base a session's **gateway** gets as `LIMES_API_BASE`
+    /// ([`LAUNCHER_API_BASE_VAR`]). `None` leaves the gateway image's default.
+    pub api_base: Option<String>,
+    /// The wire style a session's **gateway** gets as `LIMES_API_STYLE`
+    /// ([`LAUNCHER_API_STYLE_VAR`]). `None` leaves the gateway image's default.
+    pub api_style: Option<String>,
     /// CPU request for the agent container.
     pub cpu_request: String,
     /// CPU limit for the agent container.
@@ -463,6 +490,8 @@ impl Default for LauncherSettings {
             namespace: None,
             key_secret: None,
             image_pull_policy: DEFAULT_PULL_POLICY.to_string(),
+            api_base: None,
+            api_style: None,
             cpu_request: DEFAULT_CPU_REQUEST.to_string(),
             cpu_limit: DEFAULT_CPU_LIMIT.to_string(),
             memory_request: DEFAULT_MEMORY_REQUEST.to_string(),
@@ -850,6 +879,30 @@ fn default_listen() -> Result<SocketAddr> {
         .map_err(|error| anyhow!("internal: default listen address is invalid ({error})"))
 }
 
+/// The optional gateway wire style, or a refusal that names the variable and its values.
+///
+/// The comparison is case-sensitive on purpose: `OpenAI` is refused rather than lowered,
+/// because the value is a contract with the gateway and silently rewriting it would hide a
+/// configuration mistake. Empty (or whitespace) means "unset", not `auto`.
+fn read_api_style(get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(style) = non_empty(get(LAUNCHER_API_STYLE_VAR)) else {
+        return Ok(None);
+    };
+    if !API_STYLES.contains(&style.as_str()) {
+        return Err(anyhow!(
+            "{LAUNCHER_API_STYLE_VAR} must be one of `openai`, `anthropic` or `auto` (lower \
+             case), got {style:?}.\n\n\
+             The value is copied into every launched session's gateway container as \
+             `LIMES_API_STYLE`, so it selects the wire format the gateway speaks to the model \
+             endpoint. Unset (or empty) leaves the gateway image's own default.\n\n\
+             Use one of:\n\n    \
+             export {LAUNCHER_API_STYLE_VAR}=openai\n    \
+             # or anthropic, or auto"
+        ));
+    }
+    Ok(Some(style))
+}
+
 /// Parse the launcher settings, defaulting to `none`.
 ///
 /// Starting sessions is opt-in, so an unset or empty `LIMES_LAUNCHER` means no launcher
@@ -890,6 +943,8 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
     let namespace = non_empty(get(LAUNCHER_NAMESPACE_VAR));
     let image_pull_policy =
         non_empty(get(LAUNCHER_PULL_POLICY_VAR)).unwrap_or_else(|| DEFAULT_PULL_POLICY.to_string());
+    let api_base = non_empty(get(LAUNCHER_API_BASE_VAR));
+    let api_style = read_api_style(&get)?;
     let cpu_request =
         non_empty(get(LAUNCHER_CPU_REQUEST_VAR)).unwrap_or_else(|| DEFAULT_CPU_REQUEST.to_string());
     let cpu_limit =
@@ -937,6 +992,8 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
         namespace,
         key_secret,
         image_pull_policy,
+        api_base,
+        api_style,
         cpu_request,
         cpu_limit,
         memory_request,
@@ -1195,10 +1252,7 @@ mod tests {
             config.launcher.skills_config_map.as_deref(),
             Some("limes-skills")
         );
-        assert_eq!(
-            config.launcher.mcp_config_map.as_deref(),
-            Some("limes-mcp")
-        );
+        assert_eq!(config.launcher.mcp_config_map.as_deref(), Some("limes-mcp"));
     }
 
     #[test]
@@ -1212,6 +1266,59 @@ mod tests {
             error.contains("agent container never receives it"),
             "it must say the agent never receives the key: {error}"
         );
+    }
+
+    #[test]
+    fn the_launcher_api_override_is_optional_trimmed_and_validated() {
+        // Unset is absent, not an invented default: the gateway image decides.
+        let config = parse(&[(TOKEN_VAR, "t")]).unwrap();
+        assert_eq!(config.launcher.api_base, None);
+        assert_eq!(config.launcher.api_style, None);
+        let config = parse(&[
+            (TOKEN_VAR, "t"),
+            (LAUNCHER_API_BASE_VAR, "   "),
+            (LAUNCHER_API_STYLE_VAR, "\n"),
+        ])
+        .unwrap();
+        assert_eq!(config.launcher.api_base, None);
+        assert_eq!(config.launcher.api_style, None);
+
+        // A base is passed through verbatim (edges trimmed); the style is one of three names.
+        for style in API_STYLES {
+            let config = parse(&[
+                (TOKEN_VAR, "t"),
+                (
+                    LAUNCHER_API_BASE_VAR,
+                    " http://magpie.edge.svc.cluster.local:8080/v1 ",
+                ),
+                (LAUNCHER_API_STYLE_VAR, &format!(" {style} ")),
+            ])
+            .unwrap();
+            assert_eq!(
+                config.launcher.api_base.as_deref(),
+                Some("http://magpie.edge.svc.cluster.local:8080/v1"),
+                "the base is transported, not normalised"
+            );
+            assert_eq!(config.launcher.api_style.as_deref(), Some(style));
+        }
+
+        // Anything else refuses startup, naming the variable and the allowed values. The
+        // comparison is case-sensitive: `OpenAI` is a configuration mistake, not a synonym.
+        for bad in ["OpenAI", "openai-compatible", "gemini", "open ai", "auto)"] {
+            let error = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_API_STYLE_VAR, bad)])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(LAUNCHER_API_STYLE_VAR),
+                "{bad:?}: the error names the variable: {error}"
+            );
+            for allowed in API_STYLES {
+                assert!(
+                    error.contains(allowed),
+                    "{bad:?}: the error lists {allowed}: {error}"
+                );
+            }
+        }
     }
 
     #[test]

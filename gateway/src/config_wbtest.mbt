@@ -143,3 +143,26 @@ test "config: a missing or empty credential is an error" {
     Err(e) => @debug.assert_eq(e, "the credential is empty")
   }
 }
+
+///|
+test "config: auto infers the wire style from the base" {
+  let anthropic : Map[String, String] = Map([])
+  anthropic["LIMES_API_STYLE"] = "auto"
+  anthropic["LIMES_API_BASE"] = "https://proxy.example/anthropic/v1"
+  let cfg = match config_from_env(anthropic, Some("k")) {
+    Ok(c) => c
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg.style, "anthropic")
+  @debug.assert_eq(cfg.base, "https://proxy.example/anthropic")
+
+  let openai : Map[String, String] = Map([])
+  openai["LIMES_API_STYLE"] = "auto"
+  openai["LIMES_API_BASE"] = "http://magpie.example:3425/v1"
+  let cfg2 = match config_from_env(openai, Some("k")) {
+    Ok(c) => c
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg2.style, "openai")
+  @debug.assert_eq(cfg2.base, "http://magpie.example:3425")
+}

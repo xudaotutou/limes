@@ -7,7 +7,7 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **910** offline shell checks, **308** Rust tests and **160** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the control plane + browser UI. `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `make image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
 | licence | Apache-2.0 |
@@ -214,7 +214,7 @@ LIMES_TASK="inspect this repository and write a report" WORKDIR=/srv/project \
 The same two containers as one Pod (containers in a Pod already share a network namespace):
 
 ```bash
-kubectl create secret generic limes-credentials --from-literal=api-key="$LIMES_API_KEY"
+kubectl --context <context> create secret generic limes-credentials --from-literal=provider-key="$LIMES_API_KEY"
 kubectl apply -f deploy/kubernetes.yaml
 kubectl logs -f limes-session -c agent
 ```
@@ -227,7 +227,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 894 shell checks, 302 Rust tests and 159 MoonBit tests, no key, no network, no container (~1 min)
+make check                                   # 910 shell checks, 308 Rust tests and 160 MoonBit tests, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -296,7 +296,7 @@ A short list; each line names the document that argues it.
 - **Deployment manifests and an image** — Compose and a Kubernetes Pod over the same pair of
   containers, plus the experimental OpenSandbox provider profiles; the image ships both
   components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 894 offline shell checks, 302 Rust tests and 159 MoonBit tests in `make check`, a
+- **Measured, not asserted** — 910 offline shell checks, 308 Rust tests and 160 MoonBit tests in `make check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -322,7 +322,7 @@ A short list; each line names the document that argues it.
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 894 checks cover |
+| [Verification](docs/verification.md) | exactly what the 910 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

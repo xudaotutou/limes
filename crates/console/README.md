@@ -94,6 +94,8 @@ export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 | `LIMES_LAUNCHER` | `none` | `none` (read-only: start/stop answer 501), `local` (one container pair per session via a runtime) or `k8s` (one Pod per session via `kubectl`). An unknown value refuses startup. |
 | `LIMES_LAUNCHER_CMD` | `podman` (`kubectl` for `k8s`) | The command the backend executes: a container runtime for `local`, `kubectl` for `k8s`. An absolute path or a name on `PATH`; a wrapper script works. `k8s` fails startup if it is not executable. |
 | `LIMES_LAUNCHER_IMAGE` | `limes:dev` | The image a launched session's agent and gateway containers run. |
+| `LIMES_LAUNCHER_API_BASE` | unset (the gateway image's default) | The model API base a launched session's **gateway** container is pointed at, copied into its environment as `LIMES_API_BASE`. Trimmed but passed through verbatim — no URL parsing, no invented default — so it may be an in-cluster Service DNS name, a sidecar address or an external endpoint. The **agent** never receives it: its `LIMES_API_BASE` stays `http://127.0.0.1:18990/v1`. |
+| `LIMES_LAUNCHER_API_STYLE` | unset (the gateway image's default) | The wire style for that endpoint, copied into the gateway's environment as `LIMES_API_STYLE`: exactly `openai`, `anthropic` or `auto`, lower case. Any other value (including `OpenAI`) refuses startup, naming the variable and its values. |
 | `LIMES_PROVIDER_KEY_FILE` | **required when `LIMES_LAUNCHER=local`; one of this or `LIMES_LAUNCHER_KEY_SECRET` for `k8s`** | File holding the provider key for a launched session's gateway. Read at launch time; never printed, logged or written. With `k8s` it is inlined into the Pod spec on stdin; with `local` it is inherited by the runtime child process. |
 | `LIMES_LAUNCHER_KEY_SECRET` | unset | `k8s` only. Name of an existing Secret (data key `provider-key`) whose value the session Pod references with `secretKeyRef`. Takes precedence over `LIMES_PROVIDER_KEY_FILE`; the console then never reads the key. |
 | `LIMES_LAUNCHER_NAMESPACE` | the current context's | `k8s` only. Namespace every session Pod operation uses (`kubectl --namespace`). |
@@ -178,8 +180,10 @@ cargo run --release -p limes-console
 ```
 
 `deploy/console.yaml` is the in-cluster version: a Deployment with a ServiceAccount whose
-Role grants only `create`/`get`/`delete` on Pods in its own namespace, plus the token Secret,
-a Service and notes on building a console image that contains `kubectl`.
+Role grants only `create`/`get`/`delete` on Pods in its own namespace, a Service and notes on
+building a console image that contains `kubectl`. Its bearer-token Secret is created out of
+band, before applying (`deploy/console-secret.example.yaml` is a copyable template, not part
+of the manifest, so `kubectl apply` cannot overwrite a live token).
 
 The console runs next to the runtime (or cluster credentials) it drives: `LIMES_LAUNCHER_CMD`
 is executed as the console's own user, so the console needs the same access an operator has.
@@ -204,7 +208,7 @@ namespace:
 | container | what it is | what it gets |
 |---|---|---|
 | `limes-<id>` | the agent (`<image> run --session <id> <task>`) | `/work` = a workspace, `/state` = the session record, no credential |
-| `limes-<id>-gateway` | the credential sidecar (`--entrypoint /usr/local/bin/limes-llm-gateway`, `--network=container:limes-<id>`) | the provider key, and nothing the model can reach |
+| `limes-<id>-gateway` | the credential sidecar (`--entrypoint /usr/local/bin/limes-llm-gateway`, `--network=container:limes-<id>`) | the provider key, the ledger owner, and — when the deployment configures them — `LIMES_API_BASE` / `LIMES_API_STYLE`; nothing the model can reach |
 
 Both are hardened like `run.sh`: `--userns=keep-id`, all capabilities dropped,
 `no-new-privileges`, a read-only root filesystem, `/tmp` as a small tmpfs, and
@@ -319,8 +323,8 @@ and rewrite a Pod this console did not create. `stop` runs
 
 | container | command | what it gets |
 |---|---|---|
-| `agent` | `["limes","run","--session","<id>","<task>"]` | `/work` (workspace), `/state` (session record), `/session` (handshake), `/skills` and `/mcp` read-only; **no credential** |
-| `gateway` | `["/usr/local/bin/limes-llm-gateway"]` | `LIMES_API_KEY` from the Secret or inlined at launch, `/audit` for the usage ledger, `/session` for the exit handshake |
+| `agent` | `["/usr/local/bin/limes-entrypoint","run","--session","<id>","<task>"]` | `/work` (workspace), `/state` (session record), `/session` (handshake), `/skills` and `/mcp` read-only; **no credential** |
+| `gateway` | `["/usr/local/bin/limes-llm-gateway"]` | `LIMES_API_KEY` from the Secret or inlined at launch, `LIMES_API_BASE`/`LIMES_API_STYLE` when configured, `/audit` for the usage ledger, `/session` for the exit handshake |
 
 Pod-level and per-container hardening: `runAsNonRoot`, `runAsUser: 1000`, `runAsGroup:
 1000`, `fsGroup: 1000` (so the uid-1000 containers can write the `emptyDir` volumes),
@@ -332,11 +336,21 @@ state, `/tmp`, the handshake dir and the audit ledger are separate `emptyDir` vo
 `LIMES_LAUNCHER_MCP_CONFIGMAP` are set, else empty ones. Image pull policy and the agent's
 requests/limits are configuration (`LIMES_LAUNCHER_PULL_POLICY`, `LIMES_LAUNCHER_*_REQUEST|LIMIT`).
 
-One deliberate deviation from `deploy/kubernetes.yaml`: the backend sets `command` (the
-explicit `limes run ...` argv) rather than the image's `args`, so no shell or entrypoint sits
-between the console and the runtime. The consequence is that the image's entrypoint is
-bypassed: the gateway-port wait and the `LIMES_DONE_FILE` → gateway-exit handshake do not run.
-That is listed under "Deliberately not here yet".
+The backend sets `command` explicitly: the image's own entrypoint,
+`/usr/local/bin/limes-entrypoint`, followed by `run --session <id> <task>`. That is the same
+argv `deploy/kubernetes.yaml` passes as `args`, named in the manifest so the Pod spec is
+self-contained, and there is no shell in between. The entrypoint matters for the handshake:
+it waits for the gateway's port before running `limes`, and — because the agent container sets
+`LIMES_DONE_FILE=/session/agent.done` — it writes that file when the session ends. The
+gateway's `LIMES_GATEWAY_EXIT_FILE` is the same path, so the sidecar leaves with the agent and
+a one-shot Pod reaches `Succeeded`/`Failed` instead of keeping a finished session's gateway
+alive until deletion. The entrypoint is a trusted constant in `src/launcher.rs`, not
+configuration.
+
+The gateway's upstream endpoint is configuration too: `LIMES_LAUNCHER_API_BASE` and
+`LIMES_LAUNCHER_API_STYLE` are copied into the **gateway** container's `env` as
+`LIMES_API_BASE` / `LIMES_API_STYLE` (both backends, never the agent). Unset means the entry
+is absent and the image's gateway default applies.
 
 ### Where the key goes
 
@@ -638,7 +652,7 @@ one-line change costs a ~40 s relink — which is why the inner loop is `cargo c
 ```sh
 make console-check   # type-check only, sub-second once warm
 make console-dev     # a debug binary, when one is needed by hand
-make console-test    # 115 tests: unit, HTTP, launcher, multi-user, security, startup
+make console-test    # 122 tests: unit, HTTP, launcher, multi-user, security, startup
 make console         # the release build that ships
 ```
 
@@ -724,13 +738,6 @@ linker.
   `emptyDir` disappears with the Pod, so the authoritative spend record is lost when a session
   ends unless the operator ships it elsewhere. A PVC for `/audit`, or a collector that reads
   each Pod's ledger before deletion, is needed before spend can be charged back.
-- **The Kubernetes entrypoint handshake.** The Pod sets `command` (the `limes run ...` argv)
-  rather than the image's `args`, so `deploy/container/entry.sh` does not run: the gateway-port wait
-  and the `LIMES_DONE_FILE` → gateway-exit handshake are bypassed, and a Pod with a finished
-  agent keeps its gateway running until it is deleted. Switching the manifest to
-  `command: ["/usr/local/bin/limes-entrypoint"]` + `args: ["run","--session",...]` (the shape
-  `deploy/kubernetes.yaml` already uses) restores both and makes `Succeeded`/`Failed`
-  observable with `restartPolicy: Never`.
 - **A workspace picker.** The API does not accept a host path: the launcher uses
   `$LIMES_HOME/workspaces/<id>` unless a caller of the library names one. A path from HTTP
   would turn the API into a way to mount the operator's filesystem into a container, so a real

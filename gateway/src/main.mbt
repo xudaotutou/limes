@@ -109,16 +109,24 @@ fn config_from_env(
   env : Map[String, String],
   key : String?,
 ) -> Result[Cfg, String] {
-  let style = match env.get("LIMES_API_STYLE") {
-    Some(s) => if s == "anthropic" { "anthropic" } else { "openai" }
+  let requested_style = match env.get("LIMES_API_STYLE") {
+    Some(s) => s
     None => "openai"
   }
-  let base_default = if style == "anthropic" {
+  let base_default = if requested_style == "anthropic" {
     "https://api.anthropic.com/v1"
   } else {
     "https://api.openai.com/v1"
   }
   let base = strip_v1(env_or_map(env, "LIMES_API_BASE", base_default))
+  // `auto` is the explicit "infer from the configured endpoint" mode: a base naming
+  // Anthropic speaks that wire format, everything else is OpenAI. It is resolved here, next
+  // to the base, so the gateway and the host agree; an unknown value still means OpenAI.
+  let style = match requested_style {
+    "anthropic" => "anthropic"
+    "auto" => if base.contains("anthropic") { "anthropic" } else { "openai" }
+    _ => "openai"
+  }
   let key = match key {
     Some(k) =>
       if k.length() == 0 {

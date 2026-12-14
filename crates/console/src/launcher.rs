@@ -122,8 +122,6 @@ async fn spawn_retrying(command: &mut Command) -> std::io::Result<tokio::process
     }
 }
 
-
-
 use crate::config::{LauncherBackend, LauncherSettings, PROVIDER_KEY_FILE_VAR};
 use crate::ids::validate_session_id;
 
@@ -150,6 +148,81 @@ pub const GATEWAY_KEY_VAR: &str = "LIMES_API_KEY";
 /// who asked for the session. The variable name is the contract another component writes; it
 /// is named once here and referenced from both backends.
 pub const LEDGER_OWNER_VAR: &str = "LIMES_LEDGER_OWNER";
+
+/// How one gateway environment entry gets its value.
+///
+/// The gateway's environment is built once ([`gateway_environment`]) and rendered by both
+/// backends, so a local session and a Pod session cannot be configured differently.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvValue {
+    /// The value is written out: `NAME=value` for podman, `{name, value}` in a Pod spec.
+    Literal(String),
+    /// The variable is named without a value. The local backend's runtime child holds the
+    /// value in its own environment, so it never appears on a command line or in `ps`.
+    Inherited,
+    /// The value is read from an existing Kubernetes Secret (data key [`KEY_SECRET_FIELD`]).
+    Secret(String),
+}
+
+/// One environment entry of a session's **gateway** container, backend-neutral.
+///
+/// The agent has its own, smaller environment ([`agent_environment`]); nothing here is ever
+/// copied into it. A provider endpoint, wire style or owner configured for the gateway stays
+/// the gateway's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Env {
+    /// The variable's name.
+    pub name: &'static str,
+    /// Where its value comes from.
+    pub value: EnvValue,
+}
+
+impl Env {
+    fn literal(name: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            name,
+            value: EnvValue::Literal(value.into()),
+        }
+    }
+}
+
+/// The gateway container's environment, shared by both launch backends.
+///
+/// `key` is how this backend supplies the provider key: the local backend inherits it from
+/// the runtime child's environment ([`EnvValue::Inherited`], so its argv carries the name
+/// only), while a Pod spec inlines the value or references an existing Secret. Everything
+/// else is identical: the loopback listener, the optional model API base and style
+/// (`LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE`), and the ledger owner.
+///
+/// The API base/style entries are the **gateway's upstream**, never the agent's: the agent
+/// keeps `LIMES_LLM_PROXY=1` and a loopback `LIMES_API_BASE`, so a model command learns only
+/// the gateway in its own network namespace. When unset both entries are absent — the gateway
+/// image's own default applies and the console invents no URL.
+pub fn gateway_environment(
+    settings: &LauncherSettings,
+    spec: &SessionSpec,
+    key: EnvValue,
+) -> Vec<Env> {
+    let mut env = vec![
+        Env {
+            name: GATEWAY_KEY_VAR,
+            value: key,
+        },
+        Env::literal("LIMES_GATEWAY_LISTEN", format!("127.0.0.1:{GATEWAY_PORT}")),
+    ];
+    if let Some(base) = settings.api_base.as_deref() {
+        env.push(Env::literal("LIMES_API_BASE", base));
+    }
+    if let Some(style) = settings.api_style.as_deref() {
+        env.push(Env::literal("LIMES_API_STYLE", style));
+    }
+    // Attribution for the ledger, on the gateway only: the agent has no business knowing who
+    // pays for the session (and it is not its credential anyway).
+    if let Some(owner) = spec.owner.as_deref() {
+        env.push(Env::literal(LEDGER_OWNER_VAR, owner));
+    }
+    env
+}
 
 /// The console's per-session ownership metadata: `$LIMES_HOME/sessions/<id>/owner`.
 ///
@@ -246,8 +319,16 @@ pub const GATEWAY_CONTAINER: &str = "gateway";
 /// `kubectl create secret generic limes-credentials --from-file=provider-key=<file>`.
 pub const KEY_SECRET_FIELD: &str = "provider-key";
 
-/// The agent's command inside the Pod, before the session id and task.
-pub const AGENT_COMMAND: &str = "limes";
+/// The agent's trusted entrypoint inside the image.
+///
+/// The Kubernetes backend runs this script explicitly, with `run --session <id> <task>` as its
+/// arguments, instead of the raw `limes` binary. The script waits for the gateway's port, runs
+/// `limes`, and — because the agent container sets `LIMES_DONE_FILE` — writes the done file on
+/// exit; the gateway, whose `LIMES_GATEWAY_EXIT_FILE` is the same path, then leaves with it.
+/// Without that handshake a one-shot Pod would never reach `Succeeded`. It is a constant (not
+/// configuration): the path is part of the image's contract, and the console executes it
+/// directly, with no shell in between.
+pub const AGENT_ENTRYPOINT: &str = "/usr/local/bin/limes-entrypoint";
 
 /// What the API reports when the deployment has no launcher.
 pub const NOOP_REFUSAL: &str = "this deployment does not start sessions";
@@ -427,8 +508,7 @@ impl LocalLauncher {
             &spec,
             agent,
         );
-        let gateway_args =
-            gateway_arguments(&self.settings.image, gateway, agent, spec.owner.as_deref());
+        let gateway_args = self.gateway_arguments(gateway, agent, &spec);
 
         // 4. Agent first, then the gateway in its network namespace — the same order as
         //    deploy/container/run.sh. The image's entrypoint waits for the gateway's port, so the
@@ -600,6 +680,34 @@ impl LocalLauncher {
             args.first().unwrap_or(&String::new()),
             output.status
         ))
+    }
+
+    /// The gateway container's argv: hardened like the agent, in its network namespace, with
+    /// the shared gateway environment (the key by **name** only) and the gateway entrypoint.
+    ///
+    /// The environment comes from [`gateway_environment`], the same list
+    /// [`K8sLauncher::pod_manifest`] turns into a Pod's `env`, so the two backends cannot
+    /// drift. It includes a provider API base/style only when the deployment configured one.
+    fn gateway_arguments(&self, name: &str, agent: &str, spec: &SessionSpec) -> Vec<String> {
+        let mut args = vec![
+            "run".to_string(),
+            "-d".to_string(),
+            "--name".to_string(),
+            name.to_string(),
+        ];
+        args.extend(hardening_arguments());
+        args.push(format!("--network=container:{agent}"));
+        args.extend(podman_env_arguments(&gateway_environment(
+            &self.settings,
+            spec,
+            EnvValue::Inherited,
+        )));
+        // No `=value` for the key: the runtime takes the value from the child process's
+        // environment, where `start_inner` put it. It is never on a command line or in `ps`.
+        args.push("--entrypoint".to_string());
+        args.push(GATEWAY_ENTRYPOINT.to_string());
+        args.push(self.settings.image.clone());
+        args
     }
 }
 
@@ -986,32 +1094,23 @@ pub fn pod_manifest(
     let pod = pod_name(session)?;
     let session_label = session_label_value(session)?;
 
-    let gateway_key = match key {
-        GatewayKeySource::Inline(value) => json!({
-            "name": GATEWAY_KEY_VAR,
-            "value": value,
-        }),
-        GatewayKeySource::Secret(name) => json!({
-            "name": GATEWAY_KEY_VAR,
-            "valueFrom": {
-                "secretKeyRef": { "name": name, "key": KEY_SECRET_FIELD }
-            }
-        }),
+    // The gateway's environment comes from the same builder the local backend renders as
+    // podman `-e` arguments, so the two can never configure a gateway differently: the key
+    // (inlined or from a Secret here), the loopback listener, the optional model API
+    // base/style and the ledger owner. EXIT_FILE/AUDIT_FILE are Pod-only handshake/ledger
+    // plumbing and are appended after it.
+    let key = match key {
+        GatewayKeySource::Inline(value) => EnvValue::Literal(value.clone()),
+        GatewayKeySource::Secret(name) => EnvValue::Secret(name.clone()),
     };
-
-    let mut gateway_env = vec![gateway_key];
+    let mut gateway_env = pod_env(&gateway_environment(settings, spec, key))?;
     gateway_env.extend([
-        env_pair("LIMES_GATEWAY_LISTEN", format!("127.0.0.1:{GATEWAY_PORT}")),
-        // The agent writes this file when the session ends and the gateway leaves with it.
+        // The agent writes this file when the session ends and the gateway leaves with it:
+        // without that handshake a one-shot Pod would never reach Succeeded.
         env_pair("LIMES_GATEWAY_EXIT_FILE", "/session/agent.done"),
         // The authoritative usage ledger: written here, never mounted into the agent.
         env_pair("LIMES_AUDIT_FILE", "/audit/usage.jsonl"),
     ]);
-    // Attribution for the ledger, on the gateway only: the agent has no business knowing who
-    // pays for the session (and it is not its credential anyway).
-    if let Some(owner) = spec.owner.as_deref() {
-        gateway_env.push(env_pair(LEDGER_OWNER_VAR, owner.to_string()));
-    }
 
     let mut agent_env = vec![
         env_pair("LIMES_LLM_PROXY", "1".to_string()),
@@ -1047,9 +1146,11 @@ pub fn pod_manifest(
         "name": AGENT_CONTAINER,
         "image": settings.image,
         "imagePullPolicy": settings.image_pull_policy,
-        // The image entrypoint is bypassed on purpose: the command is exactly the runtime
-        // invocation, so there is no shell in between (see the README's k8s section).
-        "command": [AGENT_COMMAND, "run", "--session", session, spec.task],
+        // The image's own entrypoint, executed directly with the runtime arguments (no
+        // shell): it waits for the gateway's port, runs `limes run --session <id> <task>`,
+        // and writes LIMES_DONE_FILE on exit. The gateway's LIMES_GATEWAY_EXIT_FILE is the
+        // same path, so the sidecar leaves with the session and the Pod can reach Succeeded.
+        "command": [AGENT_ENTRYPOINT, "run", "--session", session, spec.task],
         "env": agent_env,
         "securityContext": session_security.clone(),
         "resources": {
@@ -1676,7 +1777,10 @@ fn agent_arguments(
     // real tree comes back as a diff. A writable mount here is how the console path used to
     // hand out the one irreversible action the runtime cannot take back.
     args.push("-v".to_string());
-    args.push(format!("{}:{WORKDIR_IN_CONTAINER}:ro,z", workspace.display()));
+    args.push(format!(
+        "{}:{WORKDIR_IN_CONTAINER}:ro,z",
+        workspace.display()
+    ));
     // The agent's LIMES_HOME (`/state`) is the console home *read-only*, so the model can
     // read its own session (and the audit record) but cannot forge either. Its own session
     // directory is the one writable mount, so `/state/sessions/<id>` is exactly the console's
@@ -1699,7 +1803,10 @@ fn agent_arguments(
     // The human's side, read-only and outside the session directory: even a model that
     // guesses the path cannot speak in a person's voice.
     args.push("-v".to_string());
-    args.push(format!("{}:{HUMAN_ROOT_IN_CONTAINER}:ro,z", human.display()));
+    args.push(format!(
+        "{}:{HUMAN_ROOT_IN_CONTAINER}:ro,z",
+        human.display()
+    ));
     for (name, value) in agent_environment(spec) {
         args.push("-e".to_string());
         args.push(format!("{name}={value}"));
@@ -1712,35 +1819,49 @@ fn agent_arguments(
     args
 }
 
-/// The gateway container: the provider credential's only home, sharing the agent's network.
+/// Render gateway environment entries as podman `-e` arguments.
 ///
-/// `owner` is the authenticated user the session is for. It goes to the **gateway** (never the
-/// agent) as `LIMES_LEDGER_OWNER`, where the ledger writer records it on each usage line. It is
-/// not a secret, so a plain `NAME=value` argument is fine; unlike the provider key, which is
-/// passed by name only so the value never appears in `ps`.
-fn gateway_arguments(image: &str, name: &str, agent: &str, owner: Option<&str>) -> Vec<String> {
-    let mut args = vec![
-        "run".to_string(),
-        "-d".to_string(),
-        "--name".to_string(),
-        name.to_string(),
-    ];
-    args.extend(hardening_arguments());
-    args.push(format!("--network=container:{agent}"));
-    args.push("-e".to_string());
-    args.push(format!("LIMES_GATEWAY_LISTEN=127.0.0.1:{GATEWAY_PORT}"));
-    if let Some(owner) = owner {
+/// A literal becomes `-e NAME=value`; an inherited one becomes `-e NAME` (the runtime takes
+/// the value from the child process's environment, so a key never reaches an argv or `ps`).
+/// A Secret reference cannot be rendered by the local backend — that key source is the
+/// Kubernetes backend's own — so its name-only form is used, which is the local key's shape
+/// and can carry no value.
+fn podman_env_arguments(env: &[Env]) -> Vec<String> {
+    let mut args = Vec::with_capacity(env.len() * 2);
+    for entry in env {
         args.push("-e".to_string());
-        args.push(format!("{LEDGER_OWNER_VAR}={owner}"));
+        match &entry.value {
+            EnvValue::Literal(value) => args.push(format!("{}={value}", entry.name)),
+            EnvValue::Inherited | EnvValue::Secret(_) => args.push(entry.name.to_string()),
+        }
     }
-    // No `=value`: the runtime takes the value from the child process's environment, where
-    // `LocalLauncher` put it. It is therefore never on a command line or in `ps`.
-    args.push("-e".to_string());
-    args.push(GATEWAY_KEY_VAR.to_string());
-    args.push("--entrypoint".to_string());
-    args.push(GATEWAY_ENTRYPOINT.to_string());
-    args.push(image.to_string());
     args
+}
+
+/// Render gateway environment entries as a Pod container's `env` array.
+///
+/// A Secret reference becomes a `secretKeyRef`; an inherited value has no Kubernetes
+/// equivalent (a Pod does not run in the console's environment), so it is an internal error —
+/// the Kubernetes backend always supplies the gateway key inline or from a Secret.
+fn pod_env(env: &[Env]) -> Result<Vec<Value>> {
+    let mut entries = Vec::with_capacity(env.len());
+    for entry in env {
+        entries.push(match &entry.value {
+            EnvValue::Literal(value) => env_pair(entry.name, value.clone()),
+            EnvValue::Secret(secret) => json!({
+                "name": entry.name,
+                "valueFrom": {
+                    "secretKeyRef": { "name": secret, "key": KEY_SECRET_FIELD }
+                }
+            }),
+            EnvValue::Inherited => bail!(
+                "internal: {} cannot be inherited from the console's environment into a Pod \
+                 spec; the Kubernetes backend supplies the gateway key inline or from a Secret",
+                entry.name
+            ),
+        });
+    }
+    Ok(entries)
 }
 
 /// The agent's environment, assembled separately from the gateway's so a key cannot leak in.
@@ -1961,13 +2082,21 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.contains("LIMES_API_KEY")));
     }
 
+    /// A local launcher whose runtime is never run: only its argument builders are exercised.
+    fn local_launcher(settings: LauncherSettings) -> LocalLauncher {
+        LocalLauncher::new(settings, PathBuf::from("/srv/home"))
+    }
+
     #[test]
     fn the_gateway_arguments_name_the_key_without_carrying_it() {
-        let args = gateway_arguments(
-            "limes:test",
+        let launcher = local_launcher(LauncherSettings {
+            image: "limes:test".to_string(),
+            ..Default::default()
+        });
+        let args = launcher.gateway_arguments(
             "limes-1a2b3c-abcdef-gateway",
             "limes-1a2b3c-abcdef",
-            None,
+            &SessionSpec::default(),
         );
         assert!(args.contains(&"--network=container:limes-1a2b3c-abcdef".to_string()));
         assert!(args.contains(&"LIMES_GATEWAY_LISTEN=127.0.0.1:18990".to_string()));
@@ -1982,6 +2111,83 @@ mod tests {
             "the key must not be passed as NAME=value on the command line"
         );
         assert!(args.contains(&GATEWAY_ENTRYPOINT.to_string()));
+        // Unset launcher API settings leave the gateway's own defaults alone.
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.contains("LIMES_API_BASE") || arg.contains("LIMES_API_STYLE")),
+            "an unset override must not invent an endpoint or style: {args:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_configured_gateway_gets_the_launcher_api_override() {
+        let unset = gateway_environment(
+            &LauncherSettings::default(),
+            &SessionSpec::default(),
+            EnvValue::Inherited,
+        );
+        assert!(unset.contains(&Env {
+            name: GATEWAY_KEY_VAR,
+            value: EnvValue::Inherited,
+        }));
+        assert!(unset.iter().any(|env| env.name == "LIMES_GATEWAY_LISTEN"));
+        assert!(
+            !unset
+                .iter()
+                .any(|env| env.name == "LIMES_API_BASE" || env.name == "LIMES_API_STYLE"),
+            "unset means absent, so the gateway image's default applies: {unset:?}"
+        );
+
+        let settings = LauncherSettings {
+            api_base: Some("http://magpie.edge.svc.cluster.local:8080/v1".to_string()),
+            api_style: Some("anthropic".to_string()),
+            ..Default::default()
+        };
+        let configured = gateway_environment(
+            &settings,
+            &SessionSpec {
+                owner: Some("alice".to_string()),
+                ..Default::default()
+            },
+            EnvValue::Secret("limes-credentials".to_string()),
+        );
+        assert!(configured.contains(&Env {
+            name: "LIMES_API_BASE",
+            value: EnvValue::Literal("http://magpie.edge.svc.cluster.local:8080/v1".to_string()),
+        }));
+        assert!(configured.contains(&Env {
+            name: "LIMES_API_STYLE",
+            value: EnvValue::Literal("anthropic".to_string()),
+        }));
+        assert!(configured.contains(&Env {
+            name: LEDGER_OWNER_VAR,
+            value: EnvValue::Literal("alice".to_string()),
+        }));
+
+        // The Pod renderer turns a Secret source into a secretKeyRef and a literal into a
+        // plain value; the local renderer keeps the key name-only.
+        let pod = pod_env(&configured).expect("a Pod can render this environment");
+        let rendered = serde_json::Value::Array(pod);
+        let entry = |name: &str| {
+            rendered
+                .as_array()
+                .expect("an env array")
+                .iter()
+                .find(|entry| entry["name"] == json!(name))
+                .unwrap_or_else(|| panic!("no {name} entry in {rendered}"))
+        };
+        assert_eq!(
+            entry(GATEWAY_KEY_VAR)["valueFrom"]["secretKeyRef"]["name"],
+            json!("limes-credentials")
+        );
+        assert!(entry(GATEWAY_KEY_VAR)["value"].is_null());
+        let args = podman_env_arguments(&configured);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-e" && pair[1] == GATEWAY_KEY_VAR),
+            "the local backend names the inherited key without a value: {args:?}"
+        );
     }
 
     #[test]
@@ -2020,22 +2226,19 @@ mod tests {
 
     #[test]
     fn the_gateway_is_told_who_owns_the_session() {
-        let args = gateway_arguments(
-            "limes:test",
-            "limes-1a2b3c-abcdef-gateway",
-            "limes-1a2b3c-abcdef",
-            Some("alice"),
-        );
-        assert!(
-            args.contains(&format!("{LEDGER_OWNER_VAR}=alice")),
-            "the gateway's ledger needs the owner: {args:?}"
-        );
-        // The agent never gets it: attribution is the gateway's input.
+        let launcher = local_launcher(LauncherSettings::default());
         let spec = SessionSpec {
             task: "tidy the build".into(),
             owner: Some("alice".into()),
             ..Default::default()
         };
+        let args =
+            launcher.gateway_arguments("limes-1a2b3c-abcdef-gateway", "limes-1a2b3c-abcdef", &spec);
+        assert!(
+            args.contains(&format!("{LEDGER_OWNER_VAR}=alice")),
+            "the gateway's ledger needs the owner: {args:?}"
+        );
+        // The agent never gets it: attribution is the gateway's input.
         let agent = agent_arguments(
             "limes:test",
             "1a2b3c-abcdef",
@@ -2050,7 +2253,7 @@ mod tests {
         assert!(!agent.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
 
         // No owner, no variable: an unauthenticated launcher call records none.
-        let args = gateway_arguments("limes:test", "g", "a", None);
+        let args = launcher.gateway_arguments("g", "a", &SessionSpec::default());
         assert!(!args.iter().any(|arg| arg.contains(LEDGER_OWNER_VAR)));
     }
 

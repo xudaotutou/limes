@@ -23,9 +23,9 @@ use limes_console::config::{Config, LauncherBackend, LauncherSettings};
 use limes_console::ids::validate_session_id;
 use limes_console::launcher::{
     from_config, handle_for_backend, handle_for_session, pod_name, read_launch,
-    session_label_value, K8sLauncher, Launcher, LocalLauncher, SessionStatus, APP_NAME_LABEL,
-    BACKEND_K8S, GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE, MANAGED_BY_LABEL,
-    SESSION_LABEL,
+    session_label_value, K8sLauncher, Launcher, LocalLauncher, SessionStatus, AGENT_ENTRYPOINT,
+    APP_NAME_LABEL, BACKEND_K8S, GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE,
+    MANAGED_BY_LABEL, SESSION_LABEL,
 };
 use serde_json::{json, Value};
 
@@ -283,7 +283,11 @@ fn local_start_runs_agent_then_gateway_and_keeps_the_key_out_of_the_agent() {
         ),
         format!(
             "{}:/state/ephemeral/{id}:z",
-            home.join("ephemeral").join(&id).canonicalize().expect("ephemeral").display()
+            home.join("ephemeral")
+                .join(&id)
+                .canonicalize()
+                .expect("ephemeral")
+                .display()
         ),
         format!(
             "{}:/human:ro,z",
@@ -679,6 +683,93 @@ fn the_launch_record_is_readable_and_shaped_as_documented() {
     assert_eq!(record.containers, containers(&started));
     assert!(record.ts > 0);
     assert_eq!(read_launch(fixture.home(), "never-started").unwrap(), None);
+}
+
+/// The launcher-level model endpoint override is the **gateway's** setting, and only when the
+/// deployment configured it: the agent must keep talking to its own loopback gateway.
+#[test]
+fn a_configured_api_base_and_style_reach_the_local_gateway_only() {
+    let fixture = Fixture::new("launcher-api-override-local");
+    let fake = FakePodman::install(&fixture);
+    fake.write_key();
+    let settings = LauncherSettings {
+        api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".to_string()),
+        api_style: Some("anthropic".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+
+    let response = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+
+    let runs = fake.runs();
+    assert_eq!(runs.len(), 2, "agent then gateway: {runs:?}");
+    let (agent, gateway) = (&runs[0], &runs[1]);
+    assert!(
+        gateway.has_arg("LIMES_API_BASE=http://magpie.limes.svc.cluster.local:8080/v1"),
+        "the gateway is pointed at the configured endpoint: {:?}",
+        gateway.args
+    );
+    assert!(
+        gateway.has_arg("LIMES_API_STYLE=anthropic"),
+        "the gateway is told the configured wire style: {:?}",
+        gateway.args
+    );
+
+    // The agent gets the proxy switch and its loopback base, and nothing of the override.
+    assert!(agent.has_arg("LIMES_LLM_PROXY=1"), "{:?}", agent.args);
+    assert_eq!(
+        agent
+            .args
+            .iter()
+            .filter(|arg| arg.starts_with("LIMES_API_BASE="))
+            .count(),
+        1,
+        "the agent has exactly one API base, its loopback gateway: {:?}",
+        agent.args
+    );
+    assert!(
+        agent.has_arg("LIMES_API_BASE=http://127.0.0.1:18990/v1"),
+        "{:?}",
+        agent.args
+    );
+    assert!(
+        !agent.args.iter().any(|arg| arg.contains("LIMES_API_STYLE")),
+        "the wire style is the gateway's upstream contract, not the agent's: {:?}",
+        agent.args
+    );
+    assert!(
+        !agent.args.iter().any(|arg| arg.contains("magpie")),
+        "a model command must not learn where the gateway forwards to: {:?}",
+        agent.args
+    );
+}
+
+/// Unset launcher API settings are absent, not empty values: the gateway image's own default
+/// applies, and the console invents no endpoint or style.
+#[test]
+fn an_unset_api_override_leaves_the_local_gateway_to_its_image_default() {
+    let fixture = Fixture::new("launcher-api-default-local");
+    let fake = FakePodman::install(&fixture);
+    fake.write_key();
+    assert_eq!(fake.settings().api_base, None);
+    assert_eq!(fake.settings().api_style, None);
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    let response = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+    let runs = fake.runs();
+    let gateway = &runs[1];
+    assert!(
+        !gateway
+            .args
+            .iter()
+            .any(|arg| arg.contains("LIMES_API_BASE") || arg.contains("LIMES_API_STYLE")),
+        "unset means the gateway image decides: {:?}",
+        gateway.args
+    );
+    // The agent still has its loopback base: it is not part of the override.
+    assert!(runs[0].has_arg("LIMES_API_BASE=http://127.0.0.1:18990/v1"));
 }
 
 // =========================================================================================
@@ -1082,14 +1173,33 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     );
     assert_eq!(pod_containers(&manifest).len(), 2, "agent + gateway");
 
-    // The agent container: the runtime invocation, no key, its own resources.
+    // The agent container: the image entrypoint, no key, its own resources.
     let agent = container(&manifest, "agent");
     assert_eq!(agent["image"], json!("limes:test"));
     assert_eq!(agent["imagePullPolicy"], json!("IfNotPresent"));
     assert_eq!(
         agent["command"],
-        json!(["limes", "run", "--session", id, "tidy the build"]),
-        "the agent command is exactly the runtime invocation"
+        json!([AGENT_ENTRYPOINT, "run", "--session", id, "tidy the build"]),
+        "the agent command starts at the trusted image entrypoint and keeps the runtime argv"
+    );
+    assert_eq!(
+        agent["command"][0].as_str(),
+        Some(AGENT_ENTRYPOINT),
+        "the entrypoint is what runs: the raw `limes` binary bypasses the done-file handshake"
+    );
+    assert!(
+        agent["command"]
+            .as_array()
+            .expect("a command array")
+            .iter()
+            .all(|arg| arg.as_str() != Some("limes")),
+        "the command is not the raw binary: {agent}"
+    );
+    // The handshake the entrypoint implements: the agent writes this file when the session
+    // ends, the gateway (below) watches the same path and exits with it.
+    assert_eq!(
+        env_value(agent, "LIMES_DONE_FILE").as_deref(),
+        Some("/session/agent.done")
     );
     assert_eq!(agent["env"][0]["name"], json!("LIMES_LLM_PROXY"));
     assert_eq!(env_value(agent, "LIMES_HOME").as_deref(), Some("/state"));
@@ -1160,6 +1270,21 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert_eq!(
         env_value(gateway, "LIMES_GATEWAY_LISTEN").as_deref(),
         Some("127.0.0.1:18990")
+    );
+    // No `LIMES_LAUNCHER_API_BASE` / `_STYLE` configured: the gateway has neither variable, so
+    // the image's own default applies. The console invents no endpoint. The agent has only its
+    // loopback base and never receives a style at all.
+    assert!(
+        env_entry(gateway, "LIMES_API_BASE").is_none(),
+        "unset means absent, not an invented URL: {gateway}"
+    );
+    assert!(
+        env_entry(gateway, "LIMES_API_STYLE").is_none(),
+        "unset means absent, not an invented style: {gateway}"
+    );
+    assert!(
+        env_entry(agent, "LIMES_API_STYLE").is_none(),
+        "the agent never receives the gateway's wire style: {agent}"
     );
     assert_eq!(
         env_value(gateway, "LIMES_GATEWAY_EXIT_FILE").as_deref(),
@@ -1247,6 +1372,52 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
     assert_eq!(record.backend, BACKEND_K8S);
     assert_eq!(record.task, "tidy the build");
     assert_eq!(record.containers, vec![pod]);
+}
+
+/// The same override, on a Pod: the session gateway container gets `LIMES_API_BASE` /
+/// `LIMES_API_STYLE`; the agent keeps its loopback base and never receives the style.
+#[test]
+fn a_configured_api_base_and_style_reach_the_k8s_gateway_only() {
+    let fixture = Fixture::new("launcher-api-override-k8s");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let settings = LauncherSettings {
+        api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".to_string()),
+        api_style: Some("auto".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+
+    let response = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(response.status, 201, "body: {}", response.body);
+
+    let manifest = fake.manifest();
+    let gateway = container(&manifest, GATEWAY_CONTAINER);
+    assert_eq!(
+        env_value(gateway, "LIMES_API_BASE").as_deref(),
+        Some("http://magpie.limes.svc.cluster.local:8080/v1"),
+        "the Pod's gateway gets the configured endpoint: {gateway}"
+    );
+    assert_eq!(
+        env_value(gateway, "LIMES_API_STYLE").as_deref(),
+        Some("auto"),
+        "the Pod's gateway gets the configured wire style: {gateway}"
+    );
+
+    let agent = container(&manifest, "agent");
+    assert_eq!(
+        env_value(agent, "LIMES_API_BASE").as_deref(),
+        Some("http://127.0.0.1:18990/v1"),
+        "the agent's API base is its loopback gateway, never the provider endpoint: {agent}"
+    );
+    assert!(
+        env_entry(agent, "LIMES_API_STYLE").is_none(),
+        "the wire style belongs to the gateway: {agent}"
+    );
+    assert!(
+        !agent.to_string().contains("magpie"),
+        "a model command must not learn where the gateway forwards to: {agent}"
+    );
 }
 
 /// The record and the ledger must not die with the Pod.
@@ -1380,15 +1551,25 @@ fn k8s_messages_and_stop_are_refused_with_the_reason() {
         r#"{"text":"are you there"}"#,
     );
     assert_eq!(response.status, 501, "body: {}", response.body);
-    let error = response.json()["error"].as_str().unwrap_or_default().to_string();
+    let error = response.json()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(
         error.contains("Kubernetes") && error.contains("inside the Pod"),
         "the refusal must say where the channel is: {error}"
     );
 
-    let response = post(server.addr, &format!("/api/sessions/{id}/stop"), Some(TOKEN));
+    let response = post(
+        server.addr,
+        &format!("/api/sessions/{id}/stop"),
+        Some(TOKEN),
+    );
     assert_eq!(response.status, 501, "body: {}", response.body);
-    let error = response.json()["error"].as_str().unwrap_or_default().to_string();
+    let error = response.json()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(
         error.contains("DELETE") && error.contains("Kubernetes"),
         "the refusal must point at the operation that works: {error}"
@@ -1676,10 +1857,7 @@ fn k8s_pod_names_and_labels_are_deterministic_dns_1123_names() {
         "limes-1796971891-a37583"
     );
     // Ids the API accepts but DNS does not get a stable lowercase/`-` form.
-    assert_eq!(
-        pod_name("Nightly_Run 7").unwrap(),
-        "limes-nightly-run-7"
-    );
+    assert_eq!(pod_name("Nightly_Run 7").unwrap(), "limes-nightly-run-7");
     assert_eq!(
         pod_name("Nightly_Run 7").unwrap(),
         pod_name("Nightly_Run 7").unwrap(),
@@ -1705,4 +1883,63 @@ fn k8s_pod_names_and_labels_are_deterministic_dns_1123_names() {
     assert_eq!(handle.containers, vec!["limes-1796971891-a37583"]);
     // A backend this console does not know refuses rather than guessing.
     assert!(handle_for_backend("1796971891-a37583", "nomad").is_err());
+}
+
+// --- the launcher-level model endpoint setting --------------------------------------------
+
+/// `LIMES_LAUNCHER_API_STYLE` selects the gateway's wire format, so a bad value is a startup
+/// error that names the variable and its three values rather than a session that fails later.
+#[test]
+fn an_invalid_api_style_is_refused_by_config_at_startup() {
+    let error = Config::from_source(
+        |name| match name {
+            "LIMES_CONSOLE_TOKEN" => Some("t".to_string()),
+            "LIMES_LAUNCHER_API_STYLE" => Some("OpenAI".to_string()),
+            _ => None,
+        },
+        None,
+    )
+    .expect_err("an unknown style must refuse startup")
+    .to_string();
+    assert!(
+        error.contains("LIMES_LAUNCHER_API_STYLE"),
+        "the error names the variable: {error}"
+    );
+    for allowed in ["openai", "anthropic", "auto"] {
+        assert!(
+            error.contains(allowed),
+            "the error lists {allowed}: {error}"
+        );
+    }
+    assert!(
+        error.contains("OpenAI"),
+        "the error quotes what was configured: {error}"
+    );
+
+    // The three documented values are accepted (lower case exactly), and the base is passed
+    // through verbatim — trimmed, but not parsed or rewritten.
+    for style in ["openai", "anthropic", "auto"] {
+        let config = Config::from_source(
+            |name| match name {
+                "LIMES_CONSOLE_TOKEN" => Some("t".to_string()),
+                "LIMES_LAUNCHER_API_BASE" => {
+                    Some(" http://magpie.limes.svc.cluster.local:8080/v1 ".to_string())
+                }
+                "LIMES_LAUNCHER_API_STYLE" => Some(style.to_string()),
+                _ => None,
+            },
+            None,
+        )
+        .expect("the documented values are valid");
+        assert_eq!(config.launcher.api_style.as_deref(), Some(style));
+        assert_eq!(
+            config.launcher.api_base.as_deref(),
+            Some("http://magpie.limes.svc.cluster.local:8080/v1")
+        );
+    }
+
+    // Unset is absent, not a default invented by the console.
+    let config = config_from(&[("LIMES_CONSOLE_TOKEN", "t")]);
+    assert_eq!(config.launcher.api_base, None);
+    assert_eq!(config.launcher.api_style, None);
 }

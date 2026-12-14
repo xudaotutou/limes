@@ -12,10 +12,11 @@
 # tracking, retries and a hard deadline on a real cluster, wrap this Pod spec in a Job — see
 # docs/deploy.md.
 #
-# On Kubernetes:
-#   kubectl create secret generic limes-credentials --from-literal=api-key="$LIMES_API_KEY"
-#   kubectl apply -f deploy/kubernetes.yaml
-#   kubectl logs -f limes-session -c agent
+# On Kubernetes (create the Secret before applying the Pod; `--context` picks the cluster):
+#   kubectl --context <context> create secret generic limes-credentials \
+#     --from-literal=provider-key="$LIMES_API_KEY"
+#   kubectl --context <context> apply -f deploy/kubernetes.yaml
+#   kubectl --context <context> logs -f limes-session -c agent
 #
 # Without a cluster, with podman (there is no kubectl, so the key comes from deploy/secret.yaml):
 #   sed "s|REPLACE_ME|$LIMES_API_KEY|" deploy/secret.yaml > /tmp/limes-secret.yaml
@@ -58,7 +59,7 @@ spec:
           valueFrom:
             secretKeyRef:
               name: limes-credentials
-              key: api-key
+              key: provider-key
         - name: LIMES_API_BASE
           value: "https://api.openai.com/v1"
         - name: LIMES_API_STYLE

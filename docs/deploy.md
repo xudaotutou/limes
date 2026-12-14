@@ -13,7 +13,8 @@ toolchain image and an optional NetworkPolicy:
 | [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
 | [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
 | [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
-| [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
+| [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
+| [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
 | [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
 | [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
@@ -487,14 +488,28 @@ docker push registry.example.com/limes:0.16.0
 #    kind load docker-image limes:dev
 #    then edit both `image:` lines in deploy/kubernetes.yaml
 
-# 2. the key, once
-kubectl create secret generic limes-credentials \
-  --from-literal=api-key="$LIMES_API_KEY"
+# 2. the provider key, once — create the Secret BEFORE applying the Pod
+kubectl --context <context> create secret generic limes-credentials \
+  --from-literal=provider-key="$LIMES_API_KEY"
 
 # 3. run one session
-kubectl apply -f deploy/kubernetes.yaml
-kubectl logs -f limes-session -c agent
+kubectl --context <context> apply -f deploy/kubernetes.yaml
+kubectl --context <context> logs -f limes-session -c agent
 ```
+
+`<context>` is the cluster in your kubeconfig: pass `--context` on every command (or pick it
+once with `kubectl config use-context`) so the Secret and the Pod land in the same cluster.
+The Secret must exist before the Pod is created, with data key `provider-key`; the console
+manifest names the same `limes-credentials` Secret that the launcher references, so one Secret
+serves both the standalone Pod and console-launched sessions.
+
+The gateway's `LIMES_API_BASE` and `LIMES_API_STYLE` (`openai` or `anthropic`) name the model
+endpoint the gateway itself calls. If that is Magpie, use its in-cluster Service DNS, e.g.
+`http://magpie.<namespace>.svc.cluster.local:<port>/v1` (or `http://magpie:<port>/v1` from a
+Pod in the same namespace), or an outside URL the Pod can reach. `127.0.0.1` inside a Pod is
+that Pod — never the node or your workstation. The agent's own `LIMES_API_BASE` is
+`http://127.0.0.1:18990/v1`, the gateway sidecar in the same Pod; that loopback is what keeps
+the agent keyless.
 
 The Pod reaches `Succeeded` on its own: the agent writes `/session/agent.done` (an
 `emptyDir` shared by the two containers) and the gateway exits when it appears. Without
@@ -585,11 +600,50 @@ LIMES_LAUNCHER=none \
 - **It holds no provider key itself** and decides nothing from model-written content; the
   security model is [ADR 0006](adr/0006-console-control-plane.md) and the options are in
   [console/README.md](../crates/console/README.md) and [multi-user](multi-user.md).
-- **Kubernetes**: `deploy/console.yaml` is the Deployment, ServiceAccount and the minimal Role
-  (create/get/delete Pods in one namespace). It needs an image that contains the console and
-  `kubectl`; the workspace image does not.
+- **Kubernetes**: `deploy/console.yaml` is the Namespace, Deployment, Service, ServiceAccount
+  and the minimal Role (create/get/delete Pods in one namespace). It defines no Secret: both
+  `limes-console-token` and `limes-credentials` must already exist (see below). It needs an
+  image that contains the console and `kubectl`; the workspace image does not.
 - The console is **single-replica by design**: `launches.jsonl` (who started what) lives on its
   own volume, so two replicas would have two answers.
+
+### Console on Kubernetes
+
+Create the namespace and both Secrets **before** applying `deploy/console.yaml`, and pass the
+same `--context` to every command:
+
+```bash
+# The manifest applies the `limes` Namespace; create it first so the Secrets can exist
+# before that apply (the manifest's apply then updates the existing Namespace).
+kubectl --context <context> create namespace limes
+
+# The console's bearer token (data key: token).
+kubectl --context <context> -n limes create secret generic limes-console-token \
+  --from-literal=token="$(openssl rand -hex 32)"
+
+# The provider key each session Pod's gateway reads (data key: provider-key).
+kubectl --context <context> -n limes create secret generic limes-credentials \
+  --from-file=provider-key=/secure/limes-provider-key
+
+kubectl --context <context> apply -f deploy/console.yaml
+```
+
+`deploy/console.yaml` defines no Secret object: `kubectl apply -f deploy/console.yaml` cannot
+overwrite a real token. [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml)
+shows `limes-console-token`'s shape, but it is a template — never apply it over an existing
+Secret, because apply would replace the token with the placeholder. Creating the Secrets before
+the apply is the rule: a missing Secret leaves the console Pod or a session Pod in
+`CreateContainerConfigError`.
+
+The launcher's `LIMES_LAUNCHER_API_BASE` and `LIMES_LAUNCHER_API_STYLE` (`openai`, `anthropic`
+or `auto`, lower-case) become each session gateway container's `LIMES_API_BASE` and
+`LIMES_API_STYLE`; they are commented out in the manifest. Both are unset by default and
+passed through verbatim — unset leaves the gateway image's default, and the console invents no
+URL. For Magpie use its in-cluster Service DNS, e.g.
+`http://magpie.<namespace>.svc.cluster.local:<port>/v1` (or `http://magpie:<port>/v1` from a
+Pod in the same namespace), or its outside URL when session Pods can reach it. `127.0.0.1`
+inside a session Pod is that Pod, not the node or your workstation, so it can reach only the
+Pod's own gateway sidecar (`127.0.0.1:18990`), never a Magpie outside the Pod.
 
 ## podman, no cluster
 
