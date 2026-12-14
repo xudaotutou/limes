@@ -52,7 +52,8 @@ the report; results are about the harness, not the model's absolute capability.
 
 `bench/harness-arms.sh` measures whether a loop the model chooses beats a fixed one:
 
-- **minimal**, **plan**, **code**, **verify**, **research** — each profile as the root loop;
+- **minimal**, **plan**, **code**, **verify**, **research**, **code-moonbit** — each profile as
+  the root loop;
 - **chosen** — minimal root, sub-agents enabled, every available profile offered; the model
   may hand over the whole task and wait. `meta.json` / `tasks/index.jsonl` record the choice.
 

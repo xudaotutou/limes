@@ -61,6 +61,13 @@ pub fn wasmExportAsyncRun(event_raw : Int, waitable : Int, code : Int) -> Int {
 }
 
 ///|
+#export_name("[callback][async-lift]limes:agent/agent@0.2.0#prompt")
+#doc(hidden)
+pub fn wasmExportAsyncPrompt(event_raw : Int, waitable : Int, code : Int) -> Int {
+      @agent.wasmExportAsyncPrompt(event_raw, waitable, code)
+}
+
+///|
 #export_name("[async-lift]limes:agent/agent@0.2.0#version")
 #doc(hidden)
 pub fn wasmExportVersion() -> Int {
@@ -72,12 +79,5 @@ pub fn wasmExportVersion() -> Int {
 #doc(hidden)
 pub fn wasmExportAsyncVersion(event_raw : Int, waitable : Int, code : Int) -> Int {
       @agent.wasmExportAsyncVersion(event_raw, waitable, code)
-}
-
-///|
-#export_name("[callback][async-lift]limes:agent/agent@0.2.0#prompt")
-#doc(hidden)
-pub fn wasmExportAsyncPrompt(event_raw : Int, waitable : Int, code : Int) -> Int {
-      @agent.wasmExportAsyncPrompt(event_raw, waitable, code)
 }
 

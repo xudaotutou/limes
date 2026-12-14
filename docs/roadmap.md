@@ -219,7 +219,7 @@ runtime-side features follow them.
 
 ## Loops: implemented and next
 
-The work here is loops, not a new runtime. Whole-task delegation and three profile harnesses
+The work here is loops, not a new runtime. Whole-task delegation and four profile harnesses
 are implemented as experimental, opt-in code; the selector and consensus are the next designs.
 
 **Implemented (experimental).**
@@ -231,13 +231,14 @@ are implemented as experimental, opt-in code; the selector and consensus are the
    gates the second model loop. The root stays on its launch component and its record still
    says `minimal`; the child's record carries the chosen harness. Nothing is hot-swapped.
    [ADR 0008](adr/0008-harness-selection.md) records the decision and its boundary.
-2. **`code`, `verify` and `research` profiles.** Three components over the same shared loop
-   and the same five imports, no WASI, built by `make kernel` and loaded only when
-   `LIMES_HARNESSES` names them; the `limes:dev` image does not carry them. `code` acts by
-   writing and running code, `verify` drafts and checks with real commands and tests, and
-   `research` scopes, gathers, reads and cites. `code` and `verify` still need a
-   toolchain-carrying image and a writable workspace; `research` still has no typed embedding
-   or retrieval import. None has passed the bench gate.
+2. **`code`, `verify`, `research` and `code-moonbit` profiles.** Four components over the
+   same shared loop and the same five imports, no WASI, built by `make kernel`; the
+   `limes:dev` image carries all four and a run names them with `LIMES_HARNESSES`. `code`
+   acts by writing and running code, `verify` drafts and checks with real commands and tests,
+   `research` scopes, gathers, reads and cites, and `code-moonbit` edits and checks MoonBit.
+   `code`, `verify` and `code-moonbit` still need a toolchain-carrying image and a writable
+   workspace; `research` still has no typed embedding or retrieval import. None has passed
+   the bench gate.
 
 **Next.**
 
@@ -251,7 +252,7 @@ are implemented as experimental, opt-in code; the selector and consensus are the
 `bench/harness-arms.sh`, over the same tasks and model, and ships only if it beats `minimal` on
 success, or matches it at lower cost, at the pre-registered bar for that task set; otherwise it
 stays a branch and [limitations](limitations.md) says so. Having code in the tree is not
-passing the gate: `code`, `verify` and `research` remain opt-in experiments until their arms
+passing the gate: `code`, `verify`, `research` and `code-moonbit` remain opt-in experiments until their arms
 run, and the selector is conditional on the same measurement.
 
 ## Deliberately not built
