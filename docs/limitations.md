@@ -142,6 +142,11 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   queued job its own worker thread, bounded by the existing caps, so four 1 s sub-agents take
   about a second and a sub-agent waiting on the sandbox does not block its siblings.
 
+- **Wasm workloads are not supported yet.** The provider executes OCI images and commands;
+  there is no artifact model for Wasm modules, no `run_module`/WASI policy, no fuel/epoch, and
+  no module supply chain. The agent loop itself is a Wasm component and already ships — that is
+  a different layer. The design, the security rule (never reuse the agent's five-import linker)
+  and the phased gates are in [Wasm workloads](wasm-provider.md); no Wasm provider code exists.
 - **The OpenSandbox provider is a client, and only a mock has ever answered it.**
   `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is
   set and otherwise stays `local`) creates one sandbox per session tree through an OpenSandbox

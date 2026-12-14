@@ -239,6 +239,8 @@ A short list; each line names the document that argues it.
 - **A sandbox seam, not a sandbox product** — `LIMES_SANDBOX=local|auto|opensandbox`: the
   executor sits behind a `SandboxProvider` SPI, OpenSandbox is the first provider (mock-tested
   only; gates open) and bubblewrap is the lightweight local form ([ADR 0009](docs/adr/0009-execution-sandbox-split.md)).
+  Wasm workloads alongside OCI are **planned, not implemented**
+  ([design](docs/wasm-provider.md)).
 
 **Driving a session**
 
