@@ -3046,6 +3046,9 @@ fn harness_hint(name: &str) -> &'static str {
     match name {
         "minimal" => "one action per turn; nothing is decided for you beyond the protocol",
         "plan" => "plans a short sequence first, then executes and checks it step by step",
+        "code" => "acts by writing and running code, then inspects the result",
+        "verify" => "drafts, verifies with real commands, and revises before claiming done",
+        "research" => "scopes the question, gathers evidence, and cites what it used",
         _ => "a model loop this run provides; its hint is not known to the runtime",
     }
 }

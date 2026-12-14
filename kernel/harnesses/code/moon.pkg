@@ -1,0 +1,4 @@
+import {
+  "limes/kernel/loop" @loop,
+  "limes/kernel/async-core" @async-core,
+}

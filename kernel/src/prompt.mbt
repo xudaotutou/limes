@@ -36,6 +36,17 @@ pub fn system_prompt(
     for h in harnesses {
       s = s + "  - " + h.0 + ": " + h.1 + "\n"
     }
+    // A whole-task handover needs a loop other than the one running this session. The
+    // run's own component is always offered first, so a list of one is only the current
+    // loop: there is nowhere to delegate, and no notice is given.
+    if harnesses.length() > 1 {
+      s = s +
+        "Delegation is a capability, not a rule: if the whole task fits one of those loops better than yours, you may hand over the ENTIRE task:\n"
+      s = s +
+        "{\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"agent\",\"harness\":\"<name>\",\"spec\":\"<the whole task>\"}\n"
+      s = s +
+        "then wait for it with {\"action\":\"task\",\"op\":\"wait\",\"id\":<n>} and return its summary as your done summary. If the loop you are running fits the task, do it yourself. Do not delegate to the loop you are currently running: that is self-recursion, not delegation.\n"
+    }
     s = s +
       "An agent task costs tokens on every turn; a shell task costs none. Both share your working directory unless you pass \"workdir\" (relative or absolute) \u2014 two agents editing the same files will overwrite each other silently.\n"
   }
