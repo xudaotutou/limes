@@ -22,3 +22,4 @@ target/x86_64-unknown-linux-musl/release/*
 !target/x86_64-unknown-linux-musl/release/limes
 !target/x86_64-unknown-linux-musl/release/limes-mcp
 !target/x86_64-unknown-linux-musl/release/limes-audit
+!target/x86_64-unknown-linux-musl/release/limes-console
