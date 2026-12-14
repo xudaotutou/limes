@@ -37,6 +37,7 @@ concurrency:
 env:
   WASM_TOOLS_VERSION: 1.264.0
   IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE_CONSOLE: ghcr.io/${{ github.repository }}-console
 
 jobs:
   publish:
@@ -86,7 +87,7 @@ jobs:
       - name: Build the component, the host and the gateway
         # Every binary the image COPYs, not just the two that existed first: `make image`
         # depends on all of them, and a missing musl artifact is a build failure at COPY time.
-        run: make kernel && make host && make host-musl && make gateway && make mcp-musl && make audit-musl && make console-musl
+        run: make kernel && make host && make host-musl && make gateway && make mcp-musl && make audit-musl && make console-musl && make ui
 
       # Publishing an image that fails the offline suite would be worse than a slow
       # release: the suite is a minute with a warm cargo cache, so it runs here too
@@ -110,6 +111,18 @@ jobs:
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,format=short,prefix=sha-
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      - name: Console image metadata (tags, labels)
+        id: console-meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ${{ env.IMAGE_CONSOLE }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
@@ -177,6 +190,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Publish the console to GHCR
+        id: console-push
+        if: github.event_name == 'push' || inputs.push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/container/Containerfile.console
+          push: true
+          tags: ${{ steps.console-meta.outputs.tags }}
+          labels: ${{ steps.console-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Attest what was published
         if: (github.event_name == 'push' || inputs.push) && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
@@ -185,22 +211,36 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
+      - name: Attest the console build provenance
+        if: (github.event_name == 'push' || inputs.push) && steps.console-push.outputs.digest != ''
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ env.IMAGE_CONSOLE }}
+          subject-digest: ${{ steps.console-push.outputs.digest }}
+          push-to-registry: true
+
       - name: Summary
         env:
           # Through the environment, not interpolated into the script: a multi-line output
           # pasted into a run block becomes one command line per line (exit 127).
           TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.push.outputs.digest }}
+          CONSOLE_TAGS: ${{ steps.console-meta.outputs.tags }}
+          CONSOLE_DIGEST: ${{ steps.console-push.outputs.digest }}
         run: |
           {
-            echo "### Image"
+            echo "### Images"
             echo ""
             echo '```'
             printf '%s\n' "$TAGS"
+            printf '%s\n' "$CONSOLE_TAGS"
             echo '```'
             echo ""
             if [ -n "$DIGEST" ]; then
-              echo "digest: \`$DIGEST\`"
+              echo "runtime digest: \`$DIGEST\`"
+              if [ -n "$CONSOLE_DIGEST" ]; then
+                echo "console digest: \`$CONSOLE_DIGEST\`"
+              fi
               echo ""
               echo "verify with:"
               echo "\`cosign verify-attestation --type slsaprovenance --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com ${IMAGE}@${DIGEST}\`"

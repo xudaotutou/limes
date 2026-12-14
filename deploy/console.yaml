@@ -183,8 +183,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: console
-          # Built by `make console-image`; push it to the cluster's registry.
-          image: limes-console:dev
+          # Published by release.yml as ghcr.io/<repo>-console; `make console-image` builds
+          # limes-console:dev locally.
+          image: ghcr.io/xudaotutou/limes-console:edge
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/limes-console"]
           ports:
@@ -236,7 +237,7 @@ spec:
             # The key: a Secret reference, so the console never reads it. Create the Secret
             # first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted file.
             - { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }
-            - { name: LIMES_LAUNCHER_IMAGE, value: "limes:dev" }
+            - { name: LIMES_LAUNCHER_IMAGE, value: "ghcr.io/xudaotutou/limes:edge" }
             - { name: LIMES_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
             # Session Pod ceilings (the console's requests are below).
             # Without a claim, a session Pod's record and its usage ledger die with the Pod:
