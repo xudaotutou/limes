@@ -57,7 +57,7 @@ MOONBIT_CODE_WASM := _build/wasm/release/build/gen-agent-code-moonbit/gen-agent-
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update console-image image-sandbox
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update console-image image-sandbox image-code-moonbit
 
 all: kernel
 
@@ -173,6 +173,14 @@ moon-info-check:
 # record with `limes-audit`, the MCP bridge through the gateway. So the check target builds
 # them, instead of hoping an earlier step did.
 # The execution sandbox daemon (M1-B): a small UDS ndjson server, no wasmtime.
+# The code-moonbit toolchain image: Debian + MoonBit, same limes/components as limes:dev.
+# Pin MOONBIT_VERSION for a reproducible build.
+MOONBIT_VERSION ?= latest
+image-code-moonbit: kernel host-musl gateway mcp-musl audit-musl
+	$(PODMAN) build --build-arg MOONBIT_VERSION=$(MOONBIT_VERSION) \
+		-f deploy/container/Containerfile.code-moonbit \
+		-t $${LIMES_CODE_MOONBIT_IMAGE:-limes:code-moonbit} .
+
 # The provider toolchain image (OpenSandbox sandbox): bash/coreutils, no sandboxd,
 # no limes, no key. OpenSandbox injects execd and supplies the entrypoint.
 image-sandbox:

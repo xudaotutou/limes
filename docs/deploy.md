@@ -351,6 +351,23 @@ no credential ever go into the sandbox, and publishing stays a platform step aft
 session ([ADR 0007](adr/0007-tools-and-verification.md),
 [operations](operations.md#version-control-in-a-session)).
 
+## The code-moonbit toolchain image
+
+`make image-code-moonbit` builds `limes:code-moonbit`, a Debian image with the MoonBit
+toolchain under `/opt/moon` plus the same static `limes`/gateway/MCP/audit binaries and six
+harness components. Use it when a session needs the `code-moonbit` profile and the workspace
+does not already carry a MoonBit toolchain:
+
+```bash
+MOONBIT_VERSION=latest make image-code-moonbit   # pin a version for a reproducible build
+LIMES_IMAGE=limes:code-moonbit LIMES_TASK="..." WORKDIR=/srv/project \
+  docker compose -f deploy/compose.yaml up
+```
+
+The image is ~490 MB and is not built by `make image`, `make check` or a release. On the
+default `limes:dev` image the profile's prompt checks for `moon` and attempts the official
+installer at runtime; that path can fail offline and its install is session-local.
+
 In Compose, keep the gateway on the shipped image and give only the agent the toolbox image —
 the minimal override pins one service:
 

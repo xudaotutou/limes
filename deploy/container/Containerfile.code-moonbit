@@ -1,0 +1,70 @@
+# Limes code-moonbit toolchain image.
+#
+# The shipped limes:dev image is Alpine and deliberately carries no compiler. This image is
+# the opt-in alternative for the `code-moonbit` harness: Debian (MoonBit's Linux binary is
+# glibc-linked), the MoonBit toolchain under /opt/moon, and the same limes/gateway/MCP/audit
+# binaries and harness components. It runs no daemon and holds no credential.
+#
+# Build from the repository root after `make host-musl gateway mcp-musl audit-musl kernel`:
+#
+#   podman build -f deploy/container/Containerfile.code-moonbit \
+#     --build-arg MOONBIT_VERSION=latest -t limes:code-moonbit .
+#
+# Pin MOONBIT_VERSION for a reproducible image; `latest` is for local experiments.
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
+
+ARG MOONBIT_VERSION=latest
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash ca-certificates curl adduser tar gzip libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# uid 1000, same as limes:dev. /opt/moon is owned by the runtime user so MoonBit can write
+# its caches; the workspace and session directories are volumes.
+RUN adduser --uid 1000 --disabled-password --gecos '' limes \
+    && mkdir -p /work /state /opt/limes /opt/moon \
+    && chown limes:limes /work /state /opt/moon
+
+# Install the official MoonBit toolchain. The installer needs a writable HOME and writes to
+# MOON_HOME; we use /opt/moon for both during the build, then leave it owned by uid 1000.
+RUN curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moon.sh \
+    && HOME=/opt/moon MOON_HOME=/opt/moon bash /tmp/install-moon.sh "$MOONBIT_VERSION" \
+    && rm -f /tmp/install-moon.sh \
+    && chown -R limes:limes /opt/moon
+
+# Commands run as `bash -lc`, which sources /etc/profile and resets PATH. Put the toolchain
+# back on PATH for login shells; the image ENV alone is not enough.
+RUN printf '%s\n' 'export PATH="/opt/moon/bin:$PATH"' 'export MOON_HOME=/opt/moon' \
+      > /etc/profile.d/moonbit.sh \
+    && chmod 644 /etc/profile.d/moonbit.sh
+
+# Same static binaries and components as the runtime image. No provider key, no session data.
+COPY target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
+COPY build/gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
+COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp
+COPY target/x86_64-unknown-linux-musl/release/limes-audit /usr/local/bin/limes-audit
+COPY build/components/limes-agent.component.wasm /opt/limes/limes-agent.component.wasm
+COPY build/components/limes-harness-plan.component.wasm /opt/limes/limes-harness-plan.component.wasm
+COPY build/components/limes-harness-code.component.wasm /opt/limes/limes-harness-code.component.wasm
+COPY build/components/limes-harness-verify.component.wasm /opt/limes/limes-harness-verify.component.wasm
+COPY build/components/limes-harness-research.component.wasm /opt/limes/limes-harness-research.component.wasm
+COPY build/components/limes-harness-code-moonbit.component.wasm /opt/limes/limes-harness-code-moonbit.component.wasm
+COPY deploy/container/entry.sh /usr/local/bin/limes-entrypoint
+RUN chmod 755 /usr/local/bin/limes /usr/local/bin/limes-llm-gateway /usr/local/bin/limes-mcp \
+    /usr/local/bin/limes-audit /usr/local/bin/limes-entrypoint
+
+ENV PATH=/opt/moon/bin:$PATH \
+    MOON_HOME=/opt/moon \
+    HOME=/tmp \
+    TMPDIR=/tmp \
+    LIMES_AGENT_COMPONENT=/opt/limes/limes-agent.component.wasm \
+    LIMES_HOME=/state \
+    LIMES_WORKDIR=/work
+
+USER 1000:1000
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/limes-entrypoint"]
+CMD ["version"]

@@ -9,7 +9,7 @@ starts before the container.**
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
 | checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
-| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
+| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)). `make image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) for the MoonBit profile |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -123,9 +123,9 @@ four profile loops exist as components over the same shared loop and the same fi
 with no WASI: `code` (CodeAct: act by writing and running code), `verify` (draft, verify with
 real commands and tests, revise), `research` (scope, gather, read, synthesise, cite) and
 `code-moonbit` (CodeAct for this repository's own MoonBit code). The components are in the
-`limes:dev` image under `/opt/limes/`; a run opts in by naming them (the toolchain for
-`code`/`verify` is a deployment concern; `code-moonbit` checks for `moon` and installs the
-official toolchain at runtime, so that too can fail offline):
+`limes:dev` image under `/opt/limes/`; a run opts in by naming them. `code`/`verify` need a
+toolchain-carrying image; `limes:code-moonbit` ships MoonBit, and the profile's prompt also
+checks/installs it at runtime when the base image lacks it (an install can fail offline):
 
 ```bash
 export LIMES_HARNESSES="code=/opt/limes/limes-harness-code.component.wasm,\
@@ -134,10 +134,10 @@ research=/opt/limes/limes-harness-research.component.wasm,\
 code-moonbit=/opt/limes/limes-harness-code-moonbit.component.wasm"
 ```
 
-`code` and `verify` need a toolchain-carrying image and a writable workspace this repository
-does not ship (the sandbox image has bash and coreutils, not a compiler); `research` has no
-typed embedding or retrieval import, so it reads and cites with ordinary commands and MCP.
-None of the three has passed the bench gate.
+`code` and `verify` need a toolchain-carrying image and a writable workspace; the default
+image has bash and coreutils, not a compiler. `limes:code-moonbit` preinstalls MoonBit;
+`research` has no typed embedding or retrieval import, so it reads and cites with ordinary
+commands and MCP. None of the four has passed the bench gate.
 
 **Next, and not implemented.** The selector — a loop that chooses a loop when the model
 declines — and consensus between two loops are still designs, not code. [Roadmap](docs/roadmap.md)
