@@ -12,8 +12,8 @@ use anyhow::{anyhow, Context, Result};
 
 use crate::agent_host::Runtime;
 use crate::sessions;
-use crate::workspace;
 use crate::skills;
+use crate::workspace;
 
 pub fn component_path() -> PathBuf {
     std::env::var_os("LIMES_AGENT_COMPONENT")
@@ -41,7 +41,8 @@ pub fn usage() -> &'static str {
   watch [<id>] [--json]                            follow a session's timeline here;
                                                     no service, no token, no browser
   say <id> <text>                                  append one line to a session's human channel
-  stop <id>                                        ask a session to stop the running command
+  stop <id>                                        ask the running host to stop the command
+                                                   in flight (SIGUSR1 to <session>/host.pid)
   ship <id> [file]                                 bundle a session for another node
   adopt <file>                                     unpack a session bundle here
   models                                           what the endpoint offers (context, price)
@@ -60,6 +61,10 @@ environment:
   LIMES_CTX_LIMIT, LIMES_MAX_TURNS, LIMES_PRICE_IN/OUT/CACHED, LIMES_MAX_COST
   LIMES_MOCK, LIMES_MOCK_USAGE
   LIMES_SKILLS           read-only skills to index for a run (default /skills)
+  LIMES_SANDBOX          local|auto|opensandbox (default local)
+  LIMES_LOCAL_SANDBOX    none|auto|bwrap local hardening (default none)
+  LIMES_LOCAL_SANDBOX_NET share|isolate bwrap network namespace (default share)
+  LIMES_BWRAP            the bubblewrap binary (default bwrap in PATH)
 
 sub-agents: off for every run unless --allow-subagents is given. LIMES_SUBAGENTS is
 deliberately ignored: an inherited environment must not start a second model loop.
@@ -172,8 +177,9 @@ async fn run(args: &[String]) -> Result<()> {
         ));
     }
     let task = match task_file {
-        Some(path) => fs::read_to_string(&path)
-            .with_context(|| format!("reading the task file {path}"))?,
+        Some(path) => {
+            fs::read_to_string(&path).with_context(|| format!("reading the task file {path}"))?
+        }
         None => task_parts.join(" "),
     };
     if task.trim().is_empty() {
@@ -234,7 +240,10 @@ async fn run(args: &[String]) -> Result<()> {
         }
         if apply {
             ws.apply(&diff)?;
-            eprintln!("limes: workspace: changes applied to {}", ws.source.display());
+            eprintln!(
+                "limes: workspace: changes applied to {}",
+                ws.source.display()
+            );
         } else if !diff.is_empty() {
             eprintln!(
                 "limes: the original tree is untouched; review {} then re-run with --apply, or apply it yourself",
@@ -310,7 +319,9 @@ fn list_sessions(args: &[String]) -> Result<()> {
 }
 
 fn show(args: &[String]) -> Result<()> {
-    let id = args.first().ok_or_else(|| anyhow!("show needs a session id"))?;
+    let id = args
+        .first()
+        .ok_or_else(|| anyhow!("show needs a session id"))?;
     let dir = sessions::session_dir_checked(id)?;
     let meta = sessions::read_meta(id)?;
     println!("{}", render_meta(&meta)?);
@@ -391,20 +402,109 @@ fn say(args: &[String]) -> Result<()> {
     let home = sessions::home();
     limes_session::send_human(&home, &id, &text)
         .with_context(|| format!("could not write the human channel of {id}"))?;
-    println!("sent to {id} ({})", limes_session::human_inbox_for(&home, &id).display());
+    println!(
+        "sent to {id} ({})",
+        limes_session::human_inbox_for(&home, &id).display()
+    );
     Ok(())
 }
 
 /// `limes stop <id>` — ask the running host to stop the command in flight.
+///
+/// The host publishes its pid in `<session>/host.pid`; this sends it SIGUSR1. There is no
+/// stop *file* any more: a model's command runs with the same uid and can write anywhere in
+/// the session directory, so a writable `stop` file let it forge the person's brake (exit 130
+/// plus `[stopped by the human]`). A command cannot send this signal — it runs in its own PID
+/// namespace and cannot see this process — and writing a file named `stop` now does nothing.
 fn stop(args: &[String]) -> Result<()> {
     let id = args
         .first()
         .ok_or_else(|| anyhow!("stop needs a session id"))?;
     sessions::validate_id(id)?;
-    let path = sessions::session_dir_checked(id)?.join("stop");
-    std::fs::write(&path, b"").with_context(|| format!("could not touch {}", path.display()))?;
-    println!("asked {id} to stop its current command ({})", path.display());
+    let dir = sessions::session_dir_checked(id)?;
+    let pid = session_host_pid(&dir)?;
+    signal_host(pid).with_context(|| format!("could not signal the host of {id} (pid {pid})"))?;
+    println!("asked {id} to stop its command (SIGUSR1 -> host pid {pid})");
     Ok(())
+}
+
+/// Read the pid the session's host published, refusing a file that is not a live limes.
+fn session_host_pid(dir: &Path) -> Result<i32> {
+    let path = dir.join(crate::agent_host::HOST_PID_FILE);
+    let text = fs::read_to_string(&path).with_context(|| {
+        format!(
+            "no running host for this session ({} is missing; only `limes run` publishes it)",
+            path.display()
+        )
+    })?;
+    let pid: i32 = text.trim().parse().with_context(|| {
+        format!(
+            "{} does not name a process id: {:?}",
+            path.display(),
+            text.trim()
+        )
+    })?;
+    if pid <= 0 {
+        return Err(anyhow!("{} names an invalid pid {pid}", path.display()));
+    }
+    if !host_still_runs(pid) {
+        return Err(anyhow!(
+            "{} names pid {pid}, which is not a running limes host; the file is stale",
+            path.display()
+        ));
+    }
+    Ok(pid)
+}
+
+/// Is `pid` still the limes process that published it?
+///
+/// `kill(pid, 0)` alone is not enough: a crashed run leaves `host.pid` behind and the kernel
+/// reuses pids, so signalling a number without asking who holds it could stop an unrelated
+/// process. `/proc/<pid>/cmdline` is the cheapest proof available and needs no privilege.
+#[cfg(unix)]
+fn host_still_runs(pid: i32) -> bool {
+    // SAFETY: signal 0 has no effect beyond asking the kernel whether the pid exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
+        // No procfs: the liveness check above is all that is available.
+        return true;
+    };
+    let argv0 = raw.split(|b| *b == 0).next().unwrap_or(&[]);
+    let argv0 = String::from_utf8_lossy(argv0);
+    Path::new(argv0.as_ref())
+        .file_name()
+        .map(|name| name.to_string_lossy().contains("limes"))
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn host_still_runs(_pid: i32) -> bool {
+    // The signal path does not exist here; let `signal_host` report it.
+    true
+}
+
+/// Send SIGUSR1 to the host: its listener counts the request and stops the group in flight.
+fn signal_host(pid: i32) -> Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: `kill` with a signal number has no memory-safety preconditions; `pid` was
+        // read from the session's pid file and checked against `/proc`.
+        let rc = unsafe { libc::kill(pid, libc::SIGUSR1) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().into())
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Err(anyhow!(
+            "this platform has no SIGUSR1, so `limes stop` is not available"
+        ))
+    }
 }
 
 /// Split `<id> <text...>`: the id is one argument, the rest is the message (spaces kept).
@@ -431,7 +531,10 @@ fn render_meta(meta: &serde_json::Value) -> Result<String> {
         let Some(text) = shown.get(key).and_then(|v| v.as_str()) else {
             continue;
         };
-        if let Some(seconds) = text.strip_prefix("epoch:").and_then(|s| s.parse::<u64>().ok()) {
+        if let Some(seconds) = text
+            .strip_prefix("epoch:")
+            .and_then(|s| s.parse::<u64>().ok())
+        {
             shown[key] = serde_json::json!(human_time(seconds));
         }
     }
@@ -457,7 +560,9 @@ fn human_time(seconds: u64) -> String {
 }
 
 fn ship(args: &[String]) -> Result<()> {
-    let id = args.first().ok_or_else(|| anyhow!("ship needs a session id"))?;
+    let id = args
+        .first()
+        .ok_or_else(|| anyhow!("ship needs a session id"))?;
     let dir = sessions::session_dir_checked(id)?;
     if !dir.is_dir() {
         return Err(anyhow!("no session {id} at {}", dir.display()));
@@ -572,10 +677,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<
         if path.is_dir() {
             collect(root, &path, out)?;
         } else {
-            let rel = path
-                .strip_prefix(root)?
-                .to_string_lossy()
-                .to_string();
+            let rel = path.strip_prefix(root)?.to_string_lossy().to_string();
             out.push((rel, path));
         }
     }
@@ -594,7 +696,10 @@ async fn doctor() -> Result<()> {
     let component = component_path();
     println!("component: {}", component.display());
     if let Ok(bytes) = fs::read(&component) {
-        println!("  sha256:  {}", crate::agent_host::component_sha256(&component)?);
+        println!(
+            "  sha256:  {}",
+            crate::agent_host::component_sha256(&component)?
+        );
         println!("  bytes:   {}", bytes.len());
         match std::env::var("LIMES_AGENT_SHA256") {
             Ok(pinned) if !pinned.trim().is_empty() => {
@@ -603,7 +708,11 @@ async fn doctor() -> Result<()> {
                 println!(
                     "  pinned:  {} ({})",
                     pinned.trim(),
-                    if matches { "matches" } else { "MISMATCH: a run will refuse to start" }
+                    if matches {
+                        "matches"
+                    } else {
+                        "MISMATCH: a run will refuse to start"
+                    }
                 );
             }
             _ => println!("  pinned:  (none; set LIMES_AGENT_SHA256 to enforce)"),
@@ -612,18 +721,32 @@ async fn doctor() -> Result<()> {
         println!("  (missing)");
     }
     println!("sessions:  {}", sessions::sessions_root().display());
-    println!("processes: {} reaping ({})", crate::reaper::mode(), crate::reaper::child_count());
+    println!(
+        "processes: {} reaping ({})",
+        crate::reaper::mode(),
+        crate::reaper::child_count()
+    );
     println!("commands:  {}", crate::agent_host::command_isolation());
+    println!("local-sandbox: {}", crate::bwrap::doctor_line());
+    println!(
+        "sandbox:   {}",
+        crate::agent_host::sandbox_doctor_line().await
+    );
     println!("sub-agents: off (default; enable a run with --allow-subagents)");
     if crate::agent_host::stale_subagents_env() {
-        println!(
-            "  warning:  LIMES_SUBAGENTS is set but ignored; use the --allow-subagents flag"
-        );
+        println!("  warning:  LIMES_SUBAGENTS is set but ignored; use the --allow-subagents flag");
     }
-    println!("workdir:   {}", std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".into()));
+    println!(
+        "workdir:   {}",
+        std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".into())
+    );
     let rt = runtime(false)?;
     let harnesses = rt.harness_names();
-    println!("harnesses: {} (default: {})", harnesses.join(", "), rt.default_harness());
+    println!(
+        "harnesses: {} (default: {})",
+        harnesses.join(", "),
+        rt.default_harness()
+    );
     println!("protocol:  {}", rt.version().await?);
     if let Ok(client) = crate::llm::Client::from_env() {
         println!(
@@ -654,4 +777,45 @@ async fn doctor() -> Result<()> {
     }
     let _ = std::io::stdout().flush();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("limes-cli-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_session_without_a_pid_file_has_no_running_host() {
+        let dir = tmp("stop-missing");
+        let message = session_host_pid(&dir).unwrap_err().to_string();
+        assert!(message.contains("no running host"), "{message}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pid_file_naming_this_limes_process_is_accepted() {
+        let dir = tmp("stop-live");
+        let pid = std::process::id() as i32;
+        fs::write(
+            dir.join(crate::agent_host::HOST_PID_FILE),
+            format!("{pid}\n"),
+        )
+        .unwrap();
+        assert_eq!(session_host_pid(&dir).unwrap(), pid);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_pid_file_that_is_not_a_pid_is_refused() {
+        let dir = tmp("stop-garbage");
+        fs::write(dir.join(crate::agent_host::HOST_PID_FILE), "not-a-pid\n").unwrap();
+        assert!(session_host_pid(&dir).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
 }

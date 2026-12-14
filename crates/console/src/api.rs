@@ -3,7 +3,8 @@
 //! Reads go through the shared `limes-session` crate, so the console and the CLI parse a
 //! session the same way. The writes here are small and each has one owner:
 //! [`Session::send_human`] (append one line to `human/inbox.jsonl`), [`Session::request_stop`]
-//! (touch `stop`), and — when a launcher is configured — [`crate::launcher::Launcher::start`]
+//! (SIGUSR1 to the pid in `<session>/host.pid`), and — when a launcher is configured —
+//! [`crate::launcher::Launcher::start`]
 //! / [`crate::launcher::Launcher::stop`], which write the console's own
 //! `$LIMES_HOME/launches.jsonl` record. Nothing here writes `meta.json` or `transcript.json`;
 //! those are the runtime's and the model's surfaces respectively (ADR 0006).
@@ -819,10 +820,12 @@ pub async fn send_message(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// `POST /api/sessions/{id}/stop` — touch the `stop` file the running host watches.
+/// `POST /api/sessions/{id}/stop` — ask the running host to stop the command in flight.
 ///
-/// It asks the host to stop the command that is running now; it does not kill a session,
-/// stop a container or decide that a run is over. The host removes the file when it acts.
+/// Reads `<session>/host.pid` and sends SIGUSR1 to that process, which the host turns into
+/// exit 130 for the command that is running now. It does not kill a session, stop a container
+/// or decide that a run is over. Success means the **signal was delivered**: a missing,
+/// malformed or stale pid file is a 409, not an `{"ok": true}` over a file nobody reads.
 pub async fn request_stop(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -831,10 +834,13 @@ pub async fn request_stop(
     ensure_visible(&state, &identity, &id)?;
     let records = launch_records(&state);
     if record_backend(&records, &id).as_deref() == Some("k8s") {
-        // The host reads `stop` from its own session directory; a Pod's is its own volume, so
-        // touching one here would be a no-op that reported success.
+        // A Pod is its own PID namespace: the host's pid inside it cannot be signalled from
+        // here, so soft stop is not available for a Pod at all. Refuse and name the operation
+        // that does work instead of pretending.
         return Err(ApiError::not_implemented(format!(
-            "session {id:?} runs as a Kubernetes Pod: its stop file is inside the Pod. Use              DELETE /api/sessions/{id} to stop the session itself."
+            "session {id:?} runs as a Kubernetes Pod: soft stop needs the host process inside \
+             the Pod's PID namespace, which the console cannot reach. Use \
+             DELETE /api/sessions/{id} to stop the session itself."
         )));
     }
     let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
@@ -846,8 +852,11 @@ pub async fn request_stop(
         &id,
         outcome.is_ok(),
     );
-    outcome
-        .map_err(|error| ApiError::internal(format!("could not touch the stop file: {error}")))?;
+    outcome.map_err(|error| {
+        // No host to signal is the session's state, not this server's failure: 409, with the
+        // session crate's message naming `host.pid` and whether it is missing or stale.
+        ApiError::conflict(format!("could not stop the command in flight: {error:#}"))
+    })?;
     Ok(Json(json!({ "ok": true })))
 }
 

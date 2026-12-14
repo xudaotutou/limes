@@ -7,9 +7,16 @@
 //! be fixed twice. There is one table now, and `Task::kind` carries the difference.
 //!
 //! **Where sub-agents run.** wasmtime refuses to recurse into `run_concurrent`, and the guard
-//! is thread-local, so an agent task cannot be driven from inside a parent's event loop. Agent
-//! tasks go to one driver thread per session tree; shell tasks run on the host's runtime. Both
-//! end up as an ordinary `JoinHandle`, which is what lets cancel be a single code path.
+//! is thread-local, so an agent task cannot be driven from inside a parent's event loop. Every
+//! agent job therefore gets a worker thread of its own, with its own current-thread tokio
+//! runtime; shell tasks run on the host's runtime. Both end up as an ordinary `JoinHandle`,
+//! which is what lets cancel be a single code path.
+//!
+//! One thread per job — rather than one driver thread per session consuming a queue — is what
+//! makes `LIMES_MAX_SUBAGENTS` a *concurrency* bound instead of a queue depth: `spawn_agent`
+//! refuses to register a running agent past the cap, so at most that many workers exist on a
+//! table (and `LIMES_MAX_TASKS` bounds the table as a whole). A session that never starts an
+//! agent task pays for no thread at all, and a worker exits with the job it was started for.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -24,7 +31,7 @@ use wasmtime::Engine;
 
 use crate::agent_host::{run_shell_report, run_subagent, HostState, Inflight};
 
-use crate::agent_host::bindings::limes::agent::tasks as abi;
+use crate::agent_host::bindings::limes::agent::work as abi;
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -84,8 +91,10 @@ struct Entry {
     killed: Arc<AtomicBool>,
     /// This task's own process groups (plus the tree's, for stray detection).
     inflight: Inflight,
+    #[allow(dead_code)] // kept for the ledger/replay view; not read on the hot path
     depth: u32,
     /// Which agent loop runs it; empty for a shell task.
+    #[allow(dead_code)]
     harness: String,
 }
 
@@ -109,10 +118,6 @@ struct AgentJob {
 pub struct Tasks {
     table: Arc<Table>,
     parts: Arc<Parts>,
-    agent_tx: tokio::sync::mpsc::UnboundedSender<AgentJob>,
-    /// The receiver until the driver thread takes it. A session that never spawns an agent
-    /// task must not pay for a thread: the bounded-pool property depends on that.
-    agent_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentJob>>>,
     /// Wakes `wait`ers when a task ends, so waiting is an event rather than a 20 ms poll.
     notify: Arc<tokio::sync::Notify>,
     /// Append-only record of what each task did: `log/tasks/index.jsonl` in the session.
@@ -123,7 +128,6 @@ pub struct Tasks {
 impl Tasks {
     /// A fresh table for one session, seeded with the records of its earlier runs.
     pub fn new(parts: Arc<Parts>, session: PathBuf) -> Arc<Self> {
-        let (agent_tx, agent_rx) = tokio::sync::mpsc::unbounded_channel::<AgentJob>();
         let table = Arc::new(Table {
             next: AtomicU32::new(1),
             entries: Mutex::new(HashMap::new()),
@@ -131,8 +135,6 @@ impl Tasks {
         let tasks = Arc::new(Self {
             table,
             parts,
-            agent_tx,
-            agent_rx: Mutex::new(Some(agent_rx)),
             notify: Arc::new(tokio::sync::Notify::new()),
             ledger: session.join("log/tasks/index.jsonl"),
         });
@@ -230,18 +232,14 @@ impl Tasks {
                 guard.insert(id, entry);
             }
         }
-        self.table.next.store(highest.saturating_add(1).max(1), Ordering::Relaxed);
+        self.table
+            .next
+            .store(highest.saturating_add(1).max(1), Ordering::Relaxed);
     }
 
     /// The session directory the ledger belongs to (`<session>/log/tasks/index.jsonl`).
     fn session_root(&self) -> Option<PathBuf> {
-        Some(
-            self.ledger
-                .parent()?
-                .parent()?
-                .parent()?
-                .to_path_buf(),
-        )
+        Some(self.ledger.parent()?.parent()?.parent()?.to_path_buf())
     }
 
     /// Append one ledger line. Best effort: a task's result must not be lost because the
@@ -290,22 +288,21 @@ impl Tasks {
         self.record(value);
     }
 
-    /// Start the driver thread on first use.
+    /// Give one agent job its own worker thread and current-thread runtime.
     ///
-    /// Creating it per session instead cost a thread per library session and broke the one
-    /// property the async ABI is here for (`many_sessions_share_one_bounded_thread_pool`).
-    fn ensure_driver(self: &Arc<Self>) {
-        let Some(mut rx) = self
-            .agent_rx
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take())
-        else {
-            return; // already running
-        };
-        let driver = self.clone();
+    /// The runtime is built on, and dropped by, this thread: nothing here may be nested in
+    /// another runtime, because wasmtime's `run_concurrent` guard is thread-local and would
+    /// refuse a sub-agent inside its parent's event loop. The thread is detached on purpose —
+    /// it ends when the job does, and a session that starts no agent task starts no worker.
+    ///
+    /// The cap lives in `spawn_agent`, not here: an entry is `Running` from the moment it is
+    /// inserted, so the number of workers that can be alive on this table is already bounded
+    /// by `LIMES_MAX_SUBAGENTS` (and, counting shells, by `LIMES_MAX_TASKS`).
+    fn spawn_worker(self: &Arc<Self>, job: AgentJob) -> Result<(), String> {
+        let id = job.id;
+        let tasks = self.clone();
         let spawned = std::thread::Builder::new()
-            .name("limes-agents".to_string())
+            .name(format!("limes-agent-{id}"))
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -313,18 +310,30 @@ impl Tasks {
                 {
                     Ok(rt) => rt,
                     Err(e) => {
-                        eprintln!("limes: cannot start the agent driver: {e}");
+                        let message = format!("cannot start the agent runtime: {e}");
+                        eprintln!("limes: {message}");
+                        tasks.settle_agent(id, abi::TaskState::Failed(message));
                         return;
                     }
                 };
-                rt.block_on(async move {
-                    while let Some(job) = rx.recv().await {
-                        driver.clone().run_agent(job).await;
-                    }
-                });
+                rt.block_on(tasks.clone().run_agent(job));
             });
-        if let Err(e) = spawned {
-            eprintln!("limes: cannot start the agent driver thread: {e}");
+        match spawned {
+            Ok(_) => Ok(()), // detached: the worker ends when its job does
+            Err(e) => Err(format!("cannot start an agent worker thread: {e}")),
+        }
+    }
+
+    /// Record a terminal state for an agent task and settle its own `meta.json`.
+    ///
+    /// Only the first terminal record wins, so the caller that loses the race stays out of the
+    /// child's record too: it may already say what really happened.
+    fn settle_agent(&self, id: u32, state: abi::TaskState) {
+        // Read the directory before `finish`, which may trim this record out of the table.
+        let session = self.lock().get(&id).and_then(|e| e.session.clone());
+        let won = self.finish(id, state.clone());
+        if let (true, Some(dir)) = (won, session) {
+            record_agent_meta(&dir, &state);
         }
     }
 
@@ -464,10 +473,10 @@ impl Tasks {
         let at = format!("agents/agent-{id}");
         let session = dir.to_string_lossy().to_string();
         // The record exists before the runner does. A cancel can reach this task before the
-        // driver thread has created anything under `dir` — the job may still be sitting in
-        // the queue behind another sub-agent — and a `meta.json` that was never written
-        // cannot be corrected by a cancel that only rewrites an existing one. Writing it
-        // here (synchronously, with the task the person gave the agent) means the record is
+        // worker thread has created anything under `dir` — the task is registered here, a
+        // moment before its worker takes its first step — and a `meta.json` that was never
+        // written cannot be corrected by a cancel that only rewrites an existing one. Writing
+        // it here (synchronously, with the task the person gave the agent) means the record is
         // readable for exactly as long as the handle in the table is.
         let mut meta = crate::sessions::Meta::new(&session, &task);
         meta.harness = Some(harness.clone());
@@ -483,6 +492,7 @@ impl Tasks {
             eprintln!("limes: could not write the sub-agent's meta.json: {e}");
         }
 
+        let inflight = self.parts.inflight.child_of();
         self.lock().insert(
             id,
             Entry {
@@ -492,7 +502,7 @@ impl Tasks {
                 session: Some(dir),
                 handle: None,
                 killed: Arc::new(AtomicBool::new(false)),
-                inflight: self.parts.inflight.child_of(),
+                inflight: inflight.clone(),
                 depth,
                 harness: harness.clone(),
             },
@@ -507,12 +517,13 @@ impl Tasks {
             workdir,
             parent_workdir,
             depth,
-            inflight: self.lock().get(&id).map(|e| e.inflight.clone()).expect("just inserted"),
+            inflight,
         };
-        self.ensure_driver();
-        if self.agent_tx.send(job).is_err() {
-            self.finish(id, abi::TaskState::Failed("the agent driver is not running".to_string()));
-            return Err("the agent driver is not running".to_string());
+        // The job starts here, not behind the other agents on this table: each job gets its
+        // own worker thread, bounded by the same cap that admitted it above.
+        if let Err(e) = self.spawn_worker(job) {
+            self.settle_agent(id, abi::TaskState::Failed(e.clone()));
+            return Err(e);
         }
         Ok(abi::Task {
             id,
@@ -522,7 +533,7 @@ impl Tasks {
         })
     }
 
-    /// Runs on the driver thread.
+    /// Runs on the job's own worker thread, inside its own current-thread runtime.
     async fn run_agent(self: Arc<Self>, job: AgentJob) {
         let resolved = match &job.workdir {
             Some(dir) => {
@@ -590,7 +601,7 @@ impl Tasks {
         let _ = runner.await;
     }
 
-    /// Called by the driver once a runner task exists, so cancel can abort it.
+    /// Called by the worker once a runner task exists, so cancel can abort it.
     ///
     /// The handle is installed later than the entry, so a cancel that arrives in between finds
     /// nothing to abort. In that case the task is already terminal (or marked killed) and the
@@ -599,7 +610,9 @@ impl Tasks {
         let stop_now = {
             let mut guard = self.lock();
             match guard.get_mut(&id) {
-                Some(entry) if !is_terminal(&entry.state) && !entry.killed.load(Ordering::Relaxed) => {
+                Some(entry)
+                    if !is_terminal(&entry.state) && !entry.killed.load(Ordering::Relaxed) =>
+                {
                     entry.handle = Some(handle.clone());
                     false
                 }
@@ -734,8 +747,9 @@ impl Tasks {
         if settled {
             if let Some(dir) = session {
                 // Written synchronously, before this returns. The runner has been aborted,
-                // and a job still queued is aborted by `set_handle` before its first step, so
-                // a cancelled task's record exists and says "cancelled" when cancel returns.
+                // and a worker that has not installed its handle yet is stopped by
+                // `set_handle` before its first step, so a cancelled task's record exists and
+                // says "cancelled" when cancel returns.
                 record_agent_meta(&dir, &abi::TaskState::Cancelled);
             }
         }
@@ -831,7 +845,10 @@ fn state_from_json(value: &serde_json::Value) -> abi::TaskState {
         }),
         Some("cancelled") => abi::TaskState::Cancelled,
         Some("failed") => abi::TaskState::Failed(
-            value["error"].as_str().unwrap_or("the task failed").to_string(),
+            value["error"]
+                .as_str()
+                .unwrap_or("the task failed")
+                .to_string(),
         ),
         _ => abi::TaskState::Running,
     }
@@ -845,8 +862,7 @@ fn state_from_json(value: &serde_json::Value) -> abi::TaskState {
 /// in flight either lands first (and is then overwritten by the terminal write) or sees the
 /// mark and stays out. Without it, an abort that lands between a progress write's check and
 /// its `write_atomic` can leave "running" behind after the only thing running is gone.
-static SETTLED: LazyLock<Mutex<HashSet<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static SETTLED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn settled() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
     SETTLED.lock().unwrap_or_else(|e| e.into_inner())
@@ -886,11 +902,12 @@ pub(crate) fn meta_at(dir: &Path) -> Option<crate::sessions::Meta> {
 /// A sub-agent that is cancelled or dies must not leave its own record saying "running": that
 /// is the file a person reads when they ask what this agent was doing.
 ///
-/// Rewriting is not enough on its own. The quit path can run before the driver thread has
-/// created the sub-agent's directory at all (a cancel of a task still queued behind another
-/// agent), and a resume can replay a ledger entry whose directory an operator removed. In
-/// both cases there is no file to rewrite, so the record has to be created here: "there is
-/// no meta.json for a task that exists" is exactly the state this function exists to prevent.
+/// Rewriting is not enough on its own. The quit path can run before a worker thread has
+/// created the sub-agent's directory at all (a cancel that lands between the spawn and the
+/// worker's first step), and a resume can replay a ledger entry whose directory an operator
+/// removed. In both cases there is no file to rewrite, so the record has to be created here:
+/// "there is no meta.json for a task that exists" is exactly the state this function exists to
+/// prevent.
 fn record_agent_meta(dir: &Path, state: &abi::TaskState) {
     let status = match state {
         abi::TaskState::Cancelled => "cancelled",
@@ -955,7 +972,9 @@ impl Drop for FinishGuard {
         let state = if self.killed.load(Ordering::Relaxed) {
             abi::TaskState::Cancelled
         } else {
-            abi::TaskState::Failed("the task runner stopped before it recorded a result".to_string())
+            abi::TaskState::Failed(
+                "the task runner stopped before it recorded a result".to_string(),
+            )
         };
         if let Some(dir) = &self.session {
             record_agent_meta(dir, &state);

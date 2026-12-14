@@ -153,3 +153,42 @@ The four triggers this ADR recorded — an actual `--network=none` requirement, 
 sandboxes, a microVM platform, an incident from the shared kernel — remain the conditions for
 reopening the container-level question.
 
+
+## Update 2026-12-13: path B was built, then removed in favour of a provider (ADR 0009)
+
+This ADR's history is kept as written; one thing happened to path B after it was recorded.
+The loop-outside design was implemented under [ADR 0009](0009-execution-sandbox-split.md) —
+`crates/sandboxd`, `LIMES_SANDBOX=uds`, `UdsSandbox` and `deploy/compose.sandbox.yaml` — and
+then removed on 2026-12-13 in favour of a provider: the remote executor is now an external
+sandbox platform (OpenSandbox) behind a thin `SandboxProvider`/`SandboxSession` SPI, and the
+in-repo `sandboxd`/UDS transport no longer exists. `LIMES_SANDBOX` is
+`local|auto|opensandbox`; `uds` and `tcp` are startup errors. The local lightweight form is
+bubblewrap (`LIMES_LOCAL_SANDBOX=none|auto|bwrap`).
+
+What that means for this ADR: triggers 2 and 3 fired and ADR 0009 answered them; the trigger
+analysis and the measurements below (the `podman exec` cost, the socket-vs-daemon trade-off)
+remain the record of why path B was designed and what it would have cost. The Phase 1 row in
+"If B is scheduled" is history, not a plan: there is no `sandboxd` binary to build. The
+`Sandbox` seam it promised lives on as the provider SPI.
+
+## Update 2026-12-14: the execution imports are one `work` interface (WIT 0.2.0)
+
+The ADR's decision is about **where** commands run; this update changes only **which interface
+names** carry them. The agent contract was regrouped from seven imports to five:
+`executor` + `tasks` are now `work`, and `config` + `meter` are now `state` (`control`,
+`memory` and `llm` unchanged). The package is `limes:agent@0.2.0`.
+
+- **Pure regrouping, same boundary.** `work` keeps every `executor` and `tasks` method —
+  `execute`, `execute-until`, `execute-many`, `spawn`, `poll`, `wait`, `cancel`, `all` — and
+  every `exec-result`, `command`, `task*` and `harness` record, variant and field. Paths B and
+  C, the local/provider split, and the `Sandbox`/`SandboxProvider` trait behind them are
+  unchanged; only the WIT interface names moved.
+- **Breaking for a component built against `0.1.0`.** An old harness component (it imports
+  `executor`/`tasks`, not `work`) is refused by a `0.2.0` host and must be rebuilt against the
+  new world before it can load. `LIMES_HARNESSES` paths must point at the rebuilt files.
+- **The invariants this ADR's measurements protect are intact.** The model still picks each
+  command's timeout; batching is still the model's request (`execute-many`), not a host
+  heuristic; there is still no host-side compaction of memory; the meter still reports raw
+  numbers; `control` stays a separate import from `memory`; and the delegating model still
+  chooses the harness. The host still decides nothing about the task, and the execution
+  boundary is exactly the one this ADR recorded — regrouped, not widened.

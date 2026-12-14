@@ -15,3 +15,9 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 serde_json = "1"
+
+# `libc` is for one syscall: SIGUSR1 to the pid a host publishes in `<session>/host.pid`.
+# A signal is the human's brake because a model's command can write files in its session but
+# must not be able to forge the stop any more. Unix-only, so the dependency is too.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 780 shell checks + 215 Rust tests + 159 MoonBit tests, all offline
+make check   # 863 shell checks + 302 Rust tests + 159 MoonBit tests, all offline
 make moon-test   # the kernel, UI and gateway MoonBit tests
 ```
 
@@ -40,7 +40,7 @@ sections below say what each suite covers, not how many lines it prints.
   sees `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
 - **The harness set.** The host suite loads a second component
-  (`LIMES_HARNESSES`), proves both loops run in one session with the same seven imports,
+  (`LIMES_HARNESSES`), proves both loops run in one session with the same five imports,
   proves each child's prompt describes the loop it actually runs, that the task ledger records
   which harness ran which subtask, and that a run without the variable offers only its own loop.
   The session records are checked too: the root names `minimal`, each child names its own
@@ -118,6 +118,15 @@ sections below say what each suite covers, not how many lines it prints.
   shared PID namespace and says so, `LIMES_ISOLATE_COMMANDS=0` forces the old behaviour, a
   forced-off command still sees the shared process tree, and the deadline still kills the
   whole group under isolation.
+- **Sandbox and provider checks**: `tests/local_sandbox_tests.sh` covers the bwrap mode — the
+  session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, the
+  `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
+  falling back (`auto`) or failing clearly (`bwrap`). The provider conformance suite
+  (`crates/host/tests/provider_conformance.rs`, run by `make host-test` and CI) drives an
+  in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on` ->
+  interrupt, `execute-many`, background commands with cancel, and cleanup. The removed
+  `sandboxd`/UDS suites and their smoke script are gone with that backend; `LIMES_SANDBOX=uds`
+  and `tcp` are startup errors.
 - **The exec record** (`tests/exec_log_tests.sh`): every command the host starts appends
   one hash-chained line to `<session>/exec.jsonl` (one line per command, the exit code, the
   workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); the

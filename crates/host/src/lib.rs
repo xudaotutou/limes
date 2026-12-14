@@ -4,11 +4,14 @@
 
 pub mod agent_host;
 pub mod budget;
+pub mod bwrap;
 pub mod cli;
 pub mod exec_log;
 pub mod kernel_host;
 pub mod llm;
 pub mod reaper;
+pub mod sandbox;
+pub mod sandbox_opensandbox;
 pub mod sessions;
 pub mod skills;
 pub mod tasks;

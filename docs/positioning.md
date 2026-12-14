@@ -16,7 +16,7 @@ competitor at one layer and a customer at another.
 | **1. the loop as swappable plugins** | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (its agent loop is a mounted Cordis plugin, `@deepseek-ai/dsh-agent-loop`); [Nexus AI Harness](https://pypi.org/project/nexus-ai-harness/) (loop, model, memory, tools, permissions and subagents are all plugins); [SuperQode](https://pypi.org/project/superqode/) (build or select a harness from a `HarnessSpec`) | flexibility: compose, swap, and re-wire the pieces inside one harness | **refuses this**: the loop is a pinned component and there is deliberately no plugin API for it |
 | **2. whole-harness swap** | [Omnigent](https://www.databricks.com/blog/introducing-omnigent-meta-harness-combine-control-and-share-your-agents) (Databricks; one agent definition, swap the harness or model underneath, combine Claude Code/Codex/Cursor/Pi); [AC2 BYOH](https://docs.appliedcompute.com/platform/custom-harnesses) (bring an existing harness to evals and RL, with AC2 choosing tasks and models) | let a person or a training job pick the harness without rewriting the surrounding system | **adjacent and compatible**: the harness is the pinned component; the runtime around it does not change when the brain does |
 | **3. harness evaluation and optimisation** | [@coder/aegis](https://www.npmjs.com/package/@coder/aegis) (A/B skills, prompts, models and harnesses on success, cost and latency); [Warp Factories Benchmarks](https://www.warp.dev/factories/benchmarks/warpbench) (benchmarks on your own tasks, varying model/harness/runner); [AWS Bedrock AgentCore harness](https://aws.amazon.com/blogs/machine-learning/amazon-bedrock-agentcore-harness-is-now-generally-available-go-from-idea-to-production-grade-agent-in-minutes/) (evaluate traces, then generate prompt/tool-description recommendations with online A/B) | measure and tune harnesses; make "which configuration wins" an experiment | **not a competitor**: this is the layer that measures work like Limes's, and Limes's own bench measures the harness rather than the model |
-| **4. sandboxes and durable runtimes** | [E2B](https://e2b.dev), [Daytona](https://www.daytona.io), [Modal](https://modal.com), [Fly.io](https://fly.io) (sandboxes and machines); [Golem](https://golem.cloud) (durable, WASM-based agent runtime with replay and exactly-once execution) | isolation, durability, elastic execution for someone else's agent code | **a customer, not a vendor**: Limes assumes a container boundary and supplies the process/exec/metering contract inside it; it is not a sandbox product and not a durable-execution engine |
+| **4. sandboxes and durable runtimes** | [E2B](https://e2b.dev), [Daytona](https://www.daytona.io), [Modal](https://modal.com), [Fly.io](https://fly.io) (sandboxes and machines); [Golem](https://golem.cloud) (durable, WASM-based agent runtime with replay and exactly-once execution) | isolation, durability, elastic execution for someone else's agent code | **a customer, not a vendor**: Limes assumes a container boundary and supplies the process/exec/metering contract inside it; when execution is split it is a *customer* of a sandbox provider (OpenSandbox today, behind the `SandboxProvider` SPI — [ADR 0009](adr/0009-execution-sandbox-split.md)), not a sandbox product and not a durable-execution engine |
 
 The layers stack. Layer 1 chooses how a harness is built; layer 2 chooses which harness runs;
 layer 3 decides which one is better; layer 4 decides where it runs. Limes is not the
@@ -44,8 +44,8 @@ layers can plug into.
   than claiming this repository is a better terminal agent. Limes is the layer *below*
   that question: which process, which capabilities, whose credential, which record.
 - **Not a scheduler and not a multi-tenant service.** One runtime, one root session per
-  process, one human task per container; the console starts sessions but does not supervise or
-  multiplex them.
+  process, one human task is one agent boundary (optionally plus a sandbox); the console starts
+  sessions but does not supervise or multiplex them.
 
 ## The difference we can defend
 
@@ -54,10 +54,11 @@ invariants fixed.** Stated plainly, the loop's *policy* may change per delegatio
 loop is *allowed* to do may not. The invariants the host enforces regardless of which brain
 is loaded:
 
-1. **A capability whitelist.** Exactly seven typed imports, no WASI: the guest cannot spawn a
+1. **A capability whitelist.** Exactly five typed imports — `work`, `control`, `memory`, `llm`,
+   `state` — and no WASI: the guest cannot spawn a
    process, open a socket or read a file on its own; it can only ask the host, and the host
    makes those requests obey the session (workspace, task lifecycle, limits).
-2. **A budget.** Ceilings for turns, context and spend are set by the host (`config`), so a
+2. **A budget.** Ceilings for turns, context and spend are set by the host (`state`), so a
    different harness does not get a different economic authority.
 3. **The credential outside the sandbox.** The provider key lives in the gateway sidecar, which
    shares only the network namespace with the agent; the model's commands cannot read it, and

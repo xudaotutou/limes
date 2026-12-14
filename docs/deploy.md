@@ -5,7 +5,8 @@ the model loop) and the credential gateway (`limes-llm-gateway`, which holds the
 share a network namespace and nothing else. Several tasks are several pairs — the runtime has
 no scheduler, so a deployment is a loop over pairs, not a service with a queue.
 
-Two deployment manifests ship with the repository, plus an optional NetworkPolicy:
+Two base deployment manifests ship with the repository, plus the provider profiles, the sandbox
+toolchain image and an optional NetworkPolicy:
 
 | file | runs where | verified how |
 |---|---|---|
@@ -13,6 +14,8 @@ Two deployment manifests ship with the repository, plus an optional NetworkPolic
 | [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
 | [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the API key | never committed filled in |
+| [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
+| [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
 `make check` re-checks the manifests against the runtime on every run: the key stays in the
 gateway, the handshake is on both sides, capabilities are dropped everywhere — so they cannot
@@ -22,6 +25,280 @@ or if the `/state` mount disappears from either manifest.
 
 Neither manifest was applied to a real Kubernetes cluster in this environment; the pod
 manifest was exercised through `podman play kube`, which consumes the same Pod spec.
+
+
+## The removed split-executor profile
+
+An earlier build shipped `deploy/compose.sandbox.yaml`, a three-service profile (agent +
+gateway + `sandboxd`) where the agent reached a `sandboxd` daemon over a Unix socket in a
+shared volume. That backend, its image role, its smoke script and its test suites were
+**removed**; `LIMES_SANDBOX=uds` is a startup error. The remote split is the OpenSandbox
+provider below, and the local lightweight form is `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
+([limitations](limitations.md), [ADR 0009](adr/0009-execution-sandbox-split.md)).
+
+`deploy/container/Containerfile.sandbox` remains as the sandbox **toolchain image**
+(`limes-sandbox:dev`): Alpine + bash/coreutils, uid 1000, `/work`, no `limes`, no provider
+key and no service entrypoint — the provider injects its own data plane. Build it with
+`make image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
+
+## OpenSandbox (experimental provider profile)
+
+The split-executor shape in this repository is the provider: the executor is
+[OpenSandbox](https://open-sandbox.ai/), an Apache-2.0 sandbox platform whose
+lifecycle server creates one sandbox container per session and whose injected `execd` daemon
+serves commands, background tasks and file transfer. `limes` calls that API
+(`LIMES_SANDBOX=opensandbox`, `OPENSANDBOX_ENDPOINT`), so isolation, process groups,
+deadlines and cleanup belong to the provider — the thin-client/provider SPI is
+[ADR 0009](adr/0009-execution-sandbox-split.md)'s 2026-12-13b revision; the long-form
+evaluation notes were moved out of the repository (the decision and its status live in the ADR
+and [architecture](architecture.md)).
+
+| file | shape |
+|---|---|
+| [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) | one host: `opensandbox-server` (Docker runtime, mounts the container socket, SQLite store, API key), the `gateway`/`agent` pair, a one-shot `volume-init`, and named volumes for the workspace, the session record and `memory/` |
+| [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | K3s: namespaces, server ConfigMap/Deployment/Service/RBAC, the server-state PVC and the two session-volume PVCs, opt-in NetworkPolicies, the agent-Pod overlay requirements, and a reference `SandboxTemplate` |
+| [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh) | no-key, real-runtime PoC: start the server, create a sandbox with a named volume (or a host directory), `printf OSB-OK`, write/read through the volume, upload/download a file, delete, prove the volume outlives the sandbox, print versions/digests |
+
+The client (`crates/host/src/sandbox_opensandbox.rs`) implements the `pvc`/`_SUBPATH` contract
+below and these profiles wire it up; nothing in this section has been run against a real
+OpenSandbox release from this environment. The PoC script is the gate.
+
+### The volume contract: `host` vs `pvc`
+
+The session's workspace and the `memory/` directory holding `transcript.json` are two optional
+volumes in the create request. Each one has **exactly one** backend, selected by environment:
+
+| mount | sandbox path (`mountPath`; workdir is also `cwd`) | platform volume (`pvc`) | host path backend |
+|---|---|---|---|
+| workspace | `OPENSANDBOX_WORKDIR` | `OPENSANDBOX_WORKDIR_PVC` + optional `OPENSANDBOX_WORKDIR_SUBPATH` | `OPENSANDBOX_WORKDIR_HOST` + optional `_SUBPATH` (legacy: `OPENSANDBOX_WORKDIR` alone) |
+| `memory/` | `OPENSANDBOX_MEMORY` | `OPENSANDBOX_MEMORY_PVC` + optional `OPENSANDBOX_MEMORY_SUBPATH` | `OPENSANDBOX_MEMORY_HOST` + optional `_SUBPATH` (legacy: `OPENSANDBOX_MEMORY_DIR`, same path in and out) |
+
+Rules the client enforces (a bad configuration fails the first command with a message naming
+the variable, not at process start, because the sandbox is created lazily):
+
+- exactly one backend per mount: `_PVC` together with a host path (or the legacy
+  `OPENSANDBOX_MEMORY_DIR`) is a configuration error, as is `_PVC` without its mount path;
+- `OPENSANDBOX_WORKDIR` / `OPENSANDBOX_MEMORY` are always **sandbox** paths: absolute, no
+  `.`/`..` components; the host backend's source path comes from `_HOST` (or the legacy
+  variables), and the mount path stays the sandbox path;
+- `_SUBPATH` is relative, non-empty, without `.`/`..`; the volume names sent to the API are
+  the client's fixed `workdir` and `memory`; a claim/volume name must be a DNS label
+  (lowercase letters, digits, `-`; no `.` or `_` — Compose's default
+  `limes-opensandbox_workdir` is therefore invalid as a claim name);
+- `createIfNotExists` is **false** by default: the operator owns the claim/volume. Set
+  `OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS=true` to let the server create a missing one, with
+  optional hints `OPENSANDBOX_PVC_STORAGE`, `OPENSANDBOX_PVC_STORAGE_CLASS`,
+  `OPENSANDBOX_PVC_ACCESS_MODES`, `OPENSANDBOX_PVC_DELETE_ON_TERMINATION` (sent only on that
+  path; setting them without it is an error);
+- `OPENSANDBOX_WORKDIR_READ_ONLY` / `OPENSANDBOX_MEMORY_READ_ONLY` mount either volume
+  read-only (`memory/` must stay writable for `memory.write`, so that one is for a special
+  case, not the default);
+- the sandbox memory **limit** is `OPENSANDBOX_MEMORY_LIMIT` (default `512Mi`), not
+  `OPENSANDBOX_MEMORY`, which is now the memory mount path; `OPENSANDBOX_CPU` stays the CPU
+  limit.
+
+What `pvc` buys you: a platform-managed volume mounted at the **same absolute path** in the
+agent and in the sandbox, with no host bind mount. On Docker the claim is a named volume; on
+Kubernetes it is a PVC in the server's workload namespace. That is what keeps the workspace
+and shell editing of `$LIMES_TRANSCRIPT` working across a sandbox recreation, and it removes
+the node-local `hostPath` problem the K8s profile previously had.
+
+### One host: the Compose profile (named volumes)
+
+```sh
+make image image-sandbox
+export OPENSANDBOX_API_KEY="$(openssl rand -hex 32)"   # local control-plane key, not a model key
+export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini LIMES_SESSION_ID=s1
+# One volume set per session. The prefix becomes the lifecycle claimName, so it must be a
+# DNS label (default: limes-osb). Change it per session, or `down -v` between sessions.
+export OPENSANDBOX_VOLUME_PREFIX="limes-osb-$LIMES_SESSION_ID"
+docker compose -f deploy/opensandbox/compose.yaml up -d opensandbox-server gateway
+curl -fsS -H "OPEN-SANDBOX-API-KEY: $OPENSANDBOX_API_KEY" http://127.0.0.1:8090/health
+export LIMES_TASK="write hello.txt"
+docker compose -f deploy/opensandbox/compose.yaml up \
+  --abort-on-container-exit --exit-code-from agent
+docker compose -f deploy/opensandbox/compose.yaml down       # named volumes survive
+docker compose -f deploy/opensandbox/compose.yaml down -v    # + delete workdir/memory/state
+```
+
+What the profile creates:
+
+| service / volume | purpose |
+|---|---|
+| `opensandbox-server` | lifecycle API on loopback `127.0.0.1:8090`, Docker socket mounted, SQLite store on `limes-osb-server-state` |
+| `gateway` | the provider key and the usage ledger; not reachable from the sandbox |
+| `volume-init` | one-shot as root: creates `/state/sessions/<id>/memory` and `chown 1000:1000` the named volumes (a fresh volume is root-owned; the agent runs read-only as uid 1000) |
+| `agent` | `LIMES_HOME=/state`, `LIMES_WORKDIR=/work`, `LIMES_TRANSCRIPT=/state/sessions/<id>/memory/transcript.json`; mounts `workdir` at `/work`, `state` at `/state`, `memory` at `/state/sessions/<id>/memory` |
+| `limes-osb-<prefix>-workdir`, `-memory`, `-state` | the volumes the sandbox mounts too; `_WORKDIR_PVC` / `_MEMORY_PVC` name them |
+
+Compose interpolates `${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}` into both the volume names and
+the agent's `OPENSANDBOX_*_PVC`, so they always agree. The names are pinned rather than
+Compose-default because the claim-name pattern rejects `_`. Results live in the named volumes;
+copy them out with a throwaway container, e.g.
+`docker run --rm -v limes-osb-s1-workdir:/w -v "$PWD:/out" alpine cp -a /w/. /out/`.
+
+#### Host-path alternative
+
+The legacy backend still works: one host directory, bind-mounted at the same absolute path in
+the agent, and the server's `[storage] allowed_host_paths` (already `/srv/limes` in the
+profile) allows it. Override the agent:
+
+```yaml
+# /tmp/osb-host-override.yaml
+#   docker compose -f deploy/opensandbox/compose.yaml -f /tmp/osb-host-override.yaml up ...
+services:
+  agent:
+    environment:
+      LIMES_HOME: /srv/limes/state
+      LIMES_WORKDIR: /srv/limes/work
+      LIMES_TRANSCRIPT: /srv/limes/state/sessions/s1/memory/transcript.json
+      # An empty value counts as unset, which switches that mount back to the host backend.
+      OPENSANDBOX_WORKDIR_PVC: ""
+      OPENSANDBOX_WORKDIR: /srv/limes/work
+      OPENSANDBOX_WORKDIR_HOST: /srv/limes/work
+      OPENSANDBOX_MEMORY_PVC: ""
+      OPENSANDBOX_MEMORY: /srv/limes/state/sessions/s1/memory
+      OPENSANDBOX_MEMORY_HOST: /srv/limes/state/sessions/s1/memory
+    volumes:
+      - /srv/limes:/srv/limes
+      - ../../skills:/skills:ro
+      - ../../human:/human:ro
+      - ../mcp:/mcp:ro
+      - session:/session
+```
+
+Create and own the host root first (`sudo mkdir -p /srv/limes/work /srv/limes/state`,
+`chown -R 1000:1000 /srv/limes`; on rootless podman the container's uid 1000 is a subuid on
+the host, so either run the agent with `userns_mode: keep-id` or make the mapped uid the
+owner — verify on the target). Compose implementations differ on whether an override's
+`volumes:` list replaces or appends to the base one, so the override lists every bind mount
+the agent needs; if the implementation appends, the unused named-volume mounts are harmless.
+
+`podman` uses the same files through its Docker-compatible API (`DOCKER_SOCKET` and, if the
+bridge gateway differs, `eip`/`publish_host` in the embedded TOML); Kiri is a Docker Engine API
+runtime and is driven through the `docker` CLI with `DOCKER_CONTEXT`/`docker context use`. The
+`configs: content:` fallback needs a Compose implementation that supports file `content`
+(`docker compose` 2.23+); with an older or `podman-compose` provider, extract the TOML to a
+file and bind-mount it.
+
+### Kubernetes: PVC mode
+
+[`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) is the control
+plane plus storage: it defines `opensandbox-state` (the server's SQLite store) and the two
+shared session claims. It assumes, and says so, that the cluster already has the agent-sandbox
+CRDs/controller (`agents.x-k8s.io/v1beta1`, v0.5.0+; or the BatchSandbox controller if you
+switch `workload_provider`), `RuntimeClass` gVisor/Kata installed on every node, a
+StorageClass, and a NetworkPolicy-enforcing CNI (K3s' default flannel does not enforce it).
+
+The claims and the namespace rule:
+
+| claim | mounted by the sandbox at | mounted by the agent Pod at |
+|---|---|---|
+| `limes-osb-workdir` | `/work` (`subPath: <session-id>`) | `/work` (`subPath: <session-id>`) |
+| `limes-osb-memory` | `/state/sessions/<session-id>/memory` (`subPath: <session-id>`) | the same path, same `subPath` |
+
+A PVC is namespaced, and the lifecycle server creates its sandbox Pods in
+`[kubernetes].namespace` (`opensandbox`). The agent Pod must therefore run in the **same
+namespace** to mount the same claims: apply the agent Pod (`deploy/kubernetes.yaml` merged
+with the overlay below) in that namespace, e.g. `kubectl -n opensandbox apply -f
+your-agent-pod.yaml`, or start console sessions with `LIMES_LAUNCHER_NAMESPACE=opensandbox`.
+The agent Pod also needs the `app.kubernetes.io/name: limes` label the ingress policy selects
+(the console's launcher sets it; add it to a hand-applied Pod). The claims are operator-owned
+(`createIfNotExists=false`), which is why they are in the manifest rather than created by the
+provider.
+
+Required agent-Pod overlay (the manifest does not own the agent Pod; the full snippet is in
+the Kubernetes file's header):
+
+```yaml
+metadata:
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/name: limes
+spec:
+  initContainers:                       # subPath directories, if the kubelet does not create them
+    - name: osb-volume-layout
+      image: busybox:1.36
+      command: ["sh", "-c", "mkdir -p /osb/workdir/<session-id> /osb/memory/<session-id>"]
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false }
+      volumeMounts:
+        - { name: osb-workdir, mountPath: /osb/workdir }
+        - { name: osb-memory, mountPath: /osb/memory }
+  containers:
+    - name: agent
+      env:
+        - { name: LIMES_SANDBOX, value: opensandbox }
+        - { name: OPENSANDBOX_ENDPOINT, value: "http://opensandbox-server.opensandbox-system.svc:8080" }
+        - { name: OPENSANDBOX_WORKDIR, value: /work }
+        - { name: OPENSANDBOX_WORKDIR_PVC, value: limes-osb-workdir }
+        - { name: OPENSANDBOX_WORKDIR_SUBPATH, value: "<session-id>" }
+        - { name: OPENSANDBOX_MEMORY, value: "/state/sessions/<session-id>/memory" }
+        - { name: OPENSANDBOX_MEMORY_PVC, value: limes-osb-memory }
+        - { name: OPENSANDBOX_MEMORY_SUBPATH, value: "<session-id>" }
+        - { name: OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS, value: "false" }
+        # + OPENSANDBOX_API_KEY (from the Secret), OPENSANDBOX_IMAGE, OPENSANDBOX_SECURE_RUNTIME
+      volumeMounts:
+        - { name: osb-workdir, mountPath: /work, subPath: "<session-id>" }
+        - { name: osb-memory, mountPath: "/state/sessions/<session-id>/memory", subPath: "<session-id>" }
+  volumes:
+    - { name: osb-workdir, persistentVolumeClaim: { claimName: limes-osb-workdir } }
+    - { name: osb-memory, persistentVolumeClaim: { claimName: limes-osb-memory } }
+```
+
+`LIMES_WORKDIR=/work` and `LIMES_HOME=/state` stay as they are; only `memory/` is carved out of
+the agent's state volume onto the shared claim. The sandbox create request then carries (the
+client builds it from the environment above):
+
+```json
+"volumes": [
+  {"name": "workdir", "pvc": {"claimName": "limes-osb-workdir", "createIfNotExists": false},
+   "mountPath": "/work", "subPath": "<session-id>"},
+  {"name": "memory", "pvc": {"claimName": "limes-osb-memory", "createIfNotExists": false},
+   "mountPath": "/state/sessions/<session-id>/memory", "subPath": "<session-id>"}
+]
+```
+
+Access mode and subPath: with `ReadWriteOnce` both Pods must land on the node that owns the
+claim (single-node K3s is the easy case); on a multi-node cluster use a `ReadWriteMany`
+StorageClass, or provision a claim per session and pin `podAffinity`. `subPath` directories
+must exist before the mount; the init container above creates them (some kubelets create
+them, some fail the mount — the init container makes it deterministic). Never mount
+`transcript.json` as a single file: `memory.write` is tmp+rename, so the mount is the
+directory.
+
+Known limit: the console's `k8s` launcher does not yet pass the `OPENSANDBOX_*` variables or
+mount `osb-workdir`, so a console-launched session still uses the local executor. The
+hand-applied Pod overlay above is the path this profile supports; making the console a
+provider client is later work. The NetworkPolicies select sandbox Pods by the
+`app.kubernetes.io/component: sandbox` label set in the Sandbox CR template — verify the
+provider carries it to the Pod (`kubectl -n opensandbox get pods --show-labels`); if it does
+not, the policies match nothing and are inert rather than breaking the session.
+
+### What remains to verify on a target machine
+
+This environment has no Docker/podman/K3s, so the following are written down rather than
+measured:
+
+- run [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh) in both volume modes
+  (`OSB_VOLUME=pvc` and `OSB_VOLUME=host`) on Docker, rootless podman and Kiri; it asserts
+  lifecycle, a mounted-volume write/read, execd SSE, the file round-trip, delete, and that the
+  named volume outlives the sandbox, then prints the image digests to pin;
+- the provider's `pvc` backend on the real release: a named volume is mounted at the requested
+  `mountPath`, `createIfNotExists=false` fails clearly on a missing claim, and `subPath` is
+  honored for a named volume (the K8s agent Pod mounts the same `subPath` itself, so the two
+  must agree);
+- the Compose `volume-init`/uid story on rootless podman (named volume ownership) and the
+  server's `eip`/`publish_host` matching the bridge gateway the agent reaches
+  (`172.17.0.1` for Docker, usually `10.88.0.1` for rootless podman);
+- the Kubernetes path end to end: claims bound in `opensandbox`, agent Pod in the same
+  namespace with the overlay, RWX (or single-node RWO), `subPath` directories, label
+  propagation from the Sandbox CR template to the Pods for the NetworkPolicies, and
+  `[secure_runtime]` gVisor/Kata on the node (the M3a go/no-go in ADR 0009);
+- background tasks, cancellation and `stop_on` against execd's real SSE/log-cursor behaviour.
+
+The `deploy/opensandbox/` files were **not** run on a real runtime in this environment: YAML
+and TOML are validated, every assumption above is written in the files, and the PoC script is
+the gate before calling this profile supported.
 
 ## Before the containers: what is in the workspace
 

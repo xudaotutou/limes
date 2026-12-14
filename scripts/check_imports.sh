@@ -28,10 +28,10 @@ else
     "$(wasm-tools component wit "$KERNEL" | sed -n 's/^  export \(.*\);/\1/p' | tr '\n' ' ')"
 fi
 
-# ---- the shipped component: exactly the seven capabilities, no WASI -------------------
+# ---- the shipped component: exactly the five capabilities, no WASI -------------------
 [ -f "$AGENT" ] || { echo "agent component not found: $AGENT" >&2; exit 1; }
 agent_imports=$(wasm-tools component wit "$AGENT" | sed -n 's/^  import \(.*\);$/\1/p')
-expected="limes:agent/executor@0.1.0 limes:agent/control@0.1.0 limes:agent/tasks@0.1.0 limes:agent/memory@0.1.0 limes:agent/llm@0.1.0 limes:agent/config@0.1.0 limes:agent/meter@0.1.0"
+expected="limes:agent/work@0.2.0 limes:agent/control@0.2.0 limes:agent/memory@0.2.0 limes:agent/llm@0.2.0 limes:agent/state@0.2.0"
 if [ "$(printf '%s' "$agent_imports" | tr '\n' ' ' | sed 's/ *$//')" != "$expected" ]; then
   echo "the agent component's imports drifted from its capabilities:" >&2
   printf '%s\n' "$agent_imports" >&2
@@ -42,4 +42,4 @@ if [ "$wasi" -ne 0 ]; then
   echo "the agent component imports WASI ($wasi interfaces); it must not" >&2
   exit 1
 fi
-printf 'agent imports exactly its seven capabilities, no WASI\n'
+printf 'agent imports exactly its five capabilities, no WASI\n'

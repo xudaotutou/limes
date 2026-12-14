@@ -79,6 +79,58 @@ fn merged_fixture(tag: &str) -> (Fixture, Session) {
 }
 
 #[test]
+fn the_canonical_transcript_is_read_from_the_memory_directory_first() {
+    let fixture = Fixture::new("memory-first");
+    fixture.write("demo", "meta.json", r#"{"session":"demo"}"#);
+    fixture.write("demo", "memory/transcript.json", TRANSCRIPT);
+    // A stale legacy file must not win over the canonical copy the model edits.
+    fixture.write("demo", "transcript.json", r#"[{"role":"system","content":"stale"}]"#);
+    let session = Session::open(&fixture.session_dir("demo")).unwrap();
+
+    assert_eq!(
+        session.transcript_path(),
+        session.dir().join("memory").join("transcript.json"),
+        "the canonical path wins when both names exist"
+    );
+    let first = session.timeline(None).into_iter().next().unwrap();
+    assert_eq!(first.kind, EventKind::System);
+    assert_eq!(first.detail, "you are an agent");
+}
+
+#[test]
+fn a_session_that_predates_the_move_is_still_read_through_the_legacy_path() {
+    let (_fixture, session) = merged_fixture("legacy-fallback");
+    assert_eq!(
+        session.transcript_path(),
+        session.dir().join("transcript.json"),
+        "with no memory/ copy, the old name is the transcript"
+    );
+    assert!(
+        !session.timeline(None).is_empty(),
+        "a pre-memory session still reads"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transcript_that_is_a_symlink_is_read_through() {
+    let fixture = Fixture::new("symlink");
+    fixture.write("demo", "memory/transcript.json", TRANSCRIPT);
+    let legacy = fixture.session_dir("demo").join("transcript.json");
+    std::os::unix::fs::symlink("memory/transcript.json", &legacy).unwrap();
+    let session = Session::open(&fixture.session_dir("demo")).unwrap();
+
+    assert!(session.transcript_path().is_file());
+    assert_eq!(
+        std::fs::read_to_string(&legacy).unwrap(),
+        TRANSCRIPT,
+        "an older reader opening transcript.json follows the link"
+    );
+    let first = session.timeline(None).into_iter().next().unwrap();
+    assert_eq!(first.detail, "you are an agent");
+}
+
+#[test]
 fn meta_takes_defaults_for_missing_or_malformed_fields() {
     let _lock = env_lock();
     let fixture = Fixture::new("meta");
@@ -298,18 +350,162 @@ fn send_human_follows_limes_human_dir_like_the_host_does() {
     }
 }
 
+/// A stand-in host process: `/bin/sleep` copied under the name `limes`, so the crate's
+/// `/proc/<pid>/cmdline` check accepts it as a limes process. SIGUSR1's default action
+/// terminates it, so the child dying is proof the signal was delivered.
+#[cfg(unix)]
+struct DummyHost {
+    child: std::process::Child,
+}
+
+#[cfg(unix)]
+impl DummyHost {
+    fn spawn(fixture: &Fixture) -> Self {
+        let dir = fixture.home().join("dummy-host");
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("limes");
+        std::fs::copy("/bin/sleep", &exe).expect("copy /bin/sleep to a process named limes");
+        let child = std::process::Command::new(&exe)
+            .arg("60")
+            .spawn()
+            .expect("spawn the dummy limes host");
+        wait_until_named_limes(child.id());
+        Self { child }
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Wait for the signal to land; `None` means it never arrived.
+    fn wait_for_signal(&mut self) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match self.child.try_wait().expect("try_wait the dummy host") {
+                Some(status) => return Some(status),
+                None if std::time::Instant::now() >= deadline => return None,
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+    }
+}
+
+/// Wait until the kernel shows the child as a `limes` process.
+///
+/// A real host publishes its own pid long after `execve`, but a test child is spawned and
+/// inspected immediately: between `fork` and `execve`, `/proc/<pid>/cmdline` is empty, and the
+/// crate's pid-reuse check correctly refuses a process it cannot identify. Waiting for the
+/// name makes the fixture a host rather than a race.
+#[cfg(unix)]
+fn wait_until_named_limes(pid: u32) {
+    if !Path::new("/proc/self/cmdline").exists() {
+        // No procfs: the crate falls back to plain liveness, so there is nothing to wait for.
+        return;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let argv0 = raw.split(|byte| *byte == 0).next().unwrap_or(&[]);
+        let argv0 = String::from_utf8_lossy(argv0);
+        if Path::new(argv0.as_ref())
+            .file_name()
+            .map(|name| name.to_string_lossy().contains("limes"))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dummy host never appeared as a limes process"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DummyHost {
+    fn drop(&mut self) {
+        // A test that panicked before the signal arrived must not leave a process behind.
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
 #[test]
-fn request_stop_touches_the_stop_file_without_rewriting_the_transcript() {
-    let fixture = Fixture::new("stop");
+fn request_stop_without_a_host_pid_is_an_error_and_writes_nothing() {
+    let fixture = Fixture::new("stop-missing");
     fixture.write("demo", "meta.json", r#"{"session":"demo"}"#);
     fixture.write("demo", "transcript.json", "ORIGINAL TRANSCRIPT");
     let dir = fixture.session_dir("demo");
     let session = Session::open(&dir).unwrap();
 
+    let error = session.request_stop().unwrap_err().to_string();
+    assert!(error.contains("no running host"), "{error}");
+    assert!(
+        error.contains("host.pid"),
+        "the error names the file it read: {error}"
+    );
+
+    // Nothing was signalled, nothing was written: no stop file (gone for good), and the
+    // transcript is the model's, untouched.
+    assert!(!dir.join("stop").exists(), "there is no stop file any more");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("transcript.json")).unwrap(),
+        "ORIGINAL TRANSCRIPT"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn request_stop_refuses_a_malformed_or_stale_pid() {
+    let fixture = Fixture::new("stop-stale");
+    fixture.write("demo", "meta.json", r#"{"session":"demo"}"#);
+    fixture.write("demo", "transcript.json", "ORIGINAL TRANSCRIPT");
+    let dir = fixture.session_dir("demo");
+    let session = Session::open(&dir).unwrap();
+
+    // Not a pid at all.
+    std::fs::write(dir.join("host.pid"), "not-a-pid\n").unwrap();
+    let error = session.request_stop().unwrap_err().to_string();
+    assert!(error.contains("does not name a process id"), "{error}");
+
+    // A pid no process can hold: liveness fails before any signal is sent. A crashed run
+    // leaves the file behind, so refusing it is what keeps a reused pid safe.
+    std::fs::write(dir.join("host.pid"), "2147483647\n").unwrap();
+    let error = session.request_stop().unwrap_err().to_string();
+    assert!(error.contains("stale"), "{error}");
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("transcript.json")).unwrap(),
+        "ORIGINAL TRANSCRIPT"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn request_stop_signals_a_live_limes_process_and_leaves_the_transcript_alone() {
+    let fixture = Fixture::new("stop-live");
+    fixture.write("demo", "meta.json", r#"{"session":"demo"}"#);
+    fixture.write("demo", "transcript.json", "ORIGINAL TRANSCRIPT");
+    let dir = fixture.session_dir("demo");
+    let session = Session::open(&dir).unwrap();
+
+    let mut host = DummyHost::spawn(&fixture);
+    std::fs::write(dir.join("host.pid"), format!("{}\n", host.pid())).unwrap();
+
     session.request_stop().unwrap();
-    assert!(dir.join("stop").exists(), "the host watches for this file");
-    session.request_stop().unwrap();
-    assert!(dir.join("stop").exists());
+    let status = host
+        .wait_for_signal()
+        .expect("the SIGUSR1 must reach the dummy host");
+    assert!(
+        status.code().is_none(),
+        "the host dies from the signal rather than exiting: {status:?}"
+    );
+
+    assert!(!dir.join("stop").exists(), "there is no stop file any more");
     assert_eq!(
         std::fs::read_to_string(dir.join("transcript.json")).unwrap(),
         "ORIGINAL TRANSCRIPT"

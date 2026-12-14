@@ -25,7 +25,17 @@ LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
 # build needs it too.
 # bash is a runtime dependency: the host executes model commands with `bash -lc`.
 # curl and jq are not needed (the host has ureq and serde_json).
-RUN apk add --no-cache bash ca-certificates \
+#
+# bubblewrap is the optional lightweight local sandbox (`LIMES_LOCAL_SANDBOX=bwrap`): the
+# host wraps each command in `bwrap`, which narrows the filesystem view to the workdir and
+# `$LIMES_TRANSCRIPT` and, opt-in, puts the command in its own network namespace. It is
+# about 72 KB installed (APKINDEX, Alpine v3.20), has no daemon, and is only executed when
+# that mode is selected, so it belongs in the one image rather than a second one. nsjail is
+# deliberately absent: no distribution package, a build to maintain, and remote providers
+# remain the strong isolation
+# (the local-sandbox design notes are out of tree). Alpine v3.20 carries
+# bubblewrap 0.10.0-r0 in main.
+RUN apk add --no-cache bash ca-certificates bubblewrap \
     && adduser -D -u 1000 limes \
     && mkdir -p /work /state /opt/limes && chown limes /work /state
 

@@ -36,9 +36,9 @@ pub const CONSOLE_AUDIT_FILE: &str = "console-audit.jsonl";
 pub const ACTION_LAUNCH: &str = "launch";
 
 /// A stop was requested: either `DELETE /api/sessions/{id}` (containers/Pod) or
-/// `POST /api/sessions/{id}/stop` (the host's soft stop file). Both are "stop" because both
-/// are the same intent from a person; the endpoint that carried it is in the request log, not
-/// needed in the audit row.
+/// `POST /api/sessions/{id}/stop` (SIGUSR1 to the host named by `<session>/host.pid`). Both
+/// are "stop" because both are the same intent from a person; the endpoint that carried it is
+/// in the request log, not needed in the audit row.
 pub const ACTION_STOP: &str = "stop";
 
 /// A human message was appended to a session's inbox.

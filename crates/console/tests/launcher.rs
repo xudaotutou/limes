@@ -1360,7 +1360,7 @@ fn a_launched_session_has_its_human_channel_outside_the_session_directory() {
     );
 }
 
-/// A Pod's human channel and stop file are inside the Pod, so pretending to write them on
+/// A Pod's human channel and soft stop are inside the Pod, so pretending to reach them on
 /// this host would report success and reach nobody.
 #[test]
 fn k8s_messages_and_stop_are_refused_with_the_reason() {

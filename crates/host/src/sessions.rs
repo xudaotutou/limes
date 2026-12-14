@@ -261,7 +261,12 @@ impl SessionLock {
             .write(true)
             .truncate(false)
             .open(&path)?;
-        let rc = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&file), libc::LOCK_EX | libc::LOCK_NB) };
+        let rc = unsafe {
+            libc::flock(
+                std::os::unix::io::AsRawFd::as_raw_fd(&file),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
         if rc != 0 {
             return Err(anyhow!(
                 "session {id} is already open in another limes process ({})",

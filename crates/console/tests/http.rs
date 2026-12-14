@@ -7,6 +7,8 @@
 
 mod common;
 
+#[cfg(unix)]
+use common::DummyHost;
 use common::{post, post_json, request, Fixture, TestServer, TOKEN};
 use serde_json::json;
 
@@ -452,25 +454,89 @@ fn malformed_messages_are_refused_before_any_write() {
     assert!(!inbox.exists());
 }
 
+/// The console's soft stop is a signal to the host the session published, and success means
+/// it was delivered — not that a `stop` file nobody reads was created.
+#[cfg(unix)]
 #[test]
-fn stop_touches_the_stop_file_and_nothing_else() {
+fn stop_signals_the_pid_in_host_pid_and_nothing_else() {
     let fixture = Fixture::new("stop");
     fixture.write_session("demo", "");
     let server = TestServer::start(&fixture);
+    let mut host = DummyHost::spawn(fixture.home());
+    fixture.write("demo", "host.pid", &format!("{}\n", host.pid()));
 
     let response = post(server.addr, "/api/sessions/demo/stop", Some(TOKEN));
-    assert_eq!(response.status, 200);
+    assert_eq!(response.status, 200, "body: {}", response.body);
     assert_eq!(response.json(), json!({ "ok": true }));
 
-    let stop = fixture.session_dir("demo").join("stop");
-    assert!(stop.is_file(), "the host watches for this file");
-    // Touching twice is allowed: the host removes the file when it acts on it.
-    assert_eq!(
-        post(server.addr, "/api/sessions/demo/stop", Some(TOKEN)).status,
-        200
+    let status = host
+        .wait_for_signal()
+        .expect("the console's stop must deliver SIGUSR1 to the host pid");
+    assert!(
+        status.code().is_none(),
+        "the host dies from the signal rather than exiting: {status:?}"
+    );
+
+    // The old writable brake is gone: writing `stop` is not the stop path any more.
+    assert!(
+        !fixture.session_dir("demo").join("stop").exists(),
+        "the console must not create a stop file"
     );
 
     // The transcript is the model's working memory; a stop request does not edit it.
+    assert!(
+        std::fs::read_to_string(fixture.session_dir("demo").join("transcript.json"))
+            .unwrap()
+            .contains("you are an agent")
+    );
+
+    // With the host gone the pid file is stale; the console reports that instead of success.
+    let response = post(server.addr, "/api/sessions/demo/stop", Some(TOKEN));
+    assert_eq!(response.status, 409, "body: {}", response.body);
+    let error = response.json()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        error.contains("stale"),
+        "the refusal says the pid is stale: {error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_without_a_running_host_is_a_conflict_and_writes_nothing() {
+    let fixture = Fixture::new("stop-no-host");
+    fixture.write_session("demo", "");
+    let server = TestServer::start(&fixture);
+
+    // No `host.pid`: nothing is running, so there is no brake to pull.
+    let response = post(server.addr, "/api/sessions/demo/stop", Some(TOKEN));
+    assert_eq!(response.status, 409, "body: {}", response.body);
+    let error = response.json()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        error.contains("no running host") && error.contains("host.pid"),
+        "the refusal names the missing file: {error}"
+    );
+
+    // A file that is not a pid is refused the same way, not signalled.
+    fixture.write("demo", "host.pid", "not-a-pid\n");
+    let response = post(server.addr, "/api/sessions/demo/stop", Some(TOKEN));
+    assert_eq!(response.status, 409, "body: {}", response.body);
+    let error = response.json()["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        error.contains("does not name a process id"),
+        "the refusal says what is wrong with the file: {error}"
+    );
+
+    // Neither attempt wrote anything into the session.
+    assert!(!fixture.session_dir("demo").join("stop").exists());
     assert!(
         std::fs::read_to_string(fixture.session_dir("demo").join("transcript.json"))
             .unwrap()

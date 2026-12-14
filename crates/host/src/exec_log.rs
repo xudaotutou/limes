@@ -29,8 +29,6 @@ use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use crate::sessions;
-
 /// The first `prev` in a chain: sixty-four zeros.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -172,7 +170,10 @@ fn last_line(path: &Path) -> Option<(String, u64)> {
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let hash = value.get("hash")?.as_str()?.to_string();
-    let seq = value.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let seq = value
+        .get("seq")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if hash.len() == 64 {
         Some((hash, seq))
     } else {
@@ -321,7 +322,10 @@ mod tests {
             let log = ExecLog::open(path.clone());
             log.record(&entry("after the restart", 0, 6));
         }
-        assert!(verify(&path).is_ok(), "the chain must continue, not restart");
+        assert!(
+            verify(&path).is_ok(),
+            "the chain must continue, not restart"
+        );
         let text = fs::read_to_string(&path).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();

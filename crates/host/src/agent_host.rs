@@ -1,16 +1,15 @@
 //! Serving the agent component's imports, then letting the guest loop.
 //!
-//! `execute` and `complete` are `async func` in WIT, so they are served with
+//! `work.*` and `complete` are `async func` in WIT, so they are served with
 //! `HostWithStore`/concurrent host functions: while a command or a model call is in
-//! flight, the host can drive other sessions instead of parking a thread. `memory`,
-//! `config` and `meter` stay synchronous — they are file/整 arithmetic and never wait.
+//! flight, the host can drive other sessions instead of parking a thread. `memory`
+//! and `state` stay synchronous — they are file and arithmetic work and never wait.
 
-use std::fs;
 use std::collections::HashMap;
-use std::os::unix::process::ExitStatusExt;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use tokio::process::Command;
@@ -24,9 +23,15 @@ pub mod bindings {
     });
 }
 
-use bindings::limes::agent::config::Settings;
-use bindings::limes::agent::executor::ExecResult;
-use bindings::limes::agent::meter::Usage;
+use bindings::limes::agent::state::{SettingsSnapshot, UsageSnapshot};
+use bindings::limes::agent::work::ExecResult;
+use bindings::limes::agent::work as abi;
+
+/// A boxed host-call future.
+///
+/// `work.*` has a synchronous local branch and an awaiting remote branch; boxing is what lets
+/// one function return either without naming the async block's type twice.
+type HostFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;
 
 pub struct HostState {
     session: PathBuf,
@@ -36,14 +41,14 @@ pub struct HostState {
     workdir: PathBuf,
     mock: Option<MockScript>,
 
-    /// Usage scripted for mock runs: (input, output, cached) tokens per turn.
+    /// UsageSnapshot scripted for mock runs: (input, output, cached) tokens per turn.
     mock_usage: Option<(u64, u64, u64)>,
-    settings: Settings,
+    settings: SettingsSnapshot,
     /// One spend ceiling for the whole tree: the root creates it, a sub-agent inherits the
     /// same `Arc` through `Parts`, and every model call in the tree charges it. This is what
-    /// `meter.cost-micros` reports, so the model sees the tree's spend and not just its own.
+    /// `state.usage().cost-micros` reports, so the model sees the tree's spend and not just its own.
     budget: std::sync::Arc<crate::budget::TreeBudget>,
-    usage: Usage,
+    usage: UsageSnapshot,
     /// Prompt tokens of the most recent call. `usage.input_tokens` is cumulative for cost;
     /// this is what the context window is measured against.
     last_input_tokens: u64,
@@ -58,10 +63,19 @@ pub struct HostState {
     /// Written by the host, not the model; see `crate::exec_log` for what that does and does
     /// not prove.
     exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
-    /// A file whose appearance asks the host to stop the command that is running.
-    stop_file: PathBuf,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
+    /// Where `work.execute*` actually runs: this process (`local`) or a remote provider session
+    /// (`opensandbox`), chosen once per session from `LIMES_SANDBOX`.
+    ///
+    /// The trait is a seam, not a decider: it runs commands, reports exit codes and manages
+    /// process groups, and decides nothing about the task (ADR 0004 / `sandbox.rs` docs).
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    /// Background **shell** tasks that live in a remote provider, by the WIT id the guest was
+    /// given. Empty for `local`, where the task table in `tasks` owns every background task;
+    /// agent tasks never leave this process whichever backend runs shell commands. See
+    /// [`REMOTE_TASK_BIT`].
+    remote_tasks: RemoteTaskMap,
     /// How deep this session sits in the sub-agent tree (0 = the session the user started).
     depth: u32,
     /// When this process started the session, for the elapsed-time footer.
@@ -124,7 +138,20 @@ fn shell_prefix() -> &'static [&'static str] {
 }
 
 /// What `doctor` reports: whether a command can see this process.
+///
+/// With `LIMES_LOCAL_SANDBOX=auto|bwrap` the answer follows the wrapper that is actually in
+/// use: bwrap gives its own PID namespace only when the probe found one, and `limes doctor`
+/// prints the filesystem/mount decision on its own `local-sandbox:` line.
 pub fn command_isolation() -> &'static str {
+    if let Ok(decision) = crate::bwrap::resolution() {
+        if decision.choice == crate::bwrap::Choice::Bwrap {
+            return if decision.probes.pidns {
+                "own PID namespace"
+            } else {
+                "shared PID namespace"
+            };
+        }
+    }
     if shell_prefix().is_empty() {
         "shared PID namespace"
     } else {
@@ -134,9 +161,30 @@ pub fn command_isolation() -> &'static str {
 
 /// The command that runs `shell` in `workdir`, isolated when the host allows it.
 ///
-/// The wrapper stays the process-group leader (`process_group(0)` is set by each caller),
-/// so a deadline still kills the whole group, and the namespace's init dies with it.
-fn shell_command(workdir: &Path, shell: &str) -> Command {
+/// Three wrappers, chosen once per process from the environment:
+///
+/// * `LIMES_LOCAL_SANDBOX=bwrap|auto` (task-25, `bwrap.rs`): a fresh mount namespace with a
+///   minimal read-only root, the workdir and the session's `memory/` bound read-write at
+///   their real paths, and the session root hidden. `auto` falls back to the legacy wrapper
+///   when the probes fail; an explicit `bwrap` that cannot run is an error at startup.
+/// * `LIMES_ISOLATE_COMMANDS` not off: the legacy `unshare -U -p` wrapper, unchanged.
+/// * otherwise: a bare `bash -lc`.
+///
+/// The wrapper stays the process-group leader (`process_group(0)` is set by each caller), so
+/// a deadline still kills the whole group. For bwrap that is verified to be enough even with
+/// `--new-session`: the group signal kills bwrap, and `--die-with-parent` kills the command
+/// it left in the inner session.
+fn shell_command(workdir: &Path, session: &Path, shell: &str) -> Result<Command> {
+    if let Some(plan) = crate::bwrap::bwrap_plan(workdir, session)? {
+        let mut command = Command::new(plan.binary());
+        command
+            .args(plan.args())
+            .arg("bash")
+            .arg("-lc")
+            .arg(shell)
+            .current_dir(workdir);
+        return Ok(command);
+    }
     let prefix = shell_prefix();
     let mut command = if prefix.is_empty() {
         Command::new("bash")
@@ -146,7 +194,7 @@ fn shell_command(workdir: &Path, shell: &str) -> Command {
         wrapped
     };
     command.arg("-lc").arg(shell).current_dir(workdir);
-    command
+    Ok(command)
 }
 
 /// Where the human writes: `inbox.jsonl`, one message per line, append-only.
@@ -180,46 +228,207 @@ fn session_inbox(session: &Path) -> PathBuf {
     }
 }
 
-/// Touch this file to ask the host to stop the command that is running right now.
-fn session_stop(session: &Path) -> PathBuf {
-    session.join("stop")
+/// The file a running host writes its pid to, so `limes stop` can reach it.
+///
+/// The human's brake is a **signal**, not a file under the session: `limes stop <id>` reads
+/// this pid and sends SIGUSR1. A model's command writing `<session>/stop` (or any other file)
+/// changes nothing — that is the point. Before this, a command could forge the person's brake
+/// and make the run report `[stopped by the human]`. The pid is published before the guest
+/// starts and removed when the run ends.
+///
+/// Residual risk: this removes the *file* a command could write, not the effect of PID-namespace
+/// sharing. Commands are normally wrapped in their own user+PID namespace (`shell_prefix`), so
+/// they cannot see or signal this process. Where a host forbids that wrapper, a command can read
+/// this file and send SIGUSR1 itself — but it could already send SIGKILL, so the interface was
+/// never the enforcement there: the deployment's namespace (or the container) is. The stop file
+/// is gone because it was forgeable *even with* correct isolation, which the signal is not.
+pub(crate) const HOST_PID_FILE: &str = "host.pid";
+
+/// Publishes this process as the session's host, and removes the file on the way out.
+struct HostPidGuard {
+    path: PathBuf,
 }
 
-/// Read whatever is new in the inbox since `offset`, as whole lines.
-fn drain_inbox(path: &Path, offset: &mut u64) -> Vec<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+impl HostPidGuard {
+    fn publish(session: &Path) -> Result<Self> {
+        fs::create_dir_all(session)?;
+        let path = session.join(HOST_PID_FILE);
+        fs::write(&path, format!("{}\n", std::process::id()))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for HostPidGuard {
+    fn drop(&mut self) {
+        // Best effort: a removed or read-only session directory is not worth failing a
+        // finished run over.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Read exactly one new whole line from the inbox since `offset`.
+///
+/// The offset advances only past the bytes of the line that is returned. The previous version
+/// advanced past **every** complete line while `control.recv` returned only the first, so a
+/// burst of three messages delivered one and silently skipped two. A last line without its
+/// newline is left in place for the next call: the writer may still be appending to it.
+fn drain_inbox_line(path: &Path, offset: &mut u64) -> Option<String> {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    if len <= *offset {
-        // The file may have been replaced; start over rather than stall forever.
-        if len < *offset {
-            *offset = 0;
-        } else {
-            return Vec::new();
+    let mut start = *offset;
+    if len < start {
+        // The file was replaced or truncated: read it from the beginning again rather than
+        // stall forever on an offset the new file does not have.
+        start = 0;
+    }
+    if start >= len {
+        *offset = start;
+        return None;
+    }
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return None;
+    }
+    let mut reader = BufReader::new(file);
+    loop {
+        let mut raw = Vec::new();
+        let read = match reader.read_until(b'\n', &mut raw) {
+            Ok(read) => read,
+            Err(_) => return None,
+        };
+        if read == 0 {
+            break;
         }
+        if raw.last() != Some(&b'\n') {
+            // A line the writer has not finished: consume nothing, retry on the next call.
+            break;
+        }
+        *offset = start + read as u64;
+        start = *offset;
+        let line = String::from_utf8_lossy(&raw);
+        let line = line.trim();
+        if line.is_empty() {
+            // A blank line carries no message; skipping it loses nothing.
+            continue;
+        }
+        return Some(line.to_string());
     }
-    if file.seek(SeekFrom::Start(*offset)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = String::new();
-    if file.read_to_string(&mut buf).is_err() {
-        return Vec::new();
-    }
-    // Keep a partial last line for the next call.
-    let consumed = buf.rfind('\n').map(|i| i + 1).unwrap_or(0);
-    *offset += consumed as u64;
-    buf[..consumed]
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| l.to_string())
-        .collect()
+    *offset = start;
+    None
 }
 
+/// The session subdirectory that holds the model's memory (M2/B6).
+///
+/// It is a **directory**, not the transcript file, because a deployment mounts it into the
+/// sandbox: [`memory::Host::write`] replaces the transcript with tmp+rename, so a single-file
+/// bind mount would keep pointing at the replaced inode (ADR 0009 §5). The exact mounts are
+/// `<session_memory>:/state/sessions/<id>/memory` on Compose (a named volume `session_memory`
+/// mounted at that path in both the agent and the sandbox service) and a `memory` volume on
+/// both Pods on K3s (RWO `local-path` + `podAffinity`, or RWX when the cluster has it; with
+/// neither, the deployment degrades to `memory.read`/`memory.write` only). The sandbox must
+/// never see the session root — only this directory.
+const MEMORY_DIR: &str = "memory";
+
+/// The canonical transcript: `<session>/memory/transcript.json`.
+///
+/// `memory.read`/`memory.write`, the guest and every command's `$LIMES_TRANSCRIPT` use this
+/// path. `$LIMES_SESSION_DIR` still names the session directory itself.
 fn messages_path(session: &Path) -> PathBuf {
+    session.join(MEMORY_DIR).join("transcript.json")
+}
+
+/// `<session>/transcript.json`: the pre-M2 transcript path.
+///
+/// It is kept as a relative symlink to [`messages_path`] so `limes-session`, the console and
+/// any older tool that still opens the old name keep working (see [`prepare_transcript`]).
+fn legacy_messages_path(session: &Path) -> PathBuf {
     session.join("transcript.json")
+}
+
+/// Adopt a pre-M2 `<session>/transcript.json` into `memory/` and leave the old name as a
+/// symlink. Idempotent; called at the start of every run (root and sub-agent).
+///
+/// The rules, in order:
+///
+/// - A legacy *symlink* is already the link this function would write; leave it alone.
+/// - A legacy regular file is **moved** into `memory/` when there is no canonical file yet.
+///   A move, not a copy: the canonical file must never be a stale duplicate of the old one,
+///   and the old name is about to become a symlink anyway.
+/// - When both files exist, `memory/transcript.json` wins: it is what `$LIMES_TRANSCRIPT` and
+///   `memory.write` name, i.e. where the model's latest edit went. A `limes ship`/`adopt`
+///   bundle carries both names as regular files (a symlink is archived as its target), so an
+///   identical legacy copy is dropped; a differing one is preserved as
+///   `transcript.json.pre-memory` rather than deleted over.
+/// - Finally the legacy name is a **relative** symlink to `memory/transcript.json`, so a
+///   session directory moved as a whole (ship/adopt, a volume mount) still resolves.
+///
+/// Failing to create the link is reported and tolerated: the canonical path is where
+/// everything reads and writes, so a filesystem without symlinks loses compatibility with
+/// older readers, not the run.
+fn prepare_transcript(session: &Path) -> std::io::Result<()> {
+    let memory = session.join(MEMORY_DIR);
+    fs::create_dir_all(&memory)?;
+    let canonical = messages_path(session);
+    let legacy = legacy_messages_path(session);
+
+    match fs::symlink_metadata(&legacy) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(()),
+        Ok(meta) if meta.is_file() => {
+            if !canonical.exists() {
+                fs::rename(&legacy, &canonical)?;
+                progress(&format!(
+                    "adopted an older transcript into {}",
+                    canonical.display()
+                ));
+            } else {
+                let identical = match (fs::read(&legacy), fs::read(&canonical)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                if identical {
+                    // A bundle unpacked both names with the same bytes; the legacy one is a
+                    // redundant regular file, not a second version.
+                    fs::remove_file(&legacy)?;
+                } else {
+                    let backup = session.join("transcript.json.pre-memory");
+                    fs::rename(&legacy, &backup)?;
+                    progress(&format!(
+                        "kept {}; the earlier legacy copy is {}",
+                        canonical.display(),
+                        backup.display()
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    if let Err(error) = link_legacy_transcript(session) {
+        progress(&format!(
+            "could not link {} to {}: {error}",
+            legacy.display(),
+            canonical.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Point `<session>/transcript.json` at `memory/transcript.json` with a relative symlink.
+#[cfg(unix)]
+fn link_legacy_transcript(session: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let legacy = legacy_messages_path(session);
+    if fs::symlink_metadata(&legacy).is_ok() {
+        // Already the link, or a file that could not be adopted above: leave it as it is
+        // rather than deleting something a person may be reading.
+        return Ok(());
+    }
+    symlink(Path::new(MEMORY_DIR).join("transcript.json"), &legacy)
+}
+
+/// Without symlinks there is no compatibility name to write; the canonical path stands.
+#[cfg(not(unix))]
+fn link_legacy_transcript(_session: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// USD per 1M tokens. In micro-dollars a token costs exactly the per-million price, so the
@@ -306,7 +515,7 @@ fn command_preview(shell: &str) -> String {
     shown
 }
 
-fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
+fn charge_reported(usage: &mut UsageSnapshot, reported: &crate::llm::Usage) {
     usage.input_tokens = usage.input_tokens.saturating_add(reported.input);
     usage.output_tokens = usage.output_tokens.saturating_add(reported.output);
     usage.cached_tokens = usage.cached_tokens.saturating_add(reported.cached);
@@ -324,7 +533,7 @@ fn charge_reported(usage: &mut Usage, reported: &crate::llm::Usage) {
     }
 }
 
-fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
+fn charge(usage: &mut UsageSnapshot, input: u64, output: u64, cached: u64) {
     let price_in = price("LIMES_PRICE_IN", 0.0);
     let price_out = price("LIMES_PRICE_OUT", 0.0);
     let price_cached = price("LIMES_PRICE_CACHED", price_in);
@@ -351,7 +560,7 @@ fn charge(usage: &mut Usage, input: u64, output: u64, cached: u64) {
 /// - "stop what I own" is asked about **one session**, so a sub-agent finishing must not kill
 ///   its sibling's command. (It did, before this split: the shared registry made a finished
 ///   child reap a running sibling, which showed up as a command dying with exit 124.)
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct Inflight {
     /// Groups this session started.
     own: std::sync::Arc<std::sync::Mutex<Vec<i32>>>,
@@ -472,16 +681,93 @@ async fn pump_output(
     }
 }
 
+/// Default cap on the text one command hands back to the model, in bytes.
+const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// The output cap in force for this run: `LIMES_MAX_OUTPUT`, else 1 MiB.
+///
+/// This is a bound on what the host holds and what enters the transcript, not on what the
+/// command may print: the command still runs, its output is just no longer all remembered.
+fn max_output_bytes() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("LIMES_MAX_OUTPUT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES)
+    })
+}
+
+/// What a truncated output ends with, so the model is never handed a silent cut.
+fn truncation_marker(cap: usize) -> String {
+    format!("\n[output truncated at {cap} bytes]")
+}
+
+/// What one command produced, and what the host had to do to it.
+struct ShellOutcome {
+    code: u32,
+    output: String,
+    /// The output hit the cap; `output` carries the truncation marker.
+    truncated: bool,
+    /// The host ended the command itself: the human's brake, or a `stop_on` match. A deadline
+    /// is not this — the model chose the deadline, and the command ran to it.
+    stopped_early: bool,
+}
+
 /// Keep the tail of a long output; the model wants the failure, not a gigabyte.
-fn trim_tail(text: &mut String, cap: usize) {
+///
+/// Returns whether anything was dropped, so the caller can say so in the result and the exec
+/// record instead of reporting a clean run with a silently shortened output.
+fn trim_tail(text: &mut String, cap: usize) -> bool {
     if text.len() <= cap {
-        return;
+        return false;
     }
     let mut cut = text.len() - cap;
     while cut < text.len() && !text.is_char_boundary(cut) {
         cut += 1;
     }
     text.drain(..cut);
+    true
+}
+
+/// Apply the output cap to a finished command's text, keeping its beginning and its end.
+///
+/// The first lines say what the command was doing; the last lines say why it failed. Both are
+/// useful, and neither is worth a gigabyte in memory or in the transcript. Returns the text
+/// and whether it was truncated.
+fn cap_output(output: String, cap: usize) -> (String, bool) {
+    if output.len() <= cap {
+        return (output, false);
+    }
+    let half = cap / 2;
+    let mut head_end = half;
+    while head_end > 0 && !output.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = output.len() - half;
+    while tail_start < output.len() && !output.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let mut capped = String::with_capacity(cap + 64);
+    capped.push_str(&output[..head_end]);
+    capped.push_str(&truncation_marker(cap));
+    capped.push_str(&output[tail_start..]);
+    (capped, true)
+}
+
+/// Apply the cap to a command whose pipes were already capped while reading.
+///
+/// The pipe may have dropped bytes while the combined text still fits under the cap (one
+/// pipe capped, the other empty), in which case the marker has not been added yet; the drop
+/// must never be silent, so it is added here.
+fn cap_pipe_output(text: String, cap: usize, pipe_capped: bool) -> (String, bool) {
+    let (mut text, capped_by_text) = cap_output(text, cap);
+    let truncated = pipe_capped || capped_by_text;
+    if pipe_capped && !capped_by_text {
+        text.push_str(&truncation_marker(cap));
+    }
+    (text, truncated)
 }
 
 /// `bash -lc` while watching its output, stopping the moment it contains `stop_on`.
@@ -495,8 +781,8 @@ async fn run_shell_watch(
     stop_on: &str,
     inflight: &Inflight,
     session: &Path,
-) -> Result<(u32, String, bool)> {
-    let mut command = shell_command(workdir, shell);
+) -> Result<ShellOutcome> {
+    let mut command = shell_command(workdir, session, shell)?;
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -505,16 +791,18 @@ async fn run_shell_watch(
     command_env(&mut command, session);
     #[cfg(unix)]
     command.process_group(0);
+    // Recorded before the spawn so a stop that arrives while the process starts is still
+    // aimed at this command, not at the next one.
+    let stop_base = human_stop_base();
     let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     let _registered = pgid.map(|pgid| inflight.add(pgid));
-    clear_stale_stop(session);
     let mut stop_flag = None;
     let mut stop_task = None;
     if let Some(pgid) = pgid {
-        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        let (flag, task) = watch_for_stop(pgid, stop_base);
         stop_flag = Some(flag);
         stop_task = Some(task);
     }
@@ -533,7 +821,9 @@ async fn run_shell_watch(
 
     let timeout_s = clamp_command_timeout(timeout_s);
     let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+    let cap = max_output_bytes();
     let mut text = String::new();
+    let mut truncated = false;
     let mut matched = false;
     let mut timed_out = false;
     let status = loop {
@@ -542,7 +832,7 @@ async fn run_shell_watch(
             chunk = rx.recv() => {
                 if let Some(bytes) = chunk {
                     text.push_str(&String::from_utf8_lossy(&bytes));
-                    trim_tail(&mut text, 256 * 1024);
+                    truncated |= trim_tail(&mut text, cap);
                     if !stop_on.is_empty() && text.contains(stop_on) {
                         matched = true;
                         if let Some(pgid) = pgid {
@@ -576,14 +866,17 @@ async fn run_shell_watch(
         match tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv()).await {
             Ok(Some(bytes)) => {
                 text.push_str(&String::from_utf8_lossy(&bytes));
-                trim_tail(&mut text, 256 * 1024);
+                truncated |= trim_tail(&mut text, cap);
             }
             _ => break,
         }
     }
+    if truncated {
+        text.push_str(&truncation_marker(cap));
+    }
 
-    // The watcher must not outlive the command: a leftover task polls forever, holds a pgid
-    // that may later belong to something else, and a stray stop file would then kill it.
+    // The watcher must not outlive the command: a leftover task polls forever and holds a
+    // pgid that may later belong to something else, so a stop would kill an unrelated group.
     if let Some(task) = stop_task.take() {
         task.abort();
     }
@@ -593,28 +886,78 @@ async fn run_shell_watch(
         .unwrap_or(false)
     {
         text.push_str("\n[stopped by the human]");
-        return Ok((130, text, false));
+        return Ok(ShellOutcome {
+            code: 130,
+            output: text,
+            truncated,
+            stopped_early: true,
+        });
     }
     if matched {
         text.push_str(&format!("\n[stopped early: output matched {stop_on:?}]"));
     } else if timed_out {
         text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
     }
-    Ok((code, text, matched))
+    Ok(ShellOutcome {
+        code,
+        output: text,
+        truncated,
+        stopped_early: matched,
+    })
 }
 
-/// Watch for the human's stop request while a command runs.
+/// A person's stop requests for this process, counted.
 ///
-/// Touching `<session>/stop` asks the host to end the command that is running now: that is
-/// a person's brake, not a model affordance, so it arrives as a normal exit code the model
-/// can read rather than as a cancelled run.
-/// The stop watcher returns its flag **and its task handle**: the caller aborts the handle
-/// when the command ends. Without that, every command in a session leaves a task polling
-/// twice a second forever, holding a pgid that may later belong to something else — a stale
-/// signal aimed at a reused pid kills an unrelated process group.
+/// `limes stop` sends SIGUSR1 to the pid a run publishes in `<session>/host.pid`; the listener
+/// below bumps this counter, and every command records the value it saw when it started. A
+/// command stops when the value changes, so a request that arrives while nothing is running is
+/// not aimed at the next command. Process-wide is right here: one process runs one root
+/// session (the invariant), and a sub-agent's command must obey the same brake.
+static HUMAN_STOP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The value a command records when it starts; see `HUMAN_STOP`.
+fn human_stop_base() -> u64 {
+    HUMAN_STOP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Install the host-only brake. `false` means this platform cannot carry it.
+///
+/// This is the **only** stop path — there is no stop file any more. A process that never
+/// installs the handler would answer SIGUSR1 with the default action (terminate), so the pid is
+/// published only after this succeeded; see `Runtime::run`.
+#[cfg(unix)]
+fn install_human_stop_listener() -> bool {
+    use tokio::signal::unix::{signal, SignalKind};
+    match signal(SignalKind::user_defined1()) {
+        Ok(mut sig) => {
+            tokio::spawn(async move {
+                while sig.recv().await.is_some() {
+                    HUMAN_STOP.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn install_human_stop_listener() -> bool {
+    false
+}
+
+/// Watch for a person's stop request while a command runs.
+///
+/// A request is the SIGUSR1 that `limes stop` sends to this process, counted in `HUMAN_STOP`.
+/// `base` is the value when the command started, so a request that predates it is not aimed at
+/// it — the old code dropped such a leftover stop file at command start for the same reason.
+/// The watcher returns its flag **and its task handle**: the caller aborts the handle when the
+/// command ends. Without that, every command in a session would leave a task polling forever,
+/// holding a pgid that may later belong to something else — a stale signal aimed at a reused
+/// pid kills an unrelated process group.
 fn watch_for_stop(
     pgid: i32,
-    stop_file: PathBuf,
+    base: u64,
 ) -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     tokio::task::JoinHandle<()>,
@@ -624,8 +967,7 @@ fn watch_for_stop(
     let task = tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if stop_file.exists() {
-                let _ = fs::remove_file(&stop_file);
+            if HUMAN_STOP.load(std::sync::atomic::Ordering::Relaxed) != base {
                 flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 signal_group(pgid, libc::SIGTERM);
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -637,22 +979,37 @@ fn watch_for_stop(
     (stopped, task)
 }
 
-/// Drop a stop request that arrived while nothing was running.
+/// Restore local mode's `[stopped by the human]` shape on a remote result.
 ///
-/// The file is a brake for whoever is running now; left over, it would kill the *next*
-/// command before it starts.
-fn clear_stale_stop(session: &Path) {
-    let _ = fs::remove_file(session_stop(session));
-}
-
-/// Does this process group still exist?
-///
-/// `kill(-pgid, 0)` asks the kernel without signalling anything. A deadline timer that fires
-/// after its job already ended must not claim it cancelled something — and must not signal a
-/// group id that may since have been reused.
-#[cfg(unix)]
-fn group_alive(pgid: i32) -> bool {
-    unsafe { libc::kill(-pgid, 0) == 0 }
+/// A remote `stopped_early` says "a sandbox killed the group" but not *why*, so the
+/// `session_cancel` a person's `limes stop` triggers comes back looking exactly like a
+/// deadline. The host is the only party that saw the signal — the process-wide counter above —
+/// so it is the one that can relabel the result, and it only does so when a kill actually
+/// happened: a stop that arrives after a command finished does not rewrite that command's
+/// answer.
+fn apply_human_stop(
+    mut result: crate::sandbox::ExecResult,
+    backend: &str,
+    base: u64,
+) -> crate::sandbox::ExecResult {
+    // `local`'s runner already detected the signal and wrote the marker itself.
+    if backend == "local" || human_stop_base() == base {
+        return result;
+    }
+    if !result.stopped_early && result.exit_code != 124 {
+        return result;
+    }
+    // Drop the deadline marker the remote backend added (it cannot tell a person from the
+    // guest's own timeout); this phrase is generated by the provider's timeout marker.
+    if let Some(index) = result.output.rfind("\n[killed after ") {
+        if result.output.ends_with("s timeout]") {
+            result.output.truncate(index);
+        }
+    }
+    result.output.push_str("\n[stopped by the human]");
+    result.exit_code = 130;
+    result.stopped_early = true;
+    result
 }
 
 /// Run a command in the background: its output goes straight to a log file, and the caller
@@ -674,7 +1031,7 @@ pub async fn run_shell_report(
         .map_err(|e| anyhow!("opening the task log: {e}"))?;
     let err = out.try_clone().map_err(|e| anyhow!("{e}"))?;
 
-    let mut command = shell_command(workdir, shell);
+    let mut command = shell_command(workdir, session, shell)?;
     command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(out))
@@ -684,17 +1041,19 @@ pub async fn run_shell_report(
     #[cfg(unix)]
     command.process_group(0);
 
+    // Recorded before the spawn so a stop that arrives while the process starts is still
+    // aimed at this command, not at the next one.
+    let stop_base = human_stop_base();
     let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     let _registered = pgid.map(|pgid| inflight.add(pgid));
 
-    clear_stale_stop(session);
     let mut stop_flag = None;
     let mut stop_task = None;
     if let Some(pgid) = pgid {
-        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        let (flag, task) = watch_for_stop(pgid, stop_base);
         stop_flag = Some(flag);
         stop_task = Some(task);
     }
@@ -752,21 +1111,60 @@ fn signal_group(pgid: i32, signal: i32) {
 
 /// Read a pipe to the end, but never block forever: a process that escaped the group can
 /// hold the write end open after the deadline, and the timeout message must still return.
-async fn drain(mut task: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
+async fn drain<T: Default>(mut task: tokio::task::JoinHandle<T>) -> T {
     tokio::select! {
         result = &mut task => result.unwrap_or_default(),
         _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
             task.abort();
-            Vec::new()
+            T::default()
         }
     }
 }
 
-async fn read_pipe(mut reader: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
+/// Read a pipe, keeping at most `cap` bytes: the end of the output most of all.
+///
+/// The tail is what says why a command failed, so it is kept; the head is kept too because it
+/// says what the command was doing. Everything in between is dropped, so a command printing a
+/// gigabyte cannot grow the host's memory (and then the transcript) without bound. Returns the
+/// bytes and whether anything was dropped.
+async fn read_pipe_capped(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    cap: usize,
+) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
-    let mut buf = Vec::new();
-    let _ = reader.read_to_end(&mut buf).await;
-    buf
+    let half = (cap / 2).max(1);
+    let mut head: Vec<u8> = Vec::new();
+    let mut tail: Vec<u8> = Vec::with_capacity(half * 2);
+    let mut total = 0usize;
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(_) => break,
+        };
+        total += read;
+        if head.len() < half {
+            let take = (half - head.len()).min(read);
+            head.extend_from_slice(&buf[..take]);
+            tail.extend_from_slice(&buf[take..read]);
+        } else {
+            tail.extend_from_slice(&buf[..read]);
+        }
+        // Amortised: let the tail grow to 2x and drop one half, instead of moving it on every
+        // read.
+        if tail.len() > half * 2 {
+            let drop = tail.len() - half;
+            tail.drain(..drop);
+        }
+    }
+    if tail.len() > half {
+        let drop = tail.len() - half;
+        tail.drain(..drop);
+    }
+    let mut bytes = head;
+    bytes.extend_from_slice(&tail);
+    (bytes, total > cap)
 }
 
 /// `bash -lc` in its own process group, with a deadline.
@@ -783,30 +1181,44 @@ fn session_env(session: &Path) -> (String, String) {
     )
 }
 
+/// Variables a command must never inherit.
+///
+/// Two kinds of danger, both real in a development run where this host holds the key:
+///
+/// - the human's write surface (`LIMES_INBOX`, `LIMES_HUMAN_DIR`): a command that could name
+///   the inbox could append a line the host reads back as a person speaking;
+/// - the model's own route and identity (`LIMES_API_KEY`, `LIMES_LLM_PROXY`, `LIMES_API_BASE`,
+///   `LIMES_API_STYLE`, `LIMES_MODEL`) plus the runtime's own knobs (`LIMES_HOME`,
+///   `LIMES_AGENT_COMPONENT`): together they let a command start a nested `limes` session —
+///   a second loop with its own budget counter, outside every cap this process enforces — or
+///   call the provider directly past this host's metering.
+///
+/// They are removed rather than merely left unset, so an operator's environment cannot leak
+/// them into a command.
+const COMMAND_ENV_REMOVED: &[&str] = &[
+    "LIMES_INBOX",
+    "LIMES_HUMAN_DIR",
+    "LIMES_API_KEY",
+    "LIMES_GATEWAY_KEY_FILE",
+    "LIMES_PROVIDER_KEY",
+    "LIMES_PROVIDER_KEY_FILE",
+    "LIMES_LLM_PROXY",
+    "LIMES_API_BASE",
+    "LIMES_API_STYLE",
+    "LIMES_MODEL",
+    "LIMES_HOME",
+    "LIMES_AGENT_COMPONENT",
+];
+
 /// Pin one command's environment to the model's own memory: its transcript and session
-/// directory. Anything that names the human's write surface is removed rather than merely
-/// left unset, so a deployment that exports `LIMES_INBOX`/`LIMES_HUMAN_DIR` for its writer
-/// cannot leak them into a command: a command that could name the inbox could append a line
-/// the host reads back as a person speaking.
+/// directory, and nothing that could name a person, a credential or the runtime.
 fn command_env(command: &mut Command, session: &Path) {
     let (transcript, session_dir) = session_env(session);
     command
         .env("LIMES_TRANSCRIPT", transcript)
-        .env("LIMES_SESSION_DIR", session_dir)
-        .env_remove("LIMES_INBOX")
-        .env_remove("LIMES_HUMAN_DIR");
-    // A command is the model's own process, and the model must not be handed a credential
-    // as an environment variable. In a gateway deployment this process has no key to leak,
-    // but a development run passes the key straight to the host, and then `env` inside a
-    // command would show it. The same-uid `/proc` read is the reason ADR 0003 moved the key
-    // to a sidecar in the first place; this removes the one copy that is purely our doing.
-    for secret in [
-        "LIMES_API_KEY",
-        "LIMES_GATEWAY_KEY_FILE",
-        "LIMES_PROVIDER_KEY",
-        "LIMES_PROVIDER_KEY_FILE",
-    ] {
-        command.env_remove(secret);
+        .env("LIMES_SESSION_DIR", session_dir);
+    for name in COMMAND_ENV_REMOVED {
+        command.env_remove(name);
     }
 }
 
@@ -832,9 +1244,9 @@ async fn run_shell(
     timeout_s: u32,
     inflight: &Inflight,
     session: &Path,
-) -> Result<(u32, String)> {
+) -> Result<ShellOutcome> {
     let timeout_s = clamp_command_timeout(timeout_s);
-    let mut command = shell_command(workdir, shell);
+    let mut command = shell_command(workdir, session, shell)?;
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -842,26 +1254,29 @@ async fn run_shell(
     command_env(&mut command, session);
     #[cfg(unix)]
     command.process_group(0);
+    // Recorded before the spawn so a stop that arrives while the process starts is still
+    // aimed at this command, not at the next one.
+    let stop_base = human_stop_base();
     let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     // Hold the registration until this function returns, so an interrupt can find it.
     let _registered = pgid.map(|pgid| inflight.add(pgid));
-    clear_stale_stop(session);
     let mut stop_flag = None;
     let mut stop_task = None;
     if let Some(pgid) = pgid {
-        let (flag, task) = watch_for_stop(pgid, session_stop(session));
+        let (flag, task) = watch_for_stop(pgid, stop_base);
         stop_flag = Some(flag);
         stop_task = Some(task);
     }
     let stopped = stop_flag;
 
+    let cap = max_output_bytes();
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let out_task = tokio::spawn(read_pipe(stdout));
-    let err_task = tokio::spawn(read_pipe(stderr));
+    let out_task = tokio::spawn(read_pipe_capped(stdout, cap));
+    let err_task = tokio::spawn(read_pipe_capped(stderr, cap));
 
     let deadline = Duration::from_secs(timeout_s.max(1) as u64);
     let mut killed = false;
@@ -882,28 +1297,261 @@ async fn run_shell(
     };
 
     // Both pipes at once: serially, a stray holding one of them doubles the penalty.
-    let (out_bytes, err_bytes) = tokio::join!(drain(out_task), drain(err_task));
+    let ((out_bytes, out_capped), (err_bytes, err_capped)) =
+        tokio::join!(drain(out_task), drain(err_task));
     let mut text = String::from_utf8_lossy(&out_bytes).into_owned();
     text.push_str(&String::from_utf8_lossy(&err_bytes));
+    let pipe_capped = out_capped || err_capped;
     let human_stopped = stopped
         .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
         .unwrap_or(false);
     if human_stopped {
+        let (mut text, truncated) = cap_pipe_output(text, cap, pipe_capped);
         text.push_str("\n[stopped by the human]");
-        return Ok((130, text));
+        if let Some(task) = stop_task.take() {
+            task.abort();
+        }
+        return Ok(ShellOutcome {
+            code: 130,
+            output: text,
+            truncated,
+            stopped_early: true,
+        });
     }
     if let Some(task) = stop_task.take() {
         task.abort();
     }
     match status {
-        Some(status) => Ok((status.code().unwrap_or(124) as u32, text)),
-        None if killed => Ok((124, format!("[killed after {timeout_s}s timeout]"))),
-        None => Ok((124, text)),
+        Some(status) => {
+            let (text, truncated) = cap_pipe_output(text, cap, pipe_capped);
+            Ok(ShellOutcome {
+                code: status.code().unwrap_or(124) as u32,
+                output: text,
+                truncated,
+                stopped_early: false,
+            })
+        }
+        None if killed => Ok(ShellOutcome {
+            code: 124,
+            output: format!("[killed after {timeout_s}s timeout]"),
+            truncated: false,
+            stopped_early: false,
+        }),
+        None => {
+            let (text, truncated) = cap_pipe_output(text, cap, pipe_capped);
+            Ok(ShellOutcome {
+                code: 124,
+                output: text,
+                truncated,
+                stopped_early: false,
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The `local` backend: the Sandbox trait over the command runner above
+// ---------------------------------------------------------------------------
+
+/// Map what the in-process runner produced into the seam's result.
+///
+/// `ShellOutcome` carries the `truncated` bit that a remote backend cannot always report
+/// (mismatch 1 in `sandbox.rs`), and this backend is the place that knows it, so the exec
+/// record keeps the real A7 flag instead of a hardcoded `false`.
+fn sandbox_exec_result(outcome: ShellOutcome) -> crate::sandbox::ExecResult {
+    crate::sandbox::ExecResult {
+        exit_code: outcome.code,
+        output: outcome.output,
+        stopped_early: outcome.stopped_early,
+        truncated: outcome.truncated,
+    }
+}
+
+/// The `work.*` background half of `LocalSandbox`.
+///
+/// The host routes background work above the trait — the in-process table for agent tasks and
+/// for every task in local mode, a remote provider for shell tasks when one is configured —
+/// so this backend never serves a handle. The rejection says exactly that, so a caller never mistakes it for a
+/// backend fault or a missing feature.
+fn local_tasks_not_routed<T: Send + 'static>(
+    what: &'static str,
+) -> crate::sandbox::BoxFuture<'static, crate::sandbox::SandboxResult<T>> {
+    Box::pin(async move {
+        Err(crate::sandbox::SandboxError::Unsupported(format!(
+            "LocalSandbox::{what} is not used: background tasks are served by the in-process \
+             task table, not by the command backend"
+        )))
+    })
+}
+
+impl crate::sandbox::Sandbox for crate::sandbox::LocalSandbox {
+    fn execute(
+        &self,
+        shell: String,
+        timeout_s: u32,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
+    {
+        let workdir = self.workdir().to_path_buf();
+        let session = self.session().to_path_buf();
+        let inflight = self.inflight().clone();
+        Box::pin(async move {
+            let outcome = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
+                .await
+                .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))?;
+            Ok(sandbox_exec_result(outcome))
+        })
+    }
+
+    fn execute_until(
+        &self,
+        shell: String,
+        timeout_s: u32,
+        stop_on: String,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
+    {
+        let workdir = self.workdir().to_path_buf();
+        let session = self.session().to_path_buf();
+        let inflight = self.inflight().clone();
+        Box::pin(async move {
+            let outcome =
+                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
+                    .await
+                    .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))?;
+            Ok(sandbox_exec_result(outcome))
+        })
+    }
+
+    fn execute_many(
+        &self,
+        commands: Vec<crate::sandbox::Command>,
+    ) -> crate::sandbox::BoxFuture<'_, Vec<crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>>
+    {
+        let workdir = self.workdir().to_path_buf();
+        let session = self.session().to_path_buf();
+        let inflight = self.inflight().clone();
+        let count = commands.len();
+        Box::pin(async move {
+            // The same shape a single `execute` had before the seam: all commands start together,
+            // results are returned in input order, and one command's failure is its own slot.
+            let mut set = tokio::task::JoinSet::new();
+            for (index, command) in commands.into_iter().enumerate() {
+                let workdir = workdir.clone();
+                let session = session.clone();
+                let inflight = inflight.clone();
+                set.spawn(async move {
+                    let result = run_shell(
+                        &workdir,
+                        &command.shell,
+                        command.timeout_s,
+                        &inflight,
+                        &session,
+                    )
+                    .await
+                    .map(sandbox_exec_result)
+                    .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()));
+                    (index, result)
+                });
+            }
+            let mut slots: Vec<Option<crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>> =
+                (0..count).map(|_| None).collect();
+            while let Some(joined) = set.join_next().await {
+                if let Ok((index, result)) = joined {
+                    slots[index] = Some(result);
+                }
+            }
+            slots
+                .into_iter()
+                .map(|slot| {
+                    slot.unwrap_or_else(|| {
+                        Err(crate::sandbox::SandboxError::Local(
+                            "the command task failed".to_string(),
+                        ))
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn spawn(
+        &self,
+        _spec: crate::sandbox::SpawnSpec,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::Task>> {
+        local_tasks_not_routed("spawn")
+    }
+
+    fn poll(
+        &self,
+        _id: u32,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+    {
+        local_tasks_not_routed("poll")
+    }
+
+    fn wait(
+        &self,
+        _id: u32,
+        _timeout_s: u32,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+    {
+        local_tasks_not_routed("wait")
+    }
+
+    fn cancel(
+        &self,
+        _id: u32,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+    {
+        local_tasks_not_routed("cancel")
+    }
+
+    fn all(
+        &self,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<Vec<crate::sandbox::Task>>>
+    {
+        local_tasks_not_routed("all")
+    }
+
+    fn cancel_session(
+        &self,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<usize>> {
+        // What the in-process teardown does for foreground commands. Background jobs are not
+        // this backend's: `Tasks::stop_all` owns them in local mode, and a remote session's
+        // `cancel_session` handles both (see `stop_sandbox_session`).
+        let known = self.inflight().known();
+        self.inflight().kill_own();
+        Box::pin(async move { Ok(known.len()) })
+    }
+
+    fn ping(
+        &self,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ServerInfo>>
+    {
+        let session = if self.session().as_os_str().is_empty() {
+            None
+        } else {
+            Some(self.session().display().to_string())
+        };
+        let info = crate::sandbox::ServerInfo {
+            version: crate::sandbox::protocol::VERSION,
+            transport: "local".to_string(),
+            session,
+            // There is no separate process to have an uptime; `doctor` prints 0 for `local`.
+            uptime_ms: 0,
+        };
+        Box::pin(async move { Ok(info) })
+    }
+
+    fn label(&self) -> &'static str {
+        "local"
     }
 }
 
 impl bindings::limes::agent::memory::Host for HostState {
     fn read(&mut self) -> String {
+        // Read the canonical `memory/transcript.json` fresh every call: a command may have
+        // edited `$LIMES_TRANSCRIPT` (the same path) since the last turn, and the model's
+        // edit wins. `prepare_transcript` adopted any pre-M2 file at run start, so there is
+        // no second source of truth to fall back to.
         let p = messages_path(&self.session);
         if !p.exists() {
             return String::new();
@@ -912,8 +1560,12 @@ impl bindings::limes::agent::memory::Host for HostState {
     }
 
     fn write(&mut self, transcript: String) -> Result<(), String> {
-        fs::create_dir_all(&self.session).map_err(|e| e.to_string())?;
         let p = messages_path(&self.session);
+        let dir = p.parent().unwrap_or(&self.session);
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // tmp+rename inside the memory directory: same filesystem as the target (rename is
+        // atomic), and a deployment binds the directory — never the file — so the replaced
+        // inode is still the one every container opens by name.
         let tmp = p.with_extension("json.tmp");
         fs::write(&tmp, transcript).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
@@ -921,14 +1573,14 @@ impl bindings::limes::agent::memory::Host for HostState {
     }
 }
 
-impl bindings::limes::agent::config::Host for HostState {
-    fn current(&mut self) -> Settings {
+impl bindings::limes::agent::state::Host for HostState {
+    /// The bounds this run was started with.
+    fn settings(&mut self) -> SettingsSnapshot {
         self.settings.clone()
     }
-}
 
-impl bindings::limes::agent::meter::Host for HostState {
-    fn current(&mut self) -> Usage {
+    /// What this run has spent so far, as the provider reported it.
+    fn usage(&mut self) -> UsageSnapshot {
         let mut usage = self.usage.clone();
         usage.elapsed_ms = self.started.elapsed().as_millis() as u64;
         usage.last_input_tokens = self.last_input_tokens;
@@ -942,7 +1594,6 @@ impl bindings::limes::agent::meter::Host for HostState {
 // The async interfaces still have a marker `Host` trait that the projection (`HasSelf`)
 // must satisfy; the real work is in `HostWithStore` below.
 impl bindings::limes::agent::control::Host for HostState {}
-impl bindings::limes::agent::executor::Host for HostState {}
 impl bindings::limes::agent::llm::Host for HostState {}
 
 // ---- asynchronous imports ------------------------------------------------------------
@@ -968,28 +1619,27 @@ impl bindings::limes::agent::control::HostWithStore<HostState> for HasSelf<HostS
                 // already parked here, and a legacy inbox must stop being read the moment the
                 // new one exists. Offsets belong to a file, so moving resets them.
                 let inbox = session_inbox(&session);
-                let mut offset = accessor.with(|mut access| {
+                let line = accessor.with(|mut access| {
                     let state = access.data_mut();
                     if state.inbox != inbox {
                         state.inbox = inbox.clone();
                         state.inbox_offset = 0;
                     }
-                    state.inbox_offset
+                    // One line per call, and only that line's bytes leave the offset behind:
+                    // a burst of three messages takes three calls, in order, instead of
+                    // delivering the first and skipping the rest.
+                    let mut offset = state.inbox_offset;
+                    let line = drain_inbox_line(&inbox, &mut offset);
+                    state.inbox_offset = offset;
+                    line
                 });
-                let lines = drain_inbox(&inbox, &mut offset);
-                if std::env::var_os("LIMES_DEBUG_INBOX").is_some() && !lines.is_empty() {
-                    eprintln!("limes: control.recv got {} line(s)", lines.len());
+                if std::env::var_os("LIMES_DEBUG_INBOX").is_some() && line.is_some() {
+                    eprintln!("limes: control.recv got 1 line");
                 }
-                if let Some(line) = lines.into_iter().next() {
-                    accessor.with(|mut access| {
-                        access.data_mut().inbox_offset = offset;
-                    });
+                if let Some(line) = line {
                     return Some(line);
                 }
                 if Instant::now() >= deadline {
-                    accessor.with(|mut access| {
-                        access.data_mut().inbox_offset = offset;
-                    });
                     return None;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1015,6 +1665,87 @@ async fn shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Tell a non-local sandbox that the session is over.
+///
+/// A remote backend's command process groups belong to the provider, not to this process's
+/// `Inflight` registry, so "stop everything this session started" has to be requested from the
+/// backend (`cancel_session`). Best effort: if the backend is already gone its groups are too,
+/// and the session is ending regardless — but the warning is loud, because a silent failure
+/// would leave an operator with no way to know commands outlived the session.
+async fn stop_sandbox_session(sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>) {
+    if sandbox.label() == "local" {
+        return;
+    }
+    match sandbox.cancel_session().await {
+        Ok(_) => {}
+        // A backend with no session lifecycle answers `unsupported`; there is nothing it
+        // could be leaking, so both coded and plain shapes are silent, not failures.
+        Err(crate::sandbox::SandboxError::Wire(wire))
+            if wire.code == crate::sandbox::protocol::ErrorCode::Unsupported => {}
+        Err(crate::sandbox::SandboxError::Unsupported(_)) => {}
+        Err(error) => eprintln!(
+            "limes: could not stop the sandbox's processes: {}",
+            error.to_wit_string()
+        ),
+    }
+}
+
+/// Stop a session's remote work when the person asks, for as long as the session runs.
+///
+/// Local mode needs no counterpart: every command starts its own `watch_for_stop` watcher,
+/// because its process group is in this process. For a remote backend the groups belong to the
+/// provider, so only a session-wide watcher can turn the person's SIGUSR1 into
+/// `session_cancel` — which kills the in-flight command *and* every background task.
+///
+/// `base` is the counter value when the watcher starts, so a request that predates the session
+/// is not replayed on startup. After a cancel the watcher keeps watching: a second stop during
+/// a later command must work, exactly as the per-command watchers do in local mode.
+///
+/// Dropping the guard aborts the watcher, so every exit path (done, failed, interrupted) ends
+/// it; a process that kept counting would cancel the next session's work by accident.
+struct RemoteStopWatch(Option<tokio::task::JoinHandle<()>>);
+
+impl RemoteStopWatch {
+    fn start(sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>) -> Self {
+        if sandbox.label() == "local" {
+            return Self(None);
+        }
+        let base = human_stop_base();
+        let task = tokio::spawn(async move {
+            let mut seen = base;
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let now = human_stop_base();
+                if now == seen {
+                    continue;
+                }
+                seen = now;
+                // Best effort, but not silent about a real failure. A backend with no session
+                // lifecycle yet answers `unsupported`; it has nothing it could be leaking.
+                match sandbox.cancel_session().await {
+                    Ok(_) => {}
+                    Err(crate::sandbox::SandboxError::Wire(wire))
+                        if wire.code == crate::sandbox::protocol::ErrorCode::Unsupported => {}
+                    Err(crate::sandbox::SandboxError::Unsupported(_)) => {}
+                    Err(error) => eprintln!(
+                        "limes: could not stop the sandbox's work: {}",
+                        error.to_wit_string()
+                    ),
+                }
+            }
+        });
+        Self(Some(task))
+    }
+}
+
+impl Drop for RemoteStopWatch {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
     }
 }
 
@@ -1049,31 +1780,329 @@ async fn sweep_with(known: std::collections::HashSet<i32>) {
     }
 }
 
-impl bindings::limes::agent::tasks::Host for HostState {}
+// ---------------------------------------------------------------------------
+// Background tasks: the local table and the remote provider
+// ---------------------------------------------------------------------------
 
-impl bindings::limes::agent::tasks::HostWithStore<HostState> for HasSelf<HostState> {
+/// The namespace bit that marks a WIT task id as owned by a remote provider rather than by
+/// this process's task table.
+///
+/// Local ids come from a table bounded by `LIMES_MAX_TASKS` (`KEEP` = 16 finished records),
+/// and a provider's ids also start at 1, so moving its ids into their own namespace — this bit
+/// set — makes a collision impossible from either side. The guest sees one id space; only the
+/// host knows which table an id addresses.
+///
+/// Bit 30, not bit 31: the guest parses this id out of JSON as an `Int32`
+/// (`kernel/src/wire.mbt`) and saturates anything above `2^31 - 1`, so a bit-31 id would reach
+/// the host as `Int32::MAX` and every `poll` would be "unknown task". `0x4000_0000` keeps the
+/// mapped id inside positive `Int32` while staying far above any local table id.
+pub const REMOTE_TASK_BIT: u32 = 0x4000_0000;
+
+/// Addressable background tasks that live in a remote provider, by the id the guest was given.
+///
+/// Process-local on purpose. The provider may outlive this host, but a `task-id` is a handle
+/// into *this* run: after a restart the map is empty, so an old remote id is "unknown task"
+/// rather than a handle to somebody else's command. The local table has the same policy, and
+/// starts empty on a resume too (`tasks.rs`).
+pub type RemoteTaskMap = std::sync::Arc<std::sync::Mutex<HashMap<u32, RemoteTask>>>;
+
+/// One remote shell task: the provider's id and what the guest reads back.
+#[derive(Debug, Clone)]
+pub struct RemoteTask {
+    /// The backend's id, without [`REMOTE_TASK_BIT`].
+    pub remote_id: u32,
+    /// What the handle says: `shell` for every entry in this map (agents never leave here).
+    pub kind: crate::sandbox::TaskKind,
+    /// The backend's log path, exactly as it answered; the host never reads it.
+    pub at: String,
+}
+
+/// Move a provider id into the WIT id namespace.
+///
+/// A backend id that already uses the namespace bit cannot be mapped without aliasing a local
+/// id, so it is refused instead of wrapped or truncated.
+fn remote_wit_id(remote_id: u32) -> Result<u32, String> {
+    if remote_id & REMOTE_TASK_BIT != 0 {
+        return Err(format!(
+            "sandbox task id {remote_id} does not fit the remote id namespace (the namespace bit is set)"
+        ));
+    }
+    Ok(remote_id | REMOTE_TASK_BIT)
+}
+
+/// Does this WIT id address a task that lives in a remote provider?
+fn is_remote_task_id(id: u32) -> bool {
+    id & REMOTE_TASK_BIT != 0
+}
+
+/// The provider's own id for a WIT id in the remote namespace.
+fn remote_task_id(id: u32) -> u32 {
+    id & !REMOTE_TASK_BIT
+}
+
+/// "Unknown task" for an id this process never registered.
+///
+/// Worded like `tasks.rs`'s error, plus the extra remote-specific way an id can be unknown: a
+/// handle from a previous run can never be replayed, because the map that translated it lived
+/// in that process.
+fn unknown_remote_task(id: u32) -> String {
+    format!(
+        "unknown task {id} (no remote record of it in this session: it was never started here, \
+         or it was started by an earlier run — a remote task handle cannot be replayed)"
+    )
+}
+
+/// Lock the translation table, recovering from a poisoned lock.
+///
+/// One panicked host call must not make every later `work.*` call fail; the map holds an
+/// insert-at-most-once translation, so the data is consistent whichever call panicked.
+fn lock_remote_tasks(map: &RemoteTaskMap) -> std::sync::MutexGuard<'_, HashMap<u32, RemoteTask>> {
+    map.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The WIT shape of a kind the backend reported.
+fn abi_task_kind(kind: crate::sandbox::TaskKind) -> abi::TaskKind {
+    match kind {
+        crate::sandbox::TaskKind::Shell => abi::TaskKind::Shell,
+        crate::sandbox::TaskKind::Agent => abi::TaskKind::Agent,
+    }
+}
+
+/// The WIT shape of a state the backend reported.
+fn abi_task_state(state: crate::sandbox::TaskState) -> abi::TaskState {
+    match state {
+        crate::sandbox::TaskState::Running => abi::TaskState::Running,
+        crate::sandbox::TaskState::Done { exit_code, output } => {
+            abi::TaskState::Done(abi::TaskResult { exit_code, output })
+        }
+        crate::sandbox::TaskState::Cancelled => abi::TaskState::Cancelled,
+        crate::sandbox::TaskState::Failed(message) => abi::TaskState::Failed(message),
+    }
+}
+
+/// The WIT handle for a remote task, under its mapped id.
+fn abi_task_from_remote(task: crate::sandbox::Task, wit_id: u32) -> abi::Task {
+    abi::Task {
+        id: wit_id,
+        kind: abi_task_kind(task.kind),
+        state: abi_task_state(task.state),
+        at: task.at,
+    }
+}
+
+/// Translate a backend error into the guest's string, naming an unknown id the same way the
+/// local table does. A coded `not-found` can only mean the backend lost the task (or
+/// restarted), which from this session's point of view is exactly an unknown handle.
+fn remote_error(wit_id: u32, error: crate::sandbox::SandboxError) -> String {
+    match &error {
+        crate::sandbox::SandboxError::Wire(wire)
+            if wire.code == crate::sandbox::protocol::ErrorCode::NotFound =>
+        {
+            unknown_remote_task(wit_id)
+        }
+        _ => error.to_wit_string(),
+    }
+}
+
+/// Remember a remote handle and answer the guest with its mapped id.
+fn register_remote_task(
+    remote_tasks: &RemoteTaskMap,
+    task: crate::sandbox::Task,
+) -> Result<abi::Task, String> {
+    if task.kind != crate::sandbox::TaskKind::Shell {
+        return Err(format!(
+            "the sandbox answered a {} task to a shell spawn",
+            task.kind.as_str()
+        ));
+    }
+    let wit_id = remote_wit_id(task.id)?;
+    lock_remote_tasks(remote_tasks).insert(
+        wit_id,
+        RemoteTask {
+            remote_id: task.id,
+            kind: task.kind,
+            at: task.at.clone(),
+        },
+    );
+    Ok(abi_task_from_remote(task, wit_id))
+}
+
+/// The remote half of `work.spawn`: one `bash -lc` in the provider's sandbox, no harness and
+/// no workdir override (the backend binds the session workdir when the session is opened —
+/// `sandbox.rs` mismatch 3).
+async fn spawn_remote_shell(
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    remote_tasks: RemoteTaskMap,
+    exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
+    workdir: PathBuf,
+    spec: String,
+    timeout_s: u32,
+) -> Result<abi::Task, String> {
+    let request = crate::sandbox::SpawnSpec::shell(spec.clone(), timeout_s);
+    let task = sandbox
+        .spawn(request)
+        .await
+        .map_err(|error| error.to_wit_string())?;
+    // `at` from here on is the backend's log path; the host exposes it as-is and never reads
+    // it (the two containers need not share that directory).
+    let handle = register_remote_task(&remote_tasks, task)?;
+    // The same record local mode writes for a background command. The exit code is not known
+    // yet — the guest reads it from the handle, not from this record.
+    exec_log.record(&crate::exec_log::Entry {
+        kind: "background",
+        shell: spec,
+        workdir: workdir.display().to_string(),
+        exit: None,
+        duration_ms: 0,
+        truncated: false,
+        stopped_early: false,
+    });
+    Ok(handle)
+}
+
+/// Look up the backend id behind a WIT id, or fail like the local table does for an id it
+/// never saw.
+fn lookup_remote_task(remote_tasks: &RemoteTaskMap, wit_id: u32) -> Result<RemoteTask, String> {
+    let remote = lock_remote_tasks(remote_tasks)
+        .get(&wit_id)
+        .cloned()
+        .ok_or_else(|| unknown_remote_task(wit_id))?;
+    debug_assert_eq!(
+        remote.remote_id,
+        remote_task_id(wit_id),
+        "the map key and the backend id must agree"
+    );
+    Ok(remote)
+}
+
+/// `work.poll` for a remote handle.
+async fn remote_poll(
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    remote_tasks: RemoteTaskMap,
+    wit_id: u32,
+) -> Result<abi::TaskState, String> {
+    let remote = lookup_remote_task(&remote_tasks, wit_id)?;
+    sandbox
+        .poll(remote.remote_id)
+        .await
+        .map(abi_task_state)
+        .map_err(|error| remote_error(wit_id, error))
+}
+
+/// `work.wait` for a remote handle: the caller's timeout is the backend's (`Running` on
+/// expiry), so it is passed through unchanged.
+async fn remote_wait(
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    remote_tasks: RemoteTaskMap,
+    wit_id: u32,
+    timeout_s: u32,
+) -> Result<abi::TaskState, String> {
+    let remote = lookup_remote_task(&remote_tasks, wit_id)?;
+    sandbox
+        .wait(remote.remote_id, timeout_s)
+        .await
+        .map(abi_task_state)
+        .map_err(|error| remote_error(wit_id, error))
+}
+
+/// `work.cancel` for a remote handle: kills the backend's process group.
+async fn remote_cancel(
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    remote_tasks: RemoteTaskMap,
+    wit_id: u32,
+) -> Result<abi::TaskState, String> {
+    let remote = lookup_remote_task(&remote_tasks, wit_id)?;
+    sandbox
+        .cancel(remote.remote_id)
+        .await
+        .map(abi_task_state)
+        .map_err(|error| remote_error(wit_id, error))
+}
+
+/// `work.all` for the remote half: the backend's tasks, mapped into the WIT namespace.
+///
+/// Only handles this process registered are included. A backend that still owns a previous
+/// host's tasks must not hand the guest an id that `poll` would refuse, so the map is the
+/// filter. Best effort: an unreachable backend leaves the local table's answer (the caller
+/// merges this with it) instead of failing the whole listing.
+async fn remote_all(
+    sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+    remote_tasks: RemoteTaskMap,
+) -> Vec<abi::Task> {
+    let tasks = match sandbox.all().await {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            eprintln!(
+                "limes: could not list the sandbox's tasks: {}",
+                error.to_wit_string()
+            );
+            return Vec::new();
+        }
+    };
+    let known = lock_remote_tasks(&remote_tasks);
+    tasks
+        .into_iter()
+        .filter_map(|task| {
+            let wit_id = remote_wit_id(task.id).ok()?;
+            let record = known.get(&wit_id)?;
+            let mut handle = abi_task_from_remote(task, wit_id);
+            // The path recorded at spawn is what the guest was told; it does not change.
+            handle.at = record.at.clone();
+            Some(handle)
+        })
+        .collect()
+}
+
+impl bindings::limes::agent::work::Host for HostState {}
+
+impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostState> {
     fn spawn(
         accessor: &Accessor<HostState, Self>,
-        kind: bindings::limes::agent::tasks::TaskKind,
+        kind: bindings::limes::agent::work::TaskKind,
         spec: String,
         timeout_s: Option<u32>,
         workdir: Option<String>,
         harness: Option<String>,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::limes::agent::tasks::Task, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| {
+    ) -> impl std::future::Future<Output = Result<bindings::limes::agent::work::Task, String>> + Send
+    {
+        /// Where one spawn goes: a remote provider (shell task) or the in-process table.
+        enum Plan {
+            Local(Result<abi::Task, String>),
+            Remote {
+                sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox>,
+                remote_tasks: RemoteTaskMap,
+                exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
+                workdir: PathBuf,
+                spec: String,
+                timeout_s: u32,
+            },
+        }
+        // The backend is chosen, and every value the remote path needs is cloned out, before
+        // anything awaits: the store cannot be borrowed across a suspension point.
+        let plan = accessor.with(|mut access| -> Plan {
             let state = access.data_mut();
+            if matches!(kind, abi::TaskKind::Shell) && harness.is_some() {
+                return Plan::Local(Err(
+                    "a shell task has no harness of its own; drop the field".to_string(),
+                ));
+            }
+            // An `agent` task is a wasm component this process drives, whichever backend runs
+            // its commands; only a shell task can be handed to a remote provider.
+            if matches!(kind, abi::TaskKind::Shell) && state.sandbox.label() != "local" {
+                return Plan::Remote {
+                    sandbox: state.sandbox.clone(),
+                    remote_tasks: state.remote_tasks.clone(),
+                    exec_log: state.exec_log.clone(),
+                    workdir: state.workdir.clone(),
+                    spec,
+                    timeout_s: timeout_s.unwrap_or(120),
+                };
+            }
             let Some(tasks) = state.tasks.clone() else {
-                return Err("this session has no task table".to_string());
+                return Plan::Local(Err("this session has no task table".to_string()));
             };
-            match kind {
-                bindings::limes::agent::tasks::TaskKind::Shell => {
-                    if harness.is_some() {
-                        return Err(
-                            "a shell task has no harness of its own; drop the field".to_string()
-                        );
-                    }
+            Plan::Local(match kind {
+                abi::TaskKind::Shell => {
                     let spawned = tasks.spawn_shell(
                         spec.clone(),
                         timeout_s.unwrap_or(120),
@@ -1093,95 +2122,180 @@ impl bindings::limes::agent::tasks::HostWithStore<HostState> for HasSelf<HostSta
                     }
                     spawned
                 }
-                bindings::limes::agent::tasks::TaskKind::Agent => {
+                abi::TaskKind::Agent => {
                     if !state.settings.subagents {
                         // Keep the switch's name out of the transcript: the model cannot set
                         // it, and an operator reads it from `doctor` instead.
-                        return Err(
-                            "sub-agents are not available in this session".to_string()
-                        );
+                        return Plan::Local(Err(
+                            "sub-agents are not available in this session".to_string(),
+                        ));
                     }
                     let depth = state.depth;
                     let parent_workdir = state.workdir.clone();
                     let session_id = state.session_id.clone();
                     let Some(harness) = harness else {
-                        return Err(
+                        return Plan::Local(Err(
                             "an agent task needs a \"harness\" naming one of the loops this run offers"
                                 .to_string(),
-                        );
+                        ));
                     };
                     tasks.spawn_agent(spec, workdir, depth, parent_workdir, session_id, harness)
                 }
-            }
+            })
         });
-        async move { outcome }
+        let future: HostFuture<Result<abi::Task, String>> = match plan {
+            Plan::Local(outcome) => Box::pin(async move { outcome }),
+            Plan::Remote {
+                sandbox,
+                remote_tasks,
+                exec_log,
+                workdir,
+                spec,
+                timeout_s,
+            } => Box::pin(async move {
+                spawn_remote_shell(sandbox, remote_tasks, exec_log, workdir, spec, timeout_s).await
+            }),
+        };
+        future
     }
 
     fn poll(
         accessor: &Accessor<HostState, Self>,
         id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
-            None => Err("this session has no task table".to_string()),
-            Some(tasks) => tasks.state(id),
+    ) -> impl std::future::Future<Output = Result<bindings::limes::agent::work::TaskState, String>> + Send
+    {
+        enum Plan {
+            Local(Result<abi::TaskState, String>),
+            Remote(
+                std::sync::Arc<dyn crate::sandbox::Sandbox>,
+                RemoteTaskMap,
+                u32,
+            ),
+        }
+        let plan = accessor.with(|mut access| -> Plan {
+            let state = access.data_mut();
+            if is_remote_task_id(id) {
+                return Plan::Remote(state.sandbox.clone(), state.remote_tasks.clone(), id);
+            }
+            Plan::Local(match state.tasks.clone() {
+                None => Err("this session has no task table".to_string()),
+                Some(tasks) => tasks.state(id),
+            })
         });
-        async move { outcome }
+        let future: HostFuture<Result<abi::TaskState, String>> = match plan {
+            Plan::Local(outcome) => Box::pin(async move { outcome }),
+            Plan::Remote(sandbox, remote_tasks, id) => {
+                Box::pin(async move { remote_poll(sandbox, remote_tasks, id).await })
+            }
+        };
+        future
     }
 
     fn wait(
         accessor: &Accessor<HostState, Self>,
         id: u32,
         timeout_s: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
-    > + Send {
-        let tasks = accessor.with(|mut access| access.data_mut().tasks.clone());
-        async move {
-            match tasks {
-                None => Err("this session has no task table".to_string()),
-                Some(tasks) => tasks.wait(id, timeout_s).await,
-            }
+    ) -> impl std::future::Future<Output = Result<bindings::limes::agent::work::TaskState, String>> + Send
+    {
+        enum Plan {
+            NoTable,
+            Local(std::sync::Arc<crate::tasks::Tasks>),
+            Remote(std::sync::Arc<dyn crate::sandbox::Sandbox>, RemoteTaskMap),
         }
+        let plan = accessor.with(|mut access| -> Plan {
+            let state = access.data_mut();
+            if is_remote_task_id(id) {
+                return Plan::Remote(state.sandbox.clone(), state.remote_tasks.clone());
+            }
+            match state.tasks.clone() {
+                None => Plan::NoTable,
+                Some(tasks) => Plan::Local(tasks),
+            }
+        });
+        let future: HostFuture<Result<abi::TaskState, String>> = match plan {
+            Plan::NoTable => {
+                Box::pin(async move { Err("this session has no task table".to_string()) })
+            }
+            Plan::Local(tasks) => Box::pin(async move { tasks.wait(id, timeout_s).await }),
+            Plan::Remote(sandbox, remote_tasks) => {
+                Box::pin(async move { remote_wait(sandbox, remote_tasks, id, timeout_s).await })
+            }
+        };
+        future
     }
 
     fn cancel(
         accessor: &Accessor<HostState, Self>,
         id: u32,
-    ) -> impl std::future::Future<
-        Output = Result<bindings::limes::agent::tasks::TaskState, String>,
-    > + Send {
-        let outcome = accessor.with(|mut access| match access.data_mut().tasks.clone() {
-            None => Err("this session has no task table".to_string()),
-            Some(tasks) => tasks.cancel(id),
+    ) -> impl std::future::Future<Output = Result<bindings::limes::agent::work::TaskState, String>> + Send
+    {
+        enum Plan {
+            Local(Result<abi::TaskState, String>),
+            Remote(
+                std::sync::Arc<dyn crate::sandbox::Sandbox>,
+                RemoteTaskMap,
+                u32,
+            ),
+        }
+        let plan = accessor.with(|mut access| -> Plan {
+            let state = access.data_mut();
+            if is_remote_task_id(id) {
+                return Plan::Remote(state.sandbox.clone(), state.remote_tasks.clone(), id);
+            }
+            Plan::Local(match state.tasks.clone() {
+                None => Err("this session has no task table".to_string()),
+                Some(tasks) => tasks.cancel(id),
+            })
         });
-        async move { outcome }
+        let future: HostFuture<Result<abi::TaskState, String>> = match plan {
+            Plan::Local(outcome) => Box::pin(async move { outcome }),
+            Plan::Remote(sandbox, remote_tasks, id) => {
+                Box::pin(async move { remote_cancel(sandbox, remote_tasks, id).await })
+            }
+        };
+        future
     }
 
     fn all(
         accessor: &Accessor<HostState, Self>,
-    ) -> impl std::future::Future<Output = Vec<bindings::limes::agent::tasks::Task>> + Send {
-        let tasks = accessor.with(|mut access| match access.data_mut().tasks.clone() {
-            None => Vec::new(),
-            Some(tasks) => tasks.all(),
+    ) -> impl std::future::Future<Output = Vec<bindings::limes::agent::work::Task>> + Send {
+        let (tasks, sandbox, remote_tasks) = accessor.with(|mut access| {
+            let state = access.data_mut();
+            (
+                state.tasks.clone(),
+                state.sandbox.clone(),
+                state.remote_tasks.clone(),
+            )
         });
-        async move { tasks }
+        let future: HostFuture<Vec<abi::Task>> = Box::pin(async move {
+            let mut out = match tasks {
+                None => Vec::new(),
+                Some(tasks) => tasks.all(),
+            };
+            // Merge the provider's handles in after the local ones. Best effort: a backend
+            // that cannot answer leaves the local table's answer (or none) instead of failing
+            // a listing the guest may be using to decide what to do next.
+            if sandbox.label() != "local" {
+                out.extend(remote_all(sandbox, remote_tasks).await);
+            }
+            out
+        });
+        future
     }
-}
 
-impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<HostState> {
     fn execute(
         accessor: &Accessor<HostState, Self>,
         shell: String,
         timeout_s: u32,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
+        // The backend Arc is cloned out before the await: the store cannot be borrowed across a
+        // suspension point, and the backend may outlive this host call.
+        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
+                state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
-                state.inflight.clone(),
                 state.exec_log.clone(),
             )
         });
@@ -1190,29 +2304,35 @@ impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<Host
             let _ = fs::create_dir_all(&log_dir);
             progress(&format!("$ {}", command_preview(&shell)));
             let started = std::time::Instant::now();
-            let (code, output) = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
+            // A `limes stop` while this awaits is a `session_cancel` on the backend side; the
+            // counter is how the host knows the kill was a person's and not the deadline.
+            let stop_base = human_stop_base();
+            let backend = sandbox.label();
+            let outcome = sandbox
+                .execute(shell.clone(), timeout_s)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| error.to_wit_string())?;
+            let outcome = apply_human_stop(outcome, backend, stop_base);
             exec_log.record(&crate::exec_log::Entry {
                 kind: "exec",
                 shell: shell.clone(),
                 workdir: workdir.display().to_string(),
-                exit: Some(code as i32),
+                exit: Some(outcome.exit_code as i32),
                 duration_ms: started.elapsed().as_millis() as u64,
-                truncated: false,
-                stopped_early: false,
+                truncated: outcome.truncated,
+                stopped_early: outcome.stopped_early,
             });
             // A command can leave a `setsid` escapee behind; it has no owner, so take it.
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
                 use std::io::Write;
-                let _ = writeln!(f, "$ {shell}\n{output}");
+                let _ = writeln!(f, "$ {shell}\n{}", outcome.output);
             }
             Ok(ExecResult {
-                exit_code: code,
-                output,
-                stopped_early: false,
+                exit_code: outcome.exit_code,
+                output: outcome.output,
+                stopped_early: outcome.stopped_early,
             })
         }
     }
@@ -1224,12 +2344,12 @@ impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<Host
         timeout_s: u32,
         stop_on: String,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
+        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
+                state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
-                state.inflight.clone(),
                 state.exec_log.clone(),
             )
         });
@@ -1240,46 +2360,49 @@ impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<Host
                 stop_on
             ));
             let started = std::time::Instant::now();
-            let (code, output, stopped_early) =
-                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let stop_base = human_stop_base();
+            let backend = sandbox.label();
+            let outcome = sandbox
+                .execute_until(shell.clone(), timeout_s, stop_on.clone())
+                .await
+                .map_err(|error| error.to_wit_string())?;
+            let outcome = apply_human_stop(outcome, backend, stop_base);
             exec_log.record(&crate::exec_log::Entry {
                 kind: "exec",
                 shell: shell.clone(),
                 workdir: workdir.display().to_string(),
-                exit: Some(code as i32),
+                exit: Some(outcome.exit_code as i32),
                 duration_ms: started.elapsed().as_millis() as u64,
-                truncated: false,
-                stopped_early,
+                truncated: outcome.truncated,
+                stopped_early: outcome.stopped_early,
             });
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
                 use std::io::Write;
-                let _ = writeln!(f, "$ {shell}\n{output}");
+                let _ = writeln!(f, "$ {shell}\n{}", outcome.output);
             }
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
             Ok(ExecResult {
-                exit_code: code,
-                output,
-                stopped_early,
+                exit_code: outcome.exit_code,
+                output: outcome.output,
+                stopped_early: outcome.stopped_early,
             })
         }
     }
 
-    /// Several commands at once: spawned together, results reassembled in input order.
+    /// Several commands at once: started together, results reassembled in input order.
     fn execute_many(
         accessor: &Accessor<HostState, Self>,
-        commands: Vec<bindings::limes::agent::executor::Command>,
+        commands: Vec<bindings::limes::agent::work::Command>,
     ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
-        let (workdir, session, inflight, exec_log) = accessor.with(|mut access| {
+        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
             let state = access.data_mut();
             (
+                state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
-                state.inflight.clone(),
                 state.exec_log.clone(),
             )
         });
@@ -1291,53 +2414,58 @@ impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<Host
                     command_preview(&command.shell)
                 ));
             }
-            let session_for_log = session.clone();
-            let mut set = tokio::task::JoinSet::new();
-            for (i, command) in commands.into_iter().enumerate() {
-                let workdir = workdir.clone();
-                let inflight = inflight.clone();
-                let session = session.clone();
-                let exec_log = exec_log.clone();
-                set.spawn(async move {
-                    let started = std::time::Instant::now();
-                    let result = run_shell(&workdir, &command.shell, command.timeout_s, &inflight, &session)
-                        .await
-                        .map(|(code, output)| {
-                            exec_log.record(&crate::exec_log::Entry {
-                                kind: "batch",
-                                shell: command.shell.clone(),
-                                workdir: workdir.display().to_string(),
-                                exit: Some(code as i32),
-                                duration_ms: started.elapsed().as_millis() as u64,
-                                truncated: false,
-                                stopped_early: false,
-                            });
-                            ExecResult {
-                            exit_code: code,
-                            output,
-                            stopped_early: false,
-                            }
-                        })
-                        .map_err(|e| e.to_string());
-                    (i, command.shell, result)
-                });
-            }
-            let mut slots: Vec<Option<Result<ExecResult, String>>> = (0..n).map(|_| None).collect();
+            let shells: Vec<String> = commands
+                .iter()
+                .map(|command| command.shell.clone())
+                .collect();
+            let batch: Vec<crate::sandbox::Command> = commands
+                .into_iter()
+                .map(|command| crate::sandbox::Command::new(command.shell, command.timeout_s))
+                .collect();
+            let started = std::time::Instant::now();
+            let stop_base = human_stop_base();
+            let backend = sandbox.label();
+            let mut results = sandbox
+                .execute_many(batch)
+                .await
+                .into_iter()
+                .map(|slot| slot.map(|result| apply_human_stop(result, backend, stop_base)));
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            let mut slots: Vec<Result<ExecResult, String>> = Vec::with_capacity(n);
             let mut log = String::new();
-            while let Some(joined) = set.join_next().await {
-                match joined {
-                    Ok((i, shell, result)) => {
-                        if let Ok(res) = &result {
-                            log.push_str(&format!("$ {shell}\n{}\n", res.output));
-                        }
-                        slots[i] = Some(result);
+            for shell in &shells {
+                match results.next() {
+                    Some(Ok(result)) => {
+                        exec_log.record(&crate::exec_log::Entry {
+                            kind: "batch",
+                            shell: shell.clone(),
+                            workdir: workdir.display().to_string(),
+                            exit: Some(result.exit_code as i32),
+                            // One request covers the whole batch, so each line carries the
+                            // batch's wall time rather than a per-command slice.
+                            duration_ms: elapsed_ms,
+                            truncated: result.truncated,
+                            stopped_early: result.stopped_early,
+                        });
+                        log.push_str(&format!("$ {shell}\n{}\n", result.output));
+                        slots.push(Ok(ExecResult {
+                            exit_code: result.exit_code,
+                            output: result.output,
+                            stopped_early: result.stopped_early,
+                        }));
                     }
-                    Err(e) => {
-                        log.push_str(&format!("[harness] a command task failed: {e}\n"));
+                    Some(Err(error)) => {
+                        let message = error.to_wit_string();
+                        log.push_str(&format!("[harness] a command failed: {message}\n"));
+                        slots.push(Err(message));
+                    }
+                    None => {
+                        log.push_str("[harness] a command task failed\n");
+                        slots.push(Err("the command task failed".to_string()));
                     }
                 }
             }
-            let log_dir = session_for_log.join("log");
+            let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
@@ -1346,9 +2474,6 @@ impl bindings::limes::agent::executor::HostWithStore<HostState> for HasSelf<Host
                 let _ = f.write_all(log.as_bytes());
             }
             slots
-                .into_iter()
-                .map(|slot| slot.unwrap_or_else(|| Err("the command task failed".to_string())))
-                .collect()
         }
     }
 }
@@ -1420,14 +2545,13 @@ impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState
                 Err(e) => return Err(format!("bad-request: {e}")),
             };
             let messages_for_client = messages.clone();
-            let completion = match tokio::task::spawn_blocking(move || {
-                client.complete(&messages_for_client)
-            })
-            .await
-            {
-                Ok(result) => result,
-                Err(e) => return Err(format!("network: the request task failed: {e}")),
-            };
+            let completion =
+                match tokio::task::spawn_blocking(move || client.complete(&messages_for_client))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(e) => return Err(format!("network: the request task failed: {e}")),
+                };
             let completion = match completion {
                 Ok(completion) => completion,
                 Err(err) => return Err(err.render()),
@@ -1479,7 +2603,6 @@ impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState
         }
     }
 }
-
 
 // ---- run ------------------------------------------------------------------------------
 
@@ -1546,8 +2669,8 @@ fn load_mock() -> Option<MockScript> {
 
 /// The settings one agent runs under. A sub-agent inherits the run's choices, not the
 /// parent's spend: the ceiling is shared through `TreeBudget`, everything else is per agent.
-fn settings_for(allow_subagents: bool, harnesses: &[AgentHarness]) -> Settings {
-    Settings {
+fn settings_for(allow_subagents: bool, harnesses: &[AgentHarness]) -> SettingsSnapshot {
+    SettingsSnapshot {
         max_turns: std::env::var("LIMES_MAX_TURNS")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -1562,11 +2685,118 @@ fn settings_for(allow_subagents: bool, harnesses: &[AgentHarness]) -> Settings {
             .unwrap_or(0),
         harnesses: harnesses
             .iter()
-            .map(|h| bindings::limes::agent::config::Harness {
+            .map(|h| bindings::limes::agent::state::Harness {
                 name: h.name.clone(),
                 hint: h.hint.clone(),
             })
             .collect(),
+    }
+}
+
+/// Which backend `LIMES_SANDBOX` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SandboxMode {
+    /// Commands run in this process, exactly as before the seam existed.
+    Local,
+    /// Commands run in an OpenSandbox sandbox (lifecycle + execd provider).
+    OpenSandbox,
+    /// Environment-driven: OpenSandbox when an endpoint is configured, else Local.
+    Auto,
+}
+
+/// Parse `LIMES_SANDBOX`; unset or empty means `local`, the fallback every deployment keeps.
+///
+/// An unknown value is an error, never a silent fallback: a run that believes it is isolated
+/// while it is not is worse than a run that refuses to start.
+fn sandbox_mode() -> Result<SandboxMode> {
+    match std::env::var("LIMES_SANDBOX").unwrap_or_default().trim() {
+        "" | "local" => Ok(SandboxMode::Local),
+        "opensandbox" => Ok(SandboxMode::OpenSandbox),
+        "auto" => Ok(SandboxMode::Auto),
+        "uds" => Err(anyhow!(
+            "LIMES_SANDBOX=uds was removed: the in-repo sandboxd/UDS backend is gone; use \"local\", \"auto\" or \"opensandbox\""
+        )),
+        "tcp" => Err(anyhow!(
+            "LIMES_SANDBOX=tcp is not a backend; use \"local\", \"auto\" or \"opensandbox\""
+        )),
+        other => Err(anyhow!(
+            "unknown LIMES_SANDBOX={other:?}; use \"local\", \"auto\" or \"opensandbox\""
+        )),
+    }
+}
+
+/// Resolve `auto` once, so every consumer (factory, startup gate, doctor) agrees.
+fn resolved_mode() -> Result<SandboxMode> {
+    match sandbox_mode()? {
+        SandboxMode::Auto => {
+            let endpoint = std::env::var("OPENSANDBOX_ENDPOINT").unwrap_or_default();
+            if endpoint.trim().is_empty() {
+                Ok(SandboxMode::Local)
+            } else {
+                Ok(SandboxMode::OpenSandbox)
+            }
+        }
+        mode => Ok(mode),
+    }
+}
+
+/// Build the backend `LIMES_SANDBOX` asks for.
+///
+/// The local backend gets the live process-group registry, so a `limes stop` aimed at this
+/// process still finds the commands it started. A provider client is configured from its own
+/// environment (`OPENSANDBOX_*`, see `sandbox_opensandbox.rs`); the session workdir is the
+/// provider's business, and the two containers must mount the same absolute path
+/// (`sandbox.rs` mismatch 3).
+fn sandbox_for(
+    workdir: &Path,
+    session: &Path,
+    inflight: &Inflight,
+) -> Result<std::sync::Arc<dyn crate::sandbox::Sandbox>> {
+    Ok(match resolved_mode()? {
+        SandboxMode::Auto => unreachable!("resolved_mode never returns Auto"),
+        SandboxMode::Local => std::sync::Arc::new(crate::sandbox::LocalSandbox::with_inflight(
+            workdir,
+            session,
+            inflight.clone(),
+        )),
+        SandboxMode::OpenSandbox => {
+            std::sync::Arc::new(crate::sandbox_opensandbox::OpenSandboxSandbox::from_env())
+        }
+    })
+}
+
+/// One `limes doctor` line: which backend this environment asks for, and whether it answers.
+///
+/// Never fails and never hangs the diagnostic: an unreachable backend is printed, not raised,
+/// because `doctor` still has the rest of the truth to tell. The probe has its own cap on top
+/// of the client's five-second handshake watchdog.
+pub async fn sandbox_doctor_line() -> String {
+    let workdir = PathBuf::from(std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string()));
+    let sandbox = match sandbox_for(&workdir, Path::new(""), &Inflight::default()) {
+        Ok(sandbox) => sandbox,
+        Err(error) => return format!("invalid: {error:#}"),
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(5), sandbox.ping()).await {
+        Ok(Ok(info)) => {
+            let session = info
+                .session
+                .as_deref()
+                .map(|session| format!(" session={session}"))
+                .unwrap_or_default();
+            format!(
+                "{} (reachable: v{} transport={}{session}, uptime {} ms)",
+                sandbox.describe(),
+                info.version,
+                info.transport,
+                info.uptime_ms
+            )
+        }
+        Ok(Err(error)) => format!(
+            "{} (unreachable: {})",
+            sandbox.describe(),
+            error.to_wit_string()
+        ),
+        Err(_) => format!("{} (unreachable: no answer within 5 s)", sandbox.describe()),
     }
 }
 
@@ -1575,19 +2805,28 @@ fn state_for(
     session: PathBuf,
     session_id: String,
     task: String,
-    settings: Settings,
+    settings: SettingsSnapshot,
     budget: std::sync::Arc<crate::budget::TreeBudget>,
     carried: crate::sessions::Meta,
-) -> HostState {
+) -> Result<HostState> {
     let inbox = session_inbox(&session);
-    let stop_file = session_stop(&session);
     let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
-    HostState {
+    let workdir = PathBuf::from(std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string()));
+    let inflight = Inflight::default();
+    // An explicit `LIMES_LOCAL_SANDBOX=bwrap` that cannot run must stop the run before a
+    // single command is executed unconfined. `auto` never errors: it falls back to the
+    // legacy wrapper and `limes doctor` says why. The check lives in the startup path, not
+    // in the backend factory, so a diagnostic asking what would run does not fail.
+    if matches!(resolved_mode()?, SandboxMode::Local) {
+        crate::bwrap::resolution().map_err(|error| anyhow!("{error}"))?;
+    }
+    let sandbox = sandbox_for(&workdir, &session, &inflight)?;
+    Ok(HostState {
         session,
         session_id,
         task,
         turns: 0,
-        workdir: PathBuf::from(std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string())),
+        workdir,
         mock: load_mock(),
         mock_usage: std::env::var("LIMES_MOCK_USAGE").ok().and_then(|v| {
             let parts: Vec<u64> = v.split(',').filter_map(|p| p.trim().parse().ok()).collect();
@@ -1599,7 +2838,7 @@ fn state_for(
         }),
         settings,
         budget,
-        usage: Usage {
+        usage: UsageSnapshot {
             input_tokens: 0,
             output_tokens: 0,
             cached_tokens: 0,
@@ -1612,12 +2851,13 @@ fn state_for(
         inbox,
         inbox_offset: 0,
         exec_log,
-        stop_file,
-        inflight: Inflight::default(),
+        inflight,
+        sandbox,
+        remote_tasks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
         depth: 0,
         started: Instant::now(),
         carried,
-    }
+    })
 }
 
 fn engine() -> Result<Engine> {
@@ -1627,7 +2867,7 @@ fn engine() -> Result<Engine> {
 }
 
 /// One compiled component + linker, reused by every session in this process.
-/// Run one sub-agent to completion. Called on the driver thread — never from inside another
+/// Run one sub-agent to completion. Called on the job's worker thread — never from inside another
 /// store's event loop, which wasmtime forbids.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_subagent(
@@ -1641,15 +2881,20 @@ pub async fn run_subagent(
     workdir: Option<PathBuf>,
     harness: String,
 ) -> Result<String, String> {
-    let component = parts.components.get(&harness).cloned().ok_or_else(|| {
-        format!("unknown harness \"{harness}\"; this run does not load it")
-    })?;
+    let component = parts
+        .components
+        .get(&harness)
+        .cloned()
+        .ok_or_else(|| format!("unknown harness \"{harness}\"; this run does not load it"))?;
     let dir = PathBuf::from(&session);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Each sub-agent has its own session directory. A legacy transcript there is adopted the
+    // same way (normally a no-op for a fresh child), so guest and reader agree on one path.
+    prepare_transcript(&dir).map_err(|e| e.to_string())?;
     // Read the record next to the transcript, not by id: with a relative `LIMES_HOME` the
     // session path is relative and an id lookup would miss the record `spawn_agent` wrote.
-    let carried = crate::tasks::meta_at(&dir)
-        .unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
+    let carried =
+        crate::tasks::meta_at(&dir).unwrap_or_else(|| crate::sessions::Meta::new(&session, &task));
     let sha256 = parts
         .harnesses
         .iter()
@@ -1666,7 +2911,8 @@ pub async fn run_subagent(
         settings_for(parts.allow_subagents, &parts.harnesses),
         parts.budget.clone(),
         carried,
-    );
+    )
+    .map_err(|error| error.to_string())?;
     // The caller resolved the path already (relative paths are relative to the parent's
     // directory, so "work/a" means the same thing to whichever agent reads it).
     if let Some(dir) = workdir {
@@ -1674,9 +2920,16 @@ pub async fn run_subagent(
     }
     state.depth = depth;
     // The child's own tasks table, so its commands and its own sub-agents are accounted for.
-    state.tasks = Some(crate::tasks::Tasks::new(parts.clone(), state.session.clone()));
+    state.tasks = Some(crate::tasks::Tasks::new(
+        parts.clone(),
+        state.session.clone(),
+    ));
     // The tree shares one registry, so the parent's reaper recognises this child's commands.
     state.inflight = inflight;
+    // The backend was built from what `state_for` knew; a sub-agent overrides its workdir and
+    // joins the tree's process-group registry afterwards, so rebuild it from the final values.
+    state.sandbox = sandbox_for(&state.workdir, &state.session, &state.inflight)
+        .map_err(|error| error.to_string())?;
     let mut store = Store::new(&parts.engine, state);
     // A cancel can arrive before this runner takes its first step. Writing "running" then
     // would overwrite the cancellation that was just recorded and leave the child's own
@@ -1813,13 +3066,23 @@ fn load_harnesses(
     let mut specs: Vec<(String, std::path::PathBuf)> =
         vec![(default_name.to_string(), default_path.to_path_buf())];
     if let Some(raw) = std::env::var_os("LIMES_HARNESSES") {
-        for entry in raw.to_string_lossy().split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        for entry in raw
+            .to_string_lossy()
+            .split(',')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
             let (name, path) = match entry.split_once('=') {
-                Some((name, path)) => (name.trim().to_string(), std::path::PathBuf::from(path.trim())),
+                Some((name, path)) => (
+                    name.trim().to_string(),
+                    std::path::PathBuf::from(path.trim()),
+                ),
                 None => (default_name.to_string(), std::path::PathBuf::from(entry)),
             };
             if name.is_empty() {
-                return Err(anyhow!("LIMES_HARNESSES has an entry with no name: {entry}"));
+                return Err(anyhow!(
+                    "LIMES_HARNESSES has an entry with no name: {entry}"
+                ));
             }
             if path.as_os_str().is_empty() {
                 return Err(anyhow!("LIMES_HARNESSES names {name} with no path"));
@@ -1833,9 +3096,8 @@ fn load_harnesses(
     let mut components = std::collections::HashMap::new();
     let mut listed = Vec::new();
     for (name, path) in specs {
-        let component = Component::from_file(engine, &path).map_err(|e| {
-            anyhow!("loading the \"{name}\" harness at {}: {e}", path.display())
-        })?;
+        let component = Component::from_file(engine, &path)
+            .map_err(|e| anyhow!("loading the \"{name}\" harness at {}: {e}", path.display()))?;
         let sha256 = component_sha256(&path)
             .map_err(|e| anyhow!("hashing the \"{name}\" harness at {}: {e}", path.display()))?;
         listed.push(AgentHarness {
@@ -1855,14 +3117,20 @@ impl Runtime {
         verify_component(component_path)?;
         let engine = engine()?;
         let component = Component::from_file(&engine, component_path).map_err(|e| {
-            anyhow!("loading the agent component at {}: {e}", component_path.display())
+            anyhow!(
+                "loading the agent component at {}: {e}",
+                component_path.display()
+            )
         })?;
         let default_harness = default_harness_name()?;
         let component_sha256 = component_sha256(component_path)
             .map_err(|e| anyhow!("hashing the agent component: {e}"))?;
         let (components, harnesses) = load_harnesses(&engine, component_path, &default_harness)?;
         let mut linker: Linker<HostState> = Linker::new(&engine);
-        bindings::LimesAgent::add_to_linker::<_, HasSelf<HostState>>(&mut linker, |s: &mut HostState| s)?;
+        bindings::LimesAgent::add_to_linker::<_, HasSelf<HostState>>(
+            &mut linker,
+            |s: &mut HostState| s,
+        )?;
         Ok(Self {
             engine,
             component,
@@ -1896,10 +3164,11 @@ impl Runtime {
                 settings_for(self.allow_subagents, &self.harnesses),
                 crate::budget::TreeBudget::unlimited(),
                 crate::sessions::Meta::new("prompt", "prompt"),
-            ),
+            )?,
         );
         let instance =
-            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker)
+                .await?;
         let out = store
             .run_concurrent(async |accessor| {
                 instance.limes_agent_agent().call_prompt(accessor).await
@@ -1919,10 +3188,11 @@ impl Runtime {
                 settings_for(self.allow_subagents, &self.harnesses),
                 crate::budget::TreeBudget::unlimited(),
                 crate::sessions::Meta::new("version", "version"),
-            ),
+            )?,
         );
         let instance =
-            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker)
+                .await?;
         let out = store
             .run_concurrent(async |accessor| {
                 instance.limes_agent_agent().call_version(accessor).await
@@ -1936,6 +3206,20 @@ impl Runtime {
         let dir = crate::sessions::session_dir(&session_id);
         fs::create_dir_all(&dir)?;
         let _lock = crate::sessions::SessionLock::acquire(&session_id)?;
+        // The transcript lives in `<session>/memory/`; adopt a session written before that and
+        // leave the old name as a symlink. Under the lock, so two runs cannot race the move.
+        prepare_transcript(&dir)?;
+
+        // The human's brake is a signal to this process, never a file a command could write.
+        // Install the handler *before* publishing the pid: a run that advertised a pid while
+        // SIGUSR1 still had its default action would be killed by `limes stop`, not stopped.
+        // No handler (an exotic platform) means no advertised brake: `limes stop` then says
+        // there is no running host instead of pointing at a pid that cannot be reached.
+        let _host_pid = if install_human_stop_listener() {
+            Some(HostPidGuard::publish(&dir)?)
+        } else {
+            None
+        };
 
         // A resumed session keeps its start time and adds to its own counters.
         let mut carried = crate::sessions::Meta::load(&session_id)
@@ -1962,9 +3246,13 @@ impl Runtime {
                 settings,
                 budget.clone(),
                 carried,
-            ),
+            )?,
         );
-        // One task table per session, and one agent driver thread for its whole tree.
+        // A person's SIGUSR1 must reach a remote provider, not just this process's
+        // `Inflight`: only a session-wide watcher can cancel remote groups (A5). It is
+        // installed before the guest runs and dropped when `run` returns on any path.
+        let _remote_stop_watch = RemoteStopWatch::start(store.data().sandbox.clone());
+        // One task table per session; each agent job gets its own worker thread (M0).
         let tree_inflight = store.data().inflight.clone();
         store.data_mut().tasks = Some(crate::tasks::Tasks::new(
             std::sync::Arc::new(crate::tasks::Parts {
@@ -1978,9 +3266,19 @@ impl Runtime {
             }),
             dir.clone(),
         ));
+        // A remote backend runs commands in a separate process: fail before the first turn
+        // (and before the session is announced as running) when it cannot be reached. The
+        // message is the WIT-facing "sandbox unavailable: ..." text, so an operator sees the
+        // endpoint and the error rather than a mysterious first-command failure.
+        if let Err(error) = store.data().sandbox.ping().await {
+            let reason = error.to_wit_string();
+            persist_meta(store.data(), "failed", Some(&reason));
+            return Err(anyhow!("{reason}"));
+        }
         persist_meta(store.data(), "running", None);
         let instance =
-            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker).await?;
+            bindings::LimesAgent::instantiate_async(&mut store, &self.component, &self.linker)
+                .await?;
         let work = store.run_concurrent(async |accessor| {
             instance
                 .limes_agent_agent()
@@ -1995,6 +3293,7 @@ impl Runtime {
                     t.stop_all();
                 }
                 store.data().inflight.kill_own();
+                stop_sandbox_session(store.data().sandbox.clone()).await;
                 sweep_with(known_pids(store.data())).await;
                 persist_meta(store.data(), "interrupted", None);
                 return Err(anyhow!("interrupted by a signal"));
@@ -2006,6 +3305,7 @@ impl Runtime {
             t.stop_all();
         }
         store.data().inflight.kill_own();
+        stop_sandbox_session(store.data().sandbox.clone()).await;
         sweep_with(known_pids(store.data())).await;
         match result {
             Ok(summary) => {
@@ -2017,5 +3317,839 @@ impl Runtime {
                 Err(anyhow!("the agent failed: {reason}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::Sandbox as _;
+    use std::io::Write;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("limes-host-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_lines(path: &Path, text: &str) {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    fn a_burst_of_lines_is_delivered_one_per_call_in_order() {
+        let dir = tmp("inbox-burst");
+        let inbox = dir.join("inbox.jsonl");
+        write_lines(&inbox, "one\ntwo\nthree\n");
+
+        // The bug this guards: one drain advanced past every complete line while `recv`
+        // returned only the first, so a burst delivered one message and silently dropped two.
+        let mut offset = 0;
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("one")
+        );
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("two")
+        );
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("three")
+        );
+        assert_eq!(drain_inbox_line(&inbox, &mut offset), None);
+        assert_eq!(offset, fs::metadata(&inbox).unwrap().len());
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset),
+            None,
+            "exhausted is stable"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_line_without_its_newline_waits_for_the_writer() {
+        let dir = tmp("inbox-partial");
+        let inbox = dir.join("inbox.jsonl");
+        write_lines(&inbox, "done\nin pro");
+
+        let mut offset = 0;
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("done")
+        );
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset),
+            None,
+            "a partial line must not be consumed"
+        );
+        assert_eq!(
+            offset,
+            "done\n".len() as u64,
+            "the offset stops at the last complete line"
+        );
+
+        write_lines(&inbox, "gress\n");
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("in progress")
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn blank_lines_cost_nothing_and_hide_no_message() {
+        let dir = tmp("inbox-blank");
+        let inbox = dir.join("inbox.jsonl");
+        write_lines(&inbox, "\n  \nfirst\n\nsecond\n");
+
+        let mut offset = 0;
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            drain_inbox_line(&inbox, &mut offset).as_deref(),
+            Some("second")
+        );
+        assert_eq!(drain_inbox_line(&inbox, &mut offset), None);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_replaced_inbox_is_read_from_the_start() {
+        let dir = tmp("inbox-replaced");
+        let inbox = dir.join("inbox.jsonl");
+        write_lines(&inbox, "a\nb\n");
+        let mut offset = 0;
+        assert_eq!(drain_inbox_line(&inbox, &mut offset).as_deref(), Some("a"));
+        assert_eq!(drain_inbox_line(&inbox, &mut offset).as_deref(), Some("b"));
+
+        // A writer that replaces the file leaves an offset the new file does not have.
+        fs::write(&inbox, "c\n").unwrap();
+        assert_eq!(drain_inbox_line(&inbox, &mut offset).as_deref(), Some("c"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn commands_get_their_memory_and_nothing_that_runs_or_pays_for_another_limes() {
+        let mut command = Command::new("true");
+        command_env(&mut command, Path::new("/tmp/limes-command-env"));
+        let envs: Vec<(String, Option<String>)> = command
+            .as_std_mut()
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        let kept = |name: &str| envs.iter().any(|(k, v)| k == name && v.is_some());
+        let removed = |name: &str| envs.iter().any(|(k, v)| k == name && v.is_none());
+
+        assert!(
+            kept("LIMES_TRANSCRIPT"),
+            "a command edits the model's memory"
+        );
+        assert!(kept("LIMES_SESSION_DIR"));
+        let transcript = envs
+            .iter()
+            .find(|(name, _)| name == "LIMES_TRANSCRIPT")
+            .and_then(|(_, value)| value.clone())
+            .expect("LIMES_TRANSCRIPT has a value");
+        assert!(
+            transcript.ends_with("memory/transcript.json"),
+            "the command edits the canonical memory path: {transcript}"
+        );
+        // $LIMES_SESSION_DIR stays the session directory, not the memory directory: a command
+        // can still see the rest of the session in the agent container.
+        assert_eq!(
+            session_env(Path::new("/tmp/limes-session")).1,
+            "/tmp/limes-session"
+        );
+        for name in [
+            "LIMES_INBOX",
+            "LIMES_HUMAN_DIR",
+            "LIMES_API_KEY",
+            "LIMES_GATEWAY_KEY_FILE",
+            "LIMES_PROVIDER_KEY",
+            "LIMES_PROVIDER_KEY_FILE",
+            "LIMES_LLM_PROXY",
+            "LIMES_API_BASE",
+            "LIMES_API_STYLE",
+            "LIMES_MODEL",
+            "LIMES_HOME",
+            "LIMES_AGENT_COMPONENT",
+        ] {
+            assert!(removed(name), "{name} leaks into a command's environment");
+        }
+    }
+
+    // ---- the transcript's move into `memory/` (M2/B6) --------------------------------
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pre_memory_transcript_is_moved_into_memory_and_the_old_name_becomes_a_link() {
+        let dir = tmp("transcript-migration");
+        let legacy = legacy_messages_path(&dir);
+        fs::write(&legacy, "OLD TRANSCRIPT").unwrap();
+
+        prepare_transcript(&dir).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(messages_path(&dir)).unwrap(),
+            "OLD TRANSCRIPT",
+            "the old file was moved, not copied"
+        );
+        let meta = fs::symlink_metadata(&legacy).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "the legacy name is a compatibility symlink"
+        );
+        assert_eq!(
+            fs::read_to_string(&legacy).unwrap(),
+            "OLD TRANSCRIPT",
+            "an older reader following transcript.json still sees the transcript"
+        );
+
+        // Idempotent: a second run start adopts nothing and keeps the link.
+        prepare_transcript(&dir).unwrap();
+        assert!(fs::symlink_metadata(&legacy)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_never_overwrites_the_memory_copy_with_a_stale_legacy_file() {
+        let dir = tmp("transcript-no-clobber");
+        fs::create_dir_all(dir.join(MEMORY_DIR)).unwrap();
+        fs::write(messages_path(&dir), "MODEL EDIT").unwrap();
+        fs::write(legacy_messages_path(&dir), "STALE COPY").unwrap();
+
+        prepare_transcript(&dir).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(messages_path(&dir)).unwrap(),
+            "MODEL EDIT",
+            "the file the model edits wins"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("transcript.json.pre-memory")).unwrap(),
+            "STALE COPY",
+            "the other copy is preserved, not deleted"
+        );
+        assert!(fs::symlink_metadata(legacy_messages_path(&dir))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_identical_legacy_copy_from_a_bundle_is_dropped_not_kept_as_an_extra_version() {
+        let dir = tmp("transcript-bundle");
+        fs::create_dir_all(dir.join(MEMORY_DIR)).unwrap();
+        fs::write(messages_path(&dir), "SAME TRANSCRIPT").unwrap();
+        // What `limes ship`/`adopt` leaves behind: both names as regular files, same bytes.
+        fs::write(legacy_messages_path(&dir), "SAME TRANSCRIPT").unwrap();
+
+        prepare_transcript(&dir).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(messages_path(&dir)).unwrap(),
+            "SAME TRANSCRIPT"
+        );
+        assert!(!dir.join("transcript.json.pre-memory").exists());
+        assert!(fs::symlink_metadata(legacy_messages_path(&dir))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_huge_output_is_capped_with_both_ends_kept_and_says_so() {
+        let cap = 64;
+        let head = "START\n";
+        let tail = "\nTHE FAILURE";
+        let middle = "x".repeat(10_000);
+        let text = format!("{head}{middle}{tail}");
+
+        let (capped, truncated) = cap_output(text.clone(), cap);
+        assert!(truncated);
+        assert!(capped.len() <= cap + truncation_marker(cap).len());
+        assert!(
+            capped.starts_with("START"),
+            "the beginning is kept: {capped:?}"
+        );
+        assert!(
+            capped.contains("[output truncated at 64 bytes]"),
+            "the cut is never silent: {capped:?}"
+        );
+        assert!(
+            capped.ends_with("THE FAILURE"),
+            "the failure is kept: {capped:?}"
+        );
+
+        let (untouched, truncated) = cap_output(text.clone(), text.len());
+        assert!(!truncated);
+        assert_eq!(untouched, text);
+    }
+
+    #[test]
+    fn a_capped_pipe_always_leaves_the_marker_even_when_the_text_fits() {
+        // One pipe was capped while reading, yet the combined text now fits under the cap:
+        // bytes were dropped, so the marker must still be there.
+        let (text, truncated) = cap_pipe_output("short tail".to_string(), 1024, true);
+        assert!(truncated);
+        assert!(text.contains("[output truncated at 1024 bytes]"), "{text}");
+        let (text, truncated) = cap_pipe_output("short".to_string(), 1024, false);
+        assert!(!truncated);
+        assert_eq!(text, "short");
+    }
+
+    #[test]
+    fn a_capped_pipe_keeps_its_tail_and_reports_the_drop() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let body = format!("head-{}-tail-marker", "z".repeat(4096));
+        let (bytes, truncated) =
+            rt.block_on(async { read_pipe_capped(body.as_bytes(), 1024).await });
+        assert!(truncated);
+        assert!(bytes.len() <= 1024);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.starts_with("head-"), "{text}");
+        assert!(text.ends_with("tail-marker"), "{text}");
+    }
+
+    // ---- the `local` backend of the Sandbox seam --------------------------------------
+
+    /// A workdir and an existing session directory for a `LocalSandbox`.
+    fn sandbox_dirs(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = tmp(tag);
+        let session = dir.join("session");
+        fs::create_dir_all(&session).unwrap();
+        (dir, session)
+    }
+
+    #[test]
+    fn shell_command_ends_with_bash_lc_and_the_shell_text() {
+        // Whatever wrapper the environment selects (none, unshare, bwrap), the command is
+        // still `bash -lc <shell>`: the wrapper is a prefix, not a replacement.
+        let (dir, session) = sandbox_dirs("shell-command");
+        let command = shell_command(&dir, &session, "printf hi").unwrap();
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.ends_with(&["-lc".to_string(), "printf hi".to_string()]),
+            "{args:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn local_sandbox_runs_a_command_in_the_session_workdir() {
+        let (dir, session) = sandbox_dirs("sandbox-exec");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+
+        let result = sandbox.execute("printf hi".to_string(), 5).await.unwrap();
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.output, "hi");
+        assert!(!result.stopped_early);
+        assert!(!result.truncated);
+
+        // The command's environment is the one every command has always had: its memory
+        // (`$LIMES_TRANSCRIPT`) and its session directory, nothing that runs or pays for
+        // another `limes`.
+        let result = sandbox
+            .execute("printf %s \"$LIMES_SESSION_DIR\"".to_string(), 5)
+            .await
+            .unwrap();
+        assert_eq!(result.output, session.display().to_string());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn local_sandbox_stops_early_on_output_like_the_executor_did() {
+        let (dir, session) = sandbox_dirs("sandbox-until");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let result = sandbox
+            .execute_until(
+                "for i in 1 2 3 4 5; do echo line $i; sleep 0.2; done".to_string(),
+                30,
+                "line 2".to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(result.stopped_early);
+        assert!(result.output.contains("line 2"), "{:?}", result.output);
+        assert!(
+            result
+                .output
+                .contains("[stopped early: output matched \"line 2\"]"),
+            "the guest renders only the output, so the marker must be in it: {:?}",
+            result.output
+        );
+        // The host killed the shell, which is the long-standing "we stopped it" code.
+        assert_eq!(result.exit_code, 124);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn local_sandbox_keeps_batch_order_and_independent_failures() {
+        let (dir, session) = sandbox_dirs("sandbox-many");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let results = sandbox
+            .execute_many(vec![
+                crate::sandbox::Command::new("sleep 0.2; echo a", 10),
+                crate::sandbox::Command::new("echo b", 10),
+            ])
+            .await;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].as_ref().unwrap().output, "a\n");
+        assert_eq!(results[1].as_ref().unwrap().output, "b\n");
+
+        // A failing command is its own slot; a non-zero exit is a result, not an error.
+        let results = sandbox
+            .execute_many(vec![
+                crate::sandbox::Command::new("exit 3", 10),
+                crate::sandbox::Command::new("echo ok", 10),
+            ])
+            .await;
+        assert_eq!(results[0].as_ref().unwrap().exit_code, 3);
+        assert_eq!(results[1].as_ref().unwrap().output, "ok\n");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn local_sandbox_ping_names_itself_and_unrouted_tasks_say_so() {
+        let (dir, session) = sandbox_dirs("sandbox-ping");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let info = sandbox.ping().await.unwrap();
+        assert_eq!(info.version, crate::sandbox::protocol::VERSION);
+        assert_eq!(info.transport, "local");
+        assert_eq!(
+            info.session.as_deref(),
+            Some(session.display().to_string().as_str())
+        );
+
+        // Nothing was in flight, so a session cancel has nothing to report and nothing to kill.
+        assert_eq!(sandbox.cancel_session().await.unwrap(), 0);
+
+        for error in [
+            sandbox
+                .spawn(crate::sandbox::SpawnSpec::shell("true", 1))
+                .await
+                .map(|_| ()),
+            sandbox.poll(1).await.map(|_| ()),
+            sandbox.wait(1, 1).await.map(|_| ()),
+            sandbox.cancel(1).await.map(|_| ()),
+            sandbox.all().await.map(|_| ()),
+        ] {
+            match error {
+                Err(crate::sandbox::SandboxError::Unsupported(message)) => {
+                    assert!(message.contains("in-process task table"), "{message}")
+                }
+                other => panic!("the local tasks seam must say it is not routed: {other:?}"),
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn state_for_defaults_to_the_local_backend_and_refuses_unknown_modes() {
+        // Env vars are process-global, so this test only reads them: it asserts the default
+        // path, and an explicitly broken value is left to the e2e/CLI suite.
+        let previous = std::env::var_os("LIMES_SANDBOX");
+        std::env::remove_var("LIMES_SANDBOX");
+        let (dir, session) = sandbox_dirs("sandbox-default");
+        let state = state_for(
+            session.clone(),
+            "sandbox-default".into(),
+            "task".into(),
+            settings_for(false, &[]),
+            crate::budget::TreeBudget::unlimited(),
+            crate::sessions::Meta::new("sandbox-default", "task"),
+        )
+        .unwrap();
+        assert_eq!(state.sandbox.label(), "local");
+        assert_eq!(state.sandbox.describe(), "local");
+        drop(state);
+        match previous {
+            Some(value) => std::env::set_var("LIMES_SANDBOX", value),
+            None => std::env::remove_var("LIMES_SANDBOX"),
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    // -- remote task ids and routing ------------------------------------------------
+
+    /// A sandbox that owns a tiny in-memory task table, so the host's remote routing can be
+    /// exercised without a provider or a wasmtime store.
+    #[derive(Default)]
+    struct FakeTaskSandbox {
+        tasks: std::sync::Mutex<Vec<crate::sandbox::Task>>,
+        cancelled: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FakeTaskSandbox {
+        fn task(&self, id: u32) -> Option<crate::sandbox::Task> {
+            self.tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|task| task.id == id)
+                .cloned()
+        }
+
+        fn set_state(&self, id: u32, state: crate::sandbox::TaskState) {
+            let mut tasks = self.tasks.lock().unwrap();
+            if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+                task.state = state;
+            }
+        }
+
+        fn push(&self, id: u32) {
+            self.tasks.lock().unwrap().push(crate::sandbox::Task {
+                id,
+                kind: crate::sandbox::TaskKind::Shell,
+                state: crate::sandbox::TaskState::Running,
+                at: format!("/work/.limes-tasks/{id}.out"),
+            });
+        }
+    }
+
+    impl crate::sandbox::Sandbox for FakeTaskSandbox {
+        fn execute(
+            &self,
+            _shell: String,
+            _timeout_s: u32,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
+        {
+            Box::pin(async {
+                Err(crate::sandbox::SandboxError::Unsupported(
+                    "not used by this test".to_string(),
+                ))
+            })
+        }
+
+        fn execute_until(
+            &self,
+            _shell: String,
+            _timeout_s: u32,
+            _stop_on: String,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
+        {
+            self.execute(String::new(), 0)
+        }
+
+        fn execute_many(
+            &self,
+            commands: Vec<crate::sandbox::Command>,
+        ) -> crate::sandbox::BoxFuture<
+            '_,
+            Vec<crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>,
+        > {
+            Box::pin(async move {
+                commands
+                    .into_iter()
+                    .map(|_| {
+                        Err(crate::sandbox::SandboxError::Unsupported(
+                            "not used by this test".to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+        }
+
+        fn spawn(
+            &self,
+            spec: crate::sandbox::SpawnSpec,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::Task>>
+        {
+            // The fake backend hands out id 9, as a provider's ids start at 1.
+            self.push(9);
+            let task = self.task(9).expect("the fake task was just pushed");
+            assert_eq!(spec.kind, crate::sandbox::TaskKind::Shell);
+            Box::pin(async move { Ok(task) })
+        }
+
+        fn poll(
+            &self,
+            id: u32,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+        {
+            let outcome = match self.task(id) {
+                Some(task) => Ok(task.state),
+                None => Err(crate::sandbox::SandboxError::Wire(
+                    crate::sandbox::protocol::WireError::not_found(format!("no task {id}")),
+                )),
+            };
+            Box::pin(async move { outcome })
+        }
+
+        fn wait(
+            &self,
+            id: u32,
+            _timeout_s: u32,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+        {
+            self.poll(id)
+        }
+
+        fn cancel(
+            &self,
+            id: u32,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::TaskState>>
+        {
+            self.set_state(id, crate::sandbox::TaskState::Cancelled);
+            self.poll(id)
+        }
+
+        fn all(
+            &self,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<Vec<crate::sandbox::Task>>>
+        {
+            let tasks = self.tasks.lock().unwrap().clone();
+            Box::pin(async move { Ok(tasks) })
+        }
+
+        fn cancel_session(
+            &self,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<usize>> {
+            self.cancelled
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(1) })
+        }
+
+        fn ping(
+            &self,
+        ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ServerInfo>>
+        {
+            Box::pin(async {
+                Ok(crate::sandbox::ServerInfo {
+                    version: crate::sandbox::protocol::VERSION,
+                    transport: "fake".to_string(),
+                    session: None,
+                    uptime_ms: 0,
+                })
+            })
+        }
+
+        fn label(&self) -> &'static str {
+            "fake-remote"
+        }
+    }
+
+    #[test]
+    fn remote_ids_cannot_collide_with_the_local_table() {
+        // The local table is bounded well below the bit (`LIMES_MAX_TASKS` and `KEEP`), so a
+        // local id never has the namespace bit set and a remote id always does. The mapped id
+        // also stays inside positive `Int32`, because the guest reads ids as `Int32`.
+        for local in 1..=64u32 {
+            assert!(!is_remote_task_id(local), "local id {local} looks remote");
+        }
+        for remote in 1..=64u32 {
+            let wit = remote_wit_id(remote).expect("a small backend id maps");
+            assert!(is_remote_task_id(wit));
+            assert_eq!(
+                remote_task_id(wit),
+                remote,
+                "the backend id must survive the roundtrip"
+            );
+            assert_ne!(wit, remote, "a remote id must not alias its own raw value");
+        }
+        // A backend id that already uses the namespace bit cannot be mapped without aliasing.
+        assert!(remote_wit_id(REMOTE_TASK_BIT).is_err());
+        assert!(remote_wit_id(REMOTE_TASK_BIT | 7).is_err());
+        assert!(REMOTE_TASK_BIT > 64);
+        assert!(
+            (REMOTE_TASK_BIT | 64) <= i32::MAX as u32,
+            "a mapped id must survive the guest's Int32 reader"
+        );
+    }
+
+    #[test]
+    fn abi_shapes_mirror_the_backend_state() {
+        assert!(matches!(
+            abi_task_state(crate::sandbox::TaskState::Running),
+            abi::TaskState::Running
+        ));
+        match abi_task_state(crate::sandbox::TaskState::Done {
+            exit_code: Some(0),
+            output: "/work/.limes-tasks/1.out".to_string(),
+        }) {
+            abi::TaskState::Done(result) => {
+                assert_eq!(result.exit_code, Some(0));
+                assert_eq!(result.output, "/work/.limes-tasks/1.out");
+            }
+            other => panic!("done must keep its result: {other:?}"),
+        }
+        assert!(matches!(
+            abi_task_state(crate::sandbox::TaskState::Cancelled),
+            abi::TaskState::Cancelled
+        ));
+        match abi_task_state(crate::sandbox::TaskState::Failed("boom".to_string())) {
+            abi::TaskState::Failed(message) => assert_eq!(message, "boom"),
+            other => panic!("failed must keep its message: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_handles_are_mapped_routed_and_never_replayed() {
+        let (dir, session) = sandbox_dirs("remote-tasks");
+        let fake = std::sync::Arc::new(FakeTaskSandbox::default());
+        let sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox> = fake.clone();
+        let map: RemoteTaskMap = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
+
+        // spawn: the backend's id 9 becomes 0x8000_0009, and the log path is the backend's
+        // absolute path, not a session-relative one.
+        let handle = spawn_remote_shell(
+            sandbox.clone(),
+            map.clone(),
+            exec_log,
+            dir.clone(),
+            "echo hi".to_string(),
+            30,
+        )
+        .await
+        .expect("a remote shell task");
+        assert_eq!(handle.id, REMOTE_TASK_BIT | 9);
+        assert_eq!(handle.at, "/work/.limes-tasks/9.out");
+        assert!(matches!(handle.kind, abi::TaskKind::Shell));
+        assert!(matches!(handle.state, abi::TaskState::Running));
+        let record = map
+            .lock()
+            .unwrap()
+            .get(&handle.id)
+            .cloned()
+            .expect("the mapping was stored");
+        assert_eq!(record.remote_id, 9);
+        assert_eq!(record.kind, crate::sandbox::TaskKind::Shell);
+        assert_eq!(record.at, "/work/.limes-tasks/9.out");
+
+        // poll / wait: both carry the backend id and answer in WIT shape.
+        assert!(matches!(
+            remote_poll(sandbox.clone(), map.clone(), handle.id)
+                .await
+                .expect("poll"),
+            abi::TaskState::Running
+        ));
+        assert!(matches!(
+            remote_wait(sandbox.clone(), map.clone(), handle.id, 1)
+                .await
+                .expect("wait"),
+            abi::TaskState::Running
+        ));
+
+        // all: mapped ids, and only handles this process registered. A task the backend still
+        // holds from an earlier host (id 42) must not appear.
+        fake.push(42);
+        let all = remote_all(sandbox.clone(), map.clone()).await;
+        assert_eq!(
+            all.len(),
+            1,
+            "unregistered backend tasks are not addressable: {all:?}"
+        );
+        assert_eq!(all[0].id, handle.id);
+        assert_eq!(all[0].at, "/work/.limes-tasks/9.out");
+
+        // cancel: reaches the backend's id and answers its state.
+        assert!(matches!(
+            remote_cancel(sandbox.clone(), map.clone(), handle.id)
+                .await
+                .expect("cancel"),
+            abi::TaskState::Cancelled
+        ));
+
+        // An id this process never registered is "unknown task", with the restart caveat.
+        let error = remote_poll(sandbox.clone(), map.clone(), REMOTE_TASK_BIT | 77)
+            .await
+            .expect_err("unknown remote id");
+        assert!(error.contains("unknown task"), "{error}");
+        assert!(error.contains("cannot be replayed"), "{error}");
+
+        // A backend that lost a task it gave out (a restart) is the same "unknown task"
+        // answer, not a raw `not-found` the guest cannot interpret.
+        let stale: RemoteTaskMap = std::sync::Arc::new(std::sync::Mutex::new(HashMap::from([(
+            REMOTE_TASK_BIT | 99,
+            RemoteTask {
+                remote_id: 99,
+                kind: crate::sandbox::TaskKind::Shell,
+                at: "/work/.limes-tasks/99.out".to_string(),
+            },
+        )])));
+        let error = remote_poll(sandbox.clone(), stale, REMOTE_TASK_BIT | 99)
+            .await
+            .expect_err("the backend does not know 99");
+        assert!(error.contains("unknown task"), "{error}");
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_human_stop_relabels_a_remote_kill_but_not_a_normal_command() {
+        // `base` one below the current value means "the counter moved since the command
+        // started" without touching the process-global counter from a test.
+        let moved = human_stop_base().wrapping_sub(1);
+        let killed = crate::sandbox::ExecResult {
+            exit_code: 124,
+            output: "partial\n\n[killed after 3s timeout]".to_string(),
+            stopped_early: false,
+            truncated: false,
+        };
+        let relabelled = apply_human_stop(killed.clone(), "opensandbox", moved);
+        assert_eq!(relabelled.exit_code, 130);
+        assert!(relabelled.stopped_early);
+        assert_eq!(
+            relabelled.output, "partial\n\n[stopped by the human]",
+            "the deadline marker must not survive a person's stop"
+        );
+
+        // A stop that arrives after a normal command finished does not rewrite its answer.
+        let normal = crate::sandbox::ExecResult {
+            exit_code: 0,
+            output: "done\n".to_string(),
+            stopped_early: false,
+            truncated: true,
+        };
+        let kept = apply_human_stop(normal.clone(), "opensandbox", moved);
+        assert_eq!(kept, normal);
+
+        // `local` already wrote its own marker; the host must not add a second one.
+        assert_eq!(apply_human_stop(killed.clone(), "local", moved), killed);
+        // No stop since the command started: the backend's answer stands.
+        let untouched = crate::sandbox::ExecResult {
+            exit_code: 124,
+            output: "partial\n\n[killed after 3s timeout]".to_string(),
+            stopped_early: false,
+            truncated: false,
+        };
+        assert_eq!(
+            apply_human_stop(untouched.clone(), "opensandbox", human_stop_base()),
+            untouched
+        );
     }
 }

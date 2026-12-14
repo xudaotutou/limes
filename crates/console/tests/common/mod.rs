@@ -132,6 +132,93 @@ impl Drop for Fixture {
     }
 }
 
+/// A stand-in for a running host process, for the soft-stop path.
+///
+/// `/bin/sleep` is copied under the name `limes`, so `/proc/<pid>/cmdline` passes the session
+/// crate's "is this still a limes process" check before it signals. The real host's SIGUSR1
+/// listener is not needed: SIGUSR1's default action terminates the process, so the child dying
+/// is proof the console delivered the signal.
+#[cfg(unix)]
+pub struct DummyHost {
+    child: std::process::Child,
+}
+
+#[cfg(unix)]
+impl DummyHost {
+    /// Spawn the stand-in under `home` (the fixture removes it on drop).
+    pub fn spawn(home: &Path) -> Self {
+        let dir = home.join("dummy-host");
+        std::fs::create_dir_all(&dir).expect("create the dummy host dir");
+        let exe = dir.join("limes");
+        std::fs::copy("/bin/sleep", &exe).expect("copy /bin/sleep to a process named limes");
+        let child = std::process::Command::new(&exe)
+            .arg("60")
+            .spawn()
+            .expect("spawn the dummy limes host");
+        wait_until_named_limes(child.id());
+        Self { child }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Wait for the signal to land; `None` means it never arrived.
+    pub fn wait_for_signal(&mut self) -> Option<std::process::ExitStatus> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait().expect("try_wait the dummy host") {
+                Some(status) => return Some(status),
+                None if std::time::Instant::now() >= deadline => return None,
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+}
+
+/// Wait until the kernel shows the child as a `limes` process.
+///
+/// A real host publishes its own pid long after `execve`, but a test child is spawned and
+/// inspected immediately: between `fork` and `execve`, `/proc/<pid>/cmdline` is empty, and the
+/// session crate's pid-reuse check correctly refuses a process it cannot identify. Waiting for
+/// the name makes the fixture a host rather than a race.
+#[cfg(unix)]
+fn wait_until_named_limes(pid: u32) {
+    if !Path::new("/proc/self/cmdline").exists() {
+        // No procfs: the crate falls back to plain liveness, so there is nothing to wait for.
+        return;
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let raw = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let argv0 = raw.split(|byte| *byte == 0).next().unwrap_or(&[]);
+        let argv0 = String::from_utf8_lossy(argv0);
+        if Path::new(argv0.as_ref())
+            .file_name()
+            .map(|name| name.to_string_lossy().contains("limes"))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dummy host never appeared as a limes process"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DummyHost {
+    fn drop(&mut self) {
+        // A test that panicked before the signal arrived must not leave a process behind.
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// A configuration for a test server: this fixture's home, token mode, no launcher, no
 /// quotas, no retention. Tests override the one field they exercise.
 pub fn base_config(fixture: &Fixture) -> Config {

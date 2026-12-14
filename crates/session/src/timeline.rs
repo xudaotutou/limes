@@ -2,7 +2,8 @@
 //!
 //! Two append-only files describe a session, and neither carries timestamps:
 //!
-//! - `transcript.json` is the conversation, in order: the system prompt, the task, the
+//! - `memory/transcript.json` (canonical; the pre-M2 name `transcript.json` is a symlink to
+//!   it) is the conversation, in order: the system prompt, the task, the
 //!   model's actions, the tool output of each turn, the human's lines (`[human] ...`) and the
 //!   status line the guest appends after a turn (`[turn N | ...]`).
 //! - `log/tasks/index.jsonl` is the background work: one `start` line and one `end` line per
@@ -89,7 +90,7 @@ impl std::fmt::Display for EventKind {
 /// The whole timeline, or the part of it after `since`.
 pub(crate) fn build(session: &Session, since: Option<usize>) -> Vec<Event> {
     let mut events = Vec::new();
-    events.extend(transcript_events(session.dir()));
+    events.extend(transcript_events(&session.transcript_path()));
     events.extend(exec_events(session.dir()));
     events.extend(ledger_events(session.dir()));
     for (seq, event) in events.iter_mut().enumerate() {
@@ -242,8 +243,8 @@ impl TimelineCache {
     }
 }
 
-fn transcript_events(dir: &Path) -> Vec<Event> {
-    let Ok(text) = std::fs::read_to_string(dir.join("transcript.json")) else {
+fn transcript_events(path: &Path) -> Vec<Event> {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     // A transcript being renamed into place mid-read parses as garbage; treat it as empty

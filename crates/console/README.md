@@ -2,8 +2,8 @@
 
 The console is the service the browser UI talks to. It reads a Limes session directory
 and exposes it as JSON, serves the static UI `make ui` builds, appends a line to the human's
-inbox, touches the stop file, and — **when the deployment opts in** — starts and stops whole
-sessions. It is the implementation of
+inbox, signals a session's host to stop the command in flight, and — **when the deployment
+opts in** — starts and stops whole sessions. It is the implementation of
 [ADR 0006](../../docs/adr/0006-console-control-plane.md): **a control plane outside the
 runtime, with its own network, no authority derived from anything the model can write, and
 scheduling in the console rather than in the runtime.**
@@ -55,7 +55,7 @@ Everything below is enforced by code and by tests in `tests/`.
 | Loopback by default | `LIMES_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has no TLS, so put it behind a proxy that terminates TLS or on a private network. `header` mode refuses a non-loopback listener outright. |
 | Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$LIMES_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
 | Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `build/ui`. |
-| Read-mostly | Session writes are still only `limes_session::send_human` (append one line to the session's human channel) and touching `stop`. `meta.json` and `transcript.json` are never written. The console's one own file is `$LIMES_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
+| Read-mostly | Session writes are still only `limes_session::send_human` (append one line to the session's human channel) and a soft stop, which signals the host named by `<session>/host.pid` (SIGUSR1; no file is written). `meta.json` and `transcript.json` are never written. The console's one own file is `$LIMES_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
 | Starting is opt-in | `LIMES_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. `local` and `k8s` are the two opt-in backends; each validates its own command (`podman` / `kubectl`) at startup. |
 | Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. |
 | The key stays out of the agent | The launcher assembles the gateway's environment separately from the agent's. For `local`, the key is set in the **runtime child's environment** and passed as `-e LIMES_API_KEY` (name only, no `=value`), so it is not on a command line or in `ps`; the agent invocation explicitly removes it from its environment. For `k8s`, the key value is in the gateway container's `env` of the Pod spec (inlined at launch) or a `secretKeyRef` (never read by the console), and it is sent to `kubectl` on **stdin**, never on an argv. `tests/launcher.rs` asserts the agent container's `env` has no key variable for both backends. |
@@ -412,9 +412,9 @@ bearer token in `token`/`jwt` mode, the proxy's user header in `header` mode —
 `GET /api/health`. Errors have one shape: `{"error": "..."}` with 400 (bad input), 401
 (missing/invalid identity), **403** (not an administrator; spend quota reached), 404 (no such
 session **or a session the caller may not see**), 409 (session quota, an existing session id,
-or a stop of a session this console did not start), 413 (message/task too long), 500 (the
-filesystem, the container runtime or `kubectl` refused) or 501 (the deployment has no
-launcher). An unknown path under `/api` is a JSON `{"error": "no such endpoint"}` 404 — after
+a stop of a session this console did not start, or a soft stop with no live host to signal),
+413 (message/task too long), 500 (the filesystem, the container runtime or `kubectl` refused)
+or 501 (the deployment has no launcher). An unknown path under `/api` is a JSON `{"error": "no such endpoint"}` 404 — after
 authentication, so paths cannot be enumerated without an identity.
 
 **Visibility.** A regular user sees and can act on exactly the sessions they own; another
@@ -579,8 +579,14 @@ design: the agent may only read the inbox. A blank `text`, an embedded newline, 
 
 ### `POST /api/sessions/{id}/stop`
 
-Touches `<session>/stop`. It asks the host to stop the command running now; it does not kill a
-session or a container, and the host removes the file when it acts on it. `{"ok": true}`.
+Reads `<session>/host.pid` and sends SIGUSR1 to that process: the host stops the command
+running now and returns exit 130 to the model, so the run continues. It does not kill a
+session or a container. `{"ok": true}` means the signal was **delivered**; a missing,
+malformed or stale pid file is a 409 naming the problem. There is no stop file any more — a
+model's command can write files in its session directory, so a writable `stop` could forge the
+person's brake. The host and the console must share a PID namespace for this to work (they do
+in the shipped deployments); a Kubernetes Pod does not, so soft stop is a **501** there and
+`DELETE /api/sessions/{id}` is the stop.
 
 ### `GET /api/retention` and `POST /api/retention/prune` — administrators only
 
@@ -695,13 +701,14 @@ linker.
   wired to an HTTP route yet). `kubectl get --watch` would give a much better dashboard, and
   a long-running process or an in-cluster informer is the next step if latency matters. The
   command-based backend was chosen for its dependency cost; that is the price paid here.
-- **Talking to a Kubernetes session.** A Pod's human channel and `stop` file are volumes only
-  the Pod sees, so the console cannot write them. Rather than touch a file on the wrong host
-  and report success, `POST /api/sessions/{id}/messages` and the soft `POST .../stop` answer
-  **501** and name the operation that does work (`DELETE /api/sessions/{id}`). Making the file
-  channel reach a Pod needs an inbox the console owns and the Pod reads — an RWX claim, or an
-  API-mediated inbox — and is the next Kubernetes piece. The launch record, `GET` reads and
-  `DELETE` are unaffected.
+- **Talking to a Kubernetes session.** A Pod's human channel is a volume only the Pod sees, and
+  its host process lives in the Pod's own PID namespace, so the console can neither write the
+  inbox nor signal the host. Rather than write on the wrong host and report success,
+  `POST /api/sessions/{id}/messages` and the soft `POST .../stop` answer **501** and name the
+  operation that does work (`DELETE /api/sessions/{id}`). Making the file channel reach a Pod
+  needs an inbox the console owns and the Pod reads — an RWX claim, or an API-mediated inbox —
+  and soft stop needs a pid the console can reach (a shared PID namespace, or an API-mediated
+  signal). The launch record, `GET` reads and `DELETE` are unaffected.
 - **The record and the ledger need a claim to outlive the Pod.** `LIMES_LAUNCHER_STATE_PVC`
   and `LIMES_LAUNCHER_AUDIT_PVC` switch `/state` and `/audit` from `emptyDir` to a
   `persistentVolumeClaim`; without them the session record dies with the Pod and the

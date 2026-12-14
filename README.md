@@ -7,7 +7,7 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **780** offline shell checks, **215** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **863** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
 | image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + both harness components (200 KB and 201 KB); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
 | licence | Apache-2.0 |
@@ -26,9 +26,10 @@ Limes turns that into an architecture:
 - the model's commands are ordinary `bash -lc` in a hardened rootless container;
 - the provider key lives in a gateway sidecar, outside what those commands can read.
 
-There is one runtime. A human task is one container; inside it `limes` runs one root session,
-and a session tree (sub-agents) lives in that process. Several tasks are several containers,
-never a built-in scheduler. Parallelism *inside* a task is the model's business, and the
+There is one runtime. A human task is one **agent boundary**: the agent container/Pod, plus an
+optional sandbox (a sibling container, a Pod, or a provider sandbox) when execution is split.
+Inside the agent, `limes` runs one root session, and a session tree (sub-agents) lives in that
+process. Several tasks are several deployments, never a built-in scheduler. Parallelism *inside* a task is the model's business, and the
 runtime gives it a primitive for that: a task handle, a tree-wide budget, and a named loop to
 delegate to.
 
@@ -53,7 +54,7 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │     │     each command runs in its own user+PID namespace (ADR 0004)
         │     ├── limes-agent.component.wasm       (MoonBit, 200 KB)   ← boundary 3: logic host
         │     │     the `minimal` harness: the loop with no extra policy
-        │     │     imports 7 typed capabilities, exports run/prompt/version
+        │     │     imports 5 typed capabilities, exports run/prompt/version
         │     └── limes-harness-plan.component.wasm (MoonBit, 201 KB)
         │           the `plan` harness: the same loop, a different policy
         │
@@ -70,8 +71,10 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
 | gateway | hold the key, add the auth header, forward one request | run a command, read a file, retry |
 | the model's command | run, observe its own namespace, die with its process group | see `limes`, signal it, outlive its namespace |
 
-The full contract — all seven imports, what a turn's flow looks like, and what the toolchain
-actually allows — is in **[docs/architecture.md](docs/architecture.md)**.
+The full contract — all five imports, what a turn's flow looks like, and what the toolchain
+actually allows — is in **[docs/architecture.md](docs/architecture.md)**. The diagram is the
+default Tier 0 shape (one container); the optional sandbox boundary and the deployment Tiers are
+[ADR 0009](docs/adr/0009-execution-sandbox-split.md).
 
 ## Harnesses: the model picks the loop
 
@@ -92,13 +95,16 @@ export LIMES_HARNESSES="plan=$PWD/build/components/limes-harness-plan.component.
 - **Every delegation names a harness.** A missing or unknown name is a refused turn that lists
   the set; a `shell` task may not name one. There is no silent default for an agent task.
 - **The choice cannot buy a capability.** Each harness is loaded with the same linker and has
-  the same seven imports, no WASI. The tree budget, the credential boundary and the ledger are
+  the same five imports, no WASI. The tree budget, the credential boundary and the ledger are
   runtime properties, not properties of the loop.
 - **The choice is evidence.** The session record carries `harness` and the component's digest,
   `log/tasks/index.jsonl` records which harness ran each subtask, `limes doctor` lists the set,
   and the console shows the loop on the session and on every delegated subtask.
 - **The root's loop is still the operator's.** `limes run` starts one root session with one
   component; delegation is where the model takes over.
+- **The contract has a version, and the harness set follows it.** The five imports are `work`,
+  `control`, `memory`, `llm` and `state` (`limes:agent@0.2.0`); a harness component built for
+  the previous seven-import world (`0.1.0`) must be rebuilt before this host can load it.
 
 It is not a plugin market and not a hot swap: the set is files the operator names at launch, a
 running session never changes loop, and a second harness is not yet pinned by its own digest —
@@ -189,7 +195,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 780 shell checks, 215 Rust tests and 159 MoonBit tests, no key, no network, no container (~1 min)
+make check                                   # 863 shell checks, 302 Rust tests and 159 MoonBit tests, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -215,11 +221,11 @@ A short list; each line names the document that argues it.
 
 - **One loop, loadable harnesses** — the loop is a MoonBit component (`kernel/loop/`), and a
   harness is a policy component over it (`minimal`, `plan`). The model must name a harness when
-  it delegates; every harness has the same 7 imports and no WASI, so the choice cannot buy a
+  it delegates; every harness has the same five imports and no WASI, so the choice cannot buy a
   capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
 - **A spend ceiling per tree** — every agent under a session charges one counter, so a
   sub-agent cannot spend what its parent already used, and the meter reports the tree's spend.
-- **Async WIT + owned processes** — `execute`/`tasks`/`complete` are `async func` on one tokio
+- **Async WIT + owned processes** — `execute`, `spawn`, `complete` and `recv` are `async func` on one tokio
   runtime; every command gets a process group, a deadline that kills the group, a subreaper
   sweep for escapees, and (where the host allows it) its own user+PID namespace
   ([ADR 0002](docs/adr/0002-rust-host.md), [ADR 0004](docs/adr/0004-execution-boundary.md)).
@@ -230,6 +236,9 @@ A short list; each line names the document that argues it.
   ([contract](docs/architecture.md#the-model-layer)).
 - **Sessions as data** — transcript is the model's memory, `meta.json` and the task ledger are
   the record, one owner per session via `flock`, `ship`/`adopt` between nodes.
+- **A sandbox seam, not a sandbox product** — `LIMES_SANDBOX=local|auto|opensandbox`: the
+  executor sits behind a `SandboxProvider` SPI, OpenSandbox is the first provider (mock-tested
+  only; gates open) and bubblewrap is the lightweight local form ([ADR 0009](docs/adr/0009-execution-sandbox-split.md)).
 
 **Driving a session**
 
@@ -249,9 +258,10 @@ A short list; each line names the document that argues it.
 - **A verifiable ledger, not a log** — every model call is a hash-chained line in the gateway's
   `usage.jsonl`, and every command is a chained line in `<session>/exec.jsonl`;
   `limes-audit verify` recomputes both from raw bytes ([audit](docs/audit.md)).
-- **Two deployment files and an image** — Compose and a Kubernetes Pod over the same pair of
-  containers; the image ships both components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 780 offline shell checks, 215 Rust tests and 159 MoonBit tests in `make check`, a
+- **Deployment manifests and an image** — Compose and a Kubernetes Pod over the same pair of
+  containers, plus the experimental OpenSandbox provider profiles; the image ships both
+  components ([deploying](docs/deploy.md)).
+- **Measured, not asserted** — 863 offline shell checks, 302 Rust tests and 159 MoonBit tests in `make check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -261,7 +271,7 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the toolbox; the optional console |
+| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the optional console |
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
 | [The console](crates/console/README.md) | the API and its launcher backends: endpoints, auth, what it refuses |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
@@ -274,11 +284,11 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all seven imports, a turn's flow, the meter |
+| [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
 | [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
-| [Verification](docs/verification.md) | exactly what the 780 checks cover |
+| [Verification](docs/verification.md) | exactly what the 863 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**
@@ -297,7 +307,7 @@ A short list; each line names the document that argues it.
 |---|---|
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection, execution sandbox split |
 
 ## Licence
 

@@ -405,3 +405,31 @@ unchanged apart from their expected wording.
 
 The model-facing surface went from four action kinds to three: `exec` (run and wait), `task`
 (get a handle), `done`.
+
+## Update 2026-12-14: the contract is five imports (WIT 0.2.0)
+
+The WIT sketches and revisions above are the record of how the contract grew — three imports in
+v0.2, then `config`/`meter`, `control`, `tasks` and the rest, seven in all. It
+is now **five**, by regrouping rather than removal: `executor` + `tasks` merged into `work`,
+`config` + `meter` merged into `state`, and `control`, `memory` and `llm` are unchanged. The
+package is `limes:agent@0.2.0`.
+
+- **Pure regrouping.** Every `work`/`memory`/`control`/`llm` method keeps its name; the two state accessors are
+  deliberately renamed (`config.current` → `state.settings`, `meter.current` → `state.usage`)
+  because one interface cannot have two `current` methods. Every record, variant and field keeps its name and shape
+  (`exec-result`, `command`, `task-id`, `task-kind`, `task-result`, `task-state`, `task`,
+  `harness`), except that the two state records are now `settings-snapshot` /
+  `usage-snapshot` because the accessors take the short names `settings()` / `usage()`. The
+  host's bindgen trait split moved; no behaviour did.
+- **Breaking for a component built against `0.1.0`.** The version bump is what makes the
+  regrouping safe to state: a component that imports `limes:agent/executor@0.1.0` is refused by
+  a `0.2.0` host. Any prebuilt or third-party harness must be rebuilt against the new world
+  (`make bindings` + `make kernel`) and the operator's `LIMES_HARNESSES` paths repointed at the
+  rebuilt files.
+- **The decisions this ADR records are untouched.** Every import stayed synchronous until
+  measured, then the ones that wait became `async func` with one tokio runtime; `work`'s task
+  half is still one lifecycle for shell and agent tasks; the host still only serves
+  capabilities. The Freehand invariants the later revisions fixed — the model's own timeout,
+  the model's requested batching, no host-side threshold compaction, raw meter numbers rather
+  than advice, `control` kept separate from `memory`, harness choice left to the delegating
+  model — are all unaffected by the regroup.

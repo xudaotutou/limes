@@ -280,9 +280,15 @@ check "the old path is left untouched once the channel moved" "1" \
 check "say refuses a session id that leaves the directory" "yes" \
   "$(LIMES_HOME="$WATCH_HOME" "$LIMES_BIN" say ../etc "x" 2>&1 | grep -qi 'invalid\|separator\|dot' && echo yes || echo no)"
 
-# stop: a file, which is what the host watches
-LIMES_HOME="$WATCH_HOME" "$LIMES_BIN" stop term > /dev/null 2>&1
-check "stop creates the stop file" "yes" \
+# stop: a signal to the running host, never a file a command could forge. A finished
+# session has no host.pid, so the command must refuse instead of creating a stop file.
+set +e
+stop_out=$(LIMES_HOME="$WATCH_HOME" "$LIMES_BIN" stop term 2>&1)
+stop_rc=$?
+set -e
+check "stop refuses a session with no running host" "yes" \
+  "$([ "$stop_rc" -ne 0 ] && printf '%s' "$stop_out" | grep -qi 'no running host' && echo yes || echo no)"
+check "stop creates no stop file" "no" \
   "$([ -f "$WATCH_HOME/sessions/term/stop" ] && echo yes || echo no)"
 check "stop still refuses a traversal" "yes" \
   "$(LIMES_HOME="$WATCH_HOME" "$LIMES_BIN" stop ../etc 2>&1 | grep -qi 'invalid\|separator\|dot' && echo yes || echo no)"

@@ -1,5 +1,5 @@
-//! A session directory: open it, list its siblings, read what it holds, and write the two
-//! things a person is allowed to write (an inbox line and a stop request).
+//! A session directory: open it, list its siblings, read what it holds, and send the two
+//! things a person is allowed to send from outside (an inbox line and a stop request).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,15 @@ use anyhow::{anyhow, Context, Result};
 
 use crate::meta::Meta;
 use crate::timeline::{self, Event};
-use crate::HUMAN_DIR;
+use crate::{HUMAN_DIR, MEMORY_DIR};
+
+/// The file a running host publishes its pid to, so a person's brake can reach it.
+///
+/// The same name the host uses (`HOST_PID_FILE` in `crates/host/src/agent_host.rs`). There is
+/// no stop *file* any more: a model's command can write anywhere in its session directory, so
+/// a writable `stop` file let the command forge the person's brake. A pid file it can read is
+/// not a brake it can pull — [`Session::request_stop`] sends a signal, not a file write.
+pub const HOST_PID_FILE: &str = "host.pid";
 
 /// One open session directory.
 ///
@@ -54,8 +62,19 @@ impl Session {
         Meta::load(&self.dir)
     }
 
-    /// `transcript.json`: the model's working memory, not evidence.
+    /// The transcript: `memory/transcript.json`, or the pre-M2 `transcript.json` when the
+    /// session has not been opened by a host since the move. The model's working memory, not
+    /// evidence.
+    ///
+    /// The canonical path wins when both exist — the host moves the old file into `memory/`
+    /// at run start and leaves the old name as a symlink, so this is the one file a reader
+    /// and a command's `$LIMES_TRANSCRIPT` both name. A legacy session is still read through
+    /// the old path, and a symlinked transcript is simply followed by `read_to_string`.
     pub fn transcript_path(&self) -> PathBuf {
+        let canonical = self.dir.join(MEMORY_DIR).join("transcript.json");
+        if canonical.is_file() {
+            return canonical;
+        }
         self.dir.join("transcript.json")
     }
 
@@ -74,7 +93,18 @@ impl Session {
         human_inbox_path(&self.dir)
     }
 
-    /// `stop`: touch it to ask the host to stop the command that is running now.
+    /// `<session>/host.pid`: the pid of the host running this session, when one is.
+    pub fn host_pid_path(&self) -> PathBuf {
+        self.dir.join(HOST_PID_FILE)
+    }
+
+    /// The old stop-file path.
+    ///
+    /// Kept so callers still compile, but it no longer names anything the host reads: writing
+    /// `stop` changes nothing. Use [`Session::request_stop`], which signals the host.
+    #[deprecated(
+        note = "there is no stop file any more; use Session::request_stop (SIGUSR1 to host.pid)"
+    )]
     pub fn stop_path(&self) -> PathBuf {
         self.dir.join("stop")
     }
@@ -193,19 +223,59 @@ impl Session {
         Ok(())
     }
 
-    /// Touch the stop file. The host removes it when it acts on it, so this only creates it.
+    /// Ask the running host to stop the command that is in flight: send SIGUSR1 to the pid it
+    /// published in `<session>/host.pid`.
+    ///
+    /// This is the person's brake, not a model affordance: the host turns it into exit 130
+    /// for that command and the run continues. It returns `Ok(())` **only when the signal was
+    /// delivered** — a missing, malformed or stale pid file is an error, and a stale one is
+    /// refused before signalling: `kill(pid, 0)` proves the pid exists, and a best-effort
+    /// `/proc/<pid>/cmdline` check proves it is still a limes process, so a reused pid does
+    /// not aim the brake at something unrelated.
+    ///
+    /// Unix only. There is no soft stop on a platform without SIGUSR1.
     pub fn request_stop(&self) -> Result<()> {
-        let path = self.stop_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("could not create {}", parent.display()))?;
+        #[cfg(unix)]
+        {
+            let path = self.host_pid_path();
+            let text = std::fs::read_to_string(&path).with_context(|| {
+                format!(
+                    "no running host for this session ({} is missing; only a live `limes run` publishes it)",
+                    path.display()
+                )
+            })?;
+            let pid: i32 = text.trim().parse().with_context(|| {
+                format!(
+                    "{} does not name a process id: {:?}",
+                    path.display(),
+                    text.trim()
+                )
+            })?;
+            if pid <= 0 {
+                return Err(anyhow!("{} names an invalid pid {pid}", path.display()));
+            }
+            if !host_is_live(pid) {
+                return Err(anyhow!(
+                    "{} names pid {pid}, which is not a running limes host; the file is stale",
+                    path.display()
+                ));
+            }
+            // SAFETY: `kill` has no memory-safety preconditions. `pid` was read from the
+            // session's pid file and checked above against `/proc`, so this cannot signal an
+            // unrelated process that inherited the number.
+            let rc = unsafe { libc::kill(pid, libc::SIGUSR1) };
+            if rc != 0 {
+                let error = std::io::Error::last_os_error();
+                return Err(anyhow!("could not send SIGUSR1 to host pid {pid}: {error}"));
+            }
+            Ok(())
         }
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("could not touch {}", path.display()))?;
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            Err(anyhow!(
+                "this platform has no SIGUSR1, so there is no soft stop: stop the session instead"
+            ))
+        }
     }
 
     /// List the sessions under `home/sessions`, newest first (by `started`, then id).
@@ -241,6 +311,30 @@ impl Session {
         });
         out
     }
+}
+
+/// Is `pid` still the limes process that published it?
+///
+/// `kill(pid, 0)` alone is not enough: a crashed run leaves `host.pid` behind and the kernel
+/// reuses pids, so signalling a number without asking who holds it could stop an unrelated
+/// process. `/proc/<pid>/cmdline` is the cheapest proof available and needs no privilege.
+#[cfg(unix)]
+fn host_is_live(pid: i32) -> bool {
+    // SAFETY: signal 0 has no effect beyond asking the kernel whether the pid exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        // No procfs: liveness is all that is available here, and the caller still signals
+        // only a pid it read from the session's own file.
+        return true;
+    };
+    let argv0 = raw.split(|byte| *byte == 0).next().unwrap_or(&[]);
+    let argv0 = String::from_utf8_lossy(argv0);
+    Path::new(argv0.as_ref())
+        .file_name()
+        .map(|name| name.to_string_lossy().contains("limes"))
+        .unwrap_or(false)
 }
 
 /// One background task of a session, as `log/tasks/index.jsonl` records it.
