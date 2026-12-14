@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   WASMTIME_VERSION: 48.0.11
   WASM_TOOLS_VERSION: 1.264.0
@@ -22,8 +26,11 @@ jobs:
     # One runtime means one job: the offline suite needs the host binary, so building it
     # once here covers the protocol, loop, CLI and HTTP checks together.
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install MoonBit
         run: |
@@ -50,11 +57,11 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
 
       # The five Rust crates are one Cargo workspace at the repository root, so the cache
       # covers the single root `target/` (rust-cache finds it through /Cargo.lock).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
 

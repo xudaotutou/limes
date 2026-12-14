@@ -41,8 +41,11 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install MoonBit
         run: |
@@ -54,12 +57,12 @@ jobs:
           curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
             | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
         with:
           targets: x86_64-unknown-linux-musl
 
       # One Cargo workspace at the repository root (see ci.yml).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
 
@@ -87,14 +90,14 @@ jobs:
       # org.opencontainers.image.source — so the push creates or links the package as part of
       # publishing it, instead of being refused after every layer has been uploaded.
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       # Tags and labels from the ref, so a tag push, a manual run and a pre-release each get
       # the right set without hand-written shell. `latest` and the major.minor alias follow
       # stable releases only: moving them to a pre-release is how people run one by accident.
       - name: Image metadata (tags, labels)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -106,7 +109,7 @@ jobs:
 
       # Build once into the local daemon so the smoke test runs the image that will ship.
       - name: Build the image for the smoke test
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/container/Containerfile
@@ -142,7 +145,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' || inputs.push
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -154,7 +157,7 @@ jobs:
       - name: Publish to GHCR
         id: push
         if: github.event_name == 'push' || inputs.push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/container/Containerfile
@@ -166,7 +169,7 @@ jobs:
 
       - name: Attest what was published
         if: (github.event_name == 'push' || inputs.push) && steps.push.outputs.digest != ''
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
