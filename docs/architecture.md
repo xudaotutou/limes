@@ -321,19 +321,13 @@ world limes-agent {
 Five imports, not seven: the same capabilities grouped by what they bound. `work` is the
 model's hand on the machine and on background work (`executor` + `tasks`); `state` is what
 the host sets and reports (`config` + `meter`); `control`, `memory` and `llm` are unchanged.
-The regrouping is a **pure regrouping of interfaces**: every `work`/`memory`/`control`/`llm`
-method keeps its name; the two state accessors are deliberately renamed (`config.current` ->
-`state.settings`, `meter.current` -> `state.usage`) because one interface cannot have two
-`current` methods. The rest of the surface (`execute`, `execute-until`, `execute-many`,
-`spawn`, `poll`, `wait`, `cancel`, `all`, `read`, `write`, `recv`, `complete`) is unchanged;
-every record, variant and field keeps its name and
-shape (`exec-result`, `command`, `task*`, `harness`), with the one exception that the two state
-records are now `settings-snapshot` / `usage-snapshot`, because the accessors `settings()` and
-`usage()` take the short names. No behaviour changed. The contract version moved to `0.2.0`
-because a component built against `0.1.0` names the old interfaces: it is refused by a `0.2.0`
-host, so an existing harness component is rebuilt (`make bindings` + `make kernel`) rather than
-loaded. The grouping is recorded in [ADR 0002](adr/0002-rust-host.md) and the other ADRs'
-2026-12-14 updates.
+The regrouping is pure: `work` is `executor` + `tasks`, `state` is `config` + `meter`;
+`control`, `memory` and `llm` are unchanged. Every `work`/`memory`/`control`/`llm` method
+keeps its name; the two state accessors are renamed (`config.current` -> `state.settings`,
+`meter.current` -> `state.usage`) and their records become `settings-snapshot` /
+`usage-snapshot`, because one WIT interface cannot hold two names. Behaviour is unchanged.
+`0.2.0` is breaking: a component built for `0.1.0` is refused and must be rebuilt. The
+mapping is in the 2026-12-14 update of [ADR 0002](adr/0002-rust-host.md).
 
 Every one of those signatures is a deliberate choice, not a convenience:
 

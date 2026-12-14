@@ -91,25 +91,9 @@ same protocol (`kernel/src/protocol.mbt`) as one of its own exports, and one run
 the two. The invariant check stayed: `scripts/check_imports.sh` asserts the fixture imports
 nothing and that the shipped component imports exactly its five capabilities.
 
-## Update 2026-12-14: the agent contract is five imports (WIT 0.2.0)
+## Update 2026-12-14: the contract is five imports
 
-The v0.5 revision above says "five" of an older contract. The number is five again, but for a
-different reason: a **pure regrouping**, not a removal. `executor` + `tasks` are now one
-`work` interface; `config` + `meter` are now one `state` interface; `control`, `memory` and
-`llm` are unchanged. The package is `limes:agent@0.2.0`.
-
-- **Pure regrouping.** Every `work`/`memory`/`control`/`llm` method keeps its name; the two state accessors are
-  deliberately renamed (`config.current` → `state.settings`, `meter.current` → `state.usage`)
-  because one interface cannot have two `current` methods. Every record, variant and field keeps its name and shape
-  (`exec-result`, `command`, `task*`, `harness`), except that the two state records are now
-  `settings-snapshot` / `usage-snapshot` because the accessors `settings()` and `usage()` take
-  the short names. The boundary this ADR argued for is the same boundary with two fewer
-  interface names.
-- **Breaking for a component built against `0.1.0`.** The version moved because the interface
-  names changed: an old harness component is refused by a `0.2.0` host and must be rebuilt
-  (`make bindings` + `make kernel`) from the new world before it can load.
-- **Nothing Freehand's design rests on moved.** The model still chooses a command's timeout,
-  still asks for batches in its reply, still owns its memory with no host compactor, still
-  reads raw meter numbers, still receives the human channel through `control` rather than
-  through memory, and still picks the harness when it delegates. The host still decides
-  nothing about the task, and the fixture still imports nothing.
+The agent contract moved from seven imports to five (`work`, `control`, `memory`, `llm`,
+`state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
+The mapping, the two renamed state accessors and the rebuild requirement are in the
+2026-12-14 update of [ADR 0002](0002-rust-host.md).

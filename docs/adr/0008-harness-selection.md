@@ -95,27 +95,9 @@ without trusting a label. Nothing was pinned: `ORBIT_AGENT_SHA256` still only pi
 own component, and a second harness is loaded on the operator's word. The distinction the
 audit depends on — recorded is not the same as pinned — is now the honest one to state.
 
-## Update 2026-12-14: five imports, and the harness set follows the version (WIT 0.2.0)
+## Update 2026-12-14: the contract is five imports
 
-The decision above says a harness has "the same 7 typed imports". The contract was regrouped
-from seven imports to five — `executor` + `tasks` became `work`, `config` + `meter` became
-`state`, `control`/`memory`/`llm` unchanged — and the package is `limes:agent@0.2.0`. Nothing
-about harness selection changed:
-
-- **Pure regrouping.** Every `work`/`memory`/`control`/`llm` method keeps its name; the two state accessors are
-  deliberately renamed (`config.current` → `state.settings`, `meter.current` → `state.usage`)
-  because one interface cannot have two `current` methods; every record, variant and field keeps its name and shape, except that
-  the two state records are now `settings-snapshot` / `usage-snapshot` because the accessors
-  take the short names. A harness still has the same imports as the root component, still
-  loaded with the **same linker**, now five rather than seven.
-- **The choice still cannot buy a capability.** The tree budget, the credential boundary and
-  the evidence chain remain runtime properties: `work.spawn(kind = agent)` must still name a
-  harness, a missing or unknown name is still a refused turn, and a `shell` task still may not
-  name one.
-- **Breaking for a component built against `0.1.0`.** The regrouping bumped the WIT version,
-  so a prebuilt harness component is refused by a `0.2.0` host. Rebuild it (`make bindings` +
-  `make kernel`) and repoint `LIMES_HARNESSES` at the rebuilt file; the recorded `harness`
-  name and digest workflow is otherwise unchanged.
-- **Freehand's design is untouched:** the model still picks the loop when it delegates, still
-  chooses command timeouts, still asks for its own batches, still owns its memory with no host
-  compactor, still reads raw meter numbers, and `control` stays separate from `memory`.
+The agent contract moved from seven imports to five (`work`, `control`, `memory`, `llm`,
+`state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
+The mapping, the two renamed state accessors and the rebuild requirement are in the
+2026-12-14 update of [ADR 0002](0002-rust-host.md).

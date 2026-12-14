@@ -171,24 +171,9 @@ remain the record of why path B was designed and what it would have cost. The Ph
 "If B is scheduled" is history, not a plan: there is no `sandboxd` binary to build. The
 `Sandbox` seam it promised lives on as the provider SPI.
 
-## Update 2026-12-14: the execution imports are one `work` interface (WIT 0.2.0)
+## Update 2026-12-14: the contract is five imports
 
-The ADR's decision is about **where** commands run; this update changes only **which interface
-names** carry them. The agent contract was regrouped from seven imports to five:
-`executor` + `tasks` are now `work`, and `config` + `meter` are now `state` (`control`,
-`memory` and `llm` unchanged). The package is `limes:agent@0.2.0`.
-
-- **Pure regrouping, same boundary.** `work` keeps every `executor` and `tasks` method —
-  `execute`, `execute-until`, `execute-many`, `spawn`, `poll`, `wait`, `cancel`, `all` — and
-  every `exec-result`, `command`, `task*` and `harness` record, variant and field. Paths B and
-  C, the local/provider split, and the `Sandbox`/`SandboxProvider` trait behind them are
-  unchanged; only the WIT interface names moved.
-- **Breaking for a component built against `0.1.0`.** An old harness component (it imports
-  `executor`/`tasks`, not `work`) is refused by a `0.2.0` host and must be rebuilt against the
-  new world before it can load. `LIMES_HARNESSES` paths must point at the rebuilt files.
-- **The invariants this ADR's measurements protect are intact.** The model still picks each
-  command's timeout; batching is still the model's request (`execute-many`), not a host
-  heuristic; there is still no host-side compaction of memory; the meter still reports raw
-  numbers; `control` stays a separate import from `memory`; and the delegating model still
-  chooses the harness. The host still decides nothing about the task, and the execution
-  boundary is exactly the one this ADR recorded — regrouped, not widened.
+The agent contract moved from seven imports to five (`work`, `control`, `memory`, `llm`,
+`state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
+The mapping, the two renamed state accessors and the rebuild requirement are in the
+2026-12-14 update of [ADR 0002](0002-rust-host.md).
