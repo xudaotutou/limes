@@ -288,8 +288,7 @@ A short list; each line names the document that argues it.
 |---|---|
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the crate every reader uses: layout, timeline, the human channel |
-| [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured |
-| [The async toolchain's limits](docs/async-wasi.md) | what wasmtime's component-model async does and does not allow |
+| [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
 | [Verification](docs/verification.md) | exactly what the 863 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
@@ -299,9 +298,7 @@ A short list; each line names the document that argues it.
 |---|---|
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove, and what they do not |
 | [Honest limitations](docs/limitations.md) | what is not solved, and the measurement that shows it |
-| [Positioning](docs/positioning.md) | the four-layer competition map, what Limes is not, and the difference it can defend |
 | [Roadmap](docs/roadmap.md) | what happened, release by release; what is next; what is refused |
-| [Renaming to Limes](docs/rename.md) | why the name, the full mapping from the pre-rename identifiers, and how to migrate a deployment |
 
 **Working on it**
 
@@ -310,6 +307,13 @@ A short list; each line names the document that argues it.
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection, execution sandbox split |
+
+**Historical**
+
+| doc | what it covers |
+|---|---|
+| [Positioning](docs/positioning.md) | the four-layer competition map from the v0.17 era |
+| [Renaming to Limes](docs/rename.md) | why the name, the pre-rename identifier mapping, and how to migrate a deployment |
 
 ## Licence
 
