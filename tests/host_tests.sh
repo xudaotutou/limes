@@ -650,8 +650,16 @@ MOCK
 before=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
 (cd "$workleak" && LIMES_MOCK="$TMP/mockleak.txt" LIMES_HOME="$workleak/.limes" \
   LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session leak "leave a job" > "$TMP/leak.out" 2> "$TMP/leak.err")
-sleep 0.5
-after=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
+# Reclaiming is asynchronous: the host sends the signal and then reaps. A busy CI runner can
+# take longer than 0.5 s, so poll for up to 5 s instead of treating one sample as the verdict.
+after=$before
+i=0
+while [ "$i" -lt 50 ]; do
+  after=$(ps -eo cmd --no-headers | awk '$1=="sleep" && $2=="300"' | wc -l | tr -d ' ')
+  [ "$after" -le "$before" ] && break
+  sleep 0.1
+  i=$((i + 1))
+done
 check "the session reclaimed its background jobs" "$before" "$after"
 
 # an unknown id is an error, not a lie
