@@ -95,6 +95,10 @@ jobs:
       - name: The console UI's logic holds
         run: |
           npm install --prefix /tmp/domtest jsdom
+          # `make ui` writes build/ui; the wire test reads ui/dist, as the documented
+          # local workflow does. Stage the built bundle where the test looks for it.
+          mkdir -p ui/dist
+          cp build/ui/app.js build/ui/index.html ui/dist/
           node ui/test/wire.test.mjs
 
       - name: Audit the components' imports
