@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/agent" @agent,
+  "limes/kernel/agent" @agent_impl,
   "limes/kernel/async-core" @async-core,
 }
 

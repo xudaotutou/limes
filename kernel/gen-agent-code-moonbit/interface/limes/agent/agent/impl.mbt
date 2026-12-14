@@ -6,15 +6,15 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @code_moonbit.run(task, background_group)
+  @code_moonbit_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code_moonbit.system_prompt()
+  @code_moonbit_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code_moonbit.version_line()
+  @code_moonbit_impl.version_line()
 }

@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/harnesses/verify" @verify,
+  "limes/kernel/harnesses/verify" @verify_impl,
   "limes/kernel/async-core" @async-core,
 }
 

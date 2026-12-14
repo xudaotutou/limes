@@ -48,7 +48,7 @@ MBT
 
 write kernel/gen-agent/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/agent" @agent,
+  "limes/kernel/agent" @agent_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -65,17 +65,17 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @agent.run(task, background_group)
+  @agent_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @agent.system_prompt()
+  @agent_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @agent.version_line()
+  @agent_impl.version_line()
 }
 MBT
 
@@ -83,7 +83,7 @@ MBT
 # the ABI is identical, only the package the exports delegate to differs.
 write kernel/gen-agent-plan/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/harnesses/plan" @plan,
+  "limes/kernel/harnesses/plan" @plan_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -100,17 +100,17 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @plan.run(task, background_group)
+  @plan_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @plan.system_prompt()
+  @plan_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @plan.version_line()
+  @plan_impl.version_line()
 }
 MBT
 
@@ -118,7 +118,7 @@ MBT
 # with only the entry package below the ABI different.
 write kernel/gen-agent-code/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/harnesses/code" @code,
+  "limes/kernel/harnesses/code" @code_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -135,17 +135,17 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @code.run(task, background_group)
+  @code_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code.system_prompt()
+  @code_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code.version_line()
+  @code_impl.version_line()
 }
 MBT
 
@@ -153,7 +153,7 @@ MBT
 # with only the entry package below the ABI different.
 write kernel/gen-agent-verify/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/harnesses/verify" @verify,
+  "limes/kernel/harnesses/verify" @verify_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -170,17 +170,17 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @verify.run(task, background_group)
+  @verify_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @verify.system_prompt()
+  @verify_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @verify.version_line()
+  @verify_impl.version_line()
 }
 MBT
 
@@ -188,7 +188,7 @@ MBT
 # only the entry package below the ABI different.
 write kernel/gen-agent-research/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/harnesses/research" @research,
+  "limes/kernel/harnesses/research" @research_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -205,24 +205,24 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @research.run(task, background_group)
+  @research_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @research.system_prompt()
+  @research_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @research.version_line()
+  @research_impl.version_line()
 }
 MBT
 
 # The `code-moonbit` harness is the same world again, for this repository's own MoonBit.
 write kernel/gen-agent-code-moonbit/interface/limes/agent/agent/moon.pkg <<'PKG'
 import {
-  "limes/kernel/harnesses/code-moonbit" @code_moonbit,
+  "limes/kernel/harnesses/code-moonbit" @code_moonbit_impl,
   "limes/kernel/async-core" @async-core,
 }
 
@@ -239,16 +239,16 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @code_moonbit.run(task, background_group)
+  @code_moonbit_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code_moonbit.system_prompt()
+  @code_moonbit_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code_moonbit.version_line()
+  @code_moonbit_impl.version_line()
 }
 MBT
