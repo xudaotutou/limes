@@ -407,11 +407,13 @@ own commands safe. Containment is the container's job.
 ### Harnesses: one loop, a policy per component
 
 The loop is one implementation (`kernel/loop/`); a **harness** is a thin entry package that
-gives it a policy and a component of its own. Two ship today: `minimal` (no extra policy,
-what a run loads unless told otherwise) and `plan` (asks for a short numbered plan first and
-re-states its position every third turn).
+gives it a policy and a component of its own. Five exist in the tree: `minimal` (no extra
+policy, what a run loads unless told otherwise), `plan` (asks for a short numbered plan first
+and re-states its position every third turn), and the three profile loops `code`, `verify`
+and `research`. The shipped `limes:dev` image carries `minimal` and `plan`; the other three
+are built by `make kernel` and loaded only when `LIMES_HARNESSES` names them.
 
-Which harness approaches a subtask is the **model's** decision, made when it delegates:
+Which harness runs a task or a subtask is the **model's** decision, made when it delegates:
 
 - the operator loads a named set: `LIMES_HARNESSES="plan=build/components/limes-harness-plan.component.wasm"`;
 - `work.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
@@ -430,6 +432,34 @@ The root session's harness is the component the run was started with (`minimal`)
 chooses for the next; the rule is recursive and every edge is recorded. [ADR
 0008](adr/0008-harness-selection.md) records what this deliberately does not do: no hot swap,
 no plugin market, no per-harness digest pin yet, no fuel.
+
+**Whole-task delegation, at the prompt boundary (experimental).** The `minimal` prompt now
+extends the same choice to the root task. When sub-agents are on and the operator offered more
+than one loop, it tells the model it may spawn an agent task naming another offered loop with
+the *entire* task as its spec, wait for it, and return the child's summary. It is a capability
+notice like the harness list itself, not a new component, import or host route: the guest
+prints it, the model decides, and the host only loads the named set and records what ran. The
+run's own loop is listed first, so a one-loop run has nowhere to delegate and prints no notice,
+and delegating to the running loop is ruled out as self-recursion. The root stays on its launch
+component — its `meta.json` still says `minimal` — while the child's record carries the chosen
+harness and digest. Nothing is hot-swapped: delegation starts a fresh instance, it does not move
+the delegating session.
+
+The three profile loops are components over the same shared loop and the same five imports
+(`work`, `control`, `memory`, `llm`, `state`) with no WASI, so no profile can add a capability:
+
+- `code` (CodeAct): represent actions as code — write a script, run it, inspect the result.
+- `verify`: draft, check the draft with real commands and tests, revise, and claim done only
+  when the evidence is in the workspace.
+- `research`: scope the question, gather evidence, read the sources, outline, synthesise, and
+  cite the paths and URLs used.
+
+`code` and `verify` need a toolchain-carrying image and a workspace the toolchain can write;
+`limes:dev` does not ship one. `research` has no typed embedding or retrieval import: discovery
+is ordinary commands and MCP. The selector component that would choose a loop for a model that
+declines is still a fallback, not implemented, and consensus is not implemented either. None of
+the three profiles has passed the bench gate in [roadmap](roadmap.md); [limitations](limitations.md)
+has the gaps.
 
 ## How a step flows
 

@@ -101,3 +101,54 @@ The agent contract moved from seven imports to five (`work`, `control`, `memory`
 `state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
 The mapping, the two renamed state accessors and the rebuild requirement are in the
 2026-12-14 update of [ADR 0002](0002-rust-host.md).
+
+## Update 2026-12-14: the root task may be delegated to a chosen loop
+
+The decision above stops one level short: the operator's component runs the root task, and the
+model's choice begins only when it splits work into subtasks. This update extends the same
+rule to the root task itself. **The model may delegate the whole task to one of the harnesses
+the operator offered, instead of running it on the launch component.**
+
+The boundary does not move:
+
+- **The human still names the set.** `LIMES_HARNESSES` remains the complete list of loops a run
+  may use; the model chooses from it and can add nothing. A name outside the set is a refused
+  turn, exactly as for a subtask.
+- **The host does not route.** There is no host-side policy about which loop suits a task, no
+  heuristic and no classification call. The host loads the named set and records what ran.
+- **No hot swap.** Delegating the whole task starts a fresh instance of the chosen loop for
+  that task; the session that delegated does not change its own loop. A running transcript
+  still belongs to one loop.
+- **`--allow-subagents` is still required.** Whole-task delegation starts another model loop,
+  so it sits behind the same per-run opt-in as a sub-agent, for the same reason: a second loop
+  is a decision, not a surprise, and an inherited environment must not start one.
+
+A **selector component** — a harness whose job is to choose the loop when the model does not —
+is a fallback for that failure, not the mechanism. It would be one more component over the
+same five imports, choosing from the same operator-named set and recorded like any other loop.
+It is **not implemented**, and it is not the default: the model chooses, and a selector only
+covers the case where it declines.
+
+**Implemented at the prompt boundary.** Whole-task delegation is not a new component, import
+or host route; it is a capability notice the `minimal` prompt carries. When sub-agents are
+enabled (`--allow-subagents`) and the operator offered more than one loop, the prompt says the
+model may hand over the entire task with the ordinary spawn shape —
+`{"action":"task","op":"spawn","kind":"agent","harness":"<name>","spec":"<the whole task>"}` —
+wait for it, and return the child's summary as its own. The run's own loop is always listed
+first, so a one-loop run has nowhere to delegate and prints no notice, and delegating to the
+loop that is already running is ruled out as self-recursion.
+
+The line this update drew still holds:
+
+- the **host does not route**. It loads the named set, refuses a name outside it, and records
+  what ran; the prompt only tells the model that the choice exists.
+- the **root's record does not change**. The delegating session stays on its launch component,
+  so the root's `meta.json` still says `minimal`; the child's record carries the chosen harness
+  and its digest, exactly like a subtask.
+- there is **no hot swap**. Delegation starts a fresh instance of the chosen loop; it does not
+  move the session that delegated onto another loop.
+
+The selector remains a fallback and is not implemented. The bench gate is unchanged:
+implementation does not make the claim measured. A whole-task delegation arm in
+[the roadmap](../roadmap.md) still has to show a gain over the fixed root before the mechanism
+is described as an improvement rather than an option.
