@@ -332,7 +332,10 @@ change the two `image:` lines to your tag. The published v0.16.0 image stays und
 pre-rename GHCR package and is verified under the pre-rename cosign identity; the two
 packages are separate, and [the rename](rename.md) has the mapping.
 `release.yml` publishes `ghcr.io/<repo>:edge` and `:sha-<short>` on every `main` push,
-and `:<version>` / `:latest` on `v*` tags.
+and `:<version>` / `:latest` on `v*` tags; it also publishes
+`ghcr.io/<repo>-console` with the same tag policy. `deploy/kubernetes.yaml` and
+`deploy/console.yaml` default to those GHCR images; `make image` / `make console-image`
+still build local `limes:dev` / `limes-console:dev` for podman workflows.
 
 Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
 redistribution — `NOTICE` carries the attribution and the bundled third-party licences (the

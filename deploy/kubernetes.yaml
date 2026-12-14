@@ -49,8 +49,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: gateway
-      # `make image` builds limes:dev; push it under your own tag instead.
-      image: limes:dev
+      # Published by release.yml on main/tags; `make image` builds limes:dev locally.
+      image: ghcr.io/xudaotutou/limes:edge
       imagePullPolicy: IfNotPresent
       command: ["/usr/local/bin/limes-llm-gateway"]
       env:
@@ -99,7 +99,7 @@ spec:
         - { name: audit, mountPath: /audit }
 
     - name: agent
-      image: limes:dev
+      image: ghcr.io/xudaotutou/limes:edge
       imagePullPolicy: IfNotPresent
       # The image entrypoint waits for the gateway, then execs limes with these arguments.
       # Edit the task text here; everything else is environment.
