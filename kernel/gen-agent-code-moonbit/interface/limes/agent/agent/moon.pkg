@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/harnesses/code-moonbit" @code_moonbit,
+  "limes/kernel/harnesses/code-moonbit" @code_moonbit_impl,
   "limes/kernel/async-core" @async-core,
 }
 

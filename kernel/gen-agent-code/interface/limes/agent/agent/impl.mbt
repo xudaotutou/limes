@@ -6,15 +6,15 @@ pub async fn run(
   task : String,
   background_group : @async-core.TaskGroup[Unit],
 ) -> Result[String, String] {
-  @code.run(task, background_group)
+  @code_impl.run(task, background_group)
 }
 
 ///|
 pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code.system_prompt()
+  @code_impl.system_prompt()
 }
 
 ///|
 pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
-  @code.version_line()
+  @code_impl.version_line()
 }

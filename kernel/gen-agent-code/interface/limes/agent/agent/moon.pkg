@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/harnesses/code" @code,
+  "limes/kernel/harnesses/code" @code_impl,
   "limes/kernel/async-core" @async-core,
 }
 

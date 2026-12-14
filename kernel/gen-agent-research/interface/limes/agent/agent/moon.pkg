@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/harnesses/research" @research,
+  "limes/kernel/harnesses/research" @research_impl,
   "limes/kernel/async-core" @async-core,
 }
 

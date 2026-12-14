@@ -1,5 +1,5 @@
 import {
-  "limes/kernel/harnesses/plan" @plan,
+  "limes/kernel/harnesses/plan" @plan_impl,
   "limes/kernel/async-core" @async-core,
 }
 
