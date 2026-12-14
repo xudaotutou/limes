@@ -147,6 +147,11 @@ old in-repo `sandboxd`/UDS backend was **removed** with its Compose profile, smo
 `uds`/`tcp` are startup errors. The local lightweight form is the bwrap mode above; `nsjail`
 is explicitly not pursued.
 
+The provider currently executes **OCI images and commands**. Wasm workloads are a **planned
+extension**, not implemented: no Wasm artifact model, `run_module`, WASI policy, fuel/epoch or
+module supply chain exists. The design and gates are in [Wasm workloads](wasm-provider.md); the
+agent-loop component remains a separate layer. A Wasm workload must never reuse the host's
+five-import linker.
 The loop and the WIT contract do not change shape: the host keeps serving `work`, and only
 its implementation moves behind the `Sandbox` trait (`LocalSandbox` keeps today's
 behaviour and stays as the Tier 0 fallback). The agent side keeps `limes`, the component, the

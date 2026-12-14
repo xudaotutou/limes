@@ -214,7 +214,12 @@ runtime-side features follow them.
 6. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
    not prove rendering, layout or focus. A Playwright job is the missing half, and it belongs in
    CI because the development container has no `libglib`/`nss`.
-7. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
+7. **Wasm workloads in the provider.** The provider is OCI/command-only today. The next
+   increment is Wasm-in-OCI (the sandbox image runs a Wasm runtime through `work.execute`),
+   then a native `WasmSandbox` with WASI-only imports, fuel/epoch and a module digest. This is
+   additive; the agent loop's five-import contract does not change. Design and gates are in
+   [Wasm workloads](wasm-provider.md); **nothing is implemented yet**.
+8. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
