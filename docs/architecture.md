@@ -18,7 +18,8 @@
         │     │
         │     ├── limes-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
         │     │     the `minimal` harness: one warm instance per session, the agent brain
-        │     └── limes-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     ├── limes-harness-code/verify/research.component.wasm (profile harnesses)
         │           the `plan` harness: the same loop with a different policy
         │           import  work      (execute, execute-many, execute-until: async;
         │                              spawn, poll, wait, cancel, all: async)
