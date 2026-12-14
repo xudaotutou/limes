@@ -36,7 +36,6 @@ PATHS='
 :(exclude)bench/work/**
 :(exclude)bench/overhead.txt
 :(exclude)docs/async-architecture.md
-:(exclude)docs/async-wasi.md
 :(exclude)docs/roadmap.md
 :(exclude)docs/limitations.md
 :(exclude)kernel/async-core/**

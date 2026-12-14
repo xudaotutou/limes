@@ -3,8 +3,7 @@
 Async does not make a single agent turn faster. It changes two things the synchronous
 design structurally cannot do: **the guest can keep several operations in flight**, and
 **one host can drive many sessions without a process each**. Both were measured on this
-machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see
-[async-wasi.md](async-wasi.md) for the ABI mechanics.
+machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see the ABI notes below.
 
 ## What was measured
 
@@ -272,3 +271,21 @@ set of semantics for budget, resume and errors.
    `total_memories`), which fails at instantiation rather than degrading when exhausted.
 3. **async-core maturity**: MoonBit's async runtime is new; fuzz the guest loop with
    cancellation and timeouts before trusting it with long commands.
+
+## ABI notes (measured)
+
+These are the mechanics behind the measurements above; the older standalone note is merged
+here.
+
+- `async func` in WIT parses and generates bindings for both Rust and MoonBit; a MoonBit
+  guest can await an async import and a Rust host can serve it without blocking. The ABI
+  depends on `component-model-async`, a default cargo feature since wasmtime 48 (the engine
+  still enables it explicitly); wasmtime's docs call its support *"very incomplete"*.
+- The naming trap: an async WIT import needs `func_wrap_concurrent`, and an async-lifted
+  export is called with `call_concurrent` inside `store.run_concurrent`.
+  `func_wrap_async`/`call_async` are for **sync** WIT functions whose host side waits.
+- A MoonBit async component runs on the stock `wasmtime` CLI; the musl host is static, but
+  upstream's musl `wasmtime` CLI is dynamically linked against `libgcc_s`, so an image that
+  ships it must install `libgcc`.
+- Still open: wasmtime's pooled-stack/re-entrancy edge cases (some are `should_panic` in
+  debug builds).
