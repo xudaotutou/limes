@@ -20,6 +20,9 @@ env:
   WASMTIME_VERSION: 48.0.11
   WASM_TOOLS_VERSION: 1.264.0
   WIT_BINDGEN_VERSION: 0.64.0
+  # Installer version argument is the moonc release (with its commit hash), not the
+  # moon binary version. Pin it so the cache key is stable; bump deliberately.
+  MOONBIT_VERSION: 1.0.0-rc2+ca74ebe6d
 
 jobs:
   test:
@@ -32,10 +35,20 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
       - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
         run: |
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
       - name: Install wasm-tools
         run: |
