@@ -1,0 +1,92 @@
+# Limes on K3s with Magpie in the same cluster.
+#
+# What this installs: the console control plane (Deployment, Service, ServiceAccount/Role,
+# state PVC) and the runtime image its launcher starts one session Pod from. Secrets are not
+# installed here: create them out of band, in this order (k8s/README.md has the commands).
+#
+#   kubectl --context <ctx> apply -k k8s/overlays/magpie-in-cluster
+#
+#   1. the `limes` Namespace exists (the base also defines it; apply updates it);
+#   2. Secret `limes-console-token`, data key `token`   — the console's bearer token;
+#   3. Secret `limes-credentials`, data key `provider-key` — the provider key a session
+#      gateway reads. The console never reads it; it only names the Secret.
+#
+# This kustomization defines no Secret object and no secretGenerator, so it can never
+# overwrite a real token or key. A missing Secret leaves the console Pod in
+# CreateContainerConfigError instead of creating a credential.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# deploy/ is the base: the two canonical manifests (deploy/kubernetes.yaml and
+# deploy/console.yaml), nothing copied. A directory resource outside this kustomization's
+# root is allowed by kustomize; the manifest files stay where `kubectl apply -f` and
+# `podman play kube` expect them.
+resources:
+  - ../../../deploy
+
+# The two images, set here so a whole install is changed in this one file.
+#   runtime  the agent + gateway pair of every session Pod the console launches
+#   console  the control plane and its static UI
+# release.yml publishes both. To pin a release, change newTag (or add `digest:
+# sha256:...`); to use a mirror, change newName. If you change the runtime image, also
+# change LIMES_LAUNCHER_IMAGE in the patch below: that value is a plain string the console
+# copies into each session Pod, and kustomize's images transformer cannot rewrite it.
+images:
+  - name: ghcr.io/xudaotutou/limes
+    newName: ghcr.io/xudaotutou/limes
+    newTag: edge
+  - name: ghcr.io/xudaotutou/limes-console
+    newName: ghcr.io/xudaotutou/limes-console
+    newTag: edge
+
+# The base puts every namespaced object in `limes`. To install into another namespace,
+# uncomment and change this, and rename the Namespace object at the same time: kustomize does
+# not rename cluster-scoped objects, so the two-step recipe is in k8s/README.md. If you do,
+# also change the namespace in the Magpie DNS below.
+# namespace: limes
+
+patches:
+  # The model endpoint every session the console launches calls. These are launcher settings:
+  # the console copies them into each session gateway container as LIMES_API_BASE and
+  # LIMES_API_STYLE. The console itself does not call Magpie.
+  #   LIMES_LAUNCHER_API_BASE: in-cluster Service DNS of Magpie — Service `magpie`, port 3425,
+  #     namespace `limes`. A Pod's 127.0.0.1 is the Pod itself, never the node or a workstation,
+  #     so an in-cluster Magpie must be reached by Service DNS.
+  #   LIMES_LAUNCHER_API_STYLE: `openai` is explicit on purpose. `anthropic` is accepted and
+  #     `auto` infers the style from an Anthropic-shaped URL, but Magpie speaks the OpenAI API
+  #     and an explicit style cannot be guessed wrong.
+  - target:
+      kind: Deployment
+      name: limes-console
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: limes-console
+      spec:
+        template:
+          spec:
+            containers:
+              - name: console
+                env:
+                  - name: LIMES_LAUNCHER_API_BASE
+                    value: "http://magpie.limes.svc.cluster.local:3425/v1"
+                  - name: LIMES_LAUNCHER_API_STYLE
+                    value: "openai"
+                  - name: LIMES_LAUNCHER_IMAGE
+                    value: "ghcr.io/xudaotutou/limes:edge"
+
+  # The base also carries deploy/kubernetes.yaml's one-off session Pod: that is the minimal
+  # runtime shape, and `kubectl apply -k deploy` is a way to run exactly one task. An install
+  # is the console, which creates one Pod per session, so applying this overlay must not start
+  # (and bill) a sample task. Delete the static Pod. To keep it, remove this patch; the images
+  # above cover both containers.
+  - target:
+      kind: Pod
+      name: limes-session
+    patch: |-
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: limes-session
+      $patch: delete

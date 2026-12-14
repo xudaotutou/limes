@@ -1,0 +1,30 @@
+# Kustomize base for the two canonical Limes manifests.
+#
+# Why the root is `deploy/` and not a subdirectory: kustomize refuses to load a resource file
+# from outside the kustomization directory (its default `LoadRestrictionsRootOnly`). The two
+# manifests live here so they can keep being consumed directly (`kubectl apply -f
+# deploy/kubernetes.yaml`, `podman play kube`, `kubeconform`), and a base in a subdirectory
+# could not include them without either duplicating them or loading the parent directory,
+# which kustomize rejects as a cycle. The overlays therefore live outside `deploy/` (in
+# `k8s/overlays/`) and include this directory as their base.
+#
+#   kubectl --context <ctx> apply -k deploy                                # both manifests as-is
+#   kubectl --context <ctx> apply -k k8s/overlays/magpie-in-cluster        # the install
+#   kubectl --context <ctx> apply -k k8s/overlays/magpie-external          # outside Magpie
+#
+# Secrets are deliberately not part of this base: `limes-console-token` and
+# `limes-credentials` must exist before the apply (see `k8s/README.md`). No Secret object and
+# no secretGenerator appears here or in any overlay, so applying this kustomization can never
+# overwrite a real token or provider key.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # The minimal runtime: one task, one Pod, the agent container plus its gateway sidecar.
+  - kubernetes.yaml
+  # The console control plane: API, static UI, ServiceAccount/Role and Service.
+  - console.yaml
+
+# The console manifest pins `limes` on every object; the session Pod carries no namespace, so
+# give it the console's namespace. An overlay may replace this field (see its comments).
+namespace: limes

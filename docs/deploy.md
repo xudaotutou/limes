@@ -15,6 +15,7 @@ toolchain image and an optional NetworkPolicy:
 | [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
 | [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
+| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml) and [`k8s/overlays/`](../k8s/overlays) | the Kustomize install path: the base references the two manifests above (no copy), and the overlays set both images and the Magpie endpoint for K3s | build-validated with `kubectl kustomize` here (kustomize v5); not applied to a cluster in this environment |
 | [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
 | [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
@@ -644,6 +645,48 @@ URL. For Magpie use its in-cluster Service DNS, e.g.
 Pod in the same namespace), or its outside URL when session Pods can reach it. `127.0.0.1`
 inside a session Pod is that Pod, not the node or your workstation, so it can reach only the
 Pod's own gateway sidecar (`127.0.0.1:18990`), never a Magpie outside the Pod.
+
+### Kustomize install (K3s and Magpie)
+
+`deploy/kustomization.yaml` is the Kustomize base for the two manifests above — it references
+them, it does not copy them — and `k8s/overlays/` holds the install overlays:
+`magpie-in-cluster` for a Magpie Service in the same cluster and `magpie-external` for a
+public endpoint (a placeholder URL to edit). An overlay sets both images
+(`ghcr.io/xudaotutou/limes:edge` for the runtime, `ghcr.io/xudaotutou/limes-console:edge` for
+the console), the console's `LIMES_LAUNCHER_API_BASE`/`LIMES_LAUNCHER_API_STYLE`, and deletes
+the one-off session Pod, so applying an install does not start (and bill) a sample task. No
+Secret object and no `secretGenerator` is part of either kustomization.
+
+The order is the same as above — Namespace and both Secrets first, then one command:
+
+```bash
+kubectl --context <context> create namespace limes
+kubectl --context <context> -n limes create secret generic limes-console-token \
+  --from-literal=token="$(openssl rand -hex 32)"
+kubectl --context <context> -n limes create secret generic limes-credentials \
+  --from-file=provider-key=/secure/limes-provider-key
+
+kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
+```
+
+The in-cluster overlay uses Magpie's Service DNS,
+`http://magpie.limes.svc.cluster.local:3425/v1` (Service `magpie`, port `3425`, namespace
+`limes` — edit those if yours differ); session Pods need no egress for it. The external
+overlay uses `https://magpie.example.com/v1` as a placeholder — apply it with
+`kubectl --context <context> apply -k k8s/overlays/magpie-external` — and documents the
+egress: session Pods need DNS and HTTPS (443) to that public address and a certificate the
+Pod trusts, and when [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) is applied
+the address must not sit in the private ranges that policy excludes (or add its CIDR to the
+policy's `except` list). `127.0.0.1` is never Magpie: inside a Pod it is that Pod itself (see
+above).
+
+Override the install by editing the overlay's `kustomization.yaml`: `images[].newTag` /
+`newName`, `LIMES_LAUNCHER_API_BASE`/`_STYLE` in the console patch, or `namespace:` — a
+namespace change also needs the `Namespace` object renamed, and
+[k8s/README.md](../k8s/README.md) has the exact two-step recipe, the image/launcher pairing
+(`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
+NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
+kustomization deletes the state PVC and the namespace.
 
 ## podman, no cluster
 

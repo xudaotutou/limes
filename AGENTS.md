@@ -37,12 +37,13 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
+| `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. Secrets are created out of band; see `k8s/README.md`. |
 | `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime, +`.toolbox`), `Containerfile.console` (control plane + UI), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `crates/host/tests/provider_conformance.rs` is the provider contract); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`, and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture), `build/gateway/` (the native gateway binary) and `build/ui/` (the console's static UI bundle). |
-| `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the image on a tag. |
+| `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the runtime and console images on main/tags and publishes them to GHCR. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -152,7 +153,7 @@ host.
   per-module sets — `cd kernel && moon test`, `cd gateway && moon test` (needs a C toolchain)
   and `cd ui && moon test` (needs node); `make moon-check` is the same three with
   `moon check --deny-warn`, and `make check` runs both before the shell suites so a broken
-  module fails first. The gateway's 40 tests live in `gateway/src/*_wbtest.mbt` (config,
+  module fails first. The gateway's 41 tests live in `gateway/src/*_wbtest.mbt` (config,
   auth/tags, route, ledger, MCP), split out of `main.mbt` so the implementation file stays
   implementation.
   Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), scoped to

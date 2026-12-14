@@ -303,6 +303,17 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   longer reach the loopback at all, so the unauthenticated caller left is the agent container;
   a compromised agent container can still spend outside the tree ceiling, and concurrent
   in-flight calls can overshoot it by at most the in-flight count × one call.
+- **A wrong endpoint is a per-call 502, not a startup diagnostic.** The gateway validates
+  the credential at startup but not `LIMES_API_BASE`: an unreachable, misspelled or
+  unparseable base starts the process and fails every forwarded call with
+  `502 {"error":{"message":"gateway: the upstream provider is unreachable"}}`, and the
+  sidecar keeps serving (`tests/gateway_tests.sh` pins both halves, including that the
+  process is not killed by the failure). So a typo shows up on the first call and in the
+  ledger, never as one clear line at boot, and nothing restarts the sidecar with a corrected
+  environment. There is also no per-call upstream timeout: a base that blackholes the
+  connect leaves the call parked until the OS gives up (measured: an 8 s client timeout
+  against `192.0.2.1` fires with the gateway still waiting), so the caller's own timeout is
+  the only bound.
 - **The credential gateway is not in the action path, and must stay that way.** It was
   rejected as a place to enforce command policy: that would put a decider between the model
   and its machine, which is the one thing this design refuses to do.

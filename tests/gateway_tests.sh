@@ -1,9 +1,10 @@
 #!/bin/sh
 # The credential gateway: the sandbox holds no key, a sidecar does, and the agent talks to
 # 127.0.0.1. These are end-to-end checks against a mock provider: what the gateway forwards
-# and what it must not change (status codes, bodies) -- plus the agent's own keyless mode,
-# which is what makes the whole arrangement possible. The pure decisions (config, auth
-# headers, tags, routes) are unit-tested in gateway/src/main.mbt.
+# and what it must not change (status codes, bodies), that a failed upstream is an error
+# response and not a dead process, plus the agent's own keyless mode, which is what makes
+# the whole arrangement possible. The pure decisions (config, auth headers, tags, routes)
+# are unit-tested in gateway/src/main.mbt.
 #
 # Everything runs on loopback against a mock provider: no key, no network, no container.
 set -eu
@@ -153,7 +154,12 @@ esac
 stop_gateway
 
 # ---- an unreachable provider is a 502 with no credential in it -----------------------
-start_gateway $(($BASE + 7)) "http://127.0.0.1:1/v1"
+# The failure must be visible in the response *and* leave the process alive: a sidecar that
+# dies on the failure path is not restarted by the deployment, and a SIGSEGV (shell status
+# 139) is not a diagnostic a client can act on. The report this pins: a gateway with an
+# unreachable or incorrect LIMES_API_BASE exited 139 instead of answering. These assertions
+# fail if the process exits at all before the kill below.
+start_gateway $(($BASE + 7)) "http://127.0.0.1:1/v1" LIMES_AUDIT_FILE=
 out=$(request POST $(($BASE + 7)) /v1/chat/completions "$body")
 check "an unreachable provider is a 502" "502" "$(status)"
 case $out in
@@ -161,7 +167,49 @@ case $out in
   *unreachable*) ok "the 502 says the upstream is unreachable, without the key" ;;
   *) bad "unexpected 502 body: $out" ;;
 esac
-stop_gateway
+if kill -0 "$GATEWAY_PID" 2>/dev/null; then
+  ok "the gateway survives an unreachable upstream"
+else
+  bad "the gateway exited on the unreachable-upstream path"
+fi
+health=$(request GET $(($BASE + 7)) /health)
+case $health in
+  *'"ok":true'*) ok "the gateway still answers /health after the failed call" ;;
+  *) bad "the gateway stopped serving after the failed call: $health" ;;
+esac
+# Stop it ourselves and read how it ended: 143 is SIGTERM, the normal stop; 139 is the
+# SIGSEGV the report describes. A crash before the kill shows up here as a non-143 status.
+st=0
+kill "$GATEWAY_PID" 2>/dev/null || true
+wait "$GATEWAY_PID" 2>/dev/null || st=$?
+GATEWAY_PID=""
+check "the gateway ends on SIGTERM, not SIGSEGV" "143" "$st"
+case "$(cat "$TMP/gw.err")" in
+  *PanicError*|*'Segmentation fault'*|*'SIGSEGV'*)
+    bad "the gateway logged a crash: $(cat "$TMP/gw.err")" ;;
+  *) ok "the unreachable path logs no panic or segfault" ;;
+esac
+
+# ---- a base the HTTP client cannot even parse fails the same way ---------------------
+# An "incorrect" base often means one that is not a URL at all. It must be a per-call 502,
+# not a startup crash and not a dead process: the operator sees it on the first call.
+start_gateway $(($BASE + 8)) "not-a-url" LIMES_AUDIT_FILE=
+out=$(request POST $(($BASE + 8)) /v1/chat/completions "$body")
+check "an unparseable LIMES_API_BASE is a 502" "502" "$(status)"
+case $out in
+  *unreachable*) ok "the 502 names the unusable upstream" ;;
+  *) bad "unexpected body for an unparseable base: $out" ;;
+esac
+if kill -0 "$GATEWAY_PID" 2>/dev/null; then
+  ok "an unparseable base does not crash the gateway"
+else
+  bad "the gateway exited on an unparseable base"
+fi
+st=0
+kill "$GATEWAY_PID" 2>/dev/null || true
+wait "$GATEWAY_PID" 2>/dev/null || st=$?
+GATEWAY_PID=""
+check "a gateway with an unparseable base still ends on SIGTERM" "143" "$st"
 
 # ---- no key at all: the gateway refuses to start, and says nothing secret -------------
 rc=0

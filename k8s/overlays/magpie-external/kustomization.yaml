@@ -1,0 +1,88 @@
+# Limes on K3s with Magpie outside the cluster.
+#
+# Same install as the in-cluster overlay (console control plane + runtime image), but every
+# session gateway calls Magpie over the network instead of through a Service. The URL below
+# is a placeholder: replace it with your Magpie endpoint before applying.
+#
+#   kubectl --context <ctx> apply -k k8s/overlays/magpie-external
+#
+# Prerequisites are the same and come first (k8s/README.md has the commands): the `limes`
+# Namespace, Secret `limes-console-token` (data key `token`) and Secret `limes-credentials`
+# (data key `provider-key`). No Secret object and no secretGenerator is defined here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# deploy/ is the base: deploy/kubernetes.yaml and deploy/console.yaml, referenced as-is.
+# A directory resource outside this kustomization's root is allowed by kustomize.
+resources:
+  - ../../../deploy
+
+# The two images, set here so a whole install is changed in this one file.
+#   runtime  the agent + gateway pair of every session Pod
+#   console  the control plane and its static UI
+# release.yml publishes both. To pin a release, change newTag (or add `digest: sha256:...`);
+# to use a mirror, change newName. If you change the runtime image, also change
+# LIMES_LAUNCHER_IMAGE in the patch below to match: the console copies that string into each
+# session Pod, and kustomize's images transformer cannot rewrite it.
+images:
+  - name: ghcr.io/xudaotutou/limes
+    newName: ghcr.io/xudaotutou/limes
+    newTag: edge
+  - name: ghcr.io/xudaotutou/limes-console
+    newName: ghcr.io/xudaotutou/limes-console
+    newTag: edge
+
+# The base puts every namespaced object in `limes`. To install elsewhere, uncomment and change
+# this together with the Namespace object (k8s/README.md's two-step recipe).
+# namespace: limes
+
+patches:
+  # The endpoint every session the console launches calls. The console copies these values
+  # into each session gateway container as LIMES_API_BASE and LIMES_API_STYLE; it does not
+  # call Magpie itself.
+  #   LIMES_LAUNCHER_API_BASE: replace the placeholder with the public URL of Magpie. Session
+  #     Pods resolve and connect to it from inside the cluster: it must be reachable from the
+  #     Pod network over HTTPS (443) plus DNS, and its certificate must validate in the Pod
+  #     (the images ship ca-certificates). 127.0.0.1 is the Pod itself — never a host.
+  #   Egress: a public endpoint is allowed by deploy/networkpolicy.yaml's public-address
+  #     policy. If Magpie is on a private network (VPN, peering, split DNS), either add its
+  #     CIDR to that policy's `except` list or do not apply the policy: a session whose
+  #     egress is cut off has no model. k8s/README.md's Egress section has the details,
+  #     including the fact that console-launched Pods carry different labels than the
+  #     standalone Pod the shipped policy selects.
+  #   LIMES_LAUNCHER_API_STYLE: `openai` is explicit: Magpie speaks the OpenAI API.
+  #     `anthropic` is accepted and `auto` infers the style from an Anthropic-shaped URL, but
+  #     an explicit style cannot be guessed wrong.
+  - target:
+      kind: Deployment
+      name: limes-console
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: limes-console
+      spec:
+        template:
+          spec:
+            containers:
+              - name: console
+                env:
+                  - name: LIMES_LAUNCHER_API_BASE
+                    value: "https://magpie.example.com/v1"
+                  - name: LIMES_LAUNCHER_API_STYLE
+                    value: "openai"
+                  - name: LIMES_LAUNCHER_IMAGE
+                    value: "ghcr.io/xudaotutou/limes:edge"
+
+  # The base also carries deploy/kubernetes.yaml's one-off session Pod. An install is the
+  # console, which creates one Pod per session; applying this overlay must not start (and
+  # bill) a sample task. Delete the static Pod. Remove this patch to keep it.
+  - target:
+      kind: Pod
+      name: limes-session
+    patch: |-
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: limes-session
+      $patch: delete

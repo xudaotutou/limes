@@ -14,6 +14,12 @@ SECRET=$ROOT/deploy/secret.yaml
 CONSOLE=$ROOT/deploy/console.yaml
 CONSOLE_SECRET=$ROOT/deploy/console-secret.example.yaml
 DEPLOY_DOC=$ROOT/docs/deploy.md
+# The Kustomize install path (deploy/kustomization.yaml + k8s/overlays/): see the section
+# near the end for why the base sits at deploy/ and the overlays live outside it.
+K8S_BASE=$ROOT/deploy/kustomization.yaml
+K8S_README=$ROOT/k8s/README.md
+K8S_IC=$ROOT/k8s/overlays/magpie-in-cluster/kustomization.yaml
+K8S_EXT=$ROOT/k8s/overlays/magpie-external/kustomization.yaml
 fails=0
 
 ok() { printf 'ok   %s\n' "$1"; }
@@ -278,6 +284,126 @@ $hits
 EOF
 else
   ok "no deployment doc claims the session record cannot be rewritten"
+fi
+
+# ---- kustomize: base references both canonical manifests, overlays are the K3s install ---
+# deploy/kustomization.yaml is the base for a kustomize reason, not tidiness: the default
+# LoadRestrictionsRootOnly refuses `resources: [../../kubernetes.yaml]` from a base under
+# deploy/k8s/, and a kustomization inside deploy/ that loads deploy/ is rejected as a cycle.
+# The base therefore sits at deploy/ (both manifests are inside its root) and the overlays
+# live outside it, in k8s/overlays/, so plain `kubectl apply -k` loads them with no extra
+# flag. Moving either half back breaks the install command, so pin the shape here.
+for f in "$K8S_BASE" "$K8S_README" "$K8S_IC" "$K8S_EXT"; do
+  if [ -f "$f" ]; then ok "kustomize: ${f#"$ROOT"/} exists"; else bad "kustomize: missing ${f#"$ROOT"/}"; fi
+done
+
+has "$K8S_BASE" "kustomize base: references deploy/kubernetes.yaml" '^[[:space:]]*-[[:space:]]*kubernetes\.yaml[[:space:]]*$'
+has "$K8S_BASE" "kustomize base: references deploy/console.yaml" '^[[:space:]]*-[[:space:]]*console\.yaml[[:space:]]*$'
+hasnt "$K8S_BASE" "kustomize base: holds no resource of its own (no copied manifest)" '^kind:[[:space:]]*(Pod|Namespace|Deployment|Service)'
+has "$K8S_BASE" "kustomize base: installs into the limes namespace" '^namespace:[[:space:]]*limes[[:space:]]*$'
+has "$K8S_BASE" "kustomize base: explains the deploy/ root (kustomize load restriction)" 'LoadRestrictionsRootOnly'
+
+for overlay in "$K8S_IC" "$K8S_EXT"; do
+  overlay_name=$(basename "$(dirname "$overlay")")
+  has "$overlay" "kustomize $overlay_name: includes the deploy/ base" '^[[:space:]]*-[[:space:]]*\.\./\.\./\.\./deploy[[:space:]]*$'
+  has "$overlay" "kustomize $overlay_name: runtime image is ghcr.io/xudaotutou/limes" '^[[:space:]]*-[[:space:]]*name:[[:space:]]*ghcr\.io/xudaotutou/limes[[:space:]]*$'
+  has "$overlay" "kustomize $overlay_name: console image is ghcr.io/xudaotutou/limes-console" '^[[:space:]]*-[[:space:]]*name:[[:space:]]*ghcr\.io/xudaotutou/limes-console[[:space:]]*$'
+  n=$(grep -cE '^[[:space:]]*newTag:[[:space:]]*edge[[:space:]]*$' "$overlay" || true)
+  if [ "$n" = "2" ]; then
+    ok "kustomize $overlay_name: both images pin the edge tag"
+  else
+    bad "kustomize $overlay_name: newTag: edge appears $n time(s), expected 2"
+  fi
+  if grep -qE 'name: LIMES_LAUNCHER_IMAGE' "$overlay" &&
+     grep -qE 'value: "ghcr\.io/xudaotutou/limes:edge"' "$overlay"; then
+    ok "kustomize $overlay_name: LIMES_LAUNCHER_IMAGE matches the runtime image"
+  else
+    bad "kustomize $overlay_name: LIMES_LAUNCHER_IMAGE is missing or does not match the runtime image"
+  fi
+  if grep -qE 'name: LIMES_LAUNCHER_API_STYLE' "$overlay" &&
+     grep -qE 'value: "openai"' "$overlay"; then
+    ok "kustomize $overlay_name: LIMES_LAUNCHER_API_STYLE is an explicit openai"
+  else
+    bad "kustomize $overlay_name: LIMES_LAUNCHER_API_STYLE is missing or is not the explicit openai style"
+  fi
+  if grep -qE 'name: limes-session' "$overlay" && grep -qE '\$patch: delete' "$overlay"; then
+    ok "kustomize $overlay_name: removes the one-off session Pod from the install"
+  else
+    bad "kustomize $overlay_name: the one-off session Pod is not removed (apply would start a session)"
+  fi
+done
+
+has "$K8S_IC" "kustomize in-cluster: endpoint is the Magpie Service DNS" 'value: "http://magpie\.limes\.svc\.cluster\.local:3425/v1"'
+hasnt "$K8S_IC" "kustomize in-cluster: does not fall back to an outside URL" 'magpie\.example\.com'
+has "$K8S_EXT" "kustomize external: endpoint is the https placeholder" 'value: "https://magpie\.example\.com/v1"'
+has "$K8S_EXT" "kustomize external: the egress consequence is documented" '[Ee]gress'
+
+# A Secret created by apply would overwrite the real token/key with a placeholder on every
+# upgrade. The install must only reference the two Secrets created out of band.
+secret_hits=$(cat "$K8S_BASE" "$ROOT"/k8s/overlays/*/kustomization.yaml 2>/dev/null \
+  | grep -v '^[[:space:]]*#' \
+  | grep -E '^kind:[[:space:]]*Secret|secretGenerator|REPLACE_ME|sk-[A-Za-z0-9]{8}' || true)
+if [ -n "$secret_hits" ]; then
+  bad "kustomize: the install defines or generates a Secret (apply could overwrite a real token/key)"
+else
+  ok "kustomize: no Secret object, secretGenerator or placeholder key in the install"
+fi
+
+# ---- the operator walkthrough: Secrets before the install, both endpoints named ----------
+has "$K8S_README" "k8s README: in-cluster install command" 'apply -k k8s/overlays/magpie-in-cluster'
+has "$K8S_README" "k8s README: external install command" 'apply -k k8s/overlays/magpie-external'
+has "$K8S_README" "k8s README: Magpie in-cluster Service DNS" 'magpie\.limes\.svc\.cluster\.local:3425/v1'
+has "$K8S_README" "k8s README: outside URL placeholder" 'magpie\.example\.com/v1'
+has "$K8S_README" "k8s README: external egress is documented" '[Ee]gress'
+has "$K8S_README" "k8s README: image override is documented" 'newTag'
+has "$K8S_README" "k8s README: namespace override is documented" 'Namespace`? object'
+r_ns=$(grep -n 'create namespace limes' "$K8S_README" | head -1 | cut -d: -f1)
+r_tok=$(grep -n 'create secret generic limes-console-token' "$K8S_README" | head -1 | cut -d: -f1)
+r_cred=$(grep -n 'create secret generic limes-credentials' "$K8S_README" | head -1 | cut -d: -f1)
+r_apply=$(grep -n 'apply -k k8s/overlays/magpie-in-cluster' "$K8S_README" | tail -1 | cut -d: -f1)
+if [ -n "$r_ns" ] && [ -n "$r_tok" ] && [ -n "$r_cred" ] && [ -n "$r_apply" ] &&
+   [ "$r_ns" -lt "$r_tok" ] && [ "$r_tok" -lt "$r_cred" ] && [ "$r_cred" -lt "$r_apply" ]; then
+  ok "k8s README: namespace and both Secrets are created before the install command"
+else
+  bad "k8s README: the prerequisite order (namespace, token, credentials, install) is not shown"
+fi
+
+has "$DEPLOY_DOC" "docs: the kustomize install command is documented" 'apply -k k8s/overlays/magpie-in-cluster'
+has "$DEPLOY_DOC" "docs: the external overlay command is documented" 'apply -k k8s/overlays/magpie-external'
+has "$DEPLOY_DOC" "docs: the Kustomize README is linked" 'k8s/README\.md'
+has "$DEPLOY_DOC" "docs: in-cluster Magpie DNS for the install" 'magpie\.limes\.svc\.cluster\.local:3425/v1'
+has "$DEPLOY_DOC" "docs: external Magpie placeholder for the install" 'magpie\.example\.com/v1'
+d_ns=$(grep -n 'create namespace limes' "$DEPLOY_DOC" | tail -1 | cut -d: -f1)
+d_cred=$(grep -n 'create secret generic limes-credentials' "$DEPLOY_DOC" | tail -1 | cut -d: -f1)
+d_apply=$(grep -n 'apply -k k8s/overlays/magpie-in-cluster' "$DEPLOY_DOC" | head -1 | cut -d: -f1)
+if [ -n "$d_ns" ] && [ -n "$d_cred" ] && [ -n "$d_apply" ] &&
+   [ "$d_ns" -lt "$d_cred" ] && [ "$d_cred" -lt "$d_apply" ]; then
+  ok "docs: the kustomize sequence creates the namespace and Secrets before apply -k"
+else
+  bad "docs: the kustomize sequence does not show the namespace and Secrets before apply -k"
+fi
+
+# The loader is the thing that must accept the layout: claim-free, offline when kubectl or
+# kustomize is present, and skipped (one stable line) when neither is installed, so the
+# check count does not depend on the machine.
+if command -v kubectl >/dev/null 2>&1 && kubectl kustomize --help >/dev/null 2>&1; then
+  if kubectl kustomize "$ROOT/deploy" >/dev/null 2>&1 &&
+     kubectl kustomize "$(dirname "$K8S_IC")" >/dev/null 2>&1 &&
+     kubectl kustomize "$(dirname "$K8S_EXT")" >/dev/null 2>&1; then
+    ok "kustomize: base and both overlays build with kubectl kustomize (kubectl apply -k's loader)"
+  else
+    bad "kustomize: the base or an overlay does not build with kubectl kustomize"
+  fi
+elif command -v kustomize >/dev/null 2>&1; then
+  if kustomize build --load-restrictor=LoadRestrictionsRootOnly "$ROOT/deploy" >/dev/null 2>&1 &&
+     kustomize build --load-restrictor=LoadRestrictionsRootOnly "$(dirname "$K8S_IC")" >/dev/null 2>&1 &&
+     kustomize build --load-restrictor=LoadRestrictionsRootOnly "$(dirname "$K8S_EXT")" >/dev/null 2>&1; then
+    ok "kustomize: base and both overlays build with the kustomize CLI"
+  else
+    bad "kustomize: the base or an overlay does not build with the kustomize CLI"
+  fi
+else
+  ok "kustomize: build check skipped (no kubectl or kustomize on PATH)"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "all deploy checks passed"; else echo "$fails deploy check(s) failed"; exit 1; fi
