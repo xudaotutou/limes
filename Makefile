@@ -18,6 +18,7 @@ INTERFACES := kernel/src/pkg.generated.mbti kernel/loop/pkg.generated.mbti \
               kernel/harnesses/code/pkg.generated.mbti \
               kernel/harnesses/verify/pkg.generated.mbti \
               kernel/harnesses/research/pkg.generated.mbti \
+              kernel/harnesses/code-moonbit/pkg.generated.mbti \
               gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti
 DIST := $(BUILD)/components
 FIXTURES := $(BUILD)/fixtures
@@ -48,6 +49,10 @@ VERIFY_WASM := _build/wasm/release/build/gen-agent-verify/gen-agent-verify.wasm
 RESEARCH_CORE := $(DIST)/limes-harness-research.core.wasm
 RESEARCH_COMPONENT := $(DIST)/limes-harness-research.component.wasm
 RESEARCH_WASM := _build/wasm/release/build/gen-agent-research/gen-agent-research.wasm
+# The `code-moonbit` harness: CodeAct for this repository's own MoonBit code.
+MOONBIT_CODE_CORE := $(DIST)/limes-harness-code-moonbit.core.wasm
+MOONBIT_CODE_COMPONENT := $(DIST)/limes-harness-code-moonbit.component.wasm
+MOONBIT_CODE_WASM := _build/wasm/release/build/gen-agent-code-moonbit/gen-agent-code-moonbit.wasm
 # The five Rust crates live under `crates/` and share one Cargo workspace, so every cargo
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
@@ -81,6 +86,9 @@ kernel:
 	$(WASMTOOLS) component embed $(AGENT_WIT) $(RESEARCH_WASM) --encoding utf16 --output $(RESEARCH_CORE)
 	$(WASMTOOLS) component new $(RESEARCH_CORE) --output $(RESEARCH_COMPONENT)
 	@printf 'built %s (%s bytes)\n' "$(RESEARCH_COMPONENT)" "$$(wc -c < $(RESEARCH_COMPONENT) | tr -d ' ')"
+	$(WASMTOOLS) component embed $(AGENT_WIT) $(MOONBIT_CODE_WASM) --encoding utf16 --output $(MOONBIT_CODE_CORE)
+	$(WASMTOOLS) component new $(MOONBIT_CODE_CORE) --output $(MOONBIT_CODE_COMPONENT)
+	@printf 'built %s (%s bytes)\n' "$(MOONBIT_CODE_COMPONENT)" "$$(wc -c < $(MOONBIT_CODE_COMPONENT) | tr -d ' ')"
 
 # Regenerate the typed bindings after editing kernel/wit/world.wit.
 bindings:
@@ -96,6 +104,8 @@ bindings:
 		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-verify
 	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
 		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-research
+	cd kernel && $(WITBINDGEN) moonbit wit-agent/world.wit --out-dir . \
+		--ignore-module-file --project-name limes/kernel --gen-dir gen-agent-code-moonbit
 	@sh scripts/gen-abi-shim.sh
 	@git checkout -- kernel/async-core/moon.pkg
 

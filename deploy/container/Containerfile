@@ -49,6 +49,7 @@ COPY build/components/limes-harness-plan.component.wasm /opt/limes/limes-harness
 COPY build/components/limes-harness-code.component.wasm /opt/limes/limes-harness-code.component.wasm
 COPY build/components/limes-harness-verify.component.wasm /opt/limes/limes-harness-verify.component.wasm
 COPY build/components/limes-harness-research.component.wasm /opt/limes/limes-harness-research.component.wasm
+COPY build/components/limes-harness-code-moonbit.component.wasm /opt/limes/limes-harness-code-moonbit.component.wasm
 # The MCP client the model runs: it speaks loopback HTTP to the gateway and holds no
 # credential, so the key stays in the other container.
 COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp

@@ -19,7 +19,7 @@
         │     ├── limes-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
         │     │     the `minimal` harness: one warm instance per session, the agent brain
         │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
-        │     ├── limes-harness-code/verify/research.component.wasm (profile harnesses)
+        │     ├── limes-harness-code/verify/research/code-moonbit.component.wasm
         │           the `plan` harness: the same loop with a different policy
         │           import  work      (execute, execute-many, execute-until: async;
         │                              spawn, poll, wait, cancel, all: async)
@@ -408,11 +408,12 @@ own commands safe. Containment is the container's job.
 ### Harnesses: one loop, a policy per component
 
 The loop is one implementation (`kernel/loop/`); a **harness** is a thin entry package that
-gives it a policy and a component of its own. Five exist in the tree: `minimal` (no extra
+gives it a policy and a component of its own. Six exist in the tree: `minimal` (no extra
 policy, what a run loads unless told otherwise), `plan` (asks for a short numbered plan first
-and re-states its position every third turn), and the three profile loops `code`, `verify`
-and `research`. The shipped `limes:dev` image carries `minimal` and `plan`; the other three
-are built by `make kernel` and loaded only when `LIMES_HARNESSES` names them.
+and re-states its position every third turn), and the four profile loops `code`, `verify`,
+`research` and `code-moonbit`. The shipped `limes:dev` image carries all six components; a
+deployment opts in with `LIMES_HARNESSES`, and the toolchain for `code`/`verify`/
+`code-moonbit` remains a deployment concern.
 
 Which harness runs a task or a subtask is the **model's** decision, made when it delegates:
 
@@ -446,7 +447,7 @@ component — its `meta.json` still says `minimal` — while the child's record 
 harness and digest. Nothing is hot-swapped: delegation starts a fresh instance, it does not move
 the delegating session.
 
-The three profile loops are components over the same shared loop and the same five imports
+The four profile loops are components over the same shared loop and the same five imports
 (`work`, `control`, `memory`, `llm`, `state`) with no WASI, so no profile can add a capability:
 
 - `code` (CodeAct): represent actions as code — write a script, run it, inspect the result.
@@ -454,12 +455,15 @@ The three profile loops are components over the same shared loop and the same fi
   when the evidence is in the workspace.
 - `research`: scope the question, gather evidence, read the sources, outline, synthesise, and
   cite the paths and URLs used.
+- `code-moonbit`: CodeAct for this repository's own MoonBit; edit `.mbt`, run `moon check` /
+  `moon test` / `moon build`, inspect, iterate. It needs a MoonBit toolchain in the image.
 
-`code` and `verify` need a toolchain-carrying image and a workspace the toolchain can write;
-`limes:dev` does not ship one. `research` has no typed embedding or retrieval import: discovery
+`code`, `verify` and `code-moonbit` need a toolchain-carrying image and a workspace the
+toolchain can write; `limes:dev` ships the components but not the toolchains. `research` has
+no typed embedding or retrieval import: discovery
 is ordinary commands and MCP. The selector component that would choose a loop for a model that
 declines is still a fallback, not implemented, and consensus is not implemented either. None of
-the three profiles has passed the bench gate in [roadmap](roadmap.md); [limitations](limitations.md)
+the four profiles has passed the bench gate in [roadmap](roadmap.md); [limitations](limitations.md)
 has the gaps.
 
 ## How a step flows

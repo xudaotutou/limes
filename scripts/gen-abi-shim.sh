@@ -218,3 +218,37 @@ pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String 
   @research.version_line()
 }
 MBT
+
+# The `code-moonbit` harness is the same world again, for this repository's own MoonBit.
+write kernel/gen-agent-code-moonbit/interface/limes/agent/agent/moon.pkg <<'PKG'
+import {
+  "limes/kernel/harnesses/code-moonbit" @code_moonbit,
+  "limes/kernel/async-core" @async-core,
+}
+
+// The generated FFI uses inline wasm helpers the wasm backend warns about by design.
+warnings = "-44-unused_async"
+PKG
+
+create kernel/gen-agent-code-moonbit/interface/limes/agent/agent/impl.mbt <<'MBT'
+/// The generated package holds the component ABI; the loop lives in limes/kernel/loop and
+/// this harness is the policy limes/kernel/harnesses/code-moonbit adds to it.
+
+///|
+pub async fn run(
+  task : String,
+  background_group : @async-core.TaskGroup[Unit],
+) -> Result[String, String] {
+  @code_moonbit.run(task, background_group)
+}
+
+///|
+pub async fn prompt(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @code_moonbit.system_prompt()
+}
+
+///|
+pub async fn version(_background_group : @async-core.TaskGroup[Unit]) -> String {
+  @code_moonbit.version_line()
+}
+MBT

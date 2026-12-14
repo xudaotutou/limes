@@ -9,7 +9,7 @@ starts before the container.**
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
 | checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
-| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + five harness components (minimal, plan, code, verify, research; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
+| image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -56,7 +56,7 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
         │     │     the `minimal` harness: the loop with no extra policy
         │     │     imports 5 typed capabilities, exports run/prompt/version
         │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
-        │     ├── limes-harness-code/verify/research.component.wasm (optional profiles)
+        │     ├── limes-harness-code/verify/research/code-moonbit.component.wasm
         │           the `plan` harness: the same loop, a different policy
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
@@ -119,15 +119,18 @@ is a new component or a host route. First, whole-task delegation reaches the roo
 spawn an agent task naming another loop with the *entire* task as its spec, wait for it, and
 return the child's summary. The root still runs the launch component (`meta.json` says
 `minimal`), the child's record carries the harness it ran, and nothing is hot-swapped. Second,
-three profile loops exist as components over the same shared loop and the same five imports,
+four profile loops exist as components over the same shared loop and the same five imports,
 with no WASI: `code` (CodeAct: act by writing and running code), `verify` (draft, verify with
-real commands and tests, revise) and `research` (scope, gather, read, synthesise, cite). They
-are not in the `limes:dev` image; a run opts in by naming them:
+real commands and tests, revise), `research` (scope, gather, read, synthesise, cite) and
+`code-moonbit` (CodeAct for this repository's own MoonBit code). The components are in the
+`limes:dev` image under `/opt/limes/`; a run opts in by naming them (the toolchain for
+`code`/`verify`/`code-moonbit` is a deployment concern, not part of the component):
 
 ```bash
-export LIMES_HARNESSES="code=$PWD/build/components/limes-harness-code.component.wasm,\
-verify=$PWD/build/components/limes-harness-verify.component.wasm,\
-research=$PWD/build/components/limes-harness-research.component.wasm"
+export LIMES_HARNESSES="code=/opt/limes/limes-harness-code.component.wasm,\
+verify=/opt/limes/limes-harness-verify.component.wasm,\
+research=/opt/limes/limes-harness-research.component.wasm,\
+code-moonbit=/opt/limes/limes-harness-code-moonbit.component.wasm"
 ```
 
 `code` and `verify` need a toolchain-carrying image and a writable workspace this repository

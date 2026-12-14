@@ -27,6 +27,7 @@ PLAN=${BENCH_PLAN_COMPONENT:-$ROOT/build/components/limes-harness-plan.component
 CODE=${BENCH_CODE_COMPONENT:-$ROOT/build/components/limes-harness-code.component.wasm}
 VERIFY=${BENCH_VERIFY_COMPONENT:-$ROOT/build/components/limes-harness-verify.component.wasm}
 RESEARCH=${BENCH_RESEARCH_COMPONENT:-$ROOT/build/components/limes-harness-research.component.wasm}
+MOONBIT_CODE=${BENCH_MOONBIT_COMPONENT:-$ROOT/build/components/limes-harness-code-moonbit.component.wasm}
 BENCH_ROUNDS=${BENCH_ROUNDS:-3}
 BENCH_GAP_S=${BENCH_GAP_S:-3}
 export BENCH_WORK=${BENCH_WORK:-$HERE/work-arms}
@@ -69,11 +70,15 @@ arm_verify() {
 arm_research() {
   BENCH_COMPONENT="$RESEARCH" LIMES_HARNESS_NAME=research "$@"
 }
+arm_code_moonbit() {
+  BENCH_COMPONENT="$MOONBIT_CODE" LIMES_HARNESS_NAME=code-moonbit "$@"
+}
 arm_chosen() {
   offered="plan=$PLAN"
   [ -f "$CODE" ] && offered="$offered,code=$CODE"
   [ -f "$VERIFY" ] && offered="$offered,verify=$VERIFY"
   [ -f "$RESEARCH" ] && offered="$offered,research=$RESEARCH"
+  [ -f "$MOONBIT_CODE" ] && offered="$offered,code-moonbit=$MOONBIT_CODE"
   BENCH_COMPONENT="$MINIMAL" LIMES_HARNESS_NAME=minimal \
     LIMES_HARNESSES="$offered" \
     BENCH_RUN_ARGS="--allow-subagents" \
@@ -93,13 +98,14 @@ run_arm() { # arm-name, then the env assignment function
   done
 }
 
-for arm in ${BENCH_ARMS:-minimal plan code verify research chosen}; do
+for arm in ${BENCH_ARMS:-minimal plan code verify research code-moonbit chosen}; do
   case "$arm" in
     minimal) run_arm minimal arm_minimal ;;
     plan) run_arm plan arm_plan ;;
     code) [ -f "$CODE" ] && run_arm code arm_code || echo "skip code: $CODE missing" >&2 ;;
     verify) [ -f "$VERIFY" ] && run_arm verify arm_verify || echo "skip verify: $VERIFY missing" >&2 ;;
     research) [ -f "$RESEARCH" ] && run_arm research arm_research || echo "skip research: $RESEARCH missing" >&2 ;;
+    code-moonbit) [ -f "$MOONBIT_CODE" ] && run_arm code-moonbit arm_code_moonbit || echo "skip code-moonbit: $MOONBIT_CODE missing" >&2 ;;
     chosen) run_arm chosen arm_chosen ;;
     *) echo "unknown arm: $arm" >&2; exit 2 ;;
   esac
