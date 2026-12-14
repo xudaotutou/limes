@@ -1,8 +1,27 @@
-package limes:agent@0.1.0;
+package limes:agent@0.2.0;
 
-/// OS capabilities the guest cannot perform itself, injected as typed imports.
+/// The five capabilities a component cannot give itself, injected as typed imports.
 /// The guest decides when and how to use them; the host only makes them possible.
-interface executor {
+///
+/// This is a pure regrouping of the former seven imports, not a change of behaviour:
+/// `executor` and `tasks` became `work` (both are the host running something on the guest's
+/// behalf, and one lifecycle keeps foreground commands and background work from drifting
+/// apart), and `config` and `meter` became `state` (the operator's bounds and the run's
+/// actual spend are two readings of the same thing). Every `work`/`memory`/`control`/`llm`
+/// method and every record, variant and field keeps its name and meaning; the two state
+/// accessors are the deliberate rename
+/// (`config.current` -> `state.settings`, `meter.current` -> `state.usage`), and the two
+/// state records take a `-snapshot` suffix, because one interface cannot hold two names.
+/// The package version is 0.2.0 because the
+/// interface names a component links against changed: a component built for 0.1.0 cannot be
+/// loaded by a 0.2.0 host, and every prebuilt harness must be rebuilt against this world.
+
+/// Work the host does for the guest: a command in the foreground of a turn, or background
+/// work the guest starts and then follows up on. Merged from the former `executor` and
+/// `tasks` interfaces — the two halves keep their semantics, method names and field names,
+/// because foreground execution and background execution differ only in when the guest wants
+/// the answer.
+interface work {
     record exec-result {
         exit-code: u32,
         output: string,
@@ -15,31 +34,6 @@ interface executor {
         timeout-s: u32,
     }
 
-    /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
-    /// how long a command deserves instead of polling against a fixed cutoff.
-    execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
-
-    /// Run a command and stop it the moment its output contains `stop-on`. A build that
-    /// fails in the first seconds then ends in the first seconds instead of running to its
-    /// deadline; the partial output says what matched.
-    execute-until: async func(shell: string, timeout-s: u32, stop-on: string) -> result<exec-result, string>;
-
-    /// Run several commands at once and return their results in input order. This is what
-    /// the async import buys the model: build and test together, several searches at once.
-    execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
-}
-
-/// Background commands: the host owns the processes, the model owns the policy. Spawning
-/// returns a handle immediately, and the model decides when to poll, wait or cancel. Output
-/// goes to a log file rather than into the reply, so polling does not grow the transcript.
-///
-/// Every function is async: one async interface keeps a single lowering shape on both sides
-/// (the async trait), instead of mixing sync and async functions in one interface.
-/// Background work, of one of two kinds: a shell command, or another instance of this same
-/// agent. Both get a handle and the same four follow-up operations, because the lifecycle is
-/// identical — spawn, poll, wait, cancel — and only the payload differs. Keeping one
-/// interface is what stops the models' two copies of that lifecycle from drifting apart.
-interface tasks {
     type task-id = u32;
 
     variant task-kind {
@@ -73,18 +67,39 @@ interface tasks {
         at: string,
     }
 
+    /// Run bash -lc in the session workdir. The guest chooses the timeout, so it decides
+    /// how long a command deserves instead of polling against a fixed cutoff.
+    execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
+
+    /// Run a command and stop it the moment its output contains `stop-on`. A build that
+    /// fails in the first seconds then ends in the first seconds instead of running to its
+    /// deadline; the partial output says what matched.
+    execute-until: async func(shell: string, timeout-s: u32, stop-on: string) -> result<exec-result, string>;
+
+    /// Run several commands at once and return their results in input order. This is what
+    /// the async import buys the model: build and test together, several searches at once.
+    execute-many: async func(commands: list<command>) -> list<result<exec-result, string>>;
+
     /// Start background work and return its handle immediately.
     ///
     /// `spec` is the shell line for a `shell` task, or the task text for an `agent` task.
     /// `timeout-s` is the deadline after which the host kills a shell task's process group on
     /// its own (ignored for agents, which stop by finishing or being cancelled). `workdir`
     /// applies to an agent task: its commands run there instead of the parent's directory.
-    /// Start background work and return its handle immediately.
     ///
     /// `harness` names which agent loop runs an `agent` task, from the set the operator made
-    /// available to this run (`config.settings.harnesses`). It is **required** for an agent
-    /// task: the model decides how a subtask is approached, and that decision has to be
-    /// explicit. It must be absent for a `shell` task, which has no loop of its own.
+    /// available to this run (the `harnesses` of the current settings). It is **required**
+    /// for an agent task: the model decides how a subtask is approached, and that decision
+    /// has to be explicit. It must be absent for a `shell` task, which has no loop of its
+    /// own.
+    ///
+    /// Every function in this interface is async: one async interface keeps a single lowering
+    /// shape on both sides (the async trait), instead of mixing sync and async functions.
+    /// Background work is of one of two kinds — a shell command or another instance of this
+    /// same agent. Both get a handle and the same four follow-up operations, because the
+    /// lifecycle is identical (spawn, poll, wait, cancel) and only the payload differs.
+    /// Keeping one interface is what stops the models' two copies of that lifecycle from
+    /// drifting apart.
     spawn: async func(
         kind: task-kind,
         spec: string,
@@ -94,9 +109,12 @@ interface tasks {
     ) -> result<task, string>;
 
     poll: async func(id: task-id) -> result<task-state, string>;
+
     /// Wait until it ends or the caller's timeout expires; a timeout leaves it running.
     wait: async func(id: task-id, timeout-s: u32) -> result<task-state, string>;
+
     cancel: async func(id: task-id) -> result<task-state, string>;
+
     all: async func() -> list<task>;
 }
 
@@ -128,8 +146,16 @@ interface llm {
     complete: async func(messages: string) -> result<string, string>;
 }
 
-/// Bounds the host sets: they limit what the agent may spend, not how it should work.
-interface config {
+/// Two readings of the same run: the bounds the host sets (which limit what the agent may
+/// spend, not how it should work) and the meter it keeps (what the run has actually spent,
+/// as the provider reported it). Merged from the former `config` and `meter` interfaces:
+/// a bound and the spend against it are read together, and one import is one thing for the
+/// guest to consult. The record types keep their fields and meaning but take a `-snapshot`
+/// suffix, because WIT has a single name space per interface: a `settings` function and a
+/// `settings` record cannot coexist, so the accessors keep the plan's `settings()`/`usage()`
+/// names and the records become `settings-snapshot`/`usage-snapshot`. The guest sees
+/// `SettingsSnapshot`/`UsageSnapshot` (and `Harness`, unchanged) in its bindings.
+interface state {
     /// One agent loop the operator made available to this run. `hint` is one line the model
     /// reads before choosing; the loop itself is compiled to a component the host loads.
     record harness {
@@ -137,7 +163,7 @@ interface config {
         hint: string,
     }
 
-    record settings {
+    record settings-snapshot {
         max-turns: u32,
         context-limit: u32,
         /// 0 means unlimited.
@@ -151,13 +177,7 @@ interface config {
         harnesses: list<harness>,
     }
 
-    current: func() -> settings;
-}
-
-/// The meter: what the run has actually spent, as the provider reported it. The guest
-/// sees numbers, not rules — the same primitive Freehand gives its model.
-interface meter {
-    record usage {
+    record usage-snapshot {
         input-tokens: u64,
         output-tokens: u64,
         cached-tokens: u64,
@@ -170,7 +190,12 @@ interface meter {
         last-input-tokens: u64,
     }
 
-    current: func() -> usage;
+    /// The bounds this run was started with.
+    settings: func() -> settings-snapshot;
+
+    /// What this run has actually spent, as the provider reported it. The guest sees
+    /// numbers, not rules — the same primitive Freehand gives its model.
+    usage: func() -> usage-snapshot;
 }
 
 interface agent {
@@ -186,12 +211,10 @@ interface agent {
 }
 
 world limes-agent {
-    import executor;
+    import work;
     import control;
-    import tasks;
     import memory;
     import llm;
-    import config;
-    import meter;
+    import state;
     export agent;
 }

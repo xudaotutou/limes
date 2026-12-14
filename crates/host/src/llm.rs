@@ -153,10 +153,13 @@ fn usage_from(v: &Value) -> Usage {
     let output = as_u64(u.get("completion_tokens"))
         .or_else(|| as_u64(u.get("output_tokens")))
         .unwrap_or(0);
-    let cached = as_u64(u.get("prompt_tokens_details").and_then(|d| d.get("cached_tokens")))
-        .or_else(|| as_u64(u.get("cache_read_input_tokens")))
-        .or_else(|| as_u64(u.get("cached_tokens")))
-        .unwrap_or(0);
+    let cached = as_u64(
+        u.get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens")),
+    )
+    .or_else(|| as_u64(u.get("cache_read_input_tokens")))
+    .or_else(|| as_u64(u.get("cached_tokens")))
+    .unwrap_or(0);
     // A gateway may report the call's cost outright (OpenRouter and friends).
     let cost_micros = u
         .get("cost")
@@ -196,7 +199,9 @@ fn openai_text(message: &Value) -> Option<String> {
 
 fn openai_finish(v: &Value) -> Finish {
     let choice = &v["choices"][0];
-    if choice["message"]["tool_calls"].as_array().is_some_and(|t| !t.is_empty())
+    if choice["message"]["tool_calls"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty())
         || choice["message"]["function_call"].is_object()
     {
         return Finish::ToolCall;
@@ -360,9 +365,11 @@ impl Client {
             // No key in this process is the point of the gateway.
             (None, true) => String::new(),
             (None, false) => {
-                return Err("LIMES_API_KEY is not set (or set LIMES_LLM_PROXY=1 to use a \
+                return Err(
+                    "LIMES_API_KEY is not set (or set LIMES_LLM_PROXY=1 to use a \
                      credential gateway that holds it)"
-                    .to_string())
+                        .to_string(),
+                )
             }
         };
         let style = match env("LIMES_API_STYLE").as_deref() {
@@ -377,8 +384,8 @@ impl Client {
                 }
             }
         };
-        let base = env("LIMES_API_BASE")
-            .unwrap_or_else(|| default_base(style, keyless).to_string());
+        let base =
+            env("LIMES_API_BASE").unwrap_or_else(|| default_base(style, keyless).to_string());
         // The gateway injects the tags, so the agent must not send a second copy.
         let tags = if keyless {
             Vec::new()
@@ -422,9 +429,9 @@ impl Client {
 
     /// Split a transcript into Anthropic's top-level `system` and the message list.
     fn anthropic_body(&self, messages: &Value) -> Result<Value, LlmError> {
-        let list = messages.as_array().ok_or_else(|| {
-            LlmError::new(ErrorKind::Protocol, "the transcript was not an array")
-        })?;
+        let list = messages
+            .as_array()
+            .ok_or_else(|| LlmError::new(ErrorKind::Protocol, "the transcript was not an array"))?;
         let mut system: Vec<String> = Vec::new();
         let mut turns: Vec<Value> = Vec::new();
         for m in list {
@@ -525,13 +532,16 @@ impl Client {
         }
         match req.send_string(&body.to_string()) {
             Ok(response) => {
-                let text = response
-                    .into_string()
-                    .map_err(|e| LlmError::new(ErrorKind::Network, format!("reading the reply: {e}")))?;
+                let text = response.into_string().map_err(|e| {
+                    LlmError::new(ErrorKind::Network, format!("reading the reply: {e}"))
+                })?;
                 let parsed: Value = serde_json::from_str(&text).map_err(|e| {
                     LlmError::new(
                         ErrorKind::Protocol,
-                        format!("the response was not JSON ({e}): {}", snippet(&Value::String(text.clone()))),
+                        format!(
+                            "the response was not JSON ({e}): {}",
+                            snippet(&Value::String(text.clone()))
+                        ),
                     )
                 })?;
                 match self.style {
@@ -606,7 +616,9 @@ pub fn list_models(client_base: &str, key: &str, style: Style) -> Result<Vec<Mod
     if !key.is_empty() {
         req = match style {
             Style::OpenAi => req.set("Authorization", &format!("Bearer {key}")),
-            Style::Anthropic => req.set("x-api-key", key).set("anthropic-version", "2023-06-01"),
+            Style::Anthropic => req
+                .set("x-api-key", key)
+                .set("anthropic-version", "2023-06-01"),
         };
     }
     let text = req
@@ -629,9 +641,8 @@ pub fn list_models(client_base: &str, key: &str, style: Style) -> Result<Vec<Mod
             };
             ModelInfo {
                 id: m["id"].as_str().unwrap_or("").to_string(),
-                context: as_u64(m.get("context_length")).or_else(|| {
-                    as_u64(m.get("max_context_length"))
-                }),
+                context: as_u64(m.get("context_length"))
+                    .or_else(|| as_u64(m.get("max_context_length"))),
                 price_in: price("prompt").or_else(|| price("input")),
                 price_out: price("completion").or_else(|| price("output")),
             }
@@ -649,10 +660,20 @@ pub fn resolve_context_limit() -> u64 {
             return v;
         }
         let style = env("LIMES_API_STYLE")
-            .map(|s| if s == "anthropic" { Style::Anthropic } else { Style::OpenAi })
+            .map(|s| {
+                if s == "anthropic" {
+                    Style::Anthropic
+                } else {
+                    Style::OpenAi
+                }
+            })
             .unwrap_or_else(|| {
                 let base = env("LIMES_API_BASE").unwrap_or_default();
-                if base.contains("anthropic") { Style::Anthropic } else { Style::OpenAi }
+                if base.contains("anthropic") {
+                    Style::Anthropic
+                } else {
+                    Style::OpenAi
+                }
             });
         let base = env("LIMES_API_BASE")
             .unwrap_or_else(|| default_base(style, proxy_enabled()).to_string());

@@ -1,12 +1,10 @@
 import {
   "limes/kernel/src" @protocol,
+  "limes/kernel/interface/limes/agent/work",
   "limes/kernel/interface/limes/agent/control",
-  "limes/kernel/interface/limes/agent/executor",
-  "limes/kernel/interface/limes/agent/tasks",
   "limes/kernel/interface/limes/agent/memory",
   "limes/kernel/interface/limes/agent/llm",
-  "limes/kernel/interface/limes/agent/config",
-  "limes/kernel/interface/limes/agent/meter",
+  "limes/kernel/interface/limes/agent/state",
   "limes/kernel/async-core",
   "moonbitlang/core/json",
 }

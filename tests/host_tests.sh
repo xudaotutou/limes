@@ -1,6 +1,6 @@
 #!/bin/sh
 # Offline tests for the embedded runtime: the guest owns the loop, the Rust host serves
-# its executor / memory / llm / config imports. A scripted model keeps it key-free.
+# its work / control / memory / llm / state imports. A scripted model keeps it key-free.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -23,14 +23,14 @@ check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]
 # ---- the component's shape is the design --------------------------------------------
 if command -v wasm-tools >/dev/null 2>&1; then
   wit=$(wasm-tools component wit "$AGENT")
-  for iface in executor memory llm config; do
+  for iface in work control memory llm state; do
     case $wit in
-      *"import limes:agent/$iface@0.1.0;"*) ok "the component imports $iface" ;;
+      *"import limes:agent/$iface@0.2.0;"*) ok "the component imports $iface" ;;
       *) bad "the component does not import $iface" ;;
     esac
   done
   case $wit in
-    *'export limes:agent/agent@0.1.0;'*) ok "the component exports the agent loop" ;;
+    *'export limes:agent/agent@0.2.0;'*) ok "the component exports the agent loop" ;;
     *) bad "the component does not export the agent loop" ;;
   esac
 fi
@@ -285,7 +285,7 @@ esac
 # ---- a second harness is a different loop, and the model picks it when it delegates ---
 # The point of the set is that a subtask can be approached differently from the parent, so
 # the run below delegates to the `plan` harness in the same session: a different component,
-# the same seven imports, its own record in the ledger.
+# the same five imports, its own record in the ledger.
 if [ -f "$PLAN" ]; then
   workplan=$TMP/workplan && mkdir -p "$workplan"
   cat > "$TMP/mockplan.txt" <<'MOCK'
@@ -444,8 +444,8 @@ case $notes in
   *'ran-anyway'*) ok "a stale stop request does not kill the next command" ;;
   *) bad "a stale stop request killed the next command: $notes" ;;
 esac
-check "the stale stop file is cleared" "no" \
-  "$([ -f "$workstop2/.limes/sessions/stale/stop" ] && echo yes || echo no)"
+check "the host pid file is removed when the run ends" "no" \
+  "$([ -f "$workstop2/.limes/sessions/stale/host.pid" ] && echo yes || echo no)"
 
 # a job that finishes early must not be marked cancelled by its own deadline timer later
 workearly=$TMP/workearly && mkdir -p "$workearly"
@@ -1120,7 +1120,7 @@ MOCK
   > "$TMP/stop2.out" 2> "$TMP/stop2.err") &
 stop_pid=$!
 sleep 1
-touch "$workstop2/.limes/sessions/stop2/stop"
+(cd "$workstop2" && LIMES_HOME="$workstop2/.limes" "$LIMES_BIN" stop stop2 > /dev/null 2>&1)
 wait "$stop_pid" || true
 check "a stopped command does not end the run" "continued after stop" "$(cat "$TMP/stop2.out")"
 notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \

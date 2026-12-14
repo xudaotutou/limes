@@ -25,6 +25,8 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+use common::DummyHost;
 use common::{base_config, get, post, request_with_headers, Fixture, TestServer, TOKEN};
 use limes_console::config::{AuthSettings, LauncherBackend, LauncherSettings};
 use limes_console::jwt::{base64url_encode, hmac_sha256};
@@ -932,6 +934,7 @@ fn the_kubernetes_gateway_environment_carries_the_ledger_owner() {
 // 7. the console's own audit trail
 // =========================================================================================
 
+#[cfg(unix)]
 #[test]
 fn the_console_audit_records_every_control_action() {
     let fixture = Fixture::new("mu-audit");
@@ -957,16 +960,19 @@ fn the_console_audit_records_every_control_action() {
         .status,
         200
     );
-    assert_eq!(
-        as_user(
-            server.addr,
-            "POST",
-            &format!("/api/sessions/{id}/stop"),
-            "alice"
-        )
-        .status,
-        200
+    // Soft stop signals the pid the session's host publishes; the fake launcher starts no
+    // real host, so stand one in and give the session its `host.pid`.
+    let mut host = DummyHost::spawn(fixture.home());
+    fixture.write(&id, "host.pid", &format!("{}\n", host.pid()));
+    let stop_response = as_user(
+        server.addr,
+        "POST",
+        &format!("/api/sessions/{id}/stop"),
+        "alice",
     );
+    assert_eq!(stop_response.status, 200, "body: {}", stop_response.body);
+    host.wait_for_signal()
+        .expect("the console's soft stop must reach the session's host");
     assert_eq!(
         as_user(
             server.addr,

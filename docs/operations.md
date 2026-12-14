@@ -224,13 +224,23 @@ Two writers, one surface each — this is the point, not a detail:
 
 | who | file | why |
 |---|---|---|
-| the model | `transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
+| the model | `memory/transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
-| a person | `stop` | touch it to end the command that is running now: the host kills its process group and returns exit 130 as a normal tool result, so the run continues |
+| a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the console's stop action signal it, the host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
 
 The console's message endpoint and `limes say` append to the inbox; its stop action and
-`limes stop` touch `stop`. No reader writes a transcript, and a session is started only by a
-person — with `limes run`, or by the console through its configured launcher.
+`limes stop` read the pid published in `<session>/host.pid` and send SIGUSR1. The brake is a
+signal, not a file: a model's command runs with the same uid and can write anywhere in its
+session directory, so a writable `stop` file let it forge the person's brake (exit 130 plus
+`[stopped by the human]`). Writing a file named `stop` now does nothing. No reader writes a
+transcript, and a session is started only by a person — with `limes run`, or by the console
+through its configured launcher.
+
+Soft stop needs the sender and the host to share a PID namespace, because the signal names a
+pid that must be visible from where `limes stop` or the console runs. That holds for both
+doors as shipped: the console and the host run in the same container/Pod
+(`deploy/compose.yaml`, `deploy/container/run.sh`). A Kubernetes Pod is a namespace of its own,
+so the console refuses soft stop for a Pod and `DELETE /api/sessions/{id}` is the stop there.
 
 ### The terminal door: watch, say, stop
 
@@ -247,10 +257,10 @@ limes stop <id>           # ask the host to stop the command in flight
 `watch` prints what the host saw — the model's steps, the commands and their exit codes from
 `exec.jsonl`, the turn status — and then polls every 300 ms. It returns when the session is no
 longer running and two consecutive polls bring nothing, so `limes watch "$id" | grep '^\$ '`
-is a command log and `limes watch "$id"` is a tail. `say` and `stop` write through
-`limes_session::send_human` / the `stop` file — the same resolution the console API uses, so a
-message to a session the console started lands in `<home>/human/<id>/`, where that session's
-host actually reads it.
+is a command log and `limes watch "$id"` is a tail. `say` writes through
+`limes_session::send_human` and `stop` calls `limes_session::Session::request_stop` — the same
+paths the console API uses — so a message to a session the console started lands in
+`<home>/human/<id>/`, where that session's host actually reads it.
 
 ## Sessions and moving them between nodes
 
@@ -264,7 +274,8 @@ limes run --session night-1 "continue"
 ```
 
 ```
-$LIMES_HOME/sessions/<id>/transcript.json   the messages sent to the model
+$LIMES_HOME/sessions/<id>/memory/transcript.json   the messages sent to the model
+$LIMES_HOME/sessions/<id>/transcript.json        compatibility symlink to the above
                                             (exposed to commands as $LIMES_TRANSCRIPT;
                                              the model may rewrite it — edits stick)
 $LIMES_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
@@ -366,6 +377,9 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_MAX_TURNS`, `LIMES_CTX_LIMIT` | the turn ceiling, and a context window override (default: the model's own) | `40`, from the endpoint |
 | `LIMES_MAX_TASKS`, `LIMES_MAX_SUBAGENTS`, `LIMES_MAX_SUBAGENT_DEPTH` | how many background tasks and sub-agents one session may create, and how deep they nest | `8`, `4`, `2` |
 | `LIMES_MAX_COMMAND_TIMEOUT`, `LIMES_ISOLATE_COMMANDS` | an operator cap on a model-chosen timeout, and a force-off for command namespaces | unset, on |
+| `LIMES_SANDBOX` | where commands run: `local` (in the agent container), `auto` (OpenSandbox only when `OPENSANDBOX_ENDPOINT` is set) or `opensandbox`; `uds`/`tcp` are startup errors | `local` |
+| `LIMES_LOCAL_SANDBOX`, `LIMES_LOCAL_SANDBOX_NET`, `LIMES_BWRAP` | the local bubblewrap form (`none`/`auto`/`bwrap`), its network mode (`share`/`isolate`), and the binary to use | `none`, `share`, `bwrap` in `PATH` |
+| `OPENSANDBOX_*` | the provider client's endpoint, image and volume configuration ([deploy](deploy.md#opensandbox-experimental-provider-profile)) | unset |
 | `LIMES_MODEL`, `LIMES_API_BASE`, `LIMES_API_STYLE` | which model and endpoint, and `openai`/`anthropic`/`auto` | endpoint's first model / provider default / `auto` |
 | `LIMES_API_KEY`, `LIMES_LLM_PROXY` | the credential (a development convenience), or "no key: talk to the gateway" | unset |
 | `LIMES_API_TAGS`, `LIMES_ANTHROPIC_VERSION` | gateway-side request tags, and the Anthropic version header | unset |

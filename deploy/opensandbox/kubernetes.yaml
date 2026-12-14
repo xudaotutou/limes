@@ -1,0 +1,634 @@
+# Limes with OpenSandbox on Kubernetes (K3s target), Tier 3 shape — experimental.
+#
+# This file deploys the OpenSandbox *control plane* (the lifecycle server + RBAC), the two
+# session volumes as PVCs, and the opt-in NetworkPolicies. The Limes agent Pod itself is the
+# existing `deploy/kubernetes.yaml` (agent + gateway sidecar, gateway on loopback), placed in
+# the same namespace as the sandbox Pods so both can mount the same claims. The console's
+# `k8s` launcher can place the Pod in that namespace but does not pass the `OPENSANDBOX_*`
+# variables yet, so this profile's supported path is the hand-applied Pod overlay below (see
+# docs/deploy.md).
+#
+# What is IN this file (apply it):
+#   * the `opensandbox-system` and `opensandbox` namespaces;
+#   * a ConfigMap with the server's TOML config and the agent-sandbox `Sandbox` CR template;
+#   * a ServiceAccount + namespaced Role/RoleBinding (least privilege the server needs);
+#   * three PVCs: the server's SQLite store, and the session `workdir` + `memory` claims
+#     (the reference `SandboxTemplate` at the end would create its own claims only when used);
+#   * a Deployment and Service for the lifecycle server;
+#   * opt-in NetworkPolicies for the sandbox workload namespace;
+#   * a reference `SandboxTemplate` demonstrating the intended /work + memory/ volumes.
+#
+# What is OPERATOR-PROVIDED and NOT in this file (assumptions, stated rather than hidden):
+#   * CRDs + controller. Either the upstream agent-sandbox controller and CRDs
+#     (kubernetes-sigs/agent-sandbox >= v0.5.0, API `agents.x-k8s.io/v1beta1`) or the
+#     OpenSandbox controller (`BatchSandbox`/`Pool`/`SandboxSnapshot` CRs from the `base`
+#     chart) when `workload_provider` is changed to `batchsandbox`. This profile uses
+#     `agent-sandbox`, so install that controller and its CRDs first.
+#   * `RuntimeClass: gvisor` (or `kata`): install runsc/Kata on every node and register the
+#     RuntimeClass. Tier 3 is *decided* by this class, not by running on Kubernetes
+#     (ADR 0009 §4): a sandbox Pod with no RuntimeClass is Tier 2.
+#   * A StorageClass. The two session PVCs are bound once per cluster and shared by every
+#     session through a per-session `subPath`; they must be `ReadWriteMany` when the agent
+#     Pod and the sandbox Pod can land on different nodes, or `ReadWriteOnce` on a
+#     single-node cluster / with both Pods pinned to one node. Set `storageClassName` when
+#     the cluster has no default.
+#   * A CNI that enforces NetworkPolicy. K3s' default flannel does not; install Cilium,
+#     Calico or an equivalent. Otherwise the policies below are accepted and ignored.
+#   * An SSH/port-forward path or the OpenSandbox ingress gateway for out-of-cluster
+#     endpoint access. `[ingress] mode = "direct"` below is correct for the in-cluster
+#     Limes client, which resolves the sandbox Pod IP; browsers/CLI need the gateway.
+#   * Image pull access: pin images (and, in production, digests). `limes:dev` and the
+#     sandbox toolchain image must be pushed to a registry this cluster can reach.
+#
+# Version pins: the OpenSandbox images are pinned to `release-1.3.0` and must stay on the
+# same release (server, execd, egress). The config schema here is the 1.3.0 one
+# (server/configuration.md in opensandbox-group/OpenSandbox). Charts are not used by this
+# file on purpose: the deployment is three objects and the upstream Helm order is
+# `base -> opensandbox-controller -> ingress-gateway -> opensandbox-server`; if you install
+# with the umbrella chart instead of applying this file, keep the same config values.
+#
+# Usage:
+#   kubectl apply -f deploy/opensandbox/kubernetes.yaml
+#   kubectl -n opensandbox-system create secret generic opensandbox-api-key \
+#     --from-literal=api-key="$(openssl rand -hex 32)"
+#   kubectl -n opensandbox-system rollout status deployment/opensandbox-server
+#   kubectl -n opensandbox-system port-forward svc/opensandbox-server 8080:8080
+#   curl -fsS http://127.0.0.1:8080/health
+#
+# Limes-side wiring (agent Pod env, the same contract as the Compose profile; PVC mode):
+#   LIMES_SANDBOX=opensandbox
+#   OPENSANDBOX_ENDPOINT=http://opensandbox-server.opensandbox-system.svc:8080
+#   OPENSANDBOX_API_KEY=<the secret above, mounted as an env var in the agent Pod>
+#   OPENSANDBOX_IMAGE=<toolchain image; must not contain limes, a credential or a daemon>
+#   OPENSANDBOX_WORKDIR=/work                                      (sandbox mountPath and cwd)
+#   OPENSANDBOX_WORKDIR_PVC=limes-osb-workdir
+#   OPENSANDBOX_WORKDIR_SUBPATH=<session-id>
+#   OPENSANDBOX_MEMORY=/state/sessions/<session-id>/memory         (sandbox mountPath)
+#   OPENSANDBOX_MEMORY_PVC=limes-osb-memory
+#   OPENSANDBOX_MEMORY_SUBPATH=<session-id>
+#   OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS=false   (the operator owns the claims)
+#   OPENSANDBOX_SECURE_RUNTIME=gvisor             (must match [secure_runtime] below)
+# `_PVC` selects the platform-managed volume backend; `_WORKDIR`/`_MEMORY` are always the
+# *sandbox* paths, and the agent Pod mounts the same claim at the same absolute path so
+# `$LIMES_TRANSCRIPT` (`/state/sessions/<id>/memory/transcript.json`) can be edited from a
+# command. `createIfNotExists` is false, so the claims below must exist first (they do).
+#
+# The agent Pod must run in the same namespace as the sandbox Pods (`opensandbox`): a PVC is
+# namespaced, and the lifecycle server creates its sandbox Pods in `[kubernetes].namespace`.
+# The two claims are shared by every session through `subPath: <session-id>`, so the agent Pod
+# mounts
+#     workdir claim  -> /work                                 subPath <session-id>
+#     memory claim   -> /state/sessions/<session-id>/memory   subPath <session-id>
+# and the sandbox mounts the same claim at the same paths. `/state` itself stays the agent's
+# own volume (emptyDir in `deploy/kubernetes.yaml`, or a PVC for a durable record). Required
+# agent-Pod overlay (apply alongside the agent Pod, in namespace `opensandbox`):
+#
+#   metadata:
+#     namespace: opensandbox
+#     labels:
+#       app.kubernetes.io/name: limes          # selected by the ingress policy below
+#   spec:
+#     initContainers:                          # subPath dirs, if your kubelet does not make them
+#       - name: osb-volume-layout
+#         image: busybox:1.36
+#         command: ["sh", "-c", "mkdir -p /osb/workdir/<session-id> /osb/memory/<session-id>"]
+#         securityContext: { runAsNonRoot: true, runAsUser: 1000, allowPrivilegeEscalation: false }
+#         volumeMounts:
+#           - { name: osb-workdir, mountPath: /osb/workdir }
+#           - { name: osb-memory, mountPath: /osb/memory }
+#     containers:
+#       - name: agent                          # the existing agent container
+#         env: [ ...the OPENSANDBOX_* block above, plus LIMES_SANDBOX... ]
+#         volumeMounts:
+#           - { name: osb-workdir, mountPath: /work, subPath: "<session-id>" }
+#           - { name: osb-memory, mountPath: "/state/sessions/<session-id>/memory", subPath: "<session-id>" }
+#     volumes:
+#       - { name: osb-workdir, persistentVolumeClaim: { claimName: limes-osb-workdir } }
+#       - { name: osb-memory, persistentVolumeClaim: { claimName: limes-osb-memory } }
+#
+# `LIMES_WORKDIR=/work` and `LIMES_HOME=/state` are unchanged; only `memory/` is carved out of
+# the agent's state volume onto the shared claim. The console launcher can place the Pod in
+# this namespace with `LIMES_LAUNCHER_NAMESPACE=opensandbox`; it does not yet pass the
+# `OPENSANDBOX_*` variables or mount `osb-workdir`, so a console-launched session still uses
+# the local executor (gap in docs/deploy.md).
+#
+# Status: statically validated only. Not applied to a real cluster here. See docs/deploy.md,
+# "OpenSandbox (experimental provider profile)", for what a real PoC must verify.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+    # The sandbox workload namespace hosts untrusted toolchain output. Pod Security
+    # Admission is operator policy: `restricted` is the target, but only enable it after the
+    # sandbox image and the execd init container pass it on your cluster.
+    # pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opensandbox-config
+  namespace: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+data:
+  # OpenSandbox lifecycle-server configuration (TOML), the Kubernetes profile.
+  sandbox.toml: |
+    [server]
+    host = "0.0.0.0"
+    port = 8080
+    # api_key is injected from the Secret via OPENSANDBOX_SERVER_API_KEY (env wins over TOML).
+    max_sandbox_timeout_seconds = 86400
+
+    [proxy]
+    resolve_internal = true
+
+    [log]
+    level = "INFO"
+
+    [runtime]
+    type = "kubernetes"
+    execd_image = "opensandbox/execd:release-1.3.0"
+
+    [kubernetes]
+    # Empty means in-cluster configuration (the Pod's ServiceAccount).
+    kubeconfig_path = ""
+    # Sandbox Pods are created in this namespace. It must exist (above) and the Role below
+    # grants the server access to it. The PVCs in this file are in the same namespace, which
+    # is why the Limes agent Pod must be placed there too: a PVC cannot be mounted across
+    # namespaces.
+    namespace = "opensandbox"
+    workload_provider = "agent-sandbox"
+    sandbox_create_timeout_seconds = 120
+    # Only for workload_provider = "batchsandbox"; ignored for agent-sandbox:
+    # batchsandbox_template_file = "/etc/opensandbox/batchsandbox-template.yaml"
+
+    [agent_sandbox]
+    # The Sandbox CR template below is deep-merged under the server-built Sandbox CR. It may
+    # set pod-level fields (securityContext, tolerations, affinity, labels); it must NOT try
+    # to set containers/volumes, because the provider owns those lists and the merged
+    # runtime manifest wins. Workspace and memory volumes therefore come from the create
+    # request's `volumes` (the Limes client's `pvc` backend names the claims in this file).
+    template_file = "/etc/opensandbox/agent-sandbox.sandbox.yaml"
+    shutdown_policy = "Delete"
+    ingress_enabled = true
+
+    [store]
+    # Durable only because /opensandbox-state is a PVC (see the Deployment).
+    type = "sqlite"
+    path = "/var/lib/opensandbox/opensandbox.db"
+
+    [storage]
+    # Empty rejects host bind mounts on purpose: on Kubernetes the session volumes are PVCs
+    # (`pvc` backend in the create request), not node-local hostPath volumes. Only if an
+    # older client is still configured with host paths does this need an allowlist entry —
+    # and then the sandbox is pinned to whatever node holds that path.
+    allowed_host_paths = []
+
+    [ingress]
+    # "direct" is right for the in-cluster Limes client (it resolves the sandbox Pod IP).
+    # For browser/CLI access behind the OpenSandbox ingress gateway, set mode = "gateway"
+    # and [ingress.gateway] address/route.mode, and install the ingress-gateway chart.
+    mode = "direct"
+
+    [egress]
+    # Needed only when a create request sends `networkPolicy`. Keep the tag equal to
+    # server/execd.
+    image = "opensandbox/egress:release-1.3.0"
+    mode = "dns+nft"
+
+    [secure_runtime]
+    # Tier 3 is decided here. `gvisor` and `kata` both need the RuntimeClass plus the node
+    # runtime installed; `firecracker` is Kubernetes-only and needs its own runtime class.
+    # One profile per server process: a second runtime class needs a second server release.
+    type = "gvisor"
+    k8s_runtime_class = "gvisor"
+    # type = "kata"
+    # k8s_runtime_class = "kata-qemu"
+
+  # The agent-sandbox Sandbox CR template (agents.x-k8s.io/v1beta1). The server deep-merges
+  # this object under the Sandbox CR it builds from the create request: the runtime manifest
+  # wins on keys it sets, so only pod-level defaults belong here.
+  agent-sandbox.sandbox.yaml: |
+    apiVersion: agents.x-k8s.io/v1beta1
+    kind: Sandbox
+    metadata:
+      name: limes-sandbox
+    spec:
+      # The server sets operatingMode/service/shutdownPolicy and (per request) shutdownTime;
+      # names are replaced. Kept minimal so a merge cannot surprise the server.
+      podTemplate:
+        metadata:
+          # ASSUMPTION: the provider carries these Pod labels through from the template; the
+          # NetworkPolicies below select sandbox Pods by `app.kubernetes.io/component`. Verify
+          # with `kubectl -n opensandbox get pods --show-labels`; if the label is missing the
+          # policies match nothing and are inert (they do not break the session).
+          labels:
+            app.kubernetes.io/component: sandbox
+            app.kubernetes.io/part-of: limes
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+          # runtimeClassName is set by [secure_runtime] above; do not duplicate it here
+          # (the runtime manifest would win, but one place to change is better).
+          tolerations: []
+      # NOTE: no `volumeClaimTemplates` here. The provider owns `spec.podTemplate.spec`
+      # containers and volumes, so storage arrives as create-request `volumes`
+      # (`pvc.claimName` + per-session `subPath`), which the Limes client sends in `pvc`
+      # mode. The claims are `limes-osb-workdir` and `limes-osb-memory` below.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: opensandbox-server
+  namespace: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+---
+# Least privilege for the agent-sandbox provider, scoped to the workload namespace:
+#   * the Sandbox CRD (create/get/list/watch/patch/delete);
+#   * Pods and Services for status and endpoint resolution;
+#   * Secrets for per-request registry credentials and egress signing keys.
+# Add the BatchSandbox/Pool/SandboxSnapshot rules only if workload_provider is changed.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: opensandbox-server
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+rules:
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "delete"]
+  # The claims are operator-owned (createIfNotExists=false); the RBAC rule is only needed
+  # when the server is allowed to create PVCs for a create request that sets
+  # createIfNotExists=true. Grant it consciously, then.
+  # - apiGroups: [""]
+  #   resources: ["persistentvolumeclaims"]
+  #   verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: opensandbox-server
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opensandbox-server
+subjects:
+  - kind: ServiceAccount
+    name: opensandbox-server
+    namespace: opensandbox-system
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: opensandbox-state
+  namespace: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # storageClassName: local-path    # set explicitly when the cluster has no default
+  resources:
+    requests:
+      storage: 1Gi
+---
+# ---------------------------------------------------------------------------------------
+# The two session volumes. Both are shared by every session through a per-session `subPath`
+# (`<session-id>`), and both are mounted at the same absolute path in the agent Pod and in
+# the sandbox Pod: /work and /state/sessions/<id>/memory. They are operator-owned
+# (`createIfNotExists=false` in the client), which is why they are defined here, not created
+# by the provider.
+#
+# `memory/` is mounted by directory, never by file: transcript writes are tmp+rename
+# (ADR 0009 §5), so a single-file mount would keep the replaced inode.
+#
+# Access mode: `ReadWriteOnce` is enough on a single-node cluster (K3s dev) or when the
+# sandbox Pod is pinned to the agent's node. On a multi-node cluster the agent Pod and the
+# sandbox Pod can land anywhere, so use a `ReadWriteMany` class (NFS, CephFS, ...) — or make
+# the storage class's binding topology pin both Pods, which this file does not do for you.
+# ---------------------------------------------------------------------------------------
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-osb-workdir
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+    app.kubernetes.io/component: session-volume
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-osb-memory
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+    app.kubernetes.io/component: session-volume
+spec:
+  accessModes: ["ReadWriteOnce"]
+  # storageClassName: local-path
+  resources:
+    requests:
+      storage: 256Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opensandbox-server
+  namespace: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+    app.kubernetes.io/name: opensandbox-server
+spec:
+  # One active lifecycle server. Multi-replica Server HA is not supported upstream; the
+  # ServiceAccount and its SQLite store are single-writer. `Recreate` keeps one active.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: opensandbox-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: limes
+        app.kubernetes.io/name: opensandbox-server
+    spec:
+      serviceAccountName: opensandbox-server
+      # The control plane must not inherit a provider key; it never calls a model.
+      automountServiceAccountToken: true
+      containers:
+        - name: opensandbox-server
+          image: opensandbox/server:release-1.3.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SANDBOX_CONFIG_PATH
+              value: /etc/opensandbox/sandbox.toml
+            - name: OPENSANDBOX_SERVER_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: opensandbox-api-key
+                  key: api-key
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            # Two files: sandbox.toml and agent-sandbox.sandbox.yaml.
+            - name: config
+              mountPath: /etc/opensandbox
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/opensandbox
+      volumes:
+        - name: config
+          configMap:
+            name: opensandbox-config
+        - name: state
+          persistentVolumeClaim:
+            claimName: opensandbox-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opensandbox-server
+  namespace: opensandbox-system
+  labels:
+    app.kubernetes.io/part-of: limes
+    app.kubernetes.io/name: opensandbox-server
+spec:
+  # ClusterIP on purpose: only the in-cluster Limes agent needs the lifecycle API. Use the
+  # ingress gateway (or `kubectl port-forward`) for operator access.
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: opensandbox-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# Opt-in egress policy for sandbox workload Pods: DNS plus the public internet, with the
+# cluster/private ranges and the cloud metadata address excluded. This is ADR 0009 §6's
+# open-egress decision with the metadata hole closed. Three caveats:
+#   1. It selects sandbox Pods by `app.kubernetes.io/component: sandbox`, the label the
+#      Sandbox CR template above sets. The agent Pod now shares this namespace (it must, for
+#      the PVCs), so it is deliberately NOT selected: it needs the private execd endpoint.
+#      Verify the label is carried to the Sandbox Pod; if not, this policy matches no Pod
+#      and enforces nothing (the session still works).
+#   2. Enforcement is the CNI's. A plugin that does not implement NetworkPolicy accepts this
+#      object and enforces nothing.
+#   3. If create requests also send `networkPolicy`, OpenSandbox attaches its own egress
+#      sidecar; use one mechanism, not both.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-public-only
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox
+  policyTypes: ["Egress"]
+  egress:
+    # Cluster DNS (CoreDNS in kube-system); the ipBlock below excludes private ranges, so DNS
+    # must be allowed explicitly.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.169.254/32
+---
+# The Limes agent Pod (deploy/kubernetes.yaml, in namespace `opensandbox`) dials execd on the
+# sandbox Pod IP; the server itself creates and deletes Sandbox CRs via the API server, not
+# the network. This policy selects sandbox Pods (same label as above) and allows exactly the
+# agent Pods and the lifecycle server (in case it checks execd readiness), on execd's port
+# only. The agent Pod carries `app.kubernetes.io/name: limes` (the console's launcher sets it;
+# add it to the overlay for a hand-applied Pod).
+#
+# ASSUMPTION: the sandbox Pod label comes from the Sandbox CR template. If the provider does
+# not carry it through, this policy selects no Pod and execd stays reachable (no enforcement),
+# so the failure is a missing boundary, not a broken session — verify with
+# `kubectl -n opensandbox get pods --show-labels`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-limes-to-execd
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: limes
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opensandbox-system
+      ports:
+        - protocol: TCP
+          port: 44772
+---
+# ---------------------------------------------------------------------------------------
+# Reference: upstream agent-sandbox SandboxTemplate with /work + memory/ PVCs.
+#
+# This is the SHAPE an operator should use for the toolchain Pod when switching to the
+# warm-pool / SandboxClaim path. It is NOT wired to the OpenSandbox server in this profile:
+# OpenSandbox's `agent-sandbox` workload provider creates `Sandbox` CRs directly (no claim /
+# warm pool) and takes storage from create-request `volumes` (`pvc.claimName` + `subPath`),
+# which is exactly what the Limes client sends in `pvc` mode — the two claims above are what
+# it names, so this template's `volumeClaimTemplates` are only for a claim/warm-pool path.
+# Keep this object for:
+#   * the operator who later switches to claims/warm pools;
+#   * documenting the mount layout the session must have:
+#       /work                              <- workdir claim (subPath <session-id>)
+#       /state/sessions/<id>/memory        <- memory claim (subPath <session-id>)
+#
+# The memory claim must be the SAME volume the agent Pod mounts (RWX, or RWO with both Pods
+# on one node). `memory/` is mounted by directory, never by file: transcript writes are
+# tmp+rename (ADR 0009 §5), so a single-file bind mount would keep the replaced inode.
+# ---------------------------------------------------------------------------------------
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: limes-sandbox-template
+  namespace: opensandbox
+  labels:
+    app.kubernetes.io/part-of: limes
+spec:
+  volumeClaimTemplatesPolicy: Overrides
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/component: sandbox
+        app.kubernetes.io/part-of: limes
+    spec:
+      # Tier 3: the RuntimeClass is what makes this a kernel boundary (ADR 0009 §4). It must
+      # exist cluster-wide before the template is used.
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: sandbox
+          # REPLACE with the registry/toolchain image the cluster can pull (the `make
+          # image-sandbox` image, `limes-sandbox:dev`). It must contain bash and must not
+          # contain `limes`, a provider key, session metadata or a daemon: the image has no
+          # ENTRYPOINT/CMD of its own (the removed `sandboxd` used to be the entrypoint), and
+          # execd is injected by OpenSandbox (init container from `execd_image`) at
+          # /opt/opensandbox, not baked in.
+          image: limes-sandbox:dev
+          imagePullPolicy: IfNotPresent
+          # Required now: the image starts nothing by itself. This is the same keep-alive the
+          # Limes client sends as the create request's `entrypoint` (the lifecycle default),
+          # and execd runs as the container init and forks it.
+          command: ["/bin/sh", "-c", "tail -f /dev/null"]
+          workingDir: /work
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            # The claim names match the shared claims above; in the claim path the per-session
+            # subdirectory is selected by the PVC subPath the client passes (this static
+            # example mounts the volume root so the layout is visible).
+            - name: workspace
+              mountPath: /work
+            - name: memory
+              mountPath: /state
+  volumeClaimTemplates:
+    - metadata:
+        name: workspace
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # storageClassName: local-path
+        resources:
+          requests:
+            storage: 2Gi
+    - metadata:
+        name: memory
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # storageClassName: local-path
+        resources:
+          requests:
+            storage: 256Mi

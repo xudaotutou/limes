@@ -128,9 +128,9 @@ local history without adding tools to the image that ships
 
 The loop became a library and a harness became a policy component over it (`kernel/loop/`,
 with `minimal` and `plan` shipping), so the operator loads a named set (`LIMES_HARNESSES`) and
-the **model** picks one when it delegates: `tasks.spawn(kind=agent)` must name a harness, an
+the **model** picks one when it delegates: `work.spawn(kind=agent)` must name a harness, an
 unknown or missing name is a refused turn, and a shell task may not name one. Choosing a loop
-cannot buy a capability — every harness is loaded with the same linker and the same seven
+cannot buy a capability — every harness is loaded with the same linker and the same typed
 imports ([ADR 0008](adr/0008-harness-selection.md)). The choice is evidence, not a claim: the
 session record carries `harness` plus the component digest, the task ledger names the harness of
 every delegated task, `limes doctor` lists the set, and the console shows the loop on the
@@ -138,7 +138,7 @@ session and on each subtask.
 
 The ceiling moved from the process to the tree: every agent under a session charges one counter
 (`crates/host/src/budget.rs`), so a sub-agent can no longer spend a budget its parent already used, and
-`meter.cost-micros` reports what the tree has spent. A resumed session keeps what earlier runs
+`state.usage().cost-micros` reports what the tree has spent. A resumed session keeps what earlier runs
 spent. The same pass removed the provider credential variables from every command's environment.
 
 The experiment this exists for ships as a runner (`bench/harness-arms.sh`: minimal, plan, and
@@ -146,15 +146,36 @@ model-chosen) and is honestly labelled unmeasured until it runs against a fronti
 new: `AGENTS.md` as the map an agent reads first, and `scripts/check-docs.sh` in `make check` so
 links, page indexing, ADR headers and the published check counts cannot rot silently.
 
-## Settled: the command runs in the agent's container
+## The contract regrouped: five imports (WIT 0.2.0)
 
-This one is not re-litigated: **the model's commands run in the agent's own container**
-([ADR 0004](adr/0004-execution-boundary.md)). Moving them into a second sandbox costs +1–3 ms per
-command at best (or +96 ms through `podman exec`, measured, with timeouts that do not
-kill the far side) and buys command egress control and per-sub-agent isolation. The ADR records
-the four triggers that would reopen the decision — an actual requirement for `--network=none`,
-per-sub-agent sandboxes, a microVM platform, or an incident from the shared PID namespace — and
-the phase plan if one fires.
+The agent contract was seven imports (`executor`, `control`, `tasks`, `memory`, `llm`,
+`config`, `meter`). It is now five: `work` (execution and background tasks, the old `executor`
++ `tasks`), `control`, `memory`, `llm` and `state` (the operator's bounds and the meter, the old
+`config` + `meter`). This is a **pure regrouping** — the methods, records and fields keep their
+names and the runtime behaves the same — and it is a **breaking WIT change**: the package is
+`limes:agent@0.2.0`, so a component built for `0.1.0` (any prebuilt harness) must be rebuilt
+before a `0.2.0` host can load it. The Freehand invariants are untouched: the model still picks
+the command timeout, still asks for batches, still owns its memory (no host compaction), still
+reads raw meter numbers, the human channel stays separate from memory, and harness selection is
+still the model's decision at delegation time. [ADR 0002](adr/0002-rust-host.md) and the other
+ADRs carry the dated update.
+
+## Reopened: the command runs in the agent's container, until a deployment opts in
+
+ADR 0004 left the model's commands in the agent's own container and recorded four triggers for
+reopening it, with the measured cost of a second sandbox (+96 ms through `podman exec`, +1–3 ms
+for a socket design). Two triggers fired — real egress control and a microVM-class platform —
+and [ADR 0009](adr/0009-execution-sandbox-split.md) decided the split: the executor becomes its
+own boundary, described by the Tier the deployment reaches, and production is K3s with a
+gVisor/Kata RuntimeClass.
+
+The first implementation was in-repo: `crates/sandboxd` and `LIMES_SANDBOX=uds`, plus a Compose
+profile and its own test suites. It was **removed on 2026-12-13** in favour of a provider —
+OpenSandbox behind a thin `SandboxProvider`/`SandboxSession` SPI — because remote isolation,
+lifecycle and process supervision are a product's job, not this runtime's. `LIMES_SANDBOX` is
+`local|auto|opensandbox`; the local lightweight form is bubblewrap
+(`LIMES_LOCAL_SANDBOX=none|auto|bwrap`). The default is still `local`/`none`, and the provider
+path is mock-tested only: gates G1–G3 in ADR 0009 are open, so no Tier claim outruns them.
 
 ## What is next
 
@@ -176,14 +197,14 @@ runtime-side features follow them.
    Making the host's record tamper-evident needs a witness outside the sandbox — a signing
    route, an append-only sink, or ADR 0004's second execution boundary.
 4. **Command egress control.** The credential is out of the sandbox but the network is not, and
-   `unshare -n` is denied inside the container (measured). The two honest options are a second,
-   network-less executor container — ~100 ms per command as an RPC (measured), with a layer
-   between the model and its machine — or a microVM platform that supplies per-sandbox egress.
-   On Kubernetes there is a cheaper first step: the session Pod has unrestricted egress by
-   default and no NetworkPolicy is applied, so it can reach cluster services and, on a
-   cloud, the node metadata service. `deploy/networkpolicy.yaml` is the opt-in first step now —
-   a Pod-level step a person applies — but enforcement is the CNI's (`kind`'s default does not
-   enforce one) and it is untested on a cluster that enforces one.
+   `unshare -n` is denied inside the container (measured). ADR 0009 kept egress **open by
+   default** and moved the question to the provider: a separated sandbox cannot reach the gateway
+   structurally, and a provider deployment supplies its own egress policy. On Kubernetes there
+   is a cheaper first step: the session Pod has unrestricted egress by default and no
+   NetworkPolicy is applied, so it can reach cluster services and, on a cloud, the node metadata
+   service. `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
+   applies — but enforcement is the CNI's (`kind`'s default does not enforce one) and it is
+   untested on a cluster that enforces one.
 5. **Streaming, if it ever earns its keep.** The capability it was meant to deliver — reacting to
    output *while* a command runs — is now `stop_on`: the host watches the output and kills the
    group on a match, measured at 0.6 s for a command that would otherwise run 10 s. A real WIT
@@ -203,11 +224,12 @@ runtime-side features follow them.
 - **An approval step inside the loop.** It would make the harness decide, which is the one thing
   Freehand's design refuses. The gate belongs in the environment: no credential, no route, a
   workspace that can be thrown away, deployment files reviewed by a person.
-- **A scheduler.** One root session per process; one human task per container; several tasks
-  are several containers. The console's `Launcher` starts them; the runtime still does not
-  schedule them.
+- **A scheduler.** One root session per process; one human task is one agent boundary
+  (optionally plus a sandbox); several tasks are several deployments. The console's `Launcher`
+  starts them; the runtime still does not schedule them.
 - **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
   consumes what it is given.
 - **A memory compactor.** The model owns its memory; deleting stale context is its decision.
-- **A second execution boundary**, until one of the triggers in
-  [ADR 0004](adr/0004-execution-boundary.md) fires.
+- **A second execution boundary** is now a provider decision, not a new runtime subsystem:
+  [ADR 0009](adr/0009-execution-sandbox-split.md) (OpenSandbox / optional bwrap), with
+  [ADR 0004](adr/0004-execution-boundary.md) kept as the original trigger analysis.

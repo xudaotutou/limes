@@ -17,7 +17,7 @@ pub fn wasmExportRun(p0 : Int, p1 : Int) -> Int {
 }
 
 ///|
-fn wasmExportAsyncRunTaskReturn(p0: Int, p1: Int, p2: Int) = "[export]limes:agent/agent@0.1.0" "[task-return]run"
+fn wasmExportAsyncRunTaskReturn(p0: Int, p1: Int, p2: Int) = "[export]limes:agent/agent@0.2.0" "[task-return]run"
 
 ///|
 fn run_task_return(return_result: Ref[Result[String, String]?]) -> Unit {
@@ -77,7 +77,7 @@ pub fn wasmExportPrompt() -> Int {
 }
 
 ///|
-fn wasmExportAsyncPromptTaskReturn(p0: Int, p1: Int) = "[export]limes:agent/agent@0.1.0" "[task-return]prompt"
+fn wasmExportAsyncPromptTaskReturn(p0: Int, p1: Int) = "[export]limes:agent/agent@0.2.0" "[task-return]prompt"
 
 ///|
 fn prompt_task_return(return_result: Ref[String?]) -> Unit {
@@ -118,7 +118,7 @@ pub fn wasmExportVersion() -> Int {
 }
 
 ///|
-fn wasmExportAsyncVersionTaskReturn(p0: Int, p1: Int) = "[export]limes:agent/agent@0.1.0" "[task-return]version"
+fn wasmExportAsyncVersionTaskReturn(p0: Int, p1: Int) = "[export]limes:agent/agent@0.2.0" "[task-return]version"
 
 ///|
 fn version_task_return(return_result: Ref[String?]) -> Unit {
@@ -145,6 +145,13 @@ pub fn wasmExportAsyncVersion(event_raw : Int, waitable : Int, code : Int) -> In
 }
 
 ///|
+extern "wasm" fn mbt_ffi_ptr2str(ptr : Int, len : Int) -> String =
+#|(func (param i32) (param i32) (result i32)
+#| local.get 0
+#| local.get 1 call $moonbit.init_array16
+#| local.get 0)
+
+///|
 #owned(str)
 extern "wasm" fn mbt_ffi_str2ptr(str : String) -> Int =
 #|(func (param i32) (result i32) local.get 0)
@@ -152,11 +159,4 @@ extern "wasm" fn mbt_ffi_str2ptr(str : String) -> Int =
 ///|
 extern "wasm" fn mbt_ffi_free(position : Int) =
 #|(func (param i32) local.get 0 call $moonbit.decref)
-
-///|
-extern "wasm" fn mbt_ffi_ptr2str(ptr : Int, len : Int) -> String =
-#|(func (param i32) (param i32) (result i32)
-#| local.get 0
-#| local.get 1 call $moonbit.init_array16
-#| local.get 0)
 

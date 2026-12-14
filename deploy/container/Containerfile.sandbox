@@ -1,0 +1,75 @@
+# Limes execution sandbox: the OpenSandbox provider's toolchain image.
+#
+# This is NOT the removed `sandboxd` image. `sandboxd` and its Unix-socket protocol are gone
+# (ADR 0009, and its "removal" update): the model's commands now run through OpenSandbox, whose
+# lifecycle server creates one sandbox container per session from this image, injects its
+# `execd` data plane at /opt/opensandbox/, and runs `execd` as the container's init/PID 1
+# (`[runtime] execd_run_as_init`, default true on the pinned release).
+# `execd` forks the entrypoint the create request supplies — the Limes client sends the
+# lifecycle default `["tail","-f","/dev/null"]` — and serves the `executor`/`tasks` semantics
+# (`bash -lc`, process groups, deadlines, `stop_on`, cancellation, the output cap) over its
+# HTTP/SSE API. Nothing in this image is a daemon.
+#
+# The image deliberately contains:
+#
+#   * no `limes` — a command cannot start a nested session, read a session directory or
+#     recurse outside the tree budget (ADR 0009 §1);
+#   * no provider key and no gateway binary — the only place the key lives is the gateway
+#     sidecar, on the agent's loopback (ADR 0003);
+#   * no session metadata (`meta.json`, `exec.jsonl`), no human/inbox directory, no sandboxd
+#     task-log directory — the sandbox gets /work and the deployment-mounted `memory/` path,
+#     and the agent container mounts the session state, not this one;
+#   * no wasmtime, no agent component: the loop stays in the agent container.
+#
+# There is no ENTRYPOINT and no CMD, on purpose. The lifecycle API requires an `entrypoint`
+# with an `image` and defaults it to `["tail","-f","/dev/null"]`; the Limes client sends that
+# explicitly, and OpenSandbox (not the image) decides how the sandbox starts. A Dockerfile
+# ENTRYPOINT here would be ignored on the provider path and could only mislead: there is no
+# daemon to start. For a manual inspection run, supply the command yourself:
+#
+#   podman run --rm -it limes-sandbox:dev bash
+#
+# Runtime hardening lives in the deployment (deploy/opensandbox/*.yaml: bridge network, dropped
+# capabilities, no-new-privileges, pids/memory/cpu limits) because it is the deployment's, not
+# the image's. The image only fixes the uid and the writable paths so the deployment can rely
+# on them. Tier is 1: the kernel is shared (ADR 0009 §4); only a gVisor/Kata runtime, or a
+# RuntimeClass on K3s, claims a kernel boundary (Tier 3).
+#
+# Build from the repository root (the same context as deploy/container/Containerfile). There is
+# no COPY, so nothing this file needs is excluded by .dockerignore:
+#
+#   make image-sandbox
+#   # or: podman build -t limes-sandbox:dev -f deploy/container/Containerfile.sandbox .
+FROM alpine:3.20
+# Same reason as the runtime image: GHCR links a package to the repository named here, and a
+# local `make image-sandbox` build does not need it but the publish workflow does.
+LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
+
+# bash is a runtime dependency, not a convenience: the `executor` contract is `bash -lc`, and a
+# command's `$SHELL` behaviour must match the agent image's. coreutils is added because a few
+# applets that tasks rely on (`timeout`, `env`, `stat`, `install`) behave differently in
+# busybox; ca-certificates because egress is open by design (ADR 0009 §6) and a real task
+# fetches pages.
+#
+# /work is the workspace and the created sandbox's cwd. /opt/opensandbox is where OpenSandbox
+# stages `execd`, `bootstrap.sh` and `task-executor`; pre-creating it keeps that path present in
+# an image without baking the daemon in (the provider's injection owns the contents). Both are
+# owned by uid 1000 so a named volume first mounted at /work inherits that ownership and the
+# agent container (same uid) and the sandbox write the same files.
+RUN apk add --no-cache bash coreutils ca-certificates \
+    && adduser -D -u 1000 sandbox \
+    && mkdir -p /work /opt/opensandbox \
+    && chown sandbox:sandbox /work /opt/opensandbox
+
+# The root filesystem may be read-only at runtime, and tools insist on writing `~/.cache` or
+# `~/.config`; point HOME at the tmpfs so a command fails only when it genuinely needs a
+# persistent user directory. /work is the only persistent writable place, which is what a
+# task's results are.
+ENV HOME=/tmp \
+    TMPDIR=/tmp
+
+# uid 1000: the same uid as the agent image, so shared named volumes need no group juggling and
+# a manual `podman run` does not silently run as root. The deployment repeats this with
+# `runAsUser: 1000` in the Sandbox template so the value is visible there too.
+USER 1000:1000
+WORKDIR /work

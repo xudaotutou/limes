@@ -33,7 +33,13 @@ use crate::sessions;
 /// repository that the task is about (git history inspection) would break. Instead the copy
 /// keeps `.git` but a session that clones inside it is still contained, because the copy is
 /// thrown away. Size is the reason this list exists, not secrecy.
-const SKIP_DIRS: &[&str] = &["target", "node_modules", ".mooncakes", "_build", "__pycache__"];
+const SKIP_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    ".mooncakes",
+    "_build",
+    "__pycache__",
+];
 
 /// Metadata that is never copied into a throwaway workspace.
 ///
@@ -223,8 +229,7 @@ fn copy_tree(
         if ty.is_file() {
             // Only regular files are copied; a socket or fifo in a source tree is not
             // something a session needs and copying it would hang.
-            fs::copy(&src, &dst)
-                .with_context(|| format!("workspace: copy {}", src.display()))?;
+            fs::copy(&src, &dst).with_context(|| format!("workspace: copy {}", src.display()))?;
             let len = entry.metadata()?.len();
             files.insert(rel.join(&name), len);
             *bytes += len;
@@ -397,14 +402,23 @@ fn push_patch(out: &mut String, from: &Path, to: &Path, rel: &Path) -> Result<()
         return Ok(());
     }
     if old.contains('\0') || new.contains('\0') {
-        out.push_str(&format!("--- a/{}\n+++ b/{}\nBinary files differ\n", rel.display(), rel.display()));
+        out.push_str(&format!(
+            "--- a/{}\n+++ b/{}\nBinary files differ\n",
+            rel.display(),
+            rel.display()
+        ));
         return Ok(());
     }
     let diff = similar::TextDiff::from_lines(&old, &new);
     let mut any = false;
     for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
         any = true;
-        out.push_str(&format!("--- a/{}\n+++ b/{}\n{}", rel.display(), rel.display(), hunk));
+        out.push_str(&format!(
+            "--- a/{}\n+++ b/{}\n{}",
+            rel.display(),
+            rel.display(),
+            hunk
+        ));
     }
     let _ = any;
     Ok(())
@@ -486,7 +500,10 @@ mod tests {
         let ws = prepare("s3", &src).unwrap();
         let meta = fs::symlink_metadata(ws.workdir.join("link")).unwrap();
         assert!(meta.file_type().is_symlink(), "a link stays a link");
-        assert_eq!(fs::read_link(ws.workdir.join("link")).unwrap(), Path::new("/etc/hostname"));
+        assert_eq!(
+            fs::read_link(ws.workdir.join("link")).unwrap(),
+            Path::new("/etc/hostname")
+        );
 
         let _ = ws.discard();
         let _ = fs::remove_dir_all(root);
@@ -526,8 +543,14 @@ mod tests {
         let ws = prepare("s6", &src).unwrap();
         assert_eq!(ws.size().0, 2, "a.txt and the .git object are copied");
         assert!(!ws.workdir.join(".jj").exists(), ".jj/ is not copied");
-        assert!(!ws.workdir.join("sub/.jj").exists(), "a nested .jj/ is not copied");
-        assert!(ws.workdir.join(".git/objects/ab/cdef").is_file(), ".git/ is copied");
+        assert!(
+            !ws.workdir.join("sub/.jj").exists(),
+            "a nested .jj/ is not copied"
+        );
+        assert!(
+            ws.workdir.join(".git/objects/ab/cdef").is_file(),
+            ".git/ is copied"
+        );
 
         // A session that runs jj (or git) in the copy writes metadata of its own; the diff
         // must report the real edit and nothing else.
@@ -537,11 +560,20 @@ mod tests {
         fs::write(ws.workdir.join("a.txt"), "ONE\n").unwrap();
 
         let d = ws.diff().unwrap();
-        assert_eq!(d.changes.len(), 1, "only the real edit is diffed: {:?}", d.changes);
+        assert_eq!(
+            d.changes.len(),
+            1,
+            "only the real edit is diffed: {:?}",
+            d.changes
+        );
         assert_eq!(d.changes[0].path, PathBuf::from("a.txt"));
         assert_eq!(d.changes[0].kind, ChangeKind::Modified);
         assert!(d.patch.contains("-one") && d.patch.contains("+ONE"));
-        assert!(!d.patch.contains(".jj") && !d.patch.contains(".git"), "{}", d.patch);
+        assert!(
+            !d.patch.contains(".jj") && !d.patch.contains(".git"),
+            "{}",
+            d.patch
+        );
 
         let _ = ws.discard();
         let _ = fs::remove_dir_all(root);

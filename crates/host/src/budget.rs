@@ -126,6 +126,9 @@ mod tests {
         let budget = TreeBudget::new(540);
         budget.charge(540);
         assert_eq!(budget.describe(), "540 of 540 micros spent");
-        assert_eq!(TreeBudget::unlimited().describe(), "0 micros spent, no ceiling");
+        assert_eq!(
+            TreeBudget::unlimited().describe(),
+            "0 micros spent, no ceiling"
+        );
     }
 }

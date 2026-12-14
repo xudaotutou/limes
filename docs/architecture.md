@@ -12,7 +12,7 @@
         │     ├── limes (Rust, static musl, 13.0 MB)          ← boundary 2: system host
         │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
         │     │     one root session per process; a session tree lives in it
-        │     │     several tasks are several containers
+        │     │     several tasks are several deployments (agent + optional sandbox)
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
@@ -20,13 +20,12 @@
         │     │     the `minimal` harness: one warm instance per session, the agent brain
         │     └── limes-harness-plan.component.wasm (MoonBit, 201 KB)
         │           the `plan` harness: the same loop with a different policy
-        │           import  executor  (execute, execute-many, execute-until: async)
+        │           import  work      (execute, execute-many, execute-until: async;
+        │                              spawn, poll, wait, cancel, all: async)
         │                   control   (recv: async, the human's channel)
-        │                   tasks     (spawn, poll, wait, cancel, all: async)
         │                   memory    (read, write: sync)
         │                   llm       (complete: async)
-        │                   config    (settings: sync)
-        │                   meter     (usage: sync)
+        │                   state     (settings, usage: sync)
         │           export  run(task), prompt, version          (all async)
         │           ↑ the whole agent loop lives in this layer
         │
@@ -52,7 +51,9 @@ What is separated, and what is not: the guest cannot open a socket, spawn a proc
 the key (the WIT boundary enforces that), and each command now runs in its own user+PID
 namespace so it cannot see or signal `limes` (ADR 0004, revision v0.15). The filesystem and
 the network are still shared with the command — that is the container-level question ADR 0004
-leaves open, with its four triggers.
+leaves open, and [ADR 0009](adr/0009-execution-sandbox-split.md) (provider-based since its
+2026-12-13 update) is the answer: the executor moves to a sandbox container/Pod, or to a
+provider's sandbox, below.
 
 ### Command isolation
 
@@ -75,14 +76,106 @@ its tests run with isolation forced off so both mechanisms keep their coverage.
 What this deliberately does **not** separate: the filesystem (same uid, same session
 directory) and the network. Those remain the container-level question in ADR 0004.
 
+### Local sandbox mode (bubblewrap)
+
+The optional local sandbox narrows those two without adding a container, a daemon or a second
+image role. `LIMES_LOCAL_SANDBOX` selects it per run:
+
+| value | behaviour |
+|---|---|
+| `none` (default) | the wrapper above and nothing more |
+| `bwrap` | each command runs under `bwrap` with a minimal read-only root (the toolchain, `/etc`), the workdir and `<session>/memory` writable, and the session root not mounted at all |
+| `auto` (recommended) | `bwrap` when the probes pass, `none` otherwise; `limes doctor` says which and why |
+
+The session root deliberately stays out of the command's view: `meta.json`, `exec.jsonl` and
+the human's directory are not bound, while `<session>/memory` is, so `$LIMES_TRANSCRIPT`
+keeps its absolute path and a command can still edit the transcript with `jq`/`sed` — a
+behaviour kept by decision, not an accident. The network is a separate switch:
+`LIMES_LOCAL_SANDBOX_NET=share` (default) keeps the host namespace, so egress works and the
+gateway on loopback stays reachable exactly as before; `isolate` puts the command in a fresh
+network namespace with only loopback, which cuts egress *and* the gateway together. There is
+no mode that keeps one and drops the other without an egress proxy, and this release does not
+ship one. `LIMES_BWRAP` names the binary (the image installs Alpine's `bubblewrap`, about 72 KB);
+`nsjail` is not implemented — it is a heavier, self-built option for the seccomp/cgroup tier.
+
+What this changes is the blast radius, not the trust boundary: it is still a process on the
+host's kernel, with no cgroup limits and no syscall filter, and nested user/PID-namespace
+restrictions apply inside a container (the host probes them, omits what is unavailable and
+reports it). Production isolation remains the remote provider (OpenSandbox today) and the
+sandbox boundary below; the local mode is single-host, offline defense in depth, and
+[limitations](limitations.md) lists its exact gaps.
+
+### The sandbox boundary (ADR 0009: provider-based, Phase A)
+
+The diagram above is today's default shape (Tier 0), and its container *is* the execution
+boundary: a command shares the agent's filesystem, network namespace and uid, which is why it
+can reach the gateway on loopback, read sibling sessions, rewrite `exec.jsonl` and write
+`stop`. [ADR 0009](adr/0009-execution-sandbox-split.md) decided to move the executor one
+boundary out and to describe every deployment by the Tier it reaches; its 2026-12-13 revision
+and update made the remote half a **provider** rather than an in-repo daemon:
+
+| Tier | shape | sandbox | kernel boundary |
+|---|---|---|---|
+| 0 | one container (default today) | same container as `limes` | shared |
+| 1 | podman / Docker Compose / Kiri, single host | provider sandbox container on its own network (OpenSandbox Docker runtime + `execd`) | shared (optional host `runsc`, not promised) |
+| 2 | K3s, no RuntimeClass | provider sandbox Pod (OpenSandbox Kubernetes runtime, agent-sandbox workload provider) reached over the Pod network | shared |
+| 3 | K3s + `RuntimeClass: gvisor` or `kata` | provider sandbox Pod with its own syscall/kernel boundary | **separate** |
+
+**The provider boundary.** The host does not implement remote isolation, lifecycle or process
+supervision; it talks to a **`SandboxProvider`/`SandboxSession` SPI** in
+`crates/host/src/sandbox.rs` (capability declarations plus mock backends for conformance), and
+`HostState` still holds one `Arc<dyn Sandbox>` per session, so picking a backend touches no
+host or WIT change. `crates/host/src/sandbox_opensandbox.rs` is the first provider: the
+OpenSandbox lifecycle API (`POST /v1/sandboxes`, poll until `Running`, `DELETE`) and the
+injected `execd` data plane (foreground SSE, background commands, log cursor, `interrupt`),
+configured from `OPENSANDBOX_*` and selected with `LIMES_SANDBOX=opensandbox`, or with `auto`,
+which uses it only when `OPENSANDBOX_ENDPOINT` is set. A configured but unreachable provider
+fails the run — there is no silent downgrade to `local`. `deploy/opensandbox/` holds the
+single-host Compose profile and the Kubernetes profile (agent-sandbox workload provider, PVC
+notes, NetworkPolicy, `RuntimeClass`); `scripts/opensandbox-poc.sh` is the target-machine PoC.
+
+Status is deliberately narrow: the client is covered by mock-server conformance tests only, no
+real OpenSandbox server has been exercised from this tree, and no gate has passed. **G1** is
+the single-host PoC (create/exec/volumes/network), **G2** the target-machine bwrap probes,
+**G3** K3s + gVisor/Kata + PVC. PVC/named-volume mode for the provider's workspace and
+`memory/` volumes is implemented in the client and wired into `deploy/opensandbox/` (host
+mode remains the default for Docker); the **task-log contract** (`Task.at` is an `execd` URL
+today, not a path a command can read) is still open, and no real OpenSandbox server or K3s
+cluster has run this profile yet, so the K8s transcript-sharing claim still needs its PoC. The
+old in-repo `sandboxd`/UDS backend was **removed** with its Compose profile, smoke script and
+`tests/sandbox_*` suites; `LIMES_SANDBOX` accepts only `local`, `auto` and `opensandbox`, and
+`uds`/`tcp` are startup errors. The local lightweight form is the bwrap mode above; `nsjail`
+is explicitly not pursued.
+
+The loop and the WIT contract do not change shape: the host keeps serving `work`, and only
+its implementation moves behind the `Sandbox` trait (`LocalSandbox` keeps today's
+behaviour and stays as the Tier 0 fallback). The agent side keeps `limes`, the component, the
+session directory and the gateway sidecar; the sandbox side has the provider's container/Pod,
+the toolchain and the workspace, and **no `limes`, no key, no session metadata, no human
+directory, no `stop` file**. One small `memory/` directory is shared so a command can still
+edit the transcript with `sed`/`jq`: the transcript's shell-edit behaviour is kept by decision.
+The transcript has already moved to `<session>/memory/transcript.json` (the pre-M2
+`<session>/transcript.json` is kept as a symlink for older readers), so the deployment mounts
+**that directory** — `session_memory:/state/sessions/<id>/memory` in Compose, a `memory`
+volume on both Pods on K3s — never the file, because `memory.write` replaces it with
+tmp+rename. Egress stays open by default — the gain is that the gateway, the session root and
+the human's surface are structurally unreachable, not that the network is closed.
+
+`limes doctor` prints the backend it actually reached — `sandbox: <backend> (reachable: …)`
+plus a `local-sandbox:` line naming the bwrap probes — and the
+decision's target readout (`runtimeclass`, `memory_volume`, `tier=0|1|2|3`) is not implemented
+yet: a Tier 3 claim must come from evidence on the target node, not from running Kubernetes.
+The shipped defaults are `LIMES_SANDBOX=local` and `LIMES_LOCAL_SANDBOX=none`, and
+[limitations](limitations.md) carries the status of every gap.
+
 ### The meter
 
-`meter.current()` reports what the run has really spent — input, output and cached tokens,
+`state.usage()` reports what the run has really spent — input, output and cached tokens,
 and micro-dollars — exactly as the provider reported it. When a provider omits `usage`, the
 host estimates at the conventional 4 bytes per token so the ceiling stays enforceable. The
 guest reads those numbers and decides what to do; the host sets only a ceiling
-(`config.max-cost-micros`, from `LIMES_MAX_COST`) and refuses to buy another call once it is
-reached. Prices come from `LIMES_PRICE_IN` / `LIMES_PRICE_OUT` / `LIMES_PRICE_CACHED` (USD
+(`state.settings().max-cost-micros`, from `LIMES_MAX_COST`) and refuses to buy another call
+once it is reached. Prices come from `LIMES_PRICE_IN` / `LIMES_PRICE_OUT` / `LIMES_PRICE_CACHED` (USD
 per 1M tokens), which makes micro-dollars exactly `tokens × price`.
 
 ```bash
@@ -169,6 +262,11 @@ format is one change. The host has its own reader (`crates/host/src/sessions.rs`
 writer side and the lock; the two must be kept in step, which is a known cost of the split
 rather than a fiction of a single parser. A session the console starts is still that directory
 plus a record of who started it — the launcher does not invent a second kind of session.
+The model's memory is one level down, in `memory/transcript.json`, so a deployment can mount
+that directory into the sandbox (ADR 0009 §5); a session written before that move is read
+through the old `transcript.json` name, which the host turns into a relative symlink at run
+start (`prepare_transcript` in `crates/host/src/agent_host.rs`). `limes-session` prefers the
+canonical path and falls back to the old one, so both generations display.
 
 **Who writes what.** Every file has exactly one writer, and the writers fall into two classes:
 the people-side (trusted input to the agent) and the agent-side (untrusted content for a
@@ -176,7 +274,7 @@ person).
 
 | file | writer | read by | is it evidence? |
 |---|---|---|---|
-| `transcript.json` | the model (it reads it back each turn) | the model | no — the model's own memory |
+| `memory/transcript.json` (old name `transcript.json`, a symlink) | the model (it reads it back each turn) | the model | no — the model's own memory |
 | `human/inbox.jsonl` | a person: the console API or `limes say` | the host, read-only mounted into the agent | yes — the model cannot write it |
 | `stop` | a person: the console or `limes stop` | the host | yes |
 | `meta.json`, `log/` | the host | the console, `limes show` | display only |
@@ -194,27 +292,47 @@ deployment shapes — `none`, `local`, `k8s` — are in the console's own
 
 ## The contract
 
-`kernel/wit-agent/world.wit` is the only contract that matters:
+`kernel/wit-agent/world.wit` (`package limes:agent@0.2.0`) is the only contract that matters:
 
 ```wit
 world limes-agent {
-    import executor;   // execute(shell, timeout-s) -> result<exec-result, string>
-                       // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
-                       // execute-many(list<command>) -> list<result<exec-result, string>>
-    import tasks;      // spawn/poll/wait/cancel/all over background work:
-                       //   kind=shell  -> a command, output to a log file
-                       //   kind=agent  -> another instance, on the harness it names
-    import memory;     // read() -> string / write(transcript) -> result<_, string>
-    import llm;        // complete(messages) -> result<string, string>
-    import config;     // settings { max-turns, context-limit, max-cost-micros, harnesses }
-    import meter;      // usage { input, output, cached tokens, cost-micros }
-    export agent;      // run(task), prompt(), version()
+    import work;      // execute(shell, timeout-s) -> result<exec-result, string>
+                      // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
+                      // execute-many(list<command>) -> list<result<exec-result, string>>
+                      // spawn/poll/wait/cancel/all over background work:
+                      //   kind=shell  -> a command, output to a log file
+                      //   kind=agent  -> another instance, on the harness it names
+    import control;   // recv(timeout-s) -> option<string>, the human's channel
+    import memory;    // read() -> string / write(transcript) -> result<_, string>
+    import llm;       // complete(messages) -> result<string, string>
+    import state;     // settings() -> settings-snapshot { max-turns, context-limit,
+                      //              max-cost-micros, subagents, harnesses }
+                      // usage()    -> usage-snapshot { input, output, cached tokens,
+                      //              cost-micros, elapsed }
+    export agent;     // run(task), prompt(), version()
 }
 ```
 
+Five imports, not seven: the same capabilities grouped by what they bound. `work` is the
+model's hand on the machine and on background work (`executor` + `tasks`); `state` is what
+the host sets and reports (`config` + `meter`); `control`, `memory` and `llm` are unchanged.
+The regrouping is a **pure regrouping of interfaces**: every `work`/`memory`/`control`/`llm`
+method keeps its name; the two state accessors are deliberately renamed (`config.current` ->
+`state.settings`, `meter.current` -> `state.usage`) because one interface cannot have two
+`current` methods. The rest of the surface (`execute`, `execute-until`, `execute-many`,
+`spawn`, `poll`, `wait`, `cancel`, `all`, `read`, `write`, `recv`, `complete`) is unchanged;
+every record, variant and field keeps its name and
+shape (`exec-result`, `command`, `task*`, `harness`), with the one exception that the two state
+records are now `settings-snapshot` / `usage-snapshot`, because the accessors `settings()` and
+`usage()` take the short names. No behaviour changed. The contract version moved to `0.2.0`
+because a component built against `0.1.0` names the old interfaces: it is refused by a `0.2.0`
+host, so an existing harness component is rebuilt (`make bindings` + `make kernel`) rather than
+loaded. The grouping is recorded in [ADR 0002](adr/0002-rust-host.md) and the other ADRs'
+2026-12-14 updates.
+
 Every one of those signatures is a deliberate choice, not a convenience:
 
-- **`executor(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
+- **`work.execute(shell, timeout_s)` — not `(cmd, args)`.** Freehand's primitive is a shell
   line, and *time* is the lever the model must hold: a fixed cutoff turns one long wait into
   hundreds of polls (Freehand measured 334 polling calls at 10× the cost of an agent that
   set its own timeout). Argument-list execution would look safer and would take that lever
@@ -229,7 +347,7 @@ Every one of those signatures is a deliberate choice, not a convenience:
   runs, killing the process group the moment it appears. A build that fails in the first two
   seconds then ends in the first two seconds instead of running to its deadline. Measured:
   a 10 s loop stopped at 0.6 s.
-- **`tasks` gives the model a handle, not a scheduler.** Background work is started, polled,
+- **`work.spawn` gives the model a handle, not a scheduler.** Background work is started, polled,
   waited on and cancelled — the model decides when. The host owns the process: `cancel` and a
   task's own deadline kill its whole process group, and a session never ends with a live task
   behind it. A command's output goes to `log/tasks/<id>.out` rather than into the reply, so
@@ -251,7 +369,8 @@ Every one of those signatures is a deliberate choice, not a convenience:
   another instance of the same component with its own context and its own session
   directory; the model gets a handle and decides how much parallelism is worth its cost.
   The harness supplies the mechanism, never the number. Measured: four sub-agents plus the
-  parent run on **10 threads** — one driver thread for the whole tree, not one per agent.
+  parent ran on **10 threads** before M0 (one driver thread for the whole tree); M0 gives
+  each agent job its own worker thread, bounded by `LIMES_MAX_SUBAGENTS`.
   `spawn` also takes an optional `workdir`, because sub-agents share the parent's directory by
   default and two agents doing read-modify-write on the same file lose updates silently
   (measured: a 200-increment counter ended at 101, and two `git commit`s collided on
@@ -261,7 +380,7 @@ Every one of those signatures is a deliberate choice, not a convenience:
   reaches the same file directly: every command runs with `LIMES_TRANSCRIPT` pointing at it,
   and the transcript is re-read from disk at the top of every turn, so an edit made with
   `jq`/`sed` is what the model sees next — the harness never overwrites it.
-- **`meter` reports numbers, never advice — and the model can read them.** Every observation
+- **`state.usage()` reports numbers, never advice — and the model can read them.** Every observation
   ends with one line: turn, message count, context size against the model's own limit,
   cumulative tokens, cumulative cost, elapsed time. The host never says "you should compact
   now"; it says what was spent.
@@ -276,7 +395,7 @@ only automatic trim left is the one-shot fallback when the provider itself answe
 
 | boundary | state |
 |---|---|
-| host ↔ component (7 imports, 3 exports) | **fully typed**, generated by wit-bindgen and checked by wasmtime |
+| host ↔ component (5 imports, 3 exports) | **fully typed**, generated by wit-bindgen and checked by wasmtime |
 | `turn`, `ctx_tokens`, `timeout_s`, budget, usage | **numbers**, not strings |
 | the model's reply | a string — it is model output and cannot be typed in advance |
 | the compiled action | a real enum inside the guest |
@@ -296,11 +415,11 @@ re-states its position every third turn).
 Which harness approaches a subtask is the **model's** decision, made when it delegates:
 
 - the operator loads a named set: `LIMES_HARNESSES="plan=build/components/limes-harness-plan.component.wasm"`;
-- `tasks.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
+- `work.spawn(kind = agent)` carries `harness` and **must** name one of them — a missing or
   unknown name is a refused turn that lists the set, and a `shell` task may not name one;
-- `config.current().harnesses` gives the model the names and one-line hints, which the shared
+- `state.settings().harnesses` gives the model the names and one-line hints, which the shared
   prompt renders as a capability notice;
-- the host loads each component with the **same linker**, so a harness has the same seven
+- the host loads each component with the **same linker**, so a harness has the same five
   imports and no WASI; the tree budget, the credential boundary and the ledger are runtime
   properties that no choice of loop can change;
 - `log/tasks/index.jsonl` records which harness ran which subtask, and every `meta.json`
@@ -319,7 +438,7 @@ no plugin market, no per-harness digest pin yet, no fuel.
 limes run "task"                      ← one process, one root session, one Store
   ├─ one Store<HostState> + one component instance
   ├─ takes an exclusive lock on the session directory
-  ├─ binds the seven imports and calls the guest's run(task)
+  ├─ binds the five imports and calls the guest's run(task)
   └─ then does nothing else; the loop is kernel/agent/agent.mbt
         │
         ├─ memory.read() ──→ the guest's own transcript
@@ -327,20 +446,20 @@ limes run "task"                      ← one process, one root session, one Sto
         └─ loop {
               llm.complete(messages)                      (async: awaits the API)
                  host: ureq/rustls → API; decode content; charge reported usage
-              meter.current()
+              state.usage()
                  over the ceiling? → Err, the run ends
               protocol.step(turn, ctx_tokens, ctx_limit, reply)
                  compile the reply into one canonical action:
                    exec(shell, timeout_s) | exec(commands[]) | done | retry
                  validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
-              exec, one command  → executor.execute(shell, timeout_s)      (async)
-              exec, a batch      → executor.execute-many(commands)          (async)
-              exec, stop_on      → executor.execute-until(shell, timeout, pat)   (async)
+              exec, one command  → work.execute(shell, timeout_s)            (async)
+              exec, a batch      → work.execute-many(commands)               (async)
+              exec, stop_on      → work.execute-until(shell, timeout, pat)   (async)
                                      host watches output; the match kills the group
-              exec, background   → tasks.spawn("shell", shell, timeout)     (async)
+              exec, background   → work.spawn("shell", shell, timeout)       (async)
                                      handle returned; output to log/tasks/<id>.out
-              a sub-agent        → tasks.spawn("agent", task, timeout)       (async)
-              task poll/wait/cancel/all → tasks.*                           (async)
+              a sub-agent        → work.spawn("agent", task, timeout)        (async)
+              task poll/wait/cancel/all → work.*                             (async)
                  host: bash -lc in its own process group and user+PID namespace;
                        the deadline kills the group
                        (SIGTERM, 250 ms grace, SIGKILL), results in input order
@@ -370,8 +489,9 @@ thread count unchanged.
 What the shipped CLI does *not* do today is use it for concurrent root sessions: `limes run`
 is one root session per process by design, because how many independent tasks run at once
 belongs to the operator (more containers), not the runtime. The instances that do use it are
-sub-agents: a session tree's children are fibers parked on its driver thread, so a sub-agent
-costs a store and a fiber, not a thread. For a root session that never delegates, the async ABI
+sub-agents: before M0 a session tree's children were fibers parked on one driver thread; M0
+gives each agent job its own worker thread, so a sub-agent costs a store, a fiber and one
+thread (bounded by LIMES_MAX_SUBAGENTS). For a root session that never delegates, the async ABI
 is a cost paid ahead of the capability:
 
 | | sync ABI | async ABI (now) |
@@ -400,8 +520,8 @@ wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
 | `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (the engine still has to enable it explicitly), and wasmtime's own docs still call its support *"very incomplete"* — both statements are true and the risk is carried deliberately. See [docs/async-wasi.md](async-wasi.md). |
 | `stream` / `future` from MoonBit? | **The bindings exist** (wit-bindgen 0.64 generates `@async-core.Stream[T]` / `Future[T]`, measured), so the blocker is no longer the ABI surface but the runtime semantics streaming needs. Not used yet; see roadmap. |
 
-So `llm`, `executor` and the exports are **async**, and the rest (`memory`, `config`,
-`meter`) stay synchronous because they never wait. Measured: two sessions that each sleep
+So `llm`, `work`, `control`'s parked `recv` and the exports are **async**, and `memory` and
+`state` stay synchronous because they never wait. Measured: two sessions that each sleep
 1.5 s finish in 1.66 s together when driven by one process, and two 1 s commands issued in
 one turn take 1.01 s instead of 2.02 s.
 

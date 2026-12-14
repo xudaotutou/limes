@@ -1,0 +1,451 @@
+# Limes with OpenSandbox as the execution provider — single host, Tier 1, experimental.
+#
+#   gateway                holds the provider key; listens on 127.0.0.1:18990 inside the
+#                          agent's network namespace; runs no command
+#   agent                  runs the model loop and owns the session directory; joins the
+#                          gateway's network namespace, so the key/gateway are loopback-only
+#   opensandbox-server     the OpenSandbox lifecycle control plane: creates the sandbox
+#                          container per session through the mounted Docker/Podman socket
+#   sandbox container(s)   created by opensandbox-server, not by this file: the model's
+#                          `bash -lc` commands run there, through the injected `execd`
+#   volume-init            one-shot, root: creates the per-session directories on the named
+#                          volumes and hands them to uid 1000 before the agent starts
+#
+# This is the single-host form of ADR 0009 (revision 2026-12-13b): the executor is a provider,
+# not our own daemon. `limes` talks to OpenSandbox's lifecycle + execd APIs
+# (`LIMES_SANDBOX=opensandbox`, `OPENSANDBOX_ENDPOINT`), and OpenSandbox owns sandbox creation,
+# isolation options, process groups, deadlines and cleanup. The in-house `sandboxd`/UDS backend
+# was removed afterwards (ADR 0009 "removal" update): it is not a fallback, it is not in the
+# agent or sandbox image, and `LIMES_SANDBOX` accepts only local|auto|opensandbox. The point of
+# the split is unchanged — what a model command can no longer see:
+#
+#   * the gateway: unreachable. The agent shares the gateway's network namespace, so the
+#     gateway is on the agent's loopback. Sandbox containers are created on Docker's default
+#     `bridge` network (`[docker] network_mode = "bridge"`), which has no route to this
+#     Compose network, and the gateway publishes no port. A command cannot call
+#     `/v1/chat/completions` or `/mcp` to spend outside the session.
+#   * the provider key: absent. It is in the gateway's environment only. The sandbox image
+#     has no gateway, no `limes` and no key variable; the model call never passes through it.
+#   * the session directory: not mounted. Only the workspace (a named volume at `/work`) and
+#     the session's `memory/` directory (a named volume at
+#     `/state/sessions/<id>/memory`, so `sed`/`jq` on the transcript keeps working, ADR 0009
+#     §5) are visible; `meta.json`, `exec.jsonl`, `stop`, `human/` and sibling sessions are
+#     not.
+#   * `limes`: not in the sandbox image, so a command cannot start a nested session.
+#
+# Tier 1 is the honest label (ADR 0009 §4): the kernel is shared, so this is not a boundary
+# against a kernel escape. A Docker `[secure_runtime]` (gVisor `runsc` / Kata) upgrades the
+# sandbox container to a separate kernel boundary when the host has that OCI runtime; that is
+# the Tier 3 story for a single host, not a promise of this file. Only a real PoC says which
+# tier you got; `limes doctor` must print it.
+#
+# Egress from the sandbox is open by ADR 0009 §6: `bridge` is an ordinary NAT network, not an
+# internal one. That is deliberate (real tasks install packages and fetch pages). Closing it
+# is a deployment choice; a `networkPolicy` in the create request is the OpenSandbox way and
+# needs `[egress].image` (configured below) and `network_mode = "bridge"` (we use it).
+#
+# The Docker/Podman socket is the trust anchor of this profile: opensandbox-server is
+# root-equivalent on the host. Prefer a rootless Podman socket (see DOCKER_SOCKET below) and
+# treat this container as control-plane infrastructure, not as a sandbox.
+#
+# Volumes — named volumes (the `pvc` backend), not host paths. The Limes client mounts
+#   * `workdir` at `/work`                                     (`OPENSANDBOX_WORKDIR_PVC`)
+#   * `memory`  at `/state/sessions/<id>/memory`               (`OPENSANDBOX_MEMORY_PVC`)
+# in the agent container AND asks OpenSandbox to mount the SAME named volume at the SAME
+# absolute path in the sandbox container. That is the whole point of the `pvc` backend: a
+# command writes `/work/x` or edits `/state/sessions/<id>/memory/transcript.json` in the
+# sandbox, and the agent (and the host, through `docker run -v`) sees exactly that path.
+# Docker maps the lifecycle `pvc.claimName` to a Docker named volume of that name, so the
+# provider needs no host bind mount and the server's `[storage] allowed_host_paths` is only
+# used in the host-path alternative documented in docs/deploy.md.
+#
+#   * The claim/volume names are `<prefix>-workdir` and `<prefix>-memory`, with
+#     OPENSANDBOX_VOLUME_PREFIX (default `limes-osb`) — a DNS label, because the lifecycle
+#     API requires `claimName` to be one. Set a different prefix per session (or run
+#     `down -v`) so two sessions never share a workspace/transcript.
+#   * `volume-init` chowns the volumes (and creates
+#     `/state/sessions/<id>/memory`) to uid 1000. A fresh named volume is created empty and
+#     root-owned; the image's `/work` and `/state` ownership is not inherited at a nested
+#     mount path, and the agent runs read-only with uid 1000.
+#   * `createIfNotExists` is false in the client, so these volumes must exist before the
+#     sandbox is created — Compose creates them at `up` time, before the agent starts.
+#
+# Host-path mode is still supported by the client (`OPENSANDBOX_WORKDIR` /
+# `OPENSANDBOX_MEMORY_DIR`, or the explicit `_HOST` variables) and by this file's server
+# config (`[storage] allowed_host_paths = ["/srv/limes"]`), but it needs a same-path bind
+# mount and uid mapping on the host. docs/deploy.md shows the override; the default below is
+# the named-volume form because it survives rootless podman without a uid dance.
+#
+# Versions — pin them, and keep server/execd/egress on the SAME release:
+#   * `opensandbox/server:release-1.3.0`  lifecycle API (FastAPI). Docker Hub; the upstream
+#     mirror is `sandbox-registry.cn-zhangjiakou.cr.aliyuncs.com/opensandbox/server`. Tags in
+#     the upstream Compose example are not all in sync (it shows a server tag older than
+#     execd); this profile pins all three to 1.3.0 on purpose. Verify with `docker manifest
+#     inspect` and pin by digest (`server@sha256:...`) for a real deployment.
+#   * `opensandbox/execd:release-1.3.0`  the Go daemon staged into every sandbox; it is the
+#     data plane `limes` talks to (HTTP :44772, foreground SSE + background commands).
+#   * `opensandbox/egress:release-1.3.0`  only started when a create request carries a
+#     `networkPolicy`; harmless to have configured and unused.
+#   * `limes:dev` and the sandbox toolchain image are the repository's (`make image`,
+#     `make image-sandbox`). The sandbox image must contain `bash` (the executor contract is
+#     `bash -lc`) and must NOT contain `limes`, a provider key, session metadata or a daemon:
+#     it has no ENTRYPOINT/CMD, the create request supplies the entrypoint and OpenSandbox
+#     injects `execd` (deploy/container/Containerfile.sandbox).
+#   * OpenSandbox requires Docker Engine 20.10+ (or a compatible API such as podman's, or
+#     Kiri). The lifecycle API and config schema above are the `release-1.3.0` ones
+#     (server/configuration.md, specs/sandbox-lifecycle.yml, specs/execd-api.yml).
+#
+# Usage (from the repository root; no provider key is needed to start the control plane):
+#
+#   make image image-sandbox
+#   export OPENSANDBOX_API_KEY="$(openssl rand -hex 32)"
+#   export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini LIMES_SESSION_ID=s1
+#   # Optional: one volume set per session (DNS label; default limes-osb).
+#   export OPENSANDBOX_VOLUME_PREFIX="limes-osb-$LIMES_SESSION_ID"
+#   docker compose -f deploy/opensandbox/compose.yaml up -d opensandbox-server gateway
+#   curl -fsS -H "OPEN-SANDBOX-API-KEY: $OPENSANDBOX_API_KEY" \
+#     http://127.0.0.1:8090/health          # wait for the control plane
+#   export LIMES_TASK="write hello.txt"
+#   docker compose -f deploy/opensandbox/compose.yaml up \
+#     --abort-on-container-exit --exit-code-from agent
+#   docker compose -f deploy/opensandbox/compose.yaml down       # keeps the named volumes
+#   docker compose -f deploy/opensandbox/compose.yaml down -v    # + deletes workdir/memory/state
+#
+# The workspace and the session record live in those named volumes. Get results out with a
+# throwaway container, e.g.
+#   docker run --rm -v "${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-workdir":/w -v "$PWD:/out" \
+#     alpine sh -c 'cp -a /w/. /out/'
+#
+# `podman compose` / podman's Docker-compatible API work the same way; set DOCKER_SOCKET and
+# (if the bridge gateway differs) `eip`/`publish_host` in the embedded TOML below. Kiri is a
+# Docker Engine API runtime, so the docker CLI path applies (`docker context use kiri`).
+# `deploy/opensandbox/kubernetes.yaml` is the K3s/Tier 3 shape with PVCs.
+#
+# The server TOML below is inline under `configs:` (the Compose-spec `content` key, supported
+# by `docker compose` 2.23+). On an older Compose or a `podman-compose` that rejects it, copy
+# the block into `deploy/opensandbox/server.toml` and bind-mount that file at
+# /etc/opensandbox/config.toml instead -- the content does not change.
+#
+# Status: the file is statically validated (YAML + TOML) but has NOT been run on a real
+# Docker/podman/Kiri host here. The limes-side client (`crates/host/src/sandbox_opensandbox.rs`)
+# accepts this profile's `_PVC`/`_SUBPATH` contract; the `volume-init` + named-volume path is
+# what `scripts/opensandbox-poc.sh` (OSB_VOLUME=pvc) exercises first on a real runtime.
+
+name: limes-opensandbox
+
+services:
+  opensandbox-server:
+    image: ${OPENSANDBOX_SERVER_IMAGE:-opensandbox/server:release-1.3.0}
+    # The server needs the container runtime's socket to create per-session sandboxes.
+    # Rootless Podman instead of Docker: DOCKER_SOCKET=/run/user/$(id -u)/podman/podman.sock
+    # (or the path `podman info --format '{{.Host.RemoteSocket.Path}}'` prints) and add
+    # `--userns keep-id` / matching `user:` if the socket's owner is not root.
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      # SQLite store + expiration timers: keep them across `up --force-recreate`, so a
+      # control-plane restart can still delete sandboxes it created. `down -v` deletes it.
+      - opensandbox-state:/root/.opensandbox
+    configs:
+      - source: opensandbox-config
+        target: /etc/opensandbox/config.toml
+    environment:
+      SANDBOX_CONFIG_PATH: /etc/opensandbox/config.toml
+      # The lifecycle API requires this header on every request; the server refuses to start
+      # without a key in a non-interactive container. `limes` sends the same value.
+      OPENSANDBOX_SERVER_API_KEY: ${OPENSANDBOX_API_KEY:?set OPENSANDBOX_API_KEY (openssl rand -hex 32)}
+      # Only needed if the server container must reach a Docker daemon at another address;
+      # the socket mount above makes the default work.
+      # DOCKER_HOST: unix:///var/run/docker.sock
+    # Publish the control plane on loopback only: the agent reaches it by service name on
+    # `limesnet`; the host reaches it for `osb`/curl and the PoC script.
+    ports:
+      - "127.0.0.1:8090:8090"
+    # Sandbox endpoints are returned as host-mapped URLs built from `server.eip` /
+    # `[docker] publish_host` in config.toml: both are set to Docker's default bridge
+    # gateway (172.17.0.1), which this container and the agent can reach without an extra
+    # /etc/hosts entry. If the host's bridge gateway differs (rootless podman usually
+    # 10.88.0.1), change eip and publish_host together.
+    networks:
+      - limesnet
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 512m
+    cpus: 1
+    restart: "no"
+
+  gateway:
+    image: ${LIMES_IMAGE:-limes:dev}
+    entrypoint: ["/usr/local/bin/limes-llm-gateway"]
+    environment:
+      LIMES_API_KEY: ${LIMES_API_KEY:?set LIMES_API_KEY (or use a Compose secret)}
+      LIMES_API_BASE: ${LIMES_API_BASE:-https://api.openai.com/v1}
+      LIMES_API_STYLE: ${LIMES_API_STYLE:-openai}
+      LIMES_API_TAGS: ${LIMES_API_TAGS:-}
+      LIMES_ANTHROPIC_VERSION: ${LIMES_ANTHROPIC_VERSION:-2023-06-01}
+      LIMES_GATEWAY_LISTEN: 127.0.0.1:18990
+      # The authoritative spend ledger, on a volume the sandbox never mounts.
+      LIMES_AUDIT_FILE: /audit/usage.jsonl
+      # The agent's done file: the gateway leaves when the session finishes instead of
+      # serving forever as a sidecar.
+      LIMES_GATEWAY_EXIT_FILE: /session/agent.done
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=8m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - session:/session
+      - audit:/audit
+      # MCP credentials as files, if this deployment uses MCP (docs/mcp.md).
+      - ${MCP_SECRETS_DIR:-../mcp-secrets}:/mcp-secrets:ro
+    networks:
+      - limesnet
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.25
+    restart: "no"
+
+  # One-shot volume preparation, as root: a fresh named volume arrives empty and root-owned,
+  # and the agent runs read-only as uid 1000. This creates the per-session `memory/` directory
+  # and hands both volumes to uid 1000. It has no network and no key; it exits before the agent
+  # starts (`service_completed_successfully`). If the volumes already belong to uid 1000 this
+  # is a cheap no-op.
+  volume-init:
+    image: ${LIMES_IMAGE:-limes:dev}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        mkdir -p "/state/sessions/${LIMES_SESSION_ID:-s1}/memory" &&
+        chown -R 1000:1000 /work /state
+    network_mode: "none"
+    volumes:
+      - workdir:/work
+      - state:/state
+      # Nested mount inside the `state` volume: this is the same absolute path the sandbox
+      # gets, and it is the mount that must be writable by uid 1000.
+      - memory:/state/sessions/${LIMES_SESSION_ID:-s1}/memory
+    read_only: true
+    # Only CHOWN: without it the one-shot cannot hand the volumes to uid 1000.
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN"]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+
+  agent:
+    image: ${LIMES_IMAGE:-limes:dev}
+    # Share the gateway's network namespace: loopback only, no address of its own. The agent
+    # inherits the gateway's `limesnet` membership, which is how it reaches
+    # `opensandbox-server` by name without the sandbox ever sharing that network.
+    network_mode: "service:gateway"
+    depends_on:
+      gateway:
+        condition: service_started
+      opensandbox-server:
+        condition: service_started
+      volume-init:
+        condition: service_completed_successfully
+    # A pinned session id: the transcript path and the memory mount point contain it, and the
+    # sandbox must see the same absolute path before the run starts. `--session` is how
+    # `limes run` is given one.
+    command: ["run", "--session", "${LIMES_SESSION_ID:-s1}", "${LIMES_TASK:-say hello and write it to hello.txt}"]
+    environment:
+      LIMES_LLM_PROXY: "1"
+      LIMES_API_BASE: http://127.0.0.1:18990/v1
+      LIMES_MODEL: ${LIMES_MODEL:-gpt-4o-mini}
+      LIMES_API_STYLE: ${LIMES_API_STYLE:-openai}
+      # Session state and workspace are separate named volumes, both mounted at the paths the
+      # sandbox uses. `memory/` is a directory, never a file: memory.write is tmp+rename.
+      LIMES_HOME: /state
+      LIMES_WORKDIR: /work
+      LIMES_TRANSCRIPT: /state/sessions/${LIMES_SESSION_ID:-s1}/memory/transcript.json
+      LIMES_SKILLS: /skills
+      LIMES_HUMAN_DIR: /human
+      LIMES_MCP_CATALOG: /mcp/catalog.json
+      LIMES_MAX_COST: ${LIMES_MAX_COST:-}
+      LIMES_MAX_TURNS: ${LIMES_MAX_TURNS:-}
+      LIMES_MAX_COMMAND_TIMEOUT: ${LIMES_MAX_COMMAND_TIMEOUT:-}
+      LIMES_CTX_LIMIT: ${LIMES_CTX_LIMIT:-}
+      LIMES_PRICE_IN: ${LIMES_PRICE_IN:-}
+      LIMES_PRICE_OUT: ${LIMES_PRICE_OUT:-}
+      LIMES_PRICE_CACHED: ${LIMES_PRICE_CACHED:-}
+      LIMES_DONE_FILE: /session/agent.done
+      # --- the execution provider -----------------------------------------------------
+      # `opensandbox` is explicit, not `auto`: a configured remote provider that is
+      # unreachable must fail the run, never silently fall back to commands in this
+      # container (ADR 0009 revision "no silent downgrade").
+      LIMES_SANDBOX: opensandbox
+      OPENSANDBOX_ENDPOINT: http://opensandbox-server:8090
+      OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?set OPENSANDBOX_API_KEY (openssl rand -hex 32)}
+      # The image OpenSandbox starts for this session's sandbox: the `make image-sandbox`
+      # toolchain image (`limes-sandbox:dev`). It must contain bash and the toolchain the task
+      # needs, and must not contain `limes`, a credential or a daemon: it has no ENTRYPOINT or
+      # CMD of its own (the removed `sandboxd` used to be the entrypoint). OpenSandbox stages
+      # `execd` under /opt/opensandbox and runs it as the container's init; the lifecycle API
+      # requires an `entrypoint` with an `image`, so the client sends the provider default
+      # `["tail","-f","/dev/null"]` and execd forks it as the workload.
+      OPENSANDBOX_IMAGE: ${LIMES_SANDBOX_IMAGE:-limes-sandbox:dev}
+      # Sandbox resource limits are OPENSANDBOX_CPU / OPENSANDBOX_MEMORY_LIMIT (defaults
+      # `500m` / `512Mi`); OPENSANDBOX_MEMORY below is the memory mount path, not the limit.
+      # --- named-volume (pvc) mode ----------------------------------------------------
+      # OPENSANDBOX_WORKDIR / OPENSANDBOX_MEMORY are always the SANDBOX paths (mountPath,
+      # and /work is also the cwd). With `_PVC` the backend is a platform-managed named
+      # volume instead of a host path; the agent mounts the same volume at the same path
+      # (see `volumes:` below), so this container and the sandbox see one filesystem.
+      OPENSANDBOX_WORKDIR: /work
+      OPENSANDBOX_WORKDIR_PVC: ${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-workdir
+      OPENSANDBOX_MEMORY: /state/sessions/${LIMES_SESSION_ID:-s1}/memory
+      OPENSANDBOX_MEMORY_PVC: ${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-memory
+      # No _SUBPATH: the volume set is per session (OPENSANDBOX_VOLUME_PREFIX), so each
+      # session's transcript is the root of its own `memory` volume.
+      # The operator owns the volumes: never let a client typo create storage silently.
+      OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS: "false"
+      # Open egress by default (ADR 0009 §6). Set `default-deny`/a policy only when the
+      # deployment decides to close it; that requires the egress image configured in
+      # server.toml and `[docker] network_mode = "bridge"` (already set).
+      OPENSANDBOX_NETWORK_POLICY: ${OPENSANDBOX_NETWORK_POLICY:-}
+      # `gvisor`/`kata` only when the host has that OCI runtime registered and the server is
+      # configured for it; otherwise leave unset (Tier 1, container isolation).
+      OPENSANDBOX_SECURE_RUNTIME: ${OPENSANDBOX_SECURE_RUNTIME:-}
+    volumes:
+      # The volumes the provider mounts too. Same absolute paths in and out of both
+      # containers; nothing else of `state/` reaches the sandbox (only `memory/` does).
+      - workdir:/work
+      - state:/state
+      - memory:/state/sessions/${LIMES_SESSION_ID:-s1}/memory
+      - ${SKILLS_DIR:-../../skills}:/skills:ro
+      - ${HUMAN_DIR:-../../human}:/human:ro
+      - ${MCP_CATALOG_DIR:-../mcp}:/mcp:ro
+      - session:/session
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=64m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: ${AGENT_MEMORY:-1g}
+    cpus: ${AGENT_CPUS:-1}
+    restart: "no"
+
+configs:
+  opensandbox-config:
+    # OpenSandbox lifecycle-server configuration (TOML). Schema and defaults:
+    # server/configuration.md in opensandbox-group/OpenSandbox. Two settings carry the
+    # security posture of this profile:
+    #   * `[docker] network_mode = "bridge"` -- the sandbox gets its own network namespace and
+    #     a NAT bridge. The OpenSandbox default is `host`, which would put the sandbox on the
+    #     host network and defeat the whole split; never change this to `host`.
+    #   * `publish_host` -- where execd's host-mapped port is published. `172.17.0.1` is
+    #     Docker's default bridge gateway (podman rootless: usually 10.88.0.1). It is
+    #     reachable from this profile's containers but not from other hosts; `0.0.0.0` would
+    #     expose execd on every interface, and `127.0.0.1` would hide it from the agent.
+    content: |
+      [server]
+      host = "0.0.0.0"
+      port = 8090
+      # Host used in returned sandbox endpoint URLs. Docker's default bridge gateway
+      # (`ip -4 addr show docker0`; rootless podman usually 10.88.0.1) is reachable from this
+      # profile's containers and keeps execd off the public interfaces. Must equal
+      # [docker].publish_host below.
+      eip = "172.17.0.1"
+      # api_key is injected from OPENSANDBOX_SERVER_API_KEY (env overrides TOML).
+      max_sandbox_timeout_seconds = 86400
+
+      [proxy]
+      # The server is attached to the `limesnet` Compose network while sandboxes run on
+      # Docker's default bridge; it cannot route to sandbox IPs, so it must target host-mapped
+      # ports (the upstream Compose example sets the same value for the same reason).
+      resolve_internal = false
+
+      [log]
+      level = "INFO"
+
+      [runtime]
+      type = "docker"
+      execd_image = "opensandbox/execd:release-1.3.0"
+
+      [docker]
+      # Never "host": the sandbox must have its own network namespace. `bridge` is also what
+      # networkPolicy/egress needs.
+      network_mode = "bridge"
+      # Address execd's mapped port is published on; keep it equal to [server].eip above.
+      publish_host = "172.17.0.1"
+      # host_ip is only consulted when [server].eip is unset and the server runs in a
+      # container; eip above takes precedence, so it is left for a non-eip deployment:
+      # host_ip = "host.docker.internal"
+      port_range_min = 40000
+      port_range_max = 60000
+      drop_capabilities = [
+        "AUDIT_WRITE", "MKNOD", "NET_ADMIN", "NET_RAW", "SYS_ADMIN",
+        "SYS_MODULE", "SYS_PTRACE", "SYS_TIME", "SYS_TTY_CONFIG",
+      ]
+      no_new_privileges = true
+      pids_limit = 4096
+      # Only if the host's default seccomp/AppArmor profile blocks execd's bootstrap:
+      # seccomp_profile = "unconfined"
+      # apparmor_profile = "docker-default"
+
+      [storage]
+      # Named-volume mode (`pvc`) does NOT consult this list: the client asks for Docker named
+      # volumes, not host paths. The entry is for the host-path alternative in docs/deploy.md
+      # (same absolute path in and out), whose prefix it must name. EMPTY REJECTS ALL host
+      # mounts; if you switch to host paths and change the path, change this line with it.
+      allowed_host_paths = ["/srv/limes"]
+
+      [store]
+      type = "sqlite"
+      path = "/root/.opensandbox/opensandbox.db"
+
+      [ingress]
+      # Docker runtime accepts only "direct"; endpoints are host-mapped, no L7 gateway.
+      mode = "direct"
+
+      [egress]
+      # Needed only when a create request sends `networkPolicy`; harmless otherwise. Keep the
+      # tag equal to server/execd.
+      image = "opensandbox/egress:release-1.3.0"
+      mode = "dns+nft"
+
+      # Docker secure runtime (Tier 3 on a single host). Uncomment only when `runsc` (gVisor)
+      # or `kata-runtime` is registered in the daemon's runtimes, and set the server to use it.
+      # [secure_runtime]
+      # type = "gvisor"
+      # docker_runtime = "runsc"
+
+volumes:
+  # The workspace and the two per-session directories are named volumes: the sandbox mounts
+  # them by claimName through OpenSandbox, and the agent mounts the same names locally. Names
+  # are pinned (and prefixed per session) so the lifecycle `claimName` is a stable DNS label
+  # across `down`/`up`; a Compose default name (`limes-opensandbox_workdir`) contains `_`,
+  # which the lifecycle `claimName` pattern rejects.
+  #
+  # One volume set per session: change OPENSANDBOX_VOLUME_PREFIX (DNS label) per session, or
+  # `down -v` before reusing the stack. The server, handshake, audit and state names are
+  # infrastructure and stay put.
+  workdir:
+    name: ${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-workdir
+  memory:
+    name: ${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-memory
+  state:
+    name: ${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}-state
+  session:
+    name: limes-osb-session
+  audit:
+    name: limes-osb-audit
+  opensandbox-state:
+    name: limes-osb-server-state
+
+networks:
+  # Only the control plane and the gateway/agent are here. Sandboxes are created by the
+  # server on Docker's default `bridge`, a different bridge with no route to this network.
+  limesnet:
+    name: limes-osb-net
+    driver: bridge

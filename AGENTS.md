@@ -5,8 +5,16 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 
 ## What this is
 
-- **One human task, one container.** `limes` runs one root session in it; a session tree
-  lives in that process; several tasks are several containers, never a built-in scheduler.
+- **One human task, one session tree, one execution boundary.** `limes` runs one root session
+  per process; a session tree lives in that process; several tasks are several deployments,
+  never a built-in scheduler. A task is the agent container/Pod plus an **optional** sandbox
+  container, Pod or provider sandbox — `LIMES_SANDBOX=local|auto|opensandbox` (default
+  `local`, Tier 0), with the lightweight local form `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
+  (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI
+  (OpenSandbox first; no real provider run from this environment yet). The old in-repo
+  `sandboxd`/UDS backend (`LIMES_SANDBOX=uds`) was **removed** during v0.17 development
+  (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
+  and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
 - **The agent loop lives in a MoonBit WebAssembly component**
   (`limes-agent.component.wasm`): the loop, its memory policy and its time budget are guest code.
 - **The Rust host supplies only capabilities** a component cannot have — processes, disk,
@@ -21,7 +29,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | path | what it is |
 |---|---|
 | `crates/` | the five Rust crates, one Cargo workspace: root `Cargo.toml`, one `Cargo.lock`, one `target/`. `host/`, `console/`, `session/`, `mcp/` and `audit/` live under it, so every cargo command runs from the repository root. |
-| `crates/host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`. |
+| `crates/host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`; the executor seam and provider SPI in `crates/host/src/sandbox.rs`, the OpenSandbox client in `crates/host/src/sandbox_opensandbox.rs`, local bubblewrap planning/probes in `crates/host/src/bwrap.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
 | `crates/session/` | `limes-session`: the one Rust reader of a session directory. |
@@ -29,9 +37,9 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
-| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime, +`.toolbox`), `Containerfile.console` (control plane + UI), `entry.sh`, hardened two-container `run.sh`. |
-| `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
-| `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`. |
+| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime, +`.toolbox`), `Containerfile.console` (control plane + UI), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
+| `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `crates/host/tests/provider_conformance.rs` is the provider contract); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
+| `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`, and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture), `build/gateway/` (the native gateway binary) and `build/ui/` (the console's static UI bundle). |
 | `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the image on a tag. |
@@ -86,20 +94,33 @@ fixture). Change it in this order:
    changed, add an ADR update rather than rewriting an old ADR.
 
 `sh scripts/check_imports.sh` (`make check-imports`) is the gate: the shipped agent component
-must import **exactly the seven typed capabilities** — `executor`, `control`, `tasks`, `memory`,
-`llm`, `config`, `meter` — and **zero WASI**. The expected list lives in that script. Adding an
-import is a security decision, not plumbing: the list and the docs change together, deliberately.
+must import **exactly the five typed capabilities** — `work` (execution and background tasks),
+`control`, `memory`, `llm`, `state` (operator bounds and the meter) — and **zero WASI**. The
+expected list lives in that script. Adding an import is a security decision, not plumbing: the
+list and the docs change together, deliberately.
+
+The contract is versioned: `kernel/wit-agent/world.wit` is `package limes:agent@0.2.0`. A change
+that moves or removes a method is a version bump, and every prebuilt harness component must be
+rebuilt against the new world — a component built for `0.1.0` cannot be loaded by a `0.2.0`
+host.
 
 ## Hard invariants — never break these
 
-- **Seven typed imports, no WASI in every agent component.** The deployment rests on the guest
+- **Five typed imports, no WASI in every agent component.** The deployment rests on the guest
   being unable to spawn processes, open sockets or read the key. A harness is a policy over
   the same loop, never an extra capability: `crates/host/` loads `LIMES_HARNESSES` components with
-  the same linker, and `tasks.spawn(kind=agent)` must name one of them.
-- **One root session per process, one human task per container.** No scheduler, no session
-  multiplexer, no global budget shared across processes. Parallelism inside a task is the
-  model's business.
-- **The model owns `transcript.json`.** The host reads it fresh and writes back exactly what
+  the same linker, and `work.spawn(kind=agent)` must name one of them.
+- **One root session per process; one human task is one agent boundary plus an optional
+  sandbox.** No scheduler, no session multiplexer, no global budget shared across processes.
+  Parallelism inside a task is the model's business. The invariant is that one host process
+  owns one session directory and one root session — not that everything lives in one
+  container: `local` (Tier 0) is one container, a deployment may add a sandbox
+  container/Pod (`LIMES_SANDBOX=opensandbox`) or run the lightweight bwrap form, and a task
+  never spans two hosts. Remote backends implement the `SandboxProvider` SPI; `LIMES_SANDBOX`
+  accepts `local`, `auto` or `opensandbox` and anything else (including the removed `uds`) is
+  a startup error.
+- **The model owns `memory/transcript.json`** (the old `<session>/transcript.json` is a
+  symlink kept for older readers). The host reads it fresh and writes back exactly what
   `memory.write` was given (atomic rename); it never re-serialises its own copy over the model's
   edits. It is memory, not evidence.
 - **The provider key never enters the agent container.** It lives in the gateway sidecar, which

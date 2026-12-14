@@ -1,6 +1,6 @@
 # One Cargo workspace for every Rust crate in the tree. Before this file existed each crate
-# was its own workspace with its own `target/` and `Cargo.lock`; the five directories now
-# live under `crates/` and share one lockfile and one `target/` at the repository root.
+# was its own workspace with its own `target/` and `Cargo.lock`; the directories now live
+# under `crates/` and share one lockfile and one `target/` at the repository root.
 #
 # The crates are deliberately independent binaries/libraries (host, console, session, mcp,
 # audit), not one program split into crates: `session` is the shared reader, the others are

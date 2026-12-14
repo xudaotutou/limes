@@ -5,12 +5,21 @@
 //! ```text
 //! <session>/
 //!   meta.json                 counters and status (written by the host)
-//!   transcript.json           the model's working memory: [{role, content}, ...]
+//!   memory/transcript.json    the model's working memory: [{role, content}, ...]
+//!   transcript.json           the pre-M2 name, a relative symlink to memory/transcript.json
 //!   inbox.jsonl               legacy human surface (pre-P0-2 sessions)
 //!   human/inbox.jsonl         where a person writes; append-only, one message per line
-//!   stop                      touch it to stop the command that is running now
+//!   host.pid                  the running host's pid; SIGUSR1 stops the command in flight
 //!   log/tasks/index.jsonl     append-only record of background tasks (start/end lines)
 //! ```
+//!
+//! `memory/` is a directory, not the file, because a deployment mounts it into the sandbox
+//! container (ADR 0009 §5): the host replaces the transcript with tmp+rename, and a
+//! single-file bind mount would keep pointing at the replaced inode. The old
+//! `<session>/transcript.json` name is kept as a symlink so a reader written before the move
+//! (or a person with a `cat` command) still finds it. [`Session::transcript_path`] prefers
+//! the canonical path and falls back to the legacy file for a session the host has not
+//! touched since.
 //!
 //! The console API and the host's terminal commands (`limes watch`, `limes say`) both
 //! need to read this, and the whole point of this crate is that they do it *once*. It has
@@ -21,9 +30,11 @@
 //!
 //! - **Reading never panics.** A torn or missing file is an absence, not a crash: a live
 //!   session is being written to while this runs.
-//! - **Writing is append or touch.** [`Session::send_human`] appends to the human inbox and
-//!   [`Session::request_stop`] touches `stop`. Nothing here ever rewrites the transcript:
-//!   that file is the model's own memory, and the model is invited to rewrite it itself.
+//! - **Writing is append or signal.** [`Session::send_human`] appends to the human inbox and
+//!   [`Session::request_stop`] sends SIGUSR1 to the host named by `host.pid` (there is no
+//!   stop file: a command that can write files must not be able to forge the person's
+//!   brake). Nothing here ever rewrites the transcript: that file is the model's own memory,
+//!   and the model is invited to rewrite it itself.
 //!
 //! What it does *not* do: launch sessions (that is the console's launcher or the CLI),
 //! hold locks on a session, or decide anything from what it reads. The transcript and
@@ -35,8 +46,15 @@ pub mod session;
 pub mod timeline;
 
 pub use meta::Meta;
-pub use session::{human_inbox_for, send_human, Session, SessionInfo, Task};
+pub use session::{human_inbox_for, send_human, Session, SessionInfo, Task, HOST_PID_FILE};
 pub use timeline::{Event, EventKind, TimelineCache};
+
+/// The subdirectory of a session that holds the model's memory.
+///
+/// The same name the host uses (`MEMORY_DIR` in `crates/host/src/agent_host.rs`). It is the
+/// unit a deployment mounts into the sandbox: `session_memory:/state/sessions/<id>/memory`
+/// on Compose, a `memory` volume on both Pods on K3s (ADR 0009 §5).
+pub const MEMORY_DIR: &str = "memory";
 
 /// The subdirectory of a session that holds the human's write surface.
 pub const HUMAN_DIR: &str = "human";

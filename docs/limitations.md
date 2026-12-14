@@ -1,5 +1,21 @@
 # Honest limitations
 
+What is unsolved is stated here, not implied to be fixed. **Fixed in M0** means the fix and the
+regression that pins it are in the tree (`tests/m0_regressions.sh`, wired into `make check`).
+**Deferred** means a decision not to fix it yet, recorded in an ADR. When a fix is verified, the
+item moves to what it still does not cover; it does not disappear.
+
+The sandbox split ([ADR 0009](adr/0009-execution-sandbox-split.md)) is **provider-based since
+the 2026-12-13 update**. M0's baseline defects have fixes and a regression suite in the tree
+(`tests/m0_regressions.sh`, wired into `make check`), and a thin `SandboxProvider` SPI, an
+OpenSandbox client and the local bubblewrap mode exist. The old in-repo `sandboxd`/UDS backend
+was **removed** with its Compose profile, smoke script and tests: `LIMES_SANDBOX` is
+`local|auto|opensandbox`, and `uds`/`tcp` are startup errors. What does not exist is a run
+against a real provider runtime — no OpenSandbox server has been exercised from this tree, so
+gates G1–G3 are open and the shipped default still runs the model's commands in the agent
+container (`LIMES_SANDBOX=local`, Tier 0) with `LIMES_LOCAL_SANDBOX=none`. Items below that the
+split would close say so, because a plan (and a mock-tested client) is not a property.
+
 - **We pay for async ahead of the capability that needs it.** The shipped CLI runs one root
   session per process, so the async ABI's only real benefit — many instances on one bounded
   thread pool — is not used for concurrent root sessions. The instances that park on that
@@ -13,10 +29,14 @@
   call its support *"very incomplete"* and a handful of edge cases are marked `should_panic`
   in its tests. It is what this runtime is built on now, so that risk is carried: the ABI can
   change under us.
-- **One container, one human task.** `limes` runs one root session; a session tree
-  (sub-agents) lives in that process; several tasks are several containers, never a built-in
-  scheduler. The spend ceiling is the tree's; what stays per process is retries and the
-  log/restart story.
+- **One container, one human task — until a deployment opts into a sandbox.** `limes` runs one
+  root session; a session tree (sub-agents) lives in that process; several tasks are several
+  deployments, never a built-in scheduler. The spend ceiling is the tree's; what stays per
+  process is retries and the log/restart story. [ADR 0009](adr/0009-execution-sandbox-split.md)
+  amends the unit to "one task, one session tree, one execution boundary": the agent
+  container/Pod plus an optional sandbox container, Pod or provider sandbox. That is still a
+  target the default does not use — today it is one container, with `local`/`none`; the
+  provider and bwrap forms are opt-in and unproven on a real runtime.
 - **Process ownership is enforced, and that changes one workflow.** The host declares itself
   a child subreaper and sweeps after every command: anything that reports the host as its
   parent but belongs to no command is killed and reaped. So a `setsid` escapee no longer
@@ -32,8 +52,30 @@
   unmapped there); file ownership is unchanged. A host that forbids nested namespaces (some
   Kubernetes policies, older kernels) degrades to the shared namespace and `limes doctor`
   says so. What this does **not** separate is the filesystem (same uid, same session
-  directory) and the network; those still need a second sandbox, which ADR 0004 has the
-  numbers for.
+  directory) and the network; those still need a second sandbox —
+  [ADR 0004](adr/0004-execution-boundary.md) has the cost of the split, and
+  [ADR 0009](adr/0009-execution-sandbox-split.md) is the decision to do it (provider-based;
+  gates G1–G3 open, so no deployment has passed it yet).
+- **The local bwrap mode is defense in depth, not a boundary.** `LIMES_LOCAL_SANDBOX=none`
+  (the default, kept so an existing run behaves as before) wraps commands the old way;
+  `auto` (recommended) uses bubblewrap when it probes usable and otherwise degrades to the
+  old wrapper instead of failing; `bwrap` asks for it explicitly. When active, each command
+  gets a minimal mount view — the toolchain read-only, the workdir and `<session>/memory`
+  writable, the session root, `meta.json`, `exec.jsonl` and the human's directory not
+  mounted — so a command can no longer read the session's metadata or rewrite its record.
+  What it does **not** do: it is still a process on the same kernel (a kernel bug is shared,
+  and there is no seccomp filter and no cgroup CPU/memory/PID limit — `bwrap` has none, and
+  `nsjail` is not shipped), and the network is either shared or gone.
+  `LIMES_LOCAL_SANDBOX_NET=share` (the default) keeps the host network namespace, so egress
+  works *and* the gateway on loopback stays reachable from a command; `isolate` creates a
+  namespace with only `lo`, which cuts egress and the gateway together — bwrap alone cannot
+  keep one and drop the other without an egress proxy, which is out of scope. Nested
+  user namespaces and a `--unshare-pid` proc mount are often denied inside a container: the
+  host probes them, omits what fails, and `limes doctor` reports what is actually in force
+  instead of pretending the namespace exists. `LIMES_BWRAP` names the binary (the agent image
+  installs Alpine's `bubblewrap`, about 72 KB; no nsjail), and each unsupported shape is a PoC
+  for the target platform. Production isolation remains the remote sandbox/provider boundary
+  ([ADR 0009](adr/0009-execution-sandbox-split.md)).
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` inside a command has no owner, so
   the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
   work running, with a handle, a log and a deadline — but it means a model that backgrounds
@@ -60,6 +102,76 @@
   mounted at `/human:ro`). What remains: a deployment that starts the runtime by hand with no
   `LIMES_HUMAN_DIR` falls back to the session directory, where the model can write — the
   binary alone cannot tell a careful deployment from a careless one.
+
+- **A burst of human messages could lose lines.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* Before M0, the host
+  advanced its read offset past every complete line in `inbox.jsonl` while `control.recv`
+  returned only the first, so the others were consumed and never shown: one person typing
+  three lines before a turn could lose two. The M0 fix consumes exactly one line per delivery
+  and keeps the rest; the regression seeds three lines and requires all three, in order.
+- **A `done` on the last turn could discard the message it was answering.** *Fixed in M0; regression: `tests/m0_regressions.sh`.*
+  When a human message was waiting at `done`, the loop took one more turn to answer it; with
+  the turn budget already spent, that "one more turn" exited the loop and the run ended with
+  `stopped after N turns`, losing the message and the summary. The M0 fix persists the message
+  and returns the summary when no turn remains.
+- **A background edit could be overwritten by the turn it raced.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* The
+  transcript was adopted at the top of a turn and after a command, but not after
+  `llm.complete` returned, so an edit a background task made while the model call was in
+  flight was overwritten by the next persist. The M0 fix adopts again after the model call,
+  before every persist that follows it. The file still wins; that is the contract.
+- **`stop` was a file a command could forge.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* `limes stop` wrote
+  `<session>/stop` and the run polled it; a command ran as the same uid in the same session
+  directory, so it could write the same file and the host could not tell a model's stop from
+  a person's. The M0 fix is a host-owned signal path (`host.pid` + `SIGUSR1`); writing a `stop`
+  file must stop nothing, and `limes stop` must still stop a running command. ADR 0009 removes
+  the writable path entirely once the session directory leaves the sandbox.
+- **A command inherited too much of the deployment's environment.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* The
+  credential and the inbox were stripped, but `LIMES_LLM_PROXY`, `LIMES_API_BASE`,
+  `LIMES_MODEL`, `LIMES_HOME` and `LIMES_AGENT_COMPONENT` were not, so a command could start a
+  second `limes` session against the same endpoint — outside the tree budget — and point at
+  the component. The M0 fix strips them. It is a mitigation: the binary is still in the image
+  and the filesystem is still shared, so a command that knows an absolute path can still try.
+  The structural fix is ADR 0009's separate image and network namespace, not an environment
+  list.
+- **Command output was uncapped and `stopped_early` was hardcoded.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* Before
+  M0, output was read to the end and placed in the reply (and the transcript), and exec results
+  reported `stopped_early: false` regardless of what happened, so a hostile or careless command
+  could swamp a session and nothing said it was cut. The M0 fix caps output (default 1 MiB,
+  configurable), marks the cut in the text, and reports truncation truthfully.
+- **Four sub-agents were four serial runs.** *Fixed in M0; regression: `tests/m0_regressions.sh`.* `MAX_SUBAGENTS` was queue depth:
+  one driver thread awaited each sub-agent before starting the next. The M0 fix gives each
+  queued job its own worker thread, bounded by the existing caps, so four 1 s sub-agents take
+  about a second and a sub-agent waiting on the sandbox does not block its siblings.
+
+- **The OpenSandbox provider is a client, and only a mock has ever answered it.**
+  `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is
+  set and otherwise stays `local`) creates one sandbox per session tree through an OpenSandbox
+  lifecycle server, executes through the injected `execd` (foreground SSE, `stop_on` via
+  `interrupt`, `execute-many`, background commands with a log cursor), and deletes the sandbox
+  on session end; a configured but unreachable provider fails the run instead of silently
+  falling back. What is still missing or unproven:
+  - **No real server has run.** Conformance is against an in-test mock; gates G1 (single host:
+    create/exec/files/volumes/network) and G3 (K3s + agent-sandbox + gVisor/Kata + PVC) are
+    open. A deployment must pin the server/execd image versions, set `OPENSANDBOX_*`, and run
+    `scripts/opensandbox-poc.sh` plus `deploy/opensandbox/` on the target first. The lifecycle
+    server is an extra control plane (FastAPI + SQLite + an API key): if it is down no new
+    sandbox can be created, though `execd` in a running sandbox keeps executing.
+  - **PVC/named-volume mode is written but unproven.** The client builds `pvc` volume requests
+    (`OPENSANDBOX_WORKDIR_PVC` / `OPENSANDBOX_MEMORY_PVC` + `_SUBPATH`, legacy host paths still
+    supported, `createIfNotExists=false` by owner default) and `deploy/opensandbox/` mounts the
+    claims, but no real server or cluster has accepted one: until G1/G3 pass, treat workspace
+    and `memory/` sharing as configuration that still needs its PoC.
+  - **No task-log path contract.** A background command's output lives in `execd`; `Task.at`
+    is an execd URL (`.../command/<id>/logs`), not a path a command can `cat`, and the WIT has
+    no log-read call — the client's `task_logs` is host-side and not exposed to the model. So
+    `tasks.spawn` gives a handle and a state, not readable output, in this mode. Phase A.
+  - **Secure runtime is pass-through, not proof.** `OPENSANDBOX_SECURE_RUNTIME` is forwarded
+    to the create request, and capability `isolation` is only what the operator named; whether
+    a server accepts a per-sandbox gVisor/Kata override is unverified. Tier 3 remains G3, and
+    a deployment must not infer it from a Kubernetes runtime alone.
+  - **The profiles are static templates.** `deploy/opensandbox/` was validated syntactically,
+    not run; rootless podman uid mapping (same-path host binds) and Kiri/Docker API
+    compatibility need the target-machine PoC. The OpenSandbox Compose profile shares a host
+    root at the same absolute path and needs that path writable by uid 1000.
 
 - **A disposable workspace is the default only where the console starts the session.** `run --ephemeral` copies
   the tree in and returns a diff, so `rm -rf` costs the copy. But the *source* is still mounted
@@ -96,6 +208,16 @@
   added in two places and both suites have to pass. Folding them would mean the host depending
   on the reader it feeds — worth doing only if the format grows.
 
+- **The transcript has two names, and the old one is a symlink.** It lives in
+  `<session>/memory/transcript.json` (the directory a deployment mounts into the sandbox), and
+  `<session>/transcript.json` is a relative symlink the host writes at run start so an older
+  reader or a person's `cat` still finds it. A session directory copied *without* preserving
+  symlinks (some archive tools unpack a link as a regular file) leaves both names as regular
+  files; the next run keeps `memory/` — the copy `$LIMES_TRANSCRIPT` and `memory.write` name —
+  and a differing old copy is preserved as `transcript.json.pre-memory` rather than deleted
+  (an identical one is simply dropped). Nothing reads that backup: it exists for a person to
+  recover from, not for display.
+
 - **The exec record is the host's word, not a proof against the model.** Every command the host
   starts is written to `<session>/exec.jsonl` as a hash-chained line, so a person can see what
   ran instead of what the model says it ran, and an edit breaks the chain where it happened.
@@ -103,7 +225,11 @@
   there), and the host and the model's commands share one container and one uid: a model that
   deliberately rewrites the record can. It catches accidents and after-the-fact edits; it is
   not accountability against a hostile model. That needs the executor outside the sandbox —
-  [ADR 0004](adr/0004-execution-boundary.md)'s second boundary, with its four triggers.
+  [ADR 0004](adr/0004-execution-boundary.md)'s second boundary, now decided as
+  [ADR 0009](adr/0009-execution-sandbox-split.md) and implemented by the provider client.
+  Once a deployment runs a provider with the session directory unmounted (gate G1/G3), a model
+  command loses write access to the record. The record is still the host's word about what it
+  ran, not proof that a command did only that.
 
 - **The audit chain proves the ledger was not edited after the fact, and nothing more.** Each
   line carries `prev`/`hash`, so a changed digit or a deleted line is reported where it
@@ -118,7 +244,22 @@
   runtime needs a per-command namespace we cannot create or a microVM platform that provides
   one. On Kubernetes the opt-in first step is `deploy/networkpolicy.yaml`, a Pod-level step a
   person applies; the enforcement is the CNI's (`kind`'s default does not enforce one) and it
-  is untested on a cluster that enforces one.
+  is untested on a cluster that enforces one. [ADR 0009](adr/0009-execution-sandbox-split.md)
+  decides this stays **open by default** even after the split: only the credential was the
+  leak, a separated sandbox cannot reach the gateway structurally, and a deny-all tier would
+  break package installs, fetching and networked MCP. A deployment that needs egress control
+  gets it from its own CNI/network policy; the runtime does not pretend to provide one.
+- **Networked MCP breaks once the sandbox is separated — deferred until the broker.** *Deferred
+  (M4).* Today `limes-mcp call` reaches the gateway's `/mcp/...` route because the command
+  shares the agent's network namespace. After ADR 0009 that route is structurally gone, so MCP
+  needs a broker in the agent container (or a service of its own) with its own authorization
+  and metering. Until that lands, a sandboxed deployment has no networked MCP — a documented
+  regression, not a silent one.
+- **KubeSolo and Swarm are not supported deployment targets.** *Deferred, not planned.*
+  [ADR 0009](adr/0009-execution-sandbox-split.md) §8 records why: KubeSolo's default CNI does
+  not enforce NetworkPolicy, it has no scheduler and no RuntimeClass, and Swarm gives no Pod,
+  no NetworkPolicy and no RuntimeClass for more engineering than Compose. Multi-host is K3s.
+  A deployment that needs either reopens the question with its constraints.
 - **The gateway is a loopback HTTP server, and it does not authenticate the caller.** It
   shares the agent's network namespace, and that namespace includes the model's commands, so
   a command can `POST 127.0.0.1:18990/v1/chat/completions` directly: the call is forwarded,
@@ -128,7 +269,11 @@
   An authenticated channel is hard when the host and the commands
   share one uid — a token a command can read is not a secret
   ([ADR 0003](adr/0003-isolation-gateway.md)) — so a gateway-side spend ceiling is the cheap
-  backstop, and it is on the [roadmap](roadmap.md).
+  backstop, and it is on the [roadmap](roadmap.md). **Deferred after the split:**
+  [ADR 0009](adr/0009-execution-sandbox-split.md) §9 keeps this out of scope. A command can no
+  longer reach the loopback at all, so the unauthenticated caller left is the agent container;
+  a compromised agent container can still spend outside the tree ceiling, and concurrent
+  in-flight calls can overshoot it by at most the in-flight count × one call.
 - **The credential gateway is not in the action path, and must stay that way.** It was
   rejected as a place to enforce command policy: that would put a decider between the model
   and its machine, which is the one thing this design refuses to do.

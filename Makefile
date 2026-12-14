@@ -37,7 +37,7 @@ PLAN_WASM := _build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
 
-.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update console-image
+.PHONY: all kernel bindings test check check-imports clean image host host-musl host-run host-test host-agent smoke-model ui ui-check session-test gateway gateway-test run-hardened moon-check moon-test moon-fmt moon-fmt-check moon-info moon-info-check moon-info-update console-image image-sandbox
 
 all: kernel
 
@@ -131,6 +131,14 @@ moon-info-check:
 # The suites inside `check` verify each other's files with each other's binaries: the exec
 # record with `limes-audit`, the MCP bridge through the gateway. So the check target builds
 # them, instead of hoping an earlier step did.
+# The execution sandbox daemon (M1-B): a small UDS ndjson server, no wasmtime.
+# The provider toolchain image (OpenSandbox sandbox): bash/coreutils, no sandboxd,
+# no limes, no key. OpenSandbox injects execd and supplies the entrypoint.
+image-sandbox:
+	$(PODMAN) build \
+		-f deploy/container/Containerfile.sandbox \
+		-t $${LIMES_SANDBOX_IMAGE:-limes-sandbox:dev} .
+
 check: kernel gateway audit mcp
 	@if [ ! -x target/release/limes ]; then echo "(no host build: run make host first)" >&2; exit 1; fi
 	# The MoonBit toolchain first: a broken workspace should be the first failure the loop
@@ -141,6 +149,7 @@ check: kernel gateway audit mcp
 	@$(MAKE) --no-print-directory moon-info-check
 	@sh tests/run_tests.sh
 	@sh tests/host_tests.sh
+	@sh tests/m0_regressions.sh
 	@sh tests/cli_tests.sh
 	@sh tests/http_tests.sh
 	@sh tests/llm_tests.sh
@@ -148,6 +157,7 @@ check: kernel gateway audit mcp
 	@sh tests/skills_tests.sh
 	@sh tests/gateway_tests.sh
 	@sh tests/deploy_tests.sh
+	@sh tests/local_sandbox_tests.sh
 	@sh tests/hygiene_tests.sh
 	# The host's own unit tests (exec record, workspace, sessions). They were reachable only
 	# by hand before, which is the same as not having them.
@@ -261,6 +271,7 @@ host-test: kernel host
 	@sh tests/cli_tests.sh
 	@sh tests/llm_tests.sh
 	cargo test --release -p limes --test concurrency
+	cargo test --release -p limes --test provider_conformance
 
 # The credential gateway: it holds the provider key so the sandbox does not have to.
 # Written in MoonBit as the module `gateway/` (`preferred_target = "native"`) and linked

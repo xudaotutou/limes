@@ -49,15 +49,16 @@ pub fn dispatch(args: &[String]) -> Result<()> {
         "step" => {
             let rest = &args[1..];
             if rest.len() < 4 {
-                return Err(anyhow!("kernel step <turn> <ctx-tokens> <ctx-limit> <reply>"));
+                return Err(anyhow!(
+                    "kernel step <turn> <ctx-tokens> <ctx-limit> <reply>"
+                ));
             }
             let turn: u32 = rest[0].parse()?;
             let ctx: u32 = rest[1].parse()?;
             let limit: u32 = rest[2].parse()?;
             let reply = rest[3..].join(" ");
-            let out = call(|store, api| {
-                api.call_step(store, turn, ctx, limit, &reply).map_err(err)
-            })?;
+            let out =
+                call(|store, api| api.call_step(store, turn, ctx, limit, &reply).map_err(err))?;
             println!("{out}");
             Ok(())
         }
@@ -71,8 +72,8 @@ fn call<T>(
     let mut config = Config::new();
     config.wasm_component_model(true);
     let engine = Engine::new(&config).map_err(err)?;
-    let component =
-        Component::from_file(&engine, fixture_path()).map_err(|e| anyhow!("loading the kernel fixture: {e}"))?;
+    let component = Component::from_file(&engine, fixture_path())
+        .map_err(|e| anyhow!("loading the kernel fixture: {e}"))?;
     let linker: Linker<()> = Linker::new(&engine);
     let mut store = Store::new(&engine, ());
     let world = bindings::LimesKernel::instantiate(&mut store, &component, &linker)

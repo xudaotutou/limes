@@ -42,8 +42,7 @@ pub fn index_path(session_dir: &Path) -> PathBuf {
 /// a half-mounted volume must cost no session. A directory that cannot be scanned at all is
 /// the only `Err`, so the caller can decide not to publish a misleading empty index.
 pub fn discover(dir: &Path) -> Result<Vec<Skill>, String> {
-    let entries =
-        fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
@@ -254,7 +253,8 @@ mod tests {
 
     #[test]
     fn frontmatter_accepts_a_folded_description() {
-        let front = frontmatter("---\nname: x\ndescription: >-\n  first line\n  second line\n---\n");
+        let front =
+            frontmatter("---\nname: x\ndescription: >-\n  first line\n  second line\n---\n");
         assert_eq!(front.description.as_deref(), Some("first line second line"));
     }
 
