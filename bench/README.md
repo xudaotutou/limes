@@ -47,3 +47,22 @@ python3 bench/report.py bench/results.jsonl > bench/REPORT.md
 
 Everything runs on one machine, offline except for the model endpoint. The model is stated in
 the report; results are about the harness, not the model's absolute capability.
+
+## Harness arms: fixed loop vs model choice
+
+`bench/harness-arms.sh` measures whether a loop the model chooses beats a fixed one:
+
+- **minimal**, **plan**, **code**, **verify**, **research** — each profile as the root loop;
+- **chosen** — minimal root, sub-agents enabled, every available profile offered; the model
+  may hand over the whole task and wait. `meta.json` / `tasks/index.jsonl` record the choice.
+
+It needs a real endpoint (the thing under test is the model's choice). Without
+`LIMES_API_KEY`/`LIMES_MODEL` it prints a skip and exits 0, so `make check` never needs a key.
+
+```sh
+LIMES_API_KEY=... LIMES_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
+BENCH_TASKS="bugfix fizzbuzz" BENCH_ROUNDS=3 BENCH_ARMS="minimal code verify chosen" bench/harness-arms.sh
+```
+
+A profile ships as a recommended root only if its arm beats `minimal` on success, or matches
+it at lower cost, at a pre-registered bar. A component in the tree is not a gate pass.
