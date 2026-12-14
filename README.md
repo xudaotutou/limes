@@ -124,7 +124,8 @@ with no WASI: `code` (CodeAct: act by writing and running code), `verify` (draft
 real commands and tests, revise), `research` (scope, gather, read, synthesise, cite) and
 `code-moonbit` (CodeAct for this repository's own MoonBit code). The components are in the
 `limes:dev` image under `/opt/limes/`; a run opts in by naming them (the toolchain for
-`code`/`verify`/`code-moonbit` is a deployment concern, not part of the component):
+`code`/`verify` is a deployment concern; `code-moonbit` checks for `moon` and installs the
+official toolchain at runtime, so that too can fail offline):
 
 ```bash
 export LIMES_HARNESSES="code=/opt/limes/limes-harness-code.component.wasm,\

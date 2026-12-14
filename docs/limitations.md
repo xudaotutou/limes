@@ -208,10 +208,13 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   `code`, `verify`, `research` and `code-moonbit` exist as components over the same loop and
   the same five imports, are built by `make kernel`, and pass the import audit, but they are
   opt-in experiments, not defaults.
-  - **`code`, `verify` and `code-moonbit` need a toolchain image.** A harness is policy over the same five
+  - **`code` and `verify` need a toolchain image; `code-moonbit` installs at runtime.** A harness is policy over the same five
     imports; it cannot install a compiler or a test runner, and `limes:dev` ships bash and
     coreutils rather than a toolchain. Those loops need a deployment image this repository does
-    not ship, and a workspace writable where the toolchain expects it.
+    not ship, and a workspace writable where the toolchain expects it. `code-moonbit` instead
+    checks for `moon` and installs the official toolchain into the session's writable area;
+    that install can fail offline or under a restrictive egress policy, and it is not
+    persisted across a container restart.
   - **`research` has no typed embeddings.** There is no `memory.search` or retrieval import,
     and the model has no embedding call through the gateway; the loop reads files and pages
     with ordinary commands and MCP, which is not the capability the name promises.
