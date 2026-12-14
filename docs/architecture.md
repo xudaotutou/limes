@@ -458,8 +458,10 @@ The four profile loops are components over the same shared loop and the same fiv
 - `code-moonbit`: CodeAct for this repository's own MoonBit; edit `.mbt`, run `moon check` /
   `moon test` / `moon build`, inspect, iterate. It needs a MoonBit toolchain in the image.
 
-`code`, `verify` and `code-moonbit` need a toolchain-carrying image and a workspace the
-toolchain can write; `limes:dev` ships the components but not the toolchains. `research` has
+`code` and `verify` need a toolchain-carrying image and a workspace the toolchain can write;
+`code-moonbit` checks for `moon` and, if missing, installs the official toolchain into the
+session's writable area at runtime, so it also fails cleanly when offline. `limes:dev` ships
+the components but not the toolchains. `research` has
 no typed embedding or retrieval import: discovery
 is ordinary commands and MCP. The selector component that would choose a loop for a model that
 declines is still a fallback, not implemented, and consensus is not implemented either. None of

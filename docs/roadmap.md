@@ -236,8 +236,9 @@ are implemented as experimental, opt-in code; the selector and consensus are the
    `limes:dev` image carries all four and a run names them with `LIMES_HARNESSES`. `code`
    acts by writing and running code, `verify` drafts and checks with real commands and tests,
    `research` scopes, gathers, reads and cites, and `code-moonbit` edits and checks MoonBit.
-   `code`, `verify` and `code-moonbit` still need a toolchain-carrying image and a writable
-   workspace; `research` still has no typed embedding or retrieval import. None has passed
+   `code` and `verify` still need a toolchain-carrying image and a writable workspace;
+   `code-moonbit` checks for `moon` and installs the official toolchain at runtime, so it
+   fails cleanly offline; `research` still has no typed embedding or retrieval import. None has passed
    the bench gate.
 
 **Next.**
