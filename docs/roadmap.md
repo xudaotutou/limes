@@ -217,6 +217,43 @@ runtime-side features follow them.
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
 
+## Loops: implemented and next
+
+The work here is loops, not a new runtime. Whole-task delegation and three profile harnesses
+are implemented as experimental, opt-in code; the selector and consensus are the next designs.
+
+**Implemented (experimental).**
+
+1. **Delegate the root task.** With sub-agents enabled and more than one loop offered,
+   `minimal`'s prompt tells the model it may hand the whole task to another offered loop —
+   spawn an agent task with the entire task as its spec, wait, and return the child's summary.
+   The human's set is unchanged, the host still routes nothing, and `--allow-subagents` still
+   gates the second model loop. The root stays on its launch component and its record still
+   says `minimal`; the child's record carries the chosen harness. Nothing is hot-swapped.
+   [ADR 0008](adr/0008-harness-selection.md) records the decision and its boundary.
+2. **`code`, `verify` and `research` profiles.** Three components over the same shared loop
+   and the same five imports, no WASI, built by `make kernel` and loaded only when
+   `LIMES_HARNESSES` names them; the `limes:dev` image does not carry them. `code` acts by
+   writing and running code, `verify` drafts and checks with real commands and tests, and
+   `research` scopes, gathers, reads and cites. `code` and `verify` still need a
+   toolchain-carrying image and a writable workspace; `research` still has no typed embedding
+   or retrieval import. None has passed the bench gate.
+
+**Next.**
+
+3. **The selector.** A loop that chooses a loop when the model declines is a fallback, not the
+   mechanism. It is not implemented, and it is conditional on the model declining often enough
+   that a fallback pays for its own loop.
+4. **Consensus.** Two loops agreeing means two model loops per turn; it is deferred until the
+   single-loop arms show a gap that agreement closes, which no measurement shows today.
+
+**The bench gate.** No new loop ships on a design argument. It enters as its own arm in
+`bench/harness-arms.sh`, over the same tasks and model, and ships only if it beats `minimal` on
+success, or matches it at lower cost, at the pre-registered bar for that task set; otherwise it
+stays a branch and [limitations](limitations.md) says so. Having code in the tree is not
+passing the gate: `code`, `verify` and `research` remain opt-in experiments until their arms
+run, and the selector is conditional on the same measurement.
+
 ## Deliberately not built
 
 - **An approval step inside the loop.** It would make the harness decide, which is the one thing

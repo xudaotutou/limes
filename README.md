@@ -7,7 +7,7 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **863** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
+| checks | **894** offline shell checks, **302** Rust tests and **159** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` builds and pushes the image on a `v*` tag |
 | image | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + both harness components (200 KB and 201 KB); the image is built by `release.yml` on a `v*` tag; v0.16.0's image stays under the pre-rename GHCR package (see [the rename](docs/rename.md)) |
 | licence | Apache-2.0 |
@@ -19,7 +19,7 @@ Limes turns that into an architecture:
 
 - the agent loop, its memory policy and its time budget live **inside a MoonBit component**;
 - the loop exists **once**, as a library (`kernel/loop/`); a **harness** is a thin component that
-  gives it a policy, and which harness approaches a subtask is the **model's** decision at
+  gives it a policy, and which harness runs a task or subtask is the **model's** decision at
   delegation time — the runtime fixes only the boundary it may choose within;
 - a small Rust host supplies only what a component cannot have — a process, a disk, a socket —
   and decides nothing about the task, including which loop runs;
@@ -100,8 +100,9 @@ export LIMES_HARNESSES="plan=$PWD/build/components/limes-harness-plan.component.
 - **The choice is evidence.** The session record carries `harness` and the component's digest,
   `log/tasks/index.jsonl` records which harness ran each subtask, `limes doctor` lists the set,
   and the console shows the loop on the session and on every delegated subtask.
-- **The root's loop is still the operator's.** `limes run` starts one root session with one
-  component; delegation is where the model takes over.
+- **The root's loop is still the operator's.** `limes run` starts one root session on one
+  component. With sub-agents enabled and another loop offered, the model may hand the whole
+  task to that loop — a spawn, not a switch — so the root's record still says `minimal`.
 - **The contract has a version, and the harness set follows it.** The five imports are `work`,
   `control`, `memory`, `llm` and `state` (`limes:agent@0.2.0`); a harness component built for
   the previous seven-import world (`0.1.0`) must be rebuilt before this host can load it.
@@ -110,6 +111,32 @@ It is not a plugin market and not a hot swap: the set is files the operator name
 running session never changes loop, and a second harness is not yet pinned by its own digest —
 only recorded. [ADR 0008](docs/adr/0008-harness-selection.md) argues the decision and lists the
 revisit triggers.
+
+**Implemented, experimental (opt-in).** Two capabilities now have code behind them, and neither
+is a new component or a host route. First, whole-task delegation reaches the root: with
+`--allow-subagents` and at least two loops offered, `minimal`'s prompt tells the model it may
+spawn an agent task naming another loop with the *entire* task as its spec, wait for it, and
+return the child's summary. The root still runs the launch component (`meta.json` says
+`minimal`), the child's record carries the harness it ran, and nothing is hot-swapped. Second,
+three profile loops exist as components over the same shared loop and the same five imports,
+with no WASI: `code` (CodeAct: act by writing and running code), `verify` (draft, verify with
+real commands and tests, revise) and `research` (scope, gather, read, synthesise, cite). They
+are not in the `limes:dev` image; a run opts in by naming them:
+
+```bash
+export LIMES_HARNESSES="code=$PWD/build/components/limes-harness-code.component.wasm,\
+verify=$PWD/build/components/limes-harness-verify.component.wasm,\
+research=$PWD/build/components/limes-harness-research.component.wasm"
+```
+
+`code` and `verify` need a toolchain-carrying image and a writable workspace this repository
+does not ship (the sandbox image has bash and coreutils, not a compiler); `research` has no
+typed embedding or retrieval import, so it reads and cites with ordinary commands and MCP.
+None of the three has passed the bench gate.
+
+**Next, and not implemented.** The selector — a loop that chooses a loop when the model
+declines — and consensus between two loops are still designs, not code. [Roadmap](docs/roadmap.md)
+has the order and the bench gate; [limitations](docs/limitations.md) has what is missing.
 
 ## Three ways in
 
@@ -195,7 +222,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 863 shell checks, 302 Rust tests and 159 MoonBit tests, no key, no network, no container (~1 min)
+make check                                   # 894 shell checks, 302 Rust tests and 159 MoonBit tests, no key, no network, no container (~1 min)
 make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
 ```
 
@@ -220,9 +247,10 @@ A short list; each line names the document that argues it.
 **The runtime**
 
 - **One loop, loadable harnesses** — the loop is a MoonBit component (`kernel/loop/`), and a
-  harness is a policy component over it (`minimal`, `plan`). The model must name a harness when
-  it delegates; every harness has the same five imports and no WASI, so the choice cannot buy a
-  capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
+  harness is a policy component over it (`minimal`, `plan`, and the experimental `code`,
+  `verify` and `research`). The model names a harness when it delegates, and it may hand over
+  the whole task; every harness has the same five imports and no WASI, so the choice cannot buy
+  a capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
 - **A spend ceiling per tree** — every agent under a session charges one counter, so a
   sub-agent cannot spend what its parent already used, and the meter reports the tree's spend.
 - **Async WIT + owned processes** — `execute`, `spawn`, `complete` and `recv` are `async func` on one tokio
@@ -263,7 +291,7 @@ A short list; each line names the document that argues it.
 - **Deployment manifests and an image** — Compose and a Kubernetes Pod over the same pair of
   containers, plus the experimental OpenSandbox provider profiles; the image ships both
   components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 863 offline shell checks, 302 Rust tests and 159 MoonBit tests in `make check`, a
+- **Measured, not asserted** — 894 offline shell checks, 302 Rust tests and 159 MoonBit tests in `make check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -289,7 +317,7 @@ A short list; each line names the document that argues it.
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the crate every reader uses: layout, timeline, the human channel |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 863 checks cover |
+| [Verification](docs/verification.md) | exactly what the 894 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

@@ -200,6 +200,27 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   carries the digest that actually ran, so a wrong harness is at least visible afterwards. And the claim
   that model-chosen harnesses beat a fixed one is **not measured yet**: the machinery, the
   two loops and the three-arm runner (`bench/harness-arms.sh`) exist, the numbers do not.
+- **The loop choice reaches the root only as a prompt, the new profiles are experimental, and
+  the selector is not built.** Whole-task delegation is a capability notice in `minimal`'s
+  prompt, not a new component, import, host route or root loop: it needs `--allow-subagents`
+  and at least one other offered loop, the root keeps its launch component (its `meta.json`
+  still records `minimal`), and the child records the harness it ran. Nothing is hot-swapped.
+  `code`, `verify` and `research` exist as components over the same loop and the same five
+  imports, are built by `make kernel`, and pass the import audit, but they are opt-in
+  experiments, not defaults.
+  - **`code` and `verify` need a toolchain image.** A harness is policy over the same five
+    imports; it cannot install a compiler or a test runner, and `limes:dev` ships bash and
+    coreutils rather than a toolchain. Those loops need a deployment image this repository does
+    not ship, and a workspace writable where the toolchain expects it.
+  - **`research` has no typed embeddings.** There is no `memory.search` or retrieval import,
+    and the model has no embedding call through the gateway; the loop reads files and pages
+    with ordinary commands and MCP, which is not the capability the name promises.
+  - **The selector and consensus are not implemented.** A component that chooses a loop when
+    the model declines is a fallback, not the mechanism, and it depends on the model declining
+    often enough to matter. Consensus would run two loops over one task, doubling model spend
+    and charging the tree budget twice, and no measurement shows the agreement is worth it.
+  - **None of the three profiles has passed the bench gate.** The machinery exists; the
+    numbers that would justify calling them an improvement do not.
 - **`make bindings` output ordering is not stable.** wit-bindgen emits the same code in a
   different order between runs, so regenerating churns `kernel/gen*` and `kernel/interface/`
   with reorder-only diffs. Validate the component afterwards; do not read a reorder as a
