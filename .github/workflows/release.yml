@@ -66,6 +66,10 @@ jobs:
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      # The UI's pre-1.0 registry deps must resolve before `make check` runs `moon-check`.
+      - name: Refresh the UI registry index
+        run: ( cd ui && moon update )
+
       - name: Build the component, the host and the gateway
         # Every binary the image COPYs, not just the two that existed first: `make image`
         # depends on all of them, and a missing musl artifact is a build failure at COPY time.
