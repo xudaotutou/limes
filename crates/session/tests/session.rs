@@ -350,9 +350,11 @@ fn send_human_follows_limes_human_dir_like_the_host_does() {
     }
 }
 
-/// A stand-in host process: `/bin/sleep` copied under the name `limes`, so the crate's
+/// A stand-in host process: `/bin/sleep` with argv[0] set to `limes`, so the crate's
 /// `/proc/<pid>/cmdline` check accepts it as a limes process. SIGUSR1's default action
-/// terminates it, so the child dying is proof the signal was delivered.
+/// terminates it, so the child dying is proof the signal was delivered. Setting argv[0]
+/// avoids copying `/bin/sleep`, which on Ubuntu 24.04 is a coreutils multicall link: a
+/// copy invoked as `limes` would print `coreutils: unknown program 'limes'` and exit.
 #[cfg(unix)]
 struct DummyHost {
     child: std::process::Child,
@@ -360,12 +362,10 @@ struct DummyHost {
 
 #[cfg(unix)]
 impl DummyHost {
-    fn spawn(fixture: &Fixture) -> Self {
-        let dir = fixture.home().join("dummy-host");
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("limes");
-        std::fs::copy("/bin/sleep", &exe).expect("copy /bin/sleep to a process named limes");
-        let child = std::process::Command::new(&exe)
+    fn spawn(_fixture: &Fixture) -> Self {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sleep")
+            .arg0("limes")
             .arg("60")
             .spawn()
             .expect("spawn the dummy limes host");
