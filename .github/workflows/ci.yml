@@ -67,14 +67,14 @@ jobs:
       - name: Check the gateway source
         run: cd gateway && moon check --deny-warn
 
-      - name: Type-check the MoonBit workspace
-        run: make moon-check
-
-      # The UI is a separate js-target module, so its registry index has to be warm before
-      # `make moon-test` can resolve its pre-1.0 dependencies on a fresh runner. A step of
-      # its own keeps the network failure separate from a test failure.
+      # The UI is a separate js-target module with pre-1.0 registry deps. `make moon-check`
+      # includes the UI, so the index has to be warm first; a fresh runner otherwise fails
+      # with "module was not found in the registry".
       - name: Refresh the UI registry index
         run: ( cd ui && moon update )
+
+      - name: Type-check the MoonBit workspace
+        run: make moon-check
 
       - name: Run the MoonBit tests
         run: make moon-test
