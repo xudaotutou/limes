@@ -1,0 +1,12 @@
+# Keep the SHA-pinned workflow actions current. Dependabot opens one grouped PR for the
+# workflow dependencies; the SHA and the trailing version comment move together.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      github-actions:
+        patterns: ["*"]
