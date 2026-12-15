@@ -64,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::auth::Identity;
-use crate::config::{LauncherBackend, LAUNCHER_VAR};
+use crate::config::{LauncherBackend, LAUNCHER_HUMAN_PVC_VAR, LAUNCHER_VAR};
 use crate::console_audit::{ACTION_LAUNCH, ACTION_MESSAGE, ACTION_STOP};
 use crate::ids::validate_session_id;
 use crate::launcher::{
@@ -101,6 +101,26 @@ pub struct SessionRow {
     pub owner: Option<String>,
 }
 
+/// What the caller may do to a session from this console, derived from the launch record and
+/// this console's configuration — never from anything the model can write.
+///
+/// Always present on `GET /api/sessions/{id}` so the UI can disable actions without guessing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Capabilities {
+    /// Whether `POST /api/sessions/{id}/messages` is available. A Kubernetes Pod needs a
+    /// shared human claim recorded at launch that still equals the console's configured
+    /// `LIMES_LAUNCHER_HUMAN_PVC`, and must not be marked stopped; the local/CLI file channel
+    /// is always writable.
+    pub send_message: bool,
+    /// Whether `POST /api/sessions/{id}/stop` (the soft stop) can work: the host's lock says
+    /// the session is running, its local session directory exists, and the backend is not
+    /// `k8s` (a Pod's host process is in its own PID namespace, unreachable from here).
+    pub stop_command: bool,
+    /// Whether `DELETE /api/sessions/{id}` is available: this console launched the session,
+    /// it is not marked stopped, and this deployment has a launcher configured.
+    pub stop_session: bool,
+}
+
 /// `GET /api/sessions` — every session the caller may see, newest first.
 ///
 /// The rows are the sessions that have a `meta.json` (`limes_session::Session::list`) plus —
@@ -130,11 +150,16 @@ pub async fn list_sessions(
         if !may_see(&identity, owner.as_deref()) {
             continue;
         }
+        let status = if info.meta.status == "running" && !info.running {
+            "stopped".to_string()
+        } else {
+            info.meta.status.clone()
+        };
         rows.push((
             started_sort_seconds(&info.meta.started),
             SessionRow {
                 session: id,
-                status: info.meta.status.clone(),
+                status,
                 turns: info.meta.turns,
                 cost_usd: info.meta.cost_usd,
                 task: info.meta.task.clone(),
@@ -217,6 +242,11 @@ pub struct SessionDetail {
     pub running: bool,
     /// The authenticated owner from the launch record; `null` when there is none.
     pub owner: Option<String>,
+    /// The backend recorded when this console launched the session (`local` or `k8s`), or
+    /// `null` for a session the console did not launch (the CLI, another console).
+    pub backend: Option<String>,
+    /// What this console may currently do to the session; always present.
+    pub capabilities: Capabilities,
     /// Which agent loop (harness) ran the session; `null` for records written before the
     /// harness set existed.
     pub harness: Option<String>,
@@ -253,6 +283,40 @@ pub struct TaskView {
     pub output: Option<String>,
 }
 
+/// Derive the action capabilities for one session.
+///
+/// `record` is the newest launch record, if this console launched the session; `running` is
+/// the host's lock; `has_local_dir` says whether a local session directory exists. The rules
+/// match the handlers: `send_message` is only for a Kubernetes session whose launch claim is
+/// still the console's configured claim and that is not marked stopped, while the local/CLI
+/// file channel stays writable; `stop_command` is never true for `k8s`; `stop_session` needs a
+/// record, a configured launcher and no stop marker.
+fn session_capabilities(
+    state: &AppState,
+    record: Option<&launcher::LaunchRecord>,
+    running: bool,
+    has_local_dir: bool,
+) -> Capabilities {
+    let backend = record.map(|record| record.backend.as_str());
+    let stopped = record.and_then(|record| record.stopped_at).is_some();
+    let send_message = if backend == Some(launcher::BACKEND_K8S) {
+        let claim = record.and_then(|record| record.human_claim.as_deref());
+        let configured = state.config.launcher.human_pvc.as_deref();
+        !stopped
+            && matches!((claim, configured), (Some(claim), Some(configured)) if claim == configured)
+    } else {
+        true
+    };
+    let stop_command = backend != Some(launcher::BACKEND_K8S) && running && has_local_dir;
+    let stop_session =
+        record.is_some() && !stopped && state.config.launcher.backend != LauncherBackend::None;
+    Capabilities {
+        send_message,
+        stop_command,
+        stop_session,
+    }
+}
+
 /// `GET /api/sessions/{id}`.
 ///
 /// A session with a `meta.json` answers as before plus its launch-record `model_endpoint` and,
@@ -267,6 +331,7 @@ pub async fn session_detail(
 ) -> Result<Json<SessionDetail>, ApiError> {
     let (session, record) = resolve_visible_session(&state, &identity, &id)?;
     let owner = record.as_ref().and_then(|record| record.owner.clone());
+    let backend = record.as_ref().map(|record| record.backend.clone());
     let model_endpoint = record
         .as_ref()
         .and_then(|record| record.model_endpoint.clone());
@@ -279,6 +344,8 @@ pub async fn session_detail(
         if let Some(record) = record {
             let (status, diagnostics) = launched_view(&state, &record).await;
             let running = session.as_ref().map(Session::is_running).unwrap_or(false);
+            let has_local_dir = state.config.home.join("sessions").join(&id).is_dir();
+            let capabilities = session_capabilities(&state, Some(&record), running, has_local_dir);
             let subtasks = session.as_ref().map(task_views).unwrap_or_default();
             return Ok(Json(SessionDetail {
                 session: id,
@@ -295,6 +362,8 @@ pub async fn session_detail(
                 summary: None,
                 running,
                 owner,
+                backend,
+                capabilities,
                 harness: None,
                 component_sha256: None,
                 subtasks,
@@ -308,6 +377,21 @@ pub async fn session_detail(
     // resolve_visible_session only gets here with a session directory.
     let session = session.expect("a visible session without a launch record has a directory");
     let meta = meta.unwrap_or_default();
+    let running = session.is_running();
+    // A stale `running` in meta is reported as `stopped` when the host's lock is released;
+    // terminal statuses (done, failed, ...) are left exactly as meta records them.
+    let status = if meta.status == "running" && !running {
+        "stopped".to_string()
+    } else {
+        meta.status.clone()
+    };
+    let has_local_dir = state
+        .config
+        .home
+        .join("sessions")
+        .join(session.id())
+        .is_dir();
+    let capabilities = session_capabilities(&state, record.as_ref(), running, has_local_dir);
     let diagnostics = match record.as_ref() {
         Some(record) => record_diagnostics(&state, record).await,
         None => None,
@@ -317,7 +401,7 @@ pub async fn session_detail(
         // half-written or older meta.json must not silently change the answer's identity.
         session: session.id(),
         task: meta.task,
-        status: meta.status,
+        status,
         turns: meta.turns,
         in_tokens: meta.in_tokens,
         out_tokens: meta.out_tokens,
@@ -326,8 +410,10 @@ pub async fn session_detail(
         started: meta.started,
         finished: meta.finished,
         summary: meta.summary,
-        running: session.is_running(),
+        running,
         owner,
+        backend,
+        capabilities,
         harness: meta.harness,
         component_sha256: meta.component_sha256,
         subtasks: task_views(&session),
@@ -501,8 +587,22 @@ pub async fn delete_session(
         &id,
         outcome.is_ok(),
     );
-    outcome
-        .map_err(|error| ApiError::internal(format!("could not stop session {id:?}: {error:#}")))?;
+    if let Err(error) = outcome {
+        return Err(ApiError::internal(format!(
+            "could not stop session {id:?}: {error:#}"
+        )));
+    }
+    // The runtime is stopped. Record the stop marker as an appended copy of the launch
+    // record, through launcher.rs so only that module writes launches.jsonl. A failed append
+    // must not turn a successful stop into an error: the containers/Pod are already gone, and
+    // the UI also derives stopped from the released lock.
+    if let Err(error) = launcher::record_stop(&state.config.home, &record) {
+        eprintln!(
+            "limes-console: warning: session {id:?} was stopped but its stop marker could not \
+             be recorded in {}: {error:#}",
+            state.config.home.join(launcher::LAUNCHES_FILE).display()
+        );
+    }
     Ok(Json(json!({
         "ok": true,
         "session": id,
@@ -548,9 +648,10 @@ fn record_owner(
 
 /// The backend that launched a session, from the console's own record.
 ///
-/// It decides where the human channel lives: a `local` session's inbox is a directory on this
-/// host (the console writes it, the container reads it read-only), while a `k8s` session's is
-/// inside its Pod and unreachable from here.
+/// It decides how the human channel is reached: a `local` session's inbox is a directory on
+/// this host (the console writes it, the container reads it read-only), while a `k8s`
+/// session's is only reachable through the shared human claim, when its launch record's
+/// `human_claim` still matches `LIMES_LAUNCHER_HUMAN_PVC`.
 fn record_backend(
     records: &HashMap<String, launcher::LaunchRecord>,
     session: &str,
@@ -652,6 +753,11 @@ async fn launched_view(
     let diagnostics = state.launcher.diagnose(&handle).await.ok().flatten();
     if diagnostics.is_some() {
         return ("failed".to_string(), diagnostics);
+    }
+    // No failure evidence: a recorded stop wins over the backend's status (a stopped Pod is
+    // gone or exited, and neither should read as "launching"/"exited").
+    if record.stopped_at.is_some() {
+        return ("stopped".to_string(), None);
     }
     let status = state
         .launcher
@@ -1010,19 +1116,65 @@ pub async fn send_message(
     ensure_visible(&state, &identity, &id)?;
 
     let records = launch_records(&state);
-    let backend = record_backend(&records, &id);
-    if backend.as_deref() == Some("k8s") {
-        // The Pod's human channel is a volume only the Pod sees. Writing a file on this host
-        // would look like it worked and reach nobody, so refuse and say where the door is.
-        return Err(ApiError::not_implemented(format!(
-            "session {id:?} runs as a Kubernetes Pod: its human channel is inside the Pod and              is not reachable from the console. Mount a claim the console and the Pod share              (LIMES_LAUNCHER_HUMAN_PVC) — until then this session can be stopped, not talked to."
-        )));
+    let record = records.get(&id);
+    let backend = record.map(|record| record.backend.as_str());
+    if backend == Some(launcher::BACKEND_K8S) {
+        let record = record.expect("a k8s backend came from a launch record");
+        if record.stopped_at.is_some() {
+            return Err(ApiError::conflict(format!(
+                "session {id:?} is marked stopped: its Kubernetes Pod was stopped, so there is \
+                 no running session to message. Start a new session instead."
+            )));
+        }
+        let configured = state.config.launcher.human_pvc.as_deref();
+        let claim = record.human_claim.as_deref();
+        let claim_ok = matches!(
+            (claim, configured),
+            (Some(claim), Some(configured)) if claim == configured
+        );
+        if !claim_ok {
+            // The Pod's human channel is a volume only the Pod sees unless the console and the
+            // Pod share a claim. Writing a file on this host would look like it worked and
+            // reach nobody, so refuse and name the variable and why no door is available.
+            let why = match (claim, configured) {
+                (None, _) => format!(
+                    "its launch record has no human_claim: {LAUNCHER_HUMAN_PVC_VAR} was not set \
+                     when it launched, so the Pod's /human channel is a private emptyDir"
+                ),
+                (Some(claim), None) => format!(
+                    "its launch record has human_claim {claim:?}, but this console has \
+                     {LAUNCHER_HUMAN_PVC_VAR} unset"
+                ),
+                (Some(claim), Some(configured)) if claim != configured => format!(
+                    "its launch record has human_claim {claim:?}, but this console's \
+                     {LAUNCHER_HUMAN_PVC_VAR} is {configured:?}; the console can only write a \
+                     claim it shares with the Pod"
+                ),
+                (Some(_), Some(_)) => unreachable!("a matching claim was handled above"),
+            };
+            return Err(ApiError::not_implemented(format!(
+                "session {id:?} runs as a Kubernetes Pod and its human channel is not reachable \
+                 from this console: {why}. Set {LAUNCHER_HUMAN_PVC_VAR} to the same claim for \
+                 both the console and the Pod at launch (and launch a new session); until then \
+                 this session can be stopped, not talked to."
+            )));
+        }
     }
 
     // A session started by hand must exist on disk; a launched one is proved by its record.
     // Without this check a message to a nonexistent id would create a directory and answer 200.
     if backend.is_none() {
         open_session_for(&state, &identity, &id)?;
+    }
+    if backend == Some(launcher::BACKEND_K8S) {
+        // Resolve `send_human` to the directory the console mounts from the shared claim; a
+        // matching record from a launch that did not get that far still writes there, not into
+        // the model-writable session directory.
+        launcher::ensure_human_dir(&state.config.home, &id).map_err(|error| {
+            ApiError::internal(format!(
+                "could not prepare the shared human channel for session {id:?}: {error:#}"
+            ))
+        })?;
     }
     // One resolution for every door: the console and `limes say` both write where the host
     // reads. It used to be decided here (launched vs by hand), and the terminal wrote

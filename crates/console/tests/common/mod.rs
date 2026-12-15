@@ -219,6 +219,38 @@ impl Drop for DummyHost {
     }
 }
 
+/// A stand-in for a running host's `.lock`: the kernel flock the session crate reads.
+///
+/// `Session::is_running` / `SessionInfo.running` ask whether a host holds this lock. Holding
+/// it from the test lets capability and derived-status tests exercise the live and stale
+/// cases without spawning a real host process.
+#[cfg(unix)]
+pub struct SessionLock {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+pub fn hold_session_lock(dir: &Path) -> SessionLock {
+    use std::os::unix::io::AsRawFd;
+
+    extern "C" {
+        #[link_name = "flock"]
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+
+    const LOCK_EX: i32 = 2;
+    std::fs::create_dir_all(dir).expect("create the session directory for its lock");
+    let path = dir.join(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&path)
+        .unwrap_or_else(|error| panic!("open {}: {error}", path.display()));
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+    assert_eq!(rc, 0, "flock {} failed", path.display());
+    SessionLock { _file: file }
+}
+
 /// A configuration for a test server: this fixture's home, token mode, no launcher, no
 /// quotas, no retention. Tests override the one field they exercise.
 pub fn base_config(fixture: &Fixture) -> Config {

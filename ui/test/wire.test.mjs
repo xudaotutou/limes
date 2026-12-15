@@ -117,6 +117,22 @@ let createStatus = 201;
 let createError = { error: "this deployment does not start sessions" };
 let deleteStatus = 200;
 let deleteError = { error: "not started by this console" };
+// DELETE normally removes the row; a test can retain it (the console may still record a
+// session whose Pod was removed, now reporting status "stopped") to prove the page does not
+// filter the row out locally. `deferListAfterDelete` holds the post-DELETE list refresh open so
+// the test can inspect the page before that refresh lands.
+const retainAfterDelete = new Set();
+let deferListAfterDelete = false;
+let deferNextListGet = false;
+let releaseListGet = null;
+// A deferred detail response (GET /api/sessions/{id}) lets a test see the disabled-until-loaded
+// action state before the capabilities arrive.
+let deferNextDetail = false;
+let releaseDetail = null;
+// Sessions the fake should answer 404 for on GET detail/events, to test a vanished selection.
+const missingSessions = new Set();
+// Fail every background GET while true, to exercise the connection-health banner.
+let failPolls = false;
 
 // A timeline that renumbers, the way `crates/session/src/timeline.rs` does: `seq` is the index
 // in the merged list, and the list is rebuilt with the transcript first, then `exec.jsonl`
@@ -159,7 +175,16 @@ globalThis.fetch = async (url, init = {}) => {
     return respond(401, { error: "missing or invalid bearer token" });
   }
   const u = String(url);
+  if (failPolls && method === "GET" && u.startsWith("/api/sessions")) {
+    throw new Error("simulated console outage");
+  }
   if (u === "/api/sessions" && method === "GET") {
+    if (deferNextListGet) {
+      deferNextListGet = false;
+      return await new Promise((resolve) => {
+        releaseListGet = () => resolve(respond(200, sessionList));
+      });
+    }
     return respond(200, sessionList);
   }
   if (u === "/api/sessions" && method === "POST") {
@@ -197,15 +222,34 @@ globalThis.fetch = async (url, init = {}) => {
     if (deleteStatus !== 200) {
       return respond(deleteStatus, deleteError);
     }
-    const index = sessionList.findIndex((row) => row.session === id);
-    if (index >= 0) {
-      sessionList.splice(index, 1);
+    if (retainAfterDelete.has(id)) {
+      const row = sessionList.find((row) => row.session === id);
+      if (row) {
+        row.status = "stopped";
+      }
+      detailOverrides[id] = {
+        ...(detailOverrides[id] || {}),
+        running: false,
+        status: "stopped",
+      };
+    } else {
+      const index = sessionList.findIndex((row) => row.session === id);
+      if (index >= 0) {
+        sessionList.splice(index, 1);
+      }
+    }
+    if (deferListAfterDelete) {
+      deferListAfterDelete = false;
+      deferNextListGet = true;
     }
     return respond(200, { ok: true, session: id, backend: "local", stopped: ["c1"] });
   }
   const detailMatch = u.match(/^\/api\/sessions\/([^/]+)$/);
   if (detailMatch && method === "GET") {
     const id = decodeURIComponent(detailMatch[1]);
+    if (missingSessions.has(id)) {
+      return respond(404, { error: "no session with id " + JSON.stringify(id) });
+    }
     const detail = {
       session: id,
       task: id === "bench" ? "benchmark it" : id === "failed" ? "tidy the failed build" : "tidy the build",
@@ -221,6 +265,8 @@ globalThis.fetch = async (url, init = {}) => {
       running: id !== "bench" && id !== "failed",
       harness: id === "failed" ? null : "minimal",
       component_sha256: "abc123",
+      backend: "local",
+      capabilities: { send_message: true, stop_command: true, stop_session: true },
       // The gateway upstream recorded at launch, as crates/console/src/api.rs sends it.
       model_endpoint: {
         api_base: "http://magpie.limes.svc.cluster.local:8080/v1",
@@ -261,6 +307,12 @@ globalThis.fetch = async (url, init = {}) => {
         ],
       };
     }
+    if (deferNextDetail) {
+      deferNextDetail = false;
+      return await new Promise((resolve) => {
+        releaseDetail = () => resolve(respond(200, detail));
+      });
+    }
     return respond(200, detail);
   }
   const match = u.match(/^\/api\/sessions\/([^/]+)\/(events|messages|stop)(\?since=(-?\d+))?$/);
@@ -269,6 +321,9 @@ globalThis.fetch = async (url, init = {}) => {
     const endpoint = match[2];
     const since = match[4];
     if (endpoint === "events") {
+      if (method === "GET" && missingSessions.has(id)) {
+        return respond(404, { error: "no session with id " + JSON.stringify(id) });
+      }
       if (renumbered !== null && id === "shifty") {
         const all = renumbered.map((event, index) => ({ ...event, seq: index }));
         return respond(200, since === undefined ? all : all.filter((event) => event.seq > Number(since)));
@@ -727,7 +782,19 @@ await wait();
 await connectWithToken();
 click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "bench"));
 await wait();
-
+assert(
+  $("#stop")?.textContent === "Stop command",
+  "stop command: the composer button is labelled Stop command",
+  $("#stop")?.textContent,
+);
+assert(
+  $("#stop")?.disabled === true,
+  "stop command: disabled for a session that is not running",
+);
+assert(
+  $("#send")?.disabled === false && $("#delete-session")?.disabled === false,
+  "local actions: Send and Stop session are enabled for a local session",
+);
 
 // 5. Send a message: POST /api/sessions/bench/messages with {"text": ...}.
 const say = $("#say-input");
@@ -750,7 +817,11 @@ try {
   // asserted below
 }
 assert(sentText === "use make -j4", "send: the body is {\"text\":\"use make -j4\"}", String(sendCalls[0]?.init?.body));
-assert($("#notice")?.textContent === "sent", "send: the page says it was sent", $("#notice")?.textContent);
+assert(
+  $("#notice")?.textContent === "queued for the agent's next turn (session is not running)",
+  "send: the page says queued for the agent's next turn and notes a non-running session",
+  $("#notice")?.textContent,
+);
 assert($("#say-input")?.value === "", "send: the input is cleared", $("#say-input")?.value);
 // A sent line clears the box on its own, without waiting for some later repaint to come along
 // and rebuild the input from `draft`: the box the person is typing in is the DOM's, and after
@@ -834,10 +905,17 @@ for (const [selector, label] of [
   );
 }
 
-// 6. Stop: POST /api/sessions/bench/stop.
+// 6. Stop command: POST /api/sessions/probe/stop. Probe is the running local session;
+//    a not-running session's Stop command is disabled and explained (checked above).
+click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "probe"));
+await wait();
+assert(
+  $("#stop")?.disabled === false,
+  "stop command: enabled for a running local session",
+);
 $("#stop").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 await wait();
-const stopCalls = calls.filter((call) => call.url === "/api/sessions/bench/stop");
+const stopCalls = calls.filter((call) => call.url === "/api/sessions/probe/stop");
 assert(stopCalls.length === 1, "stop: POST /stop was called once", "calls=" + stopCalls.length);
 assert(stopCalls[0]?.method === "POST", "stop: it is a POST", stopCalls[0]?.method);
 assert($("#notice")?.textContent === "stop requested", "stop: the page says a stop was requested", $("#notice")?.textContent);
@@ -857,6 +935,17 @@ assert(
   dom.window.document.activeElement?.id === "new-task",
   "new: the task box receives focus when the form opens",
   dom.window.document.activeElement?.id,
+);
+assert($("#new-model") !== null, "new: the form has the optional model field");
+assert(
+  $("#new-model")?.getAttribute("placeholder") === "Model (blank = deployment default)",
+  "new: the model field explains the blank default",
+  $("#new-model")?.getAttribute("placeholder"),
+);
+assert(
+  ($("#new-model")?.getAttribute("aria-label") ?? "") !== "",
+  "a11y: the model field has a label a screen reader can read",
+  $("#new-model")?.getAttribute("aria-label"),
 );
 assert($("#create-session") !== null && $("#cancel-new") !== null, "new: the form has Create and Cancel");
 assert($("#new-session") === null, "new: the New button is replaced by the form");
@@ -985,29 +1074,29 @@ createStatus = 201;
 mark = calls.length;
 click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "probe"));
 await wait();
-assert($("#delete-session")?.textContent === "Delete", "delete: the button starts out as Delete", $("#delete-session")?.textContent);
+assert($("#delete-session")?.textContent === "Stop session", "stop session: the button starts out as Stop session", $("#delete-session")?.textContent);
 assert(
   $$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "probe")?.classList.contains("selected"),
   "delete: the Delete button belongs to the selected session",
 );
 click($("#delete-session"));
 await wait();
-assert($("#delete-session")?.textContent === "Confirm delete?", "delete: the first click asks for confirmation", $("#delete-session")?.textContent);
+assert($("#delete-session")?.textContent === "Confirm stop session?", "stop session: the first click asks for confirmation", $("#delete-session")?.textContent);
 assert(
   calls.filter((call) => call.method === "DELETE").length === 0,
   "delete: the first click sends no request",
 );
 await wait(3300);
 assert(
-  $("#delete-session")?.textContent === "Delete",
-  "delete: the confirmation reverts after 3 s without a second click",
+  $("#delete-session")?.textContent === "Stop session",
+  "stop session: the confirmation reverts after 3 s without a second click",
   $("#delete-session")?.textContent,
 );
 assert(calls.filter((call) => call.method === "DELETE").length === 0, "delete: the reverted confirmation sent nothing");
 click($("#delete-session"));
 await wait();
 click($("#delete-session"));
-await wait();
+await wait(120);
 const deleteCalls = calls.slice(mark).filter((call) => call.method === "DELETE");
 assert(deleteCalls.length === 1, "delete: one DELETE was sent", "calls=" + deleteCalls.length);
 assert(deleteCalls[0]?.url === "/api/sessions/probe", "delete: the request names the selected session", deleteCalls[0]?.url);
@@ -1050,7 +1139,7 @@ deleteError = {
 };
 click($("#delete-session"));
 await wait();
-assert($("#delete-session")?.textContent === "Confirm delete?", "delete 409: the confirmation still arms first");
+assert($("#delete-session")?.textContent === "Confirm stop session?", "stop session 409: the confirmation still arms first");
 click($("#delete-session"));
 await wait();
 assert(
@@ -1059,8 +1148,8 @@ assert(
 );
 assert(
   $("#notice")?.textContent ===
-    'could not delete the session (HTTP 409): session "bench" was not started by this console, so it cannot be stopped here',
-  "delete 409: the server's error is shown verbatim",
+    'could not stop the session (HTTP 409): session "bench" was not started by this console, so it cannot be stopped here',
+  "stop session 409: the server's error is shown verbatim",
   $("#notice")?.textContent,
 );
 assert(sessionIds().includes("bench"), "delete 409: the row stays in the list", sessionIds().join(","));
@@ -1074,8 +1163,8 @@ await wait();
 click($("#delete-session"));
 await wait();
 assert(
-  $("#notice")?.textContent === "could not delete the session (HTTP 501): " + READ_ONLY_ERROR,
-  "delete 501: the read-only refusal is shown verbatim",
+  $("#notice")?.textContent === "could not stop the session (HTTP 501): " + READ_ONLY_ERROR,
+  "stop session 501: the read-only refusal is shown verbatim",
   $("#notice")?.textContent,
 );
 assert(sessionIds().includes("bench"), "delete 501: the row stays in the list", sessionIds().join(","));
@@ -1178,7 +1267,7 @@ await wait();
 unauthorized = true;
 click($("#delete-session"));
 await wait();
-assert($("#delete-session")?.textContent === "Confirm delete?", "401: the delete confirmation arms before the request");
+assert($("#delete-session")?.textContent === "Confirm stop session?", "401: the stop session confirmation arms before the request");
 click($("#delete-session"));
 await wait();
 assert($("#token-input") !== null, "401: a delete request sends the page back to the token form");
@@ -1260,6 +1349,420 @@ assert(
   doc2.querySelector(".pane .summary")?.textContent === "updated summary",
   "refresh: the open session's summary is refreshed with its facts",
   doc2.querySelector(".pane .summary")?.textContent,
+);
+
+// ---------------------------------------------------------------------------------------
+// Console<->UI interaction changes: capability-gated actions, silent stop refresh, connection
+// banner, vanished selection, optional model field, stopped badge.
+// ---------------------------------------------------------------------------------------
+const q2 = (selector) => doc2.querySelector(selector);
+const qa2 = (selector) => [...doc2.querySelectorAll(selector)];
+const click2 = (element) =>
+  element.dispatchEvent(new dom2.window.MouseEvent("click", { bubbles: true }));
+const type2 = (element, value) => {
+  element.value = value;
+  element.dispatchEvent(new dom2.window.Event("input", { bubbles: true }));
+};
+async function connect2(value = "devtoken") {
+  type2(q2("#token-input"), value);
+  click2(q2("#connect"));
+  await wait();
+}
+const row2 = (id) =>
+  qa2("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === id);
+const probeBase = () => ({
+  session: "probe",
+  status: "running",
+  turns: 3,
+  cost_usd: 0.25,
+  task: "tidy the build",
+});
+const benchBase = () => ({
+  session: "bench",
+  status: "done",
+  turns: 7,
+  cost_usd: 0.5,
+  task: "benchmark it",
+});
+const reset2 = async (list, overrides = {}) => {
+  sessionList = list;
+  detailOverrides = overrides;
+  retainAfterDelete.clear();
+  missingSessions.clear();
+  failPolls = false;
+  deferListAfterDelete = false;
+  deferNextListGet = false;
+  releaseListGet = null;
+  deferNextDetail = false;
+  releaseDetail = null;
+  click2(q2("#disconnect"));
+  await wait();
+  await connect2();
+};
+
+// 17. Until the selected session's detail has loaded, none of the three actions can be
+//     clicked; once a local session's capabilities arrive, Send/Stop command/Stop session are
+//     enabled, and a send to a running session says "queued for the agent's next turn".
+await reset2([probeBase(), benchBase()]);
+deferNextDetail = true;
+click2(row2("probe"));
+await wait();
+assert(q2("#send")?.disabled === true, "actions: Send is disabled until the detail loads");
+assert(q2("#stop")?.disabled === true, "actions: Stop command is disabled until the detail loads");
+assert(
+  q2("#delete-session")?.disabled === true,
+  "actions: Stop session is disabled until the detail loads",
+);
+assert(typeof releaseDetail === "function", "actions: the detail request was pending for the test");
+releaseDetail();
+await wait(120);
+assert(q2("#send")?.disabled === false, "local actions: Send is enabled for a local session");
+assert(q2("#stop")?.disabled === false, "local actions: Stop command is enabled when running");
+assert(
+  q2("#delete-session")?.disabled === false,
+  "local actions: Stop session is enabled for a console-launched session",
+);
+assert(q2("#stop")?.textContent === "Stop command", "labels: composer Stop is Stop command", q2("#stop")?.textContent);
+assert(
+  q2("#delete-session")?.textContent === "Stop session",
+  "labels: detail button is Stop session",
+  q2("#delete-session")?.textContent,
+);
+type2(q2("#say-input"), "status?");
+click2(q2("#send"));
+await wait();
+assert(
+  q2("#notice")?.textContent === "queued for the agent's next turn",
+  "send: a running session's success notice has no not-running suffix",
+  q2("#notice")?.textContent,
+);
+
+// 18. A Kubernetes session without the shared human channel / soft stop: Send and Stop
+//     command are disabled with the exact explanations, while Stop session still works.
+await reset2(
+  [
+    {
+      session: "kube",
+      status: "running",
+      turns: 1,
+      cost_usd: 0.1,
+      task: "run in pod",
+    },
+    probeBase(),
+  ],
+  {
+    kube: {
+      backend: "k8s",
+      capabilities: { send_message: false, stop_command: false, stop_session: true },
+      running: true,
+      status: "running",
+    },
+  },
+);
+click2(row2("kube"));
+await wait(120);
+assert(q2("#send")?.disabled === true, "k8s: Send is disabled when send_message is false");
+assert(
+  q2("#stop")?.disabled === true,
+  "k8s: Stop command is disabled when stop_command is false",
+);
+assert(
+  q2("#delete-session")?.disabled === false,
+  "k8s: Stop session stays enabled when stop_session is true",
+);
+const kubeText = doc2.body.textContent;
+assert(
+  kubeText.includes(
+    "No shared human channel for this Kubernetes session; configure LIMES_LAUNCHER_HUMAN_PVC to send messages.",
+  ),
+  "k8s: the missing human channel is explained near the composer",
+);
+assert(
+  kubeText.includes(
+    "Soft stop is unavailable for Kubernetes Pods; use Stop session to remove the Pod.",
+  ),
+  "k8s: soft stop unavailability is explained near the composer",
+);
+assert(
+  (q2("#send")?.getAttribute("title") ?? "").includes("No shared human channel"),
+  "k8s: the Send button title carries the explanation",
+  q2("#send")?.getAttribute("title"),
+);
+assert(
+  (q2("#stop")?.getAttribute("title") ?? "").includes("Soft stop is unavailable"),
+  "k8s: the Stop command button title carries the explanation",
+  q2("#stop")?.getAttribute("title"),
+);
+const k8sActionMark = calls.length;
+click2(q2("#send"));
+click2(q2("#stop"));
+await wait();
+assert(
+  !calls.slice(k8sActionMark).some((call) => call.method === "POST"),
+  "k8s: clicking the disabled actions sends no doomed requests",
+);
+click2(q2("#delete-session"));
+await wait();
+assert(
+  q2("#delete-session")?.textContent === "Confirm stop session?",
+  "k8s: Stop session still asks for confirmation",
+  q2("#delete-session")?.textContent,
+);
+const k8sDeleteMark = calls.length;
+click2(q2("#delete-session"));
+await wait(150);
+assert(
+  calls.slice(k8sDeleteMark).filter((call) => call.method === "DELETE" && call.url === "/api/sessions/kube").length === 1,
+  "k8s: confirming Stop session sends one DELETE",
+);
+assert(q2("#notice")?.textContent === "stopped kube", "k8s: Stop session success reports stopped <id>", q2("#notice")?.textContent);
+assert(q2("#notice")?.classList.contains("ok"), "k8s: the stopped notice is a success");
+assert(row2("kube") === undefined, "k8s: the removed row disappears after the silent refresh");
+assert(q2(".pane h2") === null, "k8s: clearing the row also clears the ghost detail");
+
+// 19. A session not started by this console has stop_session=false: Stop session is disabled
+//     and explained, and clicking it sends no DELETE.
+await reset2(
+  [
+    {
+      session: "cli",
+      status: "running",
+      turns: 1,
+      cost_usd: 0,
+      task: "from the terminal",
+    },
+    probeBase(),
+    benchBase(),
+  ],
+  {
+    cli: {
+      backend: null,
+      capabilities: { send_message: true, stop_command: true, stop_session: false },
+      running: true,
+      status: "running",
+    },
+  },
+);
+click2(row2("cli"));
+await wait(120);
+assert(q2("#send")?.disabled === false, "cli: Send is enabled when the capability allows it");
+assert(
+  q2("#stop")?.disabled === false,
+  "cli: Stop command is enabled for a running local session",
+);
+assert(
+  q2("#delete-session")?.disabled === true,
+  "cli: Stop session is disabled when stop_session is false",
+);
+assert(
+  q2("#delete-session")?.textContent === "Stop session",
+  "cli: the disabled Stop session button keeps its label",
+  q2("#delete-session")?.textContent,
+);
+assert(
+  q2("#stop-session-hint")?.textContent === "This session was not started by this console.",
+  "cli: Stop session explains that the console did not start it",
+  q2("#stop-session-hint")?.textContent,
+);
+assert(
+  q2("#delete-session")?.getAttribute("title") ===
+    "This session was not started by this console.",
+  "cli: the disabled Stop session button carries the explanation as a title",
+  q2("#delete-session")?.getAttribute("title"),
+);
+const cliDeletesBefore = calls.filter((call) => call.method === "DELETE").length;
+click2(q2("#delete-session"));
+await wait();
+assert(
+  calls.filter((call) => call.method === "DELETE").length === cliDeletesBefore,
+  "cli: clicking disabled Stop session sends no DELETE",
+);
+assert(
+  q2("#delete-session")?.textContent === "Stop session",
+  "cli: the disabled button does not arm a confirmation",
+  q2("#delete-session")?.textContent,
+);
+
+// 20. DELETE 200 on a session the fake list retains: the page must not remove the row
+//     locally; after the silent list+detail refresh it stays selected with status stopped.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(120);
+retainAfterDelete.add("probe");
+deferListAfterDelete = true;
+click2(q2("#delete-session"));
+await wait();
+assert(
+  q2("#delete-session")?.textContent === "Confirm stop session?",
+  "retained stop: the first click asks for confirmation",
+  q2("#delete-session")?.textContent,
+);
+click2(q2("#delete-session"));
+await wait(100);
+assert(
+  q2("#notice")?.textContent === "stopped probe" && q2("#notice")?.classList.contains("ok"),
+  "retained stop: DELETE 200 reports stopped <id> as success",
+  q2("#notice")?.textContent,
+);
+assert(row2("probe") !== undefined, "retained stop: the row is not locally removed on DELETE 200");
+assert(
+  row2("probe")?.classList.contains("selected"),
+  "retained stop: the row stays selected before the refresh lands",
+);
+assert(
+  typeof releaseListGet === "function",
+  "retained stop: the silent list refresh was pending for the test",
+);
+releaseListGet();
+await wait(150);
+const stoppedRow = row2("probe");
+assert(stoppedRow !== undefined, "retained stop: the retained record row stays after refresh");
+assert(stoppedRow?.classList.contains("selected"), "retained stop: the retained session stays selected");
+assert(
+  stoppedRow?.querySelector(".status")?.textContent === "stopped",
+  "status: the retained row shows the API's derived stopped status",
+  stoppedRow?.querySelector(".status")?.textContent,
+);
+assert(
+  stoppedRow?.querySelector(".status")?.classList.contains("status-stopped"),
+  "status: stopped uses its own badge class",
+  stoppedRow?.querySelector(".status")?.className,
+);
+assert(
+  q2(".pane .meta")?.textContent.includes("stopped"),
+  "retained stop: the detail shows the refreshed derived status",
+  q2(".pane .meta")?.textContent,
+);
+assert(
+  q2("#notice")?.textContent === "stopped probe" && q2("#notice")?.classList.contains("ok"),
+  "retained stop: the silent refresh keeps the success notice",
+  q2("#notice")?.textContent,
+);
+{
+  const css = fs.readFileSync(htmlPath, "utf8");
+  assert(/\.status-stopped\s*\{/.test(css), "styles: .status-stopped badge rule exists");
+}
+
+// 21. A failed background poll raises a non-blocking connection banner while keeping the
+//     current data and the action notice on screen; the next successful poll clears it.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(120);
+type2(q2("#say-input"), "during outage");
+click2(q2("#send"));
+await wait();
+const noticeBeforeOutage = q2("#notice")?.textContent;
+assert(
+  noticeBeforeOutage === "queued for the agent's next turn",
+  "outage setup: probe send succeeded before the simulated outage",
+  noticeBeforeOutage,
+);
+failPolls = true;
+await wait(1900);
+const bannerDown = q2("#connection-banner")?.textContent ?? "";
+assert(
+  bannerDown.includes("console unreachable") && bannerDown.includes("retrying"),
+  "connection: a failed background poll shows the retrying banner",
+  bannerDown,
+);
+assert(
+  q2(".pane h2")?.textContent === "tidy the build",
+  "connection: the current detail stays visible during the outage",
+  q2(".pane h2")?.textContent,
+);
+assert(
+  q2(".pane .meta")?.textContent.includes("running"),
+  "connection: current facts stay visible during the outage",
+  q2(".pane .meta")?.textContent,
+);
+assert(
+  q2("#notice")?.textContent === noticeBeforeOutage,
+  "connection: the banner is separate from the action notice",
+  q2("#notice")?.textContent,
+);
+failPolls = false;
+await wait(1900);
+assert(
+  (q2("#connection-banner")?.textContent ?? "") === "",
+  "connection: the next successful poll clears the banner",
+  q2("#connection-banner")?.textContent,
+);
+
+// 22. A 404 on the selected session's detail/events clears the selection, detail and polling
+//     and says so, instead of keeping a ghost detail.
+missingSessions.add("probe");
+await wait(1900);
+assert(
+  !qa2("#sessions li.session").some((row) => row.classList.contains("selected")),
+  "404 selected: the row is no longer selected",
+);
+assert(q2(".pane h2") === null, "404 selected: the ghost detail is cleared");
+assert(
+  q2(".pane .hint")?.textContent === "Select a session on the left.",
+  "404 selected: the pane asks for another selection",
+  q2(".pane .hint")?.textContent,
+);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("no longer available"),
+  "404 selected: a notice explains the disappearance",
+  q2("#notice")?.textContent,
+);
+assert(
+  (q2("#connection-banner")?.textContent ?? "") === "",
+  "404 selected: a reachable 404 does not raise the unreachable banner",
+  q2("#connection-banner")?.textContent,
+);
+const pollsAt404 = calls.filter((call) =>
+  String(call.url).startsWith("/api/sessions/probe/events?since="),
+).length;
+await wait(1700);
+assert(
+  calls.filter((call) => String(call.url).startsWith("/api/sessions/probe/events?since=")).length ===
+    pollsAt404,
+  "404 selected: polling for the vanished session stopped",
+);
+missingSessions.clear();
+
+// 23. New session model field: the input is present and named, and a non-empty model is sent
+//     with the task (the blank path is asserted exact in section 7 and the white-box tests).
+await reset2([probeBase(), benchBase()]);
+click2(q2("#new-session"));
+await wait();
+assert(q2("#new-model") !== null, "new model: the optional model input is shown");
+assert(
+  q2("#new-model")?.getAttribute("placeholder") === "Model (blank = deployment default)",
+  "new model: the placeholder explains the blank default",
+  q2("#new-model")?.getAttribute("placeholder"),
+);
+assert(
+  (q2("#new-model")?.getAttribute("aria-label") ?? "") !== "",
+  "a11y: the model input has a name",
+  q2("#new-model")?.getAttribute("aria-label"),
+);
+type2(q2("#new-task"), "with a model");
+type2(q2("#new-model"), "limes-7b");
+const modelMark = calls.length;
+click2(q2("#create-session"));
+await wait(150);
+const modelPosts = calls
+  .slice(modelMark)
+  .filter((call) => call.method === "POST" && call.url === "/api/sessions");
+assert(modelPosts.length === 1, "new model: one POST /api/sessions", "calls=" + modelPosts.length);
+let modelBody = null;
+try {
+  modelBody = JSON.parse(modelPosts[0]?.init?.body);
+} catch {
+  // asserted below
+}
+assert(
+  modelBody?.task === "with a model" && modelBody?.model === "limes-7b",
+  "new model: the body carries task and model",
+  JSON.stringify(modelBody),
+);
+assert(
+  Object.keys(modelBody || {}).sort().join(",") === "model,task",
+  "new model: the non-empty model adds only the model key",
+  JSON.stringify(modelBody),
 );
 
 out("");

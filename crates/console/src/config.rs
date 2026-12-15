@@ -121,6 +121,15 @@ pub const LAUNCHER_STATE_PVC_VAR: &str = "LIMES_LAUNCHER_STATE_PVC";
 /// claim false for Kubernetes sessions: the record disappears when the Pod does.
 pub const LAUNCHER_AUDIT_PVC_VAR: &str = "LIMES_LAUNCHER_AUDIT_PVC";
 
+/// A PersistentVolumeClaim shared by the console and a session Pod for the human channel.
+///
+/// The console mounts the claim at `$LIMES_HOME/human` (its `<home>/human/<session>` path)
+/// and the Pod mounts the same claim read-only at `/human` with `subPath: <session>`, so a
+/// message the console appends is what the session reads. Unset keeps the Pod's private
+/// `emptyDir` human channel, which the console cannot reach; the launch record then has no
+/// `human_claim`, and `POST /api/sessions/{id}/messages` answers 501 for that Pod session.
+pub const LAUNCHER_HUMAN_PVC_VAR: &str = "LIMES_LAUNCHER_HUMAN_PVC";
+
 /// A file holding the provider key that the *gateway* sidecar of a launched session gets.
 ///
 /// Only the gateway container receives this value; the agent container never does. The
@@ -478,6 +487,10 @@ pub struct LauncherSettings {
     pub state_pvc: Option<String>,
     /// A claim for `/audit` when the backend is `k8s`: the ledger outlives the Pod.
     pub audit_pvc: Option<String>,
+    /// A claim shared with the console for `/human` when the backend is `k8s`. The Pod
+    /// mounts `subPath: <session>` read-only; unset keeps an `emptyDir` the console cannot
+    /// reach.
+    pub human_pvc: Option<String>,
 }
 
 impl Default for LauncherSettings {
@@ -500,6 +513,7 @@ impl Default for LauncherSettings {
             mcp_config_map: None,
             state_pvc: None,
             audit_pvc: None,
+            human_pvc: None,
         }
     }
 }
@@ -957,6 +971,7 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
     let mcp_config_map = non_empty(get(LAUNCHER_MCP_CONFIGMAP_VAR));
     let state_pvc = non_empty(get(LAUNCHER_STATE_PVC_VAR));
     let audit_pvc = non_empty(get(LAUNCHER_AUDIT_PVC_VAR));
+    let human_pvc = non_empty(get(LAUNCHER_HUMAN_PVC_VAR));
 
     if backend == LauncherBackend::Local && provider_key_file.is_none() {
         return Err(anyhow!(
@@ -1002,6 +1017,7 @@ fn read_launcher(get: &impl Fn(&str) -> Option<String>) -> Result<LauncherSettin
         mcp_config_map,
         state_pvc,
         audit_pvc,
+        human_pvc,
     })
 }
 
@@ -1266,6 +1282,25 @@ mod tests {
             error.contains("agent container never receives it"),
             "it must say the agent never receives the key: {error}"
         );
+    }
+
+    #[test]
+    fn human_pvc_is_optional_trimmed_and_defaults_to_none() {
+        let config = parse(&[(TOKEN_VAR, "t")]).unwrap();
+        assert_eq!(config.launcher.human_pvc, None);
+
+        // Blank means unset, not a claim named "".
+        let config = parse(&[(TOKEN_VAR, "t"), (LAUNCHER_HUMAN_PVC_VAR, "  \n")]).unwrap();
+        assert_eq!(config.launcher.human_pvc, None);
+
+        let config = parse(&[
+            (TOKEN_VAR, "t"),
+            (LAUNCHER_VAR, "k8s"),
+            (LAUNCHER_KEY_SECRET_VAR, "limes-credentials"),
+            (LAUNCHER_HUMAN_PVC_VAR, " limes-human\n"),
+        ])
+        .unwrap();
+        assert_eq!(config.launcher.human_pvc.as_deref(), Some("limes-human"));
     }
 
     #[test]

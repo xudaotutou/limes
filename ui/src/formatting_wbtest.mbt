@@ -53,7 +53,7 @@ test "session_title and session_task: chosen row, or an empty-ish fallback" {
 }
 
 ///|
-test "message_body and new_session_body carry exactly their one field, escaped" {
+test "message_body and new_session_body carry exactly their fields, escaped" {
   let text = "hello \"world\"\nline 2"
   let sent = parse_json(message_body(text))
   assert_eq(json_string(sent, "text"), text)
@@ -62,8 +62,87 @@ test "message_body and new_session_body carry exactly their one field, escaped" 
   let created = parse_json(new_session_body("do the thing"))
   assert_eq(json_string(created, "task"), "do the thing")
   assert_eq(json_string(created, "text"), "")
+  // A blank model is omitted entirely, keeping the old body exactly {"task":"..."}.
+  assert_eq(new_session_body("do the thing"), "{\"task\":\"do the thing\"}")
+  assert_eq(json_string(created, "model"), "")
+
+  let modelled = parse_json(new_session_body("do the thing", model="limes-7b"))
+  assert_eq(json_string(modelled, "task"), "do the thing")
+  assert_eq(json_string(modelled, "model"), "limes-7b")
+  assert_eq(json_string(modelled, "text"), "")
 
   // Both are JSON objects on the wire, not bare strings.
   assert_true(sent is Object(_))
   assert_true(created is Object(_))
+  assert_true(modelled is Object(_))
+}
+
+///|
+test "session_status_class: stopped gets its own badge class" {
+  assert_eq(session_status_class("running"), "status status-running")
+  assert_eq(session_status_class("done"), "status status-done")
+  assert_eq(session_status_class("failed"), "status status-failed")
+  assert_eq(session_status_class("stopped"), "status status-stopped")
+  assert_eq(session_status_class("something-else"), "status status-unknown")
+}
+
+///|
+test "action availability: capability and liveness explanations" {
+  let k8s = parse_detail(
+    "{\"running\":true,\"backend\":\"k8s\",\"capabilities\":{\"send_message\":false," +
+    "\"stop_command\":false,\"stop_session\":true}}",
+  )
+  match k8s {
+    Some(meta) => {
+      assert_eq(
+        send_unavailable(meta),
+        "No shared human channel for this Kubernetes session; configure " +
+        "LIMES_LAUNCHER_HUMAN_PVC to send messages.",
+      )
+      assert_eq(
+        stop_command_unavailable(meta),
+        "Soft stop is unavailable for Kubernetes Pods; use Stop session to remove the Pod.",
+      )
+      assert_eq(stop_session_unavailable(meta), "")
+    }
+    None => fail("expected a detail object")
+  }
+  let local_detail = parse_detail(
+    "{\"running\":true,\"backend\":\"local\",\"capabilities\":{\"send_message\":true," +
+    "\"stop_command\":true,\"stop_session\":true}}",
+  )
+  match local_detail {
+    Some(meta) => {
+      assert_eq(send_unavailable(meta), "")
+      assert_eq(stop_command_unavailable(meta), "")
+      assert_eq(stop_session_unavailable(meta), "")
+    }
+    None => fail("expected a detail object")
+  }
+  let finished = parse_detail(
+    "{\"running\":false,\"status\":\"stopped\",\"backend\":\"local\",\"capabilities\":{" +
+    "\"send_message\":true,\"stop_command\":true,\"stop_session\":true}}",
+  )
+  match finished {
+    Some(meta) => {
+      assert_eq(stop_command_unavailable(meta), "Session is not running.")
+      // Send stays available on a finished local session: the inbox is read on its next turn.
+      assert_eq(send_unavailable(meta), "")
+    }
+    None => fail("expected a detail object")
+  }
+  let foreign = parse_detail(
+    "{\"running\":true,\"backend\":null,\"capabilities\":{\"send_message\":true," +
+    "\"stop_command\":true,\"stop_session\":false}}",
+  )
+  match foreign {
+    Some(meta) => {
+      assert_eq(
+        stop_session_unavailable(meta),
+        "This session was not started by this console.",
+      )
+      assert_eq(send_unavailable(meta), "")
+    }
+    None => fail("expected a detail object")
+  }
 }

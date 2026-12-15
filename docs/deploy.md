@@ -15,7 +15,7 @@ toolchain image and an optional NetworkPolicy:
 | [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
 | [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
-| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | the Kustomize install path: the base references the two manifests above (no copy), the overlays set both images and the Magpie endpoint for K3s, and both include the single-node session-storage component (two hostPath PVs/PVCs plus the console env/mount patch) | build-validated with `kubectl kustomize` and `kustomize build` here (kustomize v5); not applied to a cluster in this environment |
+| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | the Kustomize install path: the base references the two manifests above (no copy), the overlays set both images and the Magpie endpoint for K3s, and both include the single-node session-storage component (three hostPath PVs/PVCs for session records, usage ledger and human channels, plus the console env/mount patch) | build-validated with `kubectl kustomize` and `kustomize build` here (kustomize v5); not applied to a cluster in this environment |
 | [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
 | [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
@@ -659,15 +659,28 @@ the console), the console's `LIMES_LAUNCHER_API_BASE`/`LIMES_LAUNCHER_API_STYLE`
 the one-off session Pod, so applying an install does not start (and bill) a sample task. No
 Secret object and no `secretGenerator` is part of either kustomization.
 
-Both overlays also include `k8s/components/session-storage-single-node/`: two static hostPath
-PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`, `limes-usage-ledger` →
-`/var/lib/limes/usage-ledger`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`) and
-a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STATE_PVC`,
-`LIMES_LAUNCHER_AUDIT_PVC`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, a `/state/sessions`
-mount (`subPath: sessions`) and a `/state/audit` mount. Without it, session Pods use
-`emptyDir` and the console cannot see their records after the Pod ends. The claim names, host
-paths and shape are shared with the validated Kiri single-node design
-(`scripts/kiri-session-storage.ps1`); apply one path, not both.
+Both overlays also include `k8s/components/session-storage-single-node/`: three static
+hostPath PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`,
+`limes-usage-ledger` → `/var/lib/limes/usage-ledger`, `limes-human-channels` →
+`/var/lib/limes/human-channels`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`)
+and a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STATE_PVC`,
+`LIMES_LAUNCHER_AUDIT_PVC`, `LIMES_LAUNCHER_HUMAN_PVC`,
+`LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, a `/state/sessions` mount (`subPath: sessions`),
+a `/state/audit` mount and a `/state/human` mount (the claim root). Without it, session Pods
+use `emptyDir`, the console cannot see their records after the Pod ends, and messages do not
+work. The claim names, host paths and shape are shared with the validated Kiri single-node
+design (`scripts/kiri-session-storage.ps1`); apply one path, not both.
+
+| variable | console mount | session Pod mount | purpose |
+|---|---|---|---|
+| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`) | claim at `/state` | session records outlive the Pod and `GET /api/sessions` sees them |
+| `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
+| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages: console writes `<home>/human/<session>/inbox.jsonl`, host reads `/human/inbox.jsonl` |
+
+The human claim must be writable by console uid 1000 and readable by the session Pods.
+Messages work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and the claim is mounted on
+both sides; when it is unset or not mounted, the console's message API still refuses and the
+UI disables messaging, while the rest of the console keeps working.
 
 The order is: host directories first, then Namespace and both Secrets, then one command. A
 `hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and
@@ -675,7 +688,8 @@ writable (`install -d ... 0777`), or the console starts and sessions fail to wri
 
 ```bash
 sudo install -d -o 1000 -g 1000 -m 0777 \
-  /var/lib/limes/session-records /var/lib/limes/usage-ledger
+  /var/lib/limes/session-records /var/lib/limes/usage-ledger \
+  /var/lib/limes/human-channels
 
 kubectl --context <context> create namespace limes
 kubectl --context <context> -n limes create secret generic limes-console-token \
@@ -686,9 +700,11 @@ kubectl --context <context> -n limes create secret generic limes-credentials \
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
-**Single-node only:** `hostPath` pins both directories to one node. On a multi-node cluster,
-replace the two PVs/PVCs with a ReadWriteMany backend under the same names and keep the
-console patch's env/mounts and `subPath: sessions` shape unchanged —
+**Single-node only:** `hostPath` pins all three directories to one node. On a multi-node
+cluster, replace the three PVs/PVCs with a ReadWriteMany backend under the same names
+(`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) and keep the console
+patch's env/mounts, the `subPath: sessions` shape and the human channel's claim-root/
+`subPath: <session>` shape unchanged —
 [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
 recipe, the host-directory failure mode, and the note that a hostPath is neither a security
 boundary nor a backup.
@@ -710,9 +726,9 @@ namespace change also needs the `Namespace` object renamed, and
 [k8s/README.md](../k8s/README.md) has the exact two-step recipe, the image/launcher pairing
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
-kustomization deletes the state PVC, the two storage PVCs and PVs, and the namespace, but
-Kubernetes never deletes a `hostPath` directory — the session records and usage ledger
-survive on the node (copy or snapshot them if they matter).
+kustomization deletes the state PVC, the three storage PVCs and their PVs, and the namespace,
+but Kubernetes never deletes a `hostPath` directory — the session records, usage ledger and
+human channels survive on the node (copy or snapshot them if they matter).
 
 ## podman, no cluster
 

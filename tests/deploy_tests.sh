@@ -28,6 +28,8 @@ K8S_STORAGE=$K8S_COMPONENT_DIR/session-storage.yaml
 K8S_CONSOLE_PATCH=$K8S_COMPONENT_DIR/console-patch.yaml
 KIRI_SESSION_STORAGE=$ROOT/deploy/console-k3s-single-node.yaml
 KIRI_CONSOLE_PATCH=$ROOT/deploy/console-k3s-console-patch.yaml
+KIRI_STORAGE_SCRIPT=$ROOT/scripts/kiri-session-storage.ps1
+KIRI_DOC=$ROOT/docs/kiri-console-deploy.md
 fails=0
 
 ok() { printf 'ok   %s\n' "$1"; }
@@ -226,6 +228,24 @@ else
   bad "console: LIMES_LAUNCHER_API_STYLE is missing or does not name openai|anthropic|auto"
 fi
 
+# ---- console: the human channel stays an opt-in commented example --------------------
+# Canonical console.yaml must not enable the human claim by default: a k8s install without
+# the limes-human-channels claim would leave the console mounting a PVC that does not exist.
+if grep -qE '^[[:space:]]*#[[:space:]]*[-{].*name: LIMES_LAUNCHER_HUMAN_PVC' "$CONSOLE" &&
+   grep -qF '# - { name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels" }' "$CONSOLE" &&
+   grep -qF '# - { name: human-channels, mountPath: /state/human }' "$CONSOLE" &&
+   grep -qE '^[[:space:]]*#[[:space:]]*claimName: limes-human-channels[[:space:]]*$' "$CONSOLE"; then
+  ok "console: LIMES_LAUNCHER_HUMAN_PVC, the /state/human mount and the claim volume are commented examples"
+else
+  bad "console: the human channel env, /state/human mount or claim volume is not a commented example"
+fi
+if grep -qE '^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*LIMES_LAUNCHER_HUMAN_PVC' "$CONSOLE" ||
+   grep -qE '^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*human-channels' "$CONSOLE"; then
+  bad "console: deploy/console.yaml enables the human channel by default (claim may not exist)"
+else
+  ok "console: deploy/console.yaml leaves the human channel disabled by default"
+fi
+
 # ---- the provider key has one canonical data key: provider-key ----------------------
 # The console launcher reads launcher::KEY_SECRET_FIELD (`provider-key`); the standalone Pod
 # and the templates must use the same field, so one Secret serves both.
@@ -364,14 +384,15 @@ fi
 
 # ---- kustomize storage: shared session records and usage ledger ----------------------------
 # Both overlays include k8s/components/session-storage-single-node so the console and its
-# session Pods mount the same claims. The component cannot reference the Kiri files: kustomize's
-# root-only loader rejects files outside the component directory. Its two data files therefore
-# mirror the validated Kiri design verbatim, and these checks keep them identical.
+# session Pods mount the same claims (session records, usage ledger, human channels). The
+# component cannot reference the Kiri files: kustomize's root-only loader rejects files
+# outside the component directory. Its two data files therefore mirror the validated Kiri
+# design verbatim, and these checks keep them identical.
 for f in "$K8S_COMPONENT" "$K8S_STORAGE" "$K8S_CONSOLE_PATCH"; do
   if [ -f "$f" ]; then ok "kustomize storage: ${f#"$ROOT"/} exists"; else bad "kustomize storage: missing ${f#"$ROOT"/}"; fi
 done
 
-for claim in limes-session-records limes-usage-ledger; do
+for claim in limes-session-records limes-usage-ledger limes-human-channels; do
   n=$(grep -cE "^[[:space:]]*name:[[:space:]]*${claim}[[:space:]]*$" "$K8S_STORAGE" 2>/dev/null || true)
   if [ "$n" = "2" ]; then
     ok "kustomize storage: PV and PVC are both named $claim"
@@ -382,12 +403,13 @@ done
 
 if grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/session-records[[:space:]]*$' "$K8S_STORAGE" &&
    grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/usage-ledger[[:space:]]*$' "$K8S_STORAGE" &&
-   [ "$(grep -cE '^[[:space:]]*accessModes:[[:space:]]*\["ReadWriteMany"\][[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "4" ] &&
-   [ "$(grep -cE '^[[:space:]]*persistentVolumeReclaimPolicy:[[:space:]]*Retain[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "2" ] &&
-   [ "$(grep -cE '^[[:space:]]*storageClassName:[[:space:]]*""[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "4" ]; then
-  ok "kustomize storage: hostPath PVs are ReadWriteMany Retain and claims opt out of the default StorageClass"
+   grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/human-channels[[:space:]]*$' "$K8S_STORAGE" &&
+   [ "$(grep -cE '^[[:space:]]*accessModes:[[:space:]]*\["ReadWriteMany"\][[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "6" ] &&
+   [ "$(grep -cE '^[[:space:]]*persistentVolumeReclaimPolicy:[[:space:]]*Retain[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "3" ] &&
+   [ "$(grep -cE '^[[:space:]]*storageClassName:[[:space:]]*""[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "6" ]; then
+  ok "kustomize storage: three hostPath PVs are ReadWriteMany Retain and claims opt out of the default StorageClass"
 else
-  bad "kustomize storage: the static hostPath PV/PVC shape (paths, ReadWriteMany, Retain, storageClassName \"\") is incomplete"
+  bad "kustomize storage: the static hostPath PV/PVC shape (three paths, ReadWriteMany, Retain, storageClassName \"\") is incomplete"
 fi
 
 grep -vE '^[[:space:]]*(#|$)' "$KIRI_SESSION_STORAGE" > "$TMP/kiri-storage.data" 2>/dev/null || true
@@ -401,22 +423,26 @@ fi
 
 if grep -qF 'name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records"' "$K8S_CONSOLE_PATCH" &&
    grep -qF 'name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger"' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels"' "$K8S_CONSOLE_PATCH" &&
    grep -qF 'name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl"' "$K8S_CONSOLE_PATCH"; then
-  ok "kustomize storage: console patch sets both launcher PVC variables and LIMES_AUDIT_FILE"
+  ok "kustomize storage: console patch sets all three launcher PVC variables and LIMES_AUDIT_FILE"
 else
-  bad "kustomize storage: the console patch does not set LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC and LIMES_AUDIT_FILE"
+  bad "kustomize storage: the console patch does not set LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC, LIMES_LAUNCHER_HUMAN_PVC and LIMES_AUDIT_FILE"
 fi
 if grep -qF 'name: session-records, mountPath: /state/sessions, subPath: sessions' "$K8S_CONSOLE_PATCH" &&
-   grep -qF 'name: usage-ledger, mountPath: /state/audit' "$K8S_CONSOLE_PATCH"; then
-  ok "kustomize storage: console patch mounts the claims at /state/sessions (subPath sessions) and /state/audit"
+   grep -qF 'name: usage-ledger, mountPath: /state/audit' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: human-channels, mountPath: /state/human }' "$K8S_CONSOLE_PATCH" &&
+   ! grep -qE 'human-channels.*subPath' "$K8S_CONSOLE_PATCH"; then
+  ok "kustomize storage: console patch mounts /state/sessions (subPath sessions), /state/audit and the human claim root at /state/human (no subPath)"
 else
-  bad "kustomize storage: the console patch does not mount session-records at /state/sessions (subPath sessions) and usage-ledger at /state/audit"
+  bad "kustomize storage: the console patch does not mount session-records at /state/sessions (subPath sessions), usage-ledger at /state/audit and human-channels at /state/human (claim root)"
 fi
 if grep -qF 'claimName: limes-session-records' "$K8S_CONSOLE_PATCH" &&
-   grep -qF 'claimName: limes-usage-ledger' "$K8S_CONSOLE_PATCH"; then
-  ok "kustomize storage: console patch declares both claim volumes"
+   grep -qF 'claimName: limes-usage-ledger' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'claimName: limes-human-channels' "$K8S_CONSOLE_PATCH"; then
+  ok "kustomize storage: console patch declares all three claim volumes"
 else
-  bad "kustomize storage: the console patch does not declare the limes-session-records and limes-usage-ledger volumes"
+  bad "kustomize storage: the console patch does not declare the limes-session-records, limes-usage-ledger and limes-human-channels volumes"
 fi
 
 grep -vE '^[[:space:]]*(#|$)' "$KIRI_CONSOLE_PATCH" > "$TMP/kiri-console-patch.data" 2>/dev/null || true
@@ -426,6 +452,36 @@ if [ -s "$TMP/kiri-console-patch.data" ] && [ -s "$TMP/component-console-patch.d
   ok "kustomize storage: console patch data matches the validated Kiri patch"
 else
   bad "kustomize storage: console patch data drifted from deploy/console-k3s-console-patch.yaml"
+fi
+
+# ---- Kiri storage script and doc: all three host dirs and claims -------------------------
+for f in "$KIRI_STORAGE_SCRIPT" "$KIRI_DOC"; do
+  if [ -f "$f" ]; then ok "kiri storage: ${f#"$ROOT"/} exists"; else bad "kiri storage: missing ${f#"$ROOT"/}"; fi
+done
+if grep -qF '"/var/lib/limes/human-channels"' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF '"/var/lib/limes/session-records"' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF '"/var/lib/limes/usage-ledger"' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF 'delete pv limes-session-records limes-usage-ledger limes-human-channels' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF 'limes-session-records limes-usage-ledger limes-human-channels 2>&1' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF 'foreach ($claim in @("limes-session-records", "limes-usage-ledger", "limes-human-channels"))' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_STORAGE_SCRIPT" &&
+   grep -qF '/state/human' "$KIRI_STORAGE_SCRIPT"; then
+  ok "kiri storage script: creates, checks, waits for and probes the human-channel host dir and claim"
+else
+  bad "kiri storage script: the human-channel host dir, claim check/wait/bind or console mount check is missing"
+fi
+if grep -qF 'limes-human-channels' "$KIRI_DOC" &&
+   grep -qF '/var/lib/limes/human-channels' "$KIRI_DOC" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_DOC" &&
+   grep -qF '/state/human' "$KIRI_DOC" &&
+   grep -qF 'subPath: <session>' "$KIRI_DOC" &&
+   grep -qF '/human/inbox.jsonl' "$KIRI_DOC" &&
+   grep -qF 'message API still refuses' "$KIRI_DOC" &&
+   grep -qF 'UI disables messaging' "$KIRI_DOC" &&
+   grep -qF 'scripts/kiri-session-storage.ps1' "$KIRI_DOC"; then
+  ok "kiri doc: documents the three claims, human mount shapes, host dir and fail-closed messaging"
+else
+  bad "kiri doc: the human-channel claim, mount shape, host dir or fail-closed messaging is not documented"
 fi
 
 # ---- the operator walkthrough: Secrets before the install, both endpoints named ----------
@@ -450,6 +506,18 @@ if grep -qE 'install -d -o 1000 -g 1000 -m 0777' "$K8S_README" &&
   ok "k8s README: the one-time host-directory step and the fsGroup/session-write failure are documented"
 else
   bad "k8s README: the host-directory step or its failure mode is not documented"
+fi
+if grep -qF '/var/lib/limes/human-channels' "$K8S_README" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$K8S_README" &&
+   grep -qF '/state/human' "$K8S_README" &&
+   grep -qF 'subPath: <session>' "$K8S_README" &&
+   grep -qF '/human/inbox.jsonl' "$K8S_README" &&
+   grep -qF 'writable by the console' "$K8S_README" &&
+   grep -qF 'message API still refuses' "$K8S_README" &&
+   grep -qF 'UI disables messaging' "$K8S_README"; then
+  ok "k8s README: documents the human-channel claim, uid 1000/readable-by-Pod requirement, mount shapes and fail-closed messaging"
+else
+  bad "k8s README: the human-channel claim, uid 1000/readable-by-Pod requirement, mount shapes or fail-closed messaging is not documented"
 fi
 if grep -qF 'Retain' "$K8S_README" &&
    grep -qF 'survive on the node' "$K8S_README" &&
@@ -484,6 +552,18 @@ if grep -qF 'k8s/components/session-storage-single-node' "$DEPLOY_DOC" &&
   ok "docs: the Kustomize section documents the session-storage component and its single-node hostPath boundary"
 else
   bad "docs: the Kustomize section does not document the session-storage component or its single-node hostPath boundary"
+fi
+if grep -qF 'limes-human-channels' "$DEPLOY_DOC" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$DEPLOY_DOC" &&
+   grep -qF '/state/human' "$DEPLOY_DOC" &&
+   grep -qF 'subPath: <session>' "$DEPLOY_DOC" &&
+   grep -qF '/human/inbox.jsonl' "$DEPLOY_DOC" &&
+   grep -qF 'writable by console uid 1000' "$DEPLOY_DOC" &&
+   grep -qF 'message API still refuses' "$DEPLOY_DOC" &&
+   grep -qF 'UI disables messaging' "$DEPLOY_DOC"; then
+  ok "docs: the Kustomize section documents the human claim, its mount shapes and fail-closed messaging"
+else
+  bad "docs: the Kustomize section does not document the human claim, its mount shapes and fail-closed messaging"
 fi
 d_dir=$(grep -n 'install -d -o 1000 -g 1000 -m 0777' "$DEPLOY_DOC" | head -1 | cut -d: -f1)
 d_ns=$(grep -n 'create namespace limes' "$DEPLOY_DOC" | tail -1 | cut -d: -f1)
@@ -683,6 +763,7 @@ check_rendered_overlay() { # render expected-api-base label
   for pair in \
     "LIMES_LAUNCHER_STATE_PVC|limes-session-records" \
     "LIMES_LAUNCHER_AUDIT_PVC|limes-usage-ledger" \
+    "LIMES_LAUNCHER_HUMAN_PVC|limes-human-channels" \
     "LIMES_AUDIT_FILE|/state/audit/usage.jsonl" \
     "LIMES_LAUNCHER_API_BASE|$expected_base" \
     "LIMES_LAUNCHER_API_STYLE|openai" \
@@ -705,6 +786,7 @@ check_rendered_overlay() { # render expected-api-base label
   for mount in \
     "/state/sessions|session-records|sessions" \
     "/state/audit|usage-ledger|" \
+    "/state/human|human-channels|" \
     "/state|state|" \
     "/tmp|tmp|"
   do
@@ -715,6 +797,7 @@ check_rendered_overlay() { # render expected-api-base label
   for volume in \
     "session-records|limes-session-records" \
     "usage-ledger|limes-usage-ledger" \
+    "human-channels|limes-human-channels" \
     "state|limes-console-state" \
     "tmp|"
   do
@@ -724,8 +807,10 @@ check_rendered_overlay() { # render expected-api-base label
 
   check_rendered_pv "$rf" "$label" limes-session-records /var/lib/limes/session-records 10Gi
   check_rendered_pv "$rf" "$label" limes-usage-ledger /var/lib/limes/usage-ledger 1Gi
+  check_rendered_pv "$rf" "$label" limes-human-channels /var/lib/limes/human-channels 1Gi
   check_rendered_pvc "$rf" "$label" limes-session-records 10Gi
   check_rendered_pvc "$rf" "$label" limes-usage-ledger 1Gi
+  check_rendered_pvc "$rf" "$label" limes-human-channels 1Gi
 }
 
 # The loader is the thing that must accept the layout: claim-free and offline when kubectl or
@@ -772,7 +857,7 @@ if [ -n "$RENDER_TOOL" ]; then
     check_rendered_overlay "$TMP/in-cluster.yaml" "http://magpie.limes.svc.cluster.local:3425/v1" in-cluster
     check_rendered_overlay "$TMP/external.yaml" "https://magpie.example.com/v1" external
     if [ "$rendered_fail" -eq 0 ]; then
-      ok "kustomize rendered: both overlays carry both PV/PVC pairs and the console env/mounts/volumes, keeping every original env var"
+      ok "kustomize rendered: both overlays carry all three PV/PVC pairs and the console env/mounts/volumes, keeping every original env var"
     fi
 
     rendered_secret=$(grep -nE '^kind:[[:space:]]*Secret([[:space:]]|$)|secretGenerator|sk-[A-Za-z0-9]{8}' \

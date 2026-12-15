@@ -3,7 +3,7 @@
 #   kubectl -n limes patch deploy limes-console --type strategic \
 #     --patch-file deploy/console-k3s-console-patch.yaml
 #
-# A patch, not an object: it must only add the shared mounts and the three variables, leaving
+# A patch, not an object: it must only add the shared mounts and the four variables, leaving
 # replicas, selector, command, the limes-launcher-bin wrapper mount and every other env var
 # exactly as deploy/console.yaml defines them. `kubectl apply` needs a whole object and clears
 # whatever it omits (it stripped every env var once already), so this file is applied with
@@ -19,10 +19,12 @@ spec:
       containers:
         - name: console
           env:
-            # Without these two, every session Pod falls back to emptyDir and the record dies
-            # with the Pod. They are the whole point of this overlay.
+            # Without these three shared claims, every session Pod falls back to emptyDir and
+            # the record dies with the Pod, the usage ledger is not collected, and the human
+            # message channel is unavailable. They are the whole point of this overlay.
             - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
             - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
+            - { name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels" }
             # The spend quota's ledger; the gateway writes /audit/usage.jsonl on the shared
             # volume, and this is where the console must look for it.
             - { name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
@@ -37,6 +39,12 @@ spec:
             # Same shape for the ledger: the gateway writes <audit claim>/usage.jsonl and the
             # console's LIMES_AUDIT_FILE is /state/audit/usage.jsonl.
             - { name: usage-ledger, mountPath: /state/audit }
+            # The human channel is the claim root, no subPath: the console writes
+            # $LIMES_HOME/human/<session>/inbox.jsonl and the launcher gives each session Pod
+            # the same claim read-only at /human with subPath: <session>, so the host reads
+            # /human/inbox.jsonl. The claim must be writable by uid 1000 and readable by the
+            # session Pods.
+            - { name: human-channels, mountPath: /state/human }
       volumes:
         - name: session-records
           persistentVolumeClaim:
@@ -44,4 +52,6 @@ spec:
         - name: usage-ledger
           persistentVolumeClaim:
             claimName: limes-usage-ledger
-
+        - name: human-channels
+          persistentVolumeClaim:
+            claimName: limes-human-channels

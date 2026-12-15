@@ -55,13 +55,14 @@ Everything below is enforced by code and by tests in `tests/`.
 | Loopback by default | `LIMES_CONSOLE_LISTEN` defaults to `127.0.0.1:18991`. Binding a non-loopback address prints a warning: the console has no TLS, so put it behind a proxy that terminates TLS or on a private network. `header` mode refuses a non-loopback listener outright. |
 | Ids cannot escape | A session id must be one ordinary path component: not empty or blank, at most 128 bytes, no `/` or `\`, no `..`, no leading dot, no control characters. Validation happens before any filesystem call, and the resolved directory is canonicalized and must still be under `$LIMES_HOME/sessions` (so a symlinked session directory cannot escape either). A launcher validates the id it generated with the same rules. |
 | Static paths cannot escape | The asset resolver rejects dot segments, hidden segments, separators after percent-decoding and empty segments, then canonicalizes and requires the result to be inside `build/ui`. |
-| Read-mostly | Session writes are still only `limes_session::send_human` (append one line to the session's human channel) and a soft stop, which signals the host named by `<session>/host.pid` (SIGUSR1; no file is written). `meta.json` and `transcript.json` are never written. The console's one own file is `$LIMES_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
+| Read-mostly | Session writes are still only `limes_session::send_human` (append one line to the session's human channel) and a soft stop, which signals the host named by `<session>/host.pid` (SIGUSR1; no file is written). `meta.json` and `transcript.json` are never written. The console's one own file is `$LIMES_HOME/launches.jsonl`, opened append-only in `src/launcher.rs`; a stop appends a stop-marked copy of the newest launch record and never rewrites a line. `tests/security.rs` fails if any other module opens a file for writing or removes/renames state. |
 | Starting is opt-in | `LIMES_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. `local` and `k8s` are the two opt-in backends; each validates its own command (`podman` / `kubectl`) at startup. |
-| Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. |
+| Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. A successful stop appends a stop-marked copy of the newest launch record (`stopped_at`, same session/backend/task/containers/owner/model_endpoint/human_claim) through `src/launcher.rs`; if that append fails the console logs a warning and still returns 200 because the runtime was stopped, and the released lock plus the launch-only status rules let the UI derive stopped. |
 | The key stays out of the agent | The launcher assembles the gateway's environment separately from the agent's. For `local`, the key is set in the **runtime child's environment** and passed as `-e LIMES_API_KEY` (name only, no `=value`), so it is not on a command line or in `ps`; the agent invocation explicitly removes it from its environment. For `k8s`, the key value is in the gateway container's `env` of the Pod spec (inlined at launch) or a `secretKeyRef` (never read by the console), and it is sent to `kubectl` on **stdin**, never on an argv. `tests/launcher.rs` asserts the agent container's `env` has no key variable for both backends. |
 | A Pod must be provably ours | Kubernetes object names are cluster-wide in effect, so the backend derives the Pod name and the `limes/session` label from the validated session id, and `status`, `diagnose` and `stop` read the Pod back and require `app.kubernetes.io/name=limes`, `limes/managed-by=console` and the session label before acting (a foreign Pod yields no diagnostics as well as a refused status/stop). `create` (not `apply`) is used so a derived name cannot adopt an existing Pod. Tests cover a Pod without the labels: status and stop refuse, diagnostics are absent and nothing is deleted. |
 | The launch record is not model-writable | `$LIMES_HOME/launches.jsonl` is written by the console only. A launched agent mounts the console home at `/state` **read-only**, with just its own session directory writable — so it can read its record but cannot forge one, and cannot rewrite a sibling session. |
 | One message = one line | A message body with `\n` or `\r` is a 400: the inbox is line-oriented and one request must not become several messages. |
+| Capabilities are derived, not guessed | `GET /api/sessions/{id}` always carries `backend` (`local`/`k8s` from the launch record, `null` otherwise) and `capabilities` (`send_message`, `stop_command`, `stop_session`). `send_message` follows the file channel for local/CLI sessions and, for `k8s`, requires a launch `human_claim` equal to the console's current `LIMES_LAUNCHER_HUMAN_PVC` and no stop marker. `stop_command` requires a non-`k8s` session whose host lock is held and whose local session directory exists. `stop_session` requires a launch record, a configured launcher and no stop marker. |
 | Untrusted content stays content | `meta.json` and the transcript are model-influenced. The API displays them; liveness is the host's `.lock` (`running`), never `status`. Spend shown is `meta.json`'s convenience value — the authoritative ledger is the gateway's `usage.jsonl`. |
 
 The token is never printed, logged or written to disk. Generate one with:
@@ -98,6 +99,7 @@ export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"
 | `LIMES_LAUNCHER_API_STYLE` | unset (the gateway image's default) | The wire style for that endpoint, copied into the gateway's environment as `LIMES_API_STYLE`: exactly `openai`, `anthropic` or `auto`, lower case. Any other value (including `OpenAI`) refuses startup, naming the variable and its values. |
 | `LIMES_PROVIDER_KEY_FILE` | **required when `LIMES_LAUNCHER=local`; one of this or `LIMES_LAUNCHER_KEY_SECRET` for `k8s`** | File holding the provider key for a launched session's gateway. Read at launch time; never printed, logged or written. With `k8s` it is inlined into the Pod spec on stdin; with `local` it is inherited by the runtime child process. |
 | `LIMES_LAUNCHER_KEY_SECRET` | unset | `k8s` only. Name of an existing Secret (data key `provider-key`) whose value the session Pod references with `secretKeyRef`. Takes precedence over `LIMES_PROVIDER_KEY_FILE`; the console then never reads the key. |
+| `LIMES_LAUNCHER_HUMAN_PVC` | unset | `k8s` only. A PersistentVolumeClaim shared by the console and the session Pod for the human channel. The console mounts it at `$LIMES_HOME/human` (`/state/human` in the shipped Pod), the launcher creates `<home>/human/<session>` before creating the Pod, and the Pod mounts the claim read-only at `/human` with `subPath: <session>` for the agent. A launch with this set records `human_claim`; `POST /api/sessions/{id}/messages` is allowed for a Pod only while that launch claim still equals this setting and the session is not marked stopped. Unset keeps the Pod's private `emptyDir` channel, and messages to that Pod answer 501 naming this variable. |
 | `LIMES_LAUNCHER_NAMESPACE` | the current context's | `k8s` only. Namespace every session Pod operation uses (`kubectl --namespace`). |
 | `LIMES_LAUNCHER_PULL_POLICY` | `IfNotPresent` | `k8s` only. The session Pod's `imagePullPolicy`: `Always`, `IfNotPresent` or `Never`. |
 | `LIMES_LAUNCHER_CPU_REQUEST` / `_CPU_LIMIT` / `_MEMORY_REQUEST` / `_MEMORY_LIMIT` | `250m` / `2` / `256Mi` / `2Gi` | `k8s` only. Resource requests/limits for a session Pod's **agent** container (the gateway's small fixed pair is in the manifest). |
@@ -174,6 +176,7 @@ export LIMES_LAUNCHER=k8s
 export LIMES_LAUNCHER_CMD=kubectl                  # default; must be on PATH
 export LIMES_LAUNCHER_NAMESPACE=limes
 export LIMES_LAUNCHER_KEY_SECRET=limes-credentials   # or LIMES_PROVIDER_KEY_FILE
+export LIMES_LAUNCHER_HUMAN_PVC=limes-human          # optional: shared human channel claim
 export LIMES_LAUNCHER_IMAGE=limes:dev
 cargo run --release -p limes-console
 #   launcher: k8s (kubectl; image limes:dev; namespace limes; key from a Secret reference)
@@ -289,6 +292,19 @@ recording and no provider key or Secret reference is ever part of it. A record w
 this field existed simply has no `model_endpoint` and still deserializes — the API omits the
 endpoint for it rather than falling back to today's configuration.
 
+Two optional fields record the human channel and the session's end:
+
+- `human_claim` is the claim name a Kubernetes launch mounted into `/human` when
+  `LIMES_LAUNCHER_HUMAN_PVC` was set. It is omitted for local launches, Kubernetes launches
+  without a shared claim, and records written before the field existed.
+- `stopped_at` (Unix seconds) is present only on the stop-marked copy appended by a successful
+  `DELETE`; a stop never rewrites an earlier line. Both fields are omitted when `None`, and old
+  records deserialize with both absent.
+
+Every launch record is the newest line for its session (`read_launch`/`read_launches`); the
+stop marker repeats the session/backend/task/containers/owner/model_endpoint/human_claim fields
+and sets `stopped_at`.
+
 Two more owner artifacts:
 
 - `<session>/owner` — one line, written once and never overwritten, as a convenience for an
@@ -339,10 +355,22 @@ Pod-level and per-container hardening: `runAsNonRoot`, `runAsUser: 1000`, `runAs
 `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop:
 ["ALL"]`, `seccompProfile: RuntimeDefault`; `restartPolicy: Never`,
 `shareProcessNamespace: false`, `automountServiceAccountToken: false`. The workspace, the
-state, `/tmp`, the handshake dir and the audit ledger are separate `emptyDir` volumes;
-`/skills` and `/mcp` come from ConfigMaps when `LIMES_LAUNCHER_SKILLS_CONFIGMAP` /
-`LIMES_LAUNCHER_MCP_CONFIGMAP` are set, else empty ones. Image pull policy and the agent's
-requests/limits are configuration (`LIMES_LAUNCHER_PULL_POLICY`, `LIMES_LAUNCHER_*_REQUEST|LIMIT`).
+state, `/tmp`, the handshake dir and the audit ledger are separate volumes: `emptyDir` by
+default, or a `persistentVolumeClaim` when the operator configures `LIMES_LAUNCHER_STATE_PVC` /
+`LIMES_LAUNCHER_AUDIT_PVC`. `/skills` and `/mcp` come from ConfigMaps when
+`LIMES_LAUNCHER_SKILLS_CONFIGMAP` / `LIMES_LAUNCHER_MCP_CONFIGMAP` are set, else empty ones.
+Image pull policy and the agent's requests/limits are configuration
+(`LIMES_LAUNCHER_PULL_POLICY`, `LIMES_LAUNCHER_*_REQUEST|LIMIT`).
+
+The human channel is the exception that makes a Pod reachable from the console. Without
+`LIMES_LAUNCHER_HUMAN_PVC` it is a private `emptyDir` mounted read-only at `/human` (no
+`subPath`). With it, the launcher creates `<home>/human/<session>` before creating the Pod,
+the Pod's `human` volume is a `persistentVolumeClaim`, and the agent mounts it **read-only**
+at `/human` with `subPath: <session>`; the console mounts the same claim at
+`$LIMES_HOME/human`, so `POST /api/sessions/{id}/messages` appends to
+`<home>/human/<session>/inbox.jsonl` and the Pod reads that file. The launch fails clearly,
+before `kubectl create`, if that directory cannot be created. The mount is never writable:
+the agent can only read a person's words.
 
 The backend sets `command` explicitly: the image's own entrypoint,
 `/usr/local/bin/limes-entrypoint`, followed by `run --session <id> <task>`. That is the same
@@ -497,11 +525,15 @@ silently absent. An unreadable root is `[]`, not an error.
 `owner` is the launch record's owner, or `null` when there is none (a CLI session: visible to
 administrators only). A regular user's list contains only their own sessions; a launch record
 for another owner or with no owner is filtered by the same `may_see` rule as a `meta.json`
-session. For a session with `meta.json`, `status` is what `meta.json` claims; for a
-launch-only row it is launcher-derived: `launching` while the runtime/Pod reports running,
-`failed` when the launcher sees a failure (including a `Pending` Pod with a failing container)
-or a non-zero exit, `exited` for a clean exit, `unknown` when the backend cannot answer. Such a
-row takes its `task`, `owner` and start time from the launch record and has zero
+session. For a session with `meta.json`, `status` is what `meta.json` claims **except** that a
+`meta.status` of `running` whose host lock is not held is reported as `stopped` (the stale
+status is derived in the response, `meta.json` is never rewritten); terminal statuses such as
+`done` and `failed` are left unchanged. For a launch-only row, a launcher failure still shows
+as `failed` (including a `Pending` Pod with a failing container) or a non-zero exit; with no
+failure and a stop marker on the launch record it is `stopped`; otherwise it is
+launcher-derived: `launching` while the runtime/Pod reports running, `failed` when the
+launcher sees a failure, `exited` for a clean exit, `unknown` when the backend cannot answer.
+Such a row takes its `task`, `owner` and start time from the launch record and has zero
 turns/cost. `running` on the detail endpoint is the honest host-lock signal, not a Pod phase.
 
 ### `POST /api/sessions`
@@ -566,18 +598,25 @@ backend, never read out of the record.
 ```
 
 This removes the containers/Pod; it does not delete the session directory (or the Pod's own
-volumes) or the launch record — the record of what happened stays. `POST /api/sessions/{id}/stop` is the softer action that
-asks the running agent to stop its current command.
+volumes) or the launch record — the record of what happened stays. On success the console
+appends a stop-marked copy of the newest launch record (`stopped_at` set to now, same
+session/backend/task/containers/owner/model_endpoint/human_claim) through `src/launcher.rs`, so
+only that module writes `launches.jsonl`; the response shape is unchanged. If the append fails
+the console logs a warning and still returns 200 because the runtime was already stopped — the
+released lock and the status/capability rules then derive stopped. A terminal `meta.status`
+(`done`/`failed`) is never overwritten by a stop marker; a stale `running` meta or a
+launch-only record without a failure reports `stopped`. `POST /api/sessions/{id}/stop` is the
+softer action that asks the running agent to stop its current command.
 
 ### `GET /api/sessions/{id}`
 
 `meta.json` plus the model's summary, whether the host holds the lock right now, the launch
-record's effective model endpoint, and — for a failed console launch — the launcher's
-diagnostics. Missing `meta.json` fields take the session crate's defaults rather than failing,
-so a half-written session still answers. A console-launched session whose host has not written
-`meta.json` yet still answers (not a 404): `task`/`started`/`owner` come from the launch record,
-turns/tokens/cost are zero and `summary` is `null`. Unknown and invisible ids keep the
-indistinguishable 404.
+record's effective model endpoint, the session's backend and capability contract, and — for a
+failed console launch — the launcher's diagnostics. Missing `meta.json` fields take the session
+crate's defaults rather than failing, so a half-written session still answers. A
+console-launched session whose host has not written `meta.json` yet still answers (not a 404):
+`task`/`started`/`owner` come from the launch record, turns/tokens/cost are zero and `summary`
+is `null`. Unknown and invisible ids keep the indistinguishable 404.
 
 ```json
 {
@@ -585,6 +624,8 @@ indistinguishable 404.
   "in_tokens": 100, "out_tokens": 20, "cached_tokens": 7, "cost_usd": 0.125,
   "started": "epoch:200", "finished": "epoch:300", "summary": "all clean",
   "running": false, "owner": "alice",
+  "backend": "local",
+  "capabilities": {"send_message": true, "stop_command": false, "stop_session": true},
   "harness": "minimal", "component_sha256": "bdf3545a…",
   "subtasks": [
     {"id": 1, "kind": "agent", "harness": "plan", "at": "agents/agent-1",
@@ -607,6 +648,8 @@ A failed Kubernetes launch adds the diagnostics block:
   "turns": 0, "in_tokens": 0, "out_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0,
   "started": "epoch:1796971891", "finished": null, "summary": null,
   "running": false, "owner": "alice",
+  "backend": "k8s",
+  "capabilities": {"send_message": false, "stop_command": false, "stop_session": true},
   "harness": null, "component_sha256": null, "subtasks": [],
   "model_endpoint": {
     "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
@@ -629,6 +672,28 @@ A failed Kubernetes launch adds the diagnostics block:
 
 `owner` is `null` for a session with no launch record (administrator-only; a regular user
 gets a 404 first).
+
+`backend` is the backend recorded when this console launched the session (`local` or `k8s`),
+or `null` when this console did not launch it (a CLI session, another console's session).
+`capabilities` is always present and tells the UI which actions the fixed contract currently
+allows:
+
+- `send_message` — `true` for the local/CLI file channel (unchanged); for a `k8s` session
+  `true` only when the launch record's `human_claim` is `Some` and equals this console's
+  current `LIMES_LAUNCHER_HUMAN_PVC`, and the session is not marked stopped. A stopped
+  Kubernetes session, an old record without `human_claim`, a mismatched claim and an unset
+  console setting all make it `false`.
+- `stop_command` — `true` only when `backend` is not `k8s`, the host's lock says the session
+  is running (`running == true`) and a local session directory exists; `false` otherwise
+  (notably always `false` for `k8s`).
+- `stop_session` — `true` only when a launch record exists, this console's configured
+  launcher backend is not `none`, and the record is not marked stopped. `false` for CLI,
+  foreign and stopped sessions.
+
+`status` follows the derived rule described under `GET /api/sessions`: a stale `meta.json`
+`running` with no held lock becomes `stopped` without rewriting meta, terminal statuses stay
+as recorded, and a launch-only record with no failure and a stop marker becomes `stopped`
+while failure diagnostics still win. The stop marker never hides `done`/`failed`.
 
 `model_endpoint` is the deployment's configured gateway upstream for a console-launched
 session (`LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE`), read from that session's
@@ -680,9 +745,20 @@ Body `{"text": "..."}`. Appends one line to the session's human channel through
 `limes_session::send_human`, creating the directory if needed. That function picks the channel
 for every door: `LIMES_HUMAN_DIR` when the deployment moved it, else `<home>/human/<id>/` when a
 launcher created it, else `<session>/human/`. It rejected one class of bug: the console wrote
-one place and the terminal wrote another, so a message to a launched session vanished. That is the console → agent direction by
-design: the agent may only read the inbox. A blank `text`, an embedded newline, a body over
-64 KiB or malformed JSON is a 400/413 and writes nothing.
+one place and the terminal wrote another, so a message to a launched session vanished. That is
+the console → agent direction by design: the agent may only read the inbox. A blank `text`, an
+embedded newline, a body over 64 KiB or malformed JSON is a 400/413 and writes nothing.
+
+For a `local` or CLI session the file channel is unchanged. For a `k8s` session the Pod's
+`/human` is a separate volume, so the console may write the inbox only through a shared claim:
+the request is allowed only when the launch record's `human_claim` is `Some` and equals this
+console's current `LIMES_LAUNCHER_HUMAN_PVC`, and the session is not marked stopped. An allowed
+Pod message writes `<home>/human/<id>/inbox.jsonl` through the same `send_human` path — the
+directory the console mounts at `/state/human` and the Pod mounts read-only with
+`subPath: <session>`. A stopped Pod session answers **409** explaining it is stopped. A Pod with
+no `human_claim`, a mismatched claim (including the console's setting changed or unset), or an
+old record answers **501**, naming `LIMES_LAUNCHER_HUMAN_PVC` and why the channel is not
+reachable; nothing is written on the wrong host.
 
 ```json
 {"ok": true}
@@ -697,7 +773,9 @@ malformed or stale pid file is a 409 naming the problem. There is no stop file a
 model's command can write files in its session directory, so a writable `stop` could forge the
 person's brake. The host and the console must share a PID namespace for this to work (they do
 in the shipped deployments); a Kubernetes Pod does not, so soft stop is a **501** there and
-`DELETE /api/sessions/{id}` is the stop.
+`DELETE /api/sessions/{id}` is the stop. The detail capability `stop_command` mirrors this
+rule: it is `true` only for a non-`k8s` session whose host lock is held and whose local
+session directory exists, and always `false` for `k8s`.
 
 ### `GET /api/retention` and `POST /api/retention/prune` — administrators only
 
@@ -749,7 +827,7 @@ one-line change costs a ~40 s relink — which is why the inner loop is `cargo c
 ```sh
 make console-check   # type-check only, sub-second once warm
 make console-dev     # a debug binary, when one is needed by hand
-make console-test    # 132 tests: unit, HTTP, launcher, multi-user, security, startup
+make console-test    # 144 tests: unit, HTTP, launcher, multi-user, security, startup
 make console         # the release build that ships
 ```
 
@@ -760,8 +838,9 @@ every argv and every stdin and answers `create`/`get`/`delete` from marker files
 events` for the bounded diagnostics query. No container runtime and no cluster are needed to
 run the suite, and the tests prove the argv shape, the Pod manifest, the key isolation, the
 label check, the phase mapping, the launch record, launch-only visibility and ownership, the
-per-launch model endpoint, and that failed-Pod diagnostics carry kubelet evidence without the
-Pod spec/env/key.
+per-launch model endpoint, the backend/capability contract (local/CLI/k8s), the shared-claim
+Kubernetes human channel and its refusal rules, stop markers and derived stopped status, and
+that failed-Pod diagnostics carry kubelet evidence without the Pod spec/env/key.
 
 `tests/multiuser.rs` drives the real router with the three identity modes, the same fake
 runtime and a real fixture home: ownership (another user's session is a 404 with the same body
@@ -822,20 +901,24 @@ linker.
   events as the cluster expires them, and if `kubectl` cannot answer there is no diagnostics
   block at all. It is enough to answer "why did this launch fail" for common startup errors,
   not a log viewer.
-- **Talking to a Kubernetes session.** A Pod's human channel is a volume only the Pod sees, and
-  its host process lives in the Pod's own PID namespace, so the console can neither write the
-  inbox nor signal the host. Rather than write on the wrong host and report success,
-  `POST /api/sessions/{id}/messages` and the soft `POST .../stop` answer **501** and name the
-  operation that does work (`DELETE /api/sessions/{id}`). Making the file channel reach a Pod
-  needs an inbox the console owns and the Pod reads — an RWX claim, or an API-mediated inbox —
-  and soft stop needs a pid the console can reach (a shared PID namespace, or an API-mediated
-  signal). The launch record, `GET` reads and `DELETE` are unaffected.
-- **The record and the ledger need a claim to outlive the Pod.** `LIMES_LAUNCHER_STATE_PVC`
-  and `LIMES_LAUNCHER_AUDIT_PVC` switch `/state` and `/audit` from `emptyDir` to a
-  `persistentVolumeClaim`; without them the session record dies with the Pod and the
-  "authoritative" usage ledger dies with the session it describes. The defaults stay
-  `emptyDir` because a cluster may have no default StorageClass, and a manifest that fails to
-  schedule is worse than one that keeps nothing.
+- **Soft-stopping a Kubernetes command, and messages without a shared claim.** A Pod's host
+  process lives in the Pod's own PID namespace, so the console cannot signal it from here:
+  `POST /api/sessions/{id}/stop` answers **501** for a Pod and `DELETE /api/sessions/{id}` is
+  the session stop. The human channel **is** reachable when `LIMES_LAUNCHER_HUMAN_PVC` names a
+  claim shared by the console (`/state/human`) and the Pod (`/human` with `subPath: <session>`);
+  without that claim — or when the console's configured claim differs from the launch record's
+  `human_claim`, or once the session is marked stopped — `POST /api/sessions/{id}/messages`
+  answers **501** (or **409** when stopped) rather than writing on the wrong host. A Pod
+  launched before the claim existed has no `human_claim` and cannot gain one retroactively;
+  changing the console's claim does not retarget an existing Pod. Soft stop still needs a pid
+  the console can reach (a shared PID namespace, or an API-mediated signal).
+- **The record, the ledger and the human channel need a claim to outlive the Pod.**
+  `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC` and `LIMES_LAUNCHER_HUMAN_PVC` switch
+  `/state`, `/audit` and `/human` from `emptyDir` to a `persistentVolumeClaim`; without them
+  the session record dies with the Pod, the "authoritative" usage ledger dies with the session
+  it describes, and the console has no channel it can write into. The defaults stay `emptyDir`
+  because a cluster may have no default StorageClass, and a manifest that fails to schedule is
+  worse than one that keeps nothing.
 - **Kubernetes network isolation and tenancy.** Session Pods share a flat cluster network:
   there is no `NetworkPolicy` restricting egress, no Multus/secondary network and no per-user
   namespace in the shipped manifests. `deploy/console.yaml` gives the console the minimum

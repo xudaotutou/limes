@@ -103,6 +103,15 @@ struct SessionDetail {
   summary : String
   harness : String
   subtasks : Array[Subtask]
+  /// Which launch backend owns the session: `"local"`, `"k8s"`, or `""` when the console
+  /// did not launch it (a CLI/foreign session, or an old console that omits the field).
+  backend : String
+  /// Capability flags the console derived for this session (from its `capabilities` object).
+  /// A missing `capabilities` object means "all enabled", matching the UI's behaviour before
+  /// these fields existed; when the object is present its booleans are read verbatim.
+  send_message : Bool
+  stop_command : Bool
+  stop_session : Bool
   /// `model: <base> (<style>)` for a console-launched session whose launch record carries an
   /// endpoint; "" when the console did not launch it or the record predates the field.
   endpoint : String
@@ -137,15 +146,21 @@ struct App {
   meta : @resource.Signal[SessionDetail?]
   notice : @resource.Signal[String]
   /// Which of the two colours the `notice` line is shown in. `notice` alone cannot say it: a
-  /// confirmation ("sent", "started s1", "stopped s1") and a refusal ("could not send …") read
-  /// alike as text, and the stylesheet's default `.notice` colour is the error red. Confirmations
-  /// say "sent"/"started"/"stopped"; everything else the page reports is a failure or a hint.
+  /// confirmation ("queued for the agent's next turn", "started s1", "stopped s1") and a refusal
+  /// ("could not send …") read alike as text, and the stylesheet's default `.notice` colour is
+  /// the error red. Confirmations say "started"/"stopped"/"stop requested"/"queued"; everything
+  /// else the page reports is a failure or a hint.
   notice_ok : @resource.Signal[Bool]
-  /// The inline New-session form is open, and its task draft (a `Ref`: typing does not
+  /// Background-poll health, shown as a non-blocking banner instead of the action `notice`:
+  /// "console unreachable — retrying" while a silent list/facts/events poll fails, cleared by
+  /// the next successful poll response. The current data stays on screen meanwhile.
+  connection : @resource.Signal[String]
+  /// The inline New-session form is open, and its task/model drafts (a `Ref`: typing does not
   /// repaint). `creating` is a signal because the Create/Cancel buttons must render disabled
   /// while the request is in flight.
   new_open : @resource.Signal[Bool]
   new_task : Ref[String]
+  new_model : Ref[String]
   creating : @resource.Signal[Bool]
   /// The Delete button's two-step confirmation. `delete_timer` is the 3 s timer that puts it
   /// back to "Delete"; `deleting` disables it while the DELETE is in flight.
@@ -285,7 +300,7 @@ fn parse_subtasks(data : Json) -> Array[Subtask] {
 
 ///|
 /// One JSON field as a `Json` value, or `null` when the object has no such key. Nested
-/// objects (`model_endpoint`, `diagnostics`) are read through this.
+/// objects (`model_endpoint`, `diagnostics`, `capabilities`) are read through this.
 fn json_field(data : Json, key : String) -> Json {
   match data {
     Object(m) =>
@@ -423,6 +438,23 @@ fn parse_diagnostic_events(data : Json) -> Array[String] {
 }
 
 ///|
+/// The console's `capabilities` object, or all-enabled when an old console omits it (or sends
+/// something that is not an object). When the object is present each flag is read exactly:
+/// a missing flag is false, not an old-console default.
+fn parse_capabilities(data : Json) -> (Bool, Bool, Bool) {
+  let caps = json_field(data, "capabilities")
+  match caps {
+    Object(_) =>
+      (
+        json_bool(caps, "send_message"),
+        json_bool(caps, "stop_command"),
+        json_bool(caps, "stop_session"),
+      )
+    _ => (true, true, true)
+  }
+}
+
+///|
 fn parse_detail(body : String) -> SessionDetail? {
   let data = parse_json(body)
   match data {
@@ -432,6 +464,7 @@ fn parse_detail(body : String) -> SessionDetail? {
         Object(_) => true
         _ => false
       }
+      let (send_message, stop_command, stop_session) = parse_capabilities(data)
       Some({
         running: json_bool(data, "running"),
         status: json_string(data, "status"),
@@ -440,6 +473,10 @@ fn parse_detail(body : String) -> SessionDetail? {
         summary: json_string(data, "summary"),
         harness: json_string(data, "harness"),
         subtasks: parse_subtasks(data),
+        backend: json_string(data, "backend"),
+        send_message,
+        stop_command,
+        stop_session,
         endpoint: endpoint_text(data),
         has_diagnostics,
         failure_header: if has_diagnostics {
@@ -523,6 +560,10 @@ fn same_detail(left : SessionDetail, right : SessionDetail) -> Bool {
   left.cost_usd == right.cost_usd &&
   left.summary == right.summary &&
   left.harness == right.harness &&
+  left.backend == right.backend &&
+  left.send_message == right.send_message &&
+  left.stop_command == right.stop_command &&
+  left.stop_session == right.stop_session &&
   left.endpoint == right.endpoint &&
   left.has_diagnostics == right.has_diagnostics &&
   left.failure_header == right.failure_header &&
@@ -704,10 +745,14 @@ fn message_body(text : String) -> String {
 }
 
 ///|
-/// The JSON body of `POST /api/sessions`: only the task. The id and model are optional on
-/// the wire and the form has no fields for them (the console picks the id).
-fn new_session_body(task : String) -> String {
+/// The JSON body of `POST /api/sessions`: the task, plus `model` only when the person gave
+/// one (a blank field omits the key, leaving the console's deployment default in charge). The
+/// id is optional on the wire and the form has no field for it (the console picks the id).
+fn new_session_body(task : String, model~ : String = "") -> String {
   let entries : Array[(String, Json)] = [("task", Json::string(task))]
+  if model != "" {
+    entries.push(("model", Json::string(model)))
+  }
   Json::object(Map::Map(entries)).stringify()
 }
 
@@ -730,6 +775,16 @@ fn App::say(self : App, text : String, ok~ : Bool = false) -> Unit {
 /// Clear the notice (and its colour) without saying anything.
 fn App::clear_notice(self : App) -> Unit {
   self.say("")
+}
+
+///|
+/// Raise or clear the non-blocking connection-health banner. Separate from `notice` so a
+/// failed background poll never overwrites what an action just reported.
+fn App::set_connection(self : App, down : Bool) -> Unit {
+  let next = if down { "console unreachable — retrying" } else { "" }
+  if self.connection.get() != next {
+    self.connection.set(next)
+  }
 }
 
 ///|
@@ -763,6 +818,7 @@ fn App::disconnect(self : App) -> Unit {
   self.events.set([])
   self.detail.set("idle")
   self.meta.set(None)
+  self.set_connection(false)
   self.clear_notice()
 }
 
@@ -781,6 +837,7 @@ fn App::reject_token(self : App) -> Unit {
   self.events.set([])
   self.detail.set("idle")
   self.meta.set(None)
+  self.set_connection(false)
   self.notice.set("invalid or expired token — connect again")
 }
 
@@ -793,6 +850,7 @@ fn App::load_sessions(self : App) -> Unit {
   }
   self.stop_list_polling()
   self.phase.set("loading")
+  self.set_connection(false)
   self.clear_notice()
   request(
     "GET",
@@ -831,8 +889,9 @@ fn App::load_sessions(self : App) -> Unit {
 ///|
 /// Background refresh of the session list: no loading view, no notice, and a result that did
 /// not change anything does not repaint the page. A 401 still sends the person back to the
-/// token form; any other failure is left to the next tick (the visible Retry is in the error
-/// view, not here).
+/// token form; any other failure raises the non-blocking connection banner and is retried on
+/// the next tick. A successful refresh that no longer lists the selected session clears the
+/// selection and polling and says so, instead of leaving a ghost detail on screen.
 fn App::poll_sessions(self : App) -> Unit {
   let token = self.token.get()
   if token == "" || self.phase.get() != "ready" || self.list_polling.val {
@@ -850,16 +909,56 @@ fn App::poll_sessions(self : App) -> Unit {
         self.reject_token()
         return
       }
-      if status != 200 || self.phase.get() != "ready" {
+      if self.phase.get() != "ready" {
         return
       }
+      if status != 200 {
+        self.set_connection(true)
+        return
+      }
+      self.set_connection(false)
       let fresh = parse_sessions(body)
       if !same_sessions(self.sessions.get(), fresh) {
         self.sessions.set(fresh)
       }
+      let selected = self.selected.get()
+      if selected != "" && !session_listed(fresh, selected) {
+        self.clear_selection()
+        self.say("session " + selected + " is no longer available")
+      }
     },
-    fn(_message) { self.list_polling.val = false },
+    fn(_message) {
+      self.list_polling.val = false
+      if self.phase.get() == "ready" {
+        self.set_connection(true)
+      }
+    },
   )
+}
+
+///|
+/// Whether a session list still carries `id`.
+fn session_listed(rows : Array[SessionInfo], id : String) -> Bool {
+  for row in rows {
+    if row.id == id {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Stop polling and clear the selected session's detail/timeline (used when the console no
+/// longer lists it). The list itself keeps refreshing; the caller reports why.
+fn App::clear_selection(self : App) -> Unit {
+  self.stop_polling()
+  self.reset_delete()
+  self.selected.set("")
+  self.events.set([])
+  self.detail.set("idle")
+  self.meta.set(None)
+  self.last_seq.val = -1
+  self.polling.val = false
 }
 
 ///|
@@ -900,7 +999,9 @@ fn App::select(self : App, id : String) -> Unit {
 
 ///|
 /// `GET /api/sessions/{id}` — liveness, counters and the closing summary. Its failure is
-/// not fatal: the timeline and the actions still work with the data the list carried.
+/// not fatal: the timeline and the data the list carried stay on screen, and a background
+/// failure raises the connection banner. A 404 means the selected session disappeared: clear
+/// the selection and polling instead of leaving a ghost detail.
 fn App::load_facts(self : App) -> Unit {
   let token = self.token.get()
   let id = self.selected.get()
@@ -917,9 +1018,20 @@ fn App::load_facts(self : App) -> Unit {
         self.reject_token()
         return
       }
-      if status != 200 || self.selected.get() != id {
+      if self.selected.get() != id {
         return
       }
+      if status == 404 {
+        self.set_connection(false)
+        self.clear_selection()
+        self.say("session " + id + " is no longer available")
+        return
+      }
+      if status != 200 {
+        self.set_connection(true)
+        return
+      }
+      self.set_connection(false)
       match parse_detail(body) {
         Some(fresh) => {
           let unchanged = match self.meta.get() {
@@ -933,7 +1045,7 @@ fn App::load_facts(self : App) -> Unit {
         None => ()
       }
     },
-    fn(_message) { () },
+    fn(_message) { if self.selected.get() == id { self.set_connection(true) } },
   )
 }
 
@@ -974,6 +1086,12 @@ fn App::load_events(self : App) -> Unit {
       if self.selected.get() != id {
         return
       }
+      if status == 404 {
+        self.set_connection(false)
+        self.clear_selection()
+        self.say("session " + id + " is no longer available")
+        return
+      }
       if status != 200 {
         self.detail.set("error")
         self.notice.set(
@@ -984,6 +1102,7 @@ fn App::load_events(self : App) -> Unit {
         )
         return
       }
+      self.set_connection(false)
       let fresh = parse_events(body)
       self.last_seq.val = max_seq(fresh)
       self.detail.set("ready")
@@ -1037,9 +1156,20 @@ fn App::poll_events(self : App) -> Unit {
         self.reject_token()
         return
       }
-      if self.selected.get() != id || status != 200 {
+      if self.selected.get() != id {
         return
       }
+      if status == 404 {
+        self.set_connection(false)
+        self.clear_selection()
+        self.say("session " + id + " is no longer available")
+        return
+      }
+      if status != 200 {
+        self.set_connection(true)
+        return
+      }
+      self.set_connection(false)
       let fresh = parse_events(body)
       if fresh.length() == 0 {
         return
@@ -1066,8 +1196,12 @@ fn App::poll_events(self : App) -> Unit {
       self.events.set(merged)
     },
     fn(_message) {
-      // A failed poll is not worth a banner: the next tick retries.
+      // A failed poll is retried on the next tick; the banner says the console is unreachable
+      // while keeping the timeline on screen.
       self.polling.val = false
+      if self.selected.get() == id {
+        self.set_connection(true)
+      }
     },
   )
 }
@@ -1107,6 +1241,13 @@ fn App::send(self : App) -> Unit {
   if token == "" || id == "" {
     return
   }
+  let meta = match self.meta.get() {
+    Some(meta) => meta
+    None => return
+  }
+  if !meta.send_message {
+    return
+  }
   let text = self.draft.val.trim().to_owned()
   if text == "" {
     self.notice.set("Nothing to send.")
@@ -1130,7 +1271,19 @@ fn App::send(self : App) -> Unit {
         // it still holds what was sent — a line typed while the request was in flight is the
         // person's, not ours to throw away.
         clear_say_box(text)
-        self.say("sent", ok=true)
+        // The console writes `human/inbox.jsonl`; the agent reads it on its next turn, so the
+        // notice says queued rather than delivered. A finished session still has an inbox,
+        // but the person should know nothing is running to pick it up yet.
+        let suffix = match self.meta.get() {
+          Some(current) =>
+            if current.running {
+              ""
+            } else {
+              " (session is not running)"
+            }
+          None => ""
+        }
+        self.say("queued for the agent's next turn" + suffix, ok=true)
       } else {
         self.draft.val = text
         set_say_box(text)
@@ -1180,6 +1333,13 @@ fn App::stop_session(self : App) -> Unit {
   if token == "" || id == "" {
     return
   }
+  let meta = match self.meta.get() {
+    Some(meta) => meta
+    None => return
+  }
+  if !meta.stop_command || !meta.running {
+    return
+  }
   request(
     "POST",
     "/api/sessions/" + encode_component(id) + "/stop",
@@ -1217,6 +1377,7 @@ fn App::stop_session(self : App) -> Unit {
 fn App::open_new(self : App) -> Unit {
   self.focus_after.val = "new-task"
   self.new_task.val = ""
+  self.new_model.val = ""
   self.creating.set(false)
   self.new_open.set(true)
   self.clear_notice()
@@ -1228,6 +1389,7 @@ fn App::cancel_new(self : App) -> Unit {
   self.focus_after.val = "new-session"
   self.new_open.set(false)
   self.new_task.val = ""
+  self.new_model.val = ""
   self.creating.set(false)
   self.clear_notice()
 }
@@ -1249,13 +1411,14 @@ fn App::create_new(self : App) -> Unit {
     self.notice.set("Describe the task first.")
     return
   }
+  let model = self.new_model.val.trim().to_owned()
   self.creating.set(true)
   self.clear_notice()
   request(
     "POST",
     "/api/sessions",
     token,
-    Some(new_session_body(task)),
+    Some(new_session_body(task, model~)),
     fn(status, body) {
       self.creating.set(false)
       if status == 401 {
@@ -1266,6 +1429,7 @@ fn App::create_new(self : App) -> Unit {
         let id = json_string(parse_json(body), "session")
         self.new_open.set(false)
         self.new_task.val = ""
+        self.new_model.val = ""
         if id == "" {
           // A 201 without an id is not worth guessing about: the list refresh is the way in.
           self.load_sessions()
@@ -1351,6 +1515,10 @@ fn App::request_delete(self : App) -> Unit {
   if self.selected.get() == "" || self.deleting.get() {
     return
   }
+  match self.meta.get() {
+    Some(meta) => if !meta.stop_session { return }
+    None => return
+  }
   if self.confirm_delete.get() {
     self.delete_selected()
     return
@@ -1368,16 +1536,22 @@ fn App::request_delete(self : App) -> Unit {
 }
 
 ///|
-/// `DELETE /api/sessions/{id}` — stop the selected session, then forget it locally.
+/// `DELETE /api/sessions/{id}` — stop and remove the selected session.
 ///
-/// On `200` the row goes, the detail pane is cleared and the timeline polling is stopped
-/// *before* any repaint, so no request goes out for a session that no longer exists. On
+/// On `200` the row is not removed locally: the list and the selected detail are refreshed
+/// silently from the API, so a session the console still records (for example a Pod that
+/// merely reported `stopped`) stays selected with its derived status. Only when the refreshed
+/// list no longer carries the id is the selection and its polling cleared. On
 /// `404`/`409`/`501`/`403` the console's `error` sentence is shown and the list is untouched.
 fn App::delete_selected(self : App) -> Unit {
   let token = self.token.get()
   let id = self.selected.get()
   if token == "" || id == "" || self.deleting.get() {
     return
+  }
+  match self.meta.get() {
+    Some(meta) => if !meta.stop_session { return }
+    None => return
   }
   self.reset_delete()
   self.deleting.set(true)
@@ -1394,37 +1568,67 @@ fn App::delete_selected(self : App) -> Unit {
       }
       if status != 200 {
         self.notice.set(
-          "could not delete the session (HTTP " +
+          "could not stop the session (HTTP " +
           status.to_string() +
           "): " +
           api_error(body),
         )
         return
       }
-      // 200: the row goes. If the person has already selected another session while the
-      // DELETE was in flight, that selection and its polling are left alone.
-      let kept : Array[SessionInfo] = []
-      for session in self.sessions.get() {
-        if session.id != id {
-          kept.push(session)
-        }
-      }
-      self.sessions.set(kept)
-      if self.selected.get() == id {
-        self.stop_polling()
-        self.selected.set("")
-        self.events.set([])
-        self.detail.set("idle")
-        self.meta.set(None)
-        self.last_seq.val = -1
-        self.polling.val = false
-      }
       self.say("stopped " + id, ok=true)
+      self.refresh_after_stop(id)
     },
     fn(message) {
       self.deleting.set(false)
-      self.notice.set("could not delete the session: " + message)
+      self.notice.set("could not stop the session: " + message)
     },
+  )
+}
+
+///|
+/// Silently re-read the list (and, when the stopped session is still selected, its detail)
+/// after a successful DELETE. No loading view and no cleared notice: the "stopped <id>"
+/// confirmation stays up. If the API still lists the session it stays selected and its
+/// derived status (e.g. `stopped`) is shown; if it is gone, selection and polling are cleared.
+fn App::refresh_after_stop(self : App, id : String) -> Unit {
+  let token = self.token.get()
+  if token == "" {
+    return
+  }
+  request(
+    "GET",
+    "/api/sessions",
+    token,
+    None,
+    fn(status, body) {
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status != 200 {
+        return
+      }
+      self.set_connection(false)
+      let fresh = parse_sessions(body)
+      if !same_sessions(self.sessions.get(), fresh) {
+        self.sessions.set(fresh)
+      }
+      let current = self.selected.get()
+      if current == "" {
+        return
+      }
+      if !session_listed(fresh, current) {
+        self.clear_selection()
+        if current == id {
+          self.say("stopped " + id, ok=true)
+        } else {
+          self.say("session " + current + " is no longer available")
+        }
+      } else if current == id {
+        self.load_facts()
+      }
+    },
+    fn(_message) { () },
   )
 }
 
@@ -1687,9 +1891,65 @@ fn session_status_class(status : String) -> String {
     "status status-done"
   } else if status == "failed" {
     "status status-failed"
+  } else if status == "stopped" {
+    "status status-stopped"
   } else {
     "status status-unknown"
   }
+}
+
+///|
+/// Why the Send action is unavailable for a loaded session, or "" when it is available.
+fn send_unavailable(meta : SessionDetail) -> String {
+  if meta.send_message {
+    ""
+  } else if meta.backend == "k8s" {
+    "No shared human channel for this Kubernetes session; configure " +
+    "LIMES_LAUNCHER_HUMAN_PVC to send messages."
+  } else {
+    "Sending messages is unavailable for this session."
+  }
+}
+
+///|
+/// Why Stop command is unavailable for a loaded session, or "" when it is available.
+fn stop_command_unavailable(meta : SessionDetail) -> String {
+  if meta.backend == "k8s" {
+    "Soft stop is unavailable for Kubernetes Pods; use Stop session to remove the Pod."
+  } else if !meta.running {
+    "Session is not running."
+  } else if !meta.stop_command {
+    "Stopping the running command is unavailable for this session."
+  } else {
+    ""
+  }
+}
+
+///|
+/// Why Stop session is unavailable for a loaded session, or "" when it is available.
+fn stop_session_unavailable(meta : SessionDetail) -> String {
+  if meta.stop_session {
+    ""
+  } else if meta.backend == "" {
+    "This session was not started by this console."
+  } else {
+    "Stopping this session is unavailable from this console."
+  }
+}
+
+///|
+/// Join the visible action hints into one small paragraph.
+fn join_hints(hints : Array[String]) -> String {
+  let mut text = ""
+  for hint in hints {
+    if hint != "" {
+      if text != "" {
+        text = text + " "
+      }
+      text = text + hint
+    }
+  }
+  text
 }
 
 ///|
@@ -1717,6 +1977,23 @@ fn new_session_zone(app : App) -> DomNode {
       ) <| [
         text(app.new_task.val),
       ],
+      input(
+        id="new-model",
+        class="new-model",
+        placeholder="Model (blank = deployment default)",
+        dyn_attrs=[("aria-label", attr_static("Model for the new session"))],
+        value=app.new_model.val,
+        on=events()
+          .input(fn(ev) {
+            app.new_model.val = ev.target().as_any()._get("value").to_string()
+          })
+          .keydown(fn(ev) {
+            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+              ev.preventDefault()
+              app.create_new()
+            }
+          }),
+      ),
       div(class="new-actions") <| [
         button(
           id="create-session",
@@ -1928,14 +2205,27 @@ fn detail_view(app : App) -> DomNode {
   } else {
     let confirming = app.confirm_delete.get()
     let deleting = app.deleting.get()
+    let meta = app.meta.get()
+    let stop_session_reason = match meta {
+      Some(loaded) => stop_session_unavailable(loaded)
+      None => ""
+    }
+    let can_stop_session = match meta {
+      Some(loaded) => loaded.stop_session
+      None => false
+    }
     let delete_label = if deleting {
-      "Deleting…"
+      "Stopping…"
     } else if confirming {
-      "Confirm delete?"
+      "Confirm stop session?"
     } else {
-      "Delete"
+      "Stop session"
     }
     let delete_class = if confirming { "delete armed" } else { "delete" }
+    let delete_title = match meta {
+      Some(_) => stop_session_reason
+      None => "Session details are still loading."
+    }
     let title = session_title(sessions, selected)
     body.push(
       div(class="detail-head") <| [
@@ -1950,14 +2240,22 @@ fn detail_view(app : App) -> DomNode {
         button(
           id="delete-session",
           class=delete_class,
-          disabled=deleting,
+          disabled=deleting || !can_stop_session,
+          dyn_attrs=[("title", attr_static(delete_title))],
           on=events().click(fn(_) { app.request_delete() }),
         ) <| [
           text(delete_label),
         ],
       ],
     )
-    match app.meta.get() {
+    if stop_session_reason != "" {
+      body.push(
+        p(id="stop-session-hint", class="hint") <| [
+          text(stop_session_reason),
+        ],
+      )
+    }
+    match meta {
       Some(meta) => {
         let state = if meta.running { "running" } else { meta.status }
         let loop_note = if meta.harness == "" {
@@ -2109,10 +2407,116 @@ fn detail_view(app : App) -> DomNode {
 }
 
 ///|
+/// The non-blocking connection-health banner. Always rendered so an empty signal simply
+/// hides it through CSS; `aria-live` announces an outage without stealing focus.
+fn connection_banner(app : App) -> DomNode {
+  p(
+    id="connection-banner",
+    class="connection",
+    dyn_attrs=[
+      ("aria-live", attr_static("polite")),
+      ("aria-atomic", attr_static("true")),
+    ],
+  ) <| [
+    text(app.connection.get()),
+  ]
+}
+
+///|
+/// The message composer and the two operator actions. Every button is disabled until the
+/// selected session's detail (and therefore its capabilities) has loaded; Send follows
+/// `send_message`, Stop command follows `stop_command` and a running session.
+fn say_bar(app : App) -> DomNode {
+  let meta = app.meta.get()
+  let can_send = match meta {
+    Some(loaded) => loaded.send_message
+    None => false
+  }
+  let can_stop_command = match meta {
+    Some(loaded) => loaded.stop_command && loaded.running
+    None => false
+  }
+  let loading_title = "Session details are still loading."
+  let send_title = match meta {
+    Some(loaded) => if can_send { "" } else { send_unavailable(loaded) }
+    None => loading_title
+  }
+  let stop_title = match meta {
+    Some(loaded) =>
+      if can_stop_command {
+        ""
+      } else {
+        stop_command_unavailable(loaded)
+      }
+    None => loading_title
+  }
+  div(class="say") <| [
+    input(
+      id="say-input",
+      class="say-input",
+      placeholder="say something to this session",
+      // A placeholder is not a name: a screen reader has to hear what this box is for.
+      dyn_attrs=[
+        ("aria-label", attr_static("Message to send to this session")),
+        ("title", attr_static(send_title)),
+      ],
+      value=app.draft.val,
+      disabled=!can_send,
+      on=events().input(fn(ev) {
+        app.draft.val = ev.target().as_any()._get("value").to_string()
+      }),
+    ),
+    button(
+      id="send",
+      class="send",
+      disabled=!can_send,
+      dyn_attrs=[("title", attr_static(send_title))],
+      on=events().click(fn(_) { app.send() }),
+    ) <| [
+      text("Send"),
+    ],
+    button(
+      id="stop",
+      class="stop",
+      disabled=!can_stop_command,
+      dyn_attrs=[("title", attr_static(stop_title))],
+      on=events().click(fn(_) { app.stop_session() }),
+    ) <| [
+      text("Stop command"),
+    ],
+  ]
+}
+
+///|
+/// Small visible hints under the composer explaining why Send or Stop command is disabled.
+fn action_hints(app : App) -> DomNode {
+  match app.meta.get() {
+    Some(meta) => {
+      let hints : Array[String] = []
+      let send_hint = send_unavailable(meta)
+      if send_hint != "" {
+        hints.push(send_hint)
+      }
+      let stop_hint = stop_command_unavailable(meta)
+      if stop_hint != "" {
+        hints.push(stop_hint)
+      }
+      let text_value = join_hints(hints)
+      if text_value == "" {
+        text("")
+      } else {
+        p(id="action-hint", class="hint") <| [
+          text(text_value),
+        ]
+      }
+    }
+    None => text("")
+  }
+}
+
+///|
 fn main_view(app : App) -> DomNode {
   let sessions = app.sessions.get()
-  let selected = app.selected.get()
-  let no_selection = selected == ""
   div(class="app") <| [
     section(id="session-list", class="list") <| [
       div(class="list-head") <| [
@@ -2136,6 +2540,9 @@ fn main_view(app : App) -> DomNode {
       ],
     ],
     section(class="detail-host") <| [
+      // Background-poll health is its own non-blocking line, separate from the action notice
+      // below: a failed poll never hides what an action just reported.
+      connection_banner(app),
       // While the New form is open its notice lives in the form; otherwise this is the one
       // notice for the main screen, above the scrolling pane so an action's result is
       // visible without scrolling.
@@ -2145,38 +2552,8 @@ fn main_view(app : App) -> DomNode {
         text("")
       },
       detail_view(app),
-      div(class="say") <| [
-        input(
-          id="say-input",
-          class="say-input",
-          placeholder="say something to this session",
-          // A placeholder is not a name: a screen reader has to hear what this box is for.
-          dyn_attrs=[
-            ("aria-label", attr_static("Message to send to this session")),
-          ],
-          value=app.draft.val,
-          disabled=no_selection,
-          on=events().input(fn(ev) {
-            app.draft.val = ev.target().as_any()._get("value").to_string()
-          }),
-        ),
-        button(
-          id="send",
-          class="send",
-          disabled=no_selection,
-          on=events().click(fn(_) { app.send() }),
-        ) <| [
-          text("Send"),
-        ],
-        button(
-          id="stop",
-          class="stop",
-          disabled=no_selection,
-          on=events().click(fn(_) { app.stop_session() }),
-        ) <| [
-          text("Stop"),
-        ],
-      ],
+      say_bar(app),
+      action_hints(app),
     ],
   ]
 }
@@ -2198,8 +2575,10 @@ fn main {
         meta: signal(None),
         notice: signal(""),
         notice_ok: signal(false),
+        connection: signal(""),
         new_open: signal(false),
         new_task: Ref(""),
+        new_model: Ref(""),
         creating: signal(false),
         confirm_delete: signal(false),
         deleting: signal(false),

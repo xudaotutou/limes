@@ -188,7 +188,8 @@ fn the_binary_serves_health_publicly_and_the_api_behind_the_token() {
         sessions,
         json!([{
             "session": "demo",
-            "status": "running",
+            // The fixture's meta says "running" but no host holds the lock: derived stopped.
+            "status": "stopped",
             "turns": 3,
             "cost_usd": 0.25,
             "task": "tidy the build",

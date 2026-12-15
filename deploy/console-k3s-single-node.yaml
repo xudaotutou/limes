@@ -1,16 +1,18 @@
 # Session records shared between the console and its session Pods — the single-node overlay.
 #
 # Why this file exists
-#   `deploy/console.yaml` runs the console with `LIMES_LAUNCHER_STATE_PVC` and
-#   `LIMES_LAUNCHER_AUDIT_PVC` commented out, so every session Pod gets its `/state` and
-#   `/audit` as `emptyDir`: the record lives and dies inside the Pod. The console reads
+#   `deploy/console.yaml` runs the console with `LIMES_LAUNCHER_STATE_PVC`,
+#   `LIMES_LAUNCHER_AUDIT_PVC` and `LIMES_LAUNCHER_HUMAN_PVC` commented out, so every
+#   session Pod gets its `/state` and `/audit` as `emptyDir` and messages have no shared
+#   channel: the record lives and dies inside the Pod, the ledger is lost, and the human
+#   inbox cannot cross between console and Pod. The console reads
 #   `$LIMES_HOME/sessions/<id>/` from *its own* volume, so it never sees a session and
 #   `GET /api/sessions` is always `[]`. Fixing that needs storage both sides can mount at the
 #   same time — ReadWriteMany — which the k3s default `local-path` provisioner (RWO only)
 #   cannot serve.
 #
 # The design here
-#   Two static `hostPath` PersistentVolumes with `accessModes: [ReadWriteMany]`, bound by
+#   Three static `hostPath` PersistentVolumes with `accessModes: [ReadWriteMany]`, bound by
 #   pre-created claims with `storageClassName: ""` (so no dynamic provisioner is consulted).
 #   Kubernetes does not enforce RWX semantics; on one node a hostPath directory is trivially
 #   shared by every Pod, which is exactly the property this deployment needs. Both the console
@@ -25,9 +27,15 @@
 #                                      mounted at /state/audit in the console, which is the
 #                                      default $LIMES_HOME/audit/usage.jsonl the spend quota
 #                                      reads (crates/console/src/config.rs AUDIT_FILE_VAR).
+#   /var/lib/limes/human-channels   -> claim limes-human-channels  -> console /state/human
+#                                      (claim root, no subPath) and each session Pod /human
+#                                      read-only with subPath: <session>. The console writes
+#                                      <home>/human/<session>/inbox.jsonl; the host reads
+#                                      /human/inbox.jsonl. The claim must be writable by
+#                                      uid 1000 and readable by the session Pods.
 #
 #   The console keeps its existing `limes-console-state` PVC for its own files
-#   (launches.jsonl, console-audit.jsonl) and gains two extra mounts inside it.
+#   (launches.jsonl, console-audit.jsonl) and gains three extra mounts inside it.
 #
 # Apply it after deploy/console.yaml:
 #   kubectl apply -f deploy/console-k3s-single-node.yaml
@@ -35,7 +43,8 @@
 # The host directories must exist and be writable by uid 1000: a hostPath volume is NOT
 # chowned by `fsGroup`, unlike a local-path claim (which the provisioner creates 2777). Run
 # once per node, before the first session:
-#   sudo install -d -o 1000 -g 1000 -m 0777 /var/lib/limes/session-records /var/lib/limes/usage-ledger
+#   sudo install -d -o 1000 -g 1000 -m 0777 /var/lib/limes/session-records \
+#     /var/lib/limes/usage-ledger /var/lib/limes/human-channels
 # `scripts/kiri-session-storage.ps1` does this through kiri and applies this file.
 #
 # Single-node boundary — read this before reusing the file
@@ -45,12 +54,14 @@
 #   * Two consoles must never share a hostPath claim either; this keeps the manifest's
 #     one-replica rule (a launch record is a local append-only file).
 #   * Multi-node needs a real RWX backend — NFS (`nfs-subdir-external-provisioner`), CephFS,
-#     Longhorn RWX, or EFS/azurefile in a cloud — and then these two PVs and PVCs are deleted,
-#     the hostPath directories cleaned, and the StorageClass set on the claims instead. The
-#     launcher variables and the mount subPaths below stay the same, so only this file changes.
+#     Longhorn RWX, or EFS/azurefile in a cloud — and then these three PVs and PVCs are
+#     deleted, the hostPath directories cleaned, and the StorageClass set on the claims
+#     instead. The launcher variables, the mount subPaths and the human channel's
+#     `subPath: <session>`/claim-root shape below stay the same, so only this file changes.
 #   * A hostPath is not a security boundary and not a backup: a privileged or hostPID Pod on
-#     the node can read every session record. That is acceptable for a local development
-#     cluster and not for a shared one (see the ADR on the console's trust model).
+#     the node can read every session record and human message. That is acceptable for a
+#     local development cluster and not for a shared one (see the ADR on the console's trust
+#     model).
 ---
 # The session record: the directory the console lists and the session Pod writes.
 apiVersion: v1
@@ -108,3 +119,32 @@ spec:
     requests:
       storage: 1Gi
   volumeName: limes-usage-ledger
+---
+# Human messages: the console writes <session>/inbox.jsonl under this claim and each session
+# Pod reads its own <session> directory, mounted read-only at /human.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-human-channels
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/human-channels
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-human-channels
+  namespace: limes
+spec:
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: limes-human-channels

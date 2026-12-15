@@ -7,16 +7,17 @@
 #
 #   kubectl --context <ctx> apply -k k8s/overlays/magpie-external
 #
-# Prerequisites are the same and come first (k8s/README.md has the commands): the two host
-# directories /var/lib/limes/session-records and /var/lib/limes/usage-ledger (owned by uid/gid
-# 1000, writable — hostPath ignores fsGroup), the `limes` Namespace, Secret
-# `limes-console-token` (data key `token`) and Secret `limes-credentials` (data key
-# `provider-key`). No Secret object and no secretGenerator is defined here.
+# Prerequisites are the same and come first (k8s/README.md has the commands): the three host
+# directories /var/lib/limes/session-records, /var/lib/limes/usage-ledger and
+# /var/lib/limes/human-channels (owned by uid/gid 1000, writable — hostPath ignores fsGroup),
+# the `limes` Namespace, Secret `limes-console-token` (data key `token`) and Secret
+# `limes-credentials` (data key `provider-key`). No Secret object and no secretGenerator is
+# defined here.
 #
 # Single-node only, like the in-cluster overlay: the storage component uses hostPath. On a
-# multi-node cluster replace its two PVs/PVCs with a ReadWriteMany backend, keeping the same
+# multi-node cluster replace its three PVs/PVCs with a ReadWriteMany backend, keeping the same
 # claim names and console env/mount shape (k8s/README.md); remove the `components:` block below
-# to opt out and return session Pods to emptyDir.
+# to opt out, returning session Pods to emptyDir and leaving messages unavailable.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -25,11 +26,13 @@ kind: Kustomization
 resources:
   - ../../../deploy
 
-# Shared session storage: the two hostPath PVs/PVCs (limes-session-records,
-# limes-usage-ledger) and the console env/volume patch. Included by default so the console can
-# list a session after its Pod ends and the spend quota reads the gateway's ledger. Remove
-# this block to opt out (session Pods fall back to emptyDir). Single-node only — replace the
-# PVs/PVCs with an RWX backend on a multi-node cluster (k8s/README.md).
+# Shared session storage: the three hostPath PVs/PVCs (limes-session-records,
+# limes-usage-ledger, limes-human-channels) and the console env/volume patch. Included by
+# default so the console can list a session after its Pod ends, the spend quota reads the
+# gateway's ledger, and human messages cross between the console and a session Pod. Remove
+# this block to opt out (session Pods fall back to emptyDir and messages are unavailable).
+# Single-node only — replace the PVs/PVCs with an RWX backend on a multi-node cluster
+# (k8s/README.md).
 components:
   - ../../components/session-storage-single-node
 

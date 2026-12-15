@@ -165,6 +165,11 @@ test "parse_detail: counters, summary, harness, endpoint and diagnostics" {
       assert_eq(detail.cost_usd, 0.125)
       assert_eq(detail.summary, "done")
       assert_eq(detail.harness, "plan")
+      // No backend/capabilities in the body: the old-console defaults are all enabled.
+      assert_eq(detail.backend, "")
+      assert_true(detail.send_message)
+      assert_true(detail.stop_command)
+      assert_true(detail.stop_session)
       assert_eq(
         detail.endpoint,
         "model: http://magpie.limes.svc.cluster.local:8080/v1 (openai)",
@@ -205,6 +210,11 @@ test "parse_detail: missing fields default, non-objects are None" {
       assert_eq(detail.cost_usd, 0.0)
       assert_eq(detail.summary, "")
       assert_eq(detail.harness, "")
+      // An old console that sends no backend/capabilities must keep the old action behaviour.
+      assert_eq(detail.backend, "")
+      assert_true(detail.send_message)
+      assert_true(detail.stop_command)
+      assert_true(detail.stop_session)
       // An old console that sends no endpoint/diagnostics/subtasks must not break the pane.
       assert_eq(detail.endpoint, "")
       assert_false(detail.has_diagnostics)
@@ -219,6 +229,60 @@ test "parse_detail: missing fields default, non-objects are None" {
   assert_true(parse_detail("not json") is None)
   assert_true(parse_detail("") is None)
   assert_true(parse_detail("null") is None)
+}
+
+///|
+test "parse_detail: backend and capabilities are read exactly when present" {
+  let k8s = parse_detail(
+    "{\"backend\":\"k8s\",\"capabilities\":{\"send_message\":false," +
+    "\"stop_command\":false,\"stop_session\":true}}",
+  )
+  match k8s {
+    Some(detail) => {
+      assert_eq(detail.backend, "k8s")
+      assert_false(detail.send_message)
+      assert_false(detail.stop_command)
+      assert_true(detail.stop_session)
+    }
+    None => fail("expected a detail object")
+  }
+  // A capabilities object present with a missing flag reads that flag as false, not as the
+  // old-console "enabled" default.
+  match
+    parse_detail(
+      "{\"backend\":\"local\",\"capabilities\":{\"stop_session\":false}}",
+    ) {
+    Some(detail) => {
+      assert_eq(detail.backend, "local")
+      assert_false(detail.send_message)
+      assert_false(detail.stop_command)
+      assert_false(detail.stop_session)
+    }
+    None => fail("expected a detail object")
+  }
+  // A null backend (a CLI/foreign session) is the same as an absent field for the UI.
+  match
+    parse_detail(
+      "{\"backend\":null,\"capabilities\":{\"send_message\":true," +
+      "\"stop_command\":false,\"stop_session\":false}}",
+    ) {
+    Some(detail) => {
+      assert_eq(detail.backend, "")
+      assert_true(detail.send_message)
+      assert_false(detail.stop_command)
+      assert_false(detail.stop_session)
+    }
+    None => fail("expected a detail object")
+  }
+  // capabilities: null (or the wrong type) is treated as absent, i.e. all enabled.
+  match parse_detail("{\"capabilities\":null}") {
+    Some(detail) => {
+      assert_true(detail.send_message)
+      assert_true(detail.stop_command)
+      assert_true(detail.stop_session)
+    }
+    None => fail("expected a detail object")
+  }
 }
 
 ///|

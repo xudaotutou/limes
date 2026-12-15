@@ -7,8 +7,9 @@
 # Why a script and not just `kubectl apply`
 #   hostPath volumes are NOT chowned by `fsGroup` the way a local-path claim is: the kubelet
 #   mounts them as they are on the node. Both writers run as uid 1000 (the console Deployment
-#   and every session Pod), so the two host directories must already be writable by 1000
-#   before the first mount, or the console starts and every session fails to write its record.
+#   and every session Pod), so the three host directories must already be writable by 1000
+#   before the first mount, or the console starts but every session fails to write its record,
+#   the ledger is not collected, and the human inbox cannot be written.
 #   The directory also lives on the k3s node, which is a kiri container on this machine, so
 #   creating it means going through `kiri exec`.
 #
@@ -21,8 +22,12 @@ param(
     [string]$Overlay = "deploy/console-k3s-single-node.yaml",
     # The console's half: a strategic-merge patch, applied with `kubectl patch`.
     [string]$ConsolePatch = "deploy/console-k3s-console-patch.yaml",
-    # The two host directories, as the PVs name them.
-    [string[]]$HostDirs = @("/var/lib/limes/session-records", "/var/lib/limes/usage-ledger"),
+    # The three host directories, as the PVs name them.
+    [string[]]$HostDirs = @(
+        "/var/lib/limes/session-records",
+        "/var/lib/limes/usage-ledger",
+        "/var/lib/limes/human-channels"
+    ),
     # Every writer runs as this uid (deploy/console.yaml: runAsUser 1000).
     [string]$Owner = "1000",
     [int]$TimeoutSeconds = 300,
@@ -45,13 +50,16 @@ $OverlayPath = Join-Path $Root $Overlay
 if (-not (Test-Path $OverlayPath)) { Fail "missing $OverlayPath" }
 $PatchPath = Join-Path $Root $ConsolePatch
 if (-not (Test-Path $PatchPath)) { Fail "missing $PatchPath" }
+if ($HostDirs.Count -lt 3) {
+    Fail "HostDirs must name the three host directories (session records, usage ledger, human channels)"
+}
 
 # ---- -Remove: drop the overlay objects, leave the data on the node ----------------------
 if ($Remove) {
     Step "removing the overlay objects (the host directories and their data are kept)"
     & kubectl --context $Context -n $Namespace delete -f $OverlayPath --ignore-not-found
     if ($LASTEXITCODE -ne 0) { Fail "kubectl delete failed" }
-    & kubectl --context $Context delete pv limes-session-records limes-usage-ledger --ignore-not-found
+    & kubectl --context $Context delete pv limes-session-records limes-usage-ledger limes-human-channels --ignore-not-found
     Write-Host "kept: $($HostDirs -join ', ') on $KiriContext" -ForegroundColor Yellow
     Write-Host "restore the console with: pwsh scripts/kiri-deploy-console.ps1" -ForegroundColor Yellow
     exit 0
@@ -91,12 +99,16 @@ foreach ($dir in $HostDirs) {
 # Read-only mode stops after the report; nothing below changes the cluster.
 if ($Check) {
     Step "current claims"
-    & kubectl --context $Context -n $Namespace get pvc limes-session-records limes-usage-ledger 2>&1 |
+    & kubectl --context $Context -n $Namespace get pvc `
+        limes-session-records limes-usage-ledger limes-human-channels 2>&1 |
         ForEach-Object { Write-Host "    $_" }
     Step "current launcher variables"
-    $env = (& kubectl --context $Context -n $Namespace get deploy limes-console `
-            -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=="LIMES_LAUNCHER_STATE_PVC")]}{.name}={.value}{"\n"}{end}' 2>&1)
-    if ($env) { Write-Host "    $env" } else { Write-Host "    LIMES_LAUNCHER_STATE_PVC is not set (sessions use emptyDir)" }
+    $envLines = @(& kubectl --context $Context -n $Namespace get deploy limes-console `
+            -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' 2>&1)
+    foreach ($name in @("LIMES_LAUNCHER_STATE_PVC", "LIMES_LAUNCHER_AUDIT_PVC", "LIMES_LAUNCHER_HUMAN_PVC")) {
+        $line = $envLines | Where-Object { $_ -match "^$([regex]::Escape($name))=" } | Select-Object -First 1
+        if ($line) { Write-Host "    $line" } else { Write-Host "    $name is not set" }
+    }
     exit 0
 }
 
@@ -107,7 +119,7 @@ if ($LASTEXITCODE -ne 0) { Fail "kubectl apply -f $Overlay failed" }
 # The claims must be Bound before the console restarts, otherwise the Pod sticks in
 # ContainerCreating and the rollout never finishes.
 Step "waiting for the claims to bind (timeout ${TimeoutSeconds}s)"
-foreach ($claim in @("limes-session-records", "limes-usage-ledger")) {
+foreach ($claim in @("limes-session-records", "limes-usage-ledger", "limes-human-channels")) {
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     while ($true) {
         $phase = (& kubectl --context $Context -n $Namespace get pvc $claim -o jsonpath='{.status.phase}' 2>&1)
@@ -157,6 +169,28 @@ try {
     & kiri exec $KiriContext rm -rf "$claimDir/$probe" 2>&1 | Out-Null
 }
 
+# The human channel is the claim root: the console writes <home>/human/<session>/inbox.jsonl
+# and each session Pod reads the same claim at /human with subPath: <session>. Prove the
+# console's /state/human is the node's /var/lib/limes/human-channels and is writable by uid 1000.
+$humanConsoleDir = "/state/human"
+$humanProbe = "limes-human-probe-$([DateTime]::UtcNow.ToString('yyyyMMddHHmmss'))"
+$humanClaimRoot = $HostDirs[2]
+& kiri exec $KiriContext sh -c "mkdir -p '$humanClaimRoot/$humanProbe' && chown -R '${Owner}:${Owner}' '$humanClaimRoot/$humanProbe'"
+if ($LASTEXITCODE -ne 0) { Fail "could not create a human channel probe directory on the node" }
+try {
+    $seen = (& kubectl --context $Context -n $Namespace exec deploy/limes-console -- ls $humanConsoleDir 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 0) { Fail "cannot list ${humanConsoleDir} in the console:`n$seen" }
+    if ($seen -notmatch [regex]::Escape($humanProbe)) {
+        Fail ("the console does not see ${humanConsoleDir}; a directory at the node's " +
+              "$humanClaimRoot is not visible. It lists:`n$seen")
+    }
+    & kubectl --context $Context -n $Namespace exec deploy/limes-console -- test -d "$humanConsoleDir/$humanProbe" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "$humanConsoleDir/$humanProbe is not a directory in the console" }
+    Info "console's $humanConsoleDir/$humanProbe resolves to the node's $humanClaimRoot/$humanProbe"
+} finally {
+    & kiri exec $KiriContext rm -rf "$humanClaimRoot/$humanProbe" 2>&1 | Out-Null
+}
+
 # Both writers must be able to *create* a session directory here, not merely read: the console
 # writes launches.jsonl and the session Pod creates the record. Run as uid 1000 from inside the
 # console, which is the stricter of the two.
@@ -164,4 +198,8 @@ try {
 if ($LASTEXITCODE -ne 0) { Fail "uid 1000 cannot create a directory under ${consoleDir}" }
 Info "uid 1000 can create session directories under $consoleDir"
 
-Write-Host "session records are shared and persistent (single-node)" -ForegroundColor Green
+& kubectl --context $Context -n $Namespace exec deploy/limes-console -- sh -c "mkdir -p $humanConsoleDir/.write-probe && rmdir $humanConsoleDir/.write-probe" 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "uid 1000 cannot create a human channel directory under ${humanConsoleDir}" }
+Info "uid 1000 can create human channel session directories under $humanConsoleDir"
+
+Write-Host "session records, usage ledger and human channels are shared and persistent (single-node)" -ForegroundColor Green

@@ -1,4 +1,4 @@
-# The two static hostPath volumes and their pre-created claims for the single-node
+# The three static hostPath volumes and their pre-created claims for the single-node
 # Kustomize install. The document section below is copied verbatim from
 # deploy/console-k3s-single-node.yaml (the validated Kiri single-node design) so the two
 # install paths share the same PV/PVC names, host paths and claim shape;
@@ -64,3 +64,32 @@ spec:
     requests:
       storage: 1Gi
   volumeName: limes-usage-ledger
+---
+# Human messages: the console writes <session>/inbox.jsonl under this claim and each session
+# Pod reads its own <session> directory, mounted read-only at /human.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-human-channels
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/human-channels
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-human-channels
+  namespace: limes
+spec:
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: limes-human-channels

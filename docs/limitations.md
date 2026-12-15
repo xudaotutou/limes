@@ -340,6 +340,16 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   diagnostics (never a 500), so a transient cluster/API failure can leave the detail endpoint
   with only the launcher-derived status. This is enough to make a failed launch visible and
   diagnose common startup errors, not a log viewer.
+- **The console's K8s human channel is opt-in storage, and soft stop stays local.** A Kubernetes
+  session can receive console messages only when it was launched with a shared
+  `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts at `<home>/human` and the Pod mounts
+  read-only at `/human` with `subPath: <session>`; without that claim the API returns 501 and
+  the UI disables Send. Soft stop remains unavailable for Pods (the host pid is in another PID
+  namespace), so the UI calls the destructive action Stop session; it removes the Pod, keeps
+  the session record, and derives `stopped` from the released lock or the console's stop
+  marker. A message is queued for the agent's next turn, not a live interrupt. Multi-node
+  clusters need a real RWX claim for the human channel, session records and the usage ledger;
+  the shipped Kustomize component uses single-node hostPath volumes.
 - **The budget is per session tree, not per fleet.** Two root sessions (two containers) have
   two ceilings; a fleet-wide ceiling would need an external counter and was deliberately
   dropped with the shell runtime.

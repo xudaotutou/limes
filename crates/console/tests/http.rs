@@ -169,7 +169,9 @@ fn the_session_list_is_the_documented_array() {
         rows[0],
         json!({
             "session": "probe",
-            "status": "running",
+            // meta.json says "running", but the fixture holds no host lock: the API derives
+            // the stale running status as stopped without rewriting meta.json.
+            "status": "stopped",
             "turns": 3,
             "cost_usd": 0.25,
             "task": "tidy the build",
@@ -193,6 +195,81 @@ fn the_session_list_is_the_documented_array() {
     assert_eq!(
         keys,
         ["cost_usd", "owner", "session", "status", "task", "turns"]
+    );
+}
+
+/// `meta.json` is model-influenced and may still say "running" after the host released its
+/// lock; the API derives `stopped` for a stale running status without rewriting meta, and
+/// leaves terminal statuses alone.
+#[test]
+fn a_stale_running_meta_is_reported_as_stopped_without_rewriting_meta() {
+    let fixture = Fixture::new("stale-running");
+    let stale_meta = r#"{"session":"stale","task":"was running","turns":1,"cost_usd":0.0,"status":"running","started":"epoch:300"}"#;
+    fixture.write("stale", "meta.json", stale_meta);
+    fixture.write(
+        "done",
+        "meta.json",
+        r#"{"session":"done","task":"finished it","turns":2,"cost_usd":0.0,"status":"done","started":"epoch:200"}"#,
+    );
+    let server = TestServer::start(&fixture);
+
+    let rows = common::get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    let row = |id: &str| {
+        rows.as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["session"] == json!(id))
+            .unwrap_or_else(|| panic!("no row for {id}: {rows}"))
+            .clone()
+    };
+    assert_eq!(row("stale")["status"], json!("stopped"));
+    assert_eq!(row("done")["status"], json!("done"));
+
+    let detail = common::get(server.addr, "/api/sessions/stale", Some(TOKEN)).json();
+    assert_eq!(detail["status"], json!("stopped"));
+    assert_eq!(detail["running"], json!(false));
+    assert_eq!(detail["backend"], json!(null));
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false,
+        })
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.session_dir("stale").join("meta.json")).unwrap(),
+        stale_meta,
+        "deriving stopped never rewrites the model-influenced meta.json"
+    );
+
+    let done = common::get(server.addr, "/api/sessions/done", Some(TOKEN)).json();
+    assert_eq!(done["status"], json!("done"));
+}
+
+/// A CLI session that actually holds the host lock keeps its running status and offers the
+/// soft stop; it is still not a console launch, so it has no session-stop capability.
+#[cfg(unix)]
+#[test]
+fn a_cli_session_holding_the_lock_reports_running_and_offers_soft_stop() {
+    let fixture = Fixture::new("cli-live-lock");
+    fixture.write_session("demo", "");
+    let _lock = common::hold_session_lock(&fixture.session_dir("demo"));
+    let server = TestServer::start(&fixture);
+
+    let rows = common::get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    assert_eq!(rows[0]["status"], json!("running"));
+    let detail = common::get(server.addr, "/api/sessions/demo", Some(TOKEN)).json();
+    assert_eq!(detail["status"], json!("running"));
+    assert_eq!(detail["running"], json!(true));
+    assert_eq!(detail["backend"], json!(null));
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": true,
+            "stop_session": false,
+        })
     );
 }
 
@@ -224,6 +301,12 @@ fn a_session_detail_is_its_meta_plus_the_summary() {
             "summary": "all clean",
             "running": false,
             "owner": null,
+            "backend": null,
+            "capabilities": {
+                "send_message": true,
+                "stop_command": false,
+                "stop_session": false,
+            },
             "harness": null,
             "component_sha256": null,
             "subtasks": [],

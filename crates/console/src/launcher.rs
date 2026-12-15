@@ -126,7 +126,9 @@ async fn spawn_retrying(command: &mut Command) -> std::io::Result<tokio::process
     }
 }
 
-use crate::config::{LauncherBackend, LauncherSettings, PROVIDER_KEY_FILE_VAR};
+use crate::config::{
+    LauncherBackend, LauncherSettings, LAUNCHER_HUMAN_PVC_VAR, PROVIDER_KEY_FILE_VAR,
+};
 use crate::ids::validate_session_id;
 
 /// The file, under `$LIMES_HOME`, that records every session this console started.
@@ -278,6 +280,25 @@ pub fn append_human(dir: &Path, text: &str) -> Result<()> {
 /// the writer cannot disagree about where a person's words live.
 pub fn human_dir(home: &Path, session: &str) -> PathBuf {
     home.join(HUMAN_ROOT_DIR).join(session)
+}
+
+/// Create the shared human channel directory `<home>/human/<session>`.
+///
+/// A Kubernetes Pod launched with `LIMES_LAUNCHER_HUMAN_PVC` mounts `subPath: <session>` from
+/// the shared claim, so that directory must exist before the Pod is created; a message to a
+/// matching Pod session also ensures it exists before `limes_session::send_human` resolves the
+/// path. The error names the variable and the directory so a failed launch or message says why.
+pub fn ensure_human_dir(home: &Path, session: &str) -> Result<PathBuf> {
+    let dir = human_dir(home, session);
+    std::fs::create_dir_all(&dir).with_context(|| {
+        format!(
+            "could not create the human channel directory {} for \
+             {LAUNCHER_HUMAN_PVC_VAR}; the session Pod mounts subPath {session:?} from \
+             the shared claim and needs that directory to exist",
+            dir.display()
+        )
+    })?;
+    Ok(dir)
 }
 
 /// Container names are `<prefix><session>` and `<prefix><session>-gateway`, matching
@@ -613,6 +634,8 @@ impl LocalLauncher {
             containers: handle.containers.clone(),
             owner: spec.owner.clone(),
             model_endpoint: Some(ModelEndpoint::from_settings(&self.settings)),
+            human_claim: None,
+            stopped_at: None,
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.run_checked(&remove_arguments(&handle), None).await;
@@ -1047,7 +1070,14 @@ impl K8sLauncher {
             bail!("a session needs a non-blank task");
         }
 
-        // 2. The key source and the manifest. A Secret reference means the key is never read.
+        // 2. With a shared human claim, the Pod mounts `subPath: <session>` from it. The
+        //    directory the subPath names must exist before the Pod is created, or the kubelet
+        //    cannot mount `/human`; fail the launch clearly here, before kubectl runs.
+        if self.settings.human_pvc.is_some() {
+            ensure_human_dir(&self.home, &session)?;
+        }
+
+        // 3. The key source and the manifest. A Secret reference means the key is never read.
         let key = self.gateway_key_source()?;
         let manifest = pod_manifest(&self.settings, &session, &spec, &key)?;
         let payload = serde_json::to_vec(&manifest)
@@ -1059,7 +1089,7 @@ impl K8sLauncher {
             .cloned()
             .ok_or_else(|| anyhow!("internal: a k8s handle has no Pod name"))?;
 
-        // 3. `kubectl create`, not `apply`: a derived name plus `apply` would adopt a Pod the
+        // 4. `kubectl create`, not `apply`: a derived name plus `apply` would adopt a Pod the
         //    console did not create. `create` refuses an existing object instead.
         let args = self.kubectl_arguments(&["create", "-f", "-"]);
         if let Err(error) = self.run_checked(&args, Some(payload)).await {
@@ -1068,7 +1098,7 @@ impl K8sLauncher {
             )));
         }
 
-        // 4. Record the launch before returning; if that fails, remove the Pod we just made
+        // 5. Record the launch before returning; if that fails, remove the Pod we just made
         //    so a running session is never an orphan without console evidence.
         let record = LaunchRecord {
             ts: now_seconds(),
@@ -1078,6 +1108,8 @@ impl K8sLauncher {
             containers: handle.containers.clone(),
             owner: spec.owner.clone(),
             model_endpoint: Some(ModelEndpoint::from_settings(&self.settings)),
+            human_claim: self.settings.human_pvc.clone(),
+            stopped_at: None,
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.delete_pod_raw(&pod).await;
@@ -1344,6 +1376,21 @@ pub fn pod_manifest(
         agent_env.push(env_pair("LIMES_MAX_COST", format!("{cost}")));
     }
 
+    let human_mount = match settings.human_pvc.as_deref() {
+        Some(_) => json!({
+            "name": "human",
+            "mountPath": HUMAN_ROOT_IN_CONTAINER,
+            "readOnly": true,
+            // The shared claim is mounted at /state/human in the console; each session reads
+            // only its own subdirectory, never another session's channel.
+            "subPath": session,
+        }),
+        None => json!({
+            "name": "human",
+            "mountPath": HUMAN_ROOT_IN_CONTAINER,
+            "readOnly": true,
+        }),
+    };
     let session_security = container_security_context();
     let agent = json!({
         "name": AGENT_CONTAINER,
@@ -1364,7 +1411,7 @@ pub fn pod_manifest(
             // A seed, not the workspace: the session copies it and works on the copy.
             { "name": "workspace", "mountPath": WORKDIR_IN_CONTAINER, "readOnly": true },
             { "name": "state", "mountPath": STATE_ROOT_IN_CONTAINER },
-            { "name": "human", "mountPath": HUMAN_ROOT_IN_CONTAINER, "readOnly": true },
+            human_mount,
             { "name": "tmp", "mountPath": "/tmp" },
             { "name": "session", "mountPath": "/session" },
             { "name": "skills", "mountPath": "/skills", "readOnly": true },
@@ -1404,8 +1451,10 @@ pub fn pod_manifest(
         // the session it describes — which is exactly what a shared claim is for.
         durable_volume("audit", settings.audit_pvc.as_deref()),
         // The person's side. Read-only where it is mounted, so nothing inside the Pod can
-        // write it; a console that needs to talk to a Pod session needs a claim it can see.
-        json!({ "name": "human", "emptyDir": {} }),
+        // write it. With a shared claim the console and the Pod see the same channel (the
+        // Pod reads `subPath: <session>`); without one it is a private emptyDir the console
+        // cannot reach.
+        durable_volume("human", settings.human_pvc.as_deref()),
     ];
     volumes.push(read_only_volume(
         "skills",
@@ -2052,6 +2101,18 @@ pub struct LaunchRecord {
     /// deserialize because the field is `#[serde(default)]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_endpoint: Option<ModelEndpoint>,
+    /// The claim a Kubernetes launch mounted into the Pod's `/human` subPath when
+    /// `LIMES_LAUNCHER_HUMAN_PVC` was set at launch. A later console can write a Pod's human
+    /// inbox only when its configured claim is this same name. `None` for a local launch, a
+    /// Kubernetes launch without a shared claim, and records written before this field
+    /// existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_claim: Option<String>,
+    /// Unix seconds when this console successfully stopped the session, recorded by
+    /// appending a stop-marked copy of the launch record. `None` means no stop was recorded
+    /// (including records written before this field existed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<u64>,
 }
 
 /// Serializes appends to the launch record within this process.
@@ -2080,6 +2141,21 @@ pub fn append_launch(home: &Path, record: &LaunchRecord) -> Result<()> {
         .with_context(|| format!("could not open {}", path.display()))?;
     writeln!(file, "{line}").with_context(|| format!("could not append to {}", path.display()))?;
     Ok(())
+}
+
+/// Append a stop-marked copy of the newest launch record for a session.
+///
+/// This is the only way a stop touches `launches.jsonl`: the record is append-only, so the
+/// stop marker is a new line carrying the same session/backend/task/containers/owner/
+/// model_endpoint/human_claim with `stopped_at` set to now. A failed append does not undo the
+/// stopped runtime, so the caller logs a warning and still reports the stop as successful;
+/// the UI then derives the stopped state from the released lock and the list/detail rules.
+pub fn record_stop(home: &Path, record: &LaunchRecord) -> Result<()> {
+    let stopped = LaunchRecord {
+        stopped_at: Some(now_seconds()),
+        ..record.clone()
+    };
+    append_launch(home, &stopped)
 }
 
 /// Write `<session>/owner` once. An existing owner file is never overwritten.
@@ -2673,6 +2749,8 @@ mod tests {
                 api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".into()),
                 api_style: Some("anthropic".into()),
             }),
+            human_claim: None,
+            stopped_at: None,
         };
         append_launch(&root, &record).unwrap();
         append_launch(&root, &record).unwrap();
@@ -2686,6 +2764,77 @@ mod tests {
                 .count(),
             2
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stop_marker_appends_a_copy_and_the_newest_record_wins() {
+        let root = std::env::temp_dir().join(format!(
+            "limes-launcher-stop-marker-{}-{}",
+            std::process::id(),
+            now_seconds()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let record = LaunchRecord {
+            ts: 1796971891,
+            session: "stop-check".into(),
+            backend: BACKEND_K8S.into(),
+            task: "stop me".into(),
+            containers: vec!["limes-stop-check".into()],
+            owner: Some("alice".into()),
+            model_endpoint: Some(ModelEndpoint {
+                api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".into()),
+                api_style: Some("anthropic".into()),
+            }),
+            human_claim: Some("limes-human".into()),
+            stopped_at: None,
+        };
+        append_launch(&root, &record).unwrap();
+        record_stop(&root, &record).unwrap();
+
+        // Append-only: the original line is untouched and the stop marker is a new line.
+        let text = std::fs::read_to_string(root.join(LAUNCHES_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 2, "{text}");
+        let first: LaunchRecord = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(first, record, "the original launch line is not rewritten");
+
+        let latest = read_launch(&root, "stop-check").unwrap().unwrap();
+        assert!(
+            latest.stopped_at.is_some(),
+            "the newest line carries stopped_at"
+        );
+        assert_eq!(latest.ts, record.ts);
+        assert_eq!(latest.session, record.session);
+        assert_eq!(latest.backend, record.backend);
+        assert_eq!(latest.task, record.task);
+        assert_eq!(latest.containers, record.containers);
+        assert_eq!(latest.owner, record.owner);
+        assert_eq!(latest.model_endpoint, record.model_endpoint);
+        assert_eq!(latest.human_claim, record.human_claim);
+        assert_eq!(
+            read_launches(&root).unwrap().get("stop-check"),
+            Some(&latest),
+            "the newest-line map reports the stopped record"
+        );
+
+        // An already-stopped record stays stopped if a later stop appends another marker.
+        record_stop(&root, &latest).unwrap();
+        let newest = read_launch(&root, "stop-check").unwrap().unwrap();
+        assert!(newest.stopped_at.unwrap() >= latest.stopped_at.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join(LAUNCHES_FILE))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+
+        // A home that cannot be written is an error here; the API logs it and still returns
+        // success because the runtime was already stopped.
+        let file_as_home = root.join("not-a-directory");
+        std::fs::write(&file_as_home, "x").unwrap();
+        assert!(record_stop(&file_as_home, &record).is_err());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3013,9 +3162,12 @@ mod tests {
         .expect("a pre-endpoint launch record still deserializes");
         assert_eq!(legacy.owner.as_deref(), Some("alice"));
         assert_eq!(legacy.model_endpoint, None);
-        assert!(!serde_json::to_string(&legacy)
-            .unwrap()
-            .contains("model_endpoint"));
+        assert_eq!(legacy.human_claim, None);
+        assert_eq!(legacy.stopped_at, None);
+        let legacy_line = serde_json::to_string(&legacy).unwrap();
+        assert!(!legacy_line.contains("model_endpoint"));
+        assert!(!legacy_line.contains("human_claim"));
+        assert!(!legacy_line.contains("stopped_at"));
 
         // A record with the endpoint roundtrips.
         let mut record = legacy;

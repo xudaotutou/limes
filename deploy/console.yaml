@@ -57,6 +57,17 @@
 #   Retention (LIMES_RETENTION_DAYS) prunes only $LIMES_HOME/ephemeral/ workspace copies,
 #   never session records; this Deployment sets it to 0 (off).
 #
+# Human messages (optional, needs a shared claim)
+#   Messaging a running session uses a ReadWriteMany claim named by
+#   LIMES_LAUNCHER_HUMAN_PVC. The console mounts that claim ROOT at /state/human and writes
+#   $LIMES_HOME/human/<session>/inbox.jsonl; the launcher mounts the same claim read-only at
+#   /human with subPath: <session> in each session Pod, so the host reads /human/inbox.jsonl.
+#   The claim must be writable by console uid 1000 and readable by the session Pods. Messages
+#   work only when this claim is configured and mounted on both sides. Both the console env and
+#   its /state/human mount are commented examples below: without them (or without the claim)
+#   the console's message API still refuses and the UI disables messaging, while the rest of
+#   the console keeps working. The Kustomize overlays and the Kiri single-node patch enable both.
+#
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
 #   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the session gateway
@@ -131,9 +142,10 @@ roleRef:
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
 # The console's own state: launches.jsonl (the evidence a DELETE needs, and the authority for
 # a session's owner), console-audit.jsonl (who asked for what), an optional audit/usage.jsonl
-# for the spend quota, and ephemeral/ workspace copies for retention. The sessions started as
-# Pods keep their records inside the Pod; sharing those with the console needs an RWX volume
-# and is not wired up yet (see crates/console/README.md).
+# for the spend quota, and ephemeral/ workspace copies for retention. Session Pods keep their
+# records and ledgers on their own volumes unless LIMES_LAUNCHER_STATE_PVC /
+# LIMES_LAUNCHER_AUDIT_PVC name shared RWX claims; the Kustomize overlays and the Kiri
+# single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -253,6 +265,11 @@ spec:
             # record disappears. Point these at RWX (or per-session) claims to keep both.
             # - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
             # - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
+            # Human messages: a shared read-write claim mounted by the console at /state/human
+            # (claim root) and by each session Pod read-only at /human with subPath <session>.
+            # It must be writable by uid 1000 and readable by session Pods. Without it the
+            # console's message API still refuses and the UI disables messaging.
+            # - { name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels" }
             # - { name: LIMES_LAUNCHER_CPU_REQUEST, value: "250m" }
             # - { name: LIMES_LAUNCHER_CPU_LIMIT, value: "2" }
             # - { name: LIMES_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }
@@ -270,12 +287,20 @@ spec:
             limits: { cpu: "500m", memory: "256Mi" }
           volumeMounts:
             - { name: state, mountPath: /state }
+            # Optional human channel: mount the shared claim at the claim ROOT (no subPath)
+            # and set LIMES_LAUNCHER_HUMAN_PVC above. The console writes
+            # /state/human/<session>/inbox.jsonl; each session Pod reads /human/inbox.jsonl.
+            # - { name: human-channels, mountPath: /state/human }
             # kubectl wants a writable /tmp on some paths; the root filesystem is read-only.
             - { name: tmp, mountPath: /tmp }
       volumes:
         - name: state
           persistentVolumeClaim:
             claimName: limes-console-state
+        # Optional human channel claim (see LIMES_LAUNCHER_HUMAN_PVC above).
+        # - name: human-channels
+        #   persistentVolumeClaim:
+        #     claimName: limes-human-channels
         - name: tmp
           emptyDir: {}
 ---

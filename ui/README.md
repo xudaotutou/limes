@@ -1,7 +1,7 @@
 # Limes console UI
 
-The browser front end of the console control plane: a session list (with start and delete),
-a live timeline, a message box and a stop button, compiled from MoonBit with
+The browser front end of the console control plane: a session list (with start and stop
+session), a live timeline, a message box and a stop-command button, compiled from MoonBit with
 [luna.mbt](https://github.com/mizchi/luna) to **one self-contained ES module**. No Node, no
 bundler, no npm in production; the console service serves two static files:
 
@@ -15,21 +15,30 @@ The page talks to the JSON API in [`crates/console/`](../crates/console/README.m
 | request | used for |
 |---|---|
 | `GET /api/sessions` | the session list on the left |
-| `GET /api/sessions/{id}` | liveness, counters and the model's summary above the timeline |
+| `GET /api/sessions/{id}` | liveness, backend/capabilities, counters and the model's summary above the timeline |
 | `GET /api/sessions/{id}/events?since=N` | the timeline on the right; `N` is the last `seq` already shown, polled every 1.5 s |
-| `POST /api/sessions` `{"task":"…"}` | the **New session** form (start one session) |
-| `DELETE /api/sessions/{id}` | the **Delete** button (stop and forget the selected session) |
-| `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into the agent's inbox) |
-| `POST /api/sessions/{id}/stop` | the Stop button |
+| `POST /api/sessions` `{"task":"…"}` or `{"task":"…","model":"…"}` | the **New session** form; the optional `model` key is sent only when non-empty (blank leaves the deployment default) |
+| `DELETE /api/sessions/{id}` | the **Stop session** button (stop/remove a console-started session) |
+| `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into `human/inbox.jsonl`, read by the agent on its next turn) |
+| `POST /api/sessions/{id}/stop` | the **Stop command** button (soft stop of the running command) |
 
 Every request carries `Authorization: Bearer <token>`. A `401` clears the token and returns
 to the token form with *"invalid or expired token"* instead of retrying or white-screening.
 
-Starting and deleting are the two actions that can be refused by policy, and each refusal is
-shown in the console's own words rather than as a generic HTTP error: a `501` means the
-deployment is read-only (`LIMES_LAUNCHER=none`; the New form stays open so the task can be
+Actions the selected session cannot take are disabled before any request is sent: Send needs
+`capabilities.send_message`, Stop command needs `capabilities.stop_command` (and a running
+session), and Stop session needs `capabilities.stop_session`; everything is disabled until the
+session detail has loaded. When an older console omits `capabilities`, all three are treated as
+enabled as before. A small hint beside the composer/detail and the button title say why an
+action is unavailable (for example a Kubernetes session without a shared human channel, soft
+stop on a Pod, a session not started by this console, or a session that is not running). The
+page never decides policy: it only presents what the API says is possible.
+
+Starting and stopping a session are the two actions that can be refused by policy, and each
+refusal is shown in the console's own words rather than as a generic HTTP error: a `501` means
+the deployment is read-only (`LIMES_LAUNCHER=none`; the New form stays open so the task can be
 edited and retried elsewhere), while `400`/`403`/`409`/`404` show the server's `{"error":…}`
-sentence. Deleting asks first: the Delete button turns into *"Confirm delete?"* and only a
+sentence. Stop session asks first: the button turns into *"Confirm stop session?"* and only a
 second click within 3 s sends the request (a repaint, not `window.confirm`).
 
 ## Live UI behaviour
@@ -38,7 +47,11 @@ second click within 3 s sends the request (a repaint, not `window.confirm`).
   spend), the open session's facts every 3 s while it is running, and its timeline every
   1.5 s by `?since=` sequence. A refresh that changes nothing does not repaint; the timeline
   keeps the person's scroll position while they read older turns, and only follows the end
-  when they were already at it.
+  when they were already at it. A failed background poll (non-401) raises a non-blocking
+  "console unreachable — retrying" banner while keeping the current data and the action notice
+  on screen; the next successful poll clears it. If the selected session disappears (404 from
+  its detail/events or missing from a successful list refresh), the selection, detail and
+  polling are cleared and a notice explains why.
 - **Keyboard.** Enter connects from the token field; Enter or Space selects a session row; the
   New-session form focuses its task box and Ctrl/Command+Enter starts it. Focus and scroll
   survive background repaints; the sidebar and detail pane each keep their own position.
@@ -48,7 +61,13 @@ second click within 3 s sends the request (a repaint, not `window.confirm`).
   states, recent events) when a launch failed. Nothing is retried or restarted from the page.
 - **Selection and actions.** A notice appears above the detail (or inside the New form while
   it is open); success and refusal notices have different colours and `aria-live` announces
-  them. Delete still needs the two-step confirmation.
+  them. A successful send says *"queued for the agent's next turn"* (with *"(session is not
+  running)"* when the session is not running). Stop session still needs the two-step
+  confirmation; on `200` the page refreshes the list and selected detail silently instead of
+  removing the row locally, so a session the API still lists stays selected with its derived
+  status (for example the `stopped` badge). Only when the refreshed list no longer contains it
+  are the selection and polling cleared. The detail also knows the `backend` and
+  `capabilities` the API sent, which is what gates the three actions.
 
 ## Token bootstrap
 
@@ -109,8 +128,11 @@ page notices the 401, drops the old token and asks again.
 
 `node ui/test/wire.test.mjs` runs its assertions against jsdom with a stubbed `fetch`: the
 token form (including Enter), focus management, `sessionStorage`, the `?since=` poll and
-scroll preservation, background list/facts refresh, the create/delete flows and every
-refusal the API can return.
+scroll preservation, background list/facts refresh, capability-gated Send/Stop command/Stop
+session (including Kubernetes and CLI/foreign capabilities and explanations), the create flow
+(with and without `model`) and stop-session flow (confirmation, retained record row with
+`stopped` status, disappearance), the connection banner, vanished-session 404s, the status
+badge, and every refusal the API can return.
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -121,12 +143,18 @@ container has no `libglib`/`nss`, so it cannot run a browser locally).
 with a stubbed `fetch` that returns the exact JSON shapes `crates/console/src/api.rs` documents. It
 asserts the whole wiring: the no-token form, the bearer header, the rendered session list,
 selection loading `/api/sessions/{id}` and `/events`, incremental polling (`?since=`), Send
-POSTing `{"text":…}`, Stop POSTing, the 401 path, token restore from `sessionStorage`, and
-the two session-management actions: New → inline form → `POST /api/sessions` (the body, the
-in-flight double-submit guard, the `201` refresh/select/"started" path, and the `501`
-read-only and `409` refusals shown verbatim with the form kept open), and Delete → the 3 s
-"Confirm delete?" step → one `DELETE` → row removed / detail cleared / polling stopped, plus
-the `409` refusal leaving the list untouched and the 401 path for both actions.
+POSTing `{"text":…}` and the queued notice, Stop command POSTing, the 401 path, token restore
+from `sessionStorage`, and the session-management actions: New → inline form → `POST
+/api/sessions` (the task-only body for a blank model, the body with `model`, the in-flight
+double-submit guard, the `201` refresh/select/"started" path, and the `501` read-only and
+`409` refusals shown verbatim with the form kept open), and Stop session → the 3 s
+"Confirm stop session?" step → one `DELETE` → silent list/detail refresh, row retained and
+selected when the list still carries it with its derived status, or cleared detail/polling
+when it is gone, plus the `409`/`501` refusals leaving the list untouched and the 401 path
+for both actions. It also covers capability-gated actions (Kubernetes message/soft-stop
+explanations, Kubernetes Stop session still working, CLI/foreign `stop_session=false`), the
+non-blocking connection banner and its clearing on a successful poll, a 404 clearing the
+selected session, and the `stopped` status badge.
 
 ```sh
 # from the repository root, after building build/ui
@@ -154,7 +182,7 @@ dev container here lacks `libglib`/`nss`).
   machine in the rendering code. Both paths end in the global `fetch`, which is exactly what
   the test stubs.
 - **One root effect.** Rendering is a single effect over a few signals (`token`, `phase`,
-  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`), so a shape change (a
+  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`, `connection`), so a shape change (a
   new session appears, events are appended) needs no separate `render_to` container machinery.
   The panes are small enough that a re-render is cheaper than the plumbing. The focused element
   and the draft message survive a repaint (the input's value comes from a `Ref`, and focus is
@@ -164,18 +192,22 @@ dev container here lacks `libglib`/`nss`).
   their place while the poll appends rows below.
 - **Polling.** `since` is the absolute `seq` of the last event shown, so paging composes; a
   poll returns only new rows and an empty answer changes no signal, which means no repaint.
-  A failed poll is retried on the next tick rather than shown as a banner. `seq` is the
+  A failed poll is retried on the next tick; a non-401 poll failure raises the separate
+  connection-health banner while the current data stays on screen, and the next successful
+  poll clears it. `seq` is the
   server's index in a list it renumbers on every request, so an answer that does not continue
   at the next `seq`, or that repeats a row already on screen, means the list was rebuilt under
   the cursor: the page then reloads the whole timeline instead of appending. (Stable ids on the
   server are the real fix; this is the client-side mitigation.)
 - **Confirmations vs failures.** `notice` carries `notice_ok` beside its text: a confirmation
-  (`sent`, `started <id>`, `stopped <id>`) renders as `.notice.ok` (green) and everything else
-  keeps the stylesheet's error red. The line is `aria-live="polite"` so it is announced, and the
+  (`queued for the agent's next turn`, `started <id>`, `stopped <id>`, `stop requested`)
+  renders as `.notice.ok` (green) and everything else keeps the stylesheet's error red. The
+  line is `aria-live="polite"` so it is announced, and the
   session rows are focusable buttons that select on Enter/Space, not mouse-only `<li>`s.
 - **States, never a blank page.** no token → token form; loading → "Loading sessions…";
   request failure → message + Retry; no sessions → "No sessions yet"; no selection → "Select
-  a session"; empty timeline → "No events yet."; failed timeline → message + Retry.
+  a session"; empty timeline → "No events yet."; failed timeline → message + Retry. A failed
+  background poll is a non-blocking banner, not the loading/error view.
 - **The luna gotchas that cost the most time**, in case the page is ever rewritten:
   element constructors take children positionally (`div(class="x") <| []`, not
   `div(class="x")`); a region whose *shape* changes needs `render_to` plus an `effect`, because

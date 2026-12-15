@@ -232,18 +232,22 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
 - The console listens on plaintext HTTP inside the cluster; that is `deploy/console.yaml`'s
   decision, not this channel's.
 
-## Session records: the second half of the channel
+## Shared storage: session records, usage ledger and human channels
 
 Deploying the image is not enough for a useful console: with `deploy/console.yaml` alone every
-session Pod gets `emptyDir` for `/state` and `/audit`, so the record dies with the Pod and the
-console's `GET /api/sessions` is permanently `[]`. Two facts make that the case:
+session Pod gets `emptyDir` for `/state` and `/audit`, and the human channel has no shared
+claim, so the record dies with the Pod, the console's `GET /api/sessions` is permanently `[]`,
+and messages do not work. Three facts make that the case:
 
 - the console reads `$LIMES_HOME/sessions/<id>/` (`crates/console/src/api.rs`, `LIMES_HOME=/state`);
-- a session Pod writes to `/state/sessions/<id>/` on **its own** volume.
+- a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
+- the console writes `<home>/human/<session>/inbox.jsonl`, while a session Pod reads
+  `/human/inbox.jsonl` on a claim mounted at `/human` read-only with `subPath: <session>`; the
+  console cannot reach a Pod's local filesystem.
 
-Both are only visible at once if they are the same directory, which needs ReadWriteMany — and
-the k3s default `local-path` provisioner is ReadWriteOnce. The single-node fix is an overlay
-plus a script:
+All of these are only visible at once if they are the same directory on both sides, which needs
+ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
+fix is an overlay plus a script:
 
 ```powershell
 pwsh scripts/kiri-session-storage.ps1     # prepare host dirs, apply, patch, verify
@@ -253,13 +257,18 @@ pwsh scripts/kiri-session-storage.ps1     # prepare host dirs, apply, patch, ver
 |---|---|
 | PV/PVC `limes-session-records` | `hostPath` `/var/lib/limes/session-records`, `ReadWriteMany`, static bind (`storageClassName: ""`) |
 | PV/PVC `limes-usage-ledger` | `hostPath` `/var/lib/limes/usage-ledger`, same shape, for the gateway's `usage.jsonl` |
+| PV/PVC `limes-human-channels` | `hostPath` `/var/lib/limes/human-channels`, same shape (1Gi), for human messages |
 | `deploy/console-k3s-single-node.yaml` | the PVs and PVCs (`kubectl apply`) |
 | `deploy/console-k3s-console-patch.yaml` | a **strategic-merge patch** for the Deployment (`kubectl patch`) |
 
-The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC` and
-`LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, and mounts the two claims inside its own `/state`.
+The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC`,
+`LIMES_LAUNCHER_HUMAN_PVC` and `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, and mounts the
+three claims inside its own `/state`. `scripts/kiri-deploy-console.ps1` only updates the image
+and Deployment; it does not configure storage. Messages work only when the human claim is
+configured and mounted on both sides; when it is not, the console's message API still refuses
+and the UI disables messaging, while the rest of the console keeps working.
 
-### The two details that are easy to get wrong
+### The details that are easy to get wrong
 
 1. **Mount the `sessions/` subdirectory, not the claim root.** A session Pod mounts the claim as
    its `/state`, so the record lands at `<claim>/sessions/<id>`. Mounting the claim at the
@@ -267,11 +276,19 @@ The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC` and
    sessions*, and the API resolves nothing. The mount needs `subPath: sessions`. This failed
    silently the first time; the script's probe now writes a real `<claim>/sessions/<id>/`
    directory and asserts the console lists it **and** that it is a directory.
-2. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (the provisioner creates it
+2. **The human channel is the claim root, and the Pod gets a session subPath.** The console
+   mounts `limes-human-channels` at `/state/human` with **no** subPath and writes
+   `$LIMES_HOME/human/<session>/inbox.jsonl`. The launcher mounts the same claim read-only at
+   `/human` in each session Pod with `subPath: <session>`, so the host reads
+   `/human/inbox.jsonl`. The claim must be writable by console uid 1000 and readable by
+   session Pods. The script probes the console side by creating a directory under the node's
+   `/var/lib/limes/human-channels` and asserting the console sees and can write
+   `/state/human/<session>/`.
+3. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (the provisioner creates it
    `2777` owned by `0:1000`), a hostPath is mounted exactly as it is on the node. Both writers
-   run as uid 1000, so the directories must be created `1000:1000 0777` up front — the script
-   runs `install -d -o 1000 -g 1000 -m 0777` through `kiri exec` and asserts the mode, because
-   a `mkdir -p` that already exists does not fix the owner.
+   run as uid 1000, so the three directories must be created `1000:1000 0777` up front — the
+   script runs `install -d -o 1000 -g 1000 -m 0777` through `kiri exec` and asserts the mode,
+   because a `mkdir -p` that already exists does not fix the owner.
 
 ### Single-node boundary
 
@@ -279,10 +296,12 @@ The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC` and
 shares the directory. With two it silently breaks — a session Pod scheduled elsewhere writes to
 its own disk, the console sees nothing, and nothing errors. The script therefore refuses to run
 unless `kubectl get nodes` returns exactly one, and this is development-cluster storage, not a
-backup: a privileged or hostPID Pod on the node can read every session record.
+backup: a privileged or hostPID Pod on the node can read every session record and human
+message.
 
 Multi-node needs a real RWX backend (NFS via `nfs-subdir-external-provisioner`, CephFS,
-Longhorn RWX, or a cloud file service). Delete the two PVs/PVCs and this overlay, point the
-claims at that StorageClass instead, and keep the `subPath` mounts and the launcher variables —
-those do not change. Do not put two console replicas on a shared claim: the launch record is a
-local append-only file, which is why `deploy/console.yaml` pins one replica.
+Longhorn RWX, or a cloud file service). Delete the three PVs/PVCs and this overlay, point the
+claims at that StorageClass instead, and keep the `subPath` mounts, the human channel's
+claim-root/`subPath: <session>` shape and the launcher variables — those do not change. Do not
+put two console replicas on a shared claim: the launch record is a local append-only file,
+which is why `deploy/console.yaml` pins one replica.

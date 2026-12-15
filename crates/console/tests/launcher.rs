@@ -495,6 +495,20 @@ fn delete_removes_exactly_the_containers_the_console_started() {
     for name in &expected {
         assert!(rm.has_arg(name), "{:?} must include {name}", rm.args);
     }
+    // A successful stop appends a stop-marked copy of the launch record; the newest line is
+    // what read_launch/read_launches report, and the original launch line stays intact.
+    let record = read_launch(fixture.home(), &id)
+        .expect("readable launch record")
+        .expect("the stop marker is a launch record");
+    assert!(record.stopped_at.is_some(), "the newest record is stopped");
+    assert_eq!(record.backend, "local");
+    assert_eq!(record.session, id);
+    let text = std::fs::read_to_string(fixture.home().join(LAUNCHES_FILE)).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        2,
+        "append-only: launch + stop marker: {text}"
+    );
 }
 
 #[test]
@@ -1331,6 +1345,22 @@ fn k8s_start_creates_one_pod_and_the_key_is_only_in_the_gateway() {
         json!(true),
         "nothing inside the Pod may write the human's side"
     );
+    assert!(
+        mount("human").get("subPath").is_none(),
+        "without a shared claim the human mount has no subPath: {:?}",
+        mount("human")
+    );
+    let human_volume = manifest["spec"]["volumes"]
+        .as_array()
+        .expect("volumes")
+        .iter()
+        .find(|volume| volume["name"] == json!("human"))
+        .expect("a human volume");
+    assert_eq!(
+        human_volume["emptyDir"],
+        json!({}),
+        "without a human claim the channel stays a private emptyDir: {human_volume}"
+    );
     assert_eq!(
         env_value(agent, "LIMES_MODEL").as_deref(),
         Some("test-model")
@@ -1653,8 +1683,10 @@ fn k8s_messages_and_stop_are_refused_with_the_reason() {
         .unwrap_or_default()
         .to_string();
     assert!(
-        error.contains("Kubernetes") && error.contains("inside the Pod"),
-        "the refusal must say where the channel is: {error}"
+        error.contains("Kubernetes")
+            && error.contains("no human_claim")
+            && error.contains("LIMES_LAUNCHER_HUMAN_PVC"),
+        "the refusal must say why there is no reachable channel and name the shared-claim variable: {error}"
     );
 
     let response = post(
@@ -2170,6 +2202,8 @@ fn a_failed_k8s_launch_without_meta_is_listed_and_owned() {
             containers: vec![pod_name(orphan).expect("a pod name")],
             owner: None,
             model_endpoint: None,
+            human_claim: None,
+            stopped_at: None,
         },
     )
     .expect("append the unowned launch record");
@@ -2566,6 +2600,8 @@ fn a_legacy_launch_record_without_an_endpoint_still_lists_and_details() {
             containers: vec![pod_name(id).expect("a pod name")],
             owner: Some("alice".to_string()),
             model_endpoint: None,
+            human_claim: None,
+            stopped_at: None,
         },
     )
     .expect("append a legacy-shaped record");
@@ -2666,4 +2702,572 @@ fn a_launched_session_with_meta_keeps_meta_and_still_exposes_endpoint_and_diagno
     assert_eq!(matching[0]["task"], json!("meta task"));
     assert_eq!(matching[0]["status"], json!("failed"));
     assert_eq!(matching[0]["owner"], json!("operator"));
+}
+
+// =========================================================================================
+// Capability contract, the shared Kubernetes human channel and stop markers
+// =========================================================================================
+
+/// A Pod launched with `LIMES_LAUNCHER_HUMAN_PVC` mounts the shared claim read-only at the
+/// session's subPath; the console and the Pod then share one inbox, so messages are allowed
+/// and land in `<home>/human/<id>/inbox.jsonl`.
+#[test]
+fn k8s_human_pvc_mounts_the_shared_claim_and_messages_reach_the_inbox() {
+    let fixture = Fixture::new("k8s-human-pvc");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let settings = LauncherSettings {
+        human_pvc: Some("limes-human".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+
+    let started = start_session(&server, r#"{"task":"talk to me"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    let manifest = fake.manifest();
+    let human_volume = manifest["spec"]["volumes"]
+        .as_array()
+        .expect("volumes")
+        .iter()
+        .find(|volume| volume["name"] == json!("human"))
+        .expect("a human volume");
+    assert_eq!(
+        human_volume["persistentVolumeClaim"]["claimName"],
+        json!("limes-human"),
+        "the human volume is the shared claim: {human_volume}"
+    );
+    assert!(
+        human_volume.get("emptyDir").is_none(),
+        "a claim replaces emptyDir: {human_volume}"
+    );
+    let agent = container(&manifest, "agent");
+    let human_mount = agent["volumeMounts"]
+        .as_array()
+        .expect("mounts")
+        .iter()
+        .find(|mount| mount["name"] == json!("human"))
+        .expect("a human mount");
+    assert_eq!(human_mount["mountPath"], json!("/human"));
+    assert_eq!(
+        human_mount["readOnly"],
+        json!(true),
+        "the agent may only read a person's messages: {human_mount}"
+    );
+    assert_eq!(
+        human_mount["subPath"],
+        json!(id),
+        "each Pod sees only its own session's human subdirectory: {human_mount}"
+    );
+    let gateway_mounts = container(&manifest, GATEWAY_CONTAINER)["volumeMounts"]
+        .as_array()
+        .expect("gateway mounts");
+    assert!(
+        !gateway_mounts
+            .iter()
+            .any(|mount| mount["name"] == json!("human")),
+        "the gateway never needs the human channel: {gateway_mounts:?}"
+    );
+
+    let human_dir = fixture.home().join("human").join(&id);
+    assert!(
+        human_dir.is_dir(),
+        "the launcher creates the subPath directory before the Pod: {}",
+        human_dir.display()
+    );
+    let record = read_launch(fixture.home(), &id)
+        .expect("readable launch record")
+        .expect("the launch was recorded");
+    assert_eq!(record.human_claim.as_deref(), Some("limes-human"));
+    assert_eq!(record.stopped_at, None);
+
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(detail["backend"], json!(BACKEND_K8S));
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true,
+        })
+    );
+
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"hello Pod"}"#,
+    );
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(response.json(), json!({ "ok": true }));
+    assert_eq!(
+        std::fs::read_to_string(human_dir.join("inbox.jsonl")).expect("the shared inbox"),
+        "hello Pod\n",
+        "the message is written to the directory the Pod mounts as its /human subPath"
+    );
+}
+
+/// The Pod's `/human` subPath must exist before `kubectl create` runs; if the launcher cannot
+/// create `<home>/human/<session>`, the launch fails clearly and creates nothing.
+#[test]
+fn k8s_human_claim_launch_fails_clearly_when_the_subpath_cannot_be_created() {
+    let fixture = Fixture::new("k8s-human-subpath-fails");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    // A file where the human root directory must be makes create_dir_all fail.
+    std::fs::write(fixture.home().join("human"), "not a directory").expect("block the human root");
+    let server = TestServer::start_with_launcher(
+        &fixture,
+        LauncherSettings {
+            human_pvc: Some("limes-human".to_string()),
+            ..fake.settings()
+        },
+    );
+
+    let response = start_session(&server, r#"{"task":"cannot mount"}"#);
+    assert_eq!(response.status, 500, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("human channel directory") && error.contains("LIMES_LAUNCHER_HUMAN_PVC"),
+        "the launch failure names what could not be created and why it matters: {error}"
+    );
+    assert!(
+        fake.calls_with("create").is_empty(),
+        "no Pod is created for a missing subPath: {:?}",
+        fake.calls()
+    );
+    assert!(
+        !fixture.home().join(LAUNCHES_FILE).exists(),
+        "a failed human-channel setup writes no launch record"
+    );
+}
+
+/// A Kubernetes message needs a launch record whose `human_claim` equals this console's
+/// current `LIMES_LAUNCHER_HUMAN_PVC`; mismatch, old records and stopped sessions refuse.
+#[test]
+fn k8s_messages_require_a_matching_human_claim_and_refuse_old_or_stopped_sessions() {
+    let fixture = Fixture::new("k8s-human-claim-rules");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let settings = LauncherSettings {
+        human_pvc: Some("claim-a".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+    let started = start_session(&server, r#"{"task":"talk to me"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    // The Pod was launched with claim-a; this console's claim is claim-b.
+    let other = TestServer::start_with_launcher(
+        &fixture,
+        LauncherSettings {
+            human_pvc: Some("claim-b".to_string()),
+            ..fake.settings()
+        },
+    );
+    let detail = get(other.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true,
+        }),
+        "a mismatched claim disables messaging but not stopping: {detail}"
+    );
+    let response = post_json(
+        other.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"wrong claim"}"#,
+    );
+    assert_eq!(response.status, 501, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("LIMES_LAUNCHER_HUMAN_PVC")
+            && error.contains("claim-a")
+            && error.contains("claim-b"),
+        "the refusal names the variable and both claims: {error}"
+    );
+
+    // The console has no shared claim configured at all.
+    let unconfigured = TestServer::start_with_launcher(&fixture, fake.settings());
+    let response = post_json(
+        unconfigured.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"no claim"}"#,
+    );
+    assert_eq!(response.status, 501, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("LIMES_LAUNCHER_HUMAN_PVC") && error.contains("unset"),
+        "the refusal names the variable and says it is unset: {error}"
+    );
+
+    // An old record written before `human_claim` existed still deserializes, has no claim,
+    // and refuses messaging even with a configured claim.
+    let legacy = "legacy-k8s";
+    let legacy_line = format!(
+        r#"{{"ts":1,"session":"{legacy}","backend":"k8s","task":"old Pod launch","containers":["{}"]}}"#,
+        pod_name(legacy).expect("a pod name")
+    );
+    let mut text = std::fs::read_to_string(fixture.home().join(LAUNCHES_FILE)).unwrap_or_default();
+    text.push_str(&legacy_line);
+    text.push('\n');
+    std::fs::write(fixture.home().join(LAUNCHES_FILE), text).expect("append the legacy record");
+
+    let detail = get(server.addr, &format!("/api/sessions/{legacy}"), Some(TOKEN)).json();
+    assert_eq!(detail["backend"], json!(BACKEND_K8S));
+    assert_eq!(detail["capabilities"]["send_message"], json!(false));
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{legacy}/messages"),
+        Some(TOKEN),
+        r#"{"text":"old Pod"}"#,
+    );
+    assert_eq!(response.status, 501, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("LIMES_LAUNCHER_HUMAN_PVC") && error.contains("human_claim"),
+        "the refusal names the missing launch claim: {error}"
+    );
+
+    // A stopped session is a conflict naming the stop, even when its claim matches.
+    let response = delete(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"after stop"}"#,
+    );
+    assert_eq!(response.status, 409, "body: {}", response.body);
+    let error = response.json()["error"].as_str().unwrap_or("").to_string();
+    assert!(
+        error.contains("stopped"),
+        "the conflict explains the session is stopped: {error}"
+    );
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": false,
+        }),
+        "a stopped launch disables both actions: {detail}"
+    );
+    assert!(
+        !fixture
+            .home()
+            .join("human")
+            .join(&id)
+            .join("inbox.jsonl")
+            .exists(),
+        "no refused message was written"
+    );
+    assert!(
+        !fixture.home().join("human").join(legacy).exists(),
+        "an old Pod record creates no human channel"
+    );
+}
+
+/// A launch record with a matching `human_claim` writes into the shared directory even if the
+/// directory is absent on this host; `send_human` must not fall back into the model-writable
+/// session directory.
+#[test]
+fn k8s_human_claim_message_prepares_the_shared_directory() {
+    let fixture = Fixture::new("k8s-human-claim-dir");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let id = "seeded-k8s";
+    append_launch(
+        fixture.home(),
+        &LaunchRecord {
+            ts: 1,
+            session: id.to_string(),
+            backend: BACKEND_K8S.to_string(),
+            task: "seeded launch".to_string(),
+            containers: vec![pod_name(id).expect("a pod name")],
+            owner: Some("operator".to_string()),
+            model_endpoint: None,
+            human_claim: Some("limes-human".to_string()),
+            stopped_at: None,
+        },
+    )
+    .expect("append the seeded launch record");
+    let server = TestServer::start_with_launcher(
+        &fixture,
+        LauncherSettings {
+            human_pvc: Some("limes-human".to_string()),
+            ..fake.settings()
+        },
+    );
+
+    assert!(
+        !fixture.home().join("human").join(id).exists(),
+        "the fixture creates no human directory"
+    );
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"seeded hello"}"#,
+    );
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        std::fs::read_to_string(fixture.home().join("human").join(id).join("inbox.jsonl"))
+            .expect("the shared inbox"),
+        "seeded hello\n"
+    );
+    assert!(
+        !fixture
+            .sessions_root()
+            .join(id)
+            .join("human")
+            .join("inbox.jsonl")
+            .exists(),
+        "the message must not fall back into the session directory"
+    );
+}
+
+/// A successful DELETE appends a stop-marked copy of the newest launch record; a launch-only
+/// row/detail then reports `stopped`, and `stop_session` is false.
+#[test]
+fn a_stop_marker_makes_launch_only_list_and_detail_stopped() {
+    let fixture = Fixture::new("k8s-stop-marker");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+    let started = start_session(&server, r#"{"task":"stop me"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    let before = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(
+        before["capabilities"]["stop_session"],
+        json!(true),
+        "a live launch can be stopped: {before}"
+    );
+    let response = delete(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+
+    let record = read_launch(fixture.home(), &id)
+        .expect("readable launch record")
+        .expect("the record survives the stop");
+    assert!(
+        record.stopped_at.is_some(),
+        "the newest line is the stop marker"
+    );
+    assert_eq!(record.backend, BACKEND_K8S);
+    let latest = limes_console::launcher::read_launches(fixture.home())
+        .unwrap()
+        .remove(&id)
+        .expect("the stopped record");
+    assert_eq!(latest, record, "read_launches returns the newest line");
+    let text = std::fs::read_to_string(fixture.home().join(LAUNCHES_FILE)).unwrap();
+    assert_eq!(
+        text.lines().count(),
+        2,
+        "append-only: launch + stop marker: {text}"
+    );
+
+    let rows = get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    let row = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["session"] == json!(id))
+        .expect("the stopped launch-only row");
+    assert_eq!(row["status"], json!("stopped"));
+
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(detail["status"], json!("stopped"));
+    assert_eq!(detail["running"], json!(false));
+    assert_eq!(detail["backend"], json!(BACKEND_K8S));
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": false,
+        })
+    );
+}
+
+/// A stop marker never rewrites a terminal status the host already recorded in `meta.json`.
+#[test]
+fn a_stop_marker_never_overwrites_terminal_meta_status() {
+    let fixture = Fixture::new("k8s-stop-terminal-meta");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+    let started = start_session(&server, r#"{"task":"done soon"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let done_id = session_id(&started);
+    let started = start_session(&server, r#"{"task":"failed soon"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let failed_id = session_id(&started);
+
+    for (id, status) in [(&done_id, "done"), (&failed_id, "failed")] {
+        fixture.write(
+            id,
+            "meta.json",
+            &format!(
+                r#"{{"session":"{id}","task":"terminal","turns":1,"cost_usd":0.0,"status":"{status}","started":"epoch:200"}}"#
+            ),
+        );
+    }
+    for id in [&done_id, &failed_id] {
+        let response = delete(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+        assert_eq!(response.status, 200, "body: {}", response.body);
+        assert!(read_launch(fixture.home(), id)
+            .unwrap()
+            .unwrap()
+            .stopped_at
+            .is_some());
+    }
+
+    let rows = get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    let row = |id: &str| {
+        rows.as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["session"] == json!(id))
+            .unwrap_or_else(|| panic!("no row for {id}: {rows}"))
+            .clone()
+    };
+    assert_eq!(row(&done_id)["status"], json!("done"));
+    assert_eq!(row(&failed_id)["status"], json!("failed"));
+    let done = get(
+        server.addr,
+        &format!("/api/sessions/{done_id}"),
+        Some(TOKEN),
+    )
+    .json();
+    assert_eq!(done["status"], json!("done"));
+    assert_eq!(done["capabilities"]["stop_session"], json!(false));
+    let failed = get(
+        server.addr,
+        &format!("/api/sessions/{failed_id}"),
+        Some(TOKEN),
+    )
+    .json();
+    assert_eq!(failed["status"], json!("failed"));
+}
+
+/// Capabilities for CLI and local sessions: the file channel stays messagable, soft stop is
+/// only offered for a non-Kubernetes session whose lock is actually held and whose local
+/// directory exists, and DELETE is offered only for an unserialized launch this console can stop.
+#[cfg(unix)]
+#[test]
+fn capabilities_cover_cli_and_local_sessions() {
+    let fixture = Fixture::new("capabilities-local-cli");
+    let fake = FakePodman::install(&fixture);
+    fake.write_key();
+    fixture.write_session("cli-session", "");
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+
+    // A CLI session has no launch record: file messaging works, stopping does not.
+    let cli = get(server.addr, "/api/sessions/cli-session", Some(TOKEN)).json();
+    assert_eq!(cli["backend"], json!(null));
+    assert_eq!(
+        cli["status"],
+        json!("stopped"),
+        "stale meta running is derived stopped"
+    );
+    assert_eq!(
+        cli["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false,
+        })
+    );
+
+    let started = start_session(&server, r#"{"task":"local session"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(detail["backend"], json!("local"));
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true,
+        }),
+        "without a held lock there is no command to soft-stop: {detail}"
+    );
+
+    // While the host holds the lock, the local session's command can be soft-stopped.
+    {
+        let _lock = common::hold_session_lock(&fixture.session_dir(&id));
+        let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+        assert_eq!(detail["running"], json!(true));
+        assert_eq!(
+            detail["capabilities"],
+            json!({
+                "send_message": true,
+                "stop_command": true,
+                "stop_session": true,
+            }),
+            "a held lock and local directory enable soft stop: {detail}"
+        );
+    }
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(detail["capabilities"]["stop_command"], json!(false));
+
+    // The local file channel still accepts a message.
+    let response = post_json(
+        server.addr,
+        &format!("/api/sessions/{id}/messages"),
+        Some(TOKEN),
+        r#"{"text":"local hello"}"#,
+    );
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert_eq!(
+        std::fs::read_to_string(fixture.home().join("human").join(&id).join("inbox.jsonl"))
+            .expect("the local human channel"),
+        "local hello\n"
+    );
+
+    // After DELETE the stop marker removes stop_session but keeps the file channel.
+    let response = delete(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(
+        detail["capabilities"],
+        json!({
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false,
+        })
+    );
+}
+
+/// K8s never offers soft stop, even if a session directory and lock happen to exist locally.
+#[cfg(unix)]
+#[test]
+fn k8s_soft_stop_is_never_a_capability() {
+    let fixture = Fixture::new("capabilities-k8s-stop-command");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+    let started = start_session(&server, r#"{"task":"pod session"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+    let _lock = common::hold_session_lock(&fixture.session_dir(&id));
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN)).json();
+    assert_eq!(detail["running"], json!(true));
+    assert_eq!(detail["backend"], json!(BACKEND_K8S));
+    assert_eq!(
+        detail["capabilities"]["stop_command"],
+        json!(false),
+        "a Pod's host process is unreachable even with a local lock: {detail}"
+    );
+    assert_eq!(detail["capabilities"]["stop_session"], json!(true));
 }
