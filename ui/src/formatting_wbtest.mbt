@@ -42,10 +42,10 @@ test "session_title and session_task: chosen row, or an empty-ish fallback" {
   let sessions = parse_sessions(
     "[{\"session\":\"s1\",\"task\":\"first\"},{\"session\":\"s2\",\"task\":\"second\"}]",
   )
-  assert_eq(session_title(sessions, "s2"), "s2")
+  assert_eq(session_title(sessions, "s2"), "second")
   assert_eq(session_task(sessions, "s2"), "second")
-  // The selected id is the title even when the list no longer carries it; only the task
-  // has no fallback, because inventing one would put words in the person's mouth.
+  // The title falls back to the selected id when the list no longer carries the session;
+  // only the task has no fallback, because inventing one would put words in the person's mouth.
   assert_eq(session_title(sessions, "gone"), "gone")
   assert_eq(session_task(sessions, "gone"), "")
   assert_eq(session_title([], "s1"), "s1")

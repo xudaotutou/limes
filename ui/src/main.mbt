@@ -56,6 +56,18 @@ using @resource {signal, effect}
 let poll_ms : Int32 = 1500
 
 ///|
+/// How often the open session's facts (status, turns, spend, summary, diagnostics) are
+/// refreshed while it is running. Slower than the timeline: the list and the header do not
+/// need a repaint every tick, and a running session's facts change on the scale of turns.
+let facts_poll_ms : Int32 = 3000
+
+///|
+/// How often the session list is refreshed. New sessions can appear from another tab or the
+/// CLI, and a row's status/turns/spend change as its session runs; without this the sidebar
+/// freezes at whatever it showed when the page connected.
+let list_poll_ms : Int32 = 5000
+
+///|
 /// How close to its last row a scrolled timeline counts as "following the end", in pixels: a
 /// repaint at or below this distance is carried to the newest event, and one further up is
 /// held in place. Bigger than a wheel step, so a person who scrolled up even once is not
@@ -145,6 +157,16 @@ struct App {
   last_seq : Ref[Int32]
   poll : Ref[@js.Timer?]
   polling : Ref[Bool]
+  facts_poll : Ref[@js.Timer?]
+  list_poll : Ref[@js.Timer?]
+  list_polling : Ref[Bool]
+  /// The id whose detail was on screen at the last repaint. A change means the person just
+  /// picked another session, so the detail pane may start at the top instead of preserving
+  /// the previous session's scroll position.
+  shown_selected : Ref[String]
+  /// Element id to focus after the next repaint. Used when the focused control is replaced
+  /// by a different one (opening the New form, returning to the token form).
+  focus_after : Ref[String]
 }
 
 // ---------------------------------------------------------------------------------------
@@ -442,6 +464,74 @@ fn parse_detail(body : String) -> SessionDetail? {
 }
 
 ///|
+/// Whether two session-list snapshots describe the same rows. The background refresh uses
+/// this to skip a repaint when nothing changed — the sidebar would otherwise be rebuilt every
+/// few seconds for no visual difference.
+fn same_sessions(left : Array[SessionInfo], right : Array[SessionInfo]) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  for i in 0..<left.length() {
+    let a = left[i]
+    let b = right[i]
+    if a.id != b.id ||
+      a.status != b.status ||
+      a.turns != b.turns ||
+      a.cost_usd != b.cost_usd ||
+      a.task != b.task {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn same_strings(left : Array[String], right : Array[String]) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  for i in 0..<left.length() {
+    if left[i] != right[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn same_subtasks(left : Array[Subtask], right : Array[Subtask]) -> Bool {
+  if left.length() != right.length() {
+    return false
+  }
+  for i in 0..<left.length() {
+    let a = left[i]
+    let b = right[i]
+    if a.kind != b.kind || a.harness != b.harness || a.state != b.state {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Whether two session-detail snapshots are the same, so a facts poll that changed nothing
+/// does not rebuild the page (and does not disturb focus or the person's reading position).
+fn same_detail(left : SessionDetail, right : SessionDetail) -> Bool {
+  left.running == right.running &&
+  left.status == right.status &&
+  left.turns == right.turns &&
+  left.cost_usd == right.cost_usd &&
+  left.summary == right.summary &&
+  left.harness == right.harness &&
+  left.endpoint == right.endpoint &&
+  left.has_diagnostics == right.has_diagnostics &&
+  left.failure_header == right.failure_header &&
+  same_subtasks(left.subtasks, right.subtasks) &&
+  same_strings(left.failure_containers, right.failure_containers) &&
+  same_strings(left.failure_events, right.failure_events)
+}
+
+///|
 fn parse_events(body : String) -> Array[TimelineEvent] {
   let out : Array[TimelineEvent] = []
   match parse_json(body) {
@@ -661,8 +751,10 @@ fn App::connect(self : App) -> Unit {
 ///|
 /// Forget the token and go back to the form.
 fn App::disconnect(self : App) -> Unit {
+  self.focus_after.val = "token-input"
   clear_token()
   self.stop_polling()
+  self.stop_list_polling()
   self.reset_delete()
   self.token.set("")
   self.phase.set("need-token")
@@ -677,8 +769,10 @@ fn App::disconnect(self : App) -> Unit {
 ///|
 /// A 401: the token is wrong or expired. Drop it and ask again instead of retrying.
 fn App::reject_token(self : App) -> Unit {
+  self.focus_after.val = "token-input"
   clear_token()
   self.stop_polling()
+  self.stop_list_polling()
   self.reset_delete()
   self.token.set("")
   self.phase.set("need-token")
@@ -697,6 +791,7 @@ fn App::load_sessions(self : App) -> Unit {
   if token == "" {
     return
   }
+  self.stop_list_polling()
   self.phase.set("loading")
   self.clear_notice()
   request(
@@ -723,12 +818,67 @@ fn App::load_sessions(self : App) -> Unit {
       self.sessions.set(sessions)
       self.phase.set("ready")
       self.clear_notice()
+      self.start_list_polling()
     },
     fn(message) {
+      self.stop_list_polling()
       self.phase.set("error")
       self.notice.set("could not reach the console: " + message)
     },
   )
+}
+
+///|
+/// Background refresh of the session list: no loading view, no notice, and a result that did
+/// not change anything does not repaint the page. A 401 still sends the person back to the
+/// token form; any other failure is left to the next tick (the visible Retry is in the error
+/// view, not here).
+fn App::poll_sessions(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.phase.get() != "ready" || self.list_polling.val {
+    return
+  }
+  self.list_polling.val = true
+  request(
+    "GET",
+    "/api/sessions",
+    token,
+    None,
+    fn(status, body) {
+      self.list_polling.val = false
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status != 200 || self.phase.get() != "ready" {
+        return
+      }
+      let fresh = parse_sessions(body)
+      if !same_sessions(self.sessions.get(), fresh) {
+        self.sessions.set(fresh)
+      }
+    },
+    fn(_message) { self.list_polling.val = false },
+  )
+}
+
+///|
+fn App::start_list_polling(self : App) -> Unit {
+  self.stop_list_polling()
+  let timer = @js.setInterval(fn() { self.poll_sessions() }, list_poll_ms)
+  self.list_poll.val = Some(timer)
+}
+
+///|
+fn App::stop_list_polling(self : App) -> Unit {
+  match self.list_poll.val {
+    Some(timer) => {
+      @js.clearInterval(timer)
+      self.list_poll.val = None
+    }
+    None => ()
+  }
+  self.list_polling.val = false
 }
 
 ///|
@@ -770,10 +920,35 @@ fn App::load_facts(self : App) -> Unit {
       if status != 200 || self.selected.get() != id {
         return
       }
-      self.meta.set(parse_detail(body))
+      match parse_detail(body) {
+        Some(fresh) => {
+          let unchanged = match self.meta.get() {
+            Some(old) => same_detail(old, fresh)
+            None => false
+          }
+          if !unchanged {
+            self.meta.set(Some(fresh))
+          }
+        }
+        None => ()
+      }
     },
     fn(_message) { () },
   )
+}
+
+///|
+/// One background refresh of the selected session's facts. A finished/failed session's
+/// facts are settled, so only a running or still-unknown session is polled; the list's own
+/// timer keeps showing a newly started or ended session in the sidebar.
+fn App::poll_facts(self : App) -> Unit {
+  let active = match self.meta.get() {
+    Some(meta) => meta.running
+    None => true
+  }
+  if active && self.selected.get() != "" {
+    self.load_facts()
+  }
 }
 
 ///|
@@ -902,6 +1077,8 @@ fn App::start_polling(self : App) -> Unit {
   self.stop_polling()
   let timer = @js.setInterval(fn() { self.poll_events() }, poll_ms)
   self.poll.val = Some(timer)
+  let facts_timer = @js.setInterval(fn() { self.poll_facts() }, facts_poll_ms)
+  self.facts_poll.val = Some(facts_timer)
 }
 
 ///|
@@ -910,6 +1087,13 @@ fn App::stop_polling(self : App) -> Unit {
     Some(timer) => {
       @js.clearInterval(timer)
       self.poll.val = None
+    }
+    None => ()
+  }
+  match self.facts_poll.val {
+    Some(timer) => {
+      @js.clearInterval(timer)
+      self.facts_poll.val = None
     }
     None => ()
   }
@@ -1031,6 +1215,7 @@ fn App::stop_session(self : App) -> Unit {
 ///|
 /// Show the inline task form.
 fn App::open_new(self : App) -> Unit {
+  self.focus_after.val = "new-task"
   self.new_task.val = ""
   self.creating.set(false)
   self.new_open.set(true)
@@ -1040,9 +1225,11 @@ fn App::open_new(self : App) -> Unit {
 ///|
 /// Close the form without starting anything.
 fn App::cancel_new(self : App) -> Unit {
+  self.focus_after.val = "new-session"
   self.new_open.set(false)
   self.new_task.val = ""
   self.creating.set(false)
+  self.clear_notice()
 }
 
 ///|
@@ -1232,7 +1419,7 @@ fn App::delete_selected(self : App) -> Unit {
         self.last_seq.val = -1
         self.polling.val = false
       }
-      self.notice.set("stopped " + id)
+      self.say("stopped " + id, ok=true)
     },
     fn(message) {
       self.deleting.set(false)
@@ -1258,8 +1445,22 @@ fn App::render(self : App) -> Unit {
   let focus_id = doc.activeElement().id()
   let token = self.token.get()
   let phase = self.phase.get()
-  // Read before `render_to`: afterwards this is a brand-new element whose position is 0.
-  let follow_tail = should_follow_tail(doc.getElementById("timeline"))
+  // The detail pane (`#detail-body`) is the scroll container, not the `<ul id="timeline">`
+  // inside it: `.pane` owns the overflow. Read the pane's position before `render_to`, which
+  // replaces the whole subtree.
+  let detail_pane = doc.getElementById("detail-body")
+  let list_pane = doc.getElementById("session-list")
+  let selected = self.selected.get()
+  let selection_changed = self.shown_selected.val != selected
+  let follow_tail = !selection_changed && should_follow_tail(detail_pane)
+  let detail_scroll = match detail_pane {
+    Some(element) => element.scrollTop()
+    None => 0
+  }
+  let list_scroll = match list_pane {
+    Some(element) => element.scrollTop()
+    None => 0
+  }
   let node = if token == "" || phase == "need-token" {
     auth_view(self)
   } else if phase == "loading" {
@@ -1270,37 +1471,60 @@ fn App::render(self : App) -> Unit {
     main_view(self)
   }
   render_to(self.el, node)
-  if focus_id != "" {
+  // A control that is replaced by a different control (opening the New form, returning to
+  // the token form) names the element that should receive focus after the repaint.
+  let focus_after = self.focus_after.val
+  if focus_after != "" {
+    match doc.getElementById(focus_after) {
+      Some(element) => element.as_any()._call("focus", []) |> ignore
+      None => ()
+    }
+    self.focus_after.val = ""
+  } else if focus_id != "" {
     match doc.getElementById(focus_id) {
       Some(element) => element.as_any()._call("focus", []) |> ignore
       None => ()
     }
   }
-  let pane = doc.getElementById("timeline")
-  if follow_tail {
-    match pane {
-      Some(element) => element.setScrollTop(element.scrollHeight())
-      None => ()
-    }
+  self.shown_selected.val = selected
+  // Keep the sidebar where the person left it even when the list refreshes.
+  match doc.getElementById("session-list") {
+    Some(element) => element.setScrollTop(list_scroll)
+    None => ()
+  }
+  // A switch to another session starts at its top (title, task, status); otherwise follow
+  // the newest event only if the pane was already at its end, and hold the reading position
+  // when it was not. The 1.5 s timeline repaint must not yank a person who scrolled up.
+  match doc.getElementById("detail-body") {
+    Some(element) =>
+      if selection_changed {
+        element.setScrollTop(0)
+      } else if follow_tail {
+        element.setScrollTop(element.scrollHeight())
+      } else {
+        element.setScrollTop(detail_scroll)
+      }
+    None => ()
   }
 }
 
 ///|
-/// Should the repaint carry the timeline to its newest event?
+/// Should the repaint carry the detail pane to its newest event?
 ///
-/// True when there is no timeline on screen yet (the first render with a selection, or a switch
-/// to a session whose timeline has not been built): the newest event is the right place to look
-/// at, and there is no position of the person's to preserve. Otherwise true only when the
-/// timeline was already showing its last row, so following it is what the person expects.
+/// True only when the pane already had something to scroll and was at its end, so following
+/// the timeline is what the person expects. A pane shorter than its viewport is not "at the
+/// end": when the first events arrive it stays at the top instead of jumping past the title.
+/// No pane (first render, or a different screen) is not at the end either.
 fn should_follow_tail(pane : @doc.Element?) -> Bool {
   match pane {
     Some(element) => {
+      let scrollable = element.scrollHeight() > element.clientHeight()
       let short_of_end = element.scrollHeight() -
         element.clientHeight() -
         element.scrollTop()
-      short_of_end <= scroll_slack
+      scrollable && short_of_end <= scroll_slack
     }
-    None => true
+    None => false
   }
 }
 
@@ -1317,6 +1541,22 @@ fn notice_class(app : App) -> String {
   } else {
     "notice"
   }
+}
+
+///|
+/// The one live notice line. It is rendered in the New form while that form is open (so a
+/// refusal for a task is beside the task) and above the detail pane otherwise.
+fn notice_node(app : App) -> DomNode {
+  p(
+    id="notice",
+    class=notice_class(app),
+    dyn_attrs=[
+      ("aria-live", attr_static("polite")),
+      ("aria-atomic", attr_static("true")),
+    ],
+  ) <| [
+    text(app.notice.get()),
+  ]
 }
 
 ///|
@@ -1372,23 +1612,23 @@ fn session_rows(app : App) -> Array[DomNode] {
   if sessions.length() == 0 {
     rows.push(
       li(class="empty") <| [
-        text("No sessions yet"),
+        text("No sessions yet — start one with New session."),
       ],
     )
   }
   for session in sessions {
-    let class_name = if session.id == selected {
-      "session selected"
-    } else {
-      "session"
-    }
+    let is_selected = session.id == selected
+    let class_name = if is_selected { "session selected" } else { "session" }
     let id = session.id
-    // The id is what a person quotes in a report, but it is not what they read: the task is.
-    // It becomes the row's title, with the id first when there is a task to show.
+    // The id is what a person quotes in a report, but it is not what they read: the task is
+    // the row's title, the id stays beside it in the meta line for a bug report.
     let task = session.task
     let title = if task == "" { id } else { id + " — " + task }
+    let status = session.status
     rows.push(
       li(
+        // The row keeps an id so a repaint can restore keyboard focus to it.
+        id="session-" + id,
         class=class_name,
         // A row is the page's primary navigation, so it is reachable and operable without a
         // mouse: focusable with `tabindex`, announced as a control, selected on Enter or Space.
@@ -1396,6 +1636,10 @@ fn session_rows(app : App) -> Array[DomNode] {
           ("tabindex", attr_static("0")),
           ("role", attr_static("button")),
           ("title", attr_static(title)),
+          (
+            "aria-current",
+            attr_static(if is_selected { "true" } else { "false" }),
+          ),
         ],
         on=events()
           .click(fn(_) { app.select(id) })
@@ -1408,29 +1652,44 @@ fn session_rows(app : App) -> Array[DomNode] {
             }
           }),
       ) <| [
-        span(class="id") <| [
-          text(id),
-        ],
-        if task == "" {
-          text(" ")
-        } else {
+        div(class="session-title") <| [
           span(class="task") <| [
-            text(task),
-          ]
-        },
-        span(class="status") <| [
-          text(" " + session.status),
+            text(if task == "" { "(untitled session)" } else { task }),
+          ],
         ],
-        span(class="turns") <| [
-          text(" " + session.turns.to_string() + " turns"),
-        ],
-        span(class="cost") <| [
-          text(" " + compact_cost(session.cost_usd)),
+        div(class="session-meta") <| [
+          span(class="id") <| [
+            text(id),
+          ],
+          span(class=session_status_class(status)) <| [
+            text(status),
+          ],
+          span(class="turns") <| [
+            text(session.turns.to_string() + " turns"),
+          ],
+          span(class="cost") <| [
+            text(compact_cost(session.cost_usd)),
+          ],
         ],
       ],
     )
   }
   rows
+}
+
+///|
+/// The status badge's class. The visible word is always the API's own status; the class only
+/// colours known states so a running session reads differently from a done or failed one.
+fn session_status_class(status : String) -> String {
+  if status == "running" || status == "launching" {
+    "status status-running"
+  } else if status == "done" || status == "exited" {
+    "status status-done"
+  } else if status == "failed" {
+    "status status-failed"
+  } else {
+    "status status-unknown"
+  }
 }
 
 ///|
@@ -1444,9 +1703,17 @@ fn new_session_zone(app : App) -> DomNode {
         id="new-task",
         class="new-task",
         placeholder="What should this session do?",
-        on=events().input(fn(ev) {
-          app.new_task.val = ev.target().as_any()._get("value").to_string()
-        }),
+        dyn_attrs=[("aria-label", attr_static("Task for the new session"))],
+        on=events()
+          .input(fn(ev) {
+            app.new_task.val = ev.target().as_any()._get("value").to_string()
+          })
+          .keydown(fn(ev) {
+            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+              ev.preventDefault()
+              app.create_new()
+            }
+          }),
       ) <| [
         text(app.new_task.val),
       ],
@@ -1468,6 +1735,14 @@ fn new_session_zone(app : App) -> DomNode {
           text("Cancel"),
         ],
       ],
+      p(class="hint form-hint") <| [
+        text("Ctrl/⌘ + Enter starts the session."),
+      ],
+      if app.notice.get() != "" {
+        notice_node(app)
+      } else {
+        text("")
+      },
     ]
   } else {
     div(class="new-zone") <| [
@@ -1517,13 +1792,15 @@ fn kind_label(kind : String) -> String {
 }
 
 ///|
+/// The detail header's title: the task when the list carries one, otherwise the id. The id
+/// stays visible in its own line, so this is a display choice, not a loss of identity.
 fn session_title(sessions : Array[SessionInfo], id : String) -> String {
-  for session in sessions {
-    if session.id == id {
-      return session.id
-    }
+  let task = session_task(sessions, id)
+  if task == "" {
+    id
+  } else {
+    task
   }
-  id
 }
 
 ///|
@@ -1544,8 +1821,8 @@ fn auth_view(app : App) -> DomNode {
     ],
     p(class="hint") <| [
       text(
-        "Paste the console token (LIMES_CONSOLE_TOKEN). It is kept in this tab's " +
-        "sessionStorage: never in the URL, never in localStorage.",
+        "Paste the console token to connect. It stays in this tab only — never in the URL, " +
+        "and it disappears when the tab closes.",
       ),
     ],
     div(class="row") <| [
@@ -1553,12 +1830,19 @@ fn auth_view(app : App) -> DomNode {
         id="token-input",
         class="token-input",
         type_="password",
-        placeholder="bearer token",
+        placeholder="Console token",
         dyn_attrs=[("aria-label", attr_static("Console bearer token"))],
         value=app.token_draft.val,
-        on=events().input(fn(ev) {
-          app.token_draft.val = ev.target().as_any()._get("value").to_string()
-        }),
+        on=events()
+          .input(fn(ev) {
+            app.token_draft.val = ev.target().as_any()._get("value").to_string()
+          })
+          .keydown(fn(ev) {
+            if ev.key == "Enter" {
+              ev.preventDefault()
+              app.connect()
+            }
+          }),
       ),
       button(
         id="connect",
@@ -1568,7 +1852,14 @@ fn auth_view(app : App) -> DomNode {
         text("Connect"),
       ],
     ],
-    p(id="auth-notice", class="notice") <| [
+    p(
+      id="auth-notice",
+      class="notice",
+      dyn_attrs=[
+        ("aria-live", attr_static("polite")),
+        ("aria-atomic", attr_static("true")),
+      ],
+    ) <| [
       text(app.notice.get()),
     ],
   ]
@@ -1592,7 +1883,14 @@ fn error_view(app : App) -> DomNode {
     h1() <| [
       text("Limes console"),
     ],
-    p(id="auth-notice", class="notice") <| [
+    p(
+      id="auth-notice",
+      class="notice",
+      dyn_attrs=[
+        ("aria-live", attr_static("polite")),
+        ("aria-atomic", attr_static("true")),
+      ],
+    ) <| [
       text(app.notice.get()),
     ],
     div(class="row") <| [
@@ -1638,10 +1936,16 @@ fn detail_view(app : App) -> DomNode {
       "Delete"
     }
     let delete_class = if confirming { "delete armed" } else { "delete" }
+    let title = session_title(sessions, selected)
     body.push(
       div(class="detail-head") <| [
-        h2() <| [
-          text(session_title(sessions, selected)),
+        div(class="detail-title") <| [
+          h2() <| [
+            text(title),
+          ],
+          p(class="session-ref") <| [
+            text(selected),
+          ],
         ],
         button(
           id="delete-session",
@@ -1653,14 +1957,6 @@ fn detail_view(app : App) -> DomNode {
         ],
       ],
     )
-    let task = session_task(sessions, selected)
-    if task != "" {
-      body.push(
-        p(class="task") <| [
-          text(task),
-        ],
-      )
-    }
     match app.meta.get() {
       Some(meta) => {
         let state = if meta.running { "running" } else { meta.status }
@@ -1802,7 +2098,12 @@ fn detail_view(app : App) -> DomNode {
       )
     }
     let rows = timeline_rows(timeline)
-    body.push(ul(id="timeline") <| rows)
+    body.push(
+      ul(
+        id="timeline",
+        dyn_attrs=[("aria-label", attr_static("Session timeline"))],
+      ) <| rows,
+    )
   }
   div(id="detail-body", class="pane") <| body
 }
@@ -1813,15 +2114,19 @@ fn main_view(app : App) -> DomNode {
   let selected = app.selected.get()
   let no_selection = selected == ""
   div(class="app") <| [
-    section(class="list") <| [
-      h1() <| [
-        text("Sessions"),
+    section(id="session-list", class="list") <| [
+      div(class="list-head") <| [
+        h1() <| [
+          text("Sessions"),
+        ],
+        span(class="count") <| [
+          text(sessions.length().to_string()),
+        ],
       ],
       new_session_zone(app),
-      ul(id="sessions") <| session_rows(app),
-      span(class="hint") <| [
-        text(sessions.length().to_string() + " total"),
-      ],
+      ul(id="sessions", dyn_attrs=[("aria-label", attr_static("Sessions"))]) <| session_rows(
+        app,
+      ),
       button(
         id="disconnect",
         class="link",
@@ -1831,6 +2136,14 @@ fn main_view(app : App) -> DomNode {
       ],
     ],
     section(class="detail-host") <| [
+      // While the New form is open its notice lives in the form; otherwise this is the one
+      // notice for the main screen, above the scrolling pane so an action's result is
+      // visible without scrolling.
+      if !(app.new_open.get() && app.notice.get() != "") {
+        notice_node(app)
+      } else {
+        text("")
+      },
       detail_view(app),
       div(class="say") <| [
         input(
@@ -1864,18 +2177,6 @@ fn main_view(app : App) -> DomNode {
           text("Stop"),
         ],
       ],
-      // `aria-live` so the line is read out when it appears: it reports the result of an action
-      // the person just took, and a screen reader user has no other way to notice it.
-      p(
-        id="notice",
-        class=notice_class(app),
-        dyn_attrs=[
-          ("aria-live", attr_static("polite")),
-          ("aria-atomic", attr_static("true")),
-        ],
-      ) <| [
-        text(app.notice.get()),
-      ],
     ],
   ]
 }
@@ -1908,6 +2209,11 @@ fn main {
         last_seq: Ref(-1),
         poll: Ref(None),
         polling: Ref(false),
+        facts_poll: Ref(None),
+        list_poll: Ref(None),
+        list_polling: Ref(false),
+        shown_selected: Ref(""),
+        focus_after: Ref(if restored == "" { "token-input" } else { "" }),
       }
       let _ = effect(fn() { app.render() })
       // A token kept by this tab was restored above: load without asking again.

@@ -32,6 +32,24 @@ edited and retried elsewhere), while `400`/`403`/`409`/`404` show the server's `
 sentence. Deleting asks first: the Delete button turns into *"Confirm delete?"* and only a
 second click within 3 s sends the request (a repaint, not `window.confirm`).
 
+## Live UI behaviour
+
+- **Refresh without reload.** The sidebar refreshes every 5 s (new sessions, status, turns,
+  spend), the open session's facts every 3 s while it is running, and its timeline every
+  1.5 s by `?since=` sequence. A refresh that changes nothing does not repaint; the timeline
+  keeps the person's scroll position while they read older turns, and only follows the end
+  when they were already at it.
+- **Keyboard.** Enter connects from the token field; Enter or Space selects a session row; the
+  New-session form focuses its task box and Ctrl/Command+Enter starts it. Focus and scroll
+  survive background repaints; the sidebar and detail pane each keep their own position.
+- **What the detail shows.** The task is the title, the session id the reference below it,
+  then status/turns/spend, the recorded model endpoint for a console launch, the model's
+  summary, delegated subtasks, and the bounded failure diagnostics (Pod phase, container
+  states, recent events) when a launch failed. Nothing is retried or restarted from the page.
+- **Selection and actions.** A notice appears above the detail (or inside the New form while
+  it is open); success and refusal notices have different colours and `aria-live` announces
+  them. Delete still needs the two-step confirmation.
+
 ## Token bootstrap
 
 `/api/*` is deny-by-default, while the page shell is public. The page therefore asks for the
@@ -78,8 +96,9 @@ cargo run --release -p limes-console
 # limes-console listening on http://127.0.0.1:18991
 ```
 
-Open <http://127.0.0.1:18991/>, paste the token, press Connect. A session appears once
-`$LIMES_HOME/sessions/<id>/meta.json` exists (the host writes it); its timeline is the
+Open <http://127.0.0.1:18991/>, paste the token, press Connect (or Enter). A session appears
+once `$LIMES_HOME/sessions/<id>/meta.json` exists, or for a session this console launched,
+once its launch record exists (a failed Pod is then visible too); its timeline is the
 session's `transcript.json` plus its task ledger. The console's own README has the full
 environment and security model.
 
@@ -88,8 +107,9 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs ~100 assertions against jsdom with a stubbed `fetch`: the
-token form, the header, `sessionStorage`, the `?since=` poll, the create/delete flows and every
+`node ui/test/wire.test.mjs` runs its assertions against jsdom with a stubbed `fetch`: the
+token form (including Enter), focus management, `sessionStorage`, the `?since=` poll and
+scroll preservation, background list/facts refresh, the create/delete flows and every
 refusal the API can return.
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack

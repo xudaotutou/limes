@@ -135,6 +135,9 @@ const READ_ONLY_ERROR =
 // A deferred create response lets a test look at the page while the request is in flight.
 let deferNextCreate = false;
 let releaseCreate = null;
+// Per-session detail fields a polling test can change while the page is open. Applied after
+// the default detail object is built, so a facts refresh has something new to show.
+let detailOverrides = {};
 
 const calls = [];
 let unauthorized = false;
@@ -231,6 +234,7 @@ globalThis.fetch = async (url, init = {}) => {
             ]
           : [],
     };
+    Object.assign(detail, detailOverrides[id] || {});
     if (id === "failed") {
       // A failed Pod's bounded kubelet/API-server evidence: phase, both containers, events.
       detail.diagnostics = {
@@ -356,9 +360,11 @@ const sessionIds = () =>
 const TIMELINE_HEIGHT = 400;
 const TIMELINE_VIEWPORT = 100;
 const TIMELINE_BOTTOM = TIMELINE_HEIGHT - TIMELINE_VIEWPORT; // 300: "scrolled to the end"
-// Every `scrollTop` written to a `#timeline` element, in order (400 = "go to the end").
+// Every `scrollTop` written to the detail pane, in order (400 = "go to the end"). `.pane`
+// owns the overflow; `#timeline` is just the list inside it, so this is the element the page
+// reads before a repaint and sets afterwards.
 let scrollWrites = [];
-// Every timeline element the page has written a scroll to. The page reads the position of the
+// Every detail pane the page has written a scroll to. The page reads the position of the
 // element it is about to replace, so the test keeps this set at the position it means to test.
 const liveTimelines = new Set();
 const installScrollGeometry = () => {
@@ -368,13 +374,13 @@ const installScrollGeometry = () => {
   Object.defineProperty(proto, "scrollHeight", {
     configurable: true,
     get() {
-      return this.tagName === "UL" ? TIMELINE_HEIGHT : realScrollHeight.get.call(this);
+      return this.id === "detail-body" ? TIMELINE_HEIGHT : realScrollHeight.get.call(this);
     },
   });
   Object.defineProperty(proto, "clientHeight", {
     configurable: true,
     get() {
-      return this.tagName === "UL" ? TIMELINE_VIEWPORT : realClientHeight.get.call(this);
+      return this.id === "detail-body" ? TIMELINE_VIEWPORT : realClientHeight.get.call(this);
     },
   });
   Object.defineProperty(proto, "scrollTop", {
@@ -383,7 +389,7 @@ const installScrollGeometry = () => {
       return this.__scrollTop ?? 0;
     },
     set(value) {
-      if (this.id === "timeline") {
+      if (this.id === "detail-body") {
         scrollWrites.push(value);
         liveTimelines.add(this);
       }
@@ -415,13 +421,19 @@ assert(
 );
 assert($(".app") === null, "no token: the session panes are not shown");
 assert(dom.window.sessionStorage.getItem("limesToken") === null, "no token: sessionStorage is empty");
+assert(
+  dom.window.document.activeElement?.id === "token-input",
+  "a11y: the token field receives focus on the token screen",
+  dom.window.document.activeElement?.id,
+);
 
 // 2. Connect with a pasted token: GET /api/sessions with the bearer header.
 const tokenInput = $("#token-input");
 tokenInput.value = "devtoken";
 tokenInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-$("#connect").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+tokenInput.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 await wait();
+assert($("#token-input") === null && $("#sessions") !== null, "connect: Enter on the token field connects without a click");
 
 const listCalls = calls.filter((call) => call.url === "/api/sessions");
 assert(listCalls.length === 1, "connect: GET /api/sessions was called once", "calls=" + listCalls.length);
@@ -523,7 +535,7 @@ assert(
   "select: each delegated subtask is listed with the loop that ran it",
   "subtasks=" + JSON.stringify(subtasks),
 );
-assert($(".pane h2")?.textContent === "bench", "select: the detail header names bench", $(".pane h2")?.textContent);
+assert($(".pane h2")?.textContent === "benchmark it", "select: the detail header names the task", $(".pane h2")?.textContent);
 assert(
   $$("#sessions li.session")[1].classList.contains("selected"),
   "select: the bench row is highlighted",
@@ -593,7 +605,7 @@ assert(
 // test keeps the live element where the person would have left it: scrolled up (150, mid-history)
 // or at the end (300).
 const placeTimeline = (position) => {
-  const current = $("#timeline");
+  const current = $("#detail-body");
   if (current) {
     current.__scrollTop = position;
   }
@@ -616,6 +628,11 @@ assert(
   "scroll: a repaint does not carry a scrolled-up timeline to the end",
   "writes=" + JSON.stringify(scrollWrites),
 );
+assert(
+  $("#detail-body")?.scrollTop === TIMELINE_VIEWPORT * 1.5,
+  "scroll: the scrolled-up reading position is restored exactly",
+  String($("#detail-body")?.scrollTop),
+);
 
 // The other half: a person already at the end must keep following new rows.
 placeTimeline(TIMELINE_BOTTOM);
@@ -630,6 +647,11 @@ assert(
   tookWritesToTheEnd(),
   "scroll: a repaint carries a timeline at the end to the newest event",
   "writes=" + JSON.stringify(scrollWrites),
+);
+assert(
+  $("#detail-body")?.scrollTop === TIMELINE_BOTTOM,
+  "scroll: the pane ends at its last event",
+  String($("#detail-body")?.scrollTop),
 );
 
 // 4c. `seq` is a position in the server's merged list, not a stable id, and the list is rebuilt
@@ -831,6 +853,11 @@ let mark = calls.length;
 click($("#new-session"));
 await wait();
 assert($("#new-task") !== null, "new: New opens the inline task form");
+assert(
+  dom.window.document.activeElement?.id === "new-task",
+  "new: the task box receives focus when the form opens",
+  dom.window.document.activeElement?.id,
+);
 assert($("#create-session") !== null && $("#cancel-new") !== null, "new: the form has Create and Cancel");
 assert($("#new-session") === null, "new: the New button is replaced by the form");
 
@@ -881,7 +908,7 @@ assert(
   "new: the started notice is marked ok",
   "class=" + $("#notice")?.className,
 );
-assert($(".pane h2")?.textContent === "fresh", "new: the detail pane shows the new session", $(".pane h2")?.textContent);
+assert($(".pane h2")?.textContent === "rotate the logs", "new: the detail pane shows the new session's task", $(".pane h2")?.textContent);
 const freshEventCalls = calls
   .slice(mark)
   .filter((call) => call.url === "/api/sessions/fresh/events");
@@ -898,7 +925,9 @@ createError = { error: READ_ONLY_ERROR };
 click($("#new-session"));
 await wait();
 typeInto($("#new-task"), "try again");
-click($("#create-session"));
+$("#new-task").dispatchEvent(
+  new dom.window.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+);
 await wait();
 assert(
   $("#notice")?.textContent === "read-only deployment: " + READ_ONLY_ERROR,
@@ -944,6 +973,11 @@ assert($("#new-task") !== null, "new 409: the form is still open");
 click($("#cancel-new"));
 await wait();
 assert($("#new-task") === null && $("#new-session") !== null, "new: Cancel closes the form without creating anything");
+assert(
+  dom.window.document.activeElement?.id === "new-session",
+  "new: Cancel returns focus to the New session button",
+  dom.window.document.activeElement?.id,
+);
 createStatus = 201;
 
 // 10. Delete: the first click only arms "Confirm delete?" (and reverts after 3 s); the second
@@ -989,6 +1023,11 @@ assert(
   $(".pane .hint")?.textContent,
 );
 assert($("#notice")?.textContent === "stopped probe", "delete: the page says stopped <id>", $("#notice")?.textContent);
+assert(
+  $("#notice")?.classList.contains("ok"),
+  "delete: the stopped notice is marked ok, not a failure",
+  "class=" + $("#notice")?.className,
+);
 
 // 11. Deleting the selected session stops its timeline polling: no more events requests.
 const pollsAfterDelete = calls.filter((call) =>
@@ -1025,7 +1064,7 @@ assert(
   $("#notice")?.textContent,
 );
 assert(sessionIds().includes("bench"), "delete 409: the row stays in the list", sessionIds().join(","));
-assert($(".pane h2")?.textContent === "bench", "delete 409: the session stays selected", $(".pane h2")?.textContent);
+assert($(".pane h2")?.textContent === "benchmark it", "delete 409: the session stays selected", $(".pane h2")?.textContent);
 
 // 12b. DELETE on a read-only deployment is the same 501 sentence, again shown verbatim.
 deleteStatus = 501;
@@ -1062,7 +1101,7 @@ assert(
   "failed launch: the row is selectable and says failed",
   failedRow?.textContent,
 );
-assert($(".pane h2")?.textContent === "failed", "failed launch: the detail pane opens", $(".pane h2")?.textContent);
+assert($(".pane h2")?.textContent === "tidy the failed build", "failed launch: the detail pane opens on the task", $(".pane h2")?.textContent);
 assert(
   $(".pane .endpoint")?.textContent === "model: http://magpie.limes.svc.cluster.local:8080/v1 (openai)",
   "failed launch: the endpoint recorded for the launch is shown",
@@ -1179,6 +1218,48 @@ assert(
 assert(
   calls.some((call) => call.url === "/api/sessions"),
   "restore: the reload fetched /api/sessions",
+);
+
+// 16. Background refresh: the sidebar must notice a session started elsewhere and a row's
+//     counters changing, without the person reloading the page. The facts timer refreshes a
+//     running session's header/summary; a finished one is not polled again.
+const benchRow = sessionList.find((row) => row.session === "bench");
+if (benchRow) {
+  benchRow.turns = 8;
+}
+sessionList.push({ session: "late", status: "running", turns: 0, cost_usd: 0, task: "appeared later" });
+await wait(5200);
+// The reloaded page lives in dom2; the shared `$`/`$$` helpers read the first DOM, whose page
+// is still on the token form from the 401 tests.
+const doc2 = dom2.window.document;
+const rows2 = () => [...doc2.querySelectorAll("#sessions li.session")];
+const refreshedIds = rows2().map((row) => row.querySelector(".id")?.textContent);
+assert(
+  refreshedIds.includes("late"),
+  "refresh: a session created elsewhere appears in the sidebar",
+  refreshedIds.join(","),
+);
+const refreshedBench = rows2().find((row) => row.querySelector(".id")?.textContent === "bench");
+assert(
+  refreshedBench?.querySelector(".turns")?.textContent.trim() === "8 turns",
+  "refresh: a changed row is updated in the sidebar",
+  refreshedBench?.textContent,
+);
+// Select the running probe and let its facts poll pick up a changed turn count and summary.
+const probeRow = rows2().find((row) => row.querySelector(".id")?.textContent === "probe");
+probeRow.dispatchEvent(new dom2.window.MouseEvent("click", { bubbles: true }));
+await wait(120);
+detailOverrides = { probe: { turns: 9, summary: "updated summary" } };
+await wait(3200);
+assert(
+  doc2.querySelector(".pane .meta")?.textContent.includes("9 turns"),
+  "refresh: the open session's facts are refreshed while it runs",
+  doc2.querySelector(".pane .meta")?.textContent,
+);
+assert(
+  doc2.querySelector(".pane .summary")?.textContent === "updated summary",
+  "refresh: the open session's summary is refreshed with its facts",
+  doc2.querySelector(".pane .summary")?.textContent,
 );
 
 out("");
