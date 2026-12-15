@@ -84,14 +84,11 @@ jobs:
       - name: Build the component, the kernel fixture, the host and the gateway
         run: make kernel && make host && make gateway
 
-      - name: Check the gateway source
-        run: cd gateway && moon check --deny-warn
-
-      # The UI is a separate js-target module with pre-1.0 registry deps. `make moon-check`
-      # includes the UI, so the index has to be warm first; a fresh runner otherwise fails
-      # with "module was not found in the registry".
-      - name: Refresh the UI registry index
-        run: ( cd ui && moon update )
+      # The workspace names all three modules; the UI has pre-1.0 registry deps, so the index
+      # has to be warm first — a fresh runner otherwise fails with "module was not found in
+      # the registry". Warm it once for the whole workspace, not per module.
+      - name: Refresh the MoonBit registry index
+        run: moon update
 
       - name: Type-check the MoonBit workspace
         run: make moon-check
@@ -108,17 +105,14 @@ jobs:
       # and not the third-party ones, and says so only as a warning.
       - name: The console UI compiles
         run: |
-          ( cd ui && moon update )
           make ui-check
           make ui
 
       - name: The console UI's logic holds
         run: |
           npm install --prefix /tmp/domtest jsdom
-          # `make ui` writes build/ui; the wire test reads ui/dist, as the documented
-          # local workflow does. Stage the built bundle where the test looks for it.
-          mkdir -p ui/dist
-          cp build/ui/app.js build/ui/index.html ui/dist/
+          # `make ui` (the previous step) writes build/ui; the wire test reads that
+          # directory directly — there is no second staging copy.
           node ui/test/wire.test.mjs
 
       - name: Audit the components' imports

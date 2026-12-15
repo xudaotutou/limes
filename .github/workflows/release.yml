@@ -80,9 +80,10 @@ jobs:
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      # The UI's pre-1.0 registry deps must resolve before `make check` runs `moon-check`.
-      - name: Refresh the UI registry index
-        run: ( cd ui && moon update )
+      # The UI's pre-1.0 registry deps must resolve before `make check` runs `moon-check`;
+      # the workspace (`moon.work`) warms the index for all three modules at once.
+      - name: Refresh the MoonBit registry index
+        run: moon update
 
       - name: Build the component, the host and the gateway
         # Every binary the image COPYs, not just the two that existed first: `make image`

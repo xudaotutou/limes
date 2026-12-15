@@ -5,10 +5,13 @@
 // paste a token, connect, pick a session, type a message, ask for a stop, and finally
 // find out what a 401 does. Run it after the UI is built:
 //
-//   cd ui && moon build --target js --release
-//   cp _build/js/release/build/src/src.js dist/app.js
-//   cp site/index.html dist/index.html
+//   make ui
 //   node ui/test/wire.test.mjs        # from the repository root
+//
+// `make ui` is the one build the page and the console image use: it writes
+// `build/ui/app.js` + `build/ui/index.html`, and this test reads that directory. There is no
+// second staging copy to keep in sync. A checkout that already has `ui/dist` (the older
+// manual workflow) still works: `dist/` is tried first, then `build/ui`.
 //
 // If `jsdom` is not installed next to this repository, a copy in /tmp/domtest is used.
 
@@ -19,7 +22,14 @@ import path from "node:path";
 
 const here = import.meta.dirname; // ui/test
 const uiDir = path.resolve(here, "..");
-const distDir = path.join(uiDir, "dist");
+const repoRoot = path.resolve(uiDir, "..");
+// The built bundle lives where `make ui` writes it: `build/ui/` at the repository root.
+// `ui/dist/` is the older manual-workflow staging directory, kept as a fallback so a
+// checkout that predates this change still runs.
+const distDirs = [
+  path.join(repoRoot, "build", "ui"),
+  path.join(uiDir, "dist"),
+];
 
 const require = createRequire(import.meta.url);
 
@@ -59,12 +69,16 @@ function assert(condition, label, detail) {
   }
 }
 
+const distDir = distDirs.find((dir) => fs.existsSync(path.join(dir, "app.js"))) ??
+  distDirs[0];
 const htmlPath = fs.existsSync(path.join(distDir, "index.html"))
   ? path.join(distDir, "index.html")
   : path.join(uiDir, "site", "index.html");
 const appPath = path.join(distDir, "app.js");
 if (!fs.existsSync(appPath)) {
-  out("MISSING " + appPath + " — build the UI first (see the header of this file).");
+  out(
+    "MISSING " + appPath + " — build the UI first: `make ui` (see the header of this file).",
+  );
   process.exit(1);
 }
 
@@ -83,6 +97,9 @@ const events = {
   ],
   bench: [
     { seq: 0, kind: "model", detail: '{"action":"exec","shell":"cargo build"}' },
+    // A console that does not know a role sends no `kind` (the API is additive): the row still
+    // has to say something in that column.
+    { seq: 1, kind: "", detail: "a line with no kind" },
     { seq: 2, kind: "done", detail: "7 turns, $0.0003" },
   ],
 };
@@ -100,6 +117,14 @@ let createStatus = 201;
 let createError = { error: "this deployment does not start sessions" };
 let deleteStatus = 200;
 let deleteError = { error: "not started by this console" };
+
+// A timeline that renumbers, the way `crates/session/src/timeline.rs` does: `seq` is the index
+// in the merged list, and the list is rebuilt with the transcript first, then `exec.jsonl`
+// sorted by timestamp, then the task ledger. A background task that starts and finishes, or a
+// sub-agent exec recorded late, therefore *inserts* rows in the middle of the list and pushes
+// every later row's `seq` up. `since=N` then hides the rows that slid to `seq <= N` forever.
+// `renumbered` is that library of events; `since` is answered from it exactly like the server.
+let renumbered = null;
 // The exact 501 body a real `LIMES_LAUNCHER=none` console returns (304 bytes, both POST and
 // DELETE); the 501 test asserts the page shows it byte for byte under its read-only note.
 const READ_ONLY_ERROR =
@@ -208,11 +233,19 @@ globalThis.fetch = async (url, init = {}) => {
     const endpoint = match[2];
     const since = match[4];
     if (endpoint === "events") {
+      if (renumbered !== null && id === "shifty") {
+        const all = renumbered.map((event, index) => ({ ...event, seq: index }));
+        return respond(200, since === undefined ? all : all.filter((event) => event.seq > Number(since)));
+      }
       if (since === undefined) {
         return respond(200, events[id] ?? []);
       }
-      // Incremental poll: one event after the highest seq already seen.
-      return respond(200, [{ seq: Number(since) + 1, kind: "tool", detail: "polled " + id }]);
+      // Incremental poll: one event after the highest seq already seen. Its words are unique per
+      // seq, as a real event is — the page re-reads the timeline if a poll hands back a row it is
+      // already showing, so a constant `detail` here would look like a renumber on every tick.
+      return respond(200, [
+        { seq: Number(since) + 1, kind: "tool", detail: "polled " + id + " at " + (Number(since) + 1) },
+      ]);
     }
     if (endpoint === "messages" && method === "POST") {
       return respond(200, { ok: true });
@@ -277,14 +310,77 @@ const sessionIds = () =>
   $$("#sessions li.session").map((row) => row.querySelector(".id")?.textContent);
 
 // ---------------------------------------------------------------------------------------
+// Scroll stand-in. jsdom does no layout: every element has `scrollHeight === clientHeight === 0`,
+// so every `scrollTop = scrollHeight` a page does is an invisible write of 0. Reading the final
+// `scrollTop` proves nothing either, because the root effect repaints by clearing `#app` and
+// rebuilding the subtree: the element a repaint scrolls is gone before a test could look at it.
+//
+// What is observable is the *write*. Geometry is installed on `Element.prototype` (so it is
+// already in place when a repaint creates its elements), giving every timeline a 400 px body in
+// a 100 px viewport and recording each `scrollTop` write in `scrollWrites`. "Carried to the
+// newest event" then means a write of 400 (the full height), and "left where the person put it"
+// means no such write at all.
+// ---------------------------------------------------------------------------------------
+const TIMELINE_HEIGHT = 400;
+const TIMELINE_VIEWPORT = 100;
+const TIMELINE_BOTTOM = TIMELINE_HEIGHT - TIMELINE_VIEWPORT; // 300: "scrolled to the end"
+// Every `scrollTop` written to a `#timeline` element, in order (400 = "go to the end").
+let scrollWrites = [];
+// Every timeline element the page has written a scroll to. The page reads the position of the
+// element it is about to replace, so the test keeps this set at the position it means to test.
+const liveTimelines = new Set();
+const installScrollGeometry = () => {
+  const proto = dom.window.Element.prototype;
+  const realScrollHeight = Object.getOwnPropertyDescriptor(proto, "scrollHeight");
+  const realClientHeight = Object.getOwnPropertyDescriptor(proto, "clientHeight");
+  Object.defineProperty(proto, "scrollHeight", {
+    configurable: true,
+    get() {
+      return this.tagName === "UL" ? TIMELINE_HEIGHT : realScrollHeight.get.call(this);
+    },
+  });
+  Object.defineProperty(proto, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.tagName === "UL" ? TIMELINE_VIEWPORT : realClientHeight.get.call(this);
+    },
+  });
+  Object.defineProperty(proto, "scrollTop", {
+    configurable: true,
+    get() {
+      return this.__scrollTop ?? 0;
+    },
+    set(value) {
+      if (this.id === "timeline") {
+        scrollWrites.push(value);
+        liveTimelines.add(this);
+      }
+      this.__scrollTop = Math.max(0, Math.min(TIMELINE_BOTTOM, Math.trunc(value)));
+    },
+  });
+};
+// Did anything carry a timeline to its last row since the last call?
+function tookWritesToTheEnd() {
+  const took = scrollWrites.some((value) => value >= TIMELINE_HEIGHT);
+  scrollWrites = [];
+  return took;
+}
+
+// ---------------------------------------------------------------------------------------
 // The test
 // ---------------------------------------------------------------------------------------
 
 // 1. No token: the page must ask for one instead of rendering a blank screen.
+installScrollGeometry();
 await import(pathToFileURL(appPath).href);
 await wait();
 assert($("#token-input") !== null, "no token: token input is shown");
 assert($("#connect") !== null, "no token: Connect button is shown");
+assert(
+  $("#token-input")?.getAttribute("aria-label") === "Console bearer token",
+  "a11y: the token field has a name a screen reader can read",
+  "aria-label=" + $("#token-input")?.getAttribute("aria-label"),
+);
 assert($(".app") === null, "no token: the session panes are not shown");
 assert(dom.window.sessionStorage.getItem("limesToken") === null, "no token: sessionStorage is empty");
 
@@ -311,19 +407,68 @@ assert(
 
 const rows = $$("#sessions li.session");
 assert(rows.length === 2, "sessions: two rows rendered", "rows=" + rows.length);
+// The rows are the page's primary navigation, so they must be reachable and operable without a
+// mouse: focusable (tabindex) and their role announced, not a bare <li> with a click handler.
+assert(
+  rows.every((row) => row.getAttribute("tabindex") === "0"),
+  "sessions: every row is focusable from the keyboard",
+  rows.map((row) => row.getAttribute("tabindex")).join(","),
+);
+assert(
+  rows.every((row) => row.getAttribute("role") === "button"),
+  "sessions: every row announces itself as a control",
+  rows.map((row) => row.getAttribute("role")).join(","),
+);
 assert(
   rows.map((row) => row.querySelector(".id")?.textContent).join(",") === "probe,bench",
   "sessions: ids are probe and bench",
   rows.map((row) => row.textContent.trim()).join(" | "),
 );
+// The id alone says nothing about what the session is doing; the task is the readable title and
+// the id stays next to it, so a person can still name the session in a bug report.
+assert(
+  rows.every((row) => row.getAttribute("title")?.includes("tidy the build") || row.getAttribute("title")?.includes("benchmark it")),
+  "sessions: the row title carries the task",
+  rows.map((row) => row.getAttribute("title")).join(" | "),
+);
+assert(
+  rows[0]?.querySelector(".task")?.textContent === "tidy the build",
+  "sessions: the task is shown, not only the id",
+  rows[0]?.textContent,
+);
 assert($(".app") !== null, "sessions: main panes are shown");
 assert($("#sessions li.empty") === null, "sessions: no empty-state row when sessions exist");
 
 // 3. Pick the second session: GET /api/sessions/bench/events from the beginning.
+//    A keyboard user presses Enter (or Space) on the focused row instead of clicking it.
+const pressKey = (element, key) =>
+  element.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+pressKey($$("#sessions li.session")[1], "Enter");
+await wait();
+assert(
+  $$("#sessions li.session")[1].classList.contains("selected"),
+  "keyboard: Enter on a focused session row selects it",
+  "classes=" + $$("#sessions li.session").map((row) => row.className).join(" | "),
+);
+assert(
+  calls.some((call) => call.url === "/api/sessions/bench/events"),
+  "keyboard: Enter loads the selected session's timeline",
+  "urls=" + calls.map((call) => call.url).join(" "),
+);
+// Space is the other key a button-shaped control answers to; it must not scroll the page instead.
+pressKey($$("#sessions li.session")[0], " ");
+await wait();
+assert(
+  $$("#sessions li.session")[0].classList.contains("selected"),
+  "keyboard: Space on a focused session row selects it",
+  "classes=" + $$("#sessions li.session").map((row) => row.className).join(" | "),
+);
+// Back to bench through the mouse for the rest of the test.
+const clicksMark = calls.length;
 $$("#sessions li.session")[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
 await wait();
 
-const detailCalls = calls.filter((call) => call.url.includes("/events"));
+const detailCalls = calls.slice(clicksMark).filter((call) => call.url.includes("/events"));
 assert(detailCalls.length === 1, "select: GET /events was called once", "calls=" + detailCalls.length);
 assert(
   detailCalls[0]?.url === "/api/sessions/bench/events",
@@ -352,10 +497,11 @@ assert(
   "select: the bench row is highlighted",
 );
 const timeline = $$("#timeline li.ev");
-assert(timeline.length === 2, "select: two events rendered", "rows=" + timeline.length);
+assert(timeline.length === 3, "select: three events rendered", "rows=" + timeline.length);
 assert(
   timeline[0]?.querySelector(".kind")?.textContent === "model" &&
-    timeline[1]?.querySelector(".kind")?.textContent === "done",
+    timeline[1]?.querySelector(".kind")?.textContent === "unknown" &&
+    timeline[2]?.querySelector(".kind")?.textContent === "done",
   "select: event kinds are shown",
   timeline.map((row) => row.textContent.trim()).join(" | "),
 );
@@ -363,17 +509,24 @@ assert(
   timeline[0]?.querySelector(".detail")?.textContent.includes("cargo build"),
   "select: event detail text is shown",
 );
+// An event whose `kind` the API did not send must not render an empty column: the class says
+// "unknown", but a blank label looks like a rendering bug rather than a missing field.
+assert(
+  timeline.every((row) => (row.querySelector(".kind")?.textContent ?? "") !== ""),
+  "timeline: every row labels its kind",
+  timeline.map((row) => JSON.stringify(row.querySelector(".kind")?.textContent)).join(","),
+);
 
 // 3b. The session detail endpoint: GET /api/sessions/bench supplies liveness, counters and
 //     the model's summary, rendered under the title.
-const factCalls = calls.filter((call) => call.url === "/api/sessions/bench");
+const factCalls = calls.slice(clicksMark).filter((call) => call.url === "/api/sessions/bench");
 assert(factCalls.length === 1, "detail: GET /api/sessions/bench was called once", "calls=" + factCalls.length);
 assert(
   factCalls[0]?.init?.headers?.Authorization === "Bearer devtoken",
   "detail: the detail request carries the bearer header",
 );
 assert(
-  $(".pane .meta")?.textContent.includes("done · 7 turns · $0.5"),
+  $(".pane .meta")?.textContent.includes("done · 7 turns · $0.50"),
   "detail: liveness, turns and spend are shown",
   $(".pane .meta")?.textContent,
 );
@@ -388,12 +541,134 @@ assert(
   "poll: the poll request carries the bearer header",
 );
 const polled = $$("#timeline li.ev");
-assert(polled.length === 3, "poll: the new event was appended", "rows=" + polled.length);
+assert(polled.length === 4, "poll: the new event was appended", "rows=" + polled.length);
 assert(
-  polled[2]?.querySelector(".detail")?.textContent === "polled bench",
+  polled[3]?.querySelector(".detail")?.textContent === "polled bench at 3",
   "poll: the appended row is the polled event",
-  polled[2]?.textContent,
+  polled[3]?.textContent,
 );
+
+// 4b. The poll repaints the whole page, and a repaint must not yank the timeline to the end:
+//     a person reading an older turn would lose their place every 1.5 s. A repaint of a timeline
+//     the person *is* at the end of still follows the newest event, which is the point of the
+//     auto-scroll: both halves of the rule are asserted below.
+// The page decides what to do from the position of the `#timeline` it is about to replace, so the
+// test keeps the live element where the person would have left it: scrolled up (150, mid-history)
+// or at the end (300).
+const placeTimeline = (position) => {
+  const current = $("#timeline");
+  if (current) {
+    current.__scrollTop = position;
+  }
+  for (const element of liveTimelines) {
+    element.__scrollTop = position;
+  }
+};
+placeTimeline(TIMELINE_VIEWPORT * 1.5);
+scrollWrites = [];
+await wait(1700);
+const repaints = calls.filter((call) => /\/api\/sessions\/bench\/events\?since=\d+$/.test(String(call.url)));
+assert(repaints.length >= 2, "scroll: the timeline repainted at least once", "polls=" + repaints.length);
+assert(
+  $$("#timeline li.ev").length > 3,
+  "scroll: the poll appended a row, so the assertion is about a real repaint",
+  "rows=" + $$("#timeline li.ev").length,
+);
+assert(
+  !tookWritesToTheEnd(),
+  "scroll: a repaint does not carry a scrolled-up timeline to the end",
+  "writes=" + JSON.stringify(scrollWrites),
+);
+
+// The other half: a person already at the end must keep following new rows.
+placeTimeline(TIMELINE_BOTTOM);
+const before = calls.length;
+await wait(1700);
+assert(
+  calls.length > before,
+  "scroll: a second poll happened for the at-the-end case",
+  "calls=" + (calls.length - before),
+);
+assert(
+  tookWritesToTheEnd(),
+  "scroll: a repaint carries a timeline at the end to the newest event",
+  "writes=" + JSON.stringify(scrollWrites),
+);
+
+// 4c. `seq` is a position in the server's merged list, not a stable id, and the list is rebuilt
+//     on every request (transcript first, then exec records by timestamp, then the ledger). A
+//     background task or a late sub-agent exec therefore *inserts* rows in the middle and every
+//     later row's `seq` moves up. Paging with `since=<last seq>` then hides the rows that slid
+//     into `seq <= last`: the timeline silently loses events, forever. The page must notice that
+//     the answer does not continue from where it was and reload the whole timeline instead.
+renumbered = [
+  { kind: "system", detail: "you are an agent" },
+  { kind: "model", detail: "step one" },
+];
+sessionList = originalSessions.concat([
+  { session: "shifty", status: "running", turns: 1, cost_usd: 0, task: "watch it" },
+]);
+// The page holds the list it fetched at Connect, so the fake's extra row only shows after a
+// reload: "Use a different token" then connects again, which re-reads the list.
+click($("#disconnect"));
+await wait();
+await connectWithToken();
+click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "shifty"));
+await wait();
+assert(
+  $$("#timeline li.ev").length === 2,
+  "resync: the session's timeline loads from the beginning",
+  "rows=" + $$("#timeline li.ev").length,
+);
+const shiftyUrls = () => calls.filter((call) => String(call.url).startsWith("/api/sessions/shifty/events"));
+assert(
+  shiftyUrls().filter((call) => String(call.url) === "/api/sessions/shifty/events").length === 1,
+  "resync: the timeline is loaded from the beginning once, before the first poll",
+  "urls=" + shiftyUrls().map((call) => call.url).join(" "),
+);
+// Two rows appear at the *front* of the merged list (a task ledger row and a sub-agent exec that
+// sort before the transcript). They take seq 0 and 1, so the two rows already shown move to 2 and
+// 3; `?since=1` therefore answers with seq 2,3 — the rows already on screen, renamed — and the two
+// new rows at seq 0,1 can never be returned at all. The page must notice that the answer repeats
+// `seq` values it has already shown and re-read the whole timeline.
+renumbered.unshift({ kind: "tool", detail: "[agent-1] $ ./run → exit 0" });
+renumbered.unshift({ kind: "task", detail: "agent task 7 started" });
+await wait(1700);
+const kinds = $$("#timeline li.ev").map((row) => row.querySelector(".detail")?.textContent);
+assert(
+  shiftyUrls().some((call) => /since=1$/.test(String(call.url))),
+  "resync: the page polls from the last seq it saw",
+  "urls=" + shiftyUrls().map((call) => call.url).join(" "),
+);
+assert(
+  shiftyUrls().filter((call) => String(call.url) === "/api/sessions/shifty/events").length === 2,
+  "resync: a renumbered answer triggers one full reload of the timeline",
+  "urls=" + shiftyUrls().map((call) => call.url).join(" "),
+);
+assert(
+  kinds.includes("agent task 7 started") && kinds.includes("[agent-1] $ ./run → exit 0"),
+  "resync: rows that slid in front of the cursor are not lost",
+  "details=" + JSON.stringify(kinds),
+);
+assert(
+  new Set(kinds).size === kinds.length,
+  "resync: a renumbered answer does not append duplicate rows",
+  "details=" + JSON.stringify(kinds),
+);
+assert(
+  kinds[2] === "you are an agent" && kinds[3] === "step one",
+  "resync: the reload keeps the timeline in the server's order",
+  "details=" + JSON.stringify(kinds),
+);
+renumbered = null; // back to the plain fake for the rest of the test
+// Back to the bench session the rest of the test drives, with the list the fake had before.
+sessionList = originalSessions.slice();
+click($("#disconnect"));
+await wait();
+await connectWithToken();
+click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "bench"));
+await wait();
+
 
 // 5. Send a message: POST /api/sessions/bench/messages with {"text": ...}.
 const say = $("#say-input");
@@ -418,6 +693,87 @@ try {
 assert(sentText === "use make -j4", "send: the body is {\"text\":\"use make -j4\"}", String(sendCalls[0]?.init?.body));
 assert($("#notice")?.textContent === "sent", "send: the page says it was sent", $("#notice")?.textContent);
 assert($("#say-input")?.value === "", "send: the input is cleared", $("#say-input")?.value);
+// A sent line clears the box on its own, without waiting for some later repaint to come along
+// and rebuild the input from `draft`: the box the person is typing in is the DOM's, and after
+// a successful send nothing else may be scheduled to repaint it. Typing again immediately and
+// pressing Send must post only the new line.
+typeInto($("#say-input"), "and again");
+assert(
+  $("#say-input")?.value === "and again",
+  "send: the cleared box accepts the next line",
+  $("#say-input")?.value,
+);
+$("#say-input").value = "";
+typeInto($("#say-input"), "second line");
+click($("#send"));
+await wait();
+{
+  const second = calls.filter((call) => call.url === "/api/sessions/bench/messages");
+  let secondText = null;
+  try {
+    secondText = JSON.parse(second[1]?.init?.body).text;
+  } catch {
+    // asserted below
+  }
+  assert(
+    second.length === 2 && secondText === "second line",
+    "send: a second line sends exactly the new text, not the old line appended",
+    "sent=" + secondText,
+  );
+  assert(
+    $("#say-input")?.value === "",
+    "send: the box is empty again after the second send",
+    JSON.stringify($("#say-input")?.value),
+  );
+}
+// A confirmation is not a failure: the notice carries a class the stylesheet colours green.
+// (`index.html`: `.notice` is the red error colour, `.notice.ok` overrides it.)
+assert(
+  $("#notice")?.classList.contains("ok"),
+  "send: a success notice is marked ok, not shown in the error colour",
+  "class=" + $("#notice")?.className,
+);
+assert(
+  !$("#notice")?.classList.contains("error"),
+  "send: a success notice is not marked as an error",
+  "class=" + $("#notice")?.className,
+);
+// The notice is a status line that appears and changes on its own, so a screen reader has to be
+// told to announce it rather than a person having to go looking for it.
+assert(
+  $("#notice")?.getAttribute("aria-live") === "polite",
+  "a11y: the notice is announced when it changes",
+  "aria-live=" + $("#notice")?.getAttribute("aria-live"),
+);
+// Every text field needs a name a screen reader can read out.
+for (const [selector, label] of [
+  ["#say-input", "a label for the message box"],
+  ["#token-input", "a label for the token field"],
+]) {
+  if ($(selector) === null) {
+    continue;
+  }
+  const ariaLabel = $(selector)?.getAttribute("aria-label");
+  const labelledBy = $(selector)?.getAttribute("aria-labelledby");
+  const labelEl = labelledBy ? dom.window.document.getElementById(labelledBy) : null;
+  const forLabel = dom.window.document.querySelector(`label[for="${selector.slice(1)}"]`);
+  assert(
+    (ariaLabel !== null && ariaLabel !== "") || labelEl !== null || forLabel !== null,
+    "a11y: " + label,
+    "aria-label=" + ariaLabel,
+  );
+}
+// The class is only worth anything if the stylesheet separates the two colours.
+{
+  const css = fs.readFileSync(htmlPath, "utf8");
+  const notice = css.match(/\.notice\s*\{[^}]*color\s*:\s*([^;]+);/)?.[1]?.trim();
+  const ok = css.match(/\.notice\.ok\s*\{[^}]*color\s*:\s*([^;]+);/)?.[1]?.trim();
+  assert(
+    notice !== undefined && ok !== undefined && notice !== ok,
+    "styles: .notice.ok is a different colour from the error .notice",
+    "notice=" + notice + " ok=" + ok,
+  );
+}
 
 // 6. Stop: POST /api/sessions/bench/stop.
 $("#stop").dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
@@ -426,6 +782,11 @@ const stopCalls = calls.filter((call) => call.url === "/api/sessions/bench/stop"
 assert(stopCalls.length === 1, "stop: POST /stop was called once", "calls=" + stopCalls.length);
 assert(stopCalls[0]?.method === "POST", "stop: it is a POST", stopCalls[0]?.method);
 assert($("#notice")?.textContent === "stop requested", "stop: the page says a stop was requested", $("#notice")?.textContent);
+assert(
+  $("#notice")?.classList.contains("ok"),
+  "stop: a success notice is marked ok",
+  "class=" + $("#notice")?.className,
+);
 
 // 7. New session: New opens an inline form; Create POSTs {"task":…} once, then refreshes the
 //    list, selects the new session and says "started <id>".
@@ -478,6 +839,11 @@ const freshRow = $$("#sessions li.session").find(
 );
 assert(freshRow?.classList.contains("selected"), "new: the new session is selected");
 assert($("#notice")?.textContent === "started fresh", "new: the page says started <id>", $("#notice")?.textContent);
+assert(
+  $("#notice")?.classList.contains("ok"),
+  "new: the started notice is marked ok",
+  "class=" + $("#notice")?.className,
+);
 assert($(".pane h2")?.textContent === "fresh", "new: the detail pane shows the new session", $(".pane h2")?.textContent);
 const freshEventCalls = calls
   .slice(mark)
@@ -519,6 +885,12 @@ assert(
 );
 assert($("#new-task") !== null, "new 501: the form is still open for a retry");
 assert($("#new-task")?.value === "try again", "new 501: the typed task is kept", $("#new-task")?.value);
+// A refusal keeps the error colour: only the three confirmations are "ok".
+assert(
+  !$("#notice")?.classList.contains("ok"),
+  "new 501: a refusal is not marked ok",
+  "class=" + $("#notice")?.className,
+);
 
 // 9. A 409 (the console refuses the request for its own reason): show the error sentence.
 createStatus = 409;

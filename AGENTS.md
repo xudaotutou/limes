@@ -59,8 +59,8 @@ The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.car
 | `make host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
 | `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
-| `make moon-check` | `moon check --deny-warn` in `kernel/`, `gateway/` and `ui/` (each module on its own `preferred_target`) | moon |
-| `make moon-test` | the kernel's wasm tests, the gateway's native tests and the UI's js tests | moon, node, a C toolchain |
+| `make moon-check` | `moon check --deny-warn` over the three-member `moon.work` workspace (each module on its own `preferred_target`) | moon |
+| `make moon-test` | `moon test` over the workspace: the kernel's wasm, the gateway's native and the UI's js tests | moon, node, a C toolchain |
 | `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; the check runs in `make check` (see Tests) | moon |
 | `make moon-info` / `make moon-info-check` | write / verify the six tracked first-party `pkg.generated.mbti` files; the check runs in `make check` | moon |
 | `make moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
@@ -148,12 +148,13 @@ host.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
   `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The
   MoonBit side is three modules, each declaring its backend in `moon.mod` with
-  `preferred_target`: `kernel/` (wasm, the root `moon.work` workspace names it), `gateway/`
-  (native) and `ui/` (js). A workspace cannot mix backends, so `make moon-test` runs three
-  per-module sets — `cd kernel && moon test`, `cd gateway && moon test` (needs a C toolchain)
-  and `cd ui && moon test` (needs node); `make moon-check` is the same three with
-  `moon check --deny-warn`, and `make check` runs both before the shell suites so a broken
-  module fails first. The gateway's 41 tests live in `gateway/src/*_wbtest.mbt` (config,
+  `preferred_target`: `kernel/` (wasm), `gateway/` (native) and `ui/` (js). The root
+  `moon.work` names all three, so one `moon test` runs every backend (each module's
+  `preferred_target` picks its own) and writes one root `_build/`; `make moon-test` is that
+  one command, `make moon-check` is `moon check --deny-warn` for the same workspace, and
+  `make check` runs both before the shell suites so a broken module fails first. A fresh
+  checkout needs network once for the UI's pre-1.0 dependencies (needs node) and the gateway
+  needs a C toolchain. The gateway's 41 tests live in `gateway/src/*_wbtest.mbt` (config,
   auth/tags, route, ledger, MCP), split out of `main.mbt` so the implementation file stays
   implementation.
   Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), scoped to

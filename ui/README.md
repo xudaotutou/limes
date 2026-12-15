@@ -52,17 +52,19 @@ The MoonBit toolchain is pinned by `moon.mod` (`luna@0.26.2`, `mizchi/js*@0.13.1
 `mizchi/js_web@0.13.2`); this dependency chain is pre-1.0 and sensitive to the `moonc`
 version, so upgrade it deliberately rather than with `moon upgrade`.
 
+The root `moon.work` names this module, so one workspace build covers the kernel, the
+gateway and the UI:
+
 ```sh
 export PATH="$HOME/.moon/bin:$PATH"
-cd ui
-moon build --target js --release
-mkdir -p dist
-cp _build/js/release/build/src/src.js dist/app.js
-cp site/index.html dist/index.html
+moon build --release ui
+mkdir -p build/ui
+cp _build/js/release/build/limes/ui/src/src.js build/ui/app.js
+cp ui/site/index.html build/ui/index.html
 ```
 
-Or, from the repository root, `make ui` (the same three steps). `build/ui/` is generated and
-git-ignored.
+Or, from the repository root, `make ui` (the same steps). `build/ui/` is generated and
+git-ignored, and it is what the console image COPYs and what the wire test reads.
 
 ## Run it against a real console
 
@@ -132,14 +134,25 @@ dev container here lacks `libglib`/`nss`).
   machine in the rendering code. Both paths end in the global `fetch`, which is exactly what
   the test stubs.
 - **One root effect.** Rendering is a single effect over a few signals (`token`, `phase`,
-  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`), so a shape change (a new session
-  appears, events are appended) needs no separate `render_to` container machinery. The panes
-  are small enough that a re-render is cheaper than the plumbing. The focused element and the
-  draft message survive a repaint (the input's value comes from a `Ref`, and focus is
-  restored by id) so a poll does not interrupt typing.
+  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`), so a shape change (a
+  new session appears, events are appended) needs no separate `render_to` container machinery.
+  The panes are small enough that a re-render is cheaper than the plumbing. The focused element
+  and the draft message survive a repaint (the input's value comes from a `Ref`, and focus is
+  restored by id) so a poll does not interrupt typing. A repaint replaces the subtree, so the
+  timeline is only carried to its newest event when it was already showing it (within
+  `scroll_slack` = 40 px of the end, or on the first render): a person reading older turns keeps
+  their place while the poll appends rows below.
 - **Polling.** `since` is the absolute `seq` of the last event shown, so paging composes; a
   poll returns only new rows and an empty answer changes no signal, which means no repaint.
-  A failed poll is retried on the next tick rather than shown as a banner.
+  A failed poll is retried on the next tick rather than shown as a banner. `seq` is the
+  server's index in a list it renumbers on every request, so an answer that does not continue
+  at the next `seq`, or that repeats a row already on screen, means the list was rebuilt under
+  the cursor: the page then reloads the whole timeline instead of appending. (Stable ids on the
+  server are the real fix; this is the client-side mitigation.)
+- **Confirmations vs failures.** `notice` carries `notice_ok` beside its text: a confirmation
+  (`sent`, `started <id>`, `stopped <id>`) renders as `.notice.ok` (green) and everything else
+  keeps the stylesheet's error red. The line is `aria-live="polite"` so it is announced, and the
+  session rows are focusable buttons that select on Enter/Space, not mouse-only `<li>`s.
 - **States, never a blank page.** no token → token form; loading → "Loading sessions…";
   request failure → message + Retry; no sessions → "No sessions yet"; no selection → "Select
   a session"; empty timeline → "No events yet."; failed timeline → message + Retry.

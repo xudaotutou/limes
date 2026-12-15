@@ -24,35 +24,35 @@ DIST := $(BUILD)/components
 FIXTURES := $(BUILD)/fixtures
 CORE := $(DIST)/limes-kernel.core.wasm
 COMPONENT := $(FIXTURES)/limes-kernel.component.wasm
-# `moon.work` at the repository root names `./kernel`, so the kernel module builds into the
-# workspace `_build/` at the root (not `kernel/_build/`); `cd kernel && moon build` is still
-# how the build is invoked.
-GEN_WASM := _build/wasm/release/build/gen/gen.wasm
+# `moon.work` at the repository root names `./kernel`, `./gateway` and `./ui`, so every
+# MoonBit module builds into the workspace `_build/` at the root (not `<module>/_build/`),
+# under the module's own name: `_build/<target>/release/build/limes/<crate>/...`.
+GEN_WASM := _build/wasm/release/build/limes/kernel/gen/gen.wasm
 WIT := kernel/wit
 AGENT_CORE := $(DIST)/limes-agent.core.wasm
 AGENT_COMPONENT := $(DIST)/limes-agent.component.wasm
-AGENT_WASM := _build/wasm/release/build/gen-agent/gen-agent.wasm
+AGENT_WASM := _build/wasm/release/build/limes/kernel/gen-agent/gen-agent.wasm
 AGENT_WIT := kernel/wit-agent
 # The `plan` harness: same world, different entry package, so a second component.
 PLAN_CORE := $(DIST)/limes-harness-plan.core.wasm
 PLAN_COMPONENT := $(DIST)/limes-harness-plan.component.wasm
-PLAN_WASM := _build/wasm/release/build/gen-agent-plan/gen-agent-plan.wasm
+PLAN_WASM := _build/wasm/release/build/limes/kernel/gen-agent-plan/gen-agent-plan.wasm
 # The `code` harness: CodeAct policy over the same loop.
 CODE_CORE := $(DIST)/limes-harness-code.core.wasm
 CODE_COMPONENT := $(DIST)/limes-harness-code.component.wasm
-CODE_WASM := _build/wasm/release/build/gen-agent-code/gen-agent-code.wasm
+CODE_WASM := _build/wasm/release/build/limes/kernel/gen-agent-code/gen-agent-code.wasm
 # The `verify` harness (critic): evidence before the claim.
 VERIFY_CORE := $(DIST)/limes-harness-verify.core.wasm
 VERIFY_COMPONENT := $(DIST)/limes-harness-verify.component.wasm
-VERIFY_WASM := _build/wasm/release/build/gen-agent-verify/gen-agent-verify.wasm
+VERIFY_WASM := _build/wasm/release/build/limes/kernel/gen-agent-verify/gen-agent-verify.wasm
 # The `research` harness: evidence and citations before the synthesis.
 RESEARCH_CORE := $(DIST)/limes-harness-research.core.wasm
 RESEARCH_COMPONENT := $(DIST)/limes-harness-research.component.wasm
-RESEARCH_WASM := _build/wasm/release/build/gen-agent-research/gen-agent-research.wasm
+RESEARCH_WASM := _build/wasm/release/build/limes/kernel/gen-agent-research/gen-agent-research.wasm
 # The `code-moonbit` harness: CodeAct for this repository's own MoonBit code.
 MOONBIT_CODE_CORE := $(DIST)/limes-harness-code-moonbit.core.wasm
 MOONBIT_CODE_COMPONENT := $(DIST)/limes-harness-code-moonbit.component.wasm
-MOONBIT_CODE_WASM := _build/wasm/release/build/gen-agent-code-moonbit/gen-agent-code-moonbit.wasm
+MOONBIT_CODE_WASM := _build/wasm/release/build/limes/kernel/gen-agent-code-moonbit/gen-agent-code-moonbit.wasm
 # The five Rust crates live under `crates/` and share one Cargo workspace, so every cargo
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
@@ -66,7 +66,7 @@ all: kernel
 # interface wasmtime can call without a custom host. `kernel/moon.mod` declares
 # `preferred_target = "wasm"`, so the backend is the module's choice, not a flag here.
 kernel:
-	cd kernel && $(MOON) build --release
+	$(MOON) build --release kernel
 	@mkdir -p $(DIST) $(FIXTURES)
 	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
 	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
@@ -111,24 +111,20 @@ bindings:
 
 # The MoonBit side is three modules, each choosing its own backend in `moon.mod` through
 # `preferred_target`: the kernel workspace (wasm component), `ui/` (js) and `gateway/`
-# (native). A per-module `moon` command therefore takes no `--target` flag; the root
-# `moon.work` still names `./kernel` for tooling that opens the workspace.
+# (native). A `moon` command therefore takes no `--target` flag; `moon.work` names all
+# three, so every command below runs from the repository root and builds into one `_build/`.
 # The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
 # where they come from code we do not own: the vendored async-core package silences the
 # `deprecated` class in its own moon.pkg (core 1.0 renamed Set::add/@ref.new; the aliases
 # still compile), and the generated FFI packages silence `unused_async` through
 # scripts/gen-abi-shim.sh. No first-party package warns.
 moon-check:
-	cd kernel && $(MOON) check --deny-warn
-	cd gateway && $(MOON) check --deny-warn
-	cd ui && $(MOON) check --deny-warn
+	$(MOON) check --deny-warn
 
 # All three MoonBit test sets, each on its module's own backend: the kernel (wasm), the
 # gateway (native, needs a C toolchain) and the UI (js, needs node).
 moon-test:
-	cd kernel && $(MOON) test
-	cd gateway && $(MOON) test
-	cd ui && $(MOON) test
+	$(MOON) test
 
 # Formatting is gated: `moon-fmt-check` runs in `make check` and CI. The tree was migrated to
 # the canonical form in one commit (mostly `Int`/`UInt` -> `Int32`/`UInt32` annotations and
@@ -136,15 +132,13 @@ moon-test:
 # `moon-fmt` edits files; scope is first-party source only: generated `kernel/gen*`, vendored
 # `kernel/async-core` and the `kernel/interface` / `kernel/world` bindings are excluded.
 moon-fmt:
-	cd kernel && $(MOON) fmt src loop agent harnesses
-	cd gateway && $(MOON) fmt src
-	cd ui && $(MOON) fmt src
+	$(MOON) fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
+		gateway/src ui/src
 
 moon-fmt-check:
 	@status=0; \
-	(cd kernel && $(MOON) fmt --check src loop agent harnesses) || status=1; \
-	(cd gateway && $(MOON) fmt --check src) || status=1; \
-	(cd ui && $(MOON) fmt --check src) || status=1; \
+	$(MOON) fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
+		gateway/src ui/src || status=1; \
 	exit $$status
 
 # The public interface of each module as `pkg.generated.mbti`, on its own backend. The six
@@ -152,9 +146,8 @@ moon-fmt-check:
 # interface no longer matches the sources, so an API change is reviewed instead of slipping in.
 # After an intentional API change: `make moon-info-update`, then commit the .mbti files.
 moon-info:
-	cd kernel && $(MOON) info
-	cd gateway && $(MOON) info
-	cd ui && $(MOON) info
+	$(MOON) info kernel/src kernel/loop kernel/agent kernel/harnesses \
+		gateway/src ui/src
 
 moon-info-update: moon-info
 	@git add -- $(INTERFACES)
@@ -258,16 +251,16 @@ host-run: host
 # console service serves; `ui/site/index.html` is the page that loads it. `ui/moon.mod`
 # declares `preferred_target = "js"`, so no `--target` flag is needed here.
 ui:
-	cd ui && $(MOON) build --release
+	$(MOON) build --release ui
 	@mkdir -p $(UI_DIST)
-	@cp ui/_build/js/release/build/src/src.js $(UI_DIST)/app.js
+	@cp _build/js/release/build/limes/ui/src/src.js $(UI_DIST)/app.js
 	@cp ui/site/index.html $(UI_DIST)/index.html
 	@printf 'built $(UI_DIST)/app.js (%s bytes)\n' "$$(wc -c < $(UI_DIST)/app.js | tr -d ' ')"
 
 # The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
 # Separate from `check` so a toolchain bump shows up as one failed target, not a mystery.
 ui-check:
-	cd ui && $(MOON) check
+	$(MOON) check ui
 
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
@@ -331,9 +324,9 @@ MOONCC := $(CURDIR)/scripts/mooncc
 GATEWAY := $(BUILD)/gateway/limes-llm-gateway
 
 gateway:
-	cd gateway && MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release
+	MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release gateway
 	@mkdir -p $(BUILD)/gateway
-	cp gateway/_build/native/release/build/src/src.exe $(GATEWAY)
+	cp _build/native/release/build/limes/gateway/src/src.exe $(GATEWAY)
 	chmod 755 $(GATEWAY)
 	@printf 'built %s (%s bytes, static)\n' "$(GATEWAY)" "$$(wc -c < $(GATEWAY) | tr -d ' ')"
 
@@ -421,4 +414,4 @@ image-toolbox: image
 
 clean:
 	rm -rf $(BUILD) target
-	cd kernel && $(MOON) clean
+	$(MOON) clean

@@ -339,6 +339,7 @@ A short list; each line names the document that argues it.
 |---|---|
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
+| [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the console image, importing into a local k3s, and the single-node session-storage caveat |
 | [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection, execution sandbox split |
 
 **Historical**

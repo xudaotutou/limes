@@ -49,22 +49,23 @@ The MoonBit side is three modules, each a `moon.mod` that picks its own backend 
 
 | module | `preferred_target` | what it is |
 |---|---|---|
-| `kernel/` | `wasm` | the kernel component; the root `moon.work` workspace names it |
-| `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
+| `kernel/` | `wasm` | the kernel component |
 | `gateway/` | `native` | the credential gateway, one static binary (needs a C toolchain) |
+| `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
 
-The root `moon.work` still lists only `./kernel`: a workspace cannot run mixed backends in
-one `moon test`, so each module is checked and tested on its own backend.
+The root `moon.work` names all three, so one command from the repository root covers the
+workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
+(`moon test` prints one `Total tests` line per backend) and write to the single `_build/`.
 
 ```bash
-make moon-check     # moon check --deny-warn in kernel/, gateway/ and ui/
-make moon-test      # the kernel (wasm), the gateway (native) and the UI (js) tests
+make moon-check     # moon check --deny-warn across the workspace
+make moon-test      # moon test across the workspace (wasm + native + js)
 make moon-info      # pkg.generated.mbti for all three modules
 make moon-info-check # fail if the tracked first-party interfaces drifted (runs in make check)
 make moon-info-update # refresh the tracked interfaces after an intentional API change
 make moon-fmt       # format first-party sources
 make moon-fmt-check # report formatting drift; runs in make check
-make ui-check       # cd ui && moon check (the UI module's js backend)
+make ui-check       # moon check ui (the UI module alone)
 make gateway        # the static gateway binary (tests are not in the release build)
 ```
 
@@ -80,7 +81,7 @@ FFI packages silence `unused_async` through `scripts/gen-abi-shim.sh`. No first-
 warns.
 
 A fresh checkout needs network once for the UI's pre-1.0 mooncakes dependencies: `moon test`
-under `ui/` fetches them on first use, and CI warms the registry with `( cd ui && moon update )`
+fetches them on first use, and CI warms the registry with `( cd ui && moon update )`
 before `make moon-test`. The kernel and gateway modules have no third-party dependency
 (`gateway/` imports only core) and stay offline.
 
@@ -94,12 +95,12 @@ aliases in `moon.pkg` imports), so the check is whitespace-only from here on. It
 first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and the
 `kernel/interface` / `kernel/world` bindings are excluded.
 
-`moon` writes build output to a `_build/` directory, so two runs on the same module in one
+`moon` writes build output to a `_build/` directory, so two runs on the same workspace in one
 checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
-to keep a scratch run out of it. Because the root `moon.work` names `./kernel`, the kernel
-module's artifacts land in the workspace `_build/` at the repository root (that is what the
-`make kernel` recipe embeds); `gateway/` and `ui/` are not workspace members and each write
-their own `_build/` next to their `moon.mod`.
+to keep a scratch run out of it. Because the root `moon.work` names all three modules, every
+artifact lands in the workspace `_build/` at the repository root, under the module's own
+name: `_build/<target>/release/build/limes/{kernel,gateway,ui}/...` — those are the paths the
+`make kernel`, `make gateway` and `make ui` recipes copy from.
 
 ## Layout
 
@@ -155,4 +156,3 @@ The project is Apache-2.0, not MIT: `LICENSE` at the root is the licence text, a
 carries the attribution and the bundled third-party licences. The vendored
 `kernel/async-core` async runtime keeps its own Apache-2.0 copy and its per-file headers, and
 the wasmtime embedded in `limes` is Apache-2.0 with the LLVM exception; `NOTICE` names both.
-
