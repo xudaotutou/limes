@@ -1,0 +1,101 @@
+# Limes console image, cross-built ON THE BUILD HOST: the image build compiles the static
+# console binary itself, so building the console does not need a musl-gcc on the caller's
+# machine (Windows, macOS). This is the same image Containerfile.console produces; the only
+# difference is who ran `cargo build --target x86_64-unknown-linux-musl`.
+#
+#   kiri build -t limes-console:dev -f deploy/container/Containerfile.console-image .
+#
+# `make console-image` still takes the other road (`make console-musl` host-side, then the
+# context-only Containerfile.console) for a Linux host that already has musl-gcc.
+#
+# Why it works without musl-gcc: the console crate tree is pure Rust (no OpenSSL, no C
+# dependency beyond the linker), so a musl host can use rustc's own bundled `rust-lld` and
+# needs no external cross linker: building *on* musl is the whole trick. Two things still
+# want a C toolchain and are not the cross compiler: dependency build scripts (`cc` for the
+# host, e.g. proc-macro crates) and the release profile's LTO (`ar`). Hence gcc/musl-dev/
+# binutils; musl-gcc itself is never invoked.
+#
+# `--platform=$BUILDPLATFORM` pins the builder to the host architecture: this is a Go-style
+# cross build (compile here, run there), which is 10x faster than emulating. The console is
+# amd64-only for now; a different host arch would need its own musl target here.
+FROM --platform=$BUILDPLATFORM alpine:3.20 AS build
+# Same rustc line as the developer machines and CI (rustup "stable" today). Bump it here and
+# in the workflow together: a lockfile-visible compiler change should be a deliberate diff.
+ARG RUST_VERSION=1.99.1
+ARG MUSL_TARGET=x86_64-unknown-linux-musl
+RUN apk add --no-cache curl bash binutils gcc musl-dev \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+       | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" \
+    && /root/.cargo/bin/rustup target add "${MUSL_TARGET}"
+ENV PATH=/root/.cargo/bin:$PATH \
+    CARGO_TARGET_DIR=/out/target
+WORKDIR /src
+# The manifests first so a UI-only change reuses the dependency build layer (one UI edit costs
+# a relink, not an 11-minute rustc of the whole tree).
+COPY Cargo.toml Cargo.lock ./
+COPY crates/session/Cargo.toml crates/session/
+COPY crates/console/Cargo.toml crates/console/
+COPY crates/host/Cargo.toml crates/host/
+COPY crates/mcp/Cargo.toml crates/mcp/
+COPY crates/audit/Cargo.toml crates/audit/
+ENV RUSTFLAGS="-C linker=rust-lld"
+# `cargo build` resolves every workspace member's targets before it builds the one we asked
+# for, so each member needs its declared source files to exist: stubs for the crates the
+# console does not depend on, and for `session` (its real sources come next; the stub buys
+# the dependency compile, not a console link).
+#
+# The stub build writes its artifacts to a *throwaway* target dir. Cargo's fingerprint is
+# (mtime, size) based and a COPY preserves neither reliably enough to beat a same-second stub
+# write, so a second build in the same CARGO_TARGET_DIR finishes in 0.1 s without recompiling
+# and the image ends up carrying `fn main() {}`. Compiling the stubs elsewhere leaves the real
+# build with a clean target dir, where the initial-state fingerprint cannot lie.
+ENV STUB_TARGET_DIR=/out/stub-target
+RUN for f in crates/host/src/lib.rs crates/host/src/main.rs \
+             crates/mcp/src/lib.rs crates/mcp/src/main.rs \
+             crates/audit/src/lib.rs crates/audit/src/main.rs \
+             crates/session/src/lib.rs \
+             crates/console/src/lib.rs crates/console/src/main.rs; do \
+        mkdir -p "$(dirname "$f")" && case "$f" in */main.rs) echo 'fn main() {}' > "$f" ;; \
+                                                     *) echo '' > "$f" ;; esac; \
+    done \
+    && CARGO_TARGET_DIR="$STUB_TARGET_DIR" \
+       cargo build --release --target "${MUSL_TARGET}" -p limes-console
+# Now the real sources: session is a path dependency of the console; host/mcp/audit are
+# workspace members, not inputs.
+COPY crates/session/src crates/session/src
+COPY crates/console/src crates/console/src
+# The stub target dir is discarded, so these crates compile against the real sources here.
+RUN cargo build --release --target "${MUSL_TARGET}" -p limes-console \
+    && ls -l /out/target/${MUSL_TARGET}/release/limes-console
+# Prove this is the console, not a stub that exits 0. A size check alone is weak (it fired
+# only after the fingerprint bug had already shipped one stub image); the real binary refuses
+# to start without a token, and says so, which `fn main() {}` never does. Both are checked,
+# with `set -eu` and a standalone RUN so a failed check cannot be swallowed by an `&&` chain.
+RUN set -eu; \
+    b=/out/target/${MUSL_TARGET}/release/limes-console; \
+    test -x "$b"; \
+    size=$(wc -c < "$b"); \
+    echo "console binary: $size bytes"; \
+    if [ "$size" -le 800000 ]; then echo "stub binary, not the console" >&2; exit 1; fi; \
+    out=$(env -u LIMES_CONSOLE_TOKEN "$b" --help 2>&1 || true); \
+    echo "$out" | grep -q "LIMES_CONSOLE_TOKEN" \
+        || { echo "not the console binary (no token refusal): $out" >&2; exit 1; }; \
+    echo "console binary verified: refuses to start without a token"
+
+# The runtime stage is the same image Containerfile.console describes: the control plane and
+# the static UI, kubectl as its only dependency, no provider key.
+FROM alpine:3.20
+RUN apk add --no-cache kubectl ca-certificates \
+    && adduser -D -u 1000 limes \
+    && mkdir -p /state /ui && chown limes /state
+
+COPY --from=build /out/target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/limes-console
+# The UI is the caller's build (`make ui` / scripts/build-ui.ps1): the same `build/ui` the
+# context-only Containerfile.console copies.
+COPY build/ui /ui
+
+ENV LIMES_UI_DIST=/ui \
+    LIMES_HOME=/state
+
+USER 1000
+ENTRYPOINT ["/usr/local/bin/limes-console"]

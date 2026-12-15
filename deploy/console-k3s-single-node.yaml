@@ -1,0 +1,110 @@
+# Session records shared between the console and its session Pods — the single-node overlay.
+#
+# Why this file exists
+#   `deploy/console.yaml` runs the console with `LIMES_LAUNCHER_STATE_PVC` and
+#   `LIMES_LAUNCHER_AUDIT_PVC` commented out, so every session Pod gets its `/state` and
+#   `/audit` as `emptyDir`: the record lives and dies inside the Pod. The console reads
+#   `$LIMES_HOME/sessions/<id>/` from *its own* volume, so it never sees a session and
+#   `GET /api/sessions` is always `[]`. Fixing that needs storage both sides can mount at the
+#   same time — ReadWriteMany — which the k3s default `local-path` provisioner (RWO only)
+#   cannot serve.
+#
+# The design here
+#   Two static `hostPath` PersistentVolumes with `accessModes: [ReadWriteMany]`, bound by
+#   pre-created claims with `storageClassName: ""` (so no dynamic provisioner is consulted).
+#   Kubernetes does not enforce RWX semantics; on one node a hostPath directory is trivially
+#   shared by every Pod, which is exactly the property this deployment needs. Both the console
+#   and its session Pods then reference the claims through the launcher's own
+#   `LIMES_LAUNCHER_{STATE,AUDIT}_PVC` variables, so no code changes.
+#
+#   /var/lib/limes/session-records  -> claim limes-session-records -> session Pod /state
+#                                      mounted at /state/sessions in the console, so that
+#                                      $LIMES_HOME/sessions/<id> resolves to the same directory
+#                                      the session Pod wrote to.
+#   /var/lib/limes/usage-ledger     -> claim limes-usage-ledger    -> session Pod /audit
+#                                      mounted at /state/audit in the console, which is the
+#                                      default $LIMES_HOME/audit/usage.jsonl the spend quota
+#                                      reads (crates/console/src/config.rs AUDIT_FILE_VAR).
+#
+#   The console keeps its existing `limes-console-state` PVC for its own files
+#   (launches.jsonl, console-audit.jsonl) and gains two extra mounts inside it.
+#
+# Apply it after deploy/console.yaml:
+#   kubectl apply -f deploy/console-k3s-single-node.yaml
+#
+# The host directories must exist and be writable by uid 1000: a hostPath volume is NOT
+# chowned by `fsGroup`, unlike a local-path claim (which the provisioner creates 2777). Run
+# once per node, before the first session:
+#   sudo install -d -o 1000 -g 1000 -m 0777 /var/lib/limes/session-records /var/lib/limes/usage-ledger
+# `scripts/kiri-session-storage.ps1` does this through kiri and applies this file.
+#
+# Single-node boundary — read this before reusing the file
+#   * `hostPath` pins the data to ONE node. If a session Pod is scheduled elsewhere it sees a
+#     different, empty directory, and its record is invisible to the console again. This
+#     overlay is correct only while the cluster has a single node (`kubectl get nodes`).
+#   * Two consoles must never share a hostPath claim either; this keeps the manifest's
+#     one-replica rule (a launch record is a local append-only file).
+#   * Multi-node needs a real RWX backend — NFS (`nfs-subdir-external-provisioner`), CephFS,
+#     Longhorn RWX, or EFS/azurefile in a cloud — and then these two PVs and PVCs are deleted,
+#     the hostPath directories cleaned, and the StorageClass set on the claims instead. The
+#     launcher variables and the mount subPaths below stay the same, so only this file changes.
+#   * A hostPath is not a security boundary and not a backup: a privileged or hostPID Pod on
+#     the node can read every session record. That is acceptable for a local development
+#     cluster and not for a shared one (see the ADR on the console's trust model).
+---
+# The session record: the directory the console lists and the session Pod writes.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-session-records
+spec:
+  capacity:
+    storage: 10Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/session-records
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-session-records
+  namespace: limes
+spec:
+  # "" opts out of the default local-path provisioner: a static PV is bound by name below.
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 10Gi
+  volumeName: limes-session-records
+---
+# The gateway's usage ledger, which the console's spend quota reads.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-usage-ledger
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/usage-ledger
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-usage-ledger
+  namespace: limes
+spec:
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: limes-usage-ledger
