@@ -14,6 +14,8 @@
  .session:hover{background:#171a21}
  .session.selected{background:#1e2a44}
  .id{font-weight:600}.status{color:#8ab4f8}.turns{color:#888}.cost{color:#98c379;font-size:12px}
+ .session .task{color:#8b93a1;font-size:12px;flex-basis:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .session:focus-visible{outline:2px solid #4a7fd0;outline-offset:1px}
  .empty{color:#666;font-size:12px;padding:6px 0}
  .detail-host{display:flex;flex-direction:column;min-height:0;padding:16px;gap:8px}
  .pane{flex:1;overflow:auto;min-height:0}
@@ -44,6 +46,7 @@
  .stop{padding:8px 14px;background:#3a1d22;border:1px solid #6b2b33;color:#f0b4b4;border-radius:6px;cursor:pointer}
  .say-input:disabled,.send:disabled,.stop:disabled{opacity:.45;cursor:default}
  .notice{color:#f0b4b4;font-size:12px;min-height:16px;margin:0}
+ .notice.ok{color:#98c379}
  .hint{color:#666;font-size:12px}
  .link{background:none;border:none;color:#6b7280;font-size:12px;cursor:pointer;padding:0;text-align:left;margin-top:auto}
  .link:hover{color:#9aa3b2}

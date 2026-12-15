@@ -10,7 +10,15 @@
 test "compact_cost: blank for zero, dollars otherwise" {
   assert_eq(compact_cost(0.0), "")
   assert_eq(compact_cost(0.25), "$0.25")
-  assert_eq(compact_cost(12.5), "$12.5")
+  assert_eq(compact_cost(12.5), "$12.50")
+  // Spend arrives as a JSON double, so it carries binary noise; the label rounds to cents
+  // instead of printing `$0.30000000000000004` or a long tail of digits.
+  assert_eq(compact_cost(0.1 + 0.2), "$0.30")
+  assert_eq(compact_cost(1.0 / 3.0), "$0.33")
+  assert_eq(compact_cost(0.0003), "$0.00")
+  assert_eq(compact_cost(1234567.891), "$1234567.89")
+  // A rounded-to-zero cost is still a cost: it was not free, it was less than a cent.
+  assert_eq(compact_cost(0.004), "$0.00")
 }
 
 ///|

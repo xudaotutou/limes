@@ -44,6 +44,7 @@ using @element {
   text,
   render_to,
   events,
+  attr_static,
   type DomNode,
 }
 
@@ -53,6 +54,13 @@ using @resource {signal, effect}
 ///|
 /// How often the open session's timeline is polled, in milliseconds.
 let poll_ms : Int32 = 1500
+
+///|
+/// How close to its last row a scrolled timeline counts as "following the end", in pixels: a
+/// repaint at or below this distance is carried to the newest event, and one further up is
+/// held in place. Bigger than a wheel step, so a person who scrolled up even once is not
+/// yanked back.
+let scroll_slack : Int32 = 40
 
 ///|
 /// One row of `GET /api/sessions`.
@@ -107,6 +115,11 @@ struct App {
   detail : @resource.Signal[String]
   meta : @resource.Signal[SessionDetail?]
   notice : @resource.Signal[String]
+  /// Which of the two colours the `notice` line is shown in. `notice` alone cannot say it: a
+  /// confirmation ("sent", "started s1", "stopped s1") and a refusal ("could not send …") read
+  /// alike as text, and the stylesheet's default `.notice` colour is the error red. Confirmations
+  /// say "sent"/"started"/"stopped"; everything else the page reports is a failure or a hint.
+  notice_ok : @resource.Signal[Bool]
   /// The inline New-session form is open, and its task draft (a `Ref`: typing does not
   /// repaint). `creating` is a signal because the Create/Cancel buttons must render disabled
   /// while the request is in flight.
@@ -285,6 +298,56 @@ fn max_seq(events : Array[TimelineEvent]) -> Int32 {
   last
 }
 
+///|
+/// Is this page of events *not* a plain continuation of what the timeline already shows?
+///
+/// The server answers `seq > since` out of a list it renumbers on every request, so a healthy
+/// page starts at exactly `last_seq + 1` and ascends one row at a time. Anything else means the
+/// list was rebuilt underneath the cursor: a gap (rows renumbered away), a repeat or a step back
+/// (rows shown before came back at a new seq, so different rows now sit at the old seqs), or a
+/// first row that is not the next one (rows slid in front of the cursor). None of those can be
+/// repaired by appending, so the caller reloads the whole timeline.
+///
+/// An empty answer never reaches here: nothing new is the normal, healthy poll.
+fn not_contiguous(fresh : Array[TimelineEvent], last_seq : Int32) -> Bool {
+  if fresh.length() == 0 {
+    return false
+  }
+  if fresh[0].seq != last_seq + 1 {
+    return true
+  }
+  for i in 1..<fresh.length() {
+    if fresh[i].seq != fresh[i - 1].seq + 1 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Does this page repeat a row the timeline is already showing?
+///
+/// A rebuild of the server's list renumbers rows, so a row shown at `seq 1` can come back at
+/// `seq 2` and `?since=1` hands it over as if it were new. Comparing the row's own words (its
+/// kind and detail) against what is on screen catches that, and never fires for genuinely new
+/// rows: a new row is one the timeline has not displayed.
+fn repeats_shown(
+  fresh : Array[TimelineEvent],
+  shown : Array[TimelineEvent],
+) -> Bool {
+  let seen : Array[String] = []
+  for event in shown {
+    seen.push(event.kind + "\u{0}" + event.detail)
+  }
+  for event in fresh {
+    let key = event.kind + "\u{0}" + event.detail
+    if seen.contains(key) {
+      return true
+    }
+  }
+  false
+}
+
 // ---------------------------------------------------------------------------------------
 // Token storage. `sessionStorage` is per-tab and cleared when the tab closes; the token is
 // deliberately never in the URL (`?token=` leaks through history, logs and Referer) and
@@ -392,6 +455,23 @@ fn new_session_body(task : String) -> String {
 // ---------------------------------------------------------------------------------------
 
 ///|
+/// Report something the page wants the person to read. `ok` selects the confirming colour
+/// instead of the error colour, and is set in the same batch as the text so the two never
+/// disagree across a repaint.
+fn App::say(self : App, text : String, ok~ : Bool = false) -> Unit {
+  @resource.batch(fn() {
+    self.notice_ok.set(ok)
+    self.notice.set(text)
+  })
+}
+
+///|
+/// Clear the notice (and its colour) without saying anything.
+fn App::clear_notice(self : App) -> Unit {
+  self.say("")
+}
+
+///|
 /// The token form's Connect button.
 fn App::connect(self : App) -> Unit {
   let token = self.token_draft.val.trim().to_owned()
@@ -402,7 +482,7 @@ fn App::connect(self : App) -> Unit {
   save_token(token)
   self.token.set(token)
   self.token_draft.val = token
-  self.notice.set("")
+  self.clear_notice()
   self.phase.set("loading")
   self.load_sessions()
 }
@@ -420,7 +500,7 @@ fn App::disconnect(self : App) -> Unit {
   self.events.set([])
   self.detail.set("idle")
   self.meta.set(None)
-  self.notice.set("")
+  self.clear_notice()
 }
 
 ///|
@@ -447,7 +527,7 @@ fn App::load_sessions(self : App) -> Unit {
     return
   }
   self.phase.set("loading")
-  self.notice.set("")
+  self.clear_notice()
   request(
     "GET",
     "/api/sessions",
@@ -471,7 +551,7 @@ fn App::load_sessions(self : App) -> Unit {
       let sessions = parse_sessions(body)
       self.sessions.set(sessions)
       self.phase.set("ready")
-      self.notice.set("")
+      self.clear_notice()
     },
     fn(message) {
       self.phase.set("error")
@@ -490,7 +570,7 @@ fn App::select(self : App, id : String) -> Unit {
   self.events.set([])
   self.detail.set("loading")
   self.meta.set(None)
-  self.notice.set("")
+  self.clear_notice()
   self.last_seq.val = -1
   self.load_facts()
   self.load_events()
@@ -575,6 +655,19 @@ fn App::load_events(self : App) -> Unit {
 
 ///|
 /// One poll: only events with a `seq` greater than the last one already shown.
+///
+/// `seq` is the server's index in a list it rebuilds on every request, not a stable id
+/// (`crates/session/src/timeline.rs`): the transcript comes first, then `exec.jsonl` sorted by
+/// timestamp, then the task ledger. A background task starting or a sub-agent's exec recorded
+/// late *inserts* rows in the middle, so every later `seq` moves up and the rows that slid down
+/// to `seq <= since` are never returned again — the timeline would silently lose them.
+///
+/// The client cannot see the list, only the page it asked for, so it checks what that page makes
+/// impossible: it must continue right after the last `seq` already shown, and it must not
+/// repeat a row the timeline is already displaying (a renamed `seq` brings an old row back under
+/// a new number, which is exactly how a renumber shows up). Either way the cursor no longer
+/// describes the list, so the whole timeline is re-read from the start. Stable ids on the server
+/// are the real fix and are an upstream issue; this is the mitigation available in the client.
 fn App::poll_events(self : App) -> Unit {
   let token = self.token.get()
   let id = self.selected.get()
@@ -603,6 +696,14 @@ fn App::poll_events(self : App) -> Unit {
       }
       let fresh = parse_events(body)
       if fresh.length() == 0 {
+        return
+      }
+      if not_contiguous(fresh, self.last_seq.val) ||
+        repeats_shown(fresh, self.events.get()) {
+        // Drop the cursor and re-read: `load_events` replaces the timeline wholesale.
+        self.last_seq.val = -1
+        self.events.set([])
+        self.load_events()
         return
       }
       let merged : Array[TimelineEvent] = []
@@ -669,9 +770,15 @@ fn App::send(self : App) -> Unit {
       }
       if status == 200 || status == 201 {
         self.draft.val = ""
-        self.notice.set("sent")
+        // `draft` is a `Ref`, so clearing it does not repaint: the box is a live DOM input and
+        // would keep showing the line that was just sent. Clear the element itself, and only if
+        // it still holds what was sent — a line typed while the request was in flight is the
+        // person's, not ours to throw away.
+        clear_say_box(text)
+        self.say("sent", ok=true)
       } else {
         self.draft.val = text
+        set_say_box(text)
         self.notice.set(
           "could not send (HTTP " + status.to_string() + "): " + api_error(body),
         )
@@ -679,9 +786,35 @@ fn App::send(self : App) -> Unit {
     },
     fn(message) {
       self.draft.val = text
+      set_say_box(text)
       self.notice.set("could not send: " + message)
     },
   )
+}
+
+///|
+/// Put `text` into the message box on screen. Used to give a failed line back: like clearing,
+/// this is a DOM write because the draft is a `Ref` and no repaint is coming.
+fn set_say_box(text : String) -> Unit {
+  match @doc.document().getElementById("say-input") {
+    Some(element) => element.as_any()._set("value", @js.any(text))
+    None => ()
+  }
+}
+
+///|
+/// Empty the message box on screen after a successful send, unless the person has already typed
+/// something newer into it.
+fn clear_say_box(sent : String) -> Unit {
+  match @doc.document().getElementById("say-input") {
+    Some(element) => {
+      let shown = element.as_any()._get("value").to_string()
+      if shown == sent {
+        element.as_any()._set("value", @js.any(""))
+      }
+    }
+    None => ()
+  }
 }
 
 ///|
@@ -703,7 +836,7 @@ fn App::stop_session(self : App) -> Unit {
         return
       }
       if status == 200 {
-        self.notice.set("stop requested")
+        self.say("stop requested", ok=true)
       } else {
         self.notice.set(
           "could not request a stop (HTTP " +
@@ -730,7 +863,7 @@ fn App::open_new(self : App) -> Unit {
   self.new_task.val = ""
   self.creating.set(false)
   self.new_open.set(true)
-  self.notice.set("")
+  self.clear_notice()
 }
 
 ///|
@@ -759,7 +892,7 @@ fn App::create_new(self : App) -> Unit {
     return
   }
   self.creating.set(true)
-  self.notice.set("")
+  self.clear_notice()
   request(
     "POST",
     "/api/sessions",
@@ -826,13 +959,13 @@ fn App::after_create(self : App, id : String) -> Unit {
       self.select(id)
       // `select` clears the notice; the start confirmation is the one thing this path has to
       // say, so it goes last.
-      self.notice.set("started " + id)
+      self.say("started " + id, ok=true)
     },
     fn(_message) {
       // The POST already succeeded; the list refresh failing must not erase that fact.
       self.phase.set("ready")
       self.select(id)
-      self.notice.set("started " + id)
+      self.say("started " + id, ok=true)
     },
   )
 }
@@ -944,11 +1077,18 @@ fn App::delete_selected(self : App) -> Unit {
 /// regions (the session list, the timeline) then need no separate container plumbing.
 /// Focus and the draft text survive the repaint because the input's value comes from
 /// `draft` and the focused element is re-focused by id afterwards.
+///
+/// The repaint replaces the subtree, so every scroll position starts at the top again. The
+/// timeline is only carried back to the newest event when it *was* at the newest event (or
+/// the person just picked a session): a person reading older turns keeps their place while
+/// the 1.5 s poll appends rows below.
 fn App::render(self : App) -> Unit {
   let doc = @doc.document()
   let focus_id = doc.activeElement().id()
   let token = self.token.get()
   let phase = self.phase.get()
+  // Read before `render_to`: afterwards this is a brand-new element whose position is 0.
+  let follow_tail = should_follow_tail(doc.getElementById("timeline"))
   let node = if token == "" || phase == "need-token" {
     auth_view(self)
   } else if phase == "loading" {
@@ -965,15 +1105,48 @@ fn App::render(self : App) -> Unit {
       None => ()
     }
   }
-  match doc.getElementById("timeline") {
-    Some(element) => element.setScrollTop(element.scrollHeight())
-    None => ()
+  let pane = doc.getElementById("timeline")
+  if follow_tail {
+    match pane {
+      Some(element) => element.setScrollTop(element.scrollHeight())
+      None => ()
+    }
+  }
+}
+
+///|
+/// Should the repaint carry the timeline to its newest event?
+///
+/// True when there is no timeline on screen yet (the first render with a selection, or a switch
+/// to a session whose timeline has not been built): the newest event is the right place to look
+/// at, and there is no position of the person's to preserve. Otherwise true only when the
+/// timeline was already showing its last row, so following it is what the person expects.
+fn should_follow_tail(pane : @doc.Element?) -> Bool {
+  match pane {
+    Some(element) => {
+      let short_of_end = element.scrollHeight() -
+        element.clientHeight() -
+        element.scrollTop()
+      short_of_end <= scroll_slack
+    }
+    None => true
   }
 }
 
 // ---------------------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------------------
+
+///|
+/// The `#notice` line's class: the confirming colour for a success, the stylesheet's default
+/// (error red) otherwise. One function so the class and the signal cannot drift apart.
+fn notice_class(app : App) -> String {
+  if app.notice_ok.get() {
+    "notice ok"
+  } else {
+    "notice"
+  }
+}
 
 ///|
 fn kind_class(kind : String) -> String {
@@ -995,8 +1168,29 @@ fn compact_cost(cost : Double) -> String {
   if cost == 0.0 {
     ""
   } else {
-    "$" + cost.to_string()
+    "$" + money(cost)
   }
+}
+
+///|
+/// A dollar amount to the cent, e.g. `0.30000000000000004` → `"0.30"`.
+///
+/// Spend comes off the wire as a JSON double, so it carries binary noise (`0.1 + 0.2` is
+/// `0.30000000000000004`) and `Double::to_string` would print all of it. Money is shown to the
+/// cent: round half-up to an integer number of cents, then place the decimal point by hand so
+/// no floating-point formatting can reintroduce a tail.
+fn money(amount : Double) -> String {
+  let cents = (amount * 100.0 + 0.5).to_int()
+  let sign = if cents < 0 { "-" } else { "" }
+  let magnitude = if cents < 0 { -cents } else { cents }
+  let whole = magnitude / 100
+  let fraction = magnitude % 100
+  let padded = if fraction < 10 {
+    "0" + fraction.to_string()
+  } else {
+    fraction.to_string()
+  }
+  sign + whole.to_string() + "." + padded
 }
 
 ///|
@@ -1018,11 +1212,41 @@ fn session_rows(app : App) -> Array[DomNode] {
       "session"
     }
     let id = session.id
+    // The id is what a person quotes in a report, but it is not what they read: the task is.
+    // It becomes the row's title, with the id first when there is a task to show.
+    let task = session.task
+    let title = if task == "" { id } else { id + " — " + task }
     rows.push(
-      li(class=class_name, on=events().click(fn(_) { app.select(id) })) <| [
+      li(
+        class=class_name,
+        // A row is the page's primary navigation, so it is reachable and operable without a
+        // mouse: focusable with `tabindex`, announced as a control, selected on Enter or Space.
+        dyn_attrs=[
+          ("tabindex", attr_static("0")),
+          ("role", attr_static("button")),
+          ("title", attr_static(title)),
+        ],
+        on=events()
+          .click(fn(_) { app.select(id) })
+          .keydown(fn(ev) {
+            let key = ev.key
+            if key == "Enter" || key == " " {
+              // Space would otherwise scroll the page.
+              ev.preventDefault()
+              app.select(id)
+            }
+          }),
+      ) <| [
         span(class="id") <| [
           text(id),
         ],
+        if task == "" {
+          text(" ")
+        } else {
+          span(class="task") <| [
+            text(task),
+          ]
+        },
         span(class="status") <| [
           text(" " + session.status),
         ],
@@ -1097,7 +1321,9 @@ fn timeline_rows(events : Array[TimelineEvent]) -> Array[DomNode] {
           text(event.seq.to_string()),
         ],
         span(class="kind") <| [
-          text(event.kind),
+          // The column is a fixed 70 px, so a row whose `kind` the API did not send must still
+          // say something: an empty label reads as a rendering bug, not as "unknown".
+          text(kind_label(event.kind)),
         ],
         span(class="detail") <| [
           text(event.detail),
@@ -1106,6 +1332,17 @@ fn timeline_rows(events : Array[TimelineEvent]) -> Array[DomNode] {
     )
   }
   rows
+}
+
+///|
+/// What the kind column shows: the API's own word, or "unknown" when it sent none. `kind_class`
+/// already maps everything unrecognised to the neutral `k-unknown` colour.
+fn kind_label(kind : String) -> String {
+  if kind == "" {
+    "unknown"
+  } else {
+    kind
+  }
 }
 
 ///|
@@ -1146,6 +1383,7 @@ fn auth_view(app : App) -> DomNode {
         class="token-input",
         type_="password",
         placeholder="bearer token",
+        dyn_attrs=[("aria-label", attr_static("Console bearer token"))],
         value=app.token_draft.val,
         on=events().input(fn(ev) {
           app.token_draft.val = ev.target().as_any()._get("value").to_string()
@@ -1267,7 +1505,7 @@ fn detail_view(app : App) -> DomNode {
               " · " +
               meta.turns.to_string() +
               " turns · $" +
-              meta.cost_usd.to_string() +
+              money(meta.cost_usd) +
               loop_note,
             ),
           ],
@@ -1369,6 +1607,10 @@ fn main_view(app : App) -> DomNode {
           id="say-input",
           class="say-input",
           placeholder="say something to this session",
+          // A placeholder is not a name: a screen reader has to hear what this box is for.
+          dyn_attrs=[
+            ("aria-label", attr_static("Message to send to this session")),
+          ],
           value=app.draft.val,
           disabled=no_selection,
           on=events().input(fn(ev) {
@@ -1392,7 +1634,16 @@ fn main_view(app : App) -> DomNode {
           text("Stop"),
         ],
       ],
-      p(id="notice", class="notice") <| [
+      // `aria-live` so the line is read out when it appears: it reports the result of an action
+      // the person just took, and a screen reader user has no other way to notice it.
+      p(
+        id="notice",
+        class=notice_class(app),
+        dyn_attrs=[
+          ("aria-live", attr_static("polite")),
+          ("aria-atomic", attr_static("true")),
+        ],
+      ) <| [
         text(app.notice.get()),
       ],
     ],
@@ -1415,6 +1666,7 @@ fn main {
         detail: signal("idle"),
         meta: signal(None),
         notice: signal(""),
+        notice_ok: signal(false),
         new_open: signal(false),
         new_task: Ref(""),
         creating: signal(false),
