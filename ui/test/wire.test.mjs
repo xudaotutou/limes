@@ -5,10 +5,10 @@
 // paste a token, connect, pick a session, type a message, ask for a stop, and finally
 // find out what a 401 does. Run it after the UI is built:
 //
-//   make ui
+//   just ui
 //   node ui/test/wire.test.mjs        # from the repository root
 //
-// `make ui` is the one build the page and the console image use: it writes
+// `just ui` is the one build the page and the console image use: it writes
 // `build/ui/app.js` + `build/ui/index.html`, and this test reads that directory. There is no
 // second staging copy to keep in sync. A checkout that already has `ui/dist` (the older
 // manual workflow) still works: `dist/` is tried first, then `build/ui`.
@@ -23,7 +23,7 @@ import path from "node:path";
 const here = import.meta.dirname; // ui/test
 const uiDir = path.resolve(here, "..");
 const repoRoot = path.resolve(uiDir, "..");
-// The built bundle lives where `make ui` writes it: `build/ui/` at the repository root.
+// The built bundle lives where `just ui` writes it: `build/ui/` at the repository root.
 // `ui/dist/` is the older manual-workflow staging directory, kept as a fallback so a
 // checkout that predates this change still runs.
 const distDirs = [
@@ -77,7 +77,7 @@ const htmlPath = fs.existsSync(path.join(distDir, "index.html"))
 const appPath = path.join(distDir, "app.js");
 if (!fs.existsSync(appPath)) {
   out(
-    "MISSING " + appPath + " — build the UI first: `make ui` (see the header of this file).",
+    "MISSING " + appPath + " — build the UI first: `just ui` (see the header of this file).",
   );
   process.exit(1);
 }

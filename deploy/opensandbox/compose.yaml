@@ -86,8 +86,8 @@
 #     data plane `limes` talks to (HTTP :44772, foreground SSE + background commands).
 #   * `opensandbox/egress:release-1.3.0`  only started when a create request carries a
 #     `networkPolicy`; harmless to have configured and unused.
-#   * `limes:dev` and the sandbox toolchain image are the repository's (`make image`,
-#     `make image-sandbox`). The sandbox image must contain `bash` (the executor contract is
+#   * `limes:dev` and the sandbox toolchain image are the repository's (`just image`,
+#     `just image-sandbox`). The sandbox image must contain `bash` (the executor contract is
 #     `bash -lc`) and must NOT contain `limes`, a provider key, session metadata or a daemon:
 #     it has no ENTRYPOINT/CMD, the create request supplies the entrypoint and OpenSandbox
 #     injects `execd` (deploy/container/Containerfile.sandbox).
@@ -97,7 +97,7 @@
 #
 # Usage (from the repository root; no provider key is needed to start the control plane):
 #
-#   make image image-sandbox
+#   just image image-sandbox
 #   export OPENSANDBOX_API_KEY="$(openssl rand -hex 32)"
 #   export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini LIMES_SESSION_ID=s1
 #   # Optional: one volume set per session (DNS label; default limes-osb).
@@ -284,7 +284,7 @@ services:
       LIMES_SANDBOX: opensandbox
       OPENSANDBOX_ENDPOINT: http://opensandbox-server:8090
       OPENSANDBOX_API_KEY: ${OPENSANDBOX_API_KEY:?set OPENSANDBOX_API_KEY (openssl rand -hex 32)}
-      # The image OpenSandbox starts for this session's sandbox: the `make image-sandbox`
+      # The image OpenSandbox starts for this session's sandbox: the `just image-sandbox`
       # toolchain image (`limes-sandbox:dev`). It must contain bash and the toolchain the task
       # needs, and must not contain `limes`, a credential or a daemon: it has no ENTRYPOINT or
       # CMD of its own (the removed `sandboxd` used to be the entrypoint). OpenSandbox stages

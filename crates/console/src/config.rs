@@ -19,7 +19,7 @@ use anyhow::{anyhow, Result};
 /// The default listener: loopback only, on a port in the project's console range.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:18991";
 
-/// The default static UI directory, as `make ui` builds it.
+/// The default static UI directory, as `just ui` builds it.
 pub const DEFAULT_UI_DIST: &str = "build/ui";
 
 /// The bearer token every request except `GET /api/health` must carry.

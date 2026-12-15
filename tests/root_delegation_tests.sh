@@ -15,7 +15,7 @@
 #   e  a failed child is reported as a failure, not as a made-up done summary
 #
 # Offline: LIMES_MOCK scripts every model turn, no key and no network. Binaries come from the
-# normal build (`make host`, `make kernel`); when one is absent the suite skips, it never builds.
+# normal build (`just host`, `just kernel`); when one is absent the suite skips, it never builds.
 #
 # Run from the repository root: sh tests/root_delegation_tests.sh
 set -eu
@@ -37,19 +37,19 @@ check() {
 }
 
 if [ ! -x "$LIMES_BIN" ]; then
-  printf 'skip root_delegation: %s is missing (run make host)\n' "$LIMES_BIN"
+  printf 'skip root_delegation: %s is missing (run just host)\n' "$LIMES_BIN"
   exit 0
 fi
 if [ ! -f "$MINIMAL" ]; then
-  printf 'skip root_delegation: agent component missing: %s (run make kernel)\n' "$MINIMAL"
+  printf 'skip root_delegation: agent component missing: %s (run just kernel)\n' "$MINIMAL"
   exit 0
 fi
 if [ ! -f "$PLAN" ]; then
-  printf 'skip root_delegation: plan component missing: %s (run make kernel)\n' "$PLAN"
+  printf 'skip root_delegation: plan component missing: %s (run just kernel)\n' "$PLAN"
   exit 0
 fi
 
-# A hung session must fail the suite, not hang `make check`.
+# A hung session must fail the suite, not hang `just check`.
 if command -v timeout >/dev/null 2>&1; then
   TIMEOUT="timeout 180"
 else

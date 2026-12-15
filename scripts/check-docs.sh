@@ -25,13 +25,13 @@ ok()  { printf 'ok   %s\n' "$1"; }
 section() { section_fails=$fails; }
 section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 
-# The one number here. It is the aggregate `make check` count that README.md and
+# The one number here. It is the aggregate `just check` count that README.md and
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
 EXPECTED_CHECKS=992
 
-# The other number: the MoonBit test total `make moon-test` reports — the kernel workspace,
+# The other number: the MoonBit test total `just moon-test` reports — the kernel workspace,
 # the UI's js-target tests and the standalone gateway's native tests. Bump it with the test
 # sets in the same change; section 5 fails on a leftover %%MOON_TESTS%% placeholder or when
 # README/docs disagree with it.
@@ -120,7 +120,7 @@ section_ok "aggregate check counts in README.md and docs/ agree with $EXPECTED_C
 
 # ---- 5. no stale MoonBit test count --------------------------------------------------
 # The MoonBit tests are their own total, published next to (not instead of) the shell checks:
-# `make moon-test` runs three per-module sets on each module's own backend: the kernel's wasm
+# `just moon-test` runs three per-module sets on each module's own backend: the kernel's wasm
 # tests, the gateway's native tests and the UI's js tests.
 # Same rule as section 4 -- the number lives in this script and the prose reads it -- and,
 # until the count is measured, the prose carries the literal %%MOON_TESTS%% token. That token

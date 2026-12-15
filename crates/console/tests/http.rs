@@ -738,7 +738,7 @@ fn a_missing_ui_build_says_how_to_build_it_in_one_line() {
         Some("text/plain; charset=utf-8")
     );
     assert!(
-        response.body.contains("make ui"),
+        response.body.contains("just ui"),
         "it says how to build the UI"
     );
     assert_eq!(

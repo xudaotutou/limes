@@ -63,7 +63,7 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provider; skipping"; exit 0; }
-[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
+[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run just gateway)" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq needed to read the ledger; skipping"; exit 0; }
 
 # Wait until a port accepts a connection, so no test races a server's start.

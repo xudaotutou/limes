@@ -12,7 +12,7 @@
 #   ./deploy/container/run.sh "build the project and fix the failing test"
 #   WORKDIR=/srv/project SESSION=nightly ./deploy/container/run.sh "..."
 #
-# Requires: podman, a built image (make image), LIMES_API_KEY in the environment.
+# Requires: podman, a built image (just image), LIMES_API_KEY in the environment.
 set -euo pipefail
 
 IMAGE=${IMAGE:-limes:dev}

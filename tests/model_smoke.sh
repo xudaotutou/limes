@@ -8,7 +8,7 @@
 #   export LIMES_MODEL=...                     # a model you may use
 #   export LIMES_API_BASE=https://...          # optional, defaults to OpenAI
 #   export LIMES_API_TAGS="user=me"            # optional, for gateways that require tags
-#   make smoke-model
+#   just smoke-model
 #
 # The task is deliberately small and self-checking: the agent must write a file, so the test
 # proves the whole path (transcript, tool call, model loop) rather than just connectivity.
@@ -26,8 +26,8 @@ if [ -z "${LIMES_MODEL:-}" ]; then
   echo "LIMES_MODEL is required when LIMES_API_KEY is set" >&2
   exit 1
 fi
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

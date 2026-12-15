@@ -13,7 +13,7 @@
 //! 3. it names a regular file.
 //!
 //! Missing `build/ui` is not an error on `/`: the API is the product, the UI is an artifact
-//! `make ui` produces, and a deploy that has not built it should still answer with a line
+//! `just ui` produces, and a deploy that has not built it should still answer with a line
 //! that says so.
 
 use std::path::Path;
@@ -60,7 +60,7 @@ fn serve(state: &AppState, requested: &str) -> Response {
             text(
                 StatusCode::OK,
                 format!(
-                    "limes console: no UI build at {} — run `make ui` to build it; \
+                    "limes console: no UI build at {} — run `just ui` to build it; \
                      the JSON API is at /api/*.\n",
                     root.display()
                 ),

@@ -58,7 +58,7 @@ secret `GHCR_TOKEN` holding a PAT with `write:packages`, which the workflow pref
 In a rootless container, with the credential outside the sandbox:
 
 ```bash
-make image
+just image
 LIMES_API_KEY=... ./deploy/container/run.sh "inspect this repository"
 # WORKDIR=/srv/project SESSION=nightly LIMES_MODEL=... ./deploy/container/run.sh "..."
 ```
@@ -116,9 +116,9 @@ wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed
 driver); `git`, `curl`, `jq` and a MoonBit toolchain are absent too — the host uses `ureq`
 and `serde_json`, so this image stays free of version control. A task that wants version
 control uses a separate, manually built image instead: `limes:toolbox` (Alpine + bash +
-jj 0.48.0 added, deliberately no git, 63 MB) built by `make image-toolbox` — it is built FROM
+jj 0.48.0 added, deliberately no git, 63 MB) built by `just image-toolbox` — it is built FROM
 the shipped image, so the runtime, entrypoint, uid and env are the same —
-it is not part of `make image`, `make check` or a release, and it is described under
+it is not part of `just image`, `just check` or a release, and it is described under
 [Version control in a session](#version-control-in-a-session) and in
 [ADR 0007](adr/0007-tools-and-verification.md). `bash` stays — that is how model commands
 run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
@@ -459,10 +459,10 @@ a `user=…` tag.
 ## Version control in a session
 
 The shipped image has no VCS at all, so a session that needs local history uses a second one:
-`make image-toolbox` builds `limes:toolbox` (63 MB, FROM the shipped image) from
+`just image-toolbox` builds `limes:toolbox` (63 MB, FROM the shipped image) from
 `deploy/container/Containerfile.toolbox` — the shipped image plus jj 0.48.0 (static musl, release
 tarball pinned by sha256), and **deliberately no git**. It is manual only:
-`make image` does not build it, and neither `make check` nor the release workflow references
+`just image` does not build it, and neither `just check` nor the release workflow references
 it, so a mistake there cannot reach a published tag.
 
 The missing git is the boundary, not an oversight. jj's Git backend is native for local work,
@@ -477,7 +477,7 @@ inside the sandbox and why distribution and credentials stay outside it.
 Run it against a workspace by hand:
 
 ```bash
-make image-toolbox
+just image-toolbox
 podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work limes:toolbox -lc 'jj status'
 ```
 

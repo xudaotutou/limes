@@ -20,8 +20,8 @@ check() {
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi
 }
 
-[ -f "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
+[ -f "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
 export LIMES_AGENT_COMPONENT="$AGENT" LIMES_KERNEL="$KERNEL"
 
 cat > "$TMP/mock.txt" <<'MOCK'

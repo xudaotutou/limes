@@ -3,8 +3,8 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 992 shell checks + 330 Rust tests + 163 MoonBit tests, all offline
-make moon-test   # the kernel, UI and gateway MoonBit tests
+just check   # 992 shell checks + 330 Rust tests + 163 MoonBit tests, all offline
+just moon-test   # the kernel, UI and gateway MoonBit tests
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -122,7 +122,7 @@ sections below say what each suite covers, not how many lines it prints.
   session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, the
   `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
   falling back (`auto`) or failing clearly (`bwrap`). The provider conformance suite
-  (`crates/host/tests/provider_conformance.rs`, run by `make host-test` and CI) drives an
+  (`crates/host/tests/provider_conformance.rs`, run by `just host-test` and CI) drives an
   in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on` ->
   interrupt, `execute-many`, background commands with cancel, and cleanup. The removed
   `sandboxd`/UDS suites and their smoke script are gone with that backend; `LIMES_SANDBOX=uds`
@@ -134,7 +134,7 @@ sections below say what each suite covers, not how many lines it prints.
   line it happened; a resumed run appends instead of truncating; `LIMES_EXEC_LOG` moves the
   record; an unwritable record does not fail the session; and the timeline shows the command
   with its exit code and duration.
-- **The MoonBit tests** (`make moon-test`): the kernel's `moon test` on the default wasm
+- **The MoonBit tests** (`just moon-test`): the kernel's `moon test` on the default wasm
   target covers typed action compilation and clamping, the prompt the model sees, and the
   wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
@@ -164,16 +164,16 @@ sections below say what each suite covers, not how many lines it prints.
 - Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
-  has exactly one owner. These run in CI rather than in `make check`.
+  has exactly one owner. These run in CI rather than in `just check`.
 
-Every shell suite above is wired into `make check`; none is a side script someone has to
+Every shell suite above is wired into `just check`; none is a side script someone has to
 remember. The Rust tests are run by the same target (`host --lib`, `session`, `console`, `mcp`,
-`audit`), and so are the MoonBit tests (`make moon-test`, before the shell suites), so a change
+`audit`), and so are the MoonBit tests (`just moon-test`, before the shell suites), so a change
 that breaks one fails the loop. The one deliberate exception is the browser wire test: it
-needs node/jsdom, so CI runs `make ui-check` and `node ui/test/wire.test.mjs` on every change
-instead; the MoonBit UI tests run in `make moon-test`.
+needs node/jsdom, so CI runs `just ui-check` and `node ui/test/wire.test.mjs` on every change
+instead; the MoonBit UI tests run in `just moon-test`.
 
-The offline suite never calls a model. For that there is `make smoke-model`: one small
+The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
 It skips unless `LIMES_API_KEY` and `LIMES_MODEL` are set, so CI and the local loop stay
 key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:free`

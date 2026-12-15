@@ -143,7 +143,7 @@ spent. The same pass removed the provider credential variables from every comman
 
 The experiment this exists for ships as a runner (`bench/harness-arms.sh`: minimal, plan, and
 model-chosen) and is honestly labelled unmeasured until it runs against a frontier model. Also
-new: `AGENTS.md` as the map an agent reads first, and `scripts/check-docs.sh` in `make check` so
+new: `AGENTS.md` as the map an agent reads first, and `scripts/check-docs.sh` in `just check` so
 links, page indexing, ADR headers and the published check counts cannot rot silently.
 
 ## The contract regrouped: five imports (WIT 0.2.0)
@@ -232,12 +232,12 @@ are implemented as experimental, opt-in code; the selector and consensus are the
    says `minimal`; the child's record carries the chosen harness. Nothing is hot-swapped.
    [ADR 0008](adr/0008-harness-selection.md) records the decision and its boundary.
 2. **`code`, `verify`, `research` and `code-moonbit` profiles.** Four components over the
-   same shared loop and the same five imports, no WASI, built by `make kernel`; the
+   same shared loop and the same five imports, no WASI, built by `just kernel`; the
    `limes:dev` image carries all four and a run names them with `LIMES_HARNESSES`. `code`
    acts by writing and running code, `verify` drafts and checks with real commands and tests,
    `research` scopes, gathers, reads and cites, and `code-moonbit` edits and checks MoonBit.
    `code` and `verify` still need a toolchain-carrying image and a writable workspace;
-   `code-moonbit` has a dedicated Debian + MoonBit image (`make image-code-moonbit`) and a
+   `code-moonbit` has a dedicated Debian + MoonBit image (`just image-code-moonbit`) and a
    runtime check/install fallback; `research` still has no typed embedding or retrieval
    import. None has passed
    the bench gate.

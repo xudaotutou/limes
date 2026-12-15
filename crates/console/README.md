@@ -1,7 +1,7 @@
 # limes-console — the Limes control plane
 
 The console is the service the browser UI talks to. It reads a Limes session directory
-and exposes it as JSON, serves the static UI `make ui` builds, appends a line to the human's
+and exposes it as JSON, serves the static UI `just ui` builds, appends a line to the human's
 inbox, signals a session's host to stop the command in flight, and — **when the deployment
 opts in** — starts and stops whole sessions. It is the implementation of
 [ADR 0006](../../docs/adr/0006-console-control-plane.md): **a control plane outside the
@@ -807,10 +807,10 @@ nothing.
 
 `GET /` serves `$LIMES_UI_DIST/index.html` (default `build/ui`), and any other path serves the
 matching file from that directory. With no build present, `GET /` returns 200 with one line
-saying how to build it (`make ui`) and every other asset path is a 404. Static files sit
+saying how to build it (`just ui`) and every other asset path is a 404. Static files sit
 behind the same bearer token as the API.
 
-One integration detail today: `make ui` writes the compiled module to `build/ui/app.js`, while
+One integration detail today: `just ui` writes the compiled module to `build/ui/app.js`, while
 the page that loads it is `ui/site/index.html` (and `ui/site/app.js`). So the service can be
 pointed at either — `LIMES_UI_DIST=ui/site` serves the working pair today, and
 `LIMES_UI_DIST=build/ui` (the default) will serve the page once the UI build copies
@@ -825,10 +825,10 @@ The five crates share one Cargo workspace, so the console builds into the reposi
 one-line change costs a ~40 s relink — which is why the inner loop is `cargo check`:
 
 ```sh
-make console-check   # type-check only, sub-second once warm
-make console-dev     # a debug binary, when one is needed by hand
-make console-test    # 144 tests: unit, HTTP, launcher, multi-user, security, startup
-make console         # the release build that ships
+just console-check   # type-check only, sub-second once warm
+just console-dev     # a debug binary, when one is needed by hand
+just console-test    # 144 tests: unit, HTTP, launcher, multi-user, security, startup
+just console         # the release build that ships
 ```
 
 `tests/launcher.rs` drives both real backends through fakes: `LocalLauncher` gets a shell
@@ -852,12 +852,12 @@ its own HS256 tokens with the public building blocks in `src/jwt.rs` (`base64url
 The static Linux build (what a container image would copy):
 
 ```sh
-make console-musl
+just console-musl
 # target/x86_64-unknown-linux-musl/release/limes-console
 # (~1.2 MB, statically linked)
 ```
 
-`make console-musl` does the same. The dependency tree is pure Rust (axum → hyper/tower/
+`just console-musl` does the same. The dependency tree is pure Rust (axum → hyper/tower/
 matchit, tokio, serde), so nothing needs OpenSSL, OpenSSL headers or a C library beyond the
 linker.
 

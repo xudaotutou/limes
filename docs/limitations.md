@@ -1,13 +1,13 @@
 # Honest limitations
 
 What is unsolved is stated here, not implied to be fixed. **Fixed in M0** means the fix and the
-regression that pins it are in the tree (`tests/m0_regressions.sh`, wired into `make check`).
+regression that pins it are in the tree (`tests/m0_regressions.sh`, wired into `just check`).
 **Deferred** means a decision not to fix it yet, recorded in an ADR. When a fix is verified, the
 item moves to what it still does not cover; it does not disappear.
 
 The sandbox split ([ADR 0009](adr/0009-execution-sandbox-split.md)) is **provider-based since
 the 2026-12-13 update**. M0's baseline defects have fixes and a regression suite in the tree
-(`tests/m0_regressions.sh`, wired into `make check`), and a thin `SandboxProvider` SPI, an
+(`tests/m0_regressions.sh`, wired into `just check`), and a thin `SandboxProvider` SPI, an
 OpenSandbox client and the local bubblewrap mode exist. The old in-repo `sandboxd`/UDS backend
 was **removed** with its Compose profile, smoke script and tests: `LIMES_SANDBOX` is
 `local|auto|opensandbox`, and `uds`/`tcp` are startup errors. What does not exist is a run
@@ -206,12 +206,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   and at least one other offered loop, the root keeps its launch component (its `meta.json`
   still records `minimal`), and the child records the harness it ran. Nothing is hot-swapped.
   `code`, `verify`, `research` and `code-moonbit` exist as components over the same loop and
-  the same five imports, are built by `make kernel`, and pass the import audit, but they are
+  the same five imports, are built by `just kernel`, and pass the import audit, but they are
   opt-in experiments, not defaults.
   - **`code` and `verify` need a toolchain image; `code-moonbit` has one.** A harness is policy over the same five
     imports; it cannot install a compiler or a test runner, and `limes:dev` ships bash and
     coreutils rather than a toolchain. Those loops need a deployment image this repository does
-    not ship, and a workspace writable where the toolchain expects it. `make image-code-moonbit`
+    not ship, and a workspace writable where the toolchain expects it. `just image-code-moonbit`
     builds a Debian + MoonBit image (~490 MB) for `code-moonbit`; on the default image the
     profile checks for `moon` and falls back to installing the official toolchain at runtime,
     which can fail offline and is not persisted across a container restart.
@@ -224,7 +224,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     and charging the tree budget twice, and no measurement shows the agreement is worth it.
   - **None of the four profiles has passed the bench gate.** The machinery exists; the
     numbers that would justify calling them an improvement do not.
-- **`make bindings` output ordering is not stable.** wit-bindgen emits the same code in a
+- **`just bindings` output ordering is not stable.** wit-bindgen emits the same code in a
   different order between runs, so regenerating churns `kernel/gen*` and `kernel/interface/`
   with reorder-only diffs. Validate the component afterwards; do not read a reorder as a
   semantic change.

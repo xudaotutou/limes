@@ -2,7 +2,7 @@
 
 This directory is not our code. It is the async runtime that MoonBit ships and that the
 component needs for `async func` imports and exports; the build copies it in (see
-`make bindings`), so it lives here rather than being fetched at build time.
+`just bindings`), so it lives here rather than being fetched at build time.
 
 - **Origin**: the MoonBit core / `async-core` package, © 2025 International Digital Economy
   Academy.
@@ -10,7 +10,7 @@ component needs for `async func` imports and exports; the build copies it in (se
   they were; do not remove them. This licence is compatible with the Apache-2.0 licence the
   rest of the repository uses; this directory keeps its own LICENSE and per-file headers, as
   `NOTICE` records.
-- **Do not edit** these files by hand: `make bindings` regenerates the generated packages
+- **Do not edit** these files by hand: `just bindings` regenerates the generated packages
   around this runtime, and a local change would be lost or would diverge from the toolchain's
   expectations.
 

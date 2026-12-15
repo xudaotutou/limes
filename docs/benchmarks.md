@@ -107,7 +107,7 @@ endpoint works, because the runtime speaks Chat Completions; with a GPT key noth
 pointed anywhere (the default base is `https://api.openai.com/v1`).
 
 ```bash
-make host kernel                     # once; builds limes and both components
+just host kernel                     # once; builds limes and both components
 
 export LIMES_API_KEY=sk-...          # the provider key, for this shell only
 export LIMES_MODEL=gpt-4.1-mini      # a model your account can call

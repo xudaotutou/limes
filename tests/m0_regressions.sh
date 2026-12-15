@@ -13,7 +13,7 @@
 #   A7  a huge command output is bounded and says that it was truncated
 #   A8  two agent tasks run concurrently: two 1 s commands finish in about one second
 #
-# Binaries come from the normal build (`make host`, `make kernel`); this suite never builds.
+# Binaries come from the normal build (`just host`, `just kernel`); this suite never builds.
 # When one is absent it skips with a message instead of failing.
 #
 # Run from the repository root: sh tests/m0_regressions.sh
@@ -35,15 +35,15 @@ check() {
 }
 
 if [ ! -x "$LIMES_BIN" ]; then
-  printf 'skip m0_regressions: %s is missing (run make host)\n' "$LIMES_BIN"
+  printf 'skip m0_regressions: %s is missing (run just host)\n' "$LIMES_BIN"
   exit 0
 fi
 if [ ! -f "$AGENT" ]; then
-  printf 'skip m0_regressions: agent component missing: %s (run make kernel)\n' "$AGENT"
+  printf 'skip m0_regressions: agent component missing: %s (run just kernel)\n' "$AGENT"
   exit 0
 fi
 
-# A hung session must fail the suite, not hang `make check`.
+# A hung session must fail the suite, not hang `just check`.
 if command -v timeout >/dev/null 2>&1; then
   TIMEOUT="timeout 180"
 else

@@ -40,7 +40,7 @@ Deployment notes:
 * **kubernetes** mounts an `emptyDir` named `mcp`; replace it with a ConfigMap or PVC that
   contains `catalog.json`. The gateway reads its credentials from a Secret, as it already
   does for the provider key.
-* **the image** contains the `limes-mcp` binary (`make mcp-musl`) copied to `/usr/local/bin`
+* **the image** contains the `limes-mcp` binary (`just mcp-musl`) copied to `/usr/local/bin`
   on the model's `PATH` by `deploy/container/Containerfile`. Where it is missing, mount the
   static binary into the agent container with a read-only volume instead. The command is
   not needed in the gateway container — the gateway never calls tools, it forwards.

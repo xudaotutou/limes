@@ -42,8 +42,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
 
 # ---- the sandbox identity ---------------------------------------------------------------
 # The shipped deployment runs the agent as uid 1000, never as root, so a command inherits an

@@ -10,7 +10,7 @@
 #
 # Usage (from the repository root):
 #
-#   make image
+#   just image
 #   export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini
 #   docker compose -f deploy/compose.yaml up --abort-on-container-exit --exit-code-from agent
 #

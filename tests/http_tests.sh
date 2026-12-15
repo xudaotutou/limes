@@ -21,7 +21,7 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock endpoint; skipping"; exit 0; }
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
 
 start_server() { # port, replies file, [usage]
   python3 "$ROOT/tests/mock_llm.py" "$1" "$2" ${3:-} &

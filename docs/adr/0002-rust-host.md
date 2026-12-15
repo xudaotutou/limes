@@ -124,7 +124,7 @@ Built as specified, with three details the plan left open:
   `orbit-kernel` (pure `step`/`prompt`/`version`) stays for the shell driver and for
   testing the protocol without a host. They share `kernel/src` for the logic that both use.
 
-`make host-test` proves the guest loop offline: scripted model, real `bash` commands, a
+`just host-test` proves the guest loop offline: scripted model, real `bash` commands, a
 transcript the guest rewrites, and a typed failure when the turn budget is exhausted.
 
 ## Revision (v0.4): the imports are async
@@ -424,7 +424,7 @@ package is `limes:agent@0.2.0`.
 - **Breaking for a component built against `0.1.0`.** The version bump is what makes the
   regrouping safe to state: a component that imports `limes:agent/executor@0.1.0` is refused by
   a `0.2.0` host. Any prebuilt or third-party harness must be rebuilt against the new world
-  (`make bindings` + `make kernel`) and the operator's `LIMES_HARNESSES` paths repointed at the
+  (`just bindings` + `just kernel`) and the operator's `LIMES_HARNESSES` paths repointed at the
   rebuilt files.
 - **The decisions this ADR records are untouched.** Every import stayed synchronous until
   measured, then the ones that wait became `async func` with one tokio runtime; `work`'s task

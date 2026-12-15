@@ -10,7 +10,7 @@
 #
 # This needs a real endpoint: it is the one experiment here that cannot be scripted, because
 # the thing under test is the model's choice. Without LIMES_API_KEY/LIMES_MODEL it prints the
-# command and exits 0, so `make check` never needs a key.
+# command and exits 0, so `just check` never needs a key.
 #
 #   LIMES_API_KEY=... LIMES_MODEL=... bench/harness-arms.sh > bench/arms.jsonl
 #   BENCH_TASKS="bugfix fizzbuzz" BENCH_ROUNDS=3 bench/harness-arms.sh
@@ -33,7 +33,7 @@ BENCH_GAP_S=${BENCH_GAP_S:-3}
 export BENCH_WORK=${BENCH_WORK:-$HERE/work-arms}
 
 if [ ! -x "$BENCH_BIN" ] || [ ! -f "$MINIMAL" ]; then
-  echo "build first: make host kernel (missing limes or the minimal component)" >&2
+  echo "build first: just host kernel (missing limes or the minimal component)" >&2
   exit 1
 fi
 if [ -z "${LIMES_API_KEY:-}" ] && [ "${LIMES_LLM_PROXY:-}" != "1" ]; then
@@ -45,7 +45,7 @@ if [ -z "${LIMES_MODEL:-}" ]; then
   exit 0
 fi
 if [ ! -f "$PLAN" ]; then
-  echo "skip harness arms: the plan harness is not built ($PLAN; run make kernel)" >&2
+  echo "skip harness arms: the plan harness is not built ($PLAN; run just kernel)" >&2
   exit 0
 fi
 

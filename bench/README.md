@@ -58,7 +58,7 @@ the report; results are about the harness, not the model's absolute capability.
   may hand over the whole task and wait. `meta.json` / `tasks/index.jsonl` record the choice.
 
 It needs a real endpoint (the thing under test is the model's choice). Without
-`LIMES_API_KEY`/`LIMES_MODEL` it prints a skip and exits 0, so `make check` never needs a key.
+`LIMES_API_KEY`/`LIMES_MODEL` it prints a skip and exits 0, so `just check` never needs a key.
 
 ```sh
 LIMES_API_KEY=... LIMES_MODEL=... bench/harness-arms.sh > bench/arms.jsonl

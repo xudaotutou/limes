@@ -81,9 +81,9 @@ run_rc() {
 }
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock provider; skipping"; exit 0; }
-[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
+[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run just gateway)" >&2; exit 1; }
 [ -x "$AUDIT" ] || {
-  echo "audit binary missing: $AUDIT (run: make audit)" >&2
+  echo "audit binary missing: $AUDIT (run: just audit)" >&2
   exit 1
 }
 

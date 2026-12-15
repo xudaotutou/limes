@@ -43,38 +43,39 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `mooncc`, and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `build/` | build output, git-ignored: `build/components/` (the `minimal` and `plan` components), `build/fixtures/` (the kernel fixture), `build/gateway/` (the native gateway binary) and `build/ui/` (the console's static UI bundle). |
-| `.github/workflows/` | `ci.yml` runs `make check` plus the UI wire test; `release.yml` builds the runtime and console images on main/tags and publishes them to GHCR. |
+| `.github/workflows/` | `ci.yml` runs `just check` plus the UI wire test; `release.yml` builds the runtime and console images on main/tags and publishes them to GHCR. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
 
 ## Build and test
 
-The Makefile puts the usual toolchain locations on PATH itself (MoonBit, `~/.cargo/bin`,
-`~/.local/bin`). CI pins versions in `.github/workflows/ci.yml`.
+The justfile runs every recipe through `sh` (`set shell := ["sh", "-c"]`), so the usual
+toolchain locations on PATH (MoonBit, `~/.cargo/bin`, `~/.local/bin`) resolve as they do in
+your shell. CI pins versions in `.github/workflows/ci.yml`.
 
 | command | does | needs |
 |---|---|---|
-| `make check` | every offline shell suite + every crate's Rust tests + the MoonBit tests | a previous `make host`; moon, wasm-tools, cargo, python3, node |
-| `make host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
-| `make kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
-| `make bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
-| `make moon-check` | `moon check --deny-warn` over the three-member `moon.work` workspace (each module on its own `preferred_target`) | moon |
-| `make moon-test` | `moon test` over the workspace: the kernel's wasm, the gateway's native and the UI's js tests | moon, node, a C toolchain |
-| `make moon-fmt` / `make moon-fmt-check` | format / check first-party MoonBit sources; the check runs in `make check` (see Tests) | moon |
-| `make moon-info` / `make moon-info-check` | write / verify the six tracked first-party `pkg.generated.mbti` files; the check runs in `make check` | moon |
-| `make moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
-| `make console-check` / `make console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `make console` costs ~40 s | cargo |
-| `make console-test`, `make session-test`, `make mcp-test`, `make audit-test` | one crate's tests | cargo (+ moon for the gateway) |
-| `make ui` / `make ui-check` | builds / type-checks the browser bundle | moon (JS target) |
-| `make gateway` | the static MoonBit gateway binary | moon (native) + gcc/ar |
-| `make host-musl`, `console-musl`, `mcp-musl`, `audit-musl` | static Linux binaries for the image | rustup musl target + musl-gcc |
-| `make image` / `make image-toolbox` | the Alpine image / the shipped image + jj; `make run-hardened` runs it | podman, all musl builds, network for the base image |
-| `make console-image` | the console image: static console binary + `build/ui` + kubectl | podman, `make console-musl`, `make ui` |
-| `make host-agent TASK="..." WORKDIR=...` | one real session | a host build; optionally a real key |
-| `make smoke-model` | one task against a real endpoint; skips without a key | `LIMES_API_KEY` + `LIMES_MODEL` |
+| `just check` | every offline shell suite + every crate's Rust tests + the MoonBit tests | a previous `just host`; moon, wasm-tools, cargo, python3, node |
+| `just host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
+| `just kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
+| `just bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
+| `just moon-check` | `moon check --deny-warn` over the three-member `moon.work` workspace (each module on its own `preferred_target`) | moon |
+| `just moon-test` | `moon test` over the workspace: the kernel's wasm, the gateway's native and the UI's js tests | moon, node, a C toolchain |
+| `just moon-fmt` / `just moon-fmt-check` | format / check first-party MoonBit sources; the check runs in `just check` (see Tests) | moon |
+| `just moon-info` / `just moon-info-check` | write / verify the six tracked first-party `pkg.generated.mbti` files; the check runs in `just check` | moon |
+| `just moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
+| `just console-check` / `just console-dev` | the console's inner loop: type-check (~1 s warm) or a debug binary; its release profile has LTO, so `just console` costs ~40 s | cargo |
+| `just console-test`, `just session-test`, `just mcp-test`, `just audit-test` | one crate's tests | cargo (+ moon for the gateway) |
+| `just ui` / `just ui-check` | builds / type-checks the browser bundle | moon (JS target) |
+| `just gateway` | the static MoonBit gateway binary | moon (native) + gcc/ar |
+| `just host-musl`, `console-musl`, `mcp-musl`, `audit-musl` | static Linux binaries for the image | rustup musl target + musl-gcc |
+| `just image` / `just image-toolbox` | the Alpine image / the shipped image + jj; `just run-hardened` runs it | podman, all musl builds, network for the base image |
+| `just console-image` | the console image: static console binary + `build/ui` + kubectl | podman, `just console-musl`, `just ui` |
+| `just host-agent "..." [session] [workdir]` | one real session | a host build; optionally a real key |
+| `just smoke-model` | one task against a real endpoint; skips without a key | `LIMES_API_KEY` + `LIMES_MODEL` |
 
-`make check` and the crate test targets are offline and key-free. To run a session offline, use
+`just check` and the crate test targets are offline and key-free. To run a session offline, use
 a scripted model:
 `LIMES_MOCK=/tmp/mock.txt LIMES_AGENT_COMPONENT=$PWD/build/components/limes-agent.component.wasm limes run "..."`.
 
@@ -84,17 +85,17 @@ The contract is `kernel/wit-agent/world.wit` (`kernel/wit/world.wit` for the pur
 fixture). Change it in this order:
 
 1. edit the WIT;
-2. `make bindings` — wit-bindgen regenerates `kernel/gen-agent/` and
+2. `just bindings` — wit-bindgen regenerates `kernel/gen-agent/` and
    `kernel/gen-agent-plan/`, then `scripts/gen-abi-shim.sh` re-applies the hand-written
-   shims; `make kernel` builds both components. Its output ordering is not stable between
+   shims; `just kernel` builds both components. Its output ordering is not stable between
    runs, so reorder-only churn in `kernel/gen*` is expected: validate, do not chase the diff;
 3. update the guest (`kernel/agent/agent.mbt`, `kernel/src/`);
 4. implement the host side in `crates/host/src/`;
-5. extend the tests (`tests/host_tests.sh`, crate test modules) and run `make check`;
+5. extend the tests (`tests/host_tests.sh`, crate test modules) and run `just check`;
 6. update the docs (`docs/architecture.md`, `docs/development.md`, README) and, if the shape
    changed, add an ADR update rather than rewriting an old ADR.
 
-`sh scripts/check_imports.sh` (`make check-imports`) is the gate: the shipped agent component
+`sh scripts/check_imports.sh` (`just check-imports`) is the gate: the shipped agent component
 must import **exactly the five typed capabilities** — `work` (execution and background tasks),
 `control`, `memory`, `llm`, `state` (operator bounds and the meter) — and **zero WASI**. The
 expected list lives in that script. Adding an import is a security decision, not plumbing: the
@@ -138,32 +139,32 @@ host.
 - Shell suites live in `tests/<area>_tests.sh`, run from the repo root with `sh`. They use the
   `ok` / `bad` / `check` helpers, count failures and exit non-zero; `tests/tmp.sh` and
   `tests/ports.sh` give temp dirs and free ports. A new suite must be wired into the `check`
-  recipe in the Makefile (the lead owns it — ask, don't edit it).
+  recipe in the justfile (the lead owns it — ask, don't edit it).
 - Offline and deterministic: no model API, no network, no container. Scripted model via
   `LIMES_MOCK`; local mock servers (`tests/mock_llm.py`, `tests/mock_mcp.py`,
-  `tests/mock_upstream.py`); fixtures built by `make kernel`.
+  `tests/mock_upstream.py`); fixtures built by `just kernel`.
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/` and `crates/console/tests/`.
-  The UI wire test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `make check`;
-  `make smoke-model` is the only path that touches a real key — never make a test require one.
+  The UI wire test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `just check`;
+  `just smoke-model` is the only path that touches a real key — never make a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
   `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The
   MoonBit side is three modules, each declaring its backend in `moon.mod` with
   `preferred_target`: `kernel/` (wasm), `gateway/` (native) and `ui/` (js). The root
   `moon.work` names all three, so one `moon test` runs every backend (each module's
-  `preferred_target` picks its own) and writes one root `_build/`; `make moon-test` is that
-  one command, `make moon-check` is `moon check --deny-warn` for the same workspace, and
-  `make check` runs both before the shell suites so a broken module fails first. A fresh
+  `preferred_target` picks its own) and writes one root `_build/`; `just moon-test` is that
+  one command, `just moon-check` is `moon check --deny-warn` for the same workspace, and
+  `just check` runs both before the shell suites so a broken module fails first. A fresh
   checkout needs network once for the UI's pre-1.0 dependencies (needs node) and the gateway
   needs a C toolchain. The gateway's 41 tests live in `gateway/src/*_wbtest.mbt` (config,
   auth/tags, route, ledger, MCP), split out of `main.mbt` so the implementation file stays
   implementation.
-  Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), scoped to
+  Formatting is gated: `just moon-fmt-check` runs in `just check` (and CI), scoped to
   first-party sources; generated `kernel/gen*`, vendored `kernel/async-core` and the
   `kernel/interface` / `kernel/world` bindings are excluded. The canonical form was applied
   in one migration commit, so the check is whitespace-only from now on.
   Public interfaces are gated too: the six first-party `pkg.generated.mbti` files are tracked,
-  `make moon-info-check` runs in `make check` and fails when they drift from the sources, and
-  `make moon-info-update` refreshes them after an intentional API change.
+  `just moon-info-check` runs in `just check` and fails when they drift from the sources, and
+  `just moon-info-update` refreshes them after an intentional API change.
 
 ## Documentation
 
@@ -172,7 +173,7 @@ host.
 - ADRs live in `docs/adr/NNNN-slug.md` and carry `Status:` and `Date:` lines. They record a
   decision at a date: do not rewrite their history or update their numbers — add an update
   block or a new ADR.
-- **Do not sprinkle counts.** The aggregate `make check` total is published in README,
+- **Do not sprinkle counts.** The aggregate `just check` total is published in README,
   `docs/verification.md` and `EXPECTED_CHECKS` in `scripts/check-docs.sh` — bump them together.
   The MoonBit test total is its own number: it is published in README and `EXPECTED_MOON_TESTS`
   in the same script, and the prose carries a `%%MOON_TESTS%%` placeholder until it is measured
@@ -180,7 +181,7 @@ host.
   all: the suites print their own `ok` lines, and a number in a paragraph rots faster than the
   total. The version in README must match `crates/host/Cargo.toml` and the component's version line;
   `check-docs.sh` fails otherwise.
-- Run `sh scripts/check-docs.sh` (wired as `make docs-check`): relative links, page indexing,
+- Run `sh scripts/check-docs.sh` (wired as `just docs-check`): relative links, page indexing,
   ADR headers, stale aggregate and MoonBit test counts (including a leftover
   `%%MOON_TESTS%%` placeholder). Fix the docs, don't weaken the check.
 - Claims must be measurable: benchmark numbers come from `bench/`, and what is unsolved is

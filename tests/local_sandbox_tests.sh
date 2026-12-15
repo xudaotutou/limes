@@ -68,7 +68,7 @@ nonlo_count() {
   fi
 }
 
-# No network is used, but an external `timeout` keeps a mistake from hanging `make check`.
+# No network is used, but an external `timeout` keeps a mistake from hanging `just check`.
 if command -v timeout >/dev/null 2>&1; then
   TIMEOUT="timeout 240"
 else
@@ -80,8 +80,8 @@ skip_all() {
   exit 0
 }
 
-[ -x "$LIMES_BIN" ] || skip_all "$LIMES_BIN is missing (run make host)"
-[ -f "$AGENT" ] || skip_all "agent component missing: $AGENT (run make kernel)"
+[ -x "$LIMES_BIN" ] || skip_all "$LIMES_BIN is missing (run just host)"
+[ -f "$AGENT" ] || skip_all "agent component missing: $AGENT (run just kernel)"
 command -v jq >/dev/null 2>&1 || skip_all "jq is missing (the suite reads the transcript)"
 command -v python3 >/dev/null 2>&1 || skip_all "python3 is missing (the network cases need a listener)"
 
@@ -171,7 +171,7 @@ case $doctor_lc in
   *local-sandbox*|*local_sandbox*|*"local sandbox"*) ;;
   *)
     printf '\nskip bwrap cases: this limes build has no local-sandbox readout in `doctor`\n'
-    printf '  (rebuild with make host; the baseline above passed %s checks)\n' "$checks"
+    printf '  (rebuild with just host; the baseline above passed %s checks)\n' "$checks"
     exit 0
     ;;
 esac

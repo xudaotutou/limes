@@ -5,7 +5,7 @@
 #
 #   kiri build -t limes-console:dev -f deploy/container/Containerfile.console-image .
 #
-# `make console-image` still takes the other road (`make console-musl` host-side, then the
+# `just console-image` still takes the other road (`just console-musl` host-side, then the
 # context-only Containerfile.console) for a Linux host that already has musl-gcc.
 #
 # Why it works without musl-gcc: the console crate tree is pure Rust (no OpenSSL, no C
@@ -90,7 +90,7 @@ RUN apk add --no-cache kubectl ca-certificates \
     && mkdir -p /state /ui && chown limes /state
 
 COPY --from=build /out/target/x86_64-unknown-linux-musl/release/limes-console /usr/local/bin/limes-console
-# The UI is the caller's build (`make ui` / scripts/build-ui.ps1): the same `build/ui` the
+# The UI is the caller's build (`just ui` / scripts/build-ui.ps1): the same `build/ui` the
 # context-only Containerfile.console copies.
 COPY build/ui /ui
 

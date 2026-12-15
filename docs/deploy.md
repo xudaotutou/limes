@@ -16,10 +16,10 @@ toolchain image and an optional NetworkPolicy:
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
 | [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
 | [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | the Kustomize install path: the base references the two manifests above (no copy), the overlays set both images and the Magpie endpoint for K3s, and both include the single-node session-storage component (three hostPath PVs/PVCs for session records, usage ledger and human channels, plus the console env/mount patch) | build-validated with `kubectl kustomize` and `kustomize build` here (kustomize v5); not applied to a cluster in this environment |
-| [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
+| [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `just image-sandbox`; the provider PoC starts it through the lifecycle server |
 | [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
-`make check` re-checks the manifests against the runtime on every run: the key stays in the
+`just check` re-checks the manifests against the runtime on every run: the key stays in the
 gateway, the handshake is on both sides, capabilities are dropped everywhere — so they cannot
 silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
 state split described below: it fails if the agent's `LIMES_HOME` moves back under `/work`,
@@ -41,7 +41,7 @@ provider below, and the local lightweight form is `LIMES_LOCAL_SANDBOX=none|auto
 `deploy/container/Containerfile.sandbox` remains as the sandbox **toolchain image**
 (`limes-sandbox:dev`): Alpine + bash/coreutils, uid 1000, `/work`, no `limes`, no provider
 key and no service entrypoint — the provider injects its own data plane. Build it with
-`make image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
+`just image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
 
 ## OpenSandbox (experimental provider profile)
 
@@ -108,7 +108,7 @@ the node-local `hostPath` problem the K8s profile previously had.
 ### One host: the Compose profile (named volumes)
 
 ```sh
-make image image-sandbox
+just image image-sandbox
 export OPENSANDBOX_API_KEY="$(openssl rand -hex 32)"   # local control-plane key, not a model key
 export LIMES_API_KEY=sk-... LIMES_MODEL=gpt-4o-mini LIMES_SESSION_ID=s1
 # One volume set per session. The prefix becomes the lifecycle claimName, so it must be a
@@ -322,13 +322,13 @@ Prefer a copy over a mount when the directory matters: `cp -a project /tmp/sessi
 ## Prerequisites
 
 ```bash
-make image                     # ~2 minutes: musl binaries + Alpine image (~28 MB; GHCR has the exact size)
+just image                     # ~2 minutes: musl binaries + Alpine image (~28 MB; GHCR has the exact size)
 export LIMES_API_KEY=sk-...    # the key never enters the agent container
 export LIMES_MODEL=gpt-4o-mini
 ```
 
 The image has to exist where the runtime looks for it: locally for Compose and
-`podman play kube` (`make image` builds `limes:dev`, which both manifests use by
+`podman play kube` (`just image` builds `limes:dev`, which both manifests use by
 default), in a registry or loaded with `kind load docker-image` for a cluster — in that case
 change the two `image:` lines to your tag. The published v0.16.0 image stays under the
 pre-rename GHCR package and is verified under the pre-rename cosign identity; the two
@@ -336,7 +336,7 @@ packages are separate, and [the rename](rename.md) has the mapping.
 `release.yml` publishes `ghcr.io/<repo>:edge` and `:sha-<short>` on every `main` push,
 and `:<version>` / `:latest` on `v*` tags; it also publishes
 `ghcr.io/<repo>-console` with the same tag policy. `deploy/kubernetes.yaml` and
-`deploy/console.yaml` default to those GHCR images; `make image` / `make console-image`
+`deploy/console.yaml` default to those GHCR images; `just image` / `just console-image`
 still build local `limes:dev` / `limes-console:dev` for podman workflows.
 
 Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
@@ -346,8 +346,8 @@ vendored async runtime, which keeps its own Apache-2.0 copy, and wasmtime).
 ## A session that needs version control
 
 The shipping image has no `git` and no `jj`, so a session that needs local history runs a
-second image. `make image-toolbox` builds `limes:toolbox` (~63 MB, manual only — not part
-of `make image`, `make check` or a release): it is built **from the shipped image**, so the
+second image. `just image-toolbox` builds `limes:toolbox` (~63 MB, manual only — not part
+of `just image`, `just check` or a release): it is built **from the shipped image**, so the
 runtime, entrypoint, uid and env are identical, with jj 0.48.0 added (static musl, tarball
 pinned by sha256), deliberately **no git**, and `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`
 baked in. The missing git is the boundary, not an oversight: local
@@ -360,18 +360,18 @@ session ([ADR 0007](adr/0007-tools-and-verification.md),
 
 ## The code-moonbit toolchain image
 
-`make image-code-moonbit` builds `limes:code-moonbit`, a Debian image with the MoonBit
+`just image-code-moonbit` builds `limes:code-moonbit`, a Debian image with the MoonBit
 toolchain under `/opt/moon` plus the same static `limes`/gateway/MCP/audit binaries and six
 harness components. Use it when a session needs the `code-moonbit` profile and the workspace
 does not already carry a MoonBit toolchain:
 
 ```bash
-MOONBIT_VERSION=latest make image-code-moonbit   # pin a version for a reproducible build
+MOONBIT_VERSION=latest just image-code-moonbit   # pin a version for a reproducible build
 LIMES_IMAGE=limes:code-moonbit LIMES_TASK="..." WORKDIR=/srv/project \
   docker compose -f deploy/compose.yaml up
 ```
 
-The image is ~490 MB and is not built by `make image`, `make check` or a release. On the
+The image is ~490 MB and is not built by `just image`, `just check` or a release. On the
 default `limes:dev` image the profile's prompt checks for `moon` and attempts the official
 installer at runtime; that path can fail offline and its install is session-local.
 
@@ -379,7 +379,7 @@ In Compose, keep the gateway on the shipped image and give only the agent the to
 the minimal override pins one service:
 
 ```bash
-make image image-toolbox
+just image image-toolbox
 cat > /tmp/toolbox-agent.yaml <<'EOF'
 services:
   agent:

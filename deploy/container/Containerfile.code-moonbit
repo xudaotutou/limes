@@ -5,7 +5,7 @@
 # glibc-linked), the MoonBit toolchain under /opt/moon, and the same limes/gateway/MCP/audit
 # binaries and harness components. It runs no daemon and holds no credential.
 #
-# Build from the repository root after `make host-musl gateway mcp-musl audit-musl kernel`:
+# Build from the repository root after `just host-musl gateway mcp-musl audit-musl kernel`:
 #
 #   podman build -f deploy/container/Containerfile.code-moonbit \
 #     --build-arg MOONBIT_VERSION=latest -t limes:code-moonbit .

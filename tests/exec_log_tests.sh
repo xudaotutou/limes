@@ -35,9 +35,9 @@ cleanup() {
   return 0
 }
 
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
-[ -x "$AUDIT" ] || { echo "limes-audit missing: $AUDIT (run make audit)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
+[ -x "$AUDIT" ] || { echo "limes-audit missing: $AUDIT (run just audit)" >&2; exit 1; }
 
 # --- one session that runs four things ---------------------------------------------------
 cat > "$TMP/mock.txt" <<'MOCK'

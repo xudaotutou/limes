@@ -103,7 +103,7 @@ impl Fixture {
         self.write(id, "log/tasks/index.jsonl", LEDGER);
     }
 
-    /// A built UI: `index.html` and `app.js`, which is all `make ui` produces.
+    /// A built UI: `index.html` and `app.js`, which is all `just ui` produces.
     pub fn write_ui_dist(&self) -> PathBuf {
         let dist = self.root.join("ui-dist");
         std::fs::create_dir_all(&dist).expect("create ui dist");

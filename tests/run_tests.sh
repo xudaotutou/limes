@@ -16,8 +16,8 @@ ok()   { printf 'ok   %s\n' "$1"; }
 bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
-[ -f "$KERNEL" ] || { echo "kernel fixture missing: $KERNEL (run make kernel)"; exit 1; }
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)"; exit 1; }
+[ -f "$KERNEL" ] || { echo "kernel fixture missing: $KERNEL (run just kernel)"; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)"; exit 1; }
 k() { "$LIMES" kernel "$@"; }
 step() { k step "$1" "$2" "$3" "$4"; }
 

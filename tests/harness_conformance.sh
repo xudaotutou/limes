@@ -23,8 +23,8 @@ bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 skip() { printf 'skip %s\n' "$1"; }
 
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$MINIMAL" ] || { echo "agent component missing: $MINIMAL (run make kernel)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$MINIMAL" ] || { echo "agent component missing: $MINIMAL (run just kernel)" >&2; exit 1; }
 
 work=$TMP/work && mkdir -p "$work"
 cat > "$TMP/mock.txt" <<'MOCK'

@@ -63,6 +63,11 @@ jobs:
       - name: Put MoonBit on PATH
         run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
 
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
       - name: Install wasm-tools
         run: |
           curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
@@ -80,21 +85,21 @@ jobs:
       - name: Install the musl linker
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
-      # The UI's pre-1.0 registry deps must resolve before `make check` runs `moon-check`;
+      # The UI's pre-1.0 registry deps must resolve before `just check` runs `moon-check`;
       # the workspace (`moon.work`) warms the index for all three modules at once.
       - name: Refresh the MoonBit registry index
         run: moon update
 
       - name: Build the component, the host and the gateway
-        # Every binary the image COPYs, not just the two that existed first: `make image`
+        # Every binary the image COPYs, not just the two that existed first: `just image`
         # depends on all of them, and a missing musl artifact is a build failure at COPY time.
-        run: make kernel && make host && make host-musl && make gateway && make mcp-musl && make audit-musl && make console-musl && make ui
+        run: just kernel && just host && just host-musl && just gateway && just mcp-musl && just audit-musl && just console-musl && just ui
 
       # Publishing an image that fails the offline suite would be worse than a slow
       # release: the suite is a minute with a warm cargo cache, so it runs here too
       # instead of trusting that the ci workflow happened to pass.
       - name: Run the offline suite
-        run: make check
+        run: just check
 
       # The official path, and the reason it is the official path: a package pushed from the
       # command line is not linked to a repository, and GITHUB_TOKEN may only write a linked

@@ -2,7 +2,7 @@
 #
 # It serves the static UI from /ui and drives session Pods through `kubectl`, so the image
 # carries kubectl and no provider key: the console never holds one (deploy/console.yaml).
-# Build it with `make console-image` (static console binary + build/ui as the context).
+# Build it with `just console-image` (static console binary + build/ui as the context).
 FROM alpine:3.20
 RUN apk add --no-cache kubectl ca-certificates \
     && adduser -D -u 1000 limes \

@@ -17,8 +17,8 @@ ok()  { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
-[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run make host)" >&2; exit 1; }
-[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run make kernel)" >&2; exit 1; }
+[ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
+[ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
 
 # ---- the component's shape is the design --------------------------------------------
 if command -v wasm-tools >/dev/null 2>&1; then
@@ -340,7 +340,7 @@ MOCK
     *) ok "without LIMES_HARNESSES only the run's own loop is offered" ;;
   esac
 else
-  printf 'skip the plan harness: %s is missing (run make kernel)\n' "$PLAN"
+  printf 'skip the plan harness: %s is missing (run just kernel)\n' "$PLAN"
 fi
 
 # ---- sub-agents: the model spawns another instance of itself ------------------------

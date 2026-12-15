@@ -38,11 +38,11 @@
 # Build from the repository root (the same context as deploy/container/Containerfile). There is
 # no COPY, so nothing this file needs is excluded by .dockerignore:
 #
-#   make image-sandbox
+#   just image-sandbox
 #   # or: podman build -t limes-sandbox:dev -f deploy/container/Containerfile.sandbox .
 FROM alpine:3.20
 # Same reason as the runtime image: GHCR links a package to the repository named here, and a
-# local `make image-sandbox` build does not need it but the publish workflow does.
+# local `just image-sandbox` build does not need it but the publish workflow does.
 LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
 
 # bash is a runtime dependency, not a convenience: the `executor` contract is `bash -lc`, and a

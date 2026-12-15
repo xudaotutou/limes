@@ -8,7 +8,7 @@
 # What it does, in order (see docs/kiri-console-deploy.md):
 #   1. ui        `moon build --release ui` (the root `moon.work` workspace names the module)
 #                -> _build/js/release/build/limes/ui/src/src.js -> build/ui/app.js
-#                (the `make ui` recipe, in PowerShell).
+#                (the `just ui` recipe, in PowerShell).
 #   2. image     kiri build limes-console:dev from deploy/container/Containerfile.console-image,
 #                which compiles the static musl console binary *inside* the build: this machine
 #                has no musl-gcc, and the console tree is pure Rust, so building on musl is the

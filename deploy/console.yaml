@@ -85,7 +85,7 @@
 #
 # The console image
 #   deploy/container/Containerfile.console: the static console binary plus build/ui and
-#   kubectl, which is the backend's whole interface. `make console-image` builds it:
+#   kubectl, which is the backend's whole interface. `just console-image` builds it:
 #
 #     podman build -t limes-console:dev -f deploy/container/Containerfile.console .
 #
@@ -187,7 +187,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: console
-          # Published by release.yml as ghcr.io/<repo>-console; `make console-image` builds
+          # Published by release.yml as ghcr.io/<repo>-console; `just console-image` builds
           # limes-console:dev locally.
           image: ghcr.io/xudaotutou/limes-console:edge
           imagePullPolicy: IfNotPresent

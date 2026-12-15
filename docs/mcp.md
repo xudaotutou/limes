@@ -62,7 +62,7 @@ One JSON file, mounted read-only, named by `$LIMES_MCP_CATALOG` (default `/mcp/c
 
 ## `limes-mcp`
 
-A small static Rust binary (`crates/mcp/`, `make mcp-musl`) that runs **inside the sandbox**. It
+A small static Rust binary (`crates/mcp/`, `just mcp-musl`) that runs **inside the sandbox**. It
 holds no credential and has no network route except loopback.
 
 ```sh
@@ -160,7 +160,7 @@ The catalog is read-only in the agent; the credentials are in the gateway.
 - `deploy/kubernetes.yaml`: agent mounts an `emptyDir` named `mcp` at `/mcp:ro` (replace with
   a ConfigMap/PVC for a real catalog); the gateway's MCP variables are commented examples,
   including a `secretKeyRef` for the key.
-- The `limes-mcp` binary is in the **agent** image on `PATH`: `make mcp-musl`, then
+- The `limes-mcp` binary is in the **agent** image on `PATH`: `just mcp-musl`, then
   `COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp` in
   `deploy/container/Containerfile`. The gateway image does not need it; where the binary is
   missing from a deployment, mount it into the agent with a read-only volume.
@@ -168,13 +168,13 @@ The catalog is read-only in the agent; the credentials are in the gateway.
 Static-build check:
 
 ```sh
-$ make mcp-musl
+$ just mcp-musl
 built target/x86_64-unknown-linux-musl/release/limes-mcp (844496 bytes, static)
 ```
 
 ## Tests
 
-`tests/mcp_tests.sh` (run by `make mcp-test`) starts a real gateway and a mock MCP server on
+`tests/mcp_tests.sh` (run by `just mcp-test`) starts a real gateway and a mock MCP server on
 loopback, and checks: catalog discovery and a missing catalog; the upstream body is correct
 JSON-RPC with the caller's arguments; the gateway adds the credential (inline key, key file
 with trailing newline trimmed, custom header, no key for a public server); the credential

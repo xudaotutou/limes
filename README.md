@@ -7,9 +7,9 @@ starts before the container.**
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **992** offline shell checks, **330** Rust tests and **163** MoonBit tests — no key, no network, no container (`make check`, ~1 min) |
-| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`make moon-check`, `make moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
-| images | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the control plane + browser UI. `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `make image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
+| checks | **992** offline shell checks, **330** Rust tests and **163** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
+| images | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the control plane + browser UI. `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -183,7 +183,7 @@ Three commands. Requirements: a container runtime with Compose (Docker Compose v
 [Development](docs/development.md) to build the image once.
 
 ```bash
-make image                                   # ~2 min: the Alpine image, both components inside
+just image                                   # ~2 min: the Alpine image, both components inside
 export LIMES_API_KEY=sk-... LIMES_MODEL=<a model your endpoint serves>
 docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 ```
@@ -200,7 +200,7 @@ Two containers, one network namespace: the **agent** runs the model loop and the
 and forwards model calls on `127.0.0.1`. Both run from the same image and share nothing else.
 
 A session that needs local version control runs the **toolbox** image instead
-(`make image-toolbox`, 63 MB): the shipped runtime plus Jujutsu, deliberately without git and
+(`just image-toolbox`, 63 MB): the shipped runtime plus Jujutsu, deliberately without git and
 without a remote — local history only, publishing stays outside the sandbox
 ([ADR 0007](docs/adr/0007-tools-and-verification.md)).
 
@@ -227,8 +227,8 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-make check                                   # 992 shell checks, 330 Rust tests and 163 MoonBit tests, no key, no network, no container (~1 min)
-make host-agent TASK="write a hello world in Go and run it" WORKDIR=$PWD
+just check                                   # 992 shell checks, 330 Rust tests and 163 MoonBit tests, no key, no network, no container (~1 min)
+just host-agent "write a hello world in Go and run it"
 ```
 
 A scripted model replays a session with no key at all — this is how every test is driven:
@@ -296,7 +296,7 @@ A short list; each line names the document that argues it.
 - **Deployment manifests and an image** — Compose and a Kubernetes Pod over the same pair of
   containers, plus the experimental OpenSandbox provider profiles; the image ships both
   components ([deploying](docs/deploy.md)).
-- **Measured, not asserted** — 992 offline shell checks, 330 Rust tests and 163 MoonBit tests in `make check`, a
+- **Measured, not asserted** — 992 offline shell checks, 330 Rust tests and 163 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 

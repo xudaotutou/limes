@@ -51,8 +51,8 @@ check_json() { # label json-file jq-expression
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 needed for the mock MCP server; skipping"; exit 0; }
 command -v jq >/dev/null 2>&1 || { echo "jq needed for these checks; skipping"; exit 0; }
-[ -x "$MCP" ] || { echo "limes-mcp missing: $MCP (run make mcp)" >&2; exit 1; }
-[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run make gateway)" >&2; exit 1; }
+[ -x "$MCP" ] || { echo "limes-mcp missing: $MCP (run just mcp)" >&2; exit 1; }
+[ -x "$GATEWAY" ] || { echo "gateway missing: $GATEWAY (run just gateway)" >&2; exit 1; }
 
 wait_port() { # port [logfile]
   i=0

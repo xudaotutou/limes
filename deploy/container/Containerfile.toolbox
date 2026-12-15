@@ -1,7 +1,7 @@
 # Limes toolbox: the shipped runtime, plus Jujutsu. Nothing else differs.
 #
-# This is NOT a release image. `make image` does not build it, the release workflow does not
-# publish it, and `make check` does not depend on it. It exists for one case: a session that
+# This is NOT a release image. `just image` does not build it, the release workflow does not
+# publish it, and `just check` does not depend on it. It exists for one case: a session that
 # wants local version control in its sandbox and must still be the same runtime.
 #
 # It is built FROM the shipped image on purpose. That is what makes it a variant rather than

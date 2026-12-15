@@ -100,7 +100,7 @@ cp _build/js/release/build/limes/ui/src/src.js build/ui/app.js
 cp ui/site/index.html build/ui/index.html
 ```
 
-Or, from the repository root, `make ui` (the same steps). `build/ui/` is generated and
+Or, from the repository root, `just ui` (the same steps). `build/ui/` is generated and
 git-ignored, and it is what the console image COPYs and what the wire test reads.
 
 ## Run it against a real console
@@ -214,5 +214,5 @@ dev container here lacks `libglib`/`nss`).
   a tree built by the constructors is built once; and `ref_?` has awkward inference, so finding
   the container by id is simpler than capturing it. `text_dyn` is for changing text only.
 - **`ui/site/index.html` is the source page** (styles + `<div id="app">` + the module
-  script). Serve `build/ui`, which `make ui` assembles; don't point the console at `ui/site`:
+  script). Serve `build/ui`, which `just ui` assembles; don't point the console at `ui/site`:
   the compiled module is only ever written next to a copy of the page in `build/ui`.

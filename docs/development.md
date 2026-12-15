@@ -4,40 +4,42 @@
 
 Keep the loop local and cheap; CI is a gate, not a build farm. The console is the one crate
 whose release profile carries LTO and `codegen-units = 1` (a ~40 s relink after a one-line
-change), so it has its own inner loop: edit with `make console-check`, and build a release
+change), so it has its own inner loop: edit with `just console-check`, and build a release
 binary only when you need one.
 
 ```bash
-make check        # build the components + every offline check (~1 min, no key, no network)
-make kernel       # MoonBit -> core wasm -> both components + the kernel fixture
-make host         # limes for local work (glibc, fast iteration)
-make host-musl    # the static musl binary that ships
-make gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
-make bindings     # regenerate kernel/gen, gen-agent and gen-agent-plan after editing the WIT
+just check        # build the components + every offline check (~1 min, no key, no network)
+just kernel       # MoonBit -> core wasm -> both components + the kernel fixture
+just host         # limes for local work (glibc, fast iteration)
+just host-musl    # the static musl binary that ships
+just gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
+just bindings     # regenerate kernel/gen, gen-agent and gen-agent-plan after editing the WIT
 
-make console-check # type-check the control-plane API: the inner loop, sub-second once warm
-make console      # the control-plane API, release with LTO (glibc, for local work)
-make console-dev  # the same, debug: when you need a binary to run by hand
-make console-musl # the same, static, for the console image
-make console-image # build the console image (needs podman)
-make ui           # build the browser UI into build/ui (MoonBit -> one ES module)
-make ui-check     # type-check the UI without building it
-make mcp          # limes-mcp: the client the model runs for external tools
-make audit        # limes-audit: verify, summarize, seal a chained ledger
+just console-check # type-check the control-plane API: the inner loop, sub-second once warm
+just console      # the control-plane API, release with LTO (glibc, for local work)
+just console-dev  # the same, debug: when you need a binary to run by hand
+just console-musl # the same, static, for the console image
+just console-image # build the console image (needs podman)
+just ui           # build the browser UI into build/ui (MoonBit -> one ES module)
+just ui-check     # type-check the UI without building it
+just mcp          # limes-mcp: the client the model runs for external tools
+just audit        # limes-audit: verify, summarize, seal a chained ledger
 
-make image        # Alpine image: limes + gateway + mcp + audit + both components (~28 MB)
-make image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (~63 MB; needs `image`)
-make smoke-model  # one task against a real endpoint; skips unless LIMES_API_KEY is set
+just image        # Alpine image: limes + gateway + mcp + audit + both components (~28 MB)
+just image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (~63 MB; needs `image`)
+just smoke-model  # one task against a real endpoint; skips unless LIMES_API_KEY is set
 ```
 
-Each crate also has its own test target — `make console-test`, `make mcp-test`,
-`make audit-test`, `make session-test` — and the suites that need a server start one on ports
+Each crate also has its own test target — `just console-test`, `just mcp-test`,
+`just audit-test`, `just session-test` — and the suites that need a server start one on ports
 the operating system picks (`tests/ports.sh`), so they can run in parallel with a build.
 
-`make host-agent TASK="..." WORKDIR=...` builds the host and runs one session against a real
-model; `make run-hardened` does the same inside the two hardened containers.
+`just host-agent "..."` builds the host and runs one session against a real model; the
+optional positional arguments after the task are the session id and the working directory:
+`just host-agent "task" "session" "/path/to/workdir"`. `just run-hardened "..."` does the same
+inside the two hardened containers.
 
-Everything the Makefile builds lands under `build/`: `build/components/` holds the `minimal`
+Everything the justfile builds lands under `build/`: `build/components/` holds the `minimal`
 and `plan` components (and the core wasm they are made from), `build/fixtures/` holds the pure
 kernel component, and `build/gateway/` holds the native gateway binary. That is separate from
 Cargo's root `target/` and from moon's `_build/`, which are toolchain output.
@@ -58,20 +60,20 @@ workspace: `moon check`, `moon build`, `moon test` each pick every module's own 
 (`moon test` prints one `Total tests` line per backend) and write to the single `_build/`.
 
 ```bash
-make moon-check     # moon check --deny-warn across the workspace
-make moon-test      # moon test across the workspace (wasm + native + js)
-make moon-info      # pkg.generated.mbti for all three modules
-make moon-info-check # fail if the tracked first-party interfaces drifted (runs in make check)
-make moon-info-update # refresh the tracked interfaces after an intentional API change
-make moon-fmt       # format first-party sources
-make moon-fmt-check # report formatting drift; runs in make check
-make ui-check       # moon check ui (the UI module alone)
-make gateway        # the static gateway binary (tests are not in the release build)
+just moon-check     # moon check --deny-warn across the workspace
+just moon-test      # moon test across the workspace (wasm + native + js)
+just moon-info      # pkg.generated.mbti for all three modules
+just moon-info-check # fail if the tracked first-party interfaces drifted (runs in just check)
+just moon-info-update # refresh the tracked interfaces after an intentional API change
+just moon-fmt       # format first-party sources
+just moon-fmt-check # report formatting drift; runs in just check
+just ui-check       # moon check ui (the UI module alone)
+just gateway        # the static gateway binary (tests are not in the release build)
 ```
 
 MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
 `*_wbtest.mbt` (whitebox: its private members). The gateway's 40 tests live in
-`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP), split out of `main.mbt`. `make check` runs `make moon-check` and `make moon-test` before the shell
+`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP), split out of `main.mbt`. `just check` runs `just moon-check` and `just moon-test` before the shell
 suites, so a workspace or toolchain failure is the first thing the loop reports. The type
 check runs with `--deny-warn` for all three modules. Two warning classes are silenced where
 they come from code we do not own: `kernel/async-core` silences `deprecated` in its own
@@ -82,13 +84,13 @@ warns.
 
 A fresh checkout needs network once for the UI's pre-1.0 mooncakes dependencies: `moon test`
 fetches them on first use, and CI warms the registry with `( cd ui && moon update )`
-before `make moon-test`. The kernel and gateway modules have no third-party dependency
+before `just moon-test`. The kernel and gateway modules have no third-party dependency
 (`gateway/` imports only core) and stay offline.
 
 Public interfaces are gated: the six first-party `pkg.generated.mbti` files are tracked,
-`make moon-info-check` runs in `make check` after the tests, and a drift fails the loop with
-the changed files; run `make moon-info-update` after an intentional API change and commit the
-result. Formatting is gated: `make moon-fmt-check` runs in `make check` (and CI), after the tests.
+`just moon-info-check` runs in `just check` after the tests, and a drift fails the loop with
+the changed files; run `just moon-info-update` after an intentional API change and commit the
+result. Formatting is gated: `just moon-fmt-check` runs in `just check` (and CI), after the tests.
 The canonical form was applied in one migration commit (mostly `Int`/`UInt` ->
 `Int32`/`UInt32` annotations, which are the same type by alias, and the redundant explicit
 aliases in `moon.pkg` imports), so the check is whitespace-only from here on. Its scope is
@@ -100,7 +102,7 @@ checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /t
 to keep a scratch run out of it. Because the root `moon.work` names all three modules, every
 artifact lands in the workspace `_build/` at the repository root, under the module's own
 name: `_build/<target>/release/build/limes/{kernel,gateway,ui}/...` — those are the paths the
-`make kernel`, `make gateway` and `make ui` recipes copy from.
+`just kernel`, `just gateway` and `just ui` recipes copy from.
 
 ## Layout
 
@@ -113,7 +115,7 @@ kernel/harnesses/plan/plan.mbt     the `plan` harness: the same loop, a differen
 kernel/src/protocol.mbt           typed action compilation and validation
 kernel/src/prompt.mbt             everything the model sees, ~450 words
 kernel/gen-agent/, kernel/gen-agent-plan/, kernel/gen/
-                                  wit-bindgen output (committed; make bindings re-applies)
+                                  wit-bindgen output (committed; just bindings re-applies)
 crates/host/src/main.rs            the CLI entry point
 crates/host/src/cli.rs             run / sessions / show / watch / say / stop / ship / adopt / doctor
 crates/host/src/agent_host.rs      the imports: process, batch, stop_on, disk, HTTP, meter
@@ -136,7 +138,7 @@ gateway/src/main.mbt              the credential gateway (MoonBit native): forwa
                                   calls, holds the key
 build/components/                 the `minimal` and `plan` components (and their core wasm)
 build/fixtures/                   the kernel component, built but never shipped
-build/gateway/                    the native gateway binary (`make gateway`)
+build/gateway/                    the native gateway binary (`just gateway`)
 tests/                            offline checks + mock OpenAI endpoint and mock provider
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 deploy/container/Containerfile    Alpine + static limes + gateway + mcp + audit + both components

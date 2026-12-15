@@ -2,12 +2,12 @@
 # wit-bindgen owns kernel/gen and the kernel/gen-agent* trees; the one hand-written thing in
 # each is the import that lets the generated ABI delegate to hand-written MoonBit. The agent
 # and harness shims also need the async runtime types (their export is an `async func`).
-# Keeping this here makes `make bindings` reproducible: regenerate, then re-apply this shim.
+# Keeping this here makes `just bindings` reproducible: regenerate, then re-apply this shim.
 set -eu
 
 write() { # path, body
   pkg=$1
-  [ -f "$pkg" ] || { echo "generated package missing: $pkg (run make bindings)" >&2; exit 1; }
+  [ -f "$pkg" ] || { echo "generated package missing: $pkg (run just bindings)" >&2; exit 1; }
   cat > "$pkg"
 }
 

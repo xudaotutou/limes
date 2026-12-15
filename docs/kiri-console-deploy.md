@@ -30,7 +30,7 @@ No musl-gcc, no Cargo cross linker, no Rust on the host: the image build owns th
 ## What it does
 
 1. **The UI.** `moon build --release ui` (the workspace build; `moon.work` names the module),
-   then the `make ui` recipe in PowerShell:
+   then the `just ui` recipe in PowerShell:
    `_build/js/release/build/limes/ui/src/src.js` → `build/ui/app.js`,
    `ui/site/index.html` → `build/ui/index.html`. `app.js` is what the page loads
    (`<script type="module" src="./app.js">`) and what `ui/test/wire.test.mjs` tests.
@@ -80,14 +80,14 @@ working.
 
 ## The Rust build: no musl-gcc on Windows
 
-`make console-musl` (`cargo build --release --target x86_64-unknown-linux-musl`) cannot link
+`just console-musl` (`cargo build --release --target x86_64-unknown-linux-musl`) cannot link
 on Windows: there is no musl C toolchain, and rustc's bundled `rust-lld` alone is not enough to
 build a *workspace* that contains the host's dependency tree. The route that works is to build
 **on musl, in the image build**:
 
 - `deploy/container/Containerfile.console-image` stage `build` runs on `alpine:3.20` (musl host),
   installs rustup `1.99.1` (the version `rustc` reports on this machine), adds the
-  `x86_64-unknown-linux-musl` target, and runs the same cargo line the Makefile uses:
+  `x86_64-unknown-linux-musl` target, and runs the same cargo line the justfile uses:
   `cargo build --release --target x86_64-unknown-linux-musl -p limes-console`.
 - Building *on* musl is the trick: the console tree is pure Rust, so the only linker needed is
   rustc's own `rust-lld` — but a `--target`-ed build still cannot produce build-script
@@ -114,7 +114,7 @@ build a *workspace* that contains the host's dependency tree. The route that wor
 - The binary is amd64-only (`--platform=$BUILDPLATFORM`, a Go-style cross build). An arm64 host
   needs its own musl target in that stage.
 
-`make console-image` keeps the other road (host-side `make console-musl`, then the
+`just console-image` keeps the other road (host-side `just console-musl`, then the
 context-only `Containerfile.console`) for a Linux machine that has musl-gcc.
 
 ## The image hop: why it is the hard part

@@ -87,7 +87,7 @@ shell/data split does not already give.
 - Three things had to be true before the console could be honest, and they are the first
   work items: the human channel is read-only inside the agent, session state lives outside
   the workspace (`/state`), and spend is recorded at the gateway.
-- The UI is a static artifact served by the console API; `make ui` builds it, and the
+- The UI is a static artifact served by the console API; `just ui` builds it, and the
   toolchain is pinned because luna is pre-1.0.
 - Multi-user is a console concern (SSO, one namespace per user, quotas), not a runtime one:
   the runtime keeps refusing to schedule.
