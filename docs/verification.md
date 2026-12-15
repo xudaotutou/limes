@@ -3,7 +3,7 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-make check   # 964 shell checks + 308 Rust tests + 160 MoonBit tests, all offline
+make check   # 983 shell checks + 318 Rust tests + 160 MoonBit tests, all offline
 make moon-test   # the kernel, UI and gateway MoonBit tests
 ```
 

@@ -146,10 +146,17 @@ test "parse_sessions: empty, non-array and malformed bodies yield no rows" {
 }
 
 ///|
-test "parse_detail: counters, summary, harness and subtasks" {
+test "parse_detail: counters, summary, harness, endpoint and diagnostics" {
   let body = "{\"running\":true,\"status\":\"busy\",\"turns\":4,\"cost_usd\":0.125," +
-    "\"summary\":\"done\",\"harness\":\"plan\",\"subtasks\":[{\"kind\":\"agent\"," +
-    "\"harness\":\"plan\",\"state\":\"done\"},{\"kind\":\"shell\",\"state\":\"running\"}]}"
+    "\"summary\":\"done\",\"harness\":\"plan\",\"model_endpoint\":{\"api_base\":" +
+    "\"http://magpie.limes.svc.cluster.local:8080/v1\",\"api_style\":\"openai\"}," +
+    "\"diagnostics\":{\"phase\":\"Failed\",\"exit_code\":null,\"containers\":[" +
+    "{\"name\":\"agent\",\"state\":\"terminated\",\"reason\":\"Error\",\"exit_code\":1," +
+    "\"message\":\"agent command failed\"},{\"name\":\"gateway\",\"state\":\"waiting\"," +
+    "\"reason\":\"CrashLoopBackOff\",\"exit_code\":null,\"message\":\"back-off\"}]," +
+    "\"events\":[{\"type\":\"Warning\",\"reason\":\"Failed\",\"message\":\"agent failed\"}]}," +
+    "\"subtasks\":[{\"kind\":\"agent\",\"harness\":\"plan\",\"state\":\"done\"}," +
+    "{\"kind\":\"shell\",\"state\":\"running\"}]}"
   match parse_detail(body) {
     Some(detail) => {
       assert_true(detail.running)
@@ -158,6 +165,23 @@ test "parse_detail: counters, summary, harness and subtasks" {
       assert_eq(detail.cost_usd, 0.125)
       assert_eq(detail.summary, "done")
       assert_eq(detail.harness, "plan")
+      assert_eq(
+        detail.endpoint,
+        "model: http://magpie.limes.svc.cluster.local:8080/v1 (openai)",
+      )
+      assert_true(detail.has_diagnostics)
+      assert_eq(detail.failure_header, "launch failed: Pod phase Failed")
+      assert_eq(detail.failure_containers.length(), 2)
+      assert_eq(
+        detail.failure_containers[0],
+        "agent: terminated · Error · exit 1 · agent command failed",
+      )
+      assert_eq(
+        detail.failure_containers[1],
+        "gateway: waiting · CrashLoopBackOff · back-off",
+      )
+      assert_eq(detail.failure_events.length(), 1)
+      assert_eq(detail.failure_events[0], "Warning · Failed · agent failed")
       assert_eq(detail.subtasks.length(), 2)
       assert_eq(detail.subtasks[0].kind, "agent")
       assert_eq(detail.subtasks[0].harness, "plan")
@@ -181,7 +205,12 @@ test "parse_detail: missing fields default, non-objects are None" {
       assert_eq(detail.cost_usd, 0.0)
       assert_eq(detail.summary, "")
       assert_eq(detail.harness, "")
-      // An old console that sends no subtasks array must not break the pane.
+      // An old console that sends no endpoint/diagnostics/subtasks must not break the pane.
+      assert_eq(detail.endpoint, "")
+      assert_false(detail.has_diagnostics)
+      assert_eq(detail.failure_header, "")
+      assert_eq(detail.failure_containers.length(), 0)
+      assert_eq(detail.failure_events.length(), 0)
       assert_eq(detail.subtasks.length(), 0)
     }
     None => fail("expected a detail object")

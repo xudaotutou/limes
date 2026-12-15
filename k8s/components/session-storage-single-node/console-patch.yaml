@@ -1,0 +1,49 @@
+# The console's half of the single-node storage component: a strategic-merge patch on
+# Deployment/limes-console.
+#
+# It only adds the shared mounts and the three variables, leaving replicas, selector,
+# command, the console's own state/tmp mounts and every other env var exactly as
+# deploy/console.yaml defines them. The component supplies it through kustomize's
+# `patches:` with a target, so the Deployment is merged, not replaced: a plain
+# `kubectl apply` of a partial object would clear whatever it omits.
+#
+# The data below is deliberately the same as deploy/console-k3s-console-patch.yaml (the
+# validated Kiri single-node patch) and deploy/console-k3s-single-node.yaml: both install
+# paths keep the same claim names, launcher variables and mount/subPath shape.
+# tests/deploy_tests.sh checks the data lines stay identical.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: limes-console
+  namespace: limes
+spec:
+  template:
+    spec:
+      containers:
+        - name: console
+          env:
+            # Without these two, every session Pod falls back to emptyDir and the record dies
+            # with the Pod. They are the whole point of this component.
+            - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
+            - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
+            # The spend quota's ledger; the gateway writes /audit/usage.jsonl on the shared
+            # volume, and this is where the console must look for it.
+            - { name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
+          volumeMounts:
+            # The claim is the *whole* of the session Pod's /state, so the records sit at
+            # <claim>/sessions/<id> (the Pod's LIMES_HOME is the claim, and the host writes
+            # $LIMES_HOME/sessions/<id>). The console's API reads $LIMES_HOME/sessions/<id>
+            # with LIMES_HOME=/state, so it must mount the claim's `sessions/` subdirectory at
+            # /state/sessions -- subPath, or the mount lands one level too high and the console
+            # lists "sessions/" and "ephemeral/" as if they were sessions.
+            - { name: session-records, mountPath: /state/sessions, subPath: sessions }
+            # Same shape for the ledger: the gateway writes <audit claim>/usage.jsonl and the
+            # console's LIMES_AUDIT_FILE is /state/audit/usage.jsonl.
+            - { name: usage-ledger, mountPath: /state/audit }
+      volumes:
+        - name: session-records
+          persistentVolumeClaim:
+            claimName: limes-session-records
+        - name: usage-ledger
+          persistentVolumeClaim:
+            claimName: limes-usage-ledger

@@ -1,0 +1,64 @@
+# Single-node session storage for the Kustomize K3s installs.
+#
+# Why this component exists
+#   deploy/console.yaml leaves LIMES_LAUNCHER_STATE_PVC and LIMES_LAUNCHER_AUDIT_PVC
+#   unset, so every session Pod the console launches gets emptyDir for /state and /audit:
+#   the record and the usage ledger die with the Pod, and the console cannot list the
+#   session afterwards. Both sides must mount the same storage at the same time, which
+#   needs ReadWriteMany; the k3s default local-path provisioner is ReadWriteOnce only.
+#
+# What it adds
+#   * two static hostPath PersistentVolumes with accessModes [ReadWriteMany], bound by
+#     pre-created claims (storageClassName: "" so the default provisioner is not consulted):
+#       limes-session-records  /var/lib/limes/session-records
+#       limes-usage-ledger     /var/lib/limes/usage-ledger
+#   * a strategic-merge patch on Deployment/limes-console that sets
+#     LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC and LIMES_AUDIT_FILE and mounts
+#     the claims inside the console's own /state: session-records at /state/sessions with
+#     subPath sessions, usage-ledger at /state/audit.
+#
+# Same names and shape as the validated Kiri single-node design in
+# deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two
+# install paths share the PV/PVC names and claims, so applying both never creates a second
+# incompatible scheme. Only one path needs to be applied.
+#
+# Both overlays include this component by default. Remove the `components:` entry from an
+# overlay to opt out and return session Pods to emptyDir.
+#
+# Single-node only — hostPath pins the data to ONE node
+#   On a multi-node cluster a session Pod scheduled elsewhere sees a different, empty
+#   directory and the console loses the record again. Do not use hostPath there: copy this
+#   component, replace session-storage.yaml with an RWX backend's claims (same claim names,
+#   e.g. NFS/CephFS/Longhorn RWX or a cloud ReadWriteMany StorageClass) and keep
+#   console-patch.yaml exactly as it is — the launcher variables, mount paths and
+#   `subPath: sessions` shape stay the same. k8s/README.md has the replacement recipe.
+#
+# Host directories
+#   A hostPath volume is NOT chowned by fsGroup, unlike a local-path claim: the kubelet
+#   mounts it as the node has it, and both the console and every session Pod run as uid
+#   1000. Before the first mount, run once per node:
+#     sudo install -d -o 1000 -g 1000 -m 0777 \
+#       /var/lib/limes/session-records /var/lib/limes/usage-ledger
+#   Without it the console starts and session Pods fail to write their record; the PV's
+#   DirectoryOrCreate only creates a root-owned directory when the path is missing. On the
+#   Kiri single-node channel, `kiri exec kiri-k8s install -d ...` (which
+#   scripts/kiri-session-storage.ps1 does) prepares the same directories.
+#
+# Security boundary
+#   A hostPath is not a security boundary and not a backup: a privileged or hostPID Pod on
+#   the node can read every session record. Acceptable for a local development cluster, not
+#   for a shared one (see the ADR on the console's trust model).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - session-storage.yaml
+
+patches:
+  # Adds the three environment variables, the two mounts and the two volumes to the
+  # console Deployment. A strategic-merge patch keeps every env var, mount and volume
+  # deploy/console.yaml and the overlay's own console patch already set.
+  - path: console-patch.yaml
+    target:
+      kind: Deployment
+      name: limes-console

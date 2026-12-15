@@ -1,12 +1,14 @@
 # Installing Limes with Kustomize (K3s / Magpie)
 
-A one-command install of the console control plane and the runtime image its launcher uses,
-for a K3s cluster whose model endpoint is Magpie. It replaces editing
-`deploy/console.yaml` by hand: the overlay sets the images and the model endpoint, and no
-Secret or key is ever written into a file.
+A one-command install of the console control plane, the shared session storage and the
+runtime image its launcher uses, for a single-node K3s cluster whose model endpoint is
+Magpie. It replaces editing `deploy/console.yaml` by hand: the overlays set the images, the
+model endpoint and the session-storage wiring, and no Secret or key is ever written into a
+file. The storage component is single-node only; a multi-node cluster must replace its two
+hostPath volumes with an RWX backend (see [Session storage](#session-storage-single-node-hostpath)).
 
 ```sh
-# after the Namespace and the two Secrets below exist:
+# after the host directories, Namespace and the two Secrets below exist:
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
@@ -20,6 +22,8 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 | [`deploy/kustomization.yaml`](../deploy/kustomization.yaml) | the base: `deploy/kubernetes.yaml` (minimal session Pod) and `deploy/console.yaml` (control plane), referenced, not copied. `kubectl apply -k deploy` applies both as-is; a manual `kubectl apply -f` keeps working. |
 | [`k8s/overlays/magpie-in-cluster/`](overlays/magpie-in-cluster/kustomization.yaml) | the install when Magpie is a Service in this cluster: endpoint = Service DNS. |
 | [`k8s/overlays/magpie-external/`](overlays/magpie-external/kustomization.yaml) | the install when Magpie is outside the cluster: endpoint = public HTTPS URL (a placeholder to edit), plus the egress notes. |
+| [`k8s/components/session-storage-single-node/`](components/session-storage-single-node/kustomization.yaml) | the storage component both overlays include: the two hostPath PVs/PVCs and the console Deployment patch that make session records and the usage ledger persist. Single-node only. |
+| [`deploy/console-k3s-single-node.yaml`](../deploy/console-k3s-single-node.yaml), [`deploy/console-k3s-console-patch.yaml`](../deploy/console-k3s-console-patch.yaml), [`scripts/kiri-session-storage.ps1`](../scripts/kiri-session-storage.ps1) | the equivalent validated design for the Kiri single-node channel, with the same claim names and shape; apply one path, not both. |
 
 ```sh
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster   # Magpie is a Service here
@@ -31,16 +35,26 @@ outside the kustomization directory (`LoadRestrictionsRootOnly`), so a base in a
 subdirectory could not reference the two canonical manifests without copying them; and
 loading `deploy/` as a resource from a kustomization *inside* `deploy/` is rejected as a
 cycle. Keeping the base at `deploy/` and the overlays in `k8s/` is what makes plain
-`kubectl apply -k` work with one copy of each manifest.
+`kubectl apply -k` work with one copy of each manifest. The storage component in
+`k8s/components/` is loaded the same way: its own files live inside its directory, and
+kustomize's component loader accepts it under the default root-only load restriction.
 
-## Before the apply: the Namespace and the two Secrets
+## Before the apply: host directories, Namespace and the two Secrets
 
-The console and the session Pods need two credentials, and neither is part of any
-kustomization here (there is no `Secret` object and no `secretGenerator` in `deploy/` or
-`k8s/`, so re-applying can never overwrite a real token or key). Create them first, in this
-order:
+The console and the session Pods share two host directories through the storage component.
+A hostPath volume is not chowned by `fsGroup` the way a local-path claim is, so the
+directories must already exist and be writable by uid 1000 on the (single) node. Then create
+the Namespace and the two credentials. Neither credential is part of any kustomization here
+(there is no `Secret` object and no `secretGenerator` in `deploy/` or `k8s/`, so re-applying
+can never overwrite a real token or key). Do it in this order:
 
 ```sh
+# 0. the two host directories the hostPath PVs name, on the node (single-node clusters).
+#    On a Kiri node use: kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777 ...
+#    or run: pwsh scripts/kiri-session-storage.ps1
+sudo install -d -o 1000 -g 1000 -m 0777 \
+  /var/lib/limes/session-records /var/lib/limes/usage-ledger
+
 # 1. the namespace the console and the install use
 kubectl --context <context> create namespace limes        # ignore AlreadyExists on a re-run
 
@@ -56,10 +70,63 @@ kubectl --context <context> -n limes create secret generic limes-credentials \
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
-A missing Secret does not fail this command: it leaves the console Pod in
-`CreateContainerConfigError` (or a session Pod in the same state), which is why the order
-matters. `limes-credentials` is only referenced — the console hands the Secret *name* to
-each session Pod's gateway, it never reads the key.
+A missing host directory does not stop the console from starting (its own `/state` is the
+`limes-console-state` claim), but session Pods then fail to write their record and ledger —
+see [Session storage](#session-storage-single-node-hostpath). A missing Secret does not fail
+this command either: it leaves the console Pod in `CreateContainerConfigError` (or a session
+Pod in the same state), which is why the order matters. `limes-credentials` is only
+referenced — the console hands the Secret *name* to each session Pod's gateway, it never
+reads the key.
+
+## Session storage (single-node hostPath)
+
+`deploy/console.yaml` leaves `LIMES_LAUNCHER_STATE_PVC` and `LIMES_LAUNCHER_AUDIT_PVC`
+unset, so a console-launched session Pod gets `emptyDir` for `/state` and `/audit`: the
+record and the usage ledger die with the Pod, and `GET /api/sessions` cannot show the session
+afterwards. Both sides must mount the same ReadWriteMany storage, while the k3s default
+`local-path` provisioner is ReadWriteOnce. Both overlays therefore include
+`k8s/components/session-storage-single-node` by default:
+
+| object | what it is |
+|---|---|
+| PV/PVC `limes-session-records` | static `hostPath` `/var/lib/limes/session-records`, `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`; the claim is bound to the PV by `volumeName` |
+| PV/PVC `limes-usage-ledger` | static `hostPath` `/var/lib/limes/usage-ledger`, same shape, for the gateway's `usage.jsonl` |
+| console Deployment patch | `LIMES_LAUNCHER_STATE_PVC=limes-session-records`, `LIMES_LAUNCHER_AUDIT_PVC=limes-usage-ledger`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`; mounts `session-records` at `/state/sessions` with `subPath: sessions` and `usage-ledger` at `/state/audit` |
+
+Why `subPath: sessions`: a session Pod mounts the claim as its whole `/state` and writes
+`<claim>/sessions/<id>`; the console reads `$LIMES_HOME/sessions/<id>` with
+`LIMES_HOME=/state`. Mounting the claim root at `/state/sessions` would expose `sessions/`
+and `ephemeral/` as if they were sessions. The ledger has the same shape: the gateway writes
+`<claim>/usage.jsonl`, read at `/state/audit/usage.jsonl`.
+
+The two claim names, host paths and shape are the same as the validated Kiri single-node
+design (`deploy/console-k3s-single-node.yaml`, `deploy/console-k3s-console-patch.yaml`, and
+`scripts/kiri-session-storage.ps1`; see [the Kiri channel](../docs/kiri-console-deploy.md)).
+Both install paths can share the claims; apply one path, not both. To opt out and return
+session Pods to `emptyDir`, remove the `components:` entry from the overlay.
+
+**Single-node only.** `hostPath` pins both directories to one node. On a multi-node cluster a
+session Pod scheduled on another node sees a different, empty directory and the console loses
+the record again. Do not use this component there. Replace the two PVs/PVCs with a
+ReadWriteMany backend (NFS, CephFS, Longhorn RWX, EFS/azurefile, or a cloud RWX
+`StorageClass`): copy `session-storage.yaml` and swap in the backend's PV/PVC definitions
+with the same names `limes-session-records` and `limes-usage-ledger` (or use PVCs with your
+RWX `StorageClass` and no static hostPath PV), keep `console-patch.yaml` unchanged, and point
+the overlay's `components:` entry at your copy. The launcher variables, mount paths and
+`subPath: sessions` shape stay the same.
+
+**Host directories.** A hostPath is mounted exactly as the node has it — `fsGroup` is ignored
+— and both writers run as uid 1000. Create the directories `1000:1000` mode `0777` first (the
+`install -d` command above; on Kiri, `kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777
+...` or `pwsh scripts/kiri-session-storage.ps1`, which also asserts the mode). Without that
+step the console starts but every session fails to write its record and ledger: the PV's
+`DirectoryOrCreate` only creates a root-owned directory when the path is missing, which uid
+1000 cannot write.
+
+**Not a security boundary or a backup.** A privileged or hostPID Pod on the node can read
+every session record under `/var/lib/limes/`, and nothing backs those directories up. That
+is acceptable for a local development cluster, not for a shared one. A `hostPath` PV is not a
+backup either: copy or snapshot the two directories if the records matter.
 
 ## In-cluster Magpie vs outside
 
@@ -95,7 +162,8 @@ workstation.
 
 ## Changing the install
 
-Everything an operator edits is in the overlay's `kustomization.yaml`:
+Everything an operator edits is in the overlay's `kustomization.yaml` (plus the storage
+component for a multi-node RWX swap):
 
 - **Images.** The `images:` block pins `ghcr.io/xudaotutou/limes:edge` (runtime) and
   `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.17.0` or
@@ -105,6 +173,13 @@ Everything an operator edits is in the overlay's `kustomization.yaml`:
   env value). Both overlays set it; change them together.
 - **Model endpoint.** `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` in the same
   patch, as above.
+- **Session storage.** Both overlays include
+  `../../components/session-storage-single-node`. Remove that `components:` entry to return
+  session Pods to `emptyDir`; on a multi-node cluster replace the component's PV/PVC
+  definitions with an RWX backend as described in
+  [Session storage](#session-storage-single-node-hostpath). The namespace move below also
+  moves the two PVCs, because kustomize's namespace transformer rewrites namespaced objects
+  (the PVs are cluster-scoped and keep their names).
 - **Namespace.** The base installs into `limes`. Kustomize can move namespaced objects but
   does not rename a cluster-scoped `Namespace` object, so a different name is two steps. Create
   `k8s/overlays/my-namespace/kustomization.yaml`:
@@ -136,14 +211,20 @@ Everything an operator edits is in the overlay's `kustomization.yaml`:
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
 `PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `launches.jsonl`, the
-console audit log and disposable workspace copies), `Deployment/limes-console` (one replica,
-`ClusterIP` `Service` on port 18991).
+console audit log and disposable workspace copies), the two storage objects
+`PersistentVolume`/`PersistentVolumeClaim` `limes-session-records` and
+`limes-usage-ledger` (static hostPath, `ReadWriteMany`, `storageClassName: ""`, reclaim
+`Retain`; the PVs are cluster-scoped and the claims are bound by `volumeName`), and
+`Deployment/limes-console` (one replica, `ClusterIP` `Service` on port 18991). The console
+Deployment gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC` and
+`LIMES_AUDIT_FILE`, and mounts the two claims inside `/state` as described in
+[Session storage](#session-storage-single-node-hostpath). That storage is single-node only.
 
-Not installed: the two Secrets (created above), and the **one-off session Pod**
-`deploy/kubernetes.yaml` describes. The base carries it on purpose — `kubectl apply -k deploy`
-is a way to run exactly one task — and the overlays delete it with a `$patch: delete` so an
-install never starts (and bills) a sample session. The console starts sessions instead, one
-Pod per `POST /api/sessions`.
+Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
+session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
+`kubectl apply -k deploy` is a way to run exactly one task — and the overlays delete it with
+a `$patch: delete` so an install never starts (and bills) a sample session. The console
+starts sessions instead, one Pod per `POST /api/sessions`.
 
 `Deployment/limes-console` is the only way in: the Service is `ClusterIP` and the console has
 no TLS. Port-forward for a one-off, or terminate TLS in your proxy in front of it:
@@ -165,17 +246,31 @@ kubectl --context <context> logs -f limes-session -c agent
 
 ## Upgrades and removal
 
-Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image,
-the PVC (and therefore `launches.jsonl`) is kept, and the Secrets are untouched because no
+Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
+the console patch is re-merged, the PVCs (and therefore `launches.jsonl` in
+`limes-console-state`, plus the shared session records and usage ledger) are kept, the PVs
+and their host directories are untouched, and the Secrets are untouched because no
 kustomization defines them. Session Pods already launched keep running.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
 ```
 
-removes everything the overlay installed **including the PVC and the `limes` Namespace**:
-`launches.jsonl`, the console audit log and the disposable workspaces go with it, and every
-session Pod in the namespace is deleted. Copy `/state` out first if the record matters.
+deletes the Namespace (so every session Pod in it is gone) together with the console
+Deployment, Service and RBAC, all three PVCs, and the two cluster-scoped
+`PersistentVolume` objects; the PVs can stay pending until their claims are released. The
+PVs use reclaim policy `Retain`, and Kubernetes never deletes a `hostPath` directory:
+**the session records and usage ledger under `/var/lib/limes/session-records` and
+`/var/lib/limes/usage-ledger` survive on the node**, so a later apply recreates the same
+PV/PVC names and picks up the existing data. The console's own `launches.jsonl`, console
+audit log and disposable workspaces live on `limes-console-state`, whose claim does go with
+the namespace: copy `/state` out first if that record matters. To delete the shared records
+too, remove the host directories on the node by hand (`sudo rm -rf
+/var/lib/limes/session-records /var/lib/limes/usage-ledger`, or `kiri exec ...` on Kiri).
+
+`hostPath` is not a security boundary and not a backup: a privileged or hostPID Pod on the
+node can read every session record, and nothing backs those directories up. Copy or snapshot
+them if the records matter (see [Session storage](#session-storage-single-node-hostpath)).
 
 ## Checking it here
 
@@ -184,10 +279,18 @@ The overlays are plain kustomize and build without a cluster:
 ```sh
 kubectl kustomize k8s/overlays/magpie-in-cluster >/dev/null
 kubectl kustomize k8s/overlays/magpie-external   >/dev/null
+# no kubectl? the standalone CLI with the same default load restriction:
+kustomize build --load-restrictor=LoadRestrictionsRootOnly k8s/overlays/magpie-in-cluster >/dev/null
 ```
 
 `sh tests/deploy_tests.sh` keeps this tree wired to the manifests offline (images, endpoint
-env, base references, no Secret objects), and `docs/deploy.md` has the wider Kubernetes
-story. Nothing in this repository has been applied to a real K3s cluster from this
-environment: the YAML is build-validated only, so verify the DNS name, the token Secret and
-Magpie's reachability on your cluster.
+env, base references, the storage PV/PVC names and console env/mounts, single-node caveats,
+no Secret objects), and renders both overlays with `kubectl kustomize` or `kustomize build`
+when one is installed to assert the PV/PVC objects and the merged console Deployment (all
+original env vars plus the new ones, the mounts and the volumes; no Secret, no session Pod).
+When neither tool is on `PATH` it prints a stable skip line for each of those kustomize
+checks, so the check count does not depend on the machine. `docs/deploy.md` has the wider
+Kubernetes story. The hostPath storage design is the one validated on the Kiri single-node
+channel; these Kustomize overlays have not been applied to a real K3s cluster from this
+environment, so verify the DNS name, the token Secret, the host directories and Magpie's
+reachability on your cluster.

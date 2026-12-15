@@ -203,21 +203,26 @@ globalThis.fetch = async (url, init = {}) => {
   const detailMatch = u.match(/^\/api\/sessions\/([^/]+)$/);
   if (detailMatch && method === "GET") {
     const id = decodeURIComponent(detailMatch[1]);
-    return respond(200, {
+    const detail = {
       session: id,
-      task: id === "bench" ? "benchmark it" : "tidy the build",
-      status: id === "bench" ? "done" : "running",
-      turns: id === "bench" ? 7 : 3,
+      task: id === "bench" ? "benchmark it" : id === "failed" ? "tidy the failed build" : "tidy the build",
+      status: id === "bench" ? "done" : id === "failed" ? "failed" : "running",
+      turns: id === "bench" ? 7 : id === "failed" ? 0 : 3,
       in_tokens: 100,
       out_tokens: 20,
       cached_tokens: 7,
-      cost_usd: id === "bench" ? 0.5 : 0.25,
+      cost_usd: id === "bench" ? 0.5 : id === "failed" ? 0 : 0.25,
       started: "epoch:200",
       finished: id === "bench" ? "epoch:300" : null,
-      summary: id === "bench" ? "all clean" : "still going",
-      running: id !== "bench",
-      harness: "minimal",
+      summary: id === "bench" ? "all clean" : id === "failed" ? null : "still going",
+      running: id !== "bench" && id !== "failed",
+      harness: id === "failed" ? null : "minimal",
       component_sha256: "abc123",
+      // The gateway upstream recorded at launch, as crates/console/src/api.rs sends it.
+      model_endpoint: {
+        api_base: "http://magpie.limes.svc.cluster.local:8080/v1",
+        api_style: "openai",
+      },
       subtasks:
         id === "bench"
           ? [
@@ -225,7 +230,34 @@ globalThis.fetch = async (url, init = {}) => {
               { id: 2, kind: "shell", harness: null, at: "log/tasks/2.out", state: "done" },
             ]
           : [],
-    });
+    };
+    if (id === "failed") {
+      // A failed Pod's bounded kubelet/API-server evidence: phase, both containers, events.
+      detail.diagnostics = {
+        phase: "Failed",
+        exit_code: null,
+        containers: [
+          {
+            name: "agent",
+            state: "terminated",
+            reason: "Error",
+            exit_code: 1,
+            message: "agent command failed",
+          },
+          {
+            name: "gateway",
+            state: "waiting",
+            reason: "CrashLoopBackOff",
+            exit_code: null,
+            message: "back-off restarting failed container",
+          },
+        ],
+        events: [
+          { type: "Warning", reason: "Failed", message: "agent container exited with error" },
+        ],
+      };
+    }
+    return respond(200, detail);
   }
   const match = u.match(/^\/api\/sessions\/([^/]+)\/(events|messages|stop)(\?since=(-?\d+))?$/);
   if (match) {
@@ -531,6 +563,11 @@ assert(
   $(".pane .meta")?.textContent,
 );
 assert($(".pane .summary")?.textContent === "all clean", "detail: the model's summary is shown", $(".pane .summary")?.textContent);
+assert(
+  $(".pane .endpoint")?.textContent === "model: http://magpie.limes.svc.cluster.local:8080/v1 (openai)",
+  "detail: the effective model endpoint recorded at launch is shown",
+  $(".pane .endpoint")?.textContent,
+);
 
 // 4. The timeline polls by absolute seq instead of re-reading everything.
 await wait(1700);
@@ -1004,6 +1041,65 @@ assert(
 );
 assert(sessionIds().includes("bench"), "delete 501: the row stays in the list", sessionIds().join(","));
 deleteStatus = 200;
+
+// 12c. A failed launch with no meta.json is visible and selectable: the page shows the
+//      recorded model endpoint and the bounded kubelet/API-server evidence, and it never
+//      retries or restarts the session on its own.
+sessionList = originalSessions.concat([
+  { session: "failed", status: "failed", turns: 0, cost_usd: 0, task: "tidy the failed build" },
+]);
+click($("#disconnect"));
+await wait();
+await connectWithToken();
+const failedMark = calls.length;
+click($$("#sessions li.session").find((row) => row.querySelector(".id")?.textContent === "failed"));
+await wait(120);
+const failedRow = $$("#sessions li.session").find(
+  (row) => row.querySelector(".id")?.textContent === "failed",
+);
+assert(
+  failedRow?.classList.contains("selected") && failedRow?.querySelector(".status")?.textContent.trim() === "failed",
+  "failed launch: the row is selectable and says failed",
+  failedRow?.textContent,
+);
+assert($(".pane h2")?.textContent === "failed", "failed launch: the detail pane opens", $(".pane h2")?.textContent);
+assert(
+  $(".pane .endpoint")?.textContent === "model: http://magpie.limes.svc.cluster.local:8080/v1 (openai)",
+  "failed launch: the endpoint recorded for the launch is shown",
+  $(".pane .endpoint")?.textContent,
+);
+assert(
+  $(".pane .failure .failure-head")?.textContent === "launch failed: Pod phase Failed",
+  "failed launch: the failure block names the Pod phase",
+  $(".pane .failure .failure-head")?.textContent,
+);
+const containerLines = $$(".pane .failure .diagnostics-containers li").map((row) => row.textContent);
+assert(
+  containerLines.length === 2 &&
+    containerLines[0] === "agent: terminated · Error · exit 1 · agent command failed" &&
+    containerLines[1] === "gateway: waiting · CrashLoopBackOff · back-off restarting failed container",
+  "failed launch: each container's state, reason, exit code and message is shown",
+  JSON.stringify(containerLines),
+);
+const eventLines = $$(".pane .failure .diagnostics-events li").map((row) => row.textContent);
+assert(
+  eventLines.length === 1 && eventLines[0] === "Warning · Failed · agent container exited with error",
+  "failed launch: the recent Pod event is shown",
+  JSON.stringify(eventLines),
+);
+const failedRequests = calls
+  .slice(failedMark)
+  .filter((call) => call.method === "POST" || call.method === "DELETE");
+assert(
+  failedRequests.length === 0,
+  "failed launch: showing it does not retry or restart anything",
+  "requests=" + failedRequests.map((call) => call.method + " " + call.url).join(" | "),
+);
+// Back to the two-session list the rest of the page-level assertions expect.
+sessionList = originalSessions.slice();
+click($("#disconnect"));
+await wait();
+await connectWithToken();
 
 // 13. A 401 sends the page back to the token form and drops the stale token.
 unauthorized = true;

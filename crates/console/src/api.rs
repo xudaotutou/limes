@@ -14,6 +14,13 @@
 //! anything from it — status comes from the host's lock, spend is the gateway's ledger.
 //! That is why the `/sessions` list reports what the files claim and the README says so.
 //!
+//! Two read additions are still console evidence, never model-writable content: a session
+//! this console launched whose host has not written `meta.json` yet is listed from its
+//! `launches.jsonl` record (so a starting or failed Pod is visible and selectable), and a
+//! failed launch's `diagnostics` come from the launcher reading the guarded Pod's `status`
+//! and a bounded event query. The launch record also carries the `model_endpoint` the
+//! deployment configured for that launch, with no key or Secret reference in it.
+//!
 //! ## Who may see what (P2-4)
 //!
 //! Every handler that takes a session id resolves **ownership** before it reads anything:
@@ -44,7 +51,7 @@
 //! names (containers or a Pod) are rebuilt from the validated id and the recorded backend,
 //! never read out of that file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -60,7 +67,10 @@ use crate::auth::Identity;
 use crate::config::{LauncherBackend, LAUNCHER_VAR};
 use crate::console_audit::{ACTION_LAUNCH, ACTION_MESSAGE, ACTION_STOP};
 use crate::ids::validate_session_id;
-use crate::launcher::{self, SessionHandle, SessionSpec, NOOP_REFUSAL};
+use crate::launcher::{
+    self, ModelEndpoint, SessionDiagnostics, SessionHandle, SessionSpec, SessionStatus,
+    NOOP_REFUSAL,
+};
 use crate::retention;
 use crate::{console_audit, quota, AppState};
 
@@ -93,6 +103,14 @@ pub struct SessionRow {
 
 /// `GET /api/sessions` — every session the caller may see, newest first.
 ///
+/// The rows are the sessions that have a `meta.json` (`limes_session::Session::list`) plus —
+/// for a session this console launched whose host has not written `meta.json` yet — its
+/// launch record from `launches.jsonl`. A launch that is still starting or whose Pod failed
+/// before the host could write its record therefore stays visible and selectable, with `task`
+/// from the launch record, zero counters and a launcher-derived `status` (`launching`,
+/// `failed`, `exited`, `unknown`). Ownership is the same launch-record owner rule; another
+/// user's launch is still invisible.
+///
 /// An unreadable sessions root is an empty array, not an error: a fresh install has nothing
 /// there yet. An unreadable launch record is treated as "no records", so a non-administrator
 /// sees nothing (fail closed) and an administrator sees the sessions with `owner: null`.
@@ -101,25 +119,83 @@ pub async fn list_sessions(
     Extension(identity): Extension<Identity>,
 ) -> Json<Vec<SessionRow>> {
     let records = launch_records(&state);
-    let rows = Session::list(&state.config.home)
-        .into_iter()
-        .filter_map(|info| {
-            let id = info.id().to_string();
-            let owner = record_owner(&records, &id);
-            if !may_see(&identity, owner.as_deref()) {
-                return None;
-            }
-            Some(SessionRow {
+    let mut listed = HashSet::new();
+    let mut rows: Vec<(u64, SessionRow)> = Vec::new();
+    for info in Session::list(&state.config.home) {
+        let id = info.id().to_string();
+        // Remember every meta session, visible or not, so its launch record is not emitted a
+        // second time as a launch-only row.
+        listed.insert(id.clone());
+        let owner = record_owner(&records, &id);
+        if !may_see(&identity, owner.as_deref()) {
+            continue;
+        }
+        rows.push((
+            started_sort_seconds(&info.meta.started),
+            SessionRow {
                 session: id,
                 status: info.meta.status.clone(),
                 turns: info.meta.turns,
                 cost_usd: info.meta.cost_usd,
                 task: info.meta.task.clone(),
                 owner,
-            })
+            },
+        ));
+    }
+
+    // Launch records whose session has no meta.json yet. A record can exist without any local
+    // session directory (a Kubernetes Pod has its state in the Pod, not on this host), so the
+    // record — not a directory — is what makes the launch visible. A tampered record with a
+    // non-id session string is skipped rather than shown or turned into a handle.
+    let mut extra: Vec<&launcher::LaunchRecord> = records
+        .values()
+        .filter(|record| {
+            !listed.contains(&record.session)
+                && validate_session_id(&record.session).is_ok()
+                && may_see(&identity, record.owner.as_deref())
         })
         .collect();
-    Json(rows)
+    if extra.is_empty() {
+        // Keep the session crate's exact ordering when there is nothing to merge.
+        return Json(rows.into_iter().map(|(_, row)| row).collect());
+    }
+    extra.sort_by(|left, right| {
+        right
+            .ts
+            .cmp(&left.ts)
+            .then_with(|| left.session.cmp(&right.session))
+    });
+    for record in extra {
+        let (status, _diagnostics) = launched_view(&state, record).await;
+        rows.push((
+            record.ts,
+            SessionRow {
+                session: record.session.clone(),
+                status,
+                turns: 0,
+                cost_usd: 0.0,
+                task: record.task.clone(),
+                owner: record.owner.clone(),
+            },
+        ));
+    }
+    // Merge launch-only rows with the meta sessions by their recorded start time, newest
+    // first; ties fall back to the id so two consoles cannot disagree on the order.
+    rows.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| left.1.session.cmp(&right.1.session))
+    });
+    Json(rows.into_iter().map(|(_, row)| row).collect())
+}
+
+/// The numeric start time encoded in a session's `started` field (`epoch:<secs>`), or 0.
+fn started_sort_seconds(started: &str) -> u64 {
+    started
+        .strip_prefix("epoch:")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 /// `GET /api/sessions/{id}` — `meta.json` plus the summary the model wrote, and whether the
@@ -150,6 +226,20 @@ pub struct SessionDetail {
     /// The background tasks the session started, including which loop approached each
     /// delegated subtask. `shell` tasks carry `harness: null`.
     pub subtasks: Vec<TaskView>,
+    /// The gateway upstream the deployment configured for this console-launched session, as
+    /// recorded in its launch record: `api_base` / `api_style` are the launcher's
+    /// `LIMES_LAUNCHER_API_BASE` / `_API_STYLE` at launch time, with any URL userinfo redacted
+    /// and never a provider key. Omitted for a session this console did not launch and for a
+    /// record written before the field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_endpoint: Option<ModelEndpoint>,
+    /// Best-effort failure evidence from the launcher: the Pod phase, the `agent`/`gateway`
+    /// container states and at most the newest 10 Pod events for a Kubernetes launch, or a
+    /// local container's non-zero exit code. Omitted while the backend sees no failure, when
+    /// the Pod is gone or foreign, or when `kubectl` cannot answer. Never derived from
+    /// model-writable files and never a copy of the Pod spec/env.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<SessionDiagnostics>,
 }
 
 /// One task as the session's append-only ledger records it.
@@ -164,13 +254,64 @@ pub struct TaskView {
 }
 
 /// `GET /api/sessions/{id}`.
+///
+/// A session with a `meta.json` answers as before plus its launch-record `model_endpoint` and,
+/// for a failed launch, the launcher's `diagnostics`. A console-launched session whose host has
+/// not written `meta.json` yet (e.g. a Pod that failed before the runtime started) still
+/// answers with the launch record's task, zero counters, a launcher-derived status and the same
+/// diagnostics; it is not a 404. Unknown and invisible ids keep the indistinguishable 404.
 pub async fn session_detail(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Extension(identity): Extension<Identity>,
 ) -> Result<Json<SessionDetail>, ApiError> {
-    let (session, _dir, owner) = open_session_for(&state, &identity, &id)?;
-    let meta = session.meta();
+    let (session, record) = resolve_visible_session(&state, &identity, &id)?;
+    let owner = record.as_ref().and_then(|record| record.owner.clone());
+    let model_endpoint = record
+        .as_ref()
+        .and_then(|record| record.model_endpoint.clone());
+    let meta = session.as_ref().map(Session::meta);
+    let launch_only = meta.as_ref().map_or(true, |meta| meta.session.is_empty());
+
+    // No meta.json yet, but the console's own launch record proves it started this session:
+    // show it from the record and ask the launcher what happened to the Pod/containers.
+    if launch_only {
+        if let Some(record) = record {
+            let (status, diagnostics) = launched_view(&state, &record).await;
+            let running = session.as_ref().map(Session::is_running).unwrap_or(false);
+            let subtasks = session.as_ref().map(task_views).unwrap_or_default();
+            return Ok(Json(SessionDetail {
+                session: id,
+                task: record.task,
+                status,
+                turns: 0,
+                in_tokens: 0,
+                out_tokens: 0,
+                cached_tokens: 0,
+                cost_usd: 0.0,
+                // The launch record is the only recorded start time when there is no meta.
+                started: format!("epoch:{}", record.ts),
+                finished: None,
+                summary: None,
+                running,
+                owner,
+                harness: None,
+                component_sha256: None,
+                subtasks,
+                model_endpoint,
+                diagnostics,
+            }));
+        }
+    }
+
+    // A directory with no meta.json and no launch record keeps the old default-meta answer;
+    // resolve_visible_session only gets here with a session directory.
+    let session = session.expect("a visible session without a launch record has a directory");
+    let meta = meta.unwrap_or_default();
+    let diagnostics = match record.as_ref() {
+        Some(record) => record_diagnostics(&state, record).await,
+        None => None,
+    };
     Ok(Json(SessionDetail {
         // The directory name is what the URL addressed; `meta.session` should agree, but a
         // half-written or older meta.json must not silently change the answer's identity.
@@ -189,19 +330,26 @@ pub async fn session_detail(
         owner,
         harness: meta.harness,
         component_sha256: meta.component_sha256,
-        subtasks: session
-            .tasks()
-            .into_iter()
-            .map(|task| TaskView {
-                id: task.id,
-                kind: task.kind,
-                harness: task.harness,
-                at: task.at,
-                state: task.state,
-                output: task.output,
-            })
-            .collect(),
+        subtasks: task_views(&session),
+        model_endpoint,
+        diagnostics,
     }))
+}
+
+/// The API view of a session's append-only task ledger.
+fn task_views(session: &Session) -> Vec<TaskView> {
+    session
+        .tasks()
+        .into_iter()
+        .map(|task| TaskView {
+            id: task.id,
+            kind: task.kind,
+            harness: task.harness,
+            at: task.at,
+            state: task.state,
+            output: task.output,
+        })
+        .collect()
 }
 
 /// The body of `POST /api/sessions`.
@@ -456,6 +604,76 @@ fn ensure_visible(
         return Err(ApiError::not_found(format!("no session with id {id:?}")));
     }
     Ok(owner)
+}
+
+/// Resolve a visible session that may be a launch-only record without a local directory.
+///
+/// Returns the open session when `<home>/sessions/<id>` exists, and the launch record when
+/// this console started it. A Kubernetes session's state lives in its Pod, so its session
+/// directory may not exist locally until/unless the host wrote `meta.json`; the launch record
+/// is then the only local proof the session exists. Ownership is checked first and an
+/// invisible id gets the same 404 as a nonexistent one.
+fn resolve_visible_session(
+    state: &AppState,
+    identity: &Identity,
+    id: &str,
+) -> Result<(Option<Session>, Option<launcher::LaunchRecord>), ApiError> {
+    validate_session_id(id).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let records = launch_records(state);
+    let record = records.get(id).cloned();
+    let owner = record.as_ref().and_then(|record| record.owner.clone());
+    if !may_see(identity, owner.as_deref()) {
+        return Err(ApiError::not_found(format!("no session with id {id:?}")));
+    }
+    let dir = state.config.home.join("sessions").join(id);
+    if dir.is_dir() {
+        let (session, _dir) = open_session(state, id)?;
+        return Ok((Some(session), record));
+    }
+    if record.is_some() {
+        return Ok((None, record));
+    }
+    Err(ApiError::not_found(format!("no session with id {id:?}")))
+}
+
+/// The launcher-derived status and failure diagnostics for a launch-only row.
+///
+/// `status` is consulted for a session the backend still reports running or exited; a failure
+/// the backend's `diagnose` sees (including a Pod that is still `Pending` but whose container
+/// is in `CrashLoopBackOff`) wins and is reported as `failed`. A backend that cannot answer
+/// yields `unknown`: the row stays visible and the detail endpoint does not 500.
+async fn launched_view(
+    state: &AppState,
+    record: &launcher::LaunchRecord,
+) -> (String, Option<SessionDiagnostics>) {
+    let Ok(handle) = launcher::handle_for_backend(&record.session, &record.backend) else {
+        return ("unknown".to_string(), None);
+    };
+    let diagnostics = state.launcher.diagnose(&handle).await.ok().flatten();
+    if diagnostics.is_some() {
+        return ("failed".to_string(), diagnostics);
+    }
+    let status = state
+        .launcher
+        .status(&handle)
+        .await
+        .unwrap_or(SessionStatus::Unknown);
+    let label = match status {
+        SessionStatus::Running => "launching",
+        SessionStatus::Exited { code: 0 } => "exited",
+        SessionStatus::Exited { .. } => "failed",
+        SessionStatus::Unknown => "unknown",
+    };
+    (label.to_string(), None)
+}
+
+/// Best-effort failure diagnostics for a session that has a launch record.
+async fn record_diagnostics(
+    state: &AppState,
+    record: &launcher::LaunchRecord,
+) -> Option<SessionDiagnostics> {
+    let handle = launcher::handle_for_backend(&record.session, &record.backend).ok()?;
+    state.launcher.diagnose(&handle).await.ok().flatten()
 }
 
 /// Resolve the URL id to an open session, validating it before any filesystem call.
@@ -751,14 +969,18 @@ pub async fn session_events(
             ApiError::bad_request(format!("since must be a non-negative integer, got {raw:?}"))
         })?),
     };
-    let (session, _dir, _owner) = open_session_for(&state, &identity, &id)?;
-    Ok(Json(
-        session
+    let (session, _record) = resolve_visible_session(&state, &identity, &id)?;
+    // A launch-only session (e.g. a Kubernetes Pod with no local state directory yet) has no
+    // local transcript to page; an empty timeline is the honest answer, not a 404.
+    let events: Vec<EventRow> = match session {
+        Some(session) => session
             .timeline(since)
             .into_iter()
             .map(EventRow::from)
             .collect(),
-    ))
+        None => Vec::new(),
+    };
+    Ok(Json(events))
 }
 
 /// The body of `POST /api/sessions/{id}/messages`.

@@ -18,14 +18,16 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{delete, post, post_json, Fixture, TestServer, TOKEN};
-use limes_console::config::{Config, LauncherBackend, LauncherSettings};
+use common::{
+    base_config, delete, get, post, post_json, request_with_headers, Fixture, TestServer, TOKEN,
+};
+use limes_console::config::{AuthSettings, Config, LauncherBackend, LauncherSettings};
 use limes_console::ids::validate_session_id;
 use limes_console::launcher::{
-    from_config, handle_for_backend, handle_for_session, pod_name, read_launch,
-    session_label_value, K8sLauncher, Launcher, LocalLauncher, SessionStatus, AGENT_ENTRYPOINT,
-    APP_NAME_LABEL, BACKEND_K8S, GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE,
-    MANAGED_BY_LABEL, SESSION_LABEL,
+    append_launch, from_config, handle_for_backend, handle_for_session, pod_name, read_launch,
+    session_label_value, K8sLauncher, LaunchRecord, Launcher, LocalLauncher, ModelEndpoint,
+    SessionStatus, AGENT_ENTRYPOINT, APP_NAME_LABEL, BACKEND_K8S, DIAGNOSTIC_EVENTS_LIMIT,
+    GATEWAY_CONTAINER, KEY_SECRET_FIELD, LAUNCHES_FILE, MANAGED_BY_LABEL, SESSION_LABEL,
 };
 use serde_json::{json, Value};
 
@@ -857,6 +859,19 @@ case "$sub" in
       printf 'Error from server (Forbidden): pods is forbidden\n' >&2
       exit 1
     fi
+    is_events=0
+    for arg in "$@"; do
+      case "$arg" in events) is_events=1 ;; esac
+    done
+    if [ "$is_events" = 1 ]; then
+      if [ -f "$state/events-fails" ]; then
+        printf 'Error from server (Forbidden): events is forbidden\n' >&2
+        exit 1
+      fi
+      if [ -f "$state/events.json" ]; then cat "$state/events.json"; exit 0; fi
+      printf '{{"items":[]}}\n'
+      exit 0
+    fi
     if [ -f "$state/pod.json" ]; then cat "$state/pod.json"; exit 0; fi
     printf 'Error from server (NotFound): pods "limes-x" not found\n' >&2
     exit 1 ;;
@@ -1012,8 +1027,24 @@ esac
         let _ = std::fs::remove_file(self.state.join("pod.json"));
     }
 
+    /// Replace the Pod object wholesale, for status/container-state cases `write_pod`'s
+    /// phase + single-exit-code shorthand cannot express.
+    fn write_pod_json(&self, pod: &Value) {
+        std::fs::write(self.state.join("pod.json"), pod.to_string()).expect("write the fake Pod");
+    }
+
+    /// Answer `kubectl get events -o json` with this event list.
+    fn write_events(&self, events: &Value) {
+        std::fs::write(self.state.join("events.json"), events.to_string())
+            .expect("write the fake events");
+    }
+
     fn set_flag(&self, name: &str) {
         std::fs::write(self.state.join(name), "").expect("write a marker");
+    }
+
+    fn clear_flag(&self, name: &str) {
+        let _ = std::fs::remove_file(self.state.join(name));
     }
 }
 
@@ -1108,6 +1139,72 @@ fn assert_container_hardened(container: &Value) {
         json!("RuntimeDefault"),
         "{container}"
     );
+}
+
+/// A Pod object carrying this console's three ownership labels, for diagnostic tests.
+fn managed_pod(session: &str, status: Value) -> Value {
+    let name = pod_name(session).expect("a valid pod name");
+    json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": name,
+            "labels": {
+                APP_NAME_LABEL: "limes",
+                MANAGED_BY_LABEL: "console",
+                SESSION_LABEL: session_label_value(session).expect("a label value"),
+            },
+        },
+        "status": status,
+    })
+}
+
+/// A managed Pod with a `spec` attached, to prove diagnostics never copy env/secret refs.
+fn managed_pod_with_spec(session: &str, status: Value, spec: Value) -> Value {
+    let mut pod = managed_pod(session, status);
+    pod["spec"] = spec;
+    pod
+}
+
+/// A header-mode request as `user`, to exercise ownership on the launch-only list/detail paths.
+fn as_user(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    user: &str,
+) -> common::HttpResponse {
+    request_with_headers(
+        addr,
+        method,
+        path,
+        None,
+        None,
+        &[("X-Forwarded-User", user)],
+    )
+}
+
+fn post_as_user(
+    addr: std::net::SocketAddr,
+    path: &str,
+    user: &str,
+    body: &str,
+) -> common::HttpResponse {
+    request_with_headers(
+        addr,
+        "POST",
+        path,
+        None,
+        Some(body),
+        &[("X-Forwarded-User", user)],
+    )
+}
+
+/// A header-mode server over the fake kubectl, for ownership-filtering tests.
+fn header_k8s_server(fixture: &Fixture, fake: &FakeKubectl) -> TestServer {
+    let mut config = base_config(fixture);
+    config.auth = AuthSettings::header_mode("X-Forwarded-User");
+    config.launcher = fake.settings();
+    TestServer::start_with_config(fixture, config)
 }
 
 // --- tests --------------------------------------------------------------------------------
@@ -1942,4 +2039,631 @@ fn an_invalid_api_style_is_refused_by_config_at_startup() {
     let config = config_from(&[("LIMES_CONSOLE_TOKEN", "t")]);
     assert_eq!(config.launcher.api_base, None);
     assert_eq!(config.launcher.api_style, None);
+}
+
+// =========================================================================================
+// Failed-launch visibility, diagnostics and the effective model endpoint
+// =========================================================================================
+
+/// A failed launch with no `meta.json` is still a session row, owned by whoever started it.
+/// The list keeps the ownership rule: one user's failed Pod is invisible to another, and an
+/// unowned launch record stays administrator-only.
+#[test]
+fn a_failed_k8s_launch_without_meta_is_listed_and_owned() {
+    let fixture = Fixture::new("k8s-failed-list");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = header_k8s_server(&fixture, &fake);
+
+    let alice_started = post_as_user(
+        server.addr,
+        "/api/sessions",
+        "alice",
+        r#"{"task":"alice's build"}"#,
+    );
+    assert_eq!(alice_started.status, 201, "body: {}", alice_started.body);
+    let alice = session_id(&alice_started);
+    let bob_started = post_as_user(
+        server.addr,
+        "/api/sessions",
+        "bob",
+        r#"{"task":"bob's build"}"#,
+    );
+    assert_eq!(bob_started.status, 201, "body: {}", bob_started.body);
+    let bob = session_id(&bob_started);
+    // The fake runtime starts no host, so neither session has a local record yet.
+    for id in [&alice, &bob] {
+        assert!(
+            !fixture.sessions_root().join(id).exists(),
+            "{id} must have no session directory before the host writes meta.json"
+        );
+    }
+
+    // Bob's Pod is still starting: the launcher reports Running.
+    fake.write_pod_json(&managed_pod(
+        &bob,
+        json!({
+            "phase": "Running",
+            "containerStatuses": [
+                {"name": "agent", "state": {"running": {"startedAt": "2026-12-15T06:00:00Z"}}},
+                {"name": "gateway", "state": {"running": {"startedAt": "2026-12-15T06:00:00Z"}}}
+            ]
+        }),
+    ));
+    let bob_list = as_user(server.addr, "GET", "/api/sessions", "bob");
+    assert_eq!(bob_list.status, 200, "body: {}", bob_list.body);
+    assert_eq!(
+        bob_list.json(),
+        json!([{
+            "session": bob,
+            "status": "launching",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "bob's build",
+            "owner": "bob",
+        }]),
+        "a launch-only row carries the launch record's task/owner and a launcher-derived status"
+    );
+
+    // Alice's Pod failed before the host wrote its record. The row says so, and only Alice
+    // (plus an administrator) may see it.
+    fake.write_pod_json(&managed_pod(
+        &alice,
+        json!({
+            "phase": "Failed",
+            "containerStatuses": [
+                {"name": "agent", "state": {"terminated": {"exitCode": 1, "reason": "Error"}}},
+                {"name": "gateway", "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}
+            ]
+        }),
+    ));
+    let alice_list = as_user(server.addr, "GET", "/api/sessions", "alice");
+    assert_eq!(alice_list.status, 200, "body: {}", alice_list.body);
+    assert_eq!(
+        alice_list.json(),
+        json!([{
+            "session": alice,
+            "status": "failed",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "alice's build",
+            "owner": "alice",
+        }])
+    );
+    assert_eq!(
+        as_user(server.addr, "GET", "/api/sessions", "bob")
+            .json()
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter(|row| row["session"] == json!(alice))
+            .count(),
+        0,
+        "bob's list must not contain alice's launch"
+    );
+    // Another user's launch-only detail is the same 404 as an unknown id; the owner can read it.
+    let hidden = as_user(server.addr, "GET", &format!("/api/sessions/{alice}"), "bob");
+    assert_eq!(hidden.status, 404, "body: {}", hidden.body);
+    assert_eq!(
+        hidden.json()["error"],
+        json!(format!("no session with id {alice:?}"))
+    );
+    let visible = as_user(
+        server.addr,
+        "GET",
+        &format!("/api/sessions/{alice}"),
+        "alice",
+    );
+    assert_eq!(visible.status, 200, "body: {}", visible.body);
+    assert_eq!(visible.json()["status"], json!("failed"));
+    assert_eq!(visible.json()["diagnostics"]["phase"], json!("Failed"));
+
+    // An unowned launch record (e.g. a CLI/legacy record) stays administrator-only.
+    let orphan = "legacy-1a2b3c";
+    append_launch(
+        fixture.home(),
+        &LaunchRecord {
+            ts: 1,
+            session: orphan.to_string(),
+            backend: BACKEND_K8S.to_string(),
+            task: "old launch".to_string(),
+            containers: vec![pod_name(orphan).expect("a pod name")],
+            owner: None,
+            model_endpoint: None,
+        },
+    )
+    .expect("append the unowned launch record");
+    let bob_rows = as_user(server.addr, "GET", "/api/sessions", "bob").json();
+    assert!(
+        !bob_rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|row| row["session"] == json!(orphan)),
+        "an unowned launch record is not visible to a regular user: {bob_rows}"
+    );
+    drop(server);
+
+    // In token mode the one identity is an administrator and sees every row, with owner null
+    // where the record has none.
+    let admin = TestServer::start_with_launcher(&fixture, fake.settings());
+    let admin_rows = get(admin.addr, "/api/sessions", Some(TOKEN)).json();
+    let admin_rows = admin_rows.as_array().expect("rows");
+    let row = |id: &str| {
+        admin_rows
+            .iter()
+            .find(|row| row["session"] == json!(id))
+            .unwrap_or_else(|| panic!("admin list is missing {id}: {admin_rows:?}"))
+            .clone()
+    };
+    assert_eq!(row(&alice)["owner"], json!("alice"));
+    assert_eq!(row(&bob)["owner"], json!("bob"));
+    assert_eq!(row(orphan)["owner"], json!(null));
+}
+
+/// `session_detail` for a failed Pod returns the kubelet/API-server evidence (phase, both
+/// containers' state/reason/exit code/message and a bounded event list), the endpoint recorded
+/// at launch, and never the Pod's spec/env, a Secret reference or the provider key.
+#[test]
+fn a_failed_k8s_launch_detail_carries_kubelet_evidence_and_no_secret() {
+    let fixture = Fixture::new("k8s-failed-detail");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let api_base = "http://magpie.limes.svc.cluster.local:8080/v1";
+    let settings = LauncherSettings {
+        api_base: Some(api_base.to_string()),
+        api_style: Some("openai".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+    let started = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+    assert!(
+        !fixture.sessions_root().join(&id).exists(),
+        "the k8s launcher writes no local session directory"
+    );
+
+    // A Pod spec that contains the provider key and a Secret reference: none of it may be
+    // copied into diagnostics.
+    let spec = json!({
+        "containers": [
+            {"name": "agent", "image": "limes:test"},
+            {
+                "name": "gateway",
+                "image": "limes:test",
+                "env": [
+                    {"name": "LIMES_API_KEY", "value": KEY},
+                    {"name": "LIMES_API_KEY_FROM", "valueFrom": {
+                        "secretKeyRef": {"name": "limes-credentials", "key": KEY_SECRET_FIELD}
+                    }}
+                ]
+            }
+        ]
+    });
+    let status = json!({
+        "phase": "Failed",
+        "containerStatuses": [
+            {
+                "name": "agent",
+                "state": {"terminated": {
+                    "exitCode": 1,
+                    "reason": "Error",
+                    "message": "agent command failed"
+                }}
+            },
+            {
+                "name": "gateway",
+                "state": {"waiting": {
+                    "reason": "CrashLoopBackOff",
+                    "message": "back-off restarting failed container"
+                }}
+            }
+        ]
+    });
+    fake.write_pod_json(&managed_pod_with_spec(&id, status, spec));
+
+    let pod = pod_name(&id).expect("a pod name");
+    let mut events = Vec::new();
+    for index in 0..DIAGNOSTIC_EVENTS_LIMIT + 2 {
+        events.push(json!({
+            "type": "Warning",
+            "reason": format!("Reason{index}"),
+            "message": format!("event message {index}"),
+            "lastTimestamp": format!("2026-12-15T06:{:02}:00Z", index),
+            "involvedObject": {"kind": "Pod", "name": pod},
+        }));
+    }
+    events.push(json!({
+        "type": "Warning",
+        "reason": "Other",
+        "message": "an unrelated Pod's event",
+        "lastTimestamp": "2026-12-15T06:59:00Z",
+        "involvedObject": {"kind": "Pod", "name": "limes-other"},
+    }));
+    fake.write_events(&json!({"items": events}));
+
+    let response = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    let detail = response.json();
+    assert_eq!(detail["session"], json!(id));
+    assert_eq!(detail["task"], json!("tidy the build"));
+    assert_eq!(detail["status"], json!("failed"));
+    assert_eq!(detail["turns"], json!(0));
+    assert_eq!(detail["in_tokens"], json!(0));
+    assert_eq!(detail["out_tokens"], json!(0));
+    assert_eq!(detail["summary"], json!(null));
+    assert_eq!(
+        detail["model_endpoint"],
+        json!({"api_base": api_base, "api_style": "openai"}),
+        "the endpoint recorded at launch is reported for a console-launched session"
+    );
+
+    let diagnostics = &detail["diagnostics"];
+    assert_eq!(diagnostics["phase"], json!("Failed"));
+    assert_eq!(diagnostics["exit_code"], json!(null));
+    let containers = diagnostics["containers"].as_array().expect("containers");
+    assert_eq!(containers.len(), 2, "agent and gateway: {containers:?}");
+    let agent = containers
+        .iter()
+        .find(|container| container["name"] == json!("agent"))
+        .expect("agent container");
+    assert_eq!(agent["state"], json!("terminated"));
+    assert_eq!(agent["reason"], json!("Error"));
+    assert_eq!(agent["exit_code"], json!(1));
+    assert_eq!(agent["message"], json!("agent command failed"));
+    let gateway = containers
+        .iter()
+        .find(|container| container["name"] == json!("gateway"))
+        .expect("gateway container");
+    assert_eq!(gateway["state"], json!("waiting"));
+    assert_eq!(gateway["reason"], json!("CrashLoopBackOff"));
+    assert_eq!(gateway["exit_code"], json!(null));
+    assert_eq!(
+        gateway["message"],
+        json!("back-off restarting failed container")
+    );
+
+    let events = diagnostics["events"].as_array().expect("events");
+    assert_eq!(
+        events.len(),
+        DIAGNOSTIC_EVENTS_LIMIT,
+        "the event list is bounded to the newest {DIAGNOSTIC_EVENTS_LIMIT}"
+    );
+    assert_eq!(events.first().unwrap()["reason"], json!("Reason2"));
+    assert_eq!(
+        events.last().unwrap()["reason"],
+        json!(format!("Reason{}", DIAGNOSTIC_EVENTS_LIMIT + 1))
+    );
+    assert!(events.iter().all(|event| event["type"] == json!("Warning")));
+    assert!(events.iter().all(|event| event["reason"] != json!("Other")));
+
+    // No Pod spec/env, Secret reference or provider key in the response.
+    assert!(!response.body.contains(KEY), "the provider key leaked");
+    assert!(
+        !response.body.contains("LIMES_API_KEY"),
+        "an env entry leaked"
+    );
+    assert!(
+        !response.body.contains("secretKeyRef"),
+        "a Secret reference leaked"
+    );
+    assert!(!response.body.contains("\"spec\""), "the Pod spec leaked");
+    assert!(
+        !response.body.contains("limes:test"),
+        "the Pod image leaked"
+    );
+    assert!(
+        !response.body.contains("an unrelated Pod's event"),
+        "another Pod's event leaked"
+    );
+
+    // The events query is scoped to the Pod and bounded in time; no kubectl call carries a key.
+    let events_calls: Vec<KubectlCall> = fake
+        .calls_with("get")
+        .into_iter()
+        .filter(|call| call.has_arg("events"))
+        .collect();
+    assert_eq!(
+        events_calls.len(),
+        1,
+        "one events query: {:?}",
+        fake.calls()
+    );
+    assert!(
+        events_calls[0].has_arg(&format!(
+            "--field-selector=involvedObject.kind=Pod,involvedObject.name={pod}"
+        )),
+        "the events query must be scoped to the Pod: {:?}",
+        events_calls[0].args
+    );
+    assert!(
+        events_calls[0]
+            .args
+            .iter()
+            .any(|arg| arg.starts_with("--request-timeout=")),
+        "the events query must carry a request timeout: {:?}",
+        events_calls[0].args
+    );
+    assert!(!events_calls[0].key_in_env);
+    assert!(events_calls[0].args.iter().all(|arg| !arg.contains(KEY)));
+}
+
+/// Best-effort diagnostics: a missing Pod, a failing `kubectl` or a Pod without this console's
+/// labels yields no diagnostics and no 500; an events-query failure keeps the Pod/container
+/// evidence rather than failing the request.
+#[test]
+fn missing_failing_or_foreign_kubectl_yields_no_diagnostics_and_no_500() {
+    let fixture = Fixture::new("k8s-diagnostics-best-effort");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+    let started = start_session(&server, r#"{"task":"tidy the build"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    // No Pod object: detail is still 200, with no diagnostics; the list row says unknown.
+    let response = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert!(
+        response.json().get("diagnostics").is_none(),
+        "a missing Pod yields no diagnostics: {}",
+        response.body
+    );
+    let list = get(server.addr, "/api/sessions", Some(TOKEN));
+    assert_eq!(list.status, 200, "body: {}", list.body);
+    assert_eq!(list.json()[0]["status"], json!("unknown"));
+
+    // kubectl answers Forbidden: still 200 and no diagnostics.
+    fake.set_flag("get-fails");
+    let response = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert!(
+        response.json().get("diagnostics").is_none(),
+        "a failing kubectl yields no diagnostics: {}",
+        response.body
+    );
+    let list = get(server.addr, "/api/sessions", Some(TOKEN));
+    assert_eq!(list.status, 200, "body: {}", list.body);
+    assert_eq!(list.json()[0]["session"], json!(id));
+    fake.clear_flag("get-fails");
+
+    // A Pod without the console's three labels is never trusted, even if it says "Failed".
+    fake.write_pod(&id, "Failed", Some(1), false);
+    let response = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    assert!(
+        response.json().get("diagnostics").is_none(),
+        "a foreign Pod yields no diagnostics: {}",
+        response.body
+    );
+
+    // The Pod read succeeds but the events query fails: keep the phase/container evidence.
+    fake.write_pod_json(&managed_pod(
+        &id,
+        json!({
+            "phase": "Failed",
+            "containerStatuses": [
+                {"name": "agent", "state": {"terminated": {"exitCode": 1, "reason": "Error"}}}
+            ]
+        }),
+    ));
+    fake.set_flag("events-fails");
+    let response = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(response.status, 200, "body: {}", response.body);
+    let detail = response.json();
+    assert_eq!(detail["diagnostics"]["phase"], json!("Failed"));
+    assert_eq!(
+        detail["diagnostics"]["containers"][0]["reason"],
+        json!("Error")
+    );
+    assert_eq!(detail["diagnostics"]["events"], json!([]));
+}
+
+/// The endpoint is recorded per launch: a later configuration change must not rewrite what an
+/// older session was started with, and a record without the new field still lists/details.
+#[test]
+fn a_launch_records_the_model_endpoint_and_a_later_config_change_does_not_rewrite_it() {
+    let fixture = Fixture::new("k8s-endpoint-record");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let first_launcher = LauncherSettings {
+        api_base: Some("http://first.example:8080/v1".to_string()),
+        api_style: Some("anthropic".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, first_launcher);
+    let started = start_session(&server, r#"{"task":"first task"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let first_id = session_id(&started);
+
+    let record = read_launch(fixture.home(), &first_id)
+        .expect("readable launch record")
+        .expect("the launch was recorded");
+    assert_eq!(
+        record.model_endpoint,
+        Some(ModelEndpoint {
+            api_base: Some("http://first.example:8080/v1".to_string()),
+            api_style: Some("anthropic".to_string()),
+        })
+    );
+    let raw = std::fs::read_to_string(fixture.home().join(LAUNCHES_FILE)).expect("launches");
+    assert!(
+        raw.contains(
+            "\"model_endpoint\":{\"api_base\":\"http://first.example:8080/v1\",\"api_style\":\"anthropic\"}"
+        ),
+        "the record carries the endpoint at launch: {raw}"
+    );
+    assert!(
+        !raw.contains(KEY),
+        "the launch record must not carry the key: {raw}"
+    );
+    let first_detail = get(
+        server.addr,
+        &format!("/api/sessions/{first_id}"),
+        Some(TOKEN),
+    );
+    assert_eq!(first_detail.status, 200, "body: {}", first_detail.body);
+    assert_eq!(
+        first_detail.json()["model_endpoint"],
+        json!({"api_base": "http://first.example:8080/v1", "api_style": "anthropic"})
+    );
+    drop(server);
+
+    // A console configured differently still reports the endpoint recorded for the old launch.
+    let second_launcher = LauncherSettings {
+        api_base: Some("http://second.example:8080/v1".to_string()),
+        api_style: Some("openai".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, second_launcher);
+    let old_detail = get(
+        server.addr,
+        &format!("/api/sessions/{first_id}"),
+        Some(TOKEN),
+    );
+    assert_eq!(old_detail.status, 200, "body: {}", old_detail.body);
+    assert_eq!(
+        old_detail.json()["model_endpoint"],
+        json!({"api_base": "http://first.example:8080/v1", "api_style": "anthropic"}),
+        "a config change must not misreport an older session"
+    );
+    assert!(
+        old_detail.json().get("diagnostics").is_none(),
+        "no Pod is present, so there is no diagnostics claim"
+    );
+
+    let started = start_session(&server, r#"{"task":"second task"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let second_id = session_id(&started);
+    let record = read_launch(fixture.home(), &second_id)
+        .expect("readable launch record")
+        .expect("the second launch was recorded");
+    assert_eq!(
+        record.model_endpoint,
+        Some(ModelEndpoint {
+            api_base: Some("http://second.example:8080/v1".to_string()),
+            api_style: Some("openai".to_string()),
+        })
+    );
+}
+
+/// A launch record written before `model_endpoint` existed still deserializes, lists and details;
+/// the API omits the endpoint rather than inventing today's configuration.
+#[test]
+fn a_legacy_launch_record_without_an_endpoint_still_lists_and_details() {
+    let fixture = Fixture::new("k8s-legacy-record");
+    let fake = FakeKubectl::install(&fixture);
+    let server = TestServer::start_with_launcher(&fixture, fake.settings());
+    let id = "legacy-1a2b3c";
+    append_launch(
+        fixture.home(),
+        &LaunchRecord {
+            ts: 100,
+            session: id.to_string(),
+            backend: BACKEND_K8S.to_string(),
+            task: "an old launch".to_string(),
+            containers: vec![pod_name(id).expect("a pod name")],
+            owner: Some("alice".to_string()),
+            model_endpoint: None,
+        },
+    )
+    .expect("append a legacy-shaped record");
+
+    let rows = get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    assert_eq!(rows[0]["session"], json!(id));
+    assert_eq!(rows[0]["task"], json!("an old launch"));
+    assert_eq!(rows[0]["status"], json!("unknown"));
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(detail.status, 200, "body: {}", detail.body);
+    assert_eq!(detail.json()["task"], json!("an old launch"));
+    assert_eq!(detail.json()["owner"], json!("alice"));
+    assert!(
+        detail.json().get("model_endpoint").is_none(),
+        "an old record has no recorded endpoint to report: {}",
+        detail.body
+    );
+    assert!(detail.json().get("diagnostics").is_none());
+}
+
+/// A launched session that does have `meta.json` still uses the meta for its counters/task,
+/// reports its launch-record endpoint, and adds the same failure diagnostics from the Pod.
+#[test]
+fn a_launched_session_with_meta_keeps_meta_and_still_exposes_endpoint_and_diagnostics() {
+    let fixture = Fixture::new("k8s-meta-diagnostics");
+    let fake = FakeKubectl::install(&fixture);
+    fake.write_key();
+    let settings = LauncherSettings {
+        api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".to_string()),
+        api_style: Some("anthropic".to_string()),
+        ..fake.settings()
+    };
+    let server = TestServer::start_with_launcher(&fixture, settings);
+    let started = start_session(&server, r#"{"task":"launch record task"}"#);
+    assert_eq!(started.status, 201, "body: {}", started.body);
+    let id = session_id(&started);
+
+    // The host wrote its record (a different task, as a resumed/edited record may have).
+    fixture.write_session(
+        &id,
+        &format!(
+            r#"{{"session":"{id}","task":"meta task","turns":2,"in_tokens":11,"out_tokens":5,"cached_tokens":1,"cost_usd":0.01,"status":"failed","started":"epoch:200","finished":"epoch:300","summary":"lock at meta"}}"#
+        ),
+    );
+    fake.write_pod_json(&managed_pod(
+        &id,
+        json!({
+            "phase": "Failed",
+            "containerStatuses": [
+                {"name": "agent", "state": {"terminated": {"exitCode": 2, "reason": "Error"}}},
+                {"name": "gateway", "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}}
+            ]
+        }),
+    ));
+    fake.write_events(&json!({"items": [
+        {"type": "Warning", "reason": "Failed", "message": "agent failed",
+         "involvedObject": {"kind": "Pod", "name": pod_name(&id).unwrap()}}
+    ]}));
+
+    let detail = get(server.addr, &format!("/api/sessions/{id}"), Some(TOKEN));
+    assert_eq!(detail.status, 200, "body: {}", detail.body);
+    let detail = detail.json();
+    assert_eq!(
+        detail["task"],
+        json!("meta task"),
+        "meta.json wins over the launch record"
+    );
+    assert_eq!(detail["turns"], json!(2));
+    assert_eq!(detail["in_tokens"], json!(11));
+    assert_eq!(detail["out_tokens"], json!(5));
+    assert_eq!(detail["cost_usd"], json!(0.01));
+    assert_eq!(detail["summary"], json!("lock at meta"));
+    assert_eq!(detail["started"], json!("epoch:200"));
+    assert_eq!(detail["finished"], json!("epoch:300"));
+    assert_eq!(
+        detail["model_endpoint"],
+        json!({"api_base": "http://magpie.limes.svc.cluster.local:8080/v1", "api_style": "anthropic"})
+    );
+    assert_eq!(detail["diagnostics"]["phase"], json!("Failed"));
+    assert_eq!(
+        detail["diagnostics"]["containers"][0]["exit_code"],
+        json!(2)
+    );
+    assert_eq!(
+        detail["diagnostics"]["events"][0]["message"],
+        json!("agent failed")
+    );
+
+    // The list still has one row for the session, using meta's fields and the record's owner.
+    let rows = get(server.addr, "/api/sessions", Some(TOKEN)).json();
+    let matching: Vec<&Value> = rows
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|row| row["session"] == json!(id))
+        .collect();
+    assert_eq!(matching.len(), 1, "meta session is not duplicated: {rows}");
+    assert_eq!(matching[0]["task"], json!("meta task"));
+    assert_eq!(matching[0]["status"], json!("failed"));
+    assert_eq!(matching[0]["owner"], json!("operator"));
 }

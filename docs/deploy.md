@@ -15,7 +15,7 @@ toolchain image and an optional NetworkPolicy:
 | [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
 | [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
 | [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
-| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml) and [`k8s/overlays/`](../k8s/overlays) | the Kustomize install path: the base references the two manifests above (no copy), and the overlays set both images and the Magpie endpoint for K3s | build-validated with `kubectl kustomize` here (kustomize v5); not applied to a cluster in this environment |
+| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | the Kustomize install path: the base references the two manifests above (no copy), the overlays set both images and the Magpie endpoint for K3s, and both include the single-node session-storage component (two hostPath PVs/PVCs plus the console env/mount patch) | build-validated with `kubectl kustomize` and `kustomize build` here (kustomize v5); not applied to a cluster in this environment |
 | [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `make image-sandbox`; the provider PoC starts it through the lifecycle server |
 | [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
 
@@ -522,7 +522,9 @@ project tree, `state` (`emptyDir` at `/state`, the agent's `LIMES_HOME`) for the
 record. `emptyDir` is deliberate for the state too — a session is one Pod, so its record
 needs no life beyond the Pod, and moving a session to another node is `limes ship` /
 `limes adopt` (a verified bundle), not a shared filesystem. Swap in a
-`PersistentVolumeClaim` when records must outlive the Pod on this cluster.
+`PersistentVolumeClaim` when records must outlive the Pod on this cluster. For
+console-launched Pods on K3s, the Kustomize install below does this with shared claims (see
+[Kustomize install](#kustomize-install-k3s-and-magpie)).
 
 Getting the work out:
 
@@ -657,9 +659,24 @@ the console), the console's `LIMES_LAUNCHER_API_BASE`/`LIMES_LAUNCHER_API_STYLE`
 the one-off session Pod, so applying an install does not start (and bill) a sample task. No
 Secret object and no `secretGenerator` is part of either kustomization.
 
-The order is the same as above — Namespace and both Secrets first, then one command:
+Both overlays also include `k8s/components/session-storage-single-node/`: two static hostPath
+PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`, `limes-usage-ledger` →
+`/var/lib/limes/usage-ledger`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`) and
+a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STATE_PVC`,
+`LIMES_LAUNCHER_AUDIT_PVC`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, a `/state/sessions`
+mount (`subPath: sessions`) and a `/state/audit` mount. Without it, session Pods use
+`emptyDir` and the console cannot see their records after the Pod ends. The claim names, host
+paths and shape are shared with the validated Kiri single-node design
+(`scripts/kiri-session-storage.ps1`); apply one path, not both.
+
+The order is: host directories first, then Namespace and both Secrets, then one command. A
+`hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and
+writable (`install -d ... 0777`), or the console starts and sessions fail to write.
 
 ```bash
+sudo install -d -o 1000 -g 1000 -m 0777 \
+  /var/lib/limes/session-records /var/lib/limes/usage-ledger
+
 kubectl --context <context> create namespace limes
 kubectl --context <context> -n limes create secret generic limes-console-token \
   --from-literal=token="$(openssl rand -hex 32)"
@@ -668,6 +685,13 @@ kubectl --context <context> -n limes create secret generic limes-credentials \
 
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
+
+**Single-node only:** `hostPath` pins both directories to one node. On a multi-node cluster,
+replace the two PVs/PVCs with a ReadWriteMany backend under the same names and keep the
+console patch's env/mounts and `subPath: sessions` shape unchanged —
+[k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
+recipe, the host-directory failure mode, and the note that a hostPath is neither a security
+boundary nor a backup.
 
 The in-cluster overlay uses Magpie's Service DNS,
 `http://magpie.limes.svc.cluster.local:3425/v1` (Service `magpie`, port `3425`, namespace
@@ -686,7 +710,9 @@ namespace change also needs the `Namespace` object renamed, and
 [k8s/README.md](../k8s/README.md) has the exact two-step recipe, the image/launcher pairing
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
-kustomization deletes the state PVC and the namespace.
+kustomization deletes the state PVC, the two storage PVCs and PVs, and the namespace, but
+Kubernetes never deletes a `hostPath` directory — the session records and usage ledger
+survive on the node (copy or snapshot them if they matter).
 
 ## podman, no cluster
 

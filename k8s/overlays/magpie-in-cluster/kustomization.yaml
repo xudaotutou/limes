@@ -1,15 +1,28 @@
 # Limes on K3s with Magpie in the same cluster.
 #
 # What this installs: the console control plane (Deployment, Service, ServiceAccount/Role,
-# state PVC) and the runtime image its launcher starts one session Pod from. Secrets are not
-# installed here: create them out of band, in this order (k8s/README.md has the commands).
+# state PVC), the shared single-node session-storage component (two hostPath PVs and their
+# pre-created claims, plus the console env/mount patch), and the runtime image its launcher
+# starts one session Pod from. Secrets are not installed here: create them out of band, in
+# this order (k8s/README.md has the commands).
 #
 #   kubectl --context <ctx> apply -k k8s/overlays/magpie-in-cluster
 #
-#   1. the `limes` Namespace exists (the base also defines it; apply updates it);
-#   2. Secret `limes-console-token`, data key `token`   — the console's bearer token;
-#   3. Secret `limes-credentials`, data key `provider-key` — the provider key a session
+#   1. the two host directories exist on the node, owned by uid/gid 1000 and writable:
+#      /var/lib/limes/session-records and /var/lib/limes/usage-ledger. hostPath ignores
+#      fsGroup; without them the console starts and session Pods fail to write their record.
+#      On Kiri, scripts/kiri-session-storage.ps1 runs the same `install -d` through kiri exec;
+#      the command is in k8s/README.md.
+#   2. the `limes` Namespace exists (the base also defines it; apply updates it);
+#   3. Secret `limes-console-token`, data key `token`   — the console's bearer token;
+#   4. Secret `limes-credentials`, data key `provider-key` — the provider key a session
 #      gateway reads. The console never reads it; it only names the Secret.
+#
+# Single-node only: the storage component uses hostPath, which pins session records and the
+# usage ledger to one node. On a multi-node cluster replace its two PVs/PVCs with a
+# ReadWriteMany backend, keeping the same claim names and console env/mount shape; k8s/README.md
+# has the recipe. To opt out and return session Pods to emptyDir, remove the `components:`
+# block below.
 #
 # This kustomization defines no Secret object and no secretGenerator, so it can never
 # overwrite a real token or key. A missing Secret leaves the console Pod in
@@ -23,6 +36,14 @@ kind: Kustomization
 # `podman play kube` expect them.
 resources:
   - ../../../deploy
+
+# Shared session storage: the two hostPath PVs/PVCs (limes-session-records,
+# limes-usage-ledger) and the console env/volume patch. Included by default so the console can
+# list a session after its Pod ends and the spend quota reads the gateway's ledger. Remove
+# this block to opt out (session Pods fall back to emptyDir). Single-node only — replace the
+# PVs/PVCs with an RWX backend on a multi-node cluster (k8s/README.md).
+components:
+  - ../../components/session-storage-single-node
 
 # The two images, set here so a whole install is changed in this one file.
 #   runtime  the agent + gateway pair of every session Pod the console launches

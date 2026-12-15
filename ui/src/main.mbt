@@ -91,6 +91,15 @@ struct SessionDetail {
   summary : String
   harness : String
   subtasks : Array[Subtask]
+  /// `model: <base> (<style>)` for a console-launched session whose launch record carries an
+  /// endpoint; "" when the console did not launch it or the record predates the field.
+  endpoint : String
+  /// Whether the API sent a failure-diagnostic block (a failed Kubernetes Pod or a local
+  /// non-zero exit). The arrays below are already bounded by the console (at most 10 events).
+  has_diagnostics : Bool
+  failure_header : String
+  failure_containers : Array[String]
+  failure_events : Array[String]
 }
 
 ///|
@@ -253,10 +262,154 @@ fn parse_subtasks(data : Json) -> Array[Subtask] {
 }
 
 ///|
+/// One JSON field as a `Json` value, or `null` when the object has no such key. Nested
+/// objects (`model_endpoint`, `diagnostics`) are read through this.
+fn json_field(data : Json, key : String) -> Json {
+  match data {
+    Object(m) =>
+      match m.get(key) {
+        Some(value) => value
+        None => Json::null()
+      }
+    _ => Json::null()
+  }
+}
+
+///|
+/// The compact `model: <base> (<style>)` line for the endpoint a console launch recorded.
+///
+/// "" when the API sent no `model_endpoint` (a CLI session, or a launch record written before
+/// the console recorded it). The console redacts URL userinfo and never sends a provider key.
+fn endpoint_text(data : Json) -> String {
+  let endpoint = json_field(data, "model_endpoint")
+  match endpoint {
+    Object(_) => {
+      let base = json_string(endpoint, "api_base")
+      let style = json_string(endpoint, "api_style")
+      let shown = if base == "" { "gateway default endpoint" } else { base }
+      if style == "" {
+        "model: " + shown
+      } else {
+        "model: " + shown + " (" + style + ")"
+      }
+    }
+    _ => ""
+  }
+}
+
+///|
+/// The header of a failure block: the Pod phase when there is one (Kubernetes), else the
+/// local container's exited code.
+fn failure_header_text(diagnostics : Json) -> String {
+  match diagnostics {
+    Object(_) => {
+      let phase = json_string(diagnostics, "phase")
+      let code = json_string(diagnostics, "exit_code")
+      if phase != "" {
+        "launch failed: Pod phase " + phase
+      } else if code != "" {
+        "launch failed: exit code " + code
+      } else {
+        "launch failed"
+      }
+    }
+    _ => ""
+  }
+}
+
+///|
+/// One container diagnostic as a single readable line:
+/// `agent: terminated · Error · exit 1 · <kubelet message>`.
+fn container_diagnostic_text(row : Json) -> String {
+  let name = json_string(row, "name")
+  let state = json_string(row, "state")
+  let reason = json_string(row, "reason")
+  let code = json_string(row, "exit_code")
+  let message = json_string(row, "message")
+  let shown_name = if name == "" { "container" } else { name }
+  let shown_state = if state == "" { "unknown" } else { state }
+  let mut line = shown_name + ": " + shown_state
+  if reason != "" {
+    line = line + " · " + reason
+  }
+  if code != "" {
+    line = line + " · exit " + code
+  }
+  if message != "" {
+    line = line + " · " + message
+  }
+  line
+}
+
+///|
+/// One Pod event as a single readable line: `Warning · Failed · <message>`.
+fn pod_event_diagnostic_text(row : Json) -> String {
+  let event_type = json_string(row, "type")
+  let reason = json_string(row, "reason")
+  let message = json_string(row, "message")
+  let mut label = ""
+  if event_type != "" {
+    label = event_type
+  }
+  if reason != "" {
+    if label == "" {
+      label = reason
+    } else {
+      label = label + " · " + reason
+    }
+  }
+  if message != "" {
+    if label == "" {
+      label = message
+    } else {
+      label = label + " · " + message
+    }
+  }
+  label
+}
+
+///|
+fn parse_diagnostic_containers(data : Json) -> Array[String] {
+  let out : Array[String] = []
+  match json_field(data, "containers") {
+    Array(items) =>
+      for row in items {
+        let line = container_diagnostic_text(row)
+        if line != "" {
+          out.push(line)
+        }
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
+fn parse_diagnostic_events(data : Json) -> Array[String] {
+  let out : Array[String] = []
+  match json_field(data, "events") {
+    Array(items) =>
+      for row in items {
+        let line = pod_event_diagnostic_text(row)
+        if line != "" {
+          out.push(line)
+        }
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
 fn parse_detail(body : String) -> SessionDetail? {
   let data = parse_json(body)
   match data {
-    Object(_) =>
+    Object(_) => {
+      let diagnostics = json_field(data, "diagnostics")
+      let has_diagnostics = match diagnostics {
+        Object(_) => true
+        _ => false
+      }
       Some({
         running: json_bool(data, "running"),
         status: json_string(data, "status"),
@@ -265,7 +418,25 @@ fn parse_detail(body : String) -> SessionDetail? {
         summary: json_string(data, "summary"),
         harness: json_string(data, "harness"),
         subtasks: parse_subtasks(data),
+        endpoint: endpoint_text(data),
+        has_diagnostics,
+        failure_header: if has_diagnostics {
+          failure_header_text(diagnostics)
+        } else {
+          ""
+        },
+        failure_containers: if has_diagnostics {
+          parse_diagnostic_containers(diagnostics)
+        } else {
+          []
+        },
+        failure_events: if has_diagnostics {
+          parse_diagnostic_events(diagnostics)
+        } else {
+          []
+        },
       })
+    }
     _ => None
   }
 }
@@ -1510,6 +1681,65 @@ fn detail_view(app : App) -> DomNode {
             ),
           ],
         )
+        // The effective gateway upstream this deployment configured when it launched the
+        // session. Absent for CLI sessions and pre-field launch records.
+        if meta.endpoint != "" {
+          body.push(
+            p(class="meta endpoint") <| [
+              text(meta.endpoint),
+            ],
+          )
+        }
+        // Failure evidence is shown, never retried: the UI only renders what the launcher
+        // reported (Pod phase, container states, recent events); starting again stays a
+        // person's action through the New form.
+        if meta.has_diagnostics {
+          let block : Array[DomNode] = []
+          block.push(
+            p(class="notice failure-head") <| [
+              text(meta.failure_header),
+            ],
+          )
+          if meta.failure_containers.length() > 0 {
+            let rows : Array[DomNode] = []
+            for line in meta.failure_containers {
+              rows.push(
+                li(class="subtask diagnostic") <| [
+                  text(line),
+                ],
+              )
+            }
+            block.push(
+              p(class="subtasks-label") <| [
+                text("containers"),
+              ],
+            )
+            block.push(ul(class="subtasks diagnostics-containers") <| rows)
+          }
+          if meta.failure_events.length() > 0 {
+            let rows : Array[DomNode] = []
+            for line in meta.failure_events {
+              rows.push(
+                li(class="subtask diagnostic") <| [
+                  text(line),
+                ],
+              )
+            }
+            block.push(
+              p(class="subtasks-label") <| [
+                text("recent pod events"),
+              ],
+            )
+            block.push(ul(class="subtasks diagnostics-events") <| rows)
+          } else {
+            block.push(
+              p(class="hint") <| [
+                text("no recent pod events were reported"),
+              ],
+            )
+          }
+          body.push(div(class="failure") <| block)
+        }
         if meta.summary != "" {
           body.push(
             p(class="summary") <| [

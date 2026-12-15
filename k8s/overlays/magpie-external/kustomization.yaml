@@ -1,14 +1,22 @@
 # Limes on K3s with Magpie outside the cluster.
 #
-# Same install as the in-cluster overlay (console control plane + runtime image), but every
-# session gateway calls Magpie over the network instead of through a Service. The URL below
-# is a placeholder: replace it with your Magpie endpoint before applying.
+# Same install as the in-cluster overlay (console control plane + shared single-node session
+# storage + runtime image), but every session gateway calls Magpie over the network instead of
+# through a Service. The URL below is a placeholder: replace it with your Magpie endpoint
+# before applying.
 #
 #   kubectl --context <ctx> apply -k k8s/overlays/magpie-external
 #
-# Prerequisites are the same and come first (k8s/README.md has the commands): the `limes`
-# Namespace, Secret `limes-console-token` (data key `token`) and Secret `limes-credentials`
-# (data key `provider-key`). No Secret object and no secretGenerator is defined here.
+# Prerequisites are the same and come first (k8s/README.md has the commands): the two host
+# directories /var/lib/limes/session-records and /var/lib/limes/usage-ledger (owned by uid/gid
+# 1000, writable — hostPath ignores fsGroup), the `limes` Namespace, Secret
+# `limes-console-token` (data key `token`) and Secret `limes-credentials` (data key
+# `provider-key`). No Secret object and no secretGenerator is defined here.
+#
+# Single-node only, like the in-cluster overlay: the storage component uses hostPath. On a
+# multi-node cluster replace its two PVs/PVCs with a ReadWriteMany backend, keeping the same
+# claim names and console env/mount shape (k8s/README.md); remove the `components:` block below
+# to opt out and return session Pods to emptyDir.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -16,6 +24,14 @@ kind: Kustomization
 # A directory resource outside this kustomization's root is allowed by kustomize.
 resources:
   - ../../../deploy
+
+# Shared session storage: the two hostPath PVs/PVCs (limes-session-records,
+# limes-usage-ledger) and the console env/volume patch. Included by default so the console can
+# list a session after its Pod ends and the spend quota reads the gateway's ledger. Remove
+# this block to opt out (session Pods fall back to emptyDir). Single-node only — replace the
+# PVs/PVCs with an RWX backend on a multi-node cluster (k8s/README.md).
+components:
+  - ../../components/session-storage-single-node
 
 # The two images, set here so a whole install is changed in this one file.
 #   runtime  the agent + gateway pair of every session Pod

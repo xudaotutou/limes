@@ -20,6 +20,14 @@ K8S_BASE=$ROOT/deploy/kustomization.yaml
 K8S_README=$ROOT/k8s/README.md
 K8S_IC=$ROOT/k8s/overlays/magpie-in-cluster/kustomization.yaml
 K8S_EXT=$ROOT/k8s/overlays/magpie-external/kustomization.yaml
+# The single-node session-storage component the overlays include, and the validated Kiri
+# single-node design it has to stay in step with (same claim/PV names, host paths and mounts).
+K8S_COMPONENT_DIR=$ROOT/k8s/components/session-storage-single-node
+K8S_COMPONENT=$K8S_COMPONENT_DIR/kustomization.yaml
+K8S_STORAGE=$K8S_COMPONENT_DIR/session-storage.yaml
+K8S_CONSOLE_PATCH=$K8S_COMPONENT_DIR/console-patch.yaml
+KIRI_SESSION_STORAGE=$ROOT/deploy/console-k3s-single-node.yaml
+KIRI_CONSOLE_PATCH=$ROOT/deploy/console-k3s-console-patch.yaml
 fails=0
 
 ok() { printf 'ok   %s\n' "$1"; }
@@ -31,6 +39,9 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 [ -f "$CONSOLE" ] || { echo "missing $CONSOLE" >&2; exit 1; }
 [ -f "$CONSOLE_SECRET" ] || { echo "missing $CONSOLE_SECRET" >&2; exit 1; }
 [ -f "$DEPLOY_DOC" ] || { echo "missing $DEPLOY_DOC" >&2; exit 1; }
+
+TMP=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
 has() { # file label pattern
   if grep -qE -- "$3" "$1"; then ok "$2"; else bad "$2 (no match for: $3 in $(basename "$1"))"; fi
@@ -306,6 +317,7 @@ has "$K8S_BASE" "kustomize base: explains the deploy/ root (kustomize load restr
 for overlay in "$K8S_IC" "$K8S_EXT"; do
   overlay_name=$(basename "$(dirname "$overlay")")
   has "$overlay" "kustomize $overlay_name: includes the deploy/ base" '^[[:space:]]*-[[:space:]]*\.\./\.\./\.\./deploy[[:space:]]*$'
+  has "$overlay" "kustomize $overlay_name: includes the session-storage component" '^[[:space:]]*-[[:space:]]*\.\./\.\./components/session-storage-single-node[[:space:]]*$'
   has "$overlay" "kustomize $overlay_name: runtime image is ghcr.io/xudaotutou/limes" '^[[:space:]]*-[[:space:]]*name:[[:space:]]*ghcr\.io/xudaotutou/limes[[:space:]]*$'
   has "$overlay" "kustomize $overlay_name: console image is ghcr.io/xudaotutou/limes-console" '^[[:space:]]*-[[:space:]]*name:[[:space:]]*ghcr\.io/xudaotutou/limes-console[[:space:]]*$'
   n=$(grep -cE '^[[:space:]]*newTag:[[:space:]]*edge[[:space:]]*$' "$overlay" || true)
@@ -340,13 +352,80 @@ has "$K8S_EXT" "kustomize external: the egress consequence is documented" '[Ee]g
 
 # A Secret created by apply would overwrite the real token/key with a placeholder on every
 # upgrade. The install must only reference the two Secrets created out of band.
-secret_hits=$(cat "$K8S_BASE" "$ROOT"/k8s/overlays/*/kustomization.yaml 2>/dev/null \
+secret_hits=$(cat "$K8S_BASE" "$ROOT"/k8s/overlays/*/kustomization.yaml \
+    "$ROOT"/k8s/components/*/*.yaml 2>/dev/null \
   | grep -v '^[[:space:]]*#' \
   | grep -E '^kind:[[:space:]]*Secret|secretGenerator|REPLACE_ME|sk-[A-Za-z0-9]{8}' || true)
 if [ -n "$secret_hits" ]; then
   bad "kustomize: the install defines or generates a Secret (apply could overwrite a real token/key)"
 else
   ok "kustomize: no Secret object, secretGenerator or placeholder key in the install"
+fi
+
+# ---- kustomize storage: shared session records and usage ledger ----------------------------
+# Both overlays include k8s/components/session-storage-single-node so the console and its
+# session Pods mount the same claims. The component cannot reference the Kiri files: kustomize's
+# root-only loader rejects files outside the component directory. Its two data files therefore
+# mirror the validated Kiri design verbatim, and these checks keep them identical.
+for f in "$K8S_COMPONENT" "$K8S_STORAGE" "$K8S_CONSOLE_PATCH"; do
+  if [ -f "$f" ]; then ok "kustomize storage: ${f#"$ROOT"/} exists"; else bad "kustomize storage: missing ${f#"$ROOT"/}"; fi
+done
+
+for claim in limes-session-records limes-usage-ledger; do
+  n=$(grep -cE "^[[:space:]]*name:[[:space:]]*${claim}[[:space:]]*$" "$K8S_STORAGE" 2>/dev/null || true)
+  if [ "$n" = "2" ]; then
+    ok "kustomize storage: PV and PVC are both named $claim"
+  else
+    bad "kustomize storage: $claim appears as a name $n time(s), expected 2 (PV + PVC)"
+  fi
+done
+
+if grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/session-records[[:space:]]*$' "$K8S_STORAGE" &&
+   grep -qE '^[[:space:]]*path:[[:space:]]*/var/lib/limes/usage-ledger[[:space:]]*$' "$K8S_STORAGE" &&
+   [ "$(grep -cE '^[[:space:]]*accessModes:[[:space:]]*\["ReadWriteMany"\][[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "4" ] &&
+   [ "$(grep -cE '^[[:space:]]*persistentVolumeReclaimPolicy:[[:space:]]*Retain[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "2" ] &&
+   [ "$(grep -cE '^[[:space:]]*storageClassName:[[:space:]]*""[[:space:]]*$' "$K8S_STORAGE" 2>/dev/null || true)" = "4" ]; then
+  ok "kustomize storage: hostPath PVs are ReadWriteMany Retain and claims opt out of the default StorageClass"
+else
+  bad "kustomize storage: the static hostPath PV/PVC shape (paths, ReadWriteMany, Retain, storageClassName \"\") is incomplete"
+fi
+
+grep -vE '^[[:space:]]*(#|$)' "$KIRI_SESSION_STORAGE" > "$TMP/kiri-storage.data" 2>/dev/null || true
+grep -vE '^[[:space:]]*(#|$)' "$K8S_STORAGE" > "$TMP/component-storage.data" 2>/dev/null || true
+if [ -s "$TMP/kiri-storage.data" ] && [ -s "$TMP/component-storage.data" ] &&
+   diff -u "$TMP/kiri-storage.data" "$TMP/component-storage.data" > "$TMP/storage.diff"; then
+  ok "kustomize storage: PV/PVC data matches the validated Kiri single-node design"
+else
+  bad "kustomize storage: PV/PVC data drifted from deploy/console-k3s-single-node.yaml"
+fi
+
+if grep -qF 'name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records"' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger"' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl"' "$K8S_CONSOLE_PATCH"; then
+  ok "kustomize storage: console patch sets both launcher PVC variables and LIMES_AUDIT_FILE"
+else
+  bad "kustomize storage: the console patch does not set LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC and LIMES_AUDIT_FILE"
+fi
+if grep -qF 'name: session-records, mountPath: /state/sessions, subPath: sessions' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: usage-ledger, mountPath: /state/audit' "$K8S_CONSOLE_PATCH"; then
+  ok "kustomize storage: console patch mounts the claims at /state/sessions (subPath sessions) and /state/audit"
+else
+  bad "kustomize storage: the console patch does not mount session-records at /state/sessions (subPath sessions) and usage-ledger at /state/audit"
+fi
+if grep -qF 'claimName: limes-session-records' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'claimName: limes-usage-ledger' "$K8S_CONSOLE_PATCH"; then
+  ok "kustomize storage: console patch declares both claim volumes"
+else
+  bad "kustomize storage: the console patch does not declare the limes-session-records and limes-usage-ledger volumes"
+fi
+
+grep -vE '^[[:space:]]*(#|$)' "$KIRI_CONSOLE_PATCH" > "$TMP/kiri-console-patch.data" 2>/dev/null || true
+grep -vE '^[[:space:]]*(#|$)' "$K8S_CONSOLE_PATCH" > "$TMP/component-console-patch.data" 2>/dev/null || true
+if [ -s "$TMP/kiri-console-patch.data" ] && [ -s "$TMP/component-console-patch.data" ] &&
+   diff -u "$TMP/kiri-console-patch.data" "$TMP/component-console-patch.data" > "$TMP/console-patch.diff"; then
+  ok "kustomize storage: console patch data matches the validated Kiri patch"
+else
+  bad "kustomize storage: console patch data drifted from deploy/console-k3s-console-patch.yaml"
 fi
 
 # ---- the operator walkthrough: Secrets before the install, both endpoints named ----------
@@ -357,15 +436,40 @@ has "$K8S_README" "k8s README: outside URL placeholder" 'magpie\.example\.com/v1
 has "$K8S_README" "k8s README: external egress is documented" '[Ee]gress'
 has "$K8S_README" "k8s README: image override is documented" 'newTag'
 has "$K8S_README" "k8s README: namespace override is documented" 'Namespace`? object'
+if grep -qF 'Single-node only' "$K8S_README" &&
+   grep -qE 'multi-node' "$K8S_README" &&
+   grep -qF 'ReadWriteMany' "$K8S_README" &&
+   grep -qF 'scripts/kiri-session-storage.ps1' "$K8S_README"; then
+  ok "k8s README: documents the single-node hostPath boundary, the multi-node RWX replacement and the Kiri path"
+else
+  bad "k8s README: the single-node boundary, multi-node RWX replacement or Kiri path is not documented"
+fi
+if grep -qE 'install -d -o 1000 -g 1000 -m 0777' "$K8S_README" &&
+   grep -qF 'fsGroup' "$K8S_README" &&
+   grep -qE 'fail to write' "$K8S_README"; then
+  ok "k8s README: the one-time host-directory step and the fsGroup/session-write failure are documented"
+else
+  bad "k8s README: the host-directory step or its failure mode is not documented"
+fi
+if grep -qF 'Retain' "$K8S_README" &&
+   grep -qF 'survive on the node' "$K8S_README" &&
+   grep -qF 'not a security boundary' "$K8S_README" &&
+   grep -qF 'not a backup' "$K8S_README"; then
+  ok "k8s README: Retain, hostPath data surviving removal, and the security/backup limits are documented"
+else
+  bad "k8s README: Retain, surviving hostPath data or the security/backup limits are not documented"
+fi
+r_dir=$(grep -n 'install -d -o 1000 -g 1000 -m 0777' "$K8S_README" | head -1 | cut -d: -f1)
 r_ns=$(grep -n 'create namespace limes' "$K8S_README" | head -1 | cut -d: -f1)
 r_tok=$(grep -n 'create secret generic limes-console-token' "$K8S_README" | head -1 | cut -d: -f1)
 r_cred=$(grep -n 'create secret generic limes-credentials' "$K8S_README" | head -1 | cut -d: -f1)
 r_apply=$(grep -n 'apply -k k8s/overlays/magpie-in-cluster' "$K8S_README" | tail -1 | cut -d: -f1)
-if [ -n "$r_ns" ] && [ -n "$r_tok" ] && [ -n "$r_cred" ] && [ -n "$r_apply" ] &&
-   [ "$r_ns" -lt "$r_tok" ] && [ "$r_tok" -lt "$r_cred" ] && [ "$r_cred" -lt "$r_apply" ]; then
-  ok "k8s README: namespace and both Secrets are created before the install command"
+if [ -n "$r_dir" ] && [ -n "$r_ns" ] && [ -n "$r_tok" ] && [ -n "$r_cred" ] && [ -n "$r_apply" ] &&
+   [ "$r_dir" -lt "$r_ns" ] && [ "$r_ns" -lt "$r_tok" ] &&
+   [ "$r_tok" -lt "$r_cred" ] && [ "$r_cred" -lt "$r_apply" ]; then
+  ok "k8s README: host directories, namespace and both Secrets are created before the install command"
 else
-  bad "k8s README: the prerequisite order (namespace, token, credentials, install) is not shown"
+  bad "k8s README: the prerequisite order (host directories, namespace, token, credentials, install) is not shown"
 fi
 
 has "$DEPLOY_DOC" "docs: the kustomize install command is documented" 'apply -k k8s/overlays/magpie-in-cluster'
@@ -373,37 +477,322 @@ has "$DEPLOY_DOC" "docs: the external overlay command is documented" 'apply -k k
 has "$DEPLOY_DOC" "docs: the Kustomize README is linked" 'k8s/README\.md'
 has "$DEPLOY_DOC" "docs: in-cluster Magpie DNS for the install" 'magpie\.limes\.svc\.cluster\.local:3425/v1'
 has "$DEPLOY_DOC" "docs: external Magpie placeholder for the install" 'magpie\.example\.com/v1'
+if grep -qF 'k8s/components/session-storage-single-node' "$DEPLOY_DOC" &&
+   grep -qF 'Single-node only' "$DEPLOY_DOC" &&
+   grep -qF 'ReadWriteMany' "$DEPLOY_DOC" &&
+   grep -qF 'hostPath' "$DEPLOY_DOC"; then
+  ok "docs: the Kustomize section documents the session-storage component and its single-node hostPath boundary"
+else
+  bad "docs: the Kustomize section does not document the session-storage component or its single-node hostPath boundary"
+fi
+d_dir=$(grep -n 'install -d -o 1000 -g 1000 -m 0777' "$DEPLOY_DOC" | head -1 | cut -d: -f1)
 d_ns=$(grep -n 'create namespace limes' "$DEPLOY_DOC" | tail -1 | cut -d: -f1)
 d_cred=$(grep -n 'create secret generic limes-credentials' "$DEPLOY_DOC" | tail -1 | cut -d: -f1)
 d_apply=$(grep -n 'apply -k k8s/overlays/magpie-in-cluster' "$DEPLOY_DOC" | head -1 | cut -d: -f1)
-if [ -n "$d_ns" ] && [ -n "$d_cred" ] && [ -n "$d_apply" ] &&
-   [ "$d_ns" -lt "$d_cred" ] && [ "$d_cred" -lt "$d_apply" ]; then
-  ok "docs: the kustomize sequence creates the namespace and Secrets before apply -k"
+if [ -n "$d_dir" ] && [ -n "$d_ns" ] && [ -n "$d_cred" ] && [ -n "$d_apply" ] &&
+   [ "$d_dir" -lt "$d_ns" ] && [ "$d_ns" -lt "$d_cred" ] && [ "$d_cred" -lt "$d_apply" ]; then
+  ok "docs: the kustomize sequence creates host directories, the namespace and Secrets before apply -k"
 else
-  bad "docs: the kustomize sequence does not show the namespace and Secrets before apply -k"
+  bad "docs: the kustomize sequence does not show host directories, the namespace and Secrets before apply -k"
 fi
 
-# The loader is the thing that must accept the layout: claim-free, offline when kubectl or
-# kustomize is present, and skipped (one stable line) when neither is installed, so the
-# check count does not depend on the machine.
-if command -v kubectl >/dev/null 2>&1 && kubectl kustomize --help >/dev/null 2>&1; then
-  if kubectl kustomize "$ROOT/deploy" >/dev/null 2>&1 &&
-     kubectl kustomize "$(dirname "$K8S_IC")" >/dev/null 2>&1 &&
-     kubectl kustomize "$(dirname "$K8S_EXT")" >/dev/null 2>&1; then
-    ok "kustomize: base and both overlays build with kubectl kustomize (kubectl apply -k's loader)"
-  else
-    bad "kustomize: the base or an overlay does not build with kubectl kustomize"
+# ---- kustomize rendered output: what kubectl apply -k would actually send ----------------
+# The static checks above pin the files; these render base and both overlays with the same
+# loader the install uses and assert the objects kubectl would receive. Each rendered check
+# prints one line whether the build runs or is skipped (no kubectl or kustomize on PATH), so
+# the check count does not depend on the machine.
+
+render_doc() { # rendered-file kind metadata-name -> one YAML document
+  awk -v kind="$2" -v name="$3" '
+    function flush() {
+      if (doc ~ ("(^|\n)kind: " kind "(\n|$)") &&
+          (name == "" || doc ~ ("\n  name: " name "(\n|$)"))) {
+        printf "%s", doc
+      }
+      doc = ""
+    }
+    /^---$/ { flush(); next }
+    { doc = doc $0 "\n" }
+    END { flush() }
+  ' "$1"
+}
+
+env_block() { # file -> the active env: list of the console Deployment/container
+  awk '
+    /^[[:space:]]*env:[[:space:]]*$/ {
+      inenv=1; match($0, /^[[:space:]]*/); base=RLENGTH; next
+    }
+    inenv {
+      if ($0 ~ /^[[:space:]]*$/) next
+      match($0, /^[[:space:]]*/); ind=RLENGTH
+      if (ind <= base && $0 !~ /^[[:space:]]*-/) { inenv=0; next }
+      print
+    }
+  ' "$1"
+}
+
+env_names() { # env-list on stdin -> one variable name per line
+  awk '
+    /^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*/ {
+      s=$0; sub(/^.*\{[[:space:]]*name:[[:space:]]*/, "", s); sub(/[^A-Za-z0-9_].*$/, "", s); print s; next
+    }
+    /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+      s=$0; sub(/^.*name:[[:space:]]*/, "", s); sub(/[^A-Za-z0-9_].*$/, "", s); print s
+    }
+  '
+}
+
+env_pairs() { # env-list on stdin -> name|literal-value per line (empty for valueFrom)
+  awk '
+    /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+      if (name != "") print name "|" val
+      s=$0; sub(/^.*name:[[:space:]]*/, "", s); sub(/[^A-Za-z0-9_].*$/, "", s); name=s; val=""; next
+    }
+    /^[[:space:]]*value:[[:space:]]*/ {
+      s=$0; sub(/^[[:space:]]*value:[[:space:]]*/, "", s); val=s; next
+    }
+    END { if (name != "") print name "|" val }
+  '
+}
+
+mount_block() { # file -> the active volumeMounts: list
+  awk '
+    /^[[:space:]]*volumeMounts:[[:space:]]*$/ {
+      inv=1; match($0, /^[[:space:]]*/); base=RLENGTH; next
+    }
+    inv {
+      if ($0 ~ /^[[:space:]]*$/) next
+      match($0, /^[[:space:]]*/); ind=RLENGTH
+      if (ind <= base && $0 !~ /^[[:space:]]*-/) { inv=0; next }
+      print
+    }
+  ' "$1"
+}
+
+mount_entries() { # volumeMounts list on stdin -> mountPath|name|subPath per entry
+  awk '
+    function emit() { if (mp != "" || nm != "") print mp "|" nm "|" sp }
+    /^[[:space:]]*-[[:space:]]/ {
+      emit(); mp=""; nm=""; sp=""; s=$0
+      sub(/^[[:space:]]*-[[:space:]]*/, "", s)
+      if (s ~ /^mountPath:/) { sub(/^mountPath:[[:space:]]*/, "", s); mp=s; next }
+      if (s ~ /^name:/) { sub(/^name:[[:space:]]*/, "", s); nm=s; next }
+      if (s ~ /^subPath:/) { sub(/^subPath:[[:space:]]*/, "", s); sp=s; next }
+      next
+    }
+    /^[[:space:]]*mountPath:[[:space:]]*/ { s=$0; sub(/^[[:space:]]*mountPath:[[:space:]]*/, "", s); mp=s; next }
+    /^[[:space:]]*name:[[:space:]]*/ { s=$0; sub(/^[[:space:]]*name:[[:space:]]*/, "", s); nm=s; next }
+    /^[[:space:]]*subPath:[[:space:]]*/ { s=$0; sub(/^[[:space:]]*subPath:[[:space:]]*/, "", s); sp=s; next }
+    END { emit() }
+  '
+}
+
+vol_block() { # file -> the active volumes: list
+  awk '
+    /^[[:space:]]*volumes:[[:space:]]*$/ {
+      inv=1; match($0, /^[[:space:]]*/); base=RLENGTH; next
+    }
+    inv {
+      if ($0 ~ /^[[:space:]]*$/) next
+      match($0, /^[[:space:]]*/); ind=RLENGTH
+      if (ind <= base && $0 !~ /^[[:space:]]*-/) { inv=0; next }
+      print
+    }
+  ' "$1"
+}
+
+vol_pairs() { # volumes list on stdin -> name|claimName per entry (empty for emptyDir)
+  awk '
+    function emit() { if (nm != "") print nm "|" claim }
+    /^[[:space:]]*-[[:space:]]/ {
+      emit(); nm=""; claim=""; s=$0
+      if (match(s, /name:[[:space:]]*[A-Za-z0-9_.-]+/)) {
+        n=substr(s, RSTART, RLENGTH); sub(/^name:[[:space:]]*/, "", n); nm=n
+      }
+      next
+    }
+    /^[[:space:]]*name:[[:space:]]*/ {
+      s=$0; sub(/^[[:space:]]*name:[[:space:]]*/, "", s); nm=s; next
+    }
+    /^[[:space:]]*claimName:[[:space:]]*/ {
+      s=$0; sub(/^[[:space:]]*claimName:[[:space:]]*/, "", s); claim=s; next
+    }
+    END { emit() }
+  '
+}
+
+rendered_fail=0
+rendered_bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); rendered_fail=1; }
+
+check_rendered_pv() { # render label name host-path storage
+  rf=$1; label=$2; name=$3; path=$4; storage=$5
+  doc=$(render_doc "$rf" PersistentVolume "$name")
+  if [ -z "$doc" ]; then
+    rendered_bad "kustomize rendered $label: PersistentVolume/$name is missing"
+    return 0
   fi
+  printf '%s\n' "$doc" > "$TMP/pv-$label-$name"
+  for pattern in \
+    "kind: PersistentVolume" \
+    "name: $name" \
+    "storage: $storage" \
+    "persistentVolumeReclaimPolicy: Retain" \
+    "storageClassName: \"\"" \
+    "path: $path" \
+    "type: DirectoryOrCreate" \
+    "- ReadWriteMany"
+  do
+    grep -qF -- "$pattern" "$TMP/pv-$label-$name" ||
+      rendered_bad "kustomize rendered $label: PersistentVolume/$name lacks '$pattern'"
+  done
+}
+
+check_rendered_pvc() { # render label name storage
+  rf=$1; label=$2; name=$3; storage=$4
+  doc=$(render_doc "$rf" PersistentVolumeClaim "$name")
+  if [ -z "$doc" ]; then
+    rendered_bad "kustomize rendered $label: PersistentVolumeClaim/$name is missing"
+    return 0
+  fi
+  printf '%s\n' "$doc" > "$TMP/pvc-$label-$name"
+  for pattern in \
+    "kind: PersistentVolumeClaim" \
+    "name: $name" \
+    "namespace: limes" \
+    "storage: $storage" \
+    "storageClassName: \"\"" \
+    "volumeName: $name" \
+    "- ReadWriteMany"
+  do
+    grep -qF -- "$pattern" "$TMP/pvc-$label-$name" ||
+      rendered_bad "kustomize rendered $label: PersistentVolumeClaim/$name lacks '$pattern'"
+  done
+}
+
+check_rendered_overlay() { # render expected-api-base label
+  rf=$1; expected_base=$2; label=$3
+  console_doc="$TMP/console-$label.yaml"
+  render_doc "$rf" Deployment limes-console > "$console_doc"
+  if [ ! -s "$console_doc" ]; then
+    rendered_bad "kustomize rendered $label: Deployment/limes-console is missing"
+    return 0
+  fi
+
+  env_block "$console_doc" | env_pairs > "$TMP/env-pairs-$label"
+  env_block "$console_doc" | env_names > "$TMP/env-names-$label"
+  for pair in \
+    "LIMES_LAUNCHER_STATE_PVC|limes-session-records" \
+    "LIMES_LAUNCHER_AUDIT_PVC|limes-usage-ledger" \
+    "LIMES_AUDIT_FILE|/state/audit/usage.jsonl" \
+    "LIMES_LAUNCHER_API_BASE|$expected_base" \
+    "LIMES_LAUNCHER_API_STYLE|openai" \
+    "LIMES_LAUNCHER_IMAGE|ghcr.io/xudaotutou/limes:edge"
+  do
+    grep -qxF -- "$pair" "$TMP/env-pairs-$label" ||
+      rendered_bad "kustomize rendered $label: console Deployment env is missing $pair"
+  done
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    grep -qxF -- "$name" "$TMP/env-names-$label" ||
+      rendered_bad "kustomize rendered $label: console Deployment dropped original env var $name"
+  done < "$TMP/original-env-names"
+  dups=$(sort "$TMP/env-names-$label" | uniq -d || true)
+  if [ -n "$dups" ]; then
+    rendered_bad "kustomize rendered $label: duplicate env var(s) on the console Deployment: $dups"
+  fi
+
+  mount_block "$console_doc" | mount_entries > "$TMP/mounts-$label"
+  for mount in \
+    "/state/sessions|session-records|sessions" \
+    "/state/audit|usage-ledger|" \
+    "/state|state|" \
+    "/tmp|tmp|"
+  do
+    grep -qxF -- "$mount" "$TMP/mounts-$label" ||
+      rendered_bad "kustomize rendered $label: volumeMount is missing $mount (mountPath|name|subPath)"
+  done
+  vol_block "$console_doc" | vol_pairs > "$TMP/volumes-$label"
+  for volume in \
+    "session-records|limes-session-records" \
+    "usage-ledger|limes-usage-ledger" \
+    "state|limes-console-state" \
+    "tmp|"
+  do
+    grep -qxF -- "$volume" "$TMP/volumes-$label" ||
+      rendered_bad "kustomize rendered $label: volume is missing $volume (name|claimName)"
+  done
+
+  check_rendered_pv "$rf" "$label" limes-session-records /var/lib/limes/session-records 10Gi
+  check_rendered_pv "$rf" "$label" limes-usage-ledger /var/lib/limes/usage-ledger 1Gi
+  check_rendered_pvc "$rf" "$label" limes-session-records 10Gi
+  check_rendered_pvc "$rf" "$label" limes-usage-ledger 1Gi
+}
+
+# The loader is the thing that must accept the layout: claim-free and offline when kubectl or
+# kustomize is present. Every check below prints one stable line in the skipped branch too.
+RENDER_TOOL=
+if command -v kubectl >/dev/null 2>&1 && kubectl kustomize --help >/dev/null 2>&1; then
+  RENDER_TOOL=kubectl
 elif command -v kustomize >/dev/null 2>&1; then
-  if kustomize build --load-restrictor=LoadRestrictionsRootOnly "$ROOT/deploy" >/dev/null 2>&1 &&
-     kustomize build --load-restrictor=LoadRestrictionsRootOnly "$(dirname "$K8S_IC")" >/dev/null 2>&1 &&
-     kustomize build --load-restrictor=LoadRestrictionsRootOnly "$(dirname "$K8S_EXT")" >/dev/null 2>&1; then
-    ok "kustomize: base and both overlays build with the kustomize CLI"
+  RENDER_TOOL=kustomize
+fi
+
+render_kustomize() { # dir out
+  if [ "$RENDER_TOOL" = kubectl ]; then
+    kubectl kustomize "$1" > "$2"
   else
-    bad "kustomize: the base or an overlay does not build with the kustomize CLI"
+    kustomize build --load-restrictor=LoadRestrictionsRootOnly "$1" > "$2"
+  fi
+}
+
+if [ -n "$RENDER_TOOL" ]; then
+  build_ok=1
+  render_kustomize "$ROOT/deploy" "$TMP/base.yaml" || build_ok=0
+  render_kustomize "$(dirname "$K8S_IC")" "$TMP/in-cluster.yaml" || build_ok=0
+  render_kustomize "$(dirname "$K8S_EXT")" "$TMP/external.yaml" || build_ok=0
+  if [ "$build_ok" -eq 1 ]; then
+    if [ "$RENDER_TOOL" = kubectl ]; then
+      ok "kustomize: base and both overlays build with kubectl kustomize (kubectl apply -k's loader)"
+    else
+      ok "kustomize: base and both overlays build with the kustomize CLI"
+    fi
+  else
+    if [ "$RENDER_TOOL" = kubectl ]; then
+      bad "kustomize: the base or an overlay does not build with kubectl kustomize"
+    else
+      bad "kustomize: the base or an overlay does not build with the kustomize CLI"
+    fi
+  fi
+
+  if [ "$build_ok" -eq 1 ]; then
+    env_block "$CONSOLE" | env_names > "$TMP/original-env-names"
+    if [ ! -s "$TMP/original-env-names" ]; then
+      rendered_bad "kustomize rendered: could not extract the original console env vars from deploy/console.yaml"
+    fi
+    check_rendered_overlay "$TMP/in-cluster.yaml" "http://magpie.limes.svc.cluster.local:3425/v1" in-cluster
+    check_rendered_overlay "$TMP/external.yaml" "https://magpie.example.com/v1" external
+    if [ "$rendered_fail" -eq 0 ]; then
+      ok "kustomize rendered: both overlays carry both PV/PVC pairs and the console env/mounts/volumes, keeping every original env var"
+    fi
+
+    rendered_secret=$(grep -nE '^kind:[[:space:]]*Secret([[:space:]]|$)|secretGenerator|sk-[A-Za-z0-9]{8}' \
+      "$TMP/in-cluster.yaml" "$TMP/external.yaml" || true)
+    rendered_pod=$(grep -nE '^kind:[[:space:]]*Pod([[:space:]]|$)' \
+      "$TMP/in-cluster.yaml" "$TMP/external.yaml" || true)
+    if [ -n "$rendered_secret" ] || [ -n "$rendered_pod" ]; then
+      [ -n "$rendered_secret" ] && bad "kustomize rendered: a Secret, secretGenerator or key material is present"
+      [ -n "$rendered_pod" ] && bad "kustomize rendered: the one-off session Pod was not removed"
+    else
+      ok "kustomize rendered: both overlays contain no Secret, no secretGenerator and no session Pod"
+    fi
+  else
+    bad "kustomize rendered: overlays could not be rendered for the storage assertions"
+    bad "kustomize rendered: overlays could not be rendered for the no-Secret/no-Pod assertions"
   fi
 else
   ok "kustomize: build check skipped (no kubectl or kustomize on PATH)"
+  ok "kustomize rendered: storage assertions skipped (no kubectl or kustomize on PATH)"
+  ok "kustomize rendered: no-Secret/no-Pod assertions skipped (no kubectl or kustomize on PATH)"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "all deploy checks passed"; else echo "$fails deploy check(s) failed"; exit 1; fi

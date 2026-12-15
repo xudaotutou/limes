@@ -325,9 +325,21 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   point, because the model asked for the work and its log file may still hold the output.
   Only the most recent 16 records are replayed.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is
-  recorded in `launches.jsonl` and can be stopped from the UI; there is no restart, no health
-  reconciliation, and no per-user quota yet. `LIMES_DONE_FILE`'s handshake is not wired into the
-  launcher, so a gateway container outlives its agent until someone stops the session.
+  recorded in `launches.jsonl` and can be stopped from the UI; there is no restart and no health
+  reconciliation. Per-owner sessions and spend have start-time guardrails
+  (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`), not Kubernetes ResourceQuotas
+  or a running-session supervisor. Kubernetes session Pods run the image entrypoint, so the
+  `LIMES_DONE_FILE` handshake fires and the gateway sidecar exits with the agent; the `local`
+  launcher does not pass a gateway exit file, so a local gateway container outlives its agent
+  until someone stops it.
+- **Failed-launch diagnostics are a bounded snapshot, not logs.** For a failed Kubernetes
+  launch the API reports the Pod phase, the current `agent`/`gateway` container states and at
+  most the newest 10 Pod events, read on request from `kubectl get pod` / `get events`; there
+  is no `kubectl logs` streaming, no previous-container log from an earlier restart and no
+  stored event history. A missing/foreign Pod or a `kubectl` that cannot answer yields no
+  diagnostics (never a 500), so a transient cluster/API failure can leave the detail endpoint
+  with only the launcher-derived status. This is enough to make a failed launch visible and
+  diagnose common startup errors, not a log viewer.
 - **The budget is per session tree, not per fleet.** Two root sessions (two containers) have
   two ceilings; a fleet-wide ceiling would need an external counter and was deliberately
   dropped with the shell runtime.

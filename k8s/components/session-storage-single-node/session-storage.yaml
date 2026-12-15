@@ -1,0 +1,66 @@
+# The two static hostPath volumes and their pre-created claims for the single-node
+# Kustomize install. The document section below is copied verbatim from
+# deploy/console-k3s-single-node.yaml (the validated Kiri single-node design) so the two
+# install paths share the same PV/PVC names, host paths and claim shape;
+# tests/deploy_tests.sh checks that the data lines stay identical.
+#
+# Read k8s/components/session-storage-single-node/kustomization.yaml first: hostPath is
+# single-node only, the host directories must exist owned by uid 1000 before the first
+# mount, and both overlays include this component by default.
+---
+# The session record: the directory the console lists and the session Pod writes.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-session-records
+spec:
+  capacity:
+    storage: 10Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/session-records
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-session-records
+  namespace: limes
+spec:
+  # "" opts out of the default local-path provisioner: a static PV is bound by name below.
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 10Gi
+  volumeName: limes-session-records
+---
+# The gateway's usage ledger, which the console's spend quota reads.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: limes-usage-ledger
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: ["ReadWriteMany"]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  hostPath:
+    path: /var/lib/limes/usage-ledger
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: limes-usage-ledger
+  namespace: limes
+spec:
+  storageClassName: ""
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 1Gi
+  volumeName: limes-usage-ledger

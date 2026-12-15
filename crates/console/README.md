@@ -59,7 +59,7 @@ Everything below is enforced by code and by tests in `tests/`.
 | Starting is opt-in | `LIMES_LAUNCHER` defaults to `none`. In that mode `POST /api/sessions` and `DELETE /api/sessions/{id}` are 501 and no process is executed — a read-only deployment keeps working, and the API says so instead of pretending. `local` and `k8s` are the two opt-in backends; each validates its own command (`podman` / `kubectl`) at startup. |
 | Stop only what it started | `DELETE /api/sessions/{id}` requires the session to appear in the console's own append-only `launches.jsonl`; a session started by hand or by another console is a 409. The object names (containers or a Pod) are rebuilt from the validated id and the **recorded backend**, not read out of the record, so a tampered record cannot redirect a stop. The Kubernetes backend additionally reads the Pod back and refuses to delete it unless it carries all three ownership labels. |
 | The key stays out of the agent | The launcher assembles the gateway's environment separately from the agent's. For `local`, the key is set in the **runtime child's environment** and passed as `-e LIMES_API_KEY` (name only, no `=value`), so it is not on a command line or in `ps`; the agent invocation explicitly removes it from its environment. For `k8s`, the key value is in the gateway container's `env` of the Pod spec (inlined at launch) or a `secretKeyRef` (never read by the console), and it is sent to `kubectl` on **stdin**, never on an argv. `tests/launcher.rs` asserts the agent container's `env` has no key variable for both backends. |
-| A Pod must be provably ours | Kubernetes object names are cluster-wide in effect, so the backend derives the Pod name and the `limes/session` label from the validated session id, and both `status` and `stop` read the Pod back and require `app.kubernetes.io/name=limes`, `limes/managed-by=console` and the session label before acting. `create` (not `apply`) is used so a derived name cannot adopt an existing Pod. Tests cover a Pod without the labels: both status and stop refuse and nothing is deleted. |
+| A Pod must be provably ours | Kubernetes object names are cluster-wide in effect, so the backend derives the Pod name and the `limes/session` label from the validated session id, and `status`, `diagnose` and `stop` read the Pod back and require `app.kubernetes.io/name=limes`, `limes/managed-by=console` and the session label before acting (a foreign Pod yields no diagnostics as well as a refused status/stop). `create` (not `apply`) is used so a derived name cannot adopt an existing Pod. Tests cover a Pod without the labels: status and stop refuse, diagnostics are absent and nothing is deleted. |
 | The launch record is not model-writable | `$LIMES_HOME/launches.jsonl` is written by the console only. A launched agent mounts the console home at `/state` **read-only**, with just its own session directory writable — so it can read its record but cannot forge one, and cannot rewrite a sibling session. |
 | One message = one line | A message body with `\n` or `\r` is a 400: the inbox is line-oriented and one request must not become several messages. |
 | Untrusted content stays content | `meta.json` and the transcript are model-influenced. The API displays them; liveness is the host's `.lock` (`running`), never `status`. Spend shown is `meta.json`'s convenience value — the authoritative ledger is the gateway's `usage.jsonl`. |
@@ -261,14 +261,14 @@ whether the key was in its environment.
 Every successful start appends one JSON line to `$LIMES_HOME/launches.jsonl`:
 
 ```json
-{"ts":1796971891,"session":"1796971891-a37583","backend":"local","task":"build the e2e artifact","containers":["limes-1796971891-a37583","limes-1796971891-a37583-gateway"],"owner":"alice"}
+{"ts":1796971891,"session":"1796971891-a37583","backend":"local","task":"build the e2e artifact","containers":["limes-1796971891-a37583","limes-1796971891-a37583-gateway"],"owner":"alice","model_endpoint":{"api_base":"http://magpie.limes.svc.cluster.local:8080/v1","api_style":"anthropic"}}
 ```
 
 Both backends share this file; `backend` is `local` or `k8s`, and a Kubernetes record names
 the Pod:
 
 ```json
-{"ts":1796971891,"session":"1796971891-a37583","backend":"k8s","task":"build the e2e artifact","containers":["limes-1796971891-a37583"],"owner":"alice"}
+{"ts":1796971891,"session":"1796971891-a37583","backend":"k8s","task":"build the e2e artifact","containers":["limes-1796971891-a37583"],"owner":"alice","model_endpoint":{"api_base":"http://magpie.limes.svc.cluster.local:8080/v1","api_style":"anthropic"}}
 ```
 
 The file is append-only and is the console's answer to "who started this session" (ADR 0006:
@@ -280,6 +280,14 @@ the API). If the append fails, the containers/Pod are removed and the start fail
 session with no record is an orphan. `DELETE` requires a record, and the object it removes is
 rebuilt from the validated session id and the recorded backend rather than read out of the
 file.
+
+`model_endpoint` is the gateway upstream this deployment configured for that launch
+(`LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE`, both `null` inside the object when
+the deployment had no override). It is recorded per launch so a later configuration change
+does not misreport an older session; URL userinfo (`user:password@host`) is redacted before
+recording and no provider key or Secret reference is ever part of it. A record written before
+this field existed simply has no `model_endpoint` and still deserializes — the API omits the
+endpoint for it rather than falling back to today's configuration.
 
 Two more owner artifacts:
 
@@ -406,8 +414,36 @@ bug, a stale record or a mistyped namespace deleting a Pod some other controller
 | `kubectl` cannot run/answer | `Unknown` | the backend cannot answer; it does not invent a state |
 
 `status` is also where the ownership labels are enforced, so a foreign Pod is an error, not a
-status. This method is not yet exposed over HTTP; the API's `running` field is still the
-host's lock (see "Deliberately not here yet").
+status. The API uses it for list rows that have a launch record but no `meta.json` yet (the
+`launching`/`failed`/`exited`/`unknown` status) and for `DELETE`, while the detail endpoint's
+`running` field is still the host's lock, not a Pod phase.
+
+### Failure diagnostics
+
+When a launch fails before the host writes `meta.json` the session stays visible: `GET
+/api/sessions` includes its launch record, and `GET /api/sessions/{id}` returns the launch
+record's task, zero counters and, for a Kubernetes Pod, a `diagnostics` object. The backend
+method is `Launcher::diagnose`:
+
+- **Kubernetes** reads the Pod back and applies the same three-label ownership check as
+  `status`/`stop` before trusting anything in it. A Pod is a failure when its phase is
+  `Failed`, or an `agent`/`gateway` container is waiting for a reason other than
+  `ContainerCreating`/`PodInitializing`, or is terminated with a non-zero exit code or a
+  reason other than `Completed`/`Succeeded`. The response carries the Pod `phase`, per-container
+  `state`/`reason`/`exit_code`/`message` for `agent` and `gateway`, and at most the newest 10
+  Pod events (`type`/`reason`/`message`). The events query is scoped to the Pod with a field
+  selector and bounded in time by kubectl's `--request-timeout` plus an outer timeout, and in
+  output by that 10-event cap; each message is truncated to 2,000 bytes. Only `status` fields
+  and events are copied — never the Pod spec, container `env`, a Secret reference or a provider
+  key.
+- **Local** returns only a non-zero container exit code (phase/containers/events empty).
+- **Noop / any other backend** returns no diagnostics (the trait default).
+
+Diagnostics are best-effort snapshots: a missing Pod, a Pod without the console's labels, or a
+`kubectl` that cannot run/answer yields no diagnostics and never a 500, and an events-query
+failure keeps whatever Pod/container evidence was already read. Diagnostics are never derived
+from `meta.json` or any other model-writable file. There is no log streaming or stored event
+history; see "Deliberately not here yet" and [docs/limitations.md](../../docs/limitations.md).
 
 ### The Kubernetes key is the gateway's only
 
@@ -444,21 +480,29 @@ id (no existence oracle). An administrator sees every session. See
 
 ### `GET /api/sessions`
 
-The sessions the caller may see, newest first, as `limes_session::Session::list` orders it. A
-row is exactly these six fields; directories with no `meta.json` (or no session id) are not
-sessions and are skipped. An unreadable root is `[]`, not an error.
+The sessions the caller may see, newest first. A row is exactly these six fields. The rows are
+the sessions with a `meta.json` (`limes_session::Session::list`) **plus** any launch record in
+`launches.jsonl` whose session has no `meta.json` yet — a session that is still starting or
+whose Pod failed before the host wrote its record is therefore visible and selectable, not
+silently absent. An unreadable root is `[]`, not an error.
 
 ```json
 [
   {"session": "s1765400000-1234", "status": "running", "turns": 3, "cost_usd": 0.25, "task": "tidy the build", "owner": "alice"},
-  {"session": "bench", "status": "done", "turns": 7, "cost_usd": 0.5, "task": "benchmark it", "owner": null}
+  {"session": "bench", "status": "done", "turns": 7, "cost_usd": 0.5, "task": "benchmark it", "owner": null},
+  {"session": "1796971891-a37583", "status": "failed", "turns": 0, "cost_usd": 0.0, "task": "build the e2e artifact", "owner": "alice"}
 ]
 ```
 
 `owner` is the launch record's owner, or `null` when there is none (a CLI session: visible to
-administrators only). A regular user's list contains only their own sessions. `status` is what
-`meta.json` claims. `running` on the detail endpoint is the honest liveness signal (the host's
-lock).
+administrators only). A regular user's list contains only their own sessions; a launch record
+for another owner or with no owner is filtered by the same `may_see` rule as a `meta.json`
+session. For a session with `meta.json`, `status` is what `meta.json` claims; for a
+launch-only row it is launcher-derived: `launching` while the runtime/Pod reports running,
+`failed` when the launcher sees a failure (including a `Pending` Pod with a failing container)
+or a non-zero exit, `exited` for a clean exit, `unknown` when the backend cannot answer. Such a
+row takes its `task`, `owner` and start time from the launch record and has zero
+turns/cost. `running` on the detail endpoint is the honest host-lock signal, not a Pod phase.
 
 ### `POST /api/sessions`
 
@@ -527,9 +571,13 @@ asks the running agent to stop its current command.
 
 ### `GET /api/sessions/{id}`
 
-`meta.json` plus the model's summary, and whether the host holds the lock right now. Missing
-fields take the session crate's defaults rather than failing, so a half-written session still
-answers.
+`meta.json` plus the model's summary, whether the host holds the lock right now, the launch
+record's effective model endpoint, and — for a failed console launch — the launcher's
+diagnostics. Missing `meta.json` fields take the session crate's defaults rather than failing,
+so a half-written session still answers. A console-launched session whose host has not written
+`meta.json` yet still answers (not a 404): `task`/`started`/`owner` come from the launch record,
+turns/tokens/cost are zero and `summary` is `null`. Unknown and invisible ids keep the
+indistinguishable 404.
 
 ```json
 {
@@ -543,12 +591,59 @@ answers.
      "state": "done", "output": "planned it"},
     {"id": 2, "kind": "shell", "harness": null, "at": "log/tasks/2.out",
      "state": "done", "output": "log/tasks/2.out"}
-  ]
+  ],
+  "model_endpoint": {
+    "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
+    "api_style": "anthropic"
+  }
+}
+```
+
+A failed Kubernetes launch adds the diagnostics block:
+
+```json
+{
+  "session": "1796971891-a37583", "task": "build the e2e artifact", "status": "failed",
+  "turns": 0, "in_tokens": 0, "out_tokens": 0, "cached_tokens": 0, "cost_usd": 0.0,
+  "started": "epoch:1796971891", "finished": null, "summary": null,
+  "running": false, "owner": "alice",
+  "harness": null, "component_sha256": null, "subtasks": [],
+  "model_endpoint": {
+    "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
+    "api_style": "anthropic"
+  },
+  "diagnostics": {
+    "phase": "Failed", "exit_code": null,
+    "containers": [
+      {"name": "agent", "state": "terminated", "reason": "Error", "exit_code": 1,
+       "message": "agent command failed"},
+      {"name": "gateway", "state": "waiting", "reason": "CrashLoopBackOff", "exit_code": null,
+       "message": "back-off restarting failed container"}
+    ],
+    "events": [
+      {"type": "Warning", "reason": "Failed", "message": "agent container exited with error"}
+    ]
+  }
 }
 ```
 
 `owner` is `null` for a session with no launch record (administrator-only; a regular user
 gets a 404 first).
+
+`model_endpoint` is the deployment's configured gateway upstream for a console-launched
+session (`LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE`), read from that session's
+launch record rather than current configuration, so changing the launcher's endpoint later
+does not rewrite older sessions. `api_base`/`api_style` are `null` when the deployment had no
+override for that launch; URL userinfo is redacted and no key or Secret reference is included.
+The field is omitted for a CLI session and for a launch record written before it existed. The
+UI renders it as a compact `model: <base> (<style>)` line.
+
+`diagnostics` is omitted unless the launcher sees a failure. Its shape and bounds are described
+under "Failure diagnostics" above: `phase`, per-container `state`/`reason`/`exit_code`/`message`
+for `agent` and `gateway`, and at most 10 recent Pod `events` (`type`/`reason`/`message`). It is
+never a copy of the Pod spec/env, never a Secret reference, and never derived from
+`meta.json` or the transcript. If `kubectl` fails, the Pod is gone/foreign, or a local
+container's runtime cannot answer, the field is absent and the response is still 200.
 
 `harness` and `component_sha256` are what the host recorded about the loop that ran the
 session: the name and the digest of the component bytes. They are **recorded, not pinned** —
@@ -563,7 +658,9 @@ The merged timeline: transcript events in transcript order, then the task ledger
 order. `seq` is absolute and 0-based, so paging composes. `since` is the last `seq` already
 seen (events with a greater `seq` are returned); a missing or empty `since` means everything,
 and a malformed one is a 400. `kind` is one of `system`, `model`, `tool`, `human`, `status`,
-`task`, `done`, `unknown`. Read-only.
+`task`, `done`, `unknown`. Read-only. A visible launch-only session with no local session
+directory (a Kubernetes Pod whose record lives in the Pod) answers an empty array rather than
+a 404: there is simply no local timeline to page yet.
 
 ```json
 [
@@ -652,17 +749,19 @@ one-line change costs a ~40 s relink — which is why the inner loop is `cargo c
 ```sh
 make console-check   # type-check only, sub-second once warm
 make console-dev     # a debug binary, when one is needed by hand
-make console-test    # 122 tests: unit, HTTP, launcher, multi-user, security, startup
+make console-test    # 132 tests: unit, HTTP, launcher, multi-user, security, startup
 make console         # the release build that ships
 ```
 
 `tests/launcher.rs` drives both real backends through fakes: `LocalLauncher` gets a shell
 script on `LIMES_LAUNCHER_CMD` that records every argv and whether the gateway key was in its
 environment and answers `run`/`rm`/`inspect`; `K8sLauncher` gets a fake `kubectl` that records
-every argv and every stdin and answers `create`/`get`/`delete` from marker files. No container
-runtime and no cluster are needed to run the suite, and the tests prove the argv shape, the
-Pod manifest, the key isolation, the label check, the phase mapping and the launch record
-rather than trusting them.
+every argv and every stdin and answers `create`/`get`/`delete` from marker files, plus `get
+events` for the bounded diagnostics query. No container runtime and no cluster are needed to
+run the suite, and the tests prove the argv shape, the Pod manifest, the key isolation, the
+label check, the phase mapping, the launch record, launch-only visibility and ownership, the
+per-launch model endpoint, and that failed-Pod diagnostics carry kubelet evidence without the
+Pod spec/env/key.
 
 `tests/multiuser.rs` drives the real router with the three identity modes, the same fake
 runtime and a real fixture home: ownership (another user's session is a 404 with the same body
@@ -711,10 +810,18 @@ linker.
 
 ## Deliberately not here yet
 
-- **A watch stream for Kubernetes.** `status` polls `kubectl get pod -o json` (and is not
-  wired to an HTTP route yet). `kubectl get --watch` would give a much better dashboard, and
-  a long-running process or an in-cluster informer is the next step if latency matters. The
-  command-based backend was chosen for its dependency cost; that is the price paid here.
+- **A watch stream for Kubernetes.** `status` and failure diagnostics poll `kubectl get pod -o
+  json` on demand; there is no watch stream and no Pod-phase field for a session that already
+  has `meta.json`. `kubectl get --watch` would give a much better dashboard, and a long-running
+  process or an in-cluster informer is the next step if latency matters. The command-based
+  backend was chosen for its dependency cost; that is the price paid here.
+- **Failure diagnostics are one bounded snapshot, not logs.** A failed launch shows the Pod
+  phase, the current `agent`/`gateway` container states and at most the newest 10 events at
+  request time. Container logs (`kubectl logs`), previous-container logs from earlier restarts
+  and a stored event history are not collected or streamed; a later request may see fewer
+  events as the cluster expires them, and if `kubectl` cannot answer there is no diagnostics
+  block at all. It is enough to answer "why did this launch fail" for common startup errors,
+  not a log viewer.
 - **Talking to a Kubernetes session.** A Pod's human channel is a volume only the Pod sees, and
   its host process lives in the Pod's own PID namespace, so the console can neither write the
   inbox nor signal the host. Rather than write on the wrong host and report success,

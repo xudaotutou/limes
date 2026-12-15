@@ -13,7 +13,8 @@
 //!
 //! Nothing in the API or the UI names a container runtime, so the Kubernetes backend is an
 //! addition here and nowhere else: `start` creates a Pod from a [`SessionSpec`], `status`
-//! reads its phase, `stop` deletes it.
+//! reads its phase, `diagnose` reads the guarded Pod's failure evidence (phase, container
+//! states and a bounded list of recent events), and `stop` deletes it.
 //!
 //! ## What the local backend runs
 //!
@@ -62,12 +63,15 @@
 //! ## Evidence
 //!
 //! Every launch is appended to `$LIMES_HOME/launches.jsonl` (one JSON object per line:
-//! `ts`, `session`, `backend`, `task`, `containers`) before `start` returns. That file is the
-//! console's own record of *who started what*, and it lives outside every directory the
-//! model can write: the agent's `/state` is a read-only mount of the console home with only
-//! its own session directory writable. A deployment never has to ask a model-writable file
-//! who created a session. Both backends share the file; `backend` says which one started it
-//! (`local` or `k8s`) and the backend is what a stop uses to rebuild the handle.
+//! `ts`, `session`, `backend`, `task`, `containers`, and when known `owner` and
+//! `model_endpoint`) before `start` returns. That file is the console's own record of *who
+//! started what*, and it lives outside every directory the model can write: the agent's
+//! `/state` is a read-only mount of the console home with only its own session directory
+//! writable. A deployment never has to ask a model-writable file who created a session. Both
+//! backends share the file; `backend` says which one started it (`local` or `k8s`) and the
+//! backend is what a stop uses to rebuild the handle. `model_endpoint` records the gateway
+//! upstream as configured at launch so a later config change cannot misreport an older
+//! session; a record without it still deserializes.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -386,7 +390,72 @@ pub enum SessionStatus {
     Unknown,
 }
 
-/// The backend seam. Three methods, no runtime named in any of them.
+/// How many recent Pod events a diagnostic snapshot may carry.
+///
+/// The list is one kubelet/API-server snapshot, not an event history: the query is bounded in
+/// time (a kubectl request timeout plus an outer timeout) and this caps how much of what it
+/// returns is copied into the API response (`tests/launcher.rs` pins the bound).
+pub const DIAGNOSTIC_EVENTS_LIMIT: usize = 10;
+
+/// The outer bound on one `kubectl get events` child process, in addition to kubectl's own
+/// `--request-timeout`. A dead API server or a hung proxy must not hang `GET /api/sessions`.
+pub const DIAGNOSTIC_EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The longest message/reason string copied out of a container status or Pod event.
+pub const DIAGNOSTIC_MESSAGE_LIMIT: usize = 2000;
+
+/// One container's last reported state, from `status.containerStatuses`.
+///
+/// Only the fields kubelet exposes about a running/terminated/waiting container are copied.
+/// The container spec (image, env, secret refs) is never read or returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerDiagnostic {
+    /// `agent` or `gateway`.
+    pub name: String,
+    /// `waiting`, `terminated`, `running`, or `unknown`.
+    pub state: String,
+    /// The kubelet reason, e.g. `Error`, `CrashLoopBackOff`, `OOMKilled`, `Completed`.
+    pub reason: Option<String>,
+    /// The exit code of a terminated container, when reported.
+    pub exit_code: Option<i32>,
+    /// The kubelet's human-readable message, truncated to [`DIAGNOSTIC_MESSAGE_LIMIT`].
+    pub message: Option<String>,
+}
+
+/// One kubelet/API-server event about the session Pod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PodEventDiagnostic {
+    /// `Normal` or `Warning` (or whatever the API server reported).
+    #[serde(rename = "type")]
+    pub event_type: String,
+    /// The event's short reason, e.g. `Failed`, `BackOff`, `Pulled`.
+    pub reason: String,
+    /// The event's message, truncated to [`DIAGNOSTIC_MESSAGE_LIMIT`].
+    pub message: String,
+}
+
+/// Best-effort evidence that a launched session failed.
+///
+/// For a Kubernetes launch this is the Pod phase, the `agent`/`gateway` container states and
+/// the most recent Pod events (at most [`DIAGNOSTIC_EVENTS_LIMIT`]); for a local launch it is
+/// only the exited code. It is a snapshot of what kubelet/the API server said at request time,
+/// never derived from model-writable files, and it never contains the whole Pod JSON, its
+/// environment or a Secret reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDiagnostics {
+    /// The Pod phase (`Failed`, `Pending`, `Running`, `Succeeded`, ...), when known. `None` for
+    /// a local container, which has no Pod.
+    pub phase: Option<String>,
+    /// A local container's non-zero exit code. `None` for a Kubernetes Pod (its per-container
+    /// codes live in `containers`).
+    pub exit_code: Option<i32>,
+    /// Per-container state for `agent` and `gateway`, in that order when reported.
+    pub containers: Vec<ContainerDiagnostic>,
+    /// Recent events about this Pod, oldest of the retained set first.
+    pub events: Vec<PodEventDiagnostic>,
+}
+
+/// The backend seam. Four methods, no runtime named in any of them.
 ///
 /// Boxed futures keep the trait object-safe (`Arc<dyn Launcher>` in [`crate::AppState`]) and
 /// the crate dependency-free. Implementations are expected to be cheap to call and to treat
@@ -401,6 +470,18 @@ pub trait Launcher: Send + Sync {
 
     /// Stop a session: remove/delete the containers (or Pod) in the handle.
     fn stop<'a>(&'a self, handle: &'a SessionHandle) -> BoxFuture<'a, Result<()>>;
+
+    /// Best-effort failure evidence for a session this console launched.
+    ///
+    /// Returns `Ok(None)` when the backend cannot see a failure (still running, gone, unreadable,
+    /// or a Pod that does not carry this console's labels). The default is "no diagnostics": a
+    /// backend that only knows `start`/`status`/`stop` need not implement it.
+    fn diagnose<'a>(
+        &'a self,
+        _handle: &'a SessionHandle,
+    ) -> BoxFuture<'a, Result<Option<SessionDiagnostics>>> {
+        Box::pin(async move { Ok(None) })
+    }
 }
 
 /// The default backend: this deployment does not start sessions.
@@ -531,6 +612,7 @@ impl LocalLauncher {
             task: spec.task.clone(),
             containers: handle.containers.clone(),
             owner: spec.owner.clone(),
+            model_endpoint: Some(ModelEndpoint::from_settings(&self.settings)),
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.run_checked(&remove_arguments(&handle), None).await;
@@ -599,6 +681,22 @@ impl LocalLauncher {
                 }
             }
             _ => Ok(SessionStatus::Unknown),
+        }
+    }
+
+    /// Best-effort failure evidence for a local session: only a non-zero exited code.
+    ///
+    /// Container logs and the runtime's own diagnostics are not part of this contract; the
+    /// Kubernetes backend is where kubelet/API-server evidence is surfaced.
+    async fn diagnose_inner(&self, handle: &SessionHandle) -> Result<Option<SessionDiagnostics>> {
+        match self.status_inner(handle).await? {
+            SessionStatus::Exited { code } if code != 0 => Ok(Some(SessionDiagnostics {
+                phase: None,
+                exit_code: Some(code),
+                containers: Vec::new(),
+                events: Vec::new(),
+            })),
+            _ => Ok(None),
         }
     }
 
@@ -722,6 +820,13 @@ impl Launcher for LocalLauncher {
 
     fn stop<'a>(&'a self, handle: &'a SessionHandle) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.stop_inner(handle))
+    }
+
+    fn diagnose<'a>(
+        &'a self,
+        handle: &'a SessionHandle,
+    ) -> BoxFuture<'a, Result<Option<SessionDiagnostics>>> {
+        Box::pin(self.diagnose_inner(handle))
     }
 }
 
@@ -972,6 +1077,7 @@ impl K8sLauncher {
             task: spec.task.clone(),
             containers: handle.containers.clone(),
             owner: spec.owner.clone(),
+            model_endpoint: Some(ModelEndpoint::from_settings(&self.settings)),
         };
         if let Err(error) = append_launch(&self.home, &record) {
             let _ = self.delete_pod_raw(&pod).await;
@@ -1006,6 +1112,81 @@ impl K8sLauncher {
         // Never believe a Pod this console does not own (see the README's label rule).
         verify_managed_pod(&value, &handle.session, &pod)?;
         Ok(status_from_pod(&value))
+    }
+
+    /// Best-effort failure evidence for a session Pod.
+    ///
+    /// The Pod is read back and checked against the same three labels `status`/`stop`
+    /// require before anything in it is trusted; missing Pods, foreign Pods and a `kubectl`
+    /// that cannot answer are "no diagnostics", not errors. Events are queried only after a
+    /// failure was found in the Pod's own status, with a field selector scoped to this Pod and
+    /// both a kubectl request timeout and an outer timeout.
+    async fn diagnose_inner(&self, handle: &SessionHandle) -> Result<Option<SessionDiagnostics>> {
+        let pod = expected_pod_name(handle)?;
+        let Some(value) = self.fetch_managed_pod(&handle.session, &pod).await? else {
+            return Ok(None);
+        };
+        let Some(mut diagnostics) = diagnostics_from_pod(&value) else {
+            return Ok(None);
+        };
+        diagnostics.events = self.recent_pod_events(&pod).await;
+        Ok(Some(diagnostics))
+    }
+
+    /// Events for one Pod, bounded in time and output.
+    ///
+    /// The field selector scopes the query to this Pod; kubectl's `--request-timeout` and the
+    /// outer `tokio::time::timeout` bound how long it may take; [`parse_pod_events`] keeps at
+    /// most the newest [`DIAGNOSTIC_EVENTS_LIMIT`] entries. A failed events query does not erase
+    /// the Pod/container evidence already collected.
+    async fn recent_pod_events(&self, pod: &str) -> Vec<PodEventDiagnostic> {
+        let selector =
+            format!("--field-selector=involvedObject.kind=Pod,involvedObject.name={pod}");
+        let request_timeout = format!("--request-timeout={}s", DIAGNOSTIC_EVENT_TIMEOUT.as_secs());
+        let args = self.kubectl_arguments(&[
+            "get",
+            "events",
+            selector.as_str(),
+            request_timeout.as_str(),
+            "-o",
+            "json",
+        ]);
+        let output =
+            match tokio::time::timeout(DIAGNOSTIC_EVENT_TIMEOUT, self.output_of(&args, None)).await
+            {
+                Ok(Ok(output)) => output,
+                Ok(Err(error)) => {
+                    eprintln!(
+                        "limes-console: warning: could not read events for Pod {pod:?}: {error:#}"
+                    );
+                    return Vec::new();
+                }
+                Err(_) => {
+                    eprintln!(
+                    "limes-console: warning: reading events for Pod {pod:?} timed out after {}s",
+                    DIAGNOSTIC_EVENT_TIMEOUT.as_secs()
+                );
+                    return Vec::new();
+                }
+            };
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            eprintln!(
+                "limes-console: warning: could not read events for Pod {pod:?}: {}",
+                tail(stderr.trim(), 500)
+            );
+            return Vec::new();
+        }
+        match serde_json::from_slice::<Value>(&output.stdout) {
+            Ok(value) => parse_pod_events(&value, pod),
+            Err(error) => {
+                eprintln!(
+                    "limes-console: warning: kubectl returned invalid JSON for events of Pod \
+                     {pod:?}: {error}"
+                );
+                Vec::new()
+            }
+        }
     }
 
     async fn stop_inner(&self, handle: &SessionHandle) -> Result<()> {
@@ -1071,6 +1252,28 @@ impl Launcher for K8sLauncher {
 
     fn stop<'a>(&'a self, handle: &'a SessionHandle) -> BoxFuture<'a, Result<()>> {
         Box::pin(self.stop_inner(handle))
+    }
+
+    fn diagnose<'a>(
+        &'a self,
+        handle: &'a SessionHandle,
+    ) -> BoxFuture<'a, Result<Option<SessionDiagnostics>>> {
+        Box::pin(async move {
+            // Diagnostics are best-effort: a `kubectl` that cannot run/answer, a Pod that is
+            // gone, or a Pod that fails the ownership-label check yields no diagnostics rather
+            // than turning GET /api/sessions into a 500.
+            match self.diagnose_inner(handle).await {
+                Ok(diagnostics) => Ok(diagnostics),
+                Err(error) => {
+                    eprintln!(
+                        "limes-console: warning: could not read failure diagnostics for session \
+                         {:?}: {error:#}",
+                        handle.session
+                    );
+                    Ok(None)
+                }
+            }
+        })
     }
 }
 
@@ -1488,6 +1691,206 @@ fn terminated_exit_code(pod: &Value, container: &str) -> Option<i32> {
         .map(|code| code as i32)
 }
 
+/// Build a failure diagnostic from a Pod object's `status` only, or `None` when nothing failed.
+///
+/// Failure means the Pod phase is `Failed`, or an `agent`/`gateway` container is waiting for a
+/// reason other than the ordinary startup ones (`ContainerCreating`, `PodInitializing`), or is
+/// terminated with a non-zero exit code / a reason other than `Completed`/`Succeeded`.
+/// `spec` is never read: this copies only `status.phase` and `status.containerStatuses`.
+fn diagnostics_from_pod(pod: &Value) -> Option<SessionDiagnostics> {
+    let phase = pod["status"]["phase"].as_str().map(str::to_string);
+    let statuses = pod["status"]["containerStatuses"].as_array();
+    let mut containers = Vec::new();
+    let mut failed = phase.as_deref() == Some("Failed");
+    for name in [AGENT_CONTAINER, GATEWAY_CONTAINER] {
+        let Some(status) = statuses.and_then(|statuses| {
+            statuses
+                .iter()
+                .find(|status| status["name"].as_str() == Some(name))
+        }) else {
+            continue;
+        };
+        let (diagnostic, container_failed) = container_diagnostic(name, status);
+        failed |= container_failed;
+        containers.push(diagnostic);
+    }
+    if !failed {
+        return None;
+    }
+    Some(SessionDiagnostics {
+        phase,
+        exit_code: None,
+        containers,
+        events: Vec::new(),
+    })
+}
+
+/// Parse one `status.containerStatuses` entry into the console's bounded shape.
+///
+/// Returns the diagnostic and whether this container's state counts as a failure.
+fn container_diagnostic(name: &str, status: &Value) -> (ContainerDiagnostic, bool) {
+    let state = &status["state"];
+    if let Some(waiting) = state.get("waiting").filter(|value| value.is_object()) {
+        let reason = bounded_string(waiting["reason"].as_str());
+        let failed = reason
+            .as_deref()
+            .map(|reason| !matches!(reason, "ContainerCreating" | "PodInitializing"))
+            .unwrap_or(false);
+        return (
+            ContainerDiagnostic {
+                name: name.to_string(),
+                state: "waiting".to_string(),
+                reason,
+                exit_code: None,
+                message: bounded_string(waiting["message"].as_str()),
+            },
+            failed,
+        );
+    }
+    if let Some(terminated) = state.get("terminated").filter(|value| value.is_object()) {
+        let reason = bounded_string(terminated["reason"].as_str());
+        let exit_code = terminated["exitCode"].as_i64().map(|code| code as i32);
+        let failed = exit_code.map(|code| code != 0).unwrap_or(false)
+            || reason
+                .as_deref()
+                .map(|reason| !matches!(reason, "Completed" | "Succeeded"))
+                .unwrap_or(false);
+        return (
+            ContainerDiagnostic {
+                name: name.to_string(),
+                state: "terminated".to_string(),
+                reason,
+                exit_code,
+                message: bounded_string(terminated["message"].as_str()),
+            },
+            failed,
+        );
+    }
+    if state
+        .get("running")
+        .map(|value| value.is_object())
+        .unwrap_or(false)
+    {
+        return (
+            ContainerDiagnostic {
+                name: name.to_string(),
+                state: "running".to_string(),
+                reason: None,
+                exit_code: None,
+                message: None,
+            },
+            false,
+        );
+    }
+    (
+        ContainerDiagnostic {
+            name: name.to_string(),
+            state: "unknown".to_string(),
+            reason: None,
+            exit_code: None,
+            message: None,
+        },
+        false,
+    )
+}
+
+/// Parse a `kubectl get events -o json` answer into at most [`DIAGNOSTIC_EVENTS_LIMIT`] events.
+///
+/// Only `type`, `reason` and `message` are copied. Events that name another Pod are ignored;
+/// when timestamps exist the newest retained entries win, otherwise the API server's order is
+/// kept. A bare array is accepted as well as the `{items: [...]}` list.
+fn parse_pod_events(value: &Value, pod: &str) -> Vec<PodEventDiagnostic> {
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(map) => match map.get("items").and_then(Value::as_array) {
+            Some(items) => items.as_slice(),
+            None => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    let mut parsed: Vec<(Option<String>, PodEventDiagnostic)> = Vec::new();
+    for item in items {
+        if !event_matches_pod(item, pod) {
+            continue;
+        }
+        let event_type = bounded_string(item["type"].as_str()).unwrap_or_default();
+        let reason = bounded_string(item["reason"].as_str()).unwrap_or_default();
+        let message = bounded_string(item["message"].as_str()).unwrap_or_default();
+        if event_type.is_empty() && reason.is_empty() && message.is_empty() {
+            continue;
+        }
+        parsed.push((
+            pod_event_time(item),
+            PodEventDiagnostic {
+                event_type,
+                reason,
+                message,
+            },
+        ));
+    }
+    parsed.sort_by(|left, right| left.0.cmp(&right.0));
+    let skip = parsed.len().saturating_sub(DIAGNOSTIC_EVENTS_LIMIT);
+    parsed
+        .into_iter()
+        .skip(skip)
+        .map(|(_, event)| event)
+        .collect()
+}
+
+/// Does this event belong to `pod`? An event without an `involvedObject` is kept because the
+/// query was already scoped to the Pod; one that names another object is not.
+fn event_matches_pod(event: &Value, pod: &str) -> bool {
+    let involved = &event["involvedObject"];
+    if let Some(name) = involved["name"].as_str() {
+        if name != pod {
+            return false;
+        }
+    }
+    if let Some(kind) = involved["kind"].as_str() {
+        if kind != "Pod" {
+            return false;
+        }
+    }
+    true
+}
+
+/// The timestamp of a Pod event, trying the fields Kubernetes uses across event versions.
+fn pod_event_time(event: &Value) -> Option<String> {
+    for pointer in [
+        "/lastTimestamp",
+        "/eventTime",
+        "/series/lastObservedTime",
+        "/firstTimestamp",
+        "/metadata/creationTimestamp",
+    ] {
+        if let Some(text) = event.pointer(pointer).and_then(Value::as_str) {
+            if !text.is_empty() {
+                return Some(text.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// A non-empty string truncated to [`DIAGNOSTIC_MESSAGE_LIMIT`] at a UTF-8 boundary.
+fn bounded_string(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|text| !text.is_empty())
+        .map(|text| truncate_text(text, DIAGNOSTIC_MESSAGE_LIMIT))
+}
+
+/// The first `max` bytes of `text` at a character boundary, with an ellipsis when cut.
+fn truncate_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
 /// `kubectl`'s "no such object" error, which is "already gone", not a failure.
 fn is_not_found(stderr: &str) -> bool {
     let lowered = stderr.to_ascii_lowercase();
@@ -1573,6 +1976,57 @@ pub fn handle_for_backend(session: &str, backend: &str) -> Result<SessionHandle>
     }
 }
 
+/// The gateway's configured upstream for a launch, recorded so a later configuration change
+/// cannot rewrite what an older session was started with.
+///
+/// `api_base` and `api_style` are `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` as
+/// they applied when the session was launched; `None` means the deployment did not override
+/// that half and the gateway image's own default applied. Both are `null` inside a recorded
+/// endpoint when the deployment had no override. The provider key is never part of this value.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelEndpoint {
+    /// The configured model API base, with any URL userinfo redacted before recording.
+    pub api_base: Option<String>,
+    /// The configured wire style (`openai`, `anthropic` or `auto`).
+    pub api_style: Option<String>,
+}
+
+impl ModelEndpoint {
+    /// Snapshot the launcher settings for a launch record / API response.
+    ///
+    /// A credential embedded in the URL's userinfo (`scheme://user:password@host`) is removed
+    /// before the endpoint is recorded or shown, so a configured secret never leaks through the
+    /// console's record or `/api/sessions/{id}`.
+    pub fn from_settings(settings: &LauncherSettings) -> Self {
+        Self {
+            api_base: settings.api_base.as_deref().map(public_endpoint_base),
+            api_style: settings.api_style.clone(),
+        }
+    }
+}
+
+/// Drop `userinfo@` from a URL-like endpoint while keeping scheme, host and path intact.
+///
+/// Deliberately small and dependency-free: it recognizes `scheme://authority/path` and a bare
+/// `authority/path`; it does not parse or validate the URL (the launcher passes `api_base`
+/// through verbatim, so this only removes the credential part for display/recording).
+fn public_endpoint_base(base: &str) -> String {
+    let (prefix, rest) = match base.find("://") {
+        Some(index) => (&base[..index + 3], &base[index + 3..]),
+        None => ("", base),
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return base.to_string();
+    };
+    let mut out = String::with_capacity(base.len());
+    out.push_str(prefix);
+    out.push_str(&authority[at + 1..]);
+    out.push_str(&rest[authority_end..]);
+    out
+}
+
 /// One line of `$LIMES_HOME/launches.jsonl`: the console's record that it started a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRecord {
@@ -1591,6 +2045,13 @@ pub struct LaunchRecord {
     /// session as "no owner": visible to administrators only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// The gateway upstream this deployment configured for the launch. Recorded per launch so
+    /// a later `LIMES_LAUNCHER_API_BASE` / `_API_STYLE` change does not misreport an older
+    /// session. `None` on a record written before this field existed (the API omits the
+    /// endpoint rather than falling back to today's configuration); such records still
+    /// deserialize because the field is `#[serde(default)]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_endpoint: Option<ModelEndpoint>,
 }
 
 /// Serializes appends to the launch record within this process.
@@ -2208,6 +2669,10 @@ mod tests {
                 "limes-1a2b3c-abcdef-gateway".into(),
             ],
             owner: Some("alice".into()),
+            model_endpoint: Some(ModelEndpoint {
+                api_base: Some("http://magpie.limes.svc.cluster.local:8080/v1".into()),
+                api_style: Some("anthropic".into()),
+            }),
         };
         append_launch(&root, &record).unwrap();
         append_launch(&root, &record).unwrap();
@@ -2304,5 +2769,258 @@ mod tests {
         assert!(handle_for_session("../etc").is_err());
         assert!(handle_for_session("a/b").is_err());
         assert!(container_names(".hidden").is_err());
+    }
+
+    #[test]
+    fn diagnostics_report_failed_containers_and_copy_only_status_fields() {
+        let pod = json!({
+            "metadata": {
+                "name": "limes-1a2b3c-abcdef",
+                "labels": {
+                    APP_NAME_LABEL: "limes",
+                    MANAGED_BY_LABEL: "console",
+                    SESSION_LABEL: "1a2b3c-abcdef",
+                },
+            },
+            "spec": {
+                "containers": [{
+                    "name": "gateway",
+                    "env": [
+                        {"name": "LIMES_API_KEY", "value": "sk-spec-secret-never-shown"},
+                        {"name": "LIMES_API_KEY_FROM", "valueFrom": {
+                            "secretKeyRef": {"name": "limes-credentials", "key": KEY_SECRET_FIELD}
+                        }}
+                    ]
+                }]
+            },
+            "status": {
+                "phase": "Failed",
+                "containerStatuses": [
+                    {"name": "agent", "state": {"terminated": {
+                        "exitCode": 1, "reason": "Error", "message": "agent died"
+                    }}},
+                    {"name": "gateway", "state": {"waiting": {
+                        "reason": "CrashLoopBackOff", "message": "back-off"
+                    }}},
+                    // A Pod carries only agent+gateway in this deployment; anything else is ignored.
+                    {"name": "sidecar", "state": {"waiting": {"reason": "Error", "message": "ignored"}}},
+                ],
+            },
+        });
+        let diagnostics = diagnostics_from_pod(&pod).expect("a Failed Pod is a failure");
+        assert_eq!(diagnostics.phase.as_deref(), Some("Failed"));
+        assert_eq!(diagnostics.exit_code, None);
+        assert_eq!(
+            diagnostics.containers.len(),
+            2,
+            "only agent and gateway: {:?}",
+            diagnostics.containers
+        );
+        let agent = &diagnostics.containers[0];
+        assert_eq!(agent.name, "agent");
+        assert_eq!(agent.state, "terminated");
+        assert_eq!(agent.reason.as_deref(), Some("Error"));
+        assert_eq!(agent.exit_code, Some(1));
+        assert_eq!(agent.message.as_deref(), Some("agent died"));
+        let gateway = &diagnostics.containers[1];
+        assert_eq!(gateway.name, "gateway");
+        assert_eq!(gateway.state, "waiting");
+        assert_eq!(gateway.reason.as_deref(), Some("CrashLoopBackOff"));
+        assert_eq!(gateway.exit_code, None);
+        assert_eq!(gateway.message.as_deref(), Some("back-off"));
+
+        // Only status fields were copied: never the Pod spec, env, Secret refs or a key.
+        let serialized = serde_json::to_string(&diagnostics).unwrap();
+        for forbidden in [
+            "sk-spec-secret-never-shown",
+            "LIMES_API_KEY",
+            "secretKeyRef",
+            "limes-credentials",
+            "sidecar",
+            "\"spec\"",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "{forbidden:?} leaked into diagnostics: {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn diagnostics_detect_failure_while_pending_and_ignore_healthy_states() {
+        let running = json!({"status": {"phase": "Running", "containerStatuses": [
+            {"name": "agent", "state": {"running": {"startedAt": "2026-12-15T06:00:00Z"}}},
+            {"name": "gateway", "state": {"running": {}}},
+        ]}});
+        assert_eq!(diagnostics_from_pod(&running), None);
+
+        let succeeded = json!({"status": {"phase": "Succeeded", "containerStatuses": [
+            {"name": "agent", "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+            {"name": "gateway", "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+        ]}});
+        assert_eq!(diagnostics_from_pod(&succeeded), None);
+
+        // The ordinary image-pull/startup waiting reasons are not failures.
+        let creating = json!({"status": {"phase": "Pending", "containerStatuses": [
+            {"name": "agent", "state": {"waiting": {"reason": "ContainerCreating"}}},
+            {"name": "gateway", "state": {"waiting": {"reason": "PodInitializing"}}},
+        ]}});
+        assert_eq!(diagnostics_from_pod(&creating), None);
+
+        // A container waiting for CrashLoopBackOff is a failure even while the Pod is Pending.
+        let crashing = json!({"status": {"phase": "Pending", "containerStatuses": [
+            {"name": "agent", "state": {"waiting": {
+                "reason": "CrashLoopBackOff", "message": "back-off"
+            }}},
+        ]}});
+        let diagnostics = diagnostics_from_pod(&crashing)
+            .expect("CrashLoopBackOff is a failure even while the Pod is Pending");
+        assert_eq!(diagnostics.phase.as_deref(), Some("Pending"));
+        assert_eq!(
+            diagnostics.containers[0].reason.as_deref(),
+            Some("CrashLoopBackOff")
+        );
+
+        // A Failed phase with no container statuses is still a failure.
+        let bare_failed = json!({"status": {"phase": "Failed"}});
+        let diagnostics = diagnostics_from_pod(&bare_failed).expect("Failed Pod, no statuses");
+        assert_eq!(diagnostics.phase.as_deref(), Some("Failed"));
+        assert!(diagnostics.containers.is_empty());
+
+        // Terminated with exit 1, OOMKilled, or reason Error with exit 0 are failures.
+        for terminated in [
+            json!({"exitCode": 1, "reason": "Error"}),
+            json!({"exitCode": 137, "reason": "OOMKilled", "message": "memory limit"}),
+            json!({"exitCode": 0, "reason": "Error"}),
+        ] {
+            let pod = json!({"status": {"phase": "Running", "containerStatuses": [
+                {"name": "agent", "state": {"terminated": terminated}},
+            ]}});
+            assert!(
+                diagnostics_from_pod(&pod).is_some(),
+                "a terminated Error/OOMKilled/non-zero container is a failure"
+            );
+        }
+    }
+
+    #[test]
+    fn pod_events_are_scoped_to_the_pod_sorted_and_bounded() {
+        let pod = "limes-1a2b3c-abcdef";
+        let mut items = Vec::new();
+        for index in 0..DIAGNOSTIC_EVENTS_LIMIT + 2 {
+            items.push(json!({
+                "type": "Warning",
+                "reason": format!("Reason{index}"),
+                "message": format!("message {index}"),
+                "lastTimestamp": format!("2026-12-15T06:{:02}:00Z", index),
+                "involvedObject": {"kind": "Pod", "name": pod},
+            }));
+        }
+        items.push(json!({
+            "type": "Warning",
+            "reason": "Other",
+            "message": "another Pod's event",
+            "lastTimestamp": "2026-12-15T07:00:00Z",
+            "involvedObject": {"kind": "Pod", "name": "limes-other"},
+        }));
+        items.push(json!({
+            "type": "Normal",
+            "reason": "Scheduled",
+            "message": "node event",
+            "involvedObject": {"kind": "Node", "name": "node-1"},
+        }));
+        let parsed = parse_pod_events(&json!({"items": items}), pod);
+        assert_eq!(parsed.len(), DIAGNOSTIC_EVENTS_LIMIT);
+        assert_eq!(parsed.first().unwrap().reason, "Reason2");
+        assert_eq!(
+            parsed.last().unwrap().reason,
+            format!("Reason{}", DIAGNOSTIC_EVENTS_LIMIT + 1)
+        );
+        assert!(parsed.iter().all(|event| event.event_type == "Warning"));
+        assert!(parsed
+            .iter()
+            .all(|event| !event.message.contains("another Pod")));
+        assert!(parsed.iter().all(|event| event.reason != "Scheduled"));
+
+        // The API wrapper appears elsewhere; a bare array and an event without involvedObject
+        // are accepted (the query was already scoped to this Pod).
+        let bare = parse_pod_events(
+            &json!([{"type": "Normal", "reason": "Pulled", "message": "image pulled"}]),
+            pod,
+        );
+        assert_eq!(bare.len(), 1);
+        assert_eq!(bare[0].reason, "Pulled");
+
+        // A huge event message is truncated so one event cannot blow up the response.
+        let long = "x".repeat(DIAGNOSTIC_MESSAGE_LIMIT + 100);
+        let bounded = parse_pod_events(
+            &json!([{"type": "Warning", "reason": "Long", "message": long}]),
+            pod,
+        );
+        assert!(bounded[0].message.len() <= DIAGNOSTIC_MESSAGE_LIMIT + "…".len());
+        assert!(bounded[0].message.ends_with('…'));
+    }
+
+    #[test]
+    fn a_model_endpoint_redacts_userinfo_and_old_records_still_deserialize() {
+        let endpoint = ModelEndpoint::from_settings(&LauncherSettings {
+            api_base: Some("https://user:secret-password@api.example/v1".to_string()),
+            api_style: Some("openai".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(
+            endpoint.api_base.as_deref(),
+            Some("https://api.example/v1"),
+            "credentials in the configured URL's userinfo are never recorded"
+        );
+        assert_eq!(endpoint.api_style.as_deref(), Some("openai"));
+        let serialized = serde_json::to_string(&endpoint).unwrap();
+        assert!(!serialized.contains("secret-password"));
+        assert!(!serialized.contains("user:"));
+
+        // A plain endpoint (including an in-cluster host without a scheme) passes through.
+        assert_eq!(
+            public_endpoint_base("http://magpie.limes.svc.cluster.local:8080/v1"),
+            "http://magpie.limes.svc.cluster.local:8080/v1"
+        );
+        assert_eq!(
+            public_endpoint_base("magpie.limes.svc.cluster.local:8080/v1"),
+            "magpie.limes.svc.cluster.local:8080/v1"
+        );
+        assert_eq!(
+            public_endpoint_base("https://user@host/v1"),
+            "https://host/v1"
+        );
+
+        // Both unset is still a recorded endpoint: "no override at launch", not "unknown".
+        let unset = ModelEndpoint::from_settings(&LauncherSettings::default());
+        assert_eq!(
+            unset,
+            ModelEndpoint {
+                api_base: None,
+                api_style: None
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&unset).unwrap(),
+            r#"{"api_base":null,"api_style":null}"#
+        );
+
+        // A record written before `model_endpoint` existed still deserializes.
+        let legacy: LaunchRecord = serde_json::from_str(
+            r#"{"ts":1,"session":"1a2b3c-abcdef","backend":"k8s","task":"old","containers":["limes-1a2b3c-abcdef"],"owner":"alice"}"#,
+        )
+        .expect("a pre-endpoint launch record still deserializes");
+        assert_eq!(legacy.owner.as_deref(), Some("alice"));
+        assert_eq!(legacy.model_endpoint, None);
+        assert!(!serde_json::to_string(&legacy)
+            .unwrap()
+            .contains("model_endpoint"));
+
+        // A record with the endpoint roundtrips.
+        let mut record = legacy;
+        record.model_endpoint = Some(endpoint);
+        let line = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<LaunchRecord>(&line).unwrap(), record);
     }
 }
