@@ -65,8 +65,15 @@ all: kernel
 # compiler emits core wasm, and wasm-tools turns it into a component whose typed
 # interface wasmtime can call without a custom host. `kernel/moon.mod` declares
 # `preferred_target = "wasm"`, so the backend is the module's choice, not a flag here.
+# The workspace `moon build` accepts package directories, not module names: `kernel` and
+# `limes/kernel` select nothing. Build the kernel's component entries explicitly so this
+# target does not pull in the UI's registry dependencies or the native gateway.
+KERNEL_PACKAGES := kernel/gen kernel/gen-agent kernel/gen-agent-plan \
+	kernel/gen-agent-code kernel/gen-agent-verify kernel/gen-agent-research \
+	kernel/gen-agent-code-moonbit
+
 kernel:
-	$(MOON) build --release kernel
+	$(MOON) build --release $(KERNEL_PACKAGES)
 	@mkdir -p $(DIST) $(FIXTURES)
 	$(WASMTOOLS) component embed $(WIT) $(GEN_WASM) --encoding utf16 --output $(CORE)
 	$(WASMTOOLS) component new $(CORE) --output $(COMPONENT)
@@ -251,7 +258,7 @@ host-run: host
 # console service serves; `ui/site/index.html` is the page that loads it. `ui/moon.mod`
 # declares `preferred_target = "js"`, so no `--target` flag is needed here.
 ui:
-	$(MOON) build --release ui
+	$(MOON) build --release ui/src
 	@mkdir -p $(UI_DIST)
 	@cp _build/js/release/build/limes/ui/src/src.js $(UI_DIST)/app.js
 	@cp ui/site/index.html $(UI_DIST)/index.html
@@ -260,7 +267,7 @@ ui:
 # The UI compiles against a pre-1.0 dependency chain that is sensitive to the moonc version.
 # Separate from `check` so a toolchain bump shows up as one failed target, not a mystery.
 ui-check:
-	$(MOON) check ui
+	$(MOON) check ui/src
 
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
@@ -324,7 +331,7 @@ MOONCC := $(CURDIR)/scripts/mooncc
 GATEWAY := $(BUILD)/gateway/limes-llm-gateway
 
 gateway:
-	MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release gateway
+	MOON_CC=$(MOONCC)/cc MOON_AR=$(MOONCC)/ar $(MOON) build --release gateway/src
 	@mkdir -p $(BUILD)/gateway
 	cp _build/native/release/build/limes/gateway/src/src.exe $(GATEWAY)
 	chmod 755 $(GATEWAY)
