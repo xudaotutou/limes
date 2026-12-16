@@ -1,0 +1,273 @@
+{
+  "schema": 1,
+  "case": "read/events_rich_timeline",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "events rich": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "seq": 0,
+            "kind": "system",
+            "detail": "you are an agent"
+          },
+          {
+            "seq": 1,
+            "kind": "tool",
+            "detail": "refactor the parser"
+          },
+          {
+            "seq": 2,
+            "kind": "model",
+            "detail": "I will inspect the tree.\nThen run the tests."
+          },
+          {
+            "seq": 3,
+            "kind": "tool",
+            "detail": "$ ls\nsrc  tests"
+          },
+          {
+            "seq": 4,
+            "kind": "human",
+            "detail": "focus on parser.rs"
+          },
+          {
+            "seq": 5,
+            "kind": "status",
+            "detail": "[turn 2 | 9 msgs | 7s]"
+          },
+          {
+            "seq": 6,
+            "kind": "unknown",
+            "detail": "a role the crate does not know"
+          },
+          {
+            "seq": 7,
+            "kind": "tool",
+            "detail": "$ ls -la → exit 0, 12 ms",
+            "at": "epoch:210"
+          },
+          {
+            "seq": 8,
+            "kind": "tool",
+            "detail": "[agent-1] $ cargo test -p limes-session → exit 0, 900 ms",
+            "at": "epoch:211"
+          },
+          {
+            "seq": 9,
+            "kind": "tool",
+            "detail": "$ sleep 30 → started in the background, stopped early",
+            "at": "epoch:212"
+          },
+          {
+            "seq": 10,
+            "kind": "task",
+            "detail": "agent task 1 started"
+          },
+          {
+            "seq": 11,
+            "kind": "done",
+            "detail": "agent task 1 done"
+          },
+          {
+            "seq": 12,
+            "kind": "task",
+            "detail": "shell task 2 started"
+          },
+          {
+            "seq": 13,
+            "kind": "done",
+            "detail": "shell task 2 done (exit 0)"
+          },
+          {
+            "seq": 14,
+            "kind": "done",
+            "detail": "shell task 3 failed: boom"
+          },
+          {
+            "seq": 15,
+            "kind": "task",
+            "detail": "shell task 4 started"
+          }
+        ]
+      },
+      "events legacy": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "seq": 0,
+            "kind": "system",
+            "detail": "you are an agent"
+          },
+          {
+            "seq": 1,
+            "kind": "tool",
+            "detail": "tidy the build"
+          },
+          {
+            "seq": 2,
+            "kind": "model",
+            "detail": "{\"action\":\"exec\",\"shell\":\"make\"}"
+          },
+          {
+            "seq": 3,
+            "kind": "tool",
+            "detail": "\n[exit 0]\nbuild ok"
+          },
+          {
+            "seq": 4,
+            "kind": "human",
+            "detail": "use make -j4"
+          },
+          {
+            "seq": 5,
+            "kind": "status",
+            "detail": "[turn 1 | 5 msgs | 3s]"
+          },
+          {
+            "seq": 6,
+            "kind": "task",
+            "detail": "shell task 1 started"
+          }
+        ]
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/legacy/meta.json": {
+        "session": "legacy",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "done",
+        "started": "epoch:200"
+      },
+      "sessions/legacy/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/legacy/log/tasks/index.jsonl": "not-json\n{\"event\":\"start\"}\n{\"id\":1,\"event\":\"start\",\"kind\":\"shell\",\"at\":\"x\"}\n",
+      "sessions/rich/exec.jsonl": "{\"ts\":210,\"shell\":\"ls -la\",\"exit\":0,\"duration_ms\":12,\"prev\":\"0000\",\"hash\":\"aaaa\"}\n{\"ts\":212,\"shell\":\"sleep 30\",\"stopped_early\":true,\"duration_ms\":40,\"prev\":\"aaaa\",\"hash\":\"bbbb\"}\nnot-json-torn-line\n",
+      "sessions/rich/meta.json": {
+        "session": "rich",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "done",
+        "started": "epoch:200"
+      },
+      "sessions/rich/transcript.json": [
+        {
+          "role": "system",
+          "content": "LEGACY-TRANSCRIPT-SHOULD-NOT-WIN"
+        }
+      ],
+      "sessions/rich/agents/agent-1/exec.jsonl": [
+        {
+          "ts": "<TS>",
+          "shell": "cargo test -p limes-session",
+          "exit": 0,
+          "duration_ms": 900,
+          "prev": "0000",
+          "hash": "cccc"
+        }
+      ],
+      "sessions/rich/log/tasks/index.jsonl": "{\"id\":1,\"event\":\"start\",\"kind\":\"agent\",\"at\":\"agents/agent-1\",\"harness\":\"plan\"}\n{\"id\":1,\"event\":\"end\",\"kind\":\"agent\",\"at\":\"agents/agent-1\",\"state\":\"done\",\"output\":\"planned it\"}\n{\"id\":2,\"event\":\"start\",\"kind\":\"shell\",\"at\":\"log/tasks/2.out\",\"harness\":null}\n{\"id\":2,\"event\":\"end\",\"kind\":\"shell\",\"at\":\"log/tasks/2.out\",\"state\":\"done\",\"output\":\"log/tasks/2.out\",\"exit\":0}\n{\"id\":3,\"event\":\"end\",\"kind\":\"shell\",\"at\":\"log/tasks/3.out\",\"state\":\"failed\",\"error\":\"boom\"}\n{\"id\":4,\"event\":\"start\",\"kind\":\"shell\",\"at\":\"log/tasks/4.log\"}\ntorn-line\n",
+      "sessions/rich/memory/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "refactor the parser"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "I will inspect the tree."
+            },
+            {
+              "type": "text",
+              "text": "Then run the tests."
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": "$ ls\nsrc  tests"
+        },
+        {
+          "role": "user",
+          "content": "[human] focus on parser.rs"
+        },
+        {
+          "role": "user",
+          "content": "[turn 2 | 9 msgs | 7s]"
+        },
+        {
+          "role": "critic",
+          "content": "a role the crate does not know"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/legacy/",
+      "sessions/legacy/log/",
+      "sessions/legacy/log/tasks/",
+      "sessions/legacy/log/tasks/index.jsonl",
+      "sessions/legacy/meta.json",
+      "sessions/legacy/transcript.json",
+      "sessions/rich/",
+      "sessions/rich/agents/",
+      "sessions/rich/agents/agent-1/",
+      "sessions/rich/agents/agent-1/exec.jsonl",
+      "sessions/rich/exec.jsonl",
+      "sessions/rich/log/",
+      "sessions/rich/log/tasks/",
+      "sessions/rich/log/tasks/index.jsonl",
+      "sessions/rich/memory/",
+      "sessions/rich/memory/transcript.json",
+      "sessions/rich/meta.json",
+      "sessions/rich/transcript.json"
+    ]
+  }
+}

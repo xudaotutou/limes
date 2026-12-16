@@ -55,7 +55,7 @@ pub fn usage() -> &'static str {
 
 environment:
   LIMES_AGENT_COMPONENT  the component to load
-  LIMES_HOME             root for sessions (default ./.limes)
+  LIMES_HOME             root for sessions (default ~/.limes, %USERPROFILE%\\.limes on Windows)
   LIMES_WORKDIR          where commands run (default .)
   LIMES_MODEL, LIMES_API_BASE, LIMES_API_KEY
   LIMES_CTX_LIMIT, LIMES_MAX_TURNS, LIMES_PRICE_IN/OUT/CACHED, LIMES_MAX_COST

@@ -67,10 +67,12 @@ luna spike proved a browser UI could render and react in a real DOM.
 
 The console: a JSON API that lists, reads, messages and stops sessions and cannot be talked into
 spending money, with a `Launcher` for `local` (podman/docker), `k8s`, and `none` so a read-only
-deployment still works ([ADR 0006](adr/0006-console-control-plane.md)). Multi-user to the depth
-that is honest — token, trusted-header or HS256-JWT identity; an owner per session; a 404 rather
-than a 403 for someone else's; quotas; retention for the disposable copies
-([multi-user](multi-user.md)). MCP tools through the gateway, so the client holds no credential.
+deployment still works ([ADR 0006](adr/0006-console-control-plane.md)). A multi-user identity
+layer (alternate authentication modes and per-owner access control) shipped in this release; it
+was removed on 2026-12-16 — the console is single-operator now, with one shared bearer token,
+an operator label, owner attribution and quotas
+([ADR 0011](adr/0011-single-operator-console.md)). MCP tools through the gateway, so the client
+holds no credential.
 The hash-chained ledger with an independent verifier (`verify`/`summary`/`spend`/`export`/`seal`),
 and the disposable workspace: `--ephemeral` copies the tree in and returns `workspace.diff`,
 `--apply` carries edits back, and only a person can pass it.

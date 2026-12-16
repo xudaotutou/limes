@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/x/fs",
+}
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "native.c" ],
+)

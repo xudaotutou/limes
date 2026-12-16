@@ -1,0 +1,203 @@
+{
+  "schema": 1,
+  "case": "read/session_detail_live_lock",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "detail with held lock": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "live",
+          "task": "tidy the build",
+          "status": "running",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": true,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": true,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      },
+      "list with held lock": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "live",
+            "status": "running",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          }
+        ]
+      },
+      "detail after lock released": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "live",
+          "task": "tidy the build",
+          "status": "stopped",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/live/.lock": "",
+      "sessions/live/meta.json": {
+        "session": "live",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/live/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/live/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/live/",
+      "sessions/live/.lock",
+      "sessions/live/log/",
+      "sessions/live/log/tasks/",
+      "sessions/live/log/tasks/index.jsonl",
+      "sessions/live/meta.json",
+      "sessions/live/transcript.json"
+    ]
+  }
+}

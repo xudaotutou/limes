@@ -253,7 +253,10 @@ a way to talk back. There are three such doors, and they differ only in what the
 The browser never touches the disk: it is bytes served from the console plus `fetch` calls to
 `/api/*`. The terminal never touches the network: it is the same binary that runs the session.
 That asymmetry is deliberate — a browser cannot be given a filesystem, and a machine with no
-daemon still needs a way to look at a run.
+daemon still needs a way to look at a run. The console is single-operator: one shared bearer
+token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, the token holder sees
+every session under the console's home, and owner fields are attribution for the operator, not
+per-user access control.
 
 **One data model, including how the session was approached.** The directory now also answers
 which harness ran it and which loop approached each delegated subtask: `meta.json` carries
@@ -262,17 +265,22 @@ delegated task. The API exposes both (`subtasks` on the session detail) and the 
 them, so a choice the model made at delegation time is visible without reading the transcript.
 
 **One data model.** A session is a directory (`$LIMES_HOME/sessions/<id>/`) and one process
-owns it at a time (`flock`). Everyone who *displays* a session — the terminal door, the console
-API, the browser timeline — reads it through `limes-session`, so a change to the displayed
-format is one change. The host has its own reader (`crates/host/src/sessions.rs`) because it owns the
-writer side and the lock; the two must be kept in step, which is a known cost of the split
-rather than a fiction of a single parser. A session the console starts is still that directory
-plus a record of who started it — the launcher does not invent a second kind of session.
-The model's memory is one level down, in `memory/transcript.json`, so a deployment can mount
-that directory into the sandbox (ADR 0009 §5); a session written before that move is read
-through the old `transcript.json` name, which the host turns into a relative symlink at run
-start (`prepare_transcript` in `crates/host/src/agent_host.rs`). `limes-session` prefers the
-canonical path and falls back to the old one, so both generations display.
+owns it at a time (`flock`). Two readers *display* it: Rust `limes-session` serves the
+terminal door and `limes watch`; MoonBit `console/session` serves the console API and browser
+timeline. Both parse the same small layout, so a change to the displayed format is a change
+in two readers plus the host's writer-side parser (`crates/host/src/sessions.rs`), which
+takes the lock and writes `meta.json`. They must be kept in step — a known cost of the split,
+and the golden black-box harness and shared fixtures are the conformance gate — rather than a
+fiction of a single parser. [ADR 0010](adr/0010-moonbit-console.md) records the split;
+unifying the readers is future work. A session the console starts is still that directory
+plus a launch record carrying the operator label (`owner`; null for sessions started outside
+this console) — the launcher does not invent a second kind of session. The model's memory is
+one level down, in `memory/transcript.json`, so a deployment can mount that directory into
+the sandbox
+(ADR 0009 §5); a session written before that move is read through the old `transcript.json`
+name, which the host turns into a relative symlink at run start (`prepare_transcript` in
+`crates/host/src/agent_host.rs`). Both readers prefer the canonical path and fall back to the
+old one, so both generations display.
 
 **Who writes what.** Every file has exactly one writer, and the writers fall into two classes:
 the people-side (trusted input to the agent) and the agent-side (untrusted content for a
@@ -282,19 +290,24 @@ person).
 |---|---|---|---|
 | `memory/transcript.json` (old name `transcript.json`, a symlink) | the model (it reads it back each turn) | the model | no — the model's own memory |
 | `human/inbox.jsonl` | a person: the console API or `limes say` | the host, read-only mounted into the agent | yes — the model cannot write it |
-| `stop` | a person: the console or `limes stop` | the host | yes |
+| `host.pid` | the host (publishes its pid) | the console and `limes stop`, which check it and send `SIGUSR1` | yes — a signal path, not a writable stop file |
 | `meta.json`, `log/` | the host | the console, `limes show` | display only |
 | `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
 | `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
-| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — who started and stopped what |
+| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped and the operator label recorded |
 
 **One resolution for the human side.** A launched session mounts its human directory read-only
-at `/human`; a session started by hand keeps it under its own directory. Both are chosen by
-`limes_session::human_inbox_for` (deployment override, else the launched shape, else the
-session default), because the three doors used to disagree about it and a message could land in
-a file nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
-deployment shapes — `none`, `local`, `k8s` — are in the console's own
-[README](../crates/console/README.md) and [deploying](deploy.md#the-console-optional).
+at `/human`; a session started by hand keeps it under its own directory. The Rust CLI resolves
+it through `limes_session::human_inbox_for` and the MoonBit console through the matching rule in
+`console/session` (`LIMES_HUMAN_DIR` override, else the launched shape, else the session
+default), because the three doors used to disagree about it and a message could land in a file
+nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
+deployment shapes — `none`, `local` (Kiri/Docker/Podman profiles), `k8s` — are in the
+console's own [README](../console/README.md), [local-first](local-first.md) and
+[deploying](deploy.md#the-console-optional). The console itself is the MoonBit module
+`console/` on MoonBack 0.9.0 ([ADR 0010](adr/0010-moonbit-console.md)): `console/server` is
+the only MoonBack contact point, `console/core`, `console/launcher` and `console/session`
+stay framework-free and testable without a socket, and the console holds no provider key.
 
 ## The contract
 

@@ -1,0 +1,486 @@
+///|
+/// Test support for console/launcher: a fake container runtime and fake kubectl
+/// (shell scripts recording argv/environment), temp homes, and invocation parsing.
+/// Unix-only tests gate themselves with #cfg; these helpers are portable.
+
+///|
+let test_key : String = "sk-launcher-test-do-not-leak-4f2b"
+
+///|
+#derive(Eq, Debug)
+pub(all) struct Invocation {
+  mut number : Int32
+  mut args : Array[String]
+  mut key_in_env : Bool
+  mut forbidden_in_env : Bool
+}
+
+///|
+/// True when the invocation's first argument is 'subcommand'.
+pub fn is_subcommand(invocation : Invocation, subcommand : String) -> Bool {
+  invocation.args.length() > 0 && invocation.args[0] == subcommand
+}
+
+///|
+/// True when one argument anywhere is 'subcommand' (kubectl prefixes --namespace).
+pub fn has_subcommand(invocation : Invocation, subcommand : String) -> Bool {
+  for arg in invocation.args {
+    if arg == subcommand {
+      return true
+    }
+  }
+  false
+}
+
+///|
+pub fn has_arg(invocation : Invocation, arg : String) -> Bool {
+  for value in invocation.args {
+    if value == arg {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The argument after the first occurrence of 'flag', if any.
+pub fn arg_after(invocation : Invocation, flag : String) -> String? {
+  let mut index = 0
+  while index + 1 < invocation.args.length() {
+    if invocation.args[index] == flag {
+      return Some(invocation.args[index + 1])
+    }
+    index += 1
+  }
+  None
+}
+
+///|
+#derive(Eq, Debug)
+pub(all) struct FakeRuntime {
+  root : String
+  command : String
+  state : String
+  log : String
+}
+
+///|
+async fn temp_root(prefix : String) -> String {
+  let root = @fs.tmpdir(prefix~)
+  let _ = try {
+    @fs.mkdir(root, recursive=true, allow_existing=true)
+    true
+  } catch {
+    _ => false
+  }
+  root
+}
+
+///|
+async fn cleanup(path : String) -> Unit {
+  @fs.remove(path, recursive=true, allow_missing=true) catch {
+    _ => ()
+  }
+}
+
+///|
+fn local_script() -> String {
+  (
+    #|#!/bin/sh
+    #|root=$(dirname "$0")
+    #|root=$(dirname "$root")
+    #|state="$root/state"
+    #|log="$root/invocations.log"
+    #|mkdir -p "$state/containers" "$state/ids"
+    #|{
+    #|  printf 'INVOCATION\n'
+    #|  for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
+    #|  if [ -n "${LIMES_API_KEY+x}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
+    #|  if [ -n "${LIMES_CONSOLE_TOKEN+x}" ] || [ -n "${LIMES_PROVIDER_KEY_FILE+x}" ]; then printf 'ENV forbidden=present\n'; else printf 'ENV forbidden=absent\n'; fi
+    #|  printf 'END\n'
+    #|} >> "$log"
+    #|sub="${1:-}"
+    #|case "$sub" in
+    #|  run)
+    #|    name=""
+    #|    app_label=""
+    #|    sess_label=""
+    #|    managed_label=""
+    #|    prev=""
+    #|    for a in "$@"; do
+    #|      if [ "$prev" = "--name" ]; then name="$a"; fi
+    #|      case "$a" in
+    #|        app.kubernetes.io/name=*) app_label="${a#app.kubernetes.io/name=}" ;;
+    #|        limes/session=*) sess_label="${a#limes/session=}" ;;
+    #|        limes/managed-by=*) managed_label="${a#limes/managed-by=}" ;;
+    #|      esac
+    #|      prev="$a"
+    #|    done
+    #|    if [ -f "$state/fail-agent" ]; then
+    #|      printf 'agent boom\n' >&2
+    #|      exit 125
+    #|    fi
+    #|    case "$name" in
+    #|      *-gateway)
+    #|        if [ -f "$state/fail-gateway" ]; then
+    #|          printf 'gateway boom\n' >&2
+    #|          exit 125
+    #|        fi ;;
+    #|    esac
+    #|    n=0
+    #|    if [ -f "$state/next-id" ]; then n=$(cat "$state/next-id"); fi
+    #|    n=$((n + 1))
+    #|    printf '%s\n' "$n" > "$state/next-id"
+    #|    id="id-$n"
+    #|    printf '[{"Id":"%s","State":{"Running":true,"ExitCode":0},"Config":{"Labels":{"app.kubernetes.io/name":"%s","limes/session":"%s","limes/managed-by":"%s"}}}]' "$id" "$app_label" "$sess_label" "$managed_label" > "$state/containers/$name.json"
+    #|    printf '%s' "$name" > "$state/ids/$id"
+    #|    printf '%s\n' "$id"
+    #|    exit 0 ;;
+    #|  inspect)
+    #|    name=""
+    #|    for a in "$@"; do name="$a"; done
+    #|    if [ -f "$state/inspect-fails" ]; then
+    #|      printf 'inspect broke\n' >&2
+    #|      exit 125
+    #|    fi
+    #|    if [ -f "$state/containers/$name.json" ]; then
+    #|      cat "$state/containers/$name.json"
+    #|      printf '\n'
+    #|      exit 0
+    #|    fi
+    #|    printf 'Error: no such object: %s\n' "$name" >&2
+    #|    exit 125 ;;
+    #|  rm)
+    #|    if [ -f "$state/rm-fails" ]; then
+    #|      printf 'rm broke\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    for a in "$@"; do
+    #|      if [ "$a" = "-f" ] || [ "$a" = "rm" ]; then continue; fi
+    #|      rm -f "$state/containers/$a.json"
+    #|      if [ -f "$state/ids/$a" ]; then
+    #|        owner_name=$(cat "$state/ids/$a")
+    #|        rm -f "$state/containers/$owner_name.json" "$state/ids/$a"
+    #|      fi
+    #|    done
+    #|    exit 0 ;;
+    #|  image)
+    #|    if [ "${2:-}" = "inspect" ]; then
+    #|      if [ -f "$state/image-missing" ]; then
+    #|        printf 'Error: no such image\n' >&2
+    #|        exit 125
+    #|      fi
+    #|      exit 0
+    #|    fi
+    #|    exit 0 ;;
+    #|  pull)
+    #|    if [ -f "$state/pull-fails" ]; then
+    #|      printf 'pull denied\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    rm -f "$state/image-missing"
+    #|    exit 0 ;;
+    #|  version)
+    #|    if [ -f "$state/sleep-version" ]; then sleep 30; fi
+    #|    if [ -f "$state/version-fails" ]; then
+    #|      printf 'version broke\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    printf 'fake-version 1.0\n'
+    #|    exit 0 ;;
+    #|  info)
+    #|    if [ -f "$state/info-fails" ]; then
+    #|      printf 'info broke\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    printf 'fake engine ready\n'
+    #|    exit 0 ;;
+    #|  engine)
+    #|    if [ -f "$state/engine-status-fails" ]; then
+    #|      printf 'engine status broke\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    printf 'engine running\n'
+    #|    exit 0 ;;
+    #|  *) exit 0 ;;
+    #|esac
+    #|
+  )
+}
+
+///|
+fn k8s_script() -> String {
+  (
+    #|#!/bin/sh
+    #|root=$(dirname "$0")
+    #|root=$(dirname "$root")
+    #|state="$root/state"
+    #|log="$root/invocations.log"
+    #|mkdir -p "$state"
+    #|n=0
+    #|if [ -f "$state/count" ]; then n=$(cat "$state/count"); fi
+    #|n=$((n + 1))
+    #|printf '%s\n' "$n" > "$state/count"
+    #|{
+    #|  printf 'INVOCATION %s\n' "$n"
+    #|  for arg in "$@"; do printf 'ARG %s\n' "$arg"; done
+    #|  if [ -n "${LIMES_API_KEY+x}" ]; then printf 'ENV key=present\n'; else printf 'ENV key=absent\n'; fi
+    #|  if [ -n "${LIMES_CONSOLE_TOKEN+x}" ] || [ -n "${LIMES_PROVIDER_KEY_FILE+x}" ]; then printf 'ENV forbidden=present\n'; else printf 'ENV forbidden=absent\n'; fi
+    #|  printf 'END\n'
+    #|} >> "$log"
+    #|cat > "$state/stdin.$n"
+    #|sub=""
+    #|for arg in "$@"; do
+    #|  case "$arg" in create|get|delete) sub="$arg"; break ;; esac
+    #|done
+    #|case "$sub" in
+    #|  create)
+    #|    if [ -f "$state/create-fails" ]; then
+    #|      printf 'error: error validating "STDIN": the Pod is invalid\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    printf 'pod/limes-created\n'
+    #|    exit 0 ;;
+    #|  get)
+    #|    if [ -f "$state/get-fails" ]; then
+    #|      printf 'Error from server (Forbidden): pods is forbidden\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    is_events=0
+    #|    for arg in "$@"; do
+    #|      case "$arg" in events) is_events=1 ;; esac
+    #|    done
+    #|    if [ "$is_events" = 1 ]; then
+    #|      if [ -f "$state/events-fails" ]; then
+    #|        printf 'Error from server (Forbidden): events is forbidden\n' >&2
+    #|        exit 1
+    #|      fi
+    #|      if [ -f "$state/events.json" ]; then cat "$state/events.json"; exit 0; fi
+    #|      printf '{"items":[]}\n'
+    #|      exit 0
+    #|    fi
+    #|    if [ -f "$state/pod.json" ]; then cat "$state/pod.json"; exit 0; fi
+    #|    printf 'Error from server (NotFound): pods "limes-x" not found\n' >&2
+    #|    exit 1 ;;
+    #|  delete)
+    #|    if [ -f "$state/delete-fails" ]; then
+    #|      printf 'Error from server (Forbidden): pods is forbidden\n' >&2
+    #|      exit 1
+    #|    fi
+    #|    printf 'pod deleted\n'
+    #|    exit 0 ;;
+    #|  *) exit 0 ;;
+    #|esac
+    #|
+  )
+}
+
+///|
+async fn install_fake(
+  prefix : String,
+  name : String,
+  k8s : Bool,
+) -> FakeRuntime {
+  let root = temp_root(prefix)
+  let bin = join_path(root, "bin")
+  let state = join_path(root, "state")
+  let _ = try {
+    @fs.mkdir(bin, recursive=true, allow_existing=true)
+    @fs.mkdir(state, recursive=true, allow_existing=true)
+    @fs.mkdir(
+      join_path(state, "containers"),
+      recursive=true,
+      allow_existing=true,
+    )
+    @fs.mkdir(join_path(state, "ids"), recursive=true, allow_existing=true)
+    true
+  } catch {
+    _ => false
+  }
+  let command = join_path(bin, name)
+  let script = if k8s { k8s_script() } else { local_script() }
+  @fs.write_text(command, script)
+  @fs.chmod(command, 0o755)
+  FakeRuntime::{
+    root,
+    command,
+    state,
+    log: join_path(root, "invocations.log"),
+  }
+}
+
+///|
+async fn install_local(prefix : String, name : String) -> FakeRuntime {
+  install_fake(prefix, name, false)
+}
+
+///|
+async fn install_kubectl(prefix : String) -> FakeRuntime {
+  install_fake(prefix, "kubectl", true)
+}
+
+///|
+async fn write_state(
+  fake : FakeRuntime,
+  name : String,
+  content : String,
+) -> Unit {
+  let path = join_path(fake.state, name)
+  @fs.write_text(path, content)
+}
+
+///|
+fn key_file(fake : FakeRuntime) -> String {
+  join_path(fake.root, "provider.key")
+}
+
+///|
+async fn write_key(fake : FakeRuntime) -> String {
+  @fs.write_text(key_file(fake), test_key + "\n")
+  test_key
+}
+
+///|
+async fn new_home(fake : FakeRuntime, name : String) -> String {
+  let home = join_path(fake.root, name)
+  @fs.mkdir(home, recursive=true, allow_existing=true)
+  home
+}
+
+///|
+fn local_settings(
+  fake : FakeRuntime,
+  profile : RuntimeProfile,
+) -> LauncherSettings {
+  let settings = LauncherSettings::new()
+  settings.backend = LauncherBackend::Local
+  settings.profile = profile
+  settings.command = fake.command
+  settings.image = "limes:test"
+  settings.provider_key_file = Some(key_file(fake))
+  settings.user = "1000:1000"
+  settings.selinux = SelinuxMode::Off
+  settings.pull = PullPolicy::IfMissing
+  settings
+}
+
+///|
+fn k8s_settings(fake : FakeRuntime) -> LauncherSettings {
+  let settings = LauncherSettings::new()
+  settings.backend = LauncherBackend::K8s
+  settings.command = fake.command
+  settings.image = "limes:test"
+  settings.provider_key_file = Some(key_file(fake))
+  settings.kube_namespace = Some("limes")
+  settings
+}
+
+///|
+async fn invocations(fake : FakeRuntime) -> Array[Invocation] {
+  let text = @fs.read_text(fake.log) catch { _ => return [] }
+  let result : Array[Invocation] = []
+  let mut current : Invocation? = None
+  for raw_line in text.split("\n") {
+    let line = raw_line.to_owned()
+    if line.has_prefix("INVOCATION") {
+      let number = if line.has_prefix("INVOCATION ") {
+        @string.parse_int(line[11:].to_owned()) catch {
+          _ => 0
+        }
+      } else {
+        0
+      }
+      current = Some(Invocation::{
+        number,
+        args: [],
+        key_in_env: false,
+        forbidden_in_env: false,
+      })
+    } else if line == "END" {
+      match current {
+        Some(invocation) => {
+          result.push(invocation)
+          current = None
+        }
+        None => ()
+      }
+    } else {
+      match current {
+        Some(invocation) =>
+          if line.has_prefix("ARG ") {
+            invocation.args.push(line[4:].to_owned())
+          } else if line == "ENV key=present" {
+            invocation.key_in_env = true
+          } else if line == "ENV forbidden=present" {
+            invocation.forbidden_in_env = true
+          }
+        None => ()
+      }
+    }
+  }
+  result
+}
+
+///|
+async fn runs(fake : FakeRuntime) -> Array[Invocation] {
+  let all = invocations(fake)
+  let result : Array[Invocation] = []
+  for invocation in all {
+    if is_subcommand(invocation, "run") {
+      result.push(invocation)
+    }
+  }
+  result
+}
+
+///|
+async fn calls_with(
+  fake : FakeRuntime,
+  subcommand : String,
+) -> Array[Invocation] {
+  let all = invocations(fake)
+  let result : Array[Invocation] = []
+  for invocation in all {
+    if has_subcommand(invocation, subcommand) {
+      result.push(invocation)
+    }
+  }
+  result
+}
+
+///|
+async fn stdin_text(fake : FakeRuntime, number : Int32) -> String {
+  let path = join_path(fake.state, "stdin.\{number}")
+  @fs.read_text(path) catch {
+    _ => ""
+  }
+}
+
+///|
+fn parse_json(text : String) -> Json raise {
+  @json.parse(text) catch {
+    _ => fail("test fixture is not valid JSON")
+  }
+}
+
+///|
+fn check(cond : Bool, message : String) -> Unit raise {
+  if !cond {
+    fail(message)
+  }
+}
+
+///|
+fn contains(haystack : String, needle : String) -> Bool {
+  haystack.contains(needle)
+}
+
+///|
+fn array_has(values : Array[String], needle : String) -> Bool {
+  for value in values {
+    if value == needle {
+      return true
+    }
+  }
+  false
+}

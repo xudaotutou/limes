@@ -1,4 +1,4 @@
-# Build output. One `build/` at the repository root holds what the Makefile produces
+# Build output. One `build/` at the repository root holds what the justfile produces
 # (`build/components`, `build/fixtures`, `build/gateway`); the Cargo workspace writes its own
 # root `target/`. moon writes `_build/` next to each `moon.mod`, and because the root
 # `moon.work` names `./kernel`, the kernel module's output lands in the root `_build/`.
@@ -8,7 +8,7 @@
 **/_build/
 **/.mooncakes/
 
-# `make ui` writes the compiled module next to its page; the console serves that directory at
+# `just ui` writes the compiled module next to its page; the console serves that directory at
 ui/site/app.js
 
 # Wasm components are build artifacts, except a documentation sample if one is ever added.

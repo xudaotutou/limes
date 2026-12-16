@@ -1,0 +1,144 @@
+{
+  "schema": 1,
+  "case": "read/static_ui_built",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "GET /": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+      },
+      "GET /app.js": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "// the luna console module\nexport const ready = true;\n"
+      },
+      "GET / with wrong token": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+      },
+      "GET /index.html": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+      },
+      "GET / with query": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+      },
+      "GET /assets/extra.txt": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "extra asset\n"
+      },
+      "GET /app.wasm": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/wasm",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "not-really-wasm"
+      },
+      "GET /noext": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/octet-stream",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "opaque"
+      },
+      "GET missing asset": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "not found: /missing.js\n"
+      },
+      "GET missing asset no token": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "not found: /missing.js\n"
+      },
+      "GET /api with token": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/health no token": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      ".env": "SECRET-SENTINEL=do-not-serve\n",
+      "outside/secret.txt": "OUTSIDE-UI-SECRET\n",
+      "ui-dist/.hidden": "HIDDEN-SENTINEL\n",
+      "ui-dist/app.js": "// the luna console module\nexport const ready = true;\n",
+      "ui-dist/app.wasm": "not-really-wasm",
+      "ui-dist/index.html": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>",
+      "ui-dist/noext": "opaque",
+      "ui-dist/assets/extra.txt": "extra asset\n"
+    },
+    "tree": [
+      ".env",
+      "outside/",
+      "outside/secret.txt",
+      "ui-dist/",
+      "ui-dist/.hidden",
+      "ui-dist/app.js",
+      "ui-dist/app.wasm",
+      "ui-dist/assets/",
+      "ui-dist/assets/extra.txt",
+      "ui-dist/escape.txt",
+      "ui-dist/index.html",
+      "ui-dist/noext"
+    ]
+  }
+}

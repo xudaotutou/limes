@@ -1,0 +1,796 @@
+{
+  "schema": 1,
+  "case": "launcher/local_status_view",
+  "group": "launcher",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "list default exited-1": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "state-check",
+            "status": "failed",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "state task",
+            "owner": "operator"
+          },
+          {
+            "session": "stopped-check",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped task",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail exited-1": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "state-check",
+          "task": "state task",
+          "status": "failed",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:300",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [],
+          "diagnostics": {
+            "phase": null,
+            "exit_code": 1,
+            "containers": [],
+            "events": []
+          }
+        }
+      },
+      "list running": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "state-check",
+            "status": "launching",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "state task",
+            "owner": "operator"
+          },
+          {
+            "session": "stopped-check",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped task",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail running": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "state-check",
+          "task": "state task",
+          "status": "launching",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:300",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail stopped while running": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "stopped-check",
+          "task": "stopped task",
+          "status": "stopped",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:250",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "list exited-0": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "state-check",
+            "status": "exited",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "state task",
+            "owner": "operator"
+          },
+          {
+            "session": "stopped-check",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped task",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail exited-0": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "state-check",
+          "task": "state task",
+          "status": "exited",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:300",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "list inspect fails": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "state-check",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "state task",
+            "owner": "operator"
+          },
+          {
+            "session": "stopped-check",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped task",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail inspect fails": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "state-check",
+          "task": "state task",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:300",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail meta exited-7": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "local-meta",
+          "task": "meta task",
+          "status": "stopped",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ],
+          "diagnostics": {
+            "phase": null,
+            "exit_code": 7,
+            "containers": [],
+            "events": []
+          }
+        }
+      },
+      "detail meta while running": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "local-meta",
+          "task": "meta task",
+          "status": "stopped",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      },
+      "list final mixed": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "state-check",
+            "status": "launching",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "state task",
+            "owner": "operator"
+          },
+          {
+            "session": "stopped-check",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped task",
+            "owner": "operator"
+          },
+          {
+            "session": "local-meta",
+            "status": "stopped",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "meta task",
+            "owner": "operator"
+          }
+        ]
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {
+        "podman": [
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-local-meta"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.ExitCode}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-local-meta"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-local-meta"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-state-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-stopped-check"
+            ],
+            "key_in_env": false
+          }
+        ]
+      },
+      "kubectl": []
+    },
+    "files": {
+      "launches.jsonl": [
+        {
+          "ts": "<TS>",
+          "session": "state-check",
+          "backend": "local",
+          "task": "state task",
+          "containers": [
+            "limes-state-check",
+            "limes-state-check-gateway"
+          ],
+          "owner": "operator"
+        },
+        {
+          "ts": "<TS>",
+          "session": "stopped-check",
+          "backend": "local",
+          "task": "stopped task",
+          "containers": [
+            "limes-stopped-check",
+            "limes-stopped-check-gateway"
+          ],
+          "owner": "operator",
+          "stopped_at": "<TS>"
+        },
+        {
+          "ts": "<TS>",
+          "session": "local-meta",
+          "backend": "local",
+          "task": "meta task",
+          "containers": [
+            "limes-local-meta",
+            "limes-local-meta-gateway"
+          ],
+          "owner": "operator"
+        }
+      ],
+      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "sessions/local-meta/meta.json": {
+        "session": "local-meta",
+        "task": "meta task",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/local-meta/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/local-meta/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "launches.jsonl",
+      "provider.key",
+      "sessions/",
+      "sessions/local-meta/",
+      "sessions/local-meta/log/",
+      "sessions/local-meta/log/tasks/",
+      "sessions/local-meta/log/tasks/index.jsonl",
+      "sessions/local-meta/meta.json",
+      "sessions/local-meta/transcript.json"
+    ]
+  }
+}

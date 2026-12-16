@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "case": "read/sessions_events",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "events full": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "seq": 0,
+            "kind": "system",
+            "detail": "you are an agent"
+          },
+          {
+            "seq": 1,
+            "kind": "tool",
+            "detail": "tidy the build"
+          },
+          {
+            "seq": 2,
+            "kind": "model",
+            "detail": "{\"action\":\"exec\",\"shell\":\"make\"}"
+          },
+          {
+            "seq": 3,
+            "kind": "tool",
+            "detail": "\n[exit 0]\nbuild ok"
+          },
+          {
+            "seq": 4,
+            "kind": "human",
+            "detail": "use make -j4"
+          },
+          {
+            "seq": 5,
+            "kind": "status",
+            "detail": "[turn 1 | 5 msgs | 3s]"
+          },
+          {
+            "seq": 6,
+            "kind": "task",
+            "detail": "shell task 1 started"
+          },
+          {
+            "seq": 7,
+            "kind": "done",
+            "detail": "shell task 1 done (exit 0)"
+          },
+          {
+            "seq": 8,
+            "kind": "task",
+            "detail": "agent task 2 started"
+          },
+          {
+            "seq": 9,
+            "kind": "done",
+            "detail": "agent task 2 cancelled"
+          }
+        ]
+      },
+      "events since 4": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "seq": 5,
+            "kind": "status",
+            "detail": "[turn 1 | 5 msgs | 3s]"
+          },
+          {
+            "seq": 6,
+            "kind": "task",
+            "detail": "shell task 1 started"
+          },
+          {
+            "seq": 7,
+            "kind": "done",
+            "detail": "shell task 1 done (exit 0)"
+          },
+          {
+            "seq": 8,
+            "kind": "task",
+            "detail": "agent task 2 started"
+          },
+          {
+            "seq": 9,
+            "kind": "done",
+            "detail": "agent task 2 cancelled"
+          }
+        ]
+      },
+      "events since 9": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": []
+      },
+      "events bad cursor": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "since must be a non-negative integer, got \"later\""
+        }
+      },
+      "events negative cursor": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "since must be a non-negative integer, got \"-1\""
+        }
+      },
+      "events empty cursor": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "since must be a non-negative integer, got \"\""
+        }
+      },
+      "events unknown session": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no session with id \"nope\""
+        }
+      },
+      "events bare directory": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": []
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/bare/",
+      "sessions/demo/",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json"
+    ]
+  }
+}

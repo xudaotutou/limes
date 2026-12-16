@@ -43,9 +43,11 @@ layers can plug into.
   harnesses with their own UX, and the bench compares several of them on one model rather
   than claiming this repository is a better terminal agent. Limes is the layer *below*
   that question: which process, which capabilities, whose credential, which record.
-- **Not a scheduler and not a multi-tenant service.** One runtime, one root session per
-  process, one human task is one agent boundary (optionally plus a sandbox); the console starts
-  sessions but does not supervise or multiplex them.
+- **Not a scheduler and not a shared service.** One runtime, one root session per process,
+  one human task is one agent boundary (optionally plus a sandbox). The optional console — a
+  single-operator, single-replica MoonBit control plane you run yourself, protected by one
+  shared bearer token — starts sessions but does not supervise or multiplex them; it has no
+  per-user identity or role model.
 
 ## The difference we can defend
 
@@ -66,7 +68,8 @@ is loaded:
 4. **A verifiable ledger.** Every model call and every command is a hash-chained line, verified
    by an independent binary, with the spend record outside the sandbox's reach.
 5. **Self-hosted by default.** Static binaries, a Compose file and a Kubernetes Pod; no
-   service, no control plane and no per-seat dependency to run a session.
+   service, no per-seat dependency and no hosted control plane to run a session. The optional
+   console is a MoonBit service you run yourself (or skip: the terminal door needs no daemon).
 
 Why that is the defensible position: layer-1 and layer-2 tools tend to inherit the trust model
 of whichever harness they compose (its sandbox, its key handling, its record), and layer-4

@@ -31,7 +31,7 @@ supplies — a contract that can be pointed at, inspected and verified.
 | WIT namespaces | `freeorbit:agent@0.1.0`, `freeorbit:kernel@0.1.0` | `limes:agent@0.1.0`, `limes:kernel@0.1.0` |
 | environment variables | `ORBIT_*` (incl. `ORBIT_API_KEY`, `ORBIT_HOME`, `ORBIT_MODEL`) | `LIMES_*` (`LIMES_API_KEY`, `LIMES_HOME`, `LIMES_MODEL`, …) |
 | image override | `FREEORBIT_IMAGE` | `LIMES_IMAGE` |
-| default home | `./.orbit` | `./.limes` |
+| default home | `./.orbit` | `~/.limes` (`%USERPROFILE%\.limes` on Windows) |
 | `deploy/container/run.sh` state dir | `./.orbit-state` | `./.limes-state` |
 | default session bundle | `<id>.orbitpack` | `<id>.limespack` |
 | Compose project / volumes | project `freeorbit`; volumes `freeorbit_orbit-state`, `freeorbit_orbit-audit`, `freeorbit_session` | project `limes`; volumes `limes_state`, `limes_audit`, `limes_session` |
@@ -53,9 +53,9 @@ and resumed. Point the new runtime at an old home:
 LIMES_HOME=/srv/old/.orbit limes sessions   # reads what the previous name wrote
 ```
 
-The default moved to `./.limes`, so a machine that relied on the default keeps its old
-sessions where they are but will not find them without `LIMES_HOME`; move the directory or
-set the variable. `ship`/`adopt` bundles are the same format — only the default filename
+The default is now `~/.limes` (`%USERPROFILE%\.limes` on Windows), so a machine that relied
+on the earlier `./.limes` keeps its old sessions where they are but will not find them
+without `LIMES_HOME`; move the directory or set the variable. `ship`/`adopt` bundles are the same format — only the default filename
 changed, and `limes adopt old.orbitpack` works.
 
 ### Environment variables are not aliased
@@ -63,7 +63,7 @@ changed, and `limes adopt old.orbitpack` works.
 `ORBIT_*` variables are **ignored**; there are no compatibility aliases. A deployment that
 still exports only `ORBIT_API_KEY` fails its own required-variable guard in
 `deploy/compose.yaml` instead of silently running keyless, and `LIMES_HOME` unset means
-`./.limes`. Rename every variable in the deployment:
+`~/.limes`. Rename every variable in the deployment:
 provider (`LIMES_API_KEY`, `LIMES_API_BASE`, `LIMES_MODEL`), limits (`LIMES_MAX_*`), gateway
 (`LIMES_GATEWAY_*`), console (`LIMES_CONSOLE_*`, `LIMES_LAUNCHER_*`), and so on — the full
 list is under [Commands](operations.md#commands).

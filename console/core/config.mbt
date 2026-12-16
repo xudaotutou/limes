@@ -1,0 +1,1027 @@
+// Startup configuration, read from the environment once and then passed around.
+//
+// The one non-negotiable rule lives here: **no token, no process**. A console that came up
+// without LIMES_CONSOLE_TOKEN would be an open control plane on whatever interface it
+// bound (or, at best, an unusable one), so an unset, blank or malformed token is a startup
+// failure with instructions rather than a warning or a generated default.
+//
+// Nothing here reads a provider credential. This module parses only the *path* of the file
+// a configured launcher hands to a session's gateway container (PROVIDER_KEY_FILE_VAR) and
+// the *name* of a Secret (LAUNCHER_KEY_SECRET_VAR); the contents are read at launch time by
+// the launcher, are never logged or written, and never reach the agent container (ADR 0006:
+// the gateway is the only holder).
+
+///|
+/// The default listener: loopback only, on a port in the project's console range.
+pub const DEFAULT_LISTEN : String = "127.0.0.1:18991"
+
+///|
+/// The default static UI directory, as just ui builds it.
+pub const DEFAULT_UI_DIST : String = "build/ui"
+
+///|
+/// The bearer token every request except GET /api/health must carry.
+pub const TOKEN_VAR : String = "LIMES_CONSOLE_TOKEN"
+
+///|
+/// Where to listen (host:port; the default is 127.0.0.1:18991).
+pub const LISTEN_VAR : String = "LIMES_CONSOLE_LISTEN"
+
+///|
+/// The sessions root's parent, resolved exactly as the host resolves it.
+pub const HOME_VAR : String = "LIMES_HOME"
+
+///|
+/// Optional override for the directory holding the built UI (build/ui by default).
+pub const UI_DIST_VAR : String = "LIMES_UI_DIST"
+
+///|
+/// Which launch backend to use: none (read-only, the default), local, k8s, or the local
+/// aliases kiri and docker (see read_launcher).
+pub const LAUNCHER_VAR : String = "LIMES_LAUNCHER"
+
+///|
+/// The command a launch backend shells out to: podman for local (kiri/docker for the
+/// aliases), kubectl for k8s.
+pub const LAUNCHER_CMD_VAR : String = "LIMES_LAUNCHER_CMD"
+
+///|
+/// The image a launched session runs (limes:dev by default, both backends).
+pub const LAUNCHER_IMAGE_VAR : String = "LIMES_LAUNCHER_IMAGE"
+
+///|
+/// The Kubernetes namespace to create a session Pod in (--namespace on every kubectl).
+pub const LAUNCHER_NAMESPACE_VAR : String = "LIMES_LAUNCHER_NAMESPACE"
+
+///|
+/// The name of an existing Secret whose data key holds the provider key.
+pub const LAUNCHER_KEY_SECRET_VAR : String = "LIMES_LAUNCHER_KEY_SECRET"
+
+///|
+/// The imagePullPolicy for a session Pod: Always, IfNotPresent (default) or Never.
+pub const LAUNCHER_PULL_POLICY_VAR : String = "LIMES_LAUNCHER_PULL_POLICY"
+
+///|
+/// The model API base a launched session's gateway container is configured with.
+pub const LAUNCHER_API_BASE_VAR : String = "LIMES_LAUNCHER_API_BASE"
+
+///|
+/// The model API wire style a launched session's gateway container is configured with.
+pub const LAUNCHER_API_STYLE_VAR : String = "LIMES_LAUNCHER_API_STYLE"
+
+///|
+/// The wire styles a gateway can be configured with.
+pub let api_styles : Array[String] = ["openai", "anthropic", "auto"]
+
+///|
+/// CPU request for a session Pod's agent container (250m by default for k8s).
+pub const LAUNCHER_CPU_REQUEST_VAR : String = "LIMES_LAUNCHER_CPU_REQUEST"
+
+///|
+/// CPU limit for a session Pod's agent container (2 by default for k8s).
+pub const LAUNCHER_CPU_LIMIT_VAR : String = "LIMES_LAUNCHER_CPU_LIMIT"
+
+///|
+/// Memory request for a session Pod's agent container (256Mi by default for k8s).
+pub const LAUNCHER_MEMORY_REQUEST_VAR : String = "LIMES_LAUNCHER_MEMORY_REQUEST"
+
+///|
+/// Memory limit for a session Pod's agent container (2Gi by default for k8s).
+pub const LAUNCHER_MEMORY_LIMIT_VAR : String = "LIMES_LAUNCHER_MEMORY_LIMIT"
+
+///|
+/// A ConfigMap to mount read-only at /skills instead of an emptyDir.
+pub const LAUNCHER_SKILLS_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_SKILLS_CONFIGMAP"
+
+///|
+/// A ConfigMap to mount read-only at /mcp instead of an emptyDir (the catalog.json).
+pub const LAUNCHER_MCP_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_MCP_CONFIGMAP"
+
+///|
+/// A PersistentVolumeClaim for the session record (/state) instead of an emptyDir.
+pub const LAUNCHER_STATE_PVC_VAR : String = "LIMES_LAUNCHER_STATE_PVC"
+
+///|
+/// A PersistentVolumeClaim for the gateway's usage ledger (/audit) instead of an emptyDir.
+pub const LAUNCHER_AUDIT_PVC_VAR : String = "LIMES_LAUNCHER_AUDIT_PVC"
+
+///|
+/// A PersistentVolumeClaim shared by the console and a session Pod for the human channel.
+pub const LAUNCHER_HUMAN_PVC_VAR : String = "LIMES_LAUNCHER_HUMAN_PVC"
+
+///|
+/// Local runtime: one user spec for the container (\`1000:1000\` by default).
+pub const LAUNCHER_USER_VAR : String = "LIMES_LAUNCHER_USER"
+
+///|
+/// Local runtime: SELinux bind-mount labelling, \`auto\` (default), \`on\` or \`off\`.
+pub const LAUNCHER_SELINUX_VAR : String = "LIMES_LAUNCHER_SELINUX"
+
+///|
+/// Local runtime: image pull policy, \`auto\` (default, pull only when missing),
+/// \`always\` or \`never\`.
+pub const LAUNCHER_PULL_VAR : String = "LIMES_LAUNCHER_PULL"
+
+///|
+/// A file holding the provider key that the gateway sidecar of a launched session gets.
+pub const PROVIDER_KEY_FILE_VAR : String = "LIMES_PROVIDER_KEY_FILE"
+
+///|
+/// The default local container user spec.
+pub const DEFAULT_LAUNCHER_USER : String = "1000:1000"
+
+///|
+/// The default container runtime command for LIMES_LAUNCHER=local.
+pub const DEFAULT_LAUNCHER_CMD : String = "podman"
+
+///|
+/// The default Kubernetes command for LIMES_LAUNCHER=k8s.
+pub const DEFAULT_KUBECTL_CMD : String = "kubectl"
+
+///|
+/// The default image for a launched session.
+pub const DEFAULT_LAUNCHER_IMAGE : String = "limes:dev"
+
+///|
+/// The default imagePullPolicy for a session Pod.
+pub const DEFAULT_PULL_POLICY : String = "IfNotPresent"
+
+///|
+/// The default CPU request for a session Pod's agent container.
+pub const DEFAULT_CPU_REQUEST : String = "250m"
+
+///|
+/// The default CPU limit for a session Pod's agent container.
+pub const DEFAULT_CPU_LIMIT : String = "2"
+
+///|
+/// The default memory request for a session Pod's agent container.
+pub const DEFAULT_MEMORY_REQUEST : String = "256Mi"
+
+///|
+/// The default memory limit for a session Pod's agent container.
+pub const DEFAULT_MEMORY_LIMIT : String = "2Gi"
+
+// --- authentication ----------------------------------------------------------------------
+
+///|
+/// Token authentication: the single operator label the shared token stands for ("operator"
+/// by default).
+pub const TOKEN_USER_VAR : String = "LIMES_CONSOLE_TOKEN_USER"
+
+///|
+/// The default operator label for the single shared token.
+pub const DEFAULT_TOKEN_USER : String = "operator"
+
+// --- quotas and retention -----------------------------------------------------------------
+
+///|
+/// The maximum number of concurrently active sessions one owner may have (0 = unlimited).
+pub const MAX_SESSIONS_VAR : String = "LIMES_MAX_SESSIONS_PER_OWNER"
+
+///|
+/// The maximum spend one owner may have on record before a new launch is refused (0 =
+/// unlimited). Read from the gateway's usage ledger, which must carry the optional owner
+/// field for this to mean anything.
+pub const MAX_SPEND_VAR : String = "LIMES_MAX_SPEND_USD_PER_OWNER"
+
+///|
+/// How many days a disposable workspace copy under $LIMES_HOME/ephemeral/ is kept (0 = never
+/// prune). Session records under sessions/ are never pruned.
+pub const RETENTION_DAYS_VAR : String = "LIMES_RETENTION_DAYS"
+
+///|
+/// The gateway's authoritative usage ledger, as the console reads it for the spend quota.
+pub const AUDIT_FILE_VAR : String = "LIMES_AUDIT_FILE"
+
+///|
+/// How often the retention sweep runs after the startup one: every 6 hours.
+pub const RETENTION_INTERVAL_SECS : UInt64 = 6 * 60 * 60
+
+///|
+/// The shared bearer token and the single operator label it authenticates as. Show redacts
+/// the token.
+pub(all) struct AuthSettings {
+  /// The shared bearer token; never logged.
+  mut token : String
+  /// The operator label every authenticated request carries.
+  mut token_user : String
+}
+
+///|
+pub fn AuthSettings::default() -> AuthSettings {
+  { token: "", token_user: DEFAULT_TOKEN_USER, }
+}
+
+///|
+pub impl Default for AuthSettings with fn default() -> AuthSettings {
+  AuthSettings::default()
+}
+
+///|
+/// One token and the default operator label.
+pub fn AuthSettings::token_mode(token : String) -> AuthSettings {
+  let settings = AuthSettings::default()
+  settings.token = token
+  settings
+}
+
+///|
+/// One token and a named operator label.
+pub fn AuthSettings::token_mode_for(
+  token : String,
+  user : String,
+) -> AuthSettings {
+  let settings = AuthSettings::default()
+  settings.token = token
+  settings.token_user = user
+  settings
+}
+
+///|
+/// Redacted display: the token is never shown.
+pub impl Show for AuthSettings with fn to_string(self : AuthSettings) -> String {
+  let token = if self.token.length() == 0 { "<unset>" } else { "<redacted>" }
+  "AuthSettings { token: \{token}, token_user: \{debug_quote(self.token_user)} }"
+}
+
+///|
+pub extend AuthSettings with Show::{to_string}
+
+///|
+/// Which launcher the console was configured with.
+#derive(Eq, Debug)
+pub(all) enum LauncherBackend {
+  /// No session can be started here; the console is read-mostly (the default).
+  NoLauncher
+  /// One container pair per session, started through LIMES_LAUNCHER_CMD (podman).
+  Local
+  /// One Pod per session, created/deleted through LIMES_LAUNCHER_CMD (kubectl).
+  K8s
+}
+
+///|
+/// The name the API and the startup banner use.
+pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
+  match self {
+    NoLauncher => "none"
+    Local => "local"
+    K8s => "k8s"
+  }
+}
+
+///|
+/// Which container runtime a local launch speaks to. The runtime's CLI shape is the only
+/// thing that differs; SessionHandle.backend and launches.jsonl.backend stay "local" for all
+/// three. It mirrors console/launcher's RuntimeProfile so the server can map field by field.
+#derive(Eq, Debug)
+pub(all) enum RuntimeProfile {
+  Podman
+  Docker
+  Kiri
+}
+
+///|
+pub fn RuntimeProfile::as_str(self : RuntimeProfile) -> String {
+  match self {
+    Podman => "podman"
+    Docker => "docker"
+    Kiri => "kiri"
+  }
+}
+
+///|
+/// A runtime profile from its name (case-insensitive, trimmed), or None.
+pub fn RuntimeProfile::from_name(name : String) -> RuntimeProfile? {
+  match ascii_lower(trim_whitespace(name)) {
+    "podman" => Some(Podman)
+    "docker" => Some(Docker)
+    "kiri" => Some(Kiri)
+    _ => None
+  }
+}
+
+///|
+/// The last path component of a command, splitting at either separator.
+fn program_basename(command : String) -> String {
+  let chars = command.to_array()
+  let mut start = 0
+  for index in 0..<chars.length() {
+    if chars[index] == '/' || chars[index] == '\\' {
+      start = index + 1
+    }
+  }
+  String::from_array(chars[start:chars.length()])
+}
+
+///|
+/// The runtime profile a command's basename selects (path separators of both hosts are
+/// understood and a trailing .exe is stripped, so C:\tools\kiri.exe is Kiri). Unknown
+/// basenames use the podman argv shape, as in console/launcher.
+pub fn profile_from_command(command : String) -> RuntimeProfile {
+  let lower = ascii_lower(program_basename(command))
+  let stem = match lower.strip_suffix(".exe") {
+    Some(value) => value.to_owned()
+    None => lower
+  }
+  match stem {
+    "kiri" => Kiri
+    "docker" => Docker
+    "podman" => Podman
+    _ => Podman
+  }
+}
+
+///|
+/// SELinux bind-mount labelling for the local runtime: auto (default), on or off.
+#derive(Eq, Debug)
+pub(all) enum SelinuxMode {
+  Auto
+  On
+  Off
+}
+
+///|
+pub fn SelinuxMode::as_str(self : SelinuxMode) -> String {
+  match self {
+    Auto => "auto"
+    On => "on"
+    Off => "off"
+  }
+}
+
+///|
+pub fn SelinuxMode::from_name(name : String) -> SelinuxMode? {
+  match ascii_lower(trim_whitespace(name)) {
+    "auto" => Some(Auto)
+    "on" => Some(On)
+    "off" => Some(Off)
+    _ => None
+  }
+}
+
+///|
+/// Local image pull policy: IfMissing (default; the env name is auto), Always or Never.
+/// Kubernetes uses LauncherSettings.image_pull_policy instead.
+#derive(Eq, Debug)
+pub(all) enum PullPolicy {
+  IfMissing
+  Always
+  Never
+}
+
+///|
+pub fn PullPolicy::as_str(self : PullPolicy) -> String {
+  match self {
+    IfMissing => "auto"
+    Always => "always"
+    Never => "never"
+  }
+}
+
+///|
+pub fn PullPolicy::from_name(name : String) -> PullPolicy? {
+  match ascii_lower(trim_whitespace(name)) {
+    "auto" | "missing" | "if-missing" | "ifmissing" => Some(IfMissing)
+    "always" => Some(Always)
+    "never" => Some(Never)
+    _ => None
+  }
+}
+
+///|
+/// The launcher part of the configuration: which backend, and the knobs that backend needs.
+///
+/// The first four fields are shared by local and k8s; the rest are only read by the K8s
+/// launcher, and the local backend leaves them at their defaults. Keeping one struct (rather
+/// than an enum of settings) keeps Config simple and lets a test construct exactly the
+/// fields it means to exercise.
+pub(all) struct LauncherSettings {
+  mut backend : LauncherBackend
+  /// The local runtime profile (podman / docker / kiri). For a non-local backend it stays
+  /// Podman; K8s ignores it.
+  mut profile : RuntimeProfile
+  /// The backend's command: podman for local, kubectl for k8s, or the alias command for
+  /// LIMES_LAUNCHER=kiri|docker unless LIMES_LAUNCHER_CMD overrides it.
+  mut command : String
+  /// The image a session container/Pod runs.
+  mut image : String
+  /// The file the gateway's provider key is read from. Never its contents, only the path.
+  mut provider_key_file : String?
+  /// The namespace a session Pod is created in (None = the current context's).
+  mut namespace : String?
+  /// An existing Secret holding the provider key; takes precedence over the key file.
+  mut key_secret : String?
+  /// The Pod's imagePullPolicy.
+  mut image_pull_policy : String
+  /// The model API base a session's gateway gets as LIMES_API_BASE.
+  mut api_base : String?
+  /// The wire style a session's gateway gets as LIMES_API_STYLE.
+  mut api_style : String?
+  /// CPU request for the agent container.
+  mut cpu_request : String
+  /// CPU limit for the agent container.
+  mut cpu_limit : String
+  /// Memory request for the agent container.
+  mut memory_request : String
+  /// Memory limit for the agent container.
+  mut memory_limit : String
+  /// A ConfigMap to mount at /skills (read-only) instead of an emptyDir.
+  mut skills_config_map : String?
+  /// A ConfigMap to mount at /mcp (read-only) instead of an emptyDir.
+  mut mcp_config_map : String?
+  /// A claim for /state when the backend is k8s: the record outlives the Pod.
+  mut state_pvc : String?
+  /// A claim for /audit when the backend is k8s: the ledger outlives the Pod.
+  mut audit_pvc : String?
+  /// A claim shared with the console for /human when the backend is k8s.
+  mut human_pvc : String?
+  /// The local container user spec (LIMES_LAUNCHER_USER, 1000:1000 by default).
+  mut user : String
+  /// SELinux bind-mount labelling (LIMES_LAUNCHER_SELINUX, auto by default).
+  mut selinux : SelinuxMode
+  /// Local image pull policy (LIMES_LAUNCHER_PULL, auto/IfMissing by default).
+  mut pull : PullPolicy
+}
+
+///|
+pub fn LauncherSettings::default() -> LauncherSettings {
+  {
+    backend: NoLauncher,
+    profile: Podman,
+    command: DEFAULT_LAUNCHER_CMD,
+    image: DEFAULT_LAUNCHER_IMAGE,
+    provider_key_file: None,
+    namespace: None,
+    key_secret: None,
+    image_pull_policy: DEFAULT_PULL_POLICY,
+    api_base: None,
+    api_style: None,
+    cpu_request: DEFAULT_CPU_REQUEST,
+    cpu_limit: DEFAULT_CPU_LIMIT,
+    memory_request: DEFAULT_MEMORY_REQUEST,
+    memory_limit: DEFAULT_MEMORY_LIMIT,
+    skills_config_map: None,
+    mcp_config_map: None,
+    state_pvc: None,
+    audit_pvc: None,
+    human_pvc: None,
+    user: DEFAULT_LAUNCHER_USER,
+    selinux: Auto,
+    pull: IfMissing,
+  }
+}
+
+///|
+pub impl Default for LauncherSettings with fn default() -> LauncherSettings {
+  LauncherSettings::default()
+}
+
+///|
+/// A listener address: an IP literal host (unbracketed for IPv6) and a port.
+///
+/// LIMES_CONSOLE_LISTEN is parsed the way Rust's SocketAddr::from_str parses it: an IP
+/// literal (never a hostname), with IPv6 in brackets for the host:port form.
+pub(all) struct ListenAddr {
+  host : String
+  port : UInt16
+}
+
+///|
+/// Parse a listener address ("127.0.0.1:18991", "[::1]:18991", "0.0.0.0:9000").
+///
+/// The host is canonicalised: IPv4 is dotted, IPv6 is compressed lowercase, and IPv4-mapped
+/// IPv6 keeps Rust's ::ffff:a.b.c.d form. A hostname, a bare IPv6 address with a port, a
+/// bracket-less IPv6 port form and a port outside 0..=65535 are refused.
+pub fn ListenAddr::parse(raw : String) -> Result[ListenAddr, String] {
+  let text = trim_whitespace(raw)
+  let pair : (String, String) = if text.has_prefix("[") {
+    match text.find("]") {
+      Some(close) => {
+        let inside = text[1:close].to_owned()
+        let rest = text[close + 1:].to_owned()
+        if !rest.has_prefix(":") {
+          return Err("invalid socket address syntax")
+        }
+        (inside, rest[1:].to_owned())
+      }
+      None => return Err("invalid socket address syntax")
+    }
+  } else {
+    match text.rev_split_once(":") {
+      Some((host, port)) => (host.to_owned(), port.to_owned())
+      None => return Err("invalid socket address syntax")
+    }
+  }
+  let (host_text, port_text) = pair
+  let port = match parse_port(port_text) {
+    Some(port) => port
+    None => return Err("invalid socket address syntax")
+  }
+  let canonical : IpLiteral? = if text.has_prefix("[") {
+    // Bracketed literals must be IPv6, as in Rust.
+    if host_text.contains(":") {
+      match parse_ip_literal(host_text) {
+        Some(V6(host)) => Some(V6(host))
+        _ => None
+      }
+    } else {
+      None
+    }
+    // Unbracketed literals must be IPv4; a bare IPv6:port form is ambiguous and refused.
+  } else if host_text.contains(":") {
+    None
+  } else {
+    match parse_ip_literal(host_text) {
+      Some(V4(host)) => Some(V4(host))
+      _ => None
+    }
+  }
+  match canonical {
+    Some(V4(host)) => Ok({ host, port, })
+    Some(V6(host)) => Ok({ host, port, })
+    None => Err("invalid socket address syntax")
+  }
+}
+
+///|
+/// Whether the listener is on a loopback address (IPv4 127.0.0.0/8 or IPv6 ::1).
+pub fn ListenAddr::is_loopback(self : ListenAddr) -> Bool {
+  host_is_loopback(self.host)
+}
+
+///|
+/// The address as Rust's SocketAddr Display writes it: 127.0.0.1:18991 or [::1]:18991.
+pub fn ListenAddr::to_string(self : ListenAddr) -> String {
+  if self.host.contains(":") {
+    "[" + self.host + "]:" + self.port.to_string()
+  } else {
+    self.host + ":" + self.port.to_string()
+  }
+}
+
+///|
+pub impl Show for ListenAddr with fn to_string(self : ListenAddr) -> String {
+  ListenAddr::to_string(self)
+}
+
+///|
+/// Everything the process needs to run. Built once at startup; the HTTP layer only reads it.
+///
+/// Every field is public and mutable so tests (and the server's fixture harness) can build a
+/// configuration and adjust one knob without re-parsing an environment map.
+pub(all) struct Config {
+  /// $LIMES_HOME: sessions live at <home>/sessions/<id>.
+  mut home : String
+  /// The shared bearer token and the single operator identity it authenticates as.
+  mut auth : AuthSettings
+  /// The address to bind.
+  mut listen : ListenAddr
+  /// Where the built static UI lives, if it exists.
+  mut ui_dist : String
+  /// Which launcher (if any) this deployment has, and its settings.
+  mut launcher : LauncherSettings
+  /// The maximum number of active sessions one owner may have (0 = unlimited).
+  mut max_sessions_per_owner : UInt64
+  /// The spend ceiling per owner, in USD, read from the usage ledger (0 = unlimited).
+  mut max_spend_usd_per_owner : Double
+  /// How many days an ephemeral workspace copy is kept (0 = never prune).
+  mut retention_days : UInt64
+  /// The gateway's usage ledger the spend quota reads (LIMES_AUDIT_FILE, or
+  /// <home>/audit/usage.jsonl).
+  mut audit_file : String
+}
+
+///|
+/// Redacted display: every secret is replaced before printing.
+pub impl Show for Config with fn to_string(self : Config) -> String {
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)} }"
+}
+
+///|
+pub extend Config with Show::{to_string}
+
+///|
+/// The environment variable that names the user's home directory: HOME on Unix,
+/// USERPROFILE on Windows.
+#cfg(platform="windows")
+fn home_base_var() -> String {
+  "USERPROFILE"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn home_base_var() -> String {
+  "HOME"
+}
+
+///|
+/// Resolve the console home with the project rule: LIMES_HOME when set and non-blank, else
+/// <HOME>/.limes (Windows: <USERPROFILE>/.limes), else the relative .limes when neither is
+/// set.
+///
+/// The Rust tree was synced to this rule by the lead: crates/session/src/lib.rs
+/// (default_home / default_home_base), crates/host/src/sessions.rs (home), and
+/// crates/console/src/config.rs (the from_source fallback and its tests). This module keeps
+/// the same rule so the MoonBit console, the host and the Rust oracle resolve one home.
+fn resolve_home(get : (String) -> String?, override_home : String?) -> String {
+  match override_home {
+    Some(home) => home
+    None =>
+      match non_empty(get(HOME_VAR)) {
+        Some(home) => home
+        None =>
+          match non_empty(get(home_base_var())) {
+            Some(base) => join_path(base, ".limes")
+            None => ".limes"
+          }
+      }
+  }
+}
+
+///|
+/// Read the configuration from the process environment.
+///
+/// LIMES_HOME defaults to <HOME>/.limes (Windows <USERPROFILE>/.limes); the console and the
+/// host agree on where sessions are without a flag.
+pub fn Config::from_env() -> Result[Config, String] {
+  Config::from_source(fn(name) { @env.get_env_var(name) }, None)
+}
+
+///|
+/// The testable core of Config::from_env.
+///
+/// get returns a variable's raw value (if any), and home overrides the resolved LIMES_HOME —
+/// tests pass a fixture home instead of mutating process-global state.
+pub fn Config::from_source(
+  get : (String) -> String?,
+  home : String?,
+) -> Result[Config, String] {
+  let resolved_home = resolve_home(get, home)
+  let listen = match read_listen(get) {
+    Ok(listen) => listen
+    Err(error) => return Err(error)
+  }
+  let auth = match read_auth(get) {
+    Ok(auth) => auth
+    Err(error) => return Err(error)
+  }
+  let ui_dist = match non_empty(get(UI_DIST_VAR)) {
+    Some(value) => value
+    None => DEFAULT_UI_DIST
+  }
+  let launcher = match read_launcher(get) {
+    Ok(launcher) => launcher
+    Err(error) => return Err(error)
+  }
+  let max_sessions_per_owner = match read_count(get, MAX_SESSIONS_VAR) {
+    Ok(count) => count
+    Err(error) => return Err(error)
+  }
+  let max_spend_usd_per_owner = match read_amount(get, MAX_SPEND_VAR) {
+    Ok(amount) => amount
+    Err(error) => return Err(error)
+  }
+  let retention_days = match read_count(get, RETENTION_DAYS_VAR) {
+    Ok(count) => count
+    Err(error) => return Err(error)
+  }
+  let audit_file = match non_empty(get(AUDIT_FILE_VAR)) {
+    Some(path) => path
+    None => join_path(join_path(resolved_home, "audit"), "usage.jsonl")
+  }
+  Ok({
+    home: resolved_home,
+    auth,
+    listen,
+    ui_dist,
+    launcher,
+    max_sessions_per_owner,
+    max_spend_usd_per_owner,
+    retention_days,
+    audit_file,
+  })
+}
+
+///|
+/// The shared bearer token and the single operator label, or a refusal that says how to
+/// fix it. Environment variables from the removed header/JWT modes are ignored.
+fn read_auth(get : (String) -> String?) -> Result[AuthSettings, String] {
+  let settings = AuthSettings::default()
+  settings.token = match read_token(get) {
+    Ok(token) => token
+    Err(error) => return Err(error)
+  }
+  settings.token_user = match
+    read_user_name(get, TOKEN_USER_VAR, DEFAULT_TOKEN_USER) {
+    Ok(user) => user
+    Err(error) => return Err(error)
+  }
+  Ok(settings)
+}
+
+///|
+/// A user name from an environment variable (a default when unset, a refusal when malformed).
+fn read_user_name(
+  get : (String) -> String?,
+  variable : String,
+  default : String,
+) -> Result[String, String] {
+  match non_empty(get(variable)) {
+    Some(user) =>
+      match validate_user_name(user, variable) {
+        Ok(_) => Ok(user)
+        Err(error) => Err(error)
+      }
+    None => Ok(default)
+  }
+}
+
+///|
+/// A non-negative count from the environment (unset/empty = 0 = "the feature is off").
+fn read_count(
+  get : (String) -> String?,
+  variable : String,
+) -> Result[UInt64, String] {
+  let raw = match non_empty(get(variable)) {
+    Some(raw) => raw
+    None => return Ok(0UL)
+  }
+  let value = @string.parse_uint64(raw) catch {
+    _ =>
+      return Err(
+        "\{variable} must be a non-negative whole number (0 disables it), got \{debug_quote(raw)} (invalid digit found in string)",
+      )
+  }
+  Ok(value)
+}
+
+///|
+/// A non-negative dollar amount from the environment (unset/empty = 0 = unlimited).
+fn read_amount(
+  get : (String) -> String?,
+  variable : String,
+) -> Result[Double, String] {
+  let raw = match non_empty(get(variable)) {
+    Some(raw) => raw
+    None => return Ok(0.0)
+  }
+  let value = @string.parse_double(raw) catch {
+    _ =>
+      return Err(
+        "\{variable} must be a non-negative number of USD (0 disables it), got \{debug_quote(raw)} (invalid float literal)",
+      )
+  }
+  if !value.is_finite() || value < 0.0 {
+    return Err(
+      "\{variable} must be a finite, non-negative number of USD, got \{debug_quote(raw)}",
+    )
+  }
+  Ok(value)
+}
+
+///|
+/// The token, or a refusal with instructions. Fail closed: no fallback, no generated value.
+fn read_token(get : (String) -> String?) -> Result[String, String] {
+  // A token pasted from $(openssl rand -hex 32) often carries a trailing newline; strip the
+  // ends, but refuse a token with interior whitespace rather than guessing which part was
+  // meant (a bearer token cannot contain it anyway).
+  let raw = match get(TOKEN_VAR) {
+    Some(raw) => raw
+    None => return Err(missing_token_message())
+  }
+  let token = trim_whitespace(raw)
+  if token.length() == 0 {
+    return Err(blank_token_message())
+  }
+  for char in token.iter() {
+    if char.is_whitespace() {
+      return Err(whitespace_token_message())
+    }
+  }
+  Ok(token)
+}
+
+///|
+/// The listen address, or a refusal. Empty means "the default", never "any interface".
+fn read_listen(get : (String) -> String?) -> Result[ListenAddr, String] {
+  let raw = match get(LISTEN_VAR) {
+    Some(raw) => trim_whitespace(raw)
+    None => ""
+  }
+  if raw.length() == 0 {
+    return match ListenAddr::parse(DEFAULT_LISTEN) {
+      Ok(listen) => Ok(listen)
+      Err(_) => Err("internal: default listen address is invalid")
+    }
+  }
+  match ListenAddr::parse(raw) {
+    Ok(listen) => Ok(listen)
+    Err(_) =>
+      Err(
+        "\{LISTEN_VAR} is not a socket address: \{debug_quote(raw)} (invalid socket address syntax)\n\nWrite it as host:port, for example:\n\n    export \{LISTEN_VAR}=127.0.0.1:18991\n\nThe default, when the variable is unset, is \{DEFAULT_LISTEN} — loopback only.",
+      )
+  }
+}
+
+///|
+/// The optional gateway wire style, or a refusal that names the variable and its values.
+///
+/// The comparison is case-sensitive on purpose: OpenAI is refused rather than lowered,
+/// because the value is a contract with the gateway and silently rewriting it would hide a
+/// configuration mistake. Empty (or whitespace) means "unset", not auto.
+fn read_api_style(get : (String) -> String?) -> Result[String?, String] {
+  let style = match non_empty(get(LAUNCHER_API_STYLE_VAR)) {
+    Some(style) => style
+    None => return Ok(None)
+  }
+  let mut allowed = false
+  for candidate in api_styles {
+    if style == candidate {
+      allowed = true
+    }
+  }
+  if !allowed {
+    return Err(
+      "\{LAUNCHER_API_STYLE_VAR} must be one of `openai`, `anthropic` or `auto` (lower case), got \{debug_quote(style)}.\n\nThe value is copied into every launched session's gateway container as `LIMES_API_STYLE`, so it selects the wire format the gateway speaks to the model endpoint. Unset (or empty) leaves the gateway image's own default.\n\nUse one of:\n\n    export \{LAUNCHER_API_STYLE_VAR}=openai\n    # or anthropic, or auto",
+    )
+  }
+  Ok(Some(style))
+}
+
+///|
+/// Parse the launcher settings, defaulting to none.
+///
+/// Starting sessions is opt-in, so an unset or empty LIMES_LAUNCHER means no launcher rather
+/// than the local one. Both real backends need a provider key for the gateway sidecar, and a
+/// launcher without one would start a gateway that cannot talk to a provider; that is
+/// refused at startup instead of failing at the first request.
+fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] {
+  let raw = match get(LAUNCHER_VAR) {
+    Some(raw) => raw
+    None => ""
+  }
+  let requested = ascii_lower(trim_whitespace(raw))
+  let parsed_backend : (LauncherBackend, RuntimeProfile?) = match requested {
+    "" | "none" => (NoLauncher, None)
+    "local" => (Local, None)
+    "k8s" => (K8s, None)
+    "kiri" => (Local, Some(Kiri))
+    "docker" => (Local, Some(Docker))
+    other =>
+      return Err(
+        "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `kiri` or `docker`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR}.\n`kiri` and `docker` are aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
+      )
+  }
+  let (backend, alias_profile) = parsed_backend
+  let default_command = match backend {
+    K8s => DEFAULT_KUBECTL_CMD
+    Local =>
+      match alias_profile {
+        Some(profile) => profile.as_str()
+        None => DEFAULT_LAUNCHER_CMD
+      }
+    NoLauncher => DEFAULT_LAUNCHER_CMD
+  }
+  let command = match non_empty(get(LAUNCHER_CMD_VAR)) {
+    Some(command) => command
+    None => default_command
+  }
+  let profile = match alias_profile {
+    Some(profile) => profile
+    None =>
+      match backend {
+        Local => profile_from_command(command)
+        NoLauncher | K8s => Podman
+      }
+  }
+  let image = match non_empty(get(LAUNCHER_IMAGE_VAR)) {
+    Some(image) => image
+    None => DEFAULT_LAUNCHER_IMAGE
+  }
+  let provider_key_file = non_empty(get(PROVIDER_KEY_FILE_VAR))
+  let key_secret = non_empty(get(LAUNCHER_KEY_SECRET_VAR))
+  let namespace = non_empty(get(LAUNCHER_NAMESPACE_VAR))
+  let image_pull_policy = match non_empty(get(LAUNCHER_PULL_POLICY_VAR)) {
+    Some(policy) => policy
+    None => DEFAULT_PULL_POLICY
+  }
+  let api_base = non_empty(get(LAUNCHER_API_BASE_VAR))
+  let api_style = match read_api_style(get) {
+    Ok(style) => style
+    Err(error) => return Err(error)
+  }
+  let cpu_request = match non_empty(get(LAUNCHER_CPU_REQUEST_VAR)) {
+    Some(value) => value
+    None => DEFAULT_CPU_REQUEST
+  }
+  let cpu_limit = match non_empty(get(LAUNCHER_CPU_LIMIT_VAR)) {
+    Some(value) => value
+    None => DEFAULT_CPU_LIMIT
+  }
+  let memory_request = match non_empty(get(LAUNCHER_MEMORY_REQUEST_VAR)) {
+    Some(value) => value
+    None => DEFAULT_MEMORY_REQUEST
+  }
+  let memory_limit = match non_empty(get(LAUNCHER_MEMORY_LIMIT_VAR)) {
+    Some(value) => value
+    None => DEFAULT_MEMORY_LIMIT
+  }
+  let skills_config_map = non_empty(get(LAUNCHER_SKILLS_CONFIGMAP_VAR))
+  let mcp_config_map = non_empty(get(LAUNCHER_MCP_CONFIGMAP_VAR))
+  let state_pvc = non_empty(get(LAUNCHER_STATE_PVC_VAR))
+  let audit_pvc = non_empty(get(LAUNCHER_AUDIT_PVC_VAR))
+  let human_pvc = non_empty(get(LAUNCHER_HUMAN_PVC_VAR))
+  let user = match non_empty(get(LAUNCHER_USER_VAR)) {
+    Some(user) => {
+      let mut bad_character = false
+      for char in user.iter() {
+        if char.is_control() || char.is_whitespace() {
+          bad_character = true
+        }
+      }
+      if bad_character {
+        return Err(
+          "\{LAUNCHER_USER_VAR} must be one user spec without spaces or control characters (e.g. `1000:1000`), got \{debug_quote(user)}",
+        )
+      }
+      if user.length() > 128 {
+        return Err("\{LAUNCHER_USER_VAR} is too long: at most 128 bytes")
+      }
+      user
+    }
+    None => DEFAULT_LAUNCHER_USER
+  }
+  let selinux = match non_empty(get(LAUNCHER_SELINUX_VAR)) {
+    Some(raw) =>
+      match SelinuxMode::from_name(raw) {
+        Some(mode) => mode
+        None =>
+          return Err(
+            "\{LAUNCHER_SELINUX_VAR} must be `auto`, `on` or `off`, got \{debug_quote(raw)}",
+          )
+      }
+    None => Auto
+  }
+  let pull = match non_empty(get(LAUNCHER_PULL_VAR)) {
+    Some(raw) =>
+      match PullPolicy::from_name(raw) {
+        Some(policy) => policy
+        None =>
+          return Err(
+            "\{LAUNCHER_PULL_VAR} must be `auto` (pull only when missing), `always` or `never`, got \{debug_quote(raw)}",
+          )
+      }
+    None => IfMissing
+  }
+
+  if backend is Local && provider_key_file is None {
+    return Err(
+      "\{LAUNCHER_VAR}=local needs \{PROVIDER_KEY_FILE_VAR}.\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
+    )
+  }
+  if backend is K8s && provider_key_file is None && key_secret is None {
+    return Err(
+      "\{LAUNCHER_VAR}=k8s needs a provider key for each session's gateway container. Configure one of:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n    # or let the Pod reference a Secret that already holds it:\n    export \{LAUNCHER_KEY_SECRET_VAR}=limes-credentials\n\nWith \{PROVIDER_KEY_FILE_VAR} the console reads the file at launch time and puts its contents into the Pod spec it sends to kubectl on stdin (never on a command line, never in a log). With \{LAUNCHER_KEY_SECRET_VAR} the console never reads the key at all: it writes a secretKeyRef and the kubelet mounts it into the gateway container only. Either way the agent container never receives it.",
+    )
+  }
+  Ok({
+    backend,
+    profile,
+    command,
+    image,
+    provider_key_file,
+    namespace,
+    key_secret,
+    image_pull_policy,
+    api_base,
+    api_style,
+    cpu_request,
+    cpu_limit,
+    memory_request,
+    memory_limit,
+    skills_config_map,
+    mcp_config_map,
+    state_pvc,
+    audit_pvc,
+    human_pvc,
+    user,
+    selinux,
+    pull,
+  })
+}
+
+///|
+fn missing_token_message() -> String {
+  "\{TOKEN_VAR} is not set.\n\nThe console refuses to start without a bearer token: every request except\nGET /api/health must carry Authorization: Bearer <token>, and a console with\nno token would be an open control plane on whatever interface it binds.\n\nGenerate one and export it before starting, then keep it out of images, logs and\nshell history:\n\n    export \{TOKEN_VAR}=\"$(openssl rand -hex 32)\"\n    # or without openssl:\n    export \{TOKEN_VAR}=\"$(python3 -c 'import secrets; print(secrets.token_hex(32))')\"\n\nThe token is never printed or written to disk by this program."
+}
+
+///|
+fn blank_token_message() -> String {
+  "\{TOKEN_VAR} is set but empty.\n\nAn empty token would let any client in with Authorization: Bearer , so the\nconsole treats it as missing and refuses to start. Set a real secret:\n\n    export \{TOKEN_VAR}=\"$(openssl rand -hex 32)\""
+}
+
+///|
+fn whitespace_token_message() -> String {
+  "\{TOKEN_VAR} contains whitespace.\n\nA bearer token is a single opaque word as far as HTTP is concerned, so a token\nwith spaces or a newline inside cannot be sent back verbatim. Generate one:\n\n    export \{TOKEN_VAR}=\"$(openssl rand -hex 32)\""
+}

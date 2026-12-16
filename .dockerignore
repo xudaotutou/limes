@@ -1,7 +1,7 @@
 # The image is assembled from compiled artifacts, so the build context only needs those plus
 # the recipes. Without this, `docker build` uploads the whole workspace target tree. `build/`
-# stays in the context on purpose: it is where `make kernel` and `make gateway` put the files
-# the Containerfile COPYs.
+# stays in the context on purpose: it is where `just kernel`, `just gateway` and
+# `just console-musl` put the files the Containerfiles COPY.
 .git
 # moon writes a module's output next to its `moon.mod`; the kernel module, named by the root
 # `moon.work`, writes into the root `_build/`. Resolved packages land in `.mooncakes/`.

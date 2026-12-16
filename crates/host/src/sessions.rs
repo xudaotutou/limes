@@ -9,13 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 
-pub const DEFAULT_HOME: &str = ".limes";
-
-/// Root that holds every session (`$LIMES_HOME`, default `./.limes`).
+/// Root that holds every session (`$LIMES_HOME`, default `~/.limes`,
+/// `%USERPROFILE%\.limes` on Windows). The rule lives in one place so the host,
+/// the console and the CLI cannot disagree about where a session is.
 pub fn home() -> PathBuf {
-    std::env::var_os("LIMES_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_HOME))
+    limes_session::default_home()
 }
 
 /// Directory that holds the sessions.

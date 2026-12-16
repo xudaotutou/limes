@@ -1,0 +1,144 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/session"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const HOST_PID_FILE : String = "host.pid"
+
+pub const HUMAN_DIR : String = "human"
+
+pub const MEMORY_DIR : String = "memory"
+
+pub fn default_home() -> String
+
+pub fn default_home_base() -> String
+
+pub fn human_inbox_for(String, String) -> String
+
+pub fn human_inbox_path(String) -> String
+
+pub fn is_running(String) -> Bool
+
+pub fn send_human(String, String, String) -> Result[Unit, String]
+
+pub fn send_human_at(String, String) -> Result[Unit, String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Event {
+  seq : Int32
+  kind : EventKind
+  detail : String
+  at : String?
+}
+
+#derive(Compare, Eq, @debug.Debug)
+pub(all) enum EventKind {
+  System
+  Model
+  Tool
+  Human
+  Status
+  Task
+  Done
+  Unknown
+}
+pub fn EventKind::as_str(Self) -> String
+pub fn EventKind::to_string(Self) -> String
+pub impl Show for EventKind
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Meta {
+  session : String
+  task : String
+  turns : UInt64
+  in_tokens : UInt64
+  out_tokens : UInt64
+  cached_tokens : UInt64
+  cost_usd : Double
+  status : String
+  started : String
+  finished : String?
+  summary : String?
+  harness : String?
+  component_sha256 : String?
+}
+pub fn Meta::from_json(@json.Json) -> Self
+pub fn Meta::is_running(Self) -> Bool
+pub fn Meta::is_terminal(Self) -> Bool
+pub fn Meta::load(String) -> Self
+pub fn Meta::new() -> Self
+pub fn Meta::parse(String) -> Self
+pub impl Default for Meta
+
+#derive(@debug.Debug)
+pub struct Session {
+  dir : String
+}
+pub fn Session::dir(Self) -> String
+pub fn Session::exec_log_path(Self) -> String
+pub fn Session::host_pid_path(Self) -> String
+pub fn Session::human_inbox_path(Self) -> String
+pub fn Session::id(Self) -> String
+pub fn Session::is_running(Self) -> Bool
+pub fn Session::ledger_path(Self) -> String
+pub fn Session::list(String) -> Array[SessionInfo]
+pub fn Session::meta(Self) -> Meta
+pub fn Session::open(String) -> Result[Self, String]
+pub fn Session::request_stop(Self) -> Result[Unit, String]
+pub fn Session::send_human(Self, String) -> Result[Unit, String]
+pub fn Session::source_stamp(Self) -> SourceStamp
+#deprecated
+pub fn Session::stop_path(Self) -> String
+pub fn Session::tasks(Self) -> Array[Task]
+pub fn Session::timeline(Self, Int32?) -> Array[Event]
+pub fn Session::transcript_path(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SessionInfo {
+  dir : String
+  meta : Meta
+  running : Bool
+}
+pub fn SessionInfo::id(Self) -> String
+pub fn SessionInfo::session(Self) -> Result[Session, String]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SourceStamp {
+  transcript_len : UInt64
+  transcript_mtime : UInt64
+  ledger_len : UInt64
+  ledger_mtime : UInt64
+  exec_len : UInt64
+  exec_mtime : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Task {
+  id : UInt32
+  kind : String
+  harness : String?
+  at : String
+  state : String
+  output : String?
+}
+
+pub struct TimelineCache {
+  mut stamp : SourceStamp?
+  mut cached_events : Array[Event]
+}
+pub fn TimelineCache::events(Self, Session) -> ArrayView[Event]
+pub fn TimelineCache::invalidate(Self) -> Unit
+pub fn TimelineCache::new() -> Self
+pub fn TimelineCache::since(Self, Session, Int32?) -> Array[Event]
+pub impl Default for TimelineCache
+
+// Type aliases
+
+// Traits

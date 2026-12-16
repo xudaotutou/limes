@@ -59,9 +59,30 @@ pub const MEMORY_DIR: &str = "memory";
 /// The subdirectory of a session that holds the human's write surface.
 pub const HUMAN_DIR: &str = "human";
 
-/// `$LIMES_HOME`, defaulting to `./.limes` — the same rule the host uses.
+/// The user's home directory: `HOME` on Unix, `USERPROFILE` on Windows.
+fn user_home_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let value = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let value = std::env::var_os("HOME");
+    value.filter(|value| !value.is_empty()).map(std::path::PathBuf::from)
+}
+
+/// `~/.limes` (`%USERPROFILE%\.limes` on Windows), ignoring `LIMES_HOME`.
+///
+/// This is the fallback the console and host share when neither a fixture nor an
+/// explicit `LIMES_HOME` names another directory.
+pub fn default_home_base() -> std::path::PathBuf {
+    user_home_dir()
+        .map(|home| home.join(".limes"))
+        .unwrap_or_else(|| std::path::PathBuf::from(".limes"))
+}
+
+/// `$LIMES_HOME`, defaulting to `~/.limes` (`%USERPROFILE%\.limes` on Windows) —
+/// the same rule the host, the console and the CLI use.
 pub fn default_home() -> std::path::PathBuf {
     std::env::var_os("LIMES_HOME")
+        .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(".limes"))
+        .unwrap_or_else(default_home_base)
 }

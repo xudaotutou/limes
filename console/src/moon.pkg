@@ -1,0 +1,34 @@
+import {
+  "limes/console/core",
+  "limes/console/launcher",
+  "limes/console/server",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/signal",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+import {
+  "moonbitlang/core/debug",
+} for "wbtest"
+
+supported_targets = "native"
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/io",
+    "moonbitlang/core/async/process",
+    "moonbitlang/core/async/signal",
+    "moonbitlang/core/async/stdio",
+  ],
+  "native-stub": [ "shutdown.c" ],
+)

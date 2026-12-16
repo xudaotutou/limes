@@ -2,15 +2,14 @@
 # was its own workspace with its own `target/` and `Cargo.lock`; the directories now live
 # under `crates/` and share one lockfile and one `target/` at the repository root.
 #
-# The crates are deliberately independent binaries/libraries (host, console, session, mcp,
-# audit), not one program split into crates: `session` is the shared reader, the others are
-# the processes the image ships. A workspace is what keeps their dependency versions and
+# The crates are deliberately independent binaries/libraries (host, session, mcp, audit),
+# not one program split into crates: `session` is the shared reader, the others are the
+# processes the image ships. The console is MoonBit now (console/, ADR 0010). A workspace is what keeps their dependency versions and
 # target directories from drifting apart.
 [workspace]
 resolver = "2"
 members = [
   "crates/host",
-  "crates/console",
   "crates/session",
   "crates/mcp",
   "crates/audit",

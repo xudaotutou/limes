@@ -1,0 +1,403 @@
+{
+  "schema": 1,
+  "case": "read/auth_token_required",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "no token GET /api/sessions": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo/events": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo/events?since=0": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo/events?since=later": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo/messages": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer",
+          "allow": "POST"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/sessions/demo/stop": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer",
+          "allow": "POST"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/retention": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/retention/prune": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer",
+          "allow": "POST"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/unknown": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/unknown/deeper/path": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token GET /api/health/": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token POST messages invalid body": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token POST messages valid body": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token POST stop": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token POST create": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token POST unknown": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer",
+          "allow": "GET,HEAD"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "no token DELETE session": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "wrong token wrong": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "wrong token longer": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "wrong token short": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "wrong token empty": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "malformed Authorization bare token": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "malformed Authorization basic scheme": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "malformed Authorization scheme only": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "malformed Authorization two parts": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "lowercase bearer": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "demo",
+            "status": "done",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          }
+        ]
+      },
+      "extra spacing": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "demo",
+            "status": "done",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          }
+        ]
+      },
+      "real token session list": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "demo",
+            "status": "done",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          }
+        ]
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "done",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/demo/",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json"
+    ]
+  }
+}

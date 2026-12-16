@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+
+# Atomic golden writes (golden_lib._write_json) use this suffix; a crash may leave one behind.
+golden/**/*.tmp.*

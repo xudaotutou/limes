@@ -1,0 +1,295 @@
+{
+  "schema": 1,
+  "case": "read/sessions_launch_only_list",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "list with launch records": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "launch-other",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "alice launch",
+            "owner": "alice"
+          },
+          {
+            "session": "meta-b",
+            "status": "stopped",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          },
+          {
+            "session": "launch-anon",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "anonymous launch",
+            "owner": null
+          },
+          {
+            "session": "meta-a",
+            "status": "done",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          },
+          {
+            "session": "launch-old",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "old launch",
+            "owner": "operator"
+          },
+          {
+            "session": "launch-stopped",
+            "status": "stopped",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "stopped pod",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail launch-only local": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "launch-other",
+          "task": "alice launch",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:700",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "alice",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail launch-only stopped": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "launch-stopped",
+          "task": "stopped pod",
+          "status": "stopped",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:450",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail launch record with invalid id is invisible": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no session with id \"launch-ghost\""
+        }
+      },
+      "events launch-only": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": []
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "launches.jsonl": "{\"ts\":700,\"session\":\"launch-other\",\"backend\":\"local\",\"task\":\"alice launch\",\"containers\":[\"limes-launch-other\",\"limes-launch-other-gateway\"],\"owner\":\"alice\"}\n{\"ts\":600,\"session\":\"launch-anon\",\"backend\":\"local\",\"task\":\"anonymous launch\",\"containers\":[\"limes-launch-anon\",\"limes-launch-anon-gateway\"]}\n{\"ts\":500,\"session\":\"launch-old\",\"backend\":\"local\",\"task\":\"old launch\",\"containers\":[\"limes-launch-old\",\"limes-launch-old-gateway\"],\"owner\":\"operator\"}\n{\"ts\":450,\"session\":\"launch-stopped\",\"backend\":\"k8s\",\"task\":\"stopped pod\",\"containers\":[\"limes-launch-stopped\"],\"owner\":\"operator\",\"stopped_at\":480}\n{\"ts\":800,\"session\":\"../bad\",\"backend\":\"local\",\"task\":\"tidy the build\",\"containers\":[\"limes-../bad\",\"limes-../bad-gateway\"],\"owner\":\"operator\"}\ntorn-line\n",
+      "sessions/meta-a/meta.json": {
+        "session": "meta-a",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "done",
+        "started": "epoch:550"
+      },
+      "sessions/meta-a/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/meta-a/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ],
+      "sessions/meta-b/meta.json": {
+        "session": "meta-b",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:650"
+      },
+      "sessions/meta-b/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/meta-b/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "launches.jsonl",
+      "sessions/",
+      "sessions/meta-a/",
+      "sessions/meta-a/log/",
+      "sessions/meta-a/log/tasks/",
+      "sessions/meta-a/log/tasks/index.jsonl",
+      "sessions/meta-a/meta.json",
+      "sessions/meta-a/transcript.json",
+      "sessions/meta-b/",
+      "sessions/meta-b/log/",
+      "sessions/meta-b/log/tasks/",
+      "sessions/meta-b/log/tasks/index.jsonl",
+      "sessions/meta-b/meta.json",
+      "sessions/meta-b/transcript.json"
+    ]
+  }
+}

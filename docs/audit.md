@@ -67,7 +67,7 @@ as a broken chain instead of as two programs agreeing on the same mistake.
 
 ## Owner attribution: who spent
 
-The ledger's basic question is "what did this session spend". The per-user question —
+The ledger's basic question is "what did this session spend". The attribution question —
 "what did *Alice* spend" — needs one more dimension, and the gateway has exactly one fact to
 give it: the environment variable `LIMES_LEDGER_OWNER`.
 
@@ -86,8 +86,8 @@ give it: the environment variable `LIMES_LEDGER_OWNER`.
   "what the deployment claimed", which is exactly what a quota is enforced against, and put
   real authentication (console tokens, session ids) in front of the process that sets it.
   A deployment that gives each session its own gateway process with
-  `LIMES_LEDGER_OWNER=<user>` gets an attributable per-user ledger; one that lets callers set
-  the variable themselves gets decoration.
+  `LIMES_LEDGER_OWNER=<label>` gets an attributable ledger; one that lets callers set the
+  variable themselves gets decoration.
 - Deployment constraint unchanged: **one writer per ledger file**. Owner attribution is a
   field, not a second writer; a shared ledger still needs a single gateway process.
 
@@ -335,11 +335,13 @@ not the key.
   deterministic. Two gateways appending to the same path would fork the chain and `verify`
   would (correctly) report a break. Deployments give each session its own `LIMES_AUDIT_FILE`,
   which is what the shipped manifests do.
-- **Multi-user attribution:** give each user's gateway/session its own
-  `LIMES_LEDGER_OWNER=<user>` (and, as above, its own ledger file). `summary` then shows one
-  `by owner` row per user and `spend --owner` totals one of them. This is the ledger's side of
-  a per-user quota; enforcement needs the console/session side to agree on the same name. A
-  ledger from a single no-owner gateway remains valid and groups under `unowned`.
+- **Owner attribution:** give each gateway/session its own
+  `LIMES_LEDGER_OWNER=<label>` (and, as above, its own ledger file). `summary` then shows one
+  `by owner` row per label and `spend --owner` totals one of them. This is the ledger's side of
+  the console's `LIMES_MAX_SPEND_USD_PER_OWNER` quota; enforcement needs the console/session
+  side to agree on the same name, and the launcher passes the operator label to the gateway as
+  `LIMES_LEDGER_OWNER` for a console-started session. A ledger from a single no-owner gateway
+  remains valid and groups under `unowned`.
 - **Restart is supported.** At startup the gateway reads the last line's `hash` and continues
   from it (it prints `ledger chain continues from <hash>`).
 - **A ledger that predates the chain, or whose last line is truncated/corrupt**, makes the

@@ -6,32 +6,18 @@
 #   an agent container plus a gateway sidecar sharing the Pod's network namespace) through
 #   `kubectl`, using this Deployment's ServiceAccount.
 #
-# Auth: three modes, one identity (P2-4)
-#   LIMES_CONSOLE_AUTH selects how a caller is identified; every mode ends in the same
-#   `Identity { user, admin }` the API enforces ownership and administrator endpoints with.
+# Auth: one shared bearer token
+#   LIMES_CONSOLE_TOKEN is the only credential. Every /api/* request except /api/health
+#   must carry Authorization: Bearer <token>; `/` and the built script stay public so a
+#   browser can boot and ask for the token once (kept in sessionStorage). The optional
+#   LIMES_CONSOLE_TOKEN_USER (default `operator`) labels the single operator used in the
+#   owner/audit fields. There are no per-user identities, header/JWT modes, or
+#   administrator-only endpoints.
 #
-#     token   (default here) one shared bearer token. Every request is that one user
-#             (LIMES_CONSOLE_TOKEN_USER, default `operator`) and an administrator — the
-#             single-user deployment the console always had. Correct for a small team behind
-#             one proxy credential; there are no per-person roles.
-#     header  the trusted proxy's user header (LIMES_CONSOLE_USER_HEADER, default
-#             X-Forwarded-User). **Loopback listeners only**: trusting a header on a
-#             reachable socket would delegate authentication to the network, so the console
-#             refuses to start. In this manifest the listener is the Pod address, so header
-#             mode is used with a proxy sidecar in the same Pod: the console binds
-#             127.0.0.1 and the proxy listens on the Pod port. Optional
-#             LIMES_CONSOLE_PROXY_SECRET (+ _PROXY_SECRET_HEADER) makes the proxy prove it
-#             sent the header; LIMES_CONSOLE_ADMIN_USER names the one administrator.
-#     jwt     an HS256 JWT from an SSO issuer: LIMES_CONSOLE_JWT_SECRET, with optional
-#             LIMES_CONSOLE_JWT_ISSUER / _AUDIENCE and LIMES_CONSOLE_ADMIN_ROLE (`admin`).
-#             The user is `sub`; `exp`/`nbf` are required to be sane. RS256/JWKS is NOT
-#             implemented in this build (see docs/multi-user.md) — do not set
-#             LIMES_CONSOLE_JWT_JWKS_FILE.
-#
-#   In token mode create the token Secret out of band, BEFORE applying this manifest. It is
-#   deliberately not part of this file, so `kubectl apply -f deploy/console.yaml` can never
-#   overwrite a real token. deploy/console-secret.example.yaml is only a copyable template:
-#   never apply it over an existing Secret.
+#   Create the token Secret out of band, BEFORE applying this manifest. It is deliberately
+#   not part of this file, so `kubectl apply -f deploy/console.yaml` can never overwrite a
+#   real token. deploy/console-secret.example.yaml is only a copyable template: never apply
+#   it over an existing Secret.
 #
 #     kubectl --context <context> create namespace limes   # if it does not exist yet
 #     kubectl --context <context> -n limes create secret generic limes-console-token \
@@ -42,11 +28,10 @@
 #   The console has no TLS: terminate it in the proxy, and never paste a real token into
 #   this file.
 #
-# Multi-user state on the console's volume
+# State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
 #     launches.jsonl         the console's append-only launch record; its `owner` field is
-#                            the authoritative owner (the API answers 404 for another user's
-#                            sessions, never 403)
+#                            the single operator attribution (ownerless CLI sessions show null)
 #     console-audit.jsonl    one line per control action: {ts, user, action, session, ok}
 #   Both are written outside every directory a session Pod can write. The spend quota
 #   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
@@ -84,8 +69,9 @@
 #   this manifest never contains a key.
 #
 # The console image
-#   deploy/container/Containerfile.console: the static console binary plus build/ui and
-#   kubectl, which is the backend's whole interface. `just console-image` builds it:
+#   deploy/container/Containerfile.console: the static MoonBit console binary
+#   (build/console/limes-console) plus build/ui and kubectl, which is the backend's whole
+#   interface. `just console-image` builds the binary, the UI and then the image:
 #
 #     podman build -t limes-console:dev -f deploy/container/Containerfile.console .
 #
@@ -95,7 +81,7 @@
 #   A launch record lives in $LIMES_HOME/launches.jsonl on the console's own volume. Two
 #   consoles would each believe they own different sessions; this Deployment therefore runs
 #   one replica with a ReadWriteOnce volume. Scaling out needs a shared record (or moving the
-#   record into the cluster), which is future work — see docs/multi-user.md.
+#   record into the cluster), which is future work.
 #
 # Verify without a cluster: kubeconform -strict deploy/console.yaml
 ---
@@ -196,19 +182,14 @@ spec:
             - name: http
               containerPort: 18991
           env:
-            # Auth mode. `token` is the single-user default and is what this manifest uses;
-            # `header` would require LIMES_CONSOLE_LISTEN=127.0.0.1 plus a proxy sidecar in
-            # this Pod, and `jwt` would need LIMES_CONSOLE_JWT_SECRET from a Secret.
-            - { name: LIMES_CONSOLE_AUTH, value: "token" }
-            # Auth. The only variable that carries a secret in token mode. This references the
-            # existing limes-console-token Secret; create it before applying this manifest.
+            # Auth. The only credential; this references the existing limes-console-token
+            # Secret. Create it before applying this manifest.
             - name: LIMES_CONSOLE_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: limes-console-token
                   key: token
-            # Token mode's user name (the single administrator). Change it to the person or
-            # team the token belongs to; ownership and the audit trail use this name.
+            # The single operator label used in owner/audit fields (default "operator").
             # - { name: LIMES_CONSOLE_TOKEN_USER, value: "operator" }
             #
             # Quotas (0 = unlimited; both default to 0).
@@ -217,7 +198,7 @@ spec:
             #
             # The gateway ledger the spend quota reads. Default when unset:
             # $LIMES_HOME/audit/usage.jsonl on the state volume. Point it at the file a
-            # collector writes; without attribution the quota reads 0 (docs/multi-user.md).
+            # collector writes; without attribution the quota reads 0.
             # - { name: LIMES_AUDIT_FILE, value: "/state/audit/usage.jsonl" }
             #
             # Retention: prune disposable workspace copies under /state/ephemeral older than
@@ -305,7 +286,8 @@ spec:
           emptyDir: {}
 ---
 # ClusterIP only: the console has one shared token and no TLS. Put a TLS-terminating proxy
-# (or an SSO proxy that injects the Authorization header) in front of it, or port-forward for
+# in front of it (or port-forward for local access). There is no SSO/JWT auth mode; the
+# proxy is for TLS and network placement, not for identifying users.
 # a one-off:
 #   kubectl --context <context> -n limes port-forward svc/limes-console 18991:18991
 apiVersion: v1

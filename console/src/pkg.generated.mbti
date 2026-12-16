@@ -1,0 +1,200 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/src"
+
+import {
+  "limes/console/launcher",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub const CONFIG_VERSION : Int32 = 1
+
+pub fn basename_for(String, String) -> String
+
+pub fn browser_command(String, String) -> (String, Array[String])
+
+pub fn choose_provider_key(String?, String?, String?, Bool) -> Result[SelectedKey, String]
+
+pub let cli_version : String
+
+pub let config_dir_var : String
+
+pub fn config_file_path(String, String) -> String
+
+pub async fn current_working_dir() -> String
+
+pub let default_image : String
+
+pub let default_listen : String
+
+pub async fn discover_ui_dist(String, String, String?, String?, String) -> Result[String, String]
+
+pub async fn ensure_config_dir(String) -> Result[Unit, String]
+
+pub async fn executable_dir(String, String, (String) -> String?, String) -> String
+
+pub async fn find_command_path(String, String, String, (String) -> String?, String) -> String?
+
+pub fn generate_console_token() -> Result[String, String]
+
+pub fn hex_lowercase_bytes(Bytes) -> String
+
+pub fn is_absolute_path(String, String) -> Bool
+
+pub fn is_same_path(String, String, String) -> Bool
+
+pub fn is_separator(Char, String) -> Bool
+
+pub fn launcher_env_value(@launcher.RuntimeProfile) -> String
+
+pub fn lexical_normalize(String, String) -> String
+
+pub async fn load_config_file(String, String) -> Result[ConsoleConfig, String]
+
+pub let no_browser_var : String
+
+pub async fn open_browser(String) -> Unit
+
+pub fn parent_path_for(String, String) -> String?
+
+pub fn parse_cli(Array[String]) -> CliAction
+
+pub fn parse_config_json(String, String) -> Result[ConsoleConfig, String]
+
+pub fn path_has_separator(String, String) -> Bool
+
+pub fn path_within(String, String, String) -> Bool
+
+pub fn provider_key_path(String, String) -> String
+
+pub fn resolve_config_dir_raw((String) -> String?, String?, String) -> Result[String, String]
+
+pub fn resolve_home_raw((String) -> String?, String) -> String
+
+pub async fn resolve_path(String, String) -> String
+
+pub async fn resolve_path_for(String, String, String) -> String
+
+pub let runtime_order : Array[String]
+
+pub async fn save_config_file(String, ConsoleConfig) -> Result[Unit, String]
+
+pub fn sep_for(String) -> String
+
+pub fn serve_env_overrides(ConsoleConfig, String, String, String, String) -> Array[(String, String)]
+
+pub fn should_open_browser(Bool, String?) -> Bool
+
+pub fn usage_text(HelpTopic) -> String
+
+pub fn validate_config_layout(String, String, String, String) -> Result[Unit, String]
+
+pub fn version_text() -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum CliAction {
+  Serve
+  Setup(SetupOptions)
+  Start(StartOptions)
+  Help(HelpTopic)
+  Version
+  UsageError(HelpTopic, String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ConsoleConfig {
+  runtime : @launcher.RuntimeProfile
+  command : String
+  image : String
+  ui_dist : String
+  listen : String
+}
+pub fn ConsoleConfig::from_json(@json.Json, String) -> Result[Self, String]
+pub fn ConsoleConfig::to_json(Self) -> @json.Json
+pub fn ConsoleConfig::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HelpTopic {
+  General
+  Serve
+  Setup
+  Start
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum KeySource {
+  KeyFile
+  Env
+  Existing
+}
+pub fn KeySource::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+type RuntimeChoice
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SelectedKey {
+  key : String
+  source : KeySource
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SetupOptions {
+  mut runtime : @launcher.RuntimeProfile?
+  mut image : String
+  mut ui_dist : String?
+  mut listen : String
+  mut key_file : String?
+  mut config_dir : String?
+  mut no_pull : Bool
+  mut force : Bool
+}
+pub fn SetupOptions::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SetupSummary {
+  runtime : @launcher.RuntimeProfile
+  version : String
+  image : String
+  command : String
+  ui_dist : String
+  home : String
+  config_dir : String
+  config_path : String
+  key_path : String
+  key_source : KeySource
+  force : Bool
+  pulled : Bool
+}
+pub fn SetupSummary::to_text(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StartAnnouncement {
+  token : String
+  open_browser : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StartOptions {
+  mut config_dir : String?
+  mut no_open : Bool
+}
+pub fn StartOptions::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StartPrepared {
+  config : ConsoleConfig
+  home : String
+  config_dir : String
+  key_path : String
+  token : String
+  env : Array[(String, String)]
+}
+
+// Type aliases
+
+// Traits

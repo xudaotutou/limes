@@ -26,7 +26,7 @@
 #   /var/lib/limes/usage-ledger     -> claim limes-usage-ledger    -> session Pod /audit
 #                                      mounted at /state/audit in the console, which is the
 #                                      default $LIMES_HOME/audit/usage.jsonl the spend quota
-#                                      reads (crates/console/src/config.rs AUDIT_FILE_VAR).
+#                                      reads (console/core/config.mbt AUDIT_FILE_VAR).
 #   /var/lib/limes/human-channels   -> claim limes-human-channels  -> console /state/human
 #                                      (claim root, no subPath) and each session Pod /human
 #                                      read-only with subPath: <session>. The console writes

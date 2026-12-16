@@ -1,0 +1,323 @@
+{
+  "schema": 1,
+  "case": "write/messages_write",
+  "group": "write",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "message valid 1": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message valid 2": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message padded": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message unicode": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message with extra field": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message malformed empty text": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "text must not be empty"
+        }
+      },
+      "message malformed blank text": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "text must not be empty"
+        }
+      },
+      "message malformed newline": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "text must be one line: the inbox is one message per line, so newlines are refused"
+        }
+      },
+      "message malformed carriage return": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "text must be one line: the inbox is one message per line, so newlines are refused"
+        }
+      },
+      "message malformed missing text": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message malformed not json": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message malformed text is number": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message malformed text is null": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message malformed array body": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message unknown session": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no session with id \"nope\""
+        }
+      },
+      "message unknown session malformed": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "text must not be empty"
+        }
+      },
+      "message bare directory": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "bare",
+          "ok": true
+        }
+      ],
+      "sessions/bare/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/bare/human/inbox.jsonl": "bare hello\n",
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/human/inbox.jsonl": "please run the tests\nand then stop\n  padded  \nhéllo 🌍\nwith extra\n",
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "sessions/",
+      "sessions/bare/",
+      "sessions/bare/human/",
+      "sessions/bare/human/inbox.jsonl",
+      "sessions/bare/transcript.json",
+      "sessions/demo/",
+      "sessions/demo/human/",
+      "sessions/demo/human/inbox.jsonl",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json"
+    ]
+  }
+}

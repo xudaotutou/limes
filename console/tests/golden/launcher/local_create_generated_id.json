@@ -1,0 +1,391 @@
+{
+  "schema": 1,
+  "case": "launcher/local_create_generated_id",
+  "group": "launcher",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "create generated id": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "<SESSION_ID>",
+          "backend": "local",
+          "containers": [
+            "limes-<SESSION_ID>",
+            "limes-<SESSION_ID>-gateway"
+          ]
+        }
+      },
+      "list generated": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "<SESSION_ID>",
+            "status": "launching",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "generated id task",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail generated": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "<SESSION_ID>",
+          "task": "generated id task",
+          "status": "launching",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:<TS>",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "local",
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [],
+          "model_endpoint": {
+            "api_base": null,
+            "api_style": null
+          }
+        }
+      },
+      "events generated": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": []
+      },
+      "message generated": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    "observations": {
+      "generated_id_shape": {
+        "present": true,
+        "dash_parts": true,
+        "suffix_hex6": true,
+        "charset": true,
+        "matches_pattern": true
+      },
+      "runtime after generated create": {
+        "runtime": {
+          "local": {
+            "podman": [
+              {
+                "args": [
+                  "inspect",
+                  "--format",
+                  "{{.State.Running}}",
+                  "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "--format",
+                  "{{.State.Running}}",
+                  "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "--format",
+                  "{{.State.Running}}",
+                  "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "--format",
+                  "{{.State.Running}}",
+                  "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-<SESSION_ID>",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "-v",
+                  "<HOME>/workspaces/<SESSION_ID>:/work:ro,z",
+                  "-v",
+                  "<HOME>:/state:ro,z",
+                  "-v",
+                  "<HOME>/sessions/<SESSION_ID>:/state/sessions/<SESSION_ID>:z",
+                  "-v",
+                  "<HOME>/ephemeral/<SESSION_ID>:/state/ephemeral/<SESSION_ID>:z",
+                  "-v",
+                  "<HOME>/human/<SESSION_ID>:/human:ro,z",
+                  "-e",
+                  "LIMES_LLM_PROXY=1",
+                  "-e",
+                  "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+                  "-e",
+                  "LIMES_HOME=/state",
+                  "-e",
+                  "LIMES_WORKDIR=/work",
+                  "-e",
+                  "LIMES_EPHEMERAL=1",
+                  "-e",
+                  "LIMES_HUMAN_DIR=/human",
+                  "limes:test",
+                  "run",
+                  "--session",
+                  "<SESSION_ID>",
+                  "generated id task"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-<SESSION_ID>-gateway",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "--network=container:limes-<SESSION_ID>",
+                  "-e",
+                  "LIMES_API_KEY",
+                  "-e",
+                  "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=operator",
+                  "--entrypoint",
+                  "/usr/local/bin/limes-llm-gateway",
+                  "limes:test"
+                ],
+                "key_in_env": true
+              }
+            ]
+          },
+          "kubectl": []
+        }
+      }
+    },
+    "processes": {},
+    "runtime": {
+      "local": {
+        "podman": [
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "--format",
+              "{{.State.Running}}",
+              "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-<SESSION_ID>",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "-v",
+              "<HOME>/workspaces/<SESSION_ID>:/work:ro,z",
+              "-v",
+              "<HOME>:/state:ro,z",
+              "-v",
+              "<HOME>/sessions/<SESSION_ID>:/state/sessions/<SESSION_ID>:z",
+              "-v",
+              "<HOME>/ephemeral/<SESSION_ID>:/state/ephemeral/<SESSION_ID>:z",
+              "-v",
+              "<HOME>/human/<SESSION_ID>:/human:ro,z",
+              "-e",
+              "LIMES_LLM_PROXY=1",
+              "-e",
+              "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+              "-e",
+              "LIMES_HOME=/state",
+              "-e",
+              "LIMES_WORKDIR=/work",
+              "-e",
+              "LIMES_EPHEMERAL=1",
+              "-e",
+              "LIMES_HUMAN_DIR=/human",
+              "limes:test",
+              "run",
+              "--session",
+              "<SESSION_ID>",
+              "generated id task"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-<SESSION_ID>-gateway",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "--network=container:limes-<SESSION_ID>",
+              "-e",
+              "LIMES_API_KEY",
+              "-e",
+              "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+              "-e",
+              "LIMES_LEDGER_OWNER=operator",
+              "--entrypoint",
+              "/usr/local/bin/limes-llm-gateway",
+              "limes:test"
+            ],
+            "key_in_env": true
+          }
+        ]
+      },
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "<SESSION_ID>",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "<SESSION_ID>",
+          "ok": true
+        }
+      ],
+      "launches.jsonl": [
+        {
+          "ts": "<TS>",
+          "session": "<SESSION_ID>",
+          "backend": "local",
+          "task": "generated id task",
+          "containers": [
+            "limes-<SESSION_ID>",
+            "limes-<SESSION_ID>-gateway"
+          ],
+          "owner": "operator",
+          "model_endpoint": {
+            "api_base": null,
+            "api_style": null
+          }
+        }
+      ],
+      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "human/<SESSION_ID>/inbox.jsonl": "hello generated\n",
+      "sessions/<SESSION_ID>/owner": "operator\n"
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "ephemeral/",
+      "ephemeral/<SESSION_ID>/",
+      "human/",
+      "human/<SESSION_ID>/",
+      "human/<SESSION_ID>/inbox.jsonl",
+      "launches.jsonl",
+      "provider.key",
+      "sessions/",
+      "sessions/<SESSION_ID>/",
+      "sessions/<SESSION_ID>/owner",
+      "workspaces/",
+      "workspaces/<SESSION_ID>/"
+    ]
+  }
+}

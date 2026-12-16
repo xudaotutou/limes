@@ -231,11 +231,67 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
-- **The session layout has two readers.** `limes-session` is what the terminal door, the console
-  API and the browser read; `crates/host/src/sessions.rs` is what the host uses to take the lock, write
-  `meta.json` and list sessions. Both parse the same small layout, so a new field has to be
-  added in two places and both suites have to pass. Folding them would mean the host depending
-  on the reader it feeds — worth doing only if the format grows.
+- **The local-first `setup`/`start` path is new and has only offline coverage.** No Kiri,
+  Docker, Podman or `kubectl` is installed in the environment this tree is checked in, so the
+  end-to-end path — runtime detection, engine readiness, image inspect/pull (including registry
+  auth and slow pulls), launching containers/Pods, the browser opener, and a real Kiri 0.3.3 /
+  Docker 27.5.1 / Podman / Kubernetes session — has not been run here. The probes, image
+  policy, argv/labels/rollback/stop, UI discovery, key selection, config/key permissions, layout
+  refusals, token generation and browser command selection are covered by pure tests and
+  fake-runtime scripts. Run `limes-console setup`/`start` and a real session on the target
+  machine before treating the path as smoke-tested; a fake runtime proves the command shape,
+  not that the engine accepts it. `setup`/`start` configure local runtimes only; Kubernetes
+  remains the environment-driven `serve` path.
+- **Kiri is root-equivalent, and the Kiri profile rests on assumptions.** Kiri wraps a runtime
+  with root-level authority on the host, so a Kiri "container" is not a strong security
+  boundary: agents launched through Kiri are treated as downweighted, not trusted. Its profile
+  assumes the CLI is Docker-compatible (`kiri version`, `kiri info` with an `engine status`
+  fallback, `kiri image inspect`, `kiri pull`, `kiri run -d`); none of that has been run against
+  a real Kiri here. `--user` is deliberately omitted because Kiri's flag support is unverified,
+  and Kiri gets no `--userns=keep-id`; its hardening uses `no-new-privileges:true`. Revisit the
+  predicates in `console/launcher/argv.mbt` when a target machine confirms the flags. Real
+  Kiri/Docker/Podman/Kubernetes smoke is the remaining gate.
+- **Windows native console and `.cmd`/`.bat` runtime handling are untested.** The Windows
+  branches are implemented from the plan: `%USERPROFILE%` and `%APPDATA%` path resolution,
+  drive-letter and case-insensitive containment rules, `cmd.exe /C start` browser opening,
+  console control events in the shutdown shim, and `.exe`/`.cmd`/`.bat` runtime commands in
+  the launcher. Pure tests cover the path rules and command selection; the process-spawn path,
+  Windows user/keep-id differences, `host.pid`/SIGUSR1 stop, and a real Windows build/run have
+  only been exercised on Linux. POSIX `0600`/`0700` modes are not enforced by the Windows
+  branch either; protect the config directory with Windows ACLs. Build and smoke on a Windows
+  target before claiming support.
+- **Provider-key and user mapping on rootless Podman/non-1000 hosts is not proven.** Docker and
+  Kiri launch the agent as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds
+  `--userns=keep-id`. The home (`/state`), session state directory and `/human` are host bind
+  mounts, so the console's host uid, the container's user and the mounted files' ownership must
+  agree. `setup` reads the key on the host, and the key never enters the home; only the
+  gateway gets it (local launches by environment variable from the console's child environment;
+  K8s by Secret reference, or inlined into the Pod spec when `LIMES_PROVIDER_KEY_FILE` is
+  used). None of the uid mappings, nor a non-1000 host user with keep-id, has been run against
+  a real runtime here; a mismatch shows up as permission errors on the session record or human
+  inbox.
+- **The 39-case contract harness runs against golden transcripts, not a live oracle, and is
+  not a proof.** The Rust console is no longer in the tree; the harness compares the MoonBit
+  binary with the committed golden store in `console/tests/golden/` — 38 transcripts captured
+  before it was removed plus `startup/startup_fail_closed` regenerated from the candidate
+  after the single-operator change (`just moon-console-golden` /
+  `console/tests/run.sh --golden`). The oracle modes (`--oracle-bin`, `--oracle-only`,
+  `--write-golden`) remain for intentional contract changes when a Rust console binary is
+  supplied externally. Runtime-protocol differences are advisory
+  by default because the MoonBit launcher does the inspect/pull preflight;
+  `--strict-runtime-protocol` makes them fail. The harness runs real binaries over loopback
+  but uses fake runtime scripts and Unix-only cases are skipped on non-POSIX; CI and release
+  run it and the loopback smoke, but it is not part of `just check`. The source gate
+  `scripts/check-console-security.sh` is static, and the loopback smoke covers startup,
+  auth-before-404, static/traversal, the body limit and SIGTERM; none of these replaces a real
+  runtime or cluster smoke.
+- **The session layout has two first-party readers.** Rust `limes-session` serves the terminal
+  door and `limes watch`; MoonBit `console/session` serves the console.
+  `crates/host/src/sessions.rs` is the host's writer-side parser for the lock, `meta.json` and
+  the session list. The three parse the same small layout, so a new field has to be added in
+  all of them and every suite has to pass; the golden harness and shared fixtures are the
+  conformance gate between the two readers. Unifying the CLI and the console on one reader is
+  future work, not a silent rewrite of the CLI.
 
 - **The transcript has two names, and the old one is a symlink.** It lives in
   `<session>/memory/transcript.json` (the directory a deployment mounts into the sandbox), and
@@ -265,8 +321,9 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   happened; `limes-audit seal` catches the tail truncation a chain cannot. It does not prove
   that nothing was *left out*: a gateway that never wrote a line leaves a perfectly valid
   chain, and a gateway that was modified could write a valid-looking one. Attribution is still
-  "the model did it" — a session has no per-user identity inside it. The transcript remains the
-  model's draft, not evidence.
+  "the model did it" — the ledger records the gateway's configured owner label, not a
+  per-command identity inside a session. The transcript remains the model's draft, not
+  evidence.
 - **The runtime has no per-command egress policy.** The credential is outside it (see
   [the gateway](operations.md#the-credential-gateway)), but the network is not: a command can
   still reach the internet. `unshare -n` is denied inside the container, so closing this at
@@ -326,12 +383,20 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Only the most recent 16 records are replayed.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is
   recorded in `launches.jsonl` and can be stopped from the UI; there is no restart and no health
-  reconciliation. Per-owner sessions and spend have start-time guardrails
-  (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`), not Kubernetes ResourceQuotas
-  or a running-session supervisor. Kubernetes session Pods run the image entrypoint, so the
-  `LIMES_DONE_FILE` handshake fires and the gateway sidecar exits with the agent; the `local`
-  launcher does not pass a gateway exit file, so a local gateway container outlives its agent
-  until someone stops it.
+  reconciliation. Session count and spend have per-operator start-time guardrails
+  (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`), not Kubernetes
+  ResourceQuotas or a running-session supervisor. Kubernetes session Pods run the image
+  entrypoint, so the `LIMES_DONE_FILE` handshake fires and the gateway sidecar exits with the
+  agent; the `local` launcher does not pass a gateway exit file, so a local gateway container
+  outlives its agent until someone stops it.
+- **The console is single-operator and has no per-user access control.** One shared bearer
+  token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
+  `LIMES_CONSOLE_TOKEN_USER` (default `operator`) is only an attribution label. Every session
+  under the console's home is visible to the token holder, who can start, stop, delete, message
+  and run retention report/prune; owner fields are attribution, not an isolation boundary. A
+  deployment that needs several people to have separate views must give each their own console
+  and home (or put its own authenticated front door in front of the shared token) rather than
+  relying on the console for identity.
 - **Failed-launch diagnostics are a bounded snapshot, not logs.** For a failed Kubernetes
   launch the API reports the Pod phase, the current `agent`/`gateway` container states and at
   most the newest 10 Pod events, read on request from `kubectl get pod` / `get events`; there

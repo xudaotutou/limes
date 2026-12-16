@@ -1,0 +1,279 @@
+{
+  "schema": 1,
+  "case": "read/api_methods_and_edges",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "HEAD sessions token": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": ""
+      },
+      "HEAD sessions no token": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": ""
+      },
+      "PUT shell path": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "OPTIONS shell path": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "DELETE /api/sessions": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD,POST"
+        },
+        "body": ""
+      },
+      "POST events": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "GET messages": {
+        "status": 405,
+        "headers": {
+          "allow": "POST"
+        },
+        "body": ""
+      },
+      "POST retention report": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "GET retention prune": {
+        "status": 405,
+        "headers": {
+          "allow": "POST"
+        },
+        "body": ""
+      },
+      "POST /api/nope token": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "GET /api no token": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/ no token": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "GET /api/ token": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET sessions/ no token": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "GET sessions/ token": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET uppercase API is shell": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist\n"
+      },
+      "GET sessions with query": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "demo",
+            "status": "done",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          }
+        ]
+      },
+      "GET detail with query": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "demo",
+          "task": "tidy the build",
+          "status": "done",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "done",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/demo/",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json"
+    ]
+  }
+}

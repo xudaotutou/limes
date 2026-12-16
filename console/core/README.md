@@ -1,0 +1,246 @@
+# console/core
+
+The framework-free core of the MoonBit console: startup configuration, session-id
+validation, single-operator bearer-token authentication, the console's own audit trail, the
+per-owner spend quota reader and retention of disposable `ephemeral/` workspace copies.
+
+It has no MoonBack dependency and no socket code: `console/server` maps HTTP requests onto
+these functions, `console/launcher` and `console/src` consume the configuration. The port
+follows the earlier Rust console's rules and error text, with the intentional differences
+listed under "Differences from Rust".
+
+The console is single-operator: one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates
+every `/api/*` request except the public `/api/health` probe and the page shell, and
+`LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels that operator on owner and audit
+fields. There are no per-user identities, alternate authentication modes, administrator roles
+or JWT/SSO support. Owner fields are attribution, not access control.
+
+The one non-negotiable rule lives in config: **no token, no process**. Nothing in this
+package reads a provider credential — only the *path* of the gateway's key file and the
+*name* of a Kubernetes Secret (`LauncherSettings.provider_key_file` / `key_secret`), which
+the launcher reads at launch time.
+
+## Build and test
+
+    moon test --target native --deny-warn console/core
+    moon check --target native --deny-warn console/core
+
+Tests are black-box (`*_test.mbt`) and entirely offline: config defaults/refusals for every
+`LIMES_*` variable (including the removed auth variables being ignored), id traversal rules,
+the shared-token identity and user-name rules, public paths and 401s, and
+audit/quota/retention behaviour on throwaway directories under `/tmp`.
+
+## Public API
+
+Every name below is exported by `limes/console/core`; the checked-in
+`pkg.generated.mbti` is the authoritative signature list. Enums derive `Eq` and `Debug`;
+settings structs have mutable public fields and `Show` implementations that redact
+secrets.
+
+### Configuration (`config.mbt`)
+
+- `Config` (public mutable fields): `home : String`, `auth : AuthSettings`,
+  `listen : ListenAddr`, `ui_dist : String`, `launcher : LauncherSettings`,
+  `max_sessions_per_owner : UInt64`, `max_spend_usd_per_owner : Double`,
+  `retention_days : UInt64`, `audit_file : String`.
+- `Config::from_env() -> Result[Config, String]` — production entry point; reads the
+  process environment.
+- `Config::from_source(get : (String) -> String?, home : String?) -> Result[Config,
+  String]` — the testable core; `get` returns a variable's raw value, `home` overrides the
+  resolved `LIMES_HOME` (fixtures pass a throwaway home instead of mutating globals).
+- `ListenAddr { host : String, port : UInt16 }` with
+  `ListenAddr::parse(String) -> Result[ListenAddr, String]`, `to_string()` (Rust
+  `SocketAddr` display: `127.0.0.1:18991`, `[::1]:18991`, IPv4-mapped
+  `[::ffff:127.0.0.1]:80`), `is_loopback()` (IPv4 `127/8` or `::1` only; an IPv4-mapped
+  address is not loopback, as in Rust). Hostnames, bare IPv6:port, leading-zero IPv4
+  octets, bracketed IPv4, zone ids and out-of-range ports are refused.
+- `AuthSettings` (public mutable fields; constructors `AuthSettings::default()`,
+  `token_mode(token)`, `token_mode_for(token, user)`): `token : String` and
+  `token_user : String`. `Show` redacts the token. There is no mode field: the console
+  authenticates with the shared token only.
+- `LauncherSettings` (public mutable fields; `LauncherSettings::default()`) — the Rust
+  oracle fields plus the rewrite's local-runtime knobs:
+  `backend : LauncherBackend` (`NoLauncher`, `Local`, `K8s`; `as_str()` is `none` /
+  `local` / `k8s`), `profile : RuntimeProfile` (`Podman`, `Docker`, `Kiri`),
+  `command`, `image`, `provider_key_file`, `namespace`, `key_secret`,
+  `image_pull_policy`, `api_base`, `api_style`, `cpu_request`, `cpu_limit`,
+  `memory_request`, `memory_limit`, `skills_config_map`, `mcp_config_map`, `state_pvc`,
+  `audit_pvc`, `human_pvc`, `user : String`, `selinux : SelinuxMode` (`Auto`, `On`,
+  `Off`; `as_str()` `auto`/`on`/`off`), `pull : PullPolicy` (`IfMissing`, `Always`,
+  `Never`; `as_str()` `auto`/`always`/`never`).
+  **Note:** the no-launcher variant is `NoLauncher`, not `None`, so it cannot collide with
+  `Option::None` in MoonBit pattern matching; `as_str()` and the JSON/launch records still
+  say `none`. `RuntimeProfile::from_name`, `SelinuxMode::from_name`,
+  `PullPolicy::from_name` and `profile_from_command(command)` are exported for adapters.
+- Constants for every variable and default: `TOKEN_VAR`, `TOKEN_USER_VAR`,
+  `LISTEN_VAR`, `HOME_VAR`, `UI_DIST_VAR`, `LAUNCHER_VAR`, `LAUNCHER_CMD_VAR`,
+  `LAUNCHER_IMAGE_VAR`, `LAUNCHER_NAMESPACE_VAR`, `LAUNCHER_KEY_SECRET_VAR`,
+  `LAUNCHER_PULL_POLICY_VAR`, `LAUNCHER_API_BASE_VAR`, `LAUNCHER_API_STYLE_VAR`,
+  `LAUNCHER_CPU_REQUEST_VAR`, `LAUNCHER_CPU_LIMIT_VAR`,
+  `LAUNCHER_MEMORY_REQUEST_VAR`, `LAUNCHER_MEMORY_LIMIT_VAR`,
+  `LAUNCHER_SKILLS_CONFIGMAP_VAR`, `LAUNCHER_MCP_CONFIGMAP_VAR`,
+  `LAUNCHER_STATE_PVC_VAR`, `LAUNCHER_AUDIT_PVC_VAR`, `LAUNCHER_HUMAN_PVC_VAR`,
+  `LAUNCHER_USER_VAR`, `LAUNCHER_SELINUX_VAR`, `LAUNCHER_PULL_VAR`,
+  `PROVIDER_KEY_FILE_VAR`, `MAX_SESSIONS_VAR`, `MAX_SPEND_VAR`,
+  `RETENTION_DAYS_VAR`, `AUDIT_FILE_VAR`, `DEFAULT_*`, `api_styles`,
+  `RETENTION_INTERVAL_SECS` (6 h).
+- Removed variables are ignored, never read and never refused: `LIMES_CONSOLE_AUTH`,
+  `LIMES_CONSOLE_USER_HEADER`, `LIMES_CONSOLE_PROXY_SECRET`,
+  `LIMES_CONSOLE_PROXY_SECRET_HEADER`, `LIMES_CONSOLE_ADMIN_USER`,
+  `LIMES_CONSOLE_ADMIN_ROLE`, `LIMES_CONSOLE_JWT_SECRET`,
+  `LIMES_CONSOLE_JWT_JWKS_FILE`, `LIMES_CONSOLE_JWT_ISSUER`,
+  `LIMES_CONSOLE_JWT_AUDIENCE`. The bearer token is still required.
+- `Show for Config` / `Show for AuthSettings` print redacted settings; the bearer token
+  never appears in the output.
+
+#### Launcher parsing rules
+
+`LIMES_LAUNCHER` accepts `none` (default), `local`, `k8s` and the local aliases `kiri`
+and `docker`. An alias selects `backend = Local` and `profile` Kiri/Docker, with default
+command `kiri`/`docker` unless `LIMES_LAUNCHER_CMD` overrides it; the local provider-key
+requirement still applies. Without an alias, `local` derives `profile` from the command's
+basename (both path separators, trailing `.exe` stripped, unknown names use the podman
+shape — same as `console/launcher`); `none` and `k8s` keep `Podman`. `k8s` defaults the
+command to `kubectl` and accepts either `LIMES_PROVIDER_KEY_FILE` or
+`LIMES_LAUNCHER_KEY_SECRET`. `LIMES_LAUNCHER_USER` defaults to `1000:1000` and must be one
+token (no whitespace/control characters, at most 128 bytes);
+`LIMES_LAUNCHER_SELINUX` defaults to `auto` and accepts `auto|on|off` (trimmed,
+case-insensitive); `LIMES_LAUNCHER_PULL` defaults to `auto` and accepts
+`auto|missing|if-missing|ifmissing|always|never` (trimmed, case-insensitive). Defaults and
+error messages mirror `console/launcher/config.mbt`.
+
+### Session ids (`ids.mbt`)
+
+- `MAX_ID_LEN` (128 bytes), `InvalidSessionId { message }` (`message()`, `Show`),
+  `validate_session_id(String) -> Result[Unit, InvalidSessionId]`.
+- Refused: empty/blank, over 128 UTF-8 bytes, either path separator, `..` anywhere, a
+  leading dot, control characters and NUL. Percent-decoded `%2f` arrives as `/` and is
+  refused here; the router's segment matching is not trusted as validation.
+
+### Authentication (`auth.mbt`)
+
+- `Identity { user : String }` with `Identity::new(user)`.
+- `Unauthorized { message, challenge }`; `Unauthorized::bearer(message)` sets
+  `challenge = true` (render `WWW-Authenticate: Bearer`) and `Unauthorized::plain(message)`
+  sets it false. `authenticate_request` always returns a bearer challenge.
+- `authenticate_request(settings : AuthSettings, path : String, get_header : (String) ->
+  String?) -> Result[Identity?, Unauthorized]`:
+  `Ok(None)` for `GET /api/health` and every non-`/api/` path (the page shell),
+  `Ok(Some)` for an authenticated API request, `Err` for the 401. `get_header` must be
+  case-insensitive on the header name (MoonBack's `Headers::get` is). Unknown `/api/*`
+  paths are authenticated before 404.
+- `token_identity(settings, get_header) -> Result[Identity, Unauthorized]` checks the
+  `Authorization: Bearer <token>` against `settings.token` in constant time and yields
+  `Identity::new(settings.token_user)`; a missing, malformed, wrong or foreign credential
+  is the same 401: `missing or invalid bearer token`.
+- `is_shell(path)`, `is_public_path(path)`, `PUBLIC_PATH` (`/api/health`).
+- `MAX_SUBJECT_BYTES` (128); `bearer_token(authorization : String?) -> String?`
+  (case-insensitive scheme, no extra parts), `constant_time_eq(Bytes, Bytes)`,
+  `constant_time_eq_str(String, String)`.
+- `validate_user_name(user, source) -> Result[Unit, String]` — non-blank, at most 128
+  UTF-8 bytes, no control characters. The same rule validates `LIMES_CONSOLE_TOKEN_USER` at
+  startup.
+- Server call site:
+  `match @core.authenticate_request(config.auth, req.path.to_owned(), fn(n) {
+  req.headers.get(n).map(v => v.to_owned()) }) { ... }`.
+
+### Console audit (`audit.mbt`)
+
+- `CONSOLE_AUDIT_FILE` (`console-audit.jsonl`), `ACTION_LAUNCH`, `ACTION_STOP`,
+  `ACTION_MESSAGE`.
+- `ConsoleAuditEntry { ts : UInt64, user : String, action : String, session : String,
+  ok : Bool }` with `to_json_line()` (documented field order `ts, user, action, session,
+  ok`; JSON-escaped user/session so a newline cannot forge a record).
+- `append(home, entry) -> Result[Unit, String]` creates `<home>` if needed and appends one
+  line; `record(home, user, action, session, ok)` is the best-effort wrapper that prints
+  `limes-console: warning: could not append to ...` to stderr instead of failing a request
+  whose action already happened.
+
+### Spend quota (`quota.mbt`)
+
+- `sum_spend(lines : Iter[String], owner) -> Double` and
+  `sum_spend_text(text : String, owner) -> Double`: only JSON objects carrying
+  `"owner": "<owner>"` count; `cost_usd` must be a finite positive number (negative
+  corrections clamp to zero, `null`/non-number lines are skipped); malformed lines are
+  skipped.
+- `spend_usd_for_owner(path, owner) -> Result[Double, String]`: a missing ledger (or a
+  broken symlink) is `Ok(0.0)`, as Rust's `ErrorKind::NotFound` is. Any other read failure
+  is `Err` carrying the Rust `std::io::Error` display text `<strerror> (os error
+  <errno>)` — for example `Is a directory (os error 21)` when the ledger path is a
+  directory, which is what the API's `could not read the usage ledger <path> to check the
+  spend quota: {error}` prefix expects. The read is strict UTF-8: invalid bytes report
+  `stream did not contain valid UTF-8`, exactly like Rust's `fs::read_to_string` (a
+  lossy read would have counted a corrupt ledger instead of surfacing it).
+
+### Retention (`retention.mbt`)
+
+- `EPHEMERAL_DIR` (`ephemeral`), `DAY_SECONDS`, `cutoff_for(days, now)` (saturating).
+- `PruneCandidate { session, path, last_modified, age_days, bytes }` (path is always
+  `ephemeral/<session>`; `bytes` is apparent bytes under the tree, 0 for a symlink).
+  Candidates are ordered by session name in **UTF-8 byte order**, matching Rust's
+  `String::cmp` via `utf8_byte_compare` (MoonBit's `String::compare` is shortlex, which
+  would put `old-run` before `old-empty`).
+- `PruneReport { days, cutoff, removed, bytes_freed, errors }` (`bytes_freed` is mutable;
+  the others are read-only for consumers).
+- `candidates(home, days, now) -> Array[PruneCandidate]` (sorted by session name in
+  UTF-8 byte order, like Rust's `String::cmp`; `days == 0` or a missing `ephemeral/`
+  yields empty; hidden entries ignored; symlinks are never traversed; age is the newest
+  modification under the entry).
+- `prune(home, days, now) -> PruneReport` removes only entries candidates reports, builds
+  every path below `<home>/ephemeral`, re-checks that each entry name is a plain component,
+  unlinks a symlink instead of following it, and reports one entry's failure without
+  stopping the sweep. `sessions/` is never read, changed or removed.
+- `log_report(report)` prints one line per sweep; `run_periodically(home, days)` prunes now
+  and then every `RETENTION_INTERVAL_SECS`, logging each sweep.
+- JSON shapes for the API: `GET /api/retention` returns `{days, enabled, cutoff, root,
+  candidates}` where `root = home + "/" + EPHEMERAL_DIR` and each candidate has fields
+  `session, path, last_modified, age_days, bytes`; `POST /api/retention/prune` returns the
+  `PruneReport` fields `days, cutoff, removed, bytes_freed, errors` (Rust field order).
+  The server builds the JSON from these public fields.
+
+## Differences from Rust
+
+1. **Home default.** `LIMES_HOME` when set, else `~/.limes` (`$HOME/.limes`; Windows
+   `%USERPROFILE%\.limes`), else the relative `.limes` when neither variable is set. Rust
+   used to fall back to `./.limes`; the Rust tree (`crates/session/src/lib.rs`,
+   `crates/host/src/sessions.rs`) was synced to the same rule, so the host and the console
+   resolve one home.
+2. **Single operator.** The console authenticates with one shared bearer token
+   (`LIMES_CONSOLE_TOKEN`) and labels that operator with `LIMES_CONSOLE_TOKEN_USER`. The
+   earlier header-proxy and JWT/SSO modes, administrator roles, proxy secrets and JWT secret
+   floor are removed; the removed environment variables are ignored.
+3. **Launcher extension.** The rewrite's plan adds `LIMES_LAUNCHER=kiri|docker` aliases and
+   `LIMES_LAUNCHER_USER` / `LIMES_LAUNCHER_SELINUX` / `LIMES_LAUNCHER_PULL` plus the
+   runtime profile to `LauncherSettings`; the existing Rust-oracle fields and their defaults
+   are unchanged. The `LIMES_LAUNCHER` error text lists all five values, and
+   `console/launcher/config.mbt` mirrors the same defaults and errors. The Rust config
+   remains the oracle for the original variables.
+4. **MoonBit naming.** `LauncherBackend::NoLauncher` corresponds to Rust's
+   `LauncherBackend::None` (`as_str()` is still `none`); `AuthSettings` and
+   `LauncherSettings` are structs with mutable public fields rather than Rust builders;
+   `AuthSettings::default()` / `LauncherSettings::default()` are inherent functions (the
+   `Default` trait is implemented too).
+
+## Known gaps / notes
+
+- `spend_usd_for_owner` decides "missing" with `@fs.path_exists` (a path removed between
+  the check and the read is re-checked after the error and still reads as zero spend).
+  Directory and OS error text is rebuilt from `@os_error.OsError`'s `raw_code~` and the
+  platform strerror that `@os_error` renders (`<strerror> (os error <errno>)`); the
+  `Is a directory (os error 21)` contract is pinned on Unix in `quota_test.mbt`. On
+  Windows the directory message comes from the same OS error table Rust uses, but is not
+  exercised on this Linux host.
+- Audit appends rely on the single-threaded event loop and one synchronous append per line
+  rather than a Rust-style mutex; `O_APPEND` still makes a second process's line appends
+  atomic.
+- Retention scans `read_dir` recursively; non-UTF-8 entry names are lossily replaced by
+  `moonbitlang/x/fs` and then skipped if they contain separators/hidden prefixes, which is
+  strictly safer than treating them as entries.
+- `run_periodically` is provided for the binary's background sweep; the server's
+  `POST /api/retention/prune` should call `prune` + `log_report` directly.
+- String ordering that is part of the output contract uses `utf8_byte_compare` (Rust
+  `String::cmp` / UTF-8 byte order): retention candidates and, through them,
+  `PruneReport.removed` / `errors` and `log_report`. MoonBit's `String::compare` is
+  shortlex (length-first), so it must not be used for any ordering a client can observe.
+  Core has no other observable String ordering: quota sums follow ledger line order, audit
+  writes one line per action, and config/auth only test equality.

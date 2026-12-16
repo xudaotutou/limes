@@ -11,8 +11,10 @@ into k3s's own containerd, points the Deployment at it, waits for the rollout, a
 `/api/health`, `/`, `/app.js` and `/api/sessions` from inside the cluster. It is idempotent:
 running it twice is the same as running it once. Every step fails loudly.
 
-The script is the source of truth; this page explains *why* each step is shaped the way it is,
-because the image hop is the part that cost the most time.
+The console is the MoonBit control plane on MoonBack 0.9.0 (`console/`); the image contains
+a static MoonBit binary, the browser bundle and `kubectl`. The script is the source of truth;
+this page explains *why* each step is shaped the way it is, because the image hop is the part
+that cost the most time.
 
 ## Prerequisites
 
@@ -25,7 +27,9 @@ because the image hop is the part that cost the most time.
 | namespace `limes`, Deployment/Service `limes-console`, Secret `limes-console-token` | created by `deploy/console.yaml` once; the script does not create them |
 | image `curlimages/curl` in the cluster | the probe Pod (pulled on first run) |
 
-No musl-gcc, no Cargo cross linker, no Rust on the host: the image build owns the Rust build.
+No musl-gcc, no Cargo cross linker, no Rust on the host: the image build owns the static
+MoonBit console build. On a Linux machine with the MoonBit toolchain and a static C link,
+`just console-image` builds the same image host-side through `Containerfile.console`.
 
 ## What it does
 
@@ -64,9 +68,11 @@ again on `-Step image`, which skips the rebuild):
    for the source spelling reports a false MISSING on a perfectly good bundle; a handful of
    inlined functions are tolerated (the budget is a quarter of them).
 
-Then, after the image is built, an in-image self-check runs `stat` on `/ui/app.js` and the
-binary's `--help`: the byte count must equal the host `build/ui/app.js`, and the binary must
-still refuse a missing `LIMES_CONSOLE_TOKEN`. The deploy step finishes by comparing the
+Then, after the image is built, an in-image self-check runs `stat` on `/ui/app.js` and
+starts the console in its env-driven `serve` mode **without** `LIMES_CONSOLE_TOKEN`: the byte
+count must equal the host `build/ui/app.js`, and the refusal must name
+`LIMES_CONSOLE_TOKEN` — the token `serve` requires and the local-first `start` generates. A
+stub or an old console does not print that refusal. The deploy step finishes by comparing the
 *served* `app.js` sha256 with that same file.
 
 ### A re-imported tag does not restart anything by itself
@@ -78,44 +84,34 @@ unchanged and no rollout happens: the old Pod keeps serving the previous bundle 
 the "served sha256 != built sha256" assertion is what catches it if the stamp ever stops
 working.
 
-## The Rust build: no musl-gcc on Windows
+## The MoonBit build: no Rust or Cargo in the image
 
-`just console-musl` (`cargo build --release --target x86_64-unknown-linux-musl`) cannot link
-on Windows: there is no musl C toolchain, and rustc's bundled `rust-lld` alone is not enough to
-build a *workspace* that contains the host's dependency tree. The route that works is to build
-**on musl, in the image build**:
+`limes-console` is a static Linux binary built by `just moon-console-musl`: MoonBit compiles
+`console/src` for the native target and the link goes through `scripts/mooncc`, which is the
+same `-static` promise as the gateway (static glibc; it runs on Alpine without a dynamic
+loader). The console module's MoonBack and `moonbitlang/x` dependencies come from the MoonBit
+registry; there is no Rust crate tree, no rustup target and no Cargo layer in either console
+Containerfile.
 
-- `deploy/container/Containerfile.console-image` stage `build` runs on `alpine:3.20` (musl host),
-  installs rustup `1.99.1` (the version `rustc` reports on this machine), adds the
-  `x86_64-unknown-linux-musl` target, and runs the same cargo line the justfile uses:
-  `cargo build --release --target x86_64-unknown-linux-musl -p limes-console`.
-- Building *on* musl is the trick: the console tree is pure Rust, so the only linker needed is
-  rustc's own `rust-lld` — but a `--target`-ed build still cannot produce build-script
-  binaries (`cc`) or LTO archives (`ar`) without a host C toolchain. `gcc musl-dev binutils`
-  supply those; `musl-gcc` itself is never invoked. (`RUSTFLAGS=-C linker=rust-lld` is what
-  keeps the final link free of a cross `cc`.)
-- `target/` lives in the builder stage (`CARGO_TARGET_DIR=/out/target`), so the host tree is
-  never polluted with Linux artifacts and `.dockerignore` needs no change.
-- Layers are ordered manifests → stub sources → first build → real sources → rebuild. A UI-only
-  change reuses the dependency layer and pays only the console + session link (measured ~40 s);
-  `-NoCache` (or `--no-cache`) rebuilds the Rust layer too (~2 min here: crates.io download
-  dominated).
-- **The stub build must not share a target dir with the real build.** Cargo fingerprints on
-  (mtime, size), and a `COPY`'s timestamps do not reliably beat a same-second stub write, so a
-  second build in the same `CARGO_TARGET_DIR` finished in 0.1 s *without recompiling* and the
-  image shipped `fn main() {}` — a 370 KB binary that exits 0 and serves nothing. The stub
-  compile now goes to a throwaway `STUB_TARGET_DIR`, leaving the real build a clean target dir.
-- The build refuses to finish unless the binary is the console: a standalone `set -eu` step
-  checks the size (> 800 KB) **and** that `limes-console --help` without a token prints
-  `LIMES_CONSOLE_TOKEN`, which a stub never does. A size-only check would not have caught the
-  stub in the layer that was meant to catch it.
-- The runtime stage is the same as `Containerfile.console`: `alpine:3.20` + kubectl, the static
-  console at `/usr/local/bin/limes-console` (~1.6 MB, statically linked), `build/ui` at `/ui`.
-- The binary is amd64-only (`--platform=$BUILDPLATFORM`, a Go-style cross build). An arm64 host
-  needs its own musl target in that stage.
-
-`just console-image` keeps the other road (host-side `just console-musl`, then the
-context-only `Containerfile.console`) for a Linux machine that has musl-gcc.
+- `deploy/container/Containerfile.console` is **runtime-only** (the `just console-image`
+  path on Linux): it copies the host-built `build/console/limes-console` and `build/ui` into
+  `alpine:3.20` with `kubectl`. The caller needs the MoonBit toolchain and a static C link,
+  exactly as for `just moon-console-musl`.
+- `deploy/container/Containerfile.console-image` is the **container build** the kiri/Windows
+  path uses: a builder stage installs the MoonBit toolchain and builds the static console
+  through `scripts/mooncc` (no host musl-gcc or Rust); the runtime stage copies that binary
+  from the builder and the caller's `build/ui` into the same `alpine:3.20` + `kubectl`
+  image. The builder needs a C toolchain for the static link and registry access for
+  MoonBack/`moonbitlang/x`; the host needs neither Rust nor a cross linker.
+- The runtime stage is the same in both: `alpine:3.20` + kubectl, the static console at
+  `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, no provider key.
+- The builder compiles for its own architecture; the console image is amd64-only for now. An
+  arm64 target needs its own builder/target setup.
+- The image self-check still proves the binary is the console rather than a stub: it checks
+  `/ui/app.js` byte-for-byte and runs `limes-console serve` without
+  `LIMES_CONSOLE_TOKEN`, requiring the refusal to name that variable (the general `--help`
+  names it too). `-NoCache` rebuilds the MoonBit builder layer. See
+  [ADR 0010](../docs/adr/0010-moonbit-console.md) for the rewrite.
 
 ## The image hop: why it is the hard part
 
@@ -175,7 +171,7 @@ touching anything.
 | `-Tag limes-console:x` | build and deploy under another local tag |
 | `-Step ui\|image\|import\|deploy\|verify` | run one step only; `import` = the image hop + deploy + verify, the re-runnable inner loop |
 | `-SkipBuild` | skip UI + image + import (`1`–`3`); patch and restart with what is there |
-| `-NoCache` | rebuild the image's Rust layer |
+| `-NoCache` | rebuild the image from scratch (the MoonBit builder layer included) |
 | `-TimeoutSeconds 900` | rollout/probe budget (default 1200) |
 | `-Revert` | apply the newest backup from `build/kiri-deploy/` and wait for the roll |
 
@@ -231,6 +227,11 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
   Deployment names.
 - The console listens on plaintext HTTP inside the cluster; that is `deploy/console.yaml`'s
   decision, not this channel's.
+- **No real Kiri/Docker/Podman smoke ran in the environment this tree is checked in** (no
+  runtime installed there). The script and the local-first `setup`/`start` probes are
+  exercised against fake runtimes and unit tests only; run this channel on the target kiri
+  machine and record the result. Kiri is root-equivalent; treat launched agents as downweighted.
+  See [limitations](limitations.md).
 
 ## Shared storage: session records, usage ledger and human channels
 
@@ -239,7 +240,7 @@ session Pod gets `emptyDir` for `/state` and `/audit`, and the human channel has
 claim, so the record dies with the Pod, the console's `GET /api/sessions` is permanently `[]`,
 and messages do not work. Three facts make that the case:
 
-- the console reads `$LIMES_HOME/sessions/<id>/` (`crates/console/src/api.rs`, `LIMES_HOME=/state`);
+- the console reads `$LIMES_HOME/sessions/<id>/` (`console/session`, `LIMES_HOME=/state`);
 - a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
 - the console writes `<home>/human/<session>/inbox.jsonl`, while a session Pod reads
   `/human/inbox.jsonl` on a claim mounted at `/human` read-only with `subPath: <session>`; the

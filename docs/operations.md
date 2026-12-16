@@ -258,9 +258,10 @@ limes stop <id>           # ask the host to stop the command in flight
 `exec.jsonl`, the turn status — and then polls every 300 ms. It returns when the session is no
 longer running and two consecutive polls bring nothing, so `limes watch "$id" | grep '^\$ '`
 is a command log and `limes watch "$id"` is a tail. `say` writes through
-`limes_session::send_human` and `stop` calls `limes_session::Session::request_stop` — the same
-paths the console API uses — so a message to a session the console started lands in
-`<home>/human/<id>/`, where that session's host actually reads it.
+`limes_session::send_human` and `stop` calls `limes_session::Session::request_stop`; the
+MoonBit console API applies the same resolution and stop rules in `console/session`. A message
+to a session the console started lands in `<home>/human/<id>/`, where that session's host
+actually reads it.
 
 ## Sessions and moving them between nodes
 
@@ -352,11 +353,23 @@ limes prompt                                           the model-facing prompt
 limes version                                          driver and component versions
 limes doctor                                           what this process can do
 limes kernel prompt|version|step …                      the kernel test fixture
+
+limes-console setup [--runtime kiri|docker|podman] [--image IMG] [--ui-dist DIR]
+                    [--listen ADDR] [--key-file FILE] [--config-dir DIR]
+                    [--no-pull] [--force]              local-first: probe runtime, image, UI; write config + key
+limes-console start [--config-dir DIR] [--no-open]     preflight, print token once, open browser, serve
+limes-console serve                                    env-driven console (containers/Kubernetes)
+limes-console version                                  console version (also --version)
 ```
 
-`limes` is the runtime; `limes-console` is the control plane, `limes-audit` verifies the
-chained files and `limes-mcp` is the tool client the model runs. Each has its own README under
-its crate; the console's endpoints are in [console/README.md](../crates/console/README.md).
+`limes` is the runtime; `limes-console` is the MoonBit control plane on MoonBack
+(`console/`), `limes-audit` verifies the chained files and `limes-mcp` is the tool client the
+model runs. The Rust `limes-session` reader serves the CLI and `limes watch`; the MoonBit
+console reads through `console/session`. The console's
+endpoints and launcher backends are in [console/README.md](../console/README.md); the
+local-first `setup`/`start` flow, its flags, config/key locations and troubleshooting are in
+[local-first](local-first.md). The console holds no provider key and its token is generated at
+`start` and never persisted.
 
 `run` takes one task. Several tasks are several processes:
 
@@ -368,7 +381,7 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 
 | variable(s) | what it changes | default |
 |---|---|---|
-| `LIMES_HOME` | where sessions live; the shipped manifests set `/state` | `./.limes` |
+| `LIMES_HOME` | where sessions live; the shipped manifests set `/state` | `~/.limes` (`%USERPROFILE%\.limes` on Windows) |
 | `LIMES_WORKDIR` | the directory commands run in | `.` |
 | `LIMES_AGENT_COMPONENT` | the component this run starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |
@@ -389,6 +402,15 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_QUIET` | silence the stderr progress lines | unset |
 | `LIMES_MOCK`, `LIMES_MOCK_USAGE`, `LIMES_KERNEL` | scripted model and scripted usage (tests), and the kernel fixture path | unset |
 | `LIMES_DEBUG_INBOX`, `LIMES_SWEEP_DEBUG` | debug tracing of the human channel and the subreaper sweep | unset |
+
+The console's variables — `LIMES_CONSOLE_*` (the shared bearer token
+`LIMES_CONSOLE_TOKEN`, the operator label `LIMES_CONSOLE_TOKEN_USER`, listener, quotas,
+retention and audit), `LIMES_LAUNCHER*` and the `LIMES_PROVIDER_KEY_FILE` /
+`LIMES_LAUNCHER_KEY_SECRET` key sources, `LIMES_CONSOLE_CONFIG_DIR` and
+`LIMES_NO_BROWSER` — are documented in [the console](../console/README.md) and
+[local-first](local-first.md). They configure the control plane, not a `limes run`.
+Removed authentication-mode variables are ignored by the console; `LIMES_CONSOLE_TOKEN` is
+still required.
 
 `LIMES_SUBAGENTS` is deliberately **ignored**: a second model loop has to be asked for with
 `--allow-subagents`, so an inherited environment cannot start one. Commands see

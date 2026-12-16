@@ -1,0 +1,116 @@
+#!/bin/sh
+# Security source gate for the MoonBit console (the port of crates/console/tests/security.rs
+# and the plan's "only launcher/setup spawn, only launcher/setup name the key, only the
+# allow-listed modules write" rules).
+#
+# These are source checks, not behavioural ones: a future change must not silently gain a
+# capability outside the module that owns it. Behaviour is covered by the package tests, the
+# smoke script and the black-box harness.
+set -u
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT" || exit 1
+
+fails=0
+section_fails=0
+bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+ok() { printf 'ok   %s\n' "$1"; }
+section() { section_fails=$fails; }
+section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
+
+# Production MoonBit/C sources: test files are allowed to write temp fixtures and name the
+# dummy provider key; generated interfaces are not source.
+tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+find console -type f \( -name '*.mbt' -o -name '*.c' \) \
+  ! -name '*_test.mbt' ! -name '*_wbtest.mbt' ! -name '*.generated.mbt' \
+  ! -path '*/_build/*' | sort > "$tmp/sources"
+count=$(wc -l < "$tmp/sources" | tr -d ' ')
+if [ "$count" -lt 15 ]; then
+  bad "source walk found only $count production files (expected the console modules)"
+else
+  ok "source walk found $count production files"
+fi
+
+# 1. Provider-key names belong to the launcher (gateway env) and setup (reading the key file /
+#    LIMES_API_KEY once into provider.key). No other module may name one.
+section
+grep -InE 'LIMES_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|api_key|apiKey' $(cat "$tmp/sources") 2>/dev/null \
+  | while IFS=: read -r file line rest; do
+      case "$file" in
+        console/launcher/*|console/src/*) ;;
+        *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
+      esac
+    done > "$tmp/key-hits"
+if [ -s "$tmp/key-hits" ]; then
+  while IFS= read -r hit; do bad "provider key named outside launcher/setup: $hit"; done < "$tmp/key-hits"
+fi
+section_ok "only launcher/setup name a provider key"
+
+# 2. Starting a process (the container runtime, probes, the browser) belongs to the launcher
+#    and the executable's setup/start path. The API, core and session packages must not spawn.
+section
+grep -InE '@process\.(run|spawn|Cmd)|Command::|process\.spawn|system\(|popen\(' $(cat "$tmp/sources") 2>/dev/null \
+  | while IFS=: read -r file line rest; do
+      case "$file" in
+        console/launcher/*|console/src/*) ;;
+        *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
+      esac
+    done > "$tmp/spawn-hits"
+if [ -s "$tmp/spawn-hits" ]; then
+  while IFS= read -r hit; do bad "process spawn outside launcher/setup: $hit"; done < "$tmp/spawn-hits"
+fi
+section_ok "only launcher/setup spawn processes"
+
+# 3. Writes are allow-listed by owner: the launcher's own records/workspace dirs, the session
+#    crate's human inbox, the console audit/retention, the shared write helpers, and setup's
+#    config/provider.key. The HTTP server and the rest of core must stay read-only.
+section
+grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|remove_dir|rename|mkdir|create_dir|chmod|symlink|copy)' $(cat "$tmp/sources") 2>/dev/null \
+  | while IFS=: read -r file line rest; do
+      case "$file" in
+        console/launcher/*|console/session/*|console/src/*) ;;
+        console/core/audit.mbt|console/core/retention.mbt|console/core/internal.mbt) ;;
+        *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
+      esac
+    done > "$tmp/write-hits"
+if [ -s "$tmp/write-hits" ]; then
+  while IFS= read -r hit; do bad "file write outside the allow-listed owner: $hit"; done < "$tmp/write-hits"
+fi
+section_ok "only allow-listed modules write files"
+
+# 3b. Retention is allowed to remove only disposable ephemeral/ workspace copies: it must not
+#     build a path under sessions/ (the record is never in scope). The package tests pin the
+#     behaviour; this keeps the capability from silently appearing in a refactor.
+section
+if grep -nE 'join_path\([^)]*"sessions"|sessions_root|"sessions"' console/core/retention.mbt 2>/dev/null > "$tmp/retention-hits"; then
+  while IFS= read -r hit; do bad "retention names a sessions path: $hit"; done < "$tmp/retention-hits"
+fi
+if ! grep -q 'EPHEMERAL_DIR' console/core/retention.mbt 2>/dev/null; then
+  bad "retention does not name EPHEMERAL_DIR; its target must be the ephemeral root"
+fi
+section_ok "retention only targets ephemeral/, never sessions/"
+
+# 4. MoonBack is confined to console/server (the adapter). The module dependency stays in
+#    console/moon.mod; no other package may import or mention it in production code.
+section
+grep -RIn 'moonbitlang/moonback' console --include='moon.pkg' --include='*.mbt' --include='*.c' 2>/dev/null \
+  | grep -vE '^console/server/|^console/moon.mod:' \
+  | grep -vE '_test\.mbt:|_wbtest\.mbt:' > "$tmp/moonback-hits" || true
+if [ -s "$tmp/moonback-hits" ]; then
+  while IFS= read -r hit; do bad "MoonBack import outside console/server: $hit"; done < "$tmp/moonback-hits"
+fi
+if [ -f console/server/moon.pkg ] && grep -q 'moonbitlang/moonback' console/server/moon.pkg; then
+  :
+else
+  bad "console/server/moon.pkg does not import moonbitlang/moonback"
+fi
+section_ok "MoonBack is confined to console/server"
+
+printf '\n'
+if [ "$fails" -eq 0 ]; then
+  echo "all console security gates passed"
+else
+  echo "$fails console security gate(s) failed"
+  exit 1
+fi

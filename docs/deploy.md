@@ -581,9 +581,12 @@ CNI.
 ## The console (optional)
 
 A session needs no console, and everything above works without one. The console is what turns
-"one container per session" into something a person can drive: a JSON API over the sessions on
-this machine, the browser UI as static files, and — if the deployment opts in — a launcher that
-starts the containers itself.
+"one container per session" into something a person can drive: a MoonBit control plane on
+MoonBack 0.9.0 (`console/`) with a JSON API over the sessions on this machine, the browser UI
+as static files, and — if the deployment opts in — a launcher that starts the containers or Pods
+itself. On a workstation, the local-first `limes-console setup` / `start` path
+([local-first](local-first.md)) prepares a local runtime and key boundary; the container and
+Kubernetes deployments below run the same binary in its env-driven `serve` mode.
 
 ```bash
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"   # required; it refuses to start without
@@ -601,14 +604,32 @@ LIMES_LAUNCHER=none \
   can hand to the gateway and nowhere else: `LIMES_LAUNCHER_KEY_SECRET` (preferred) or
   `LIMES_PROVIDER_KEY_FILE`.
 - **It holds no provider key itself** and decides nothing from model-written content; the
-  security model is [ADR 0006](adr/0006-console-control-plane.md) and the options are in
-  [console/README.md](../crates/console/README.md) and [multi-user](multi-user.md).
+  security model is [ADR 0006](adr/0006-console-control-plane.md),
+  [ADR 0010](adr/0010-moonbit-console.md) and
+  [ADR 0011](adr/0011-single-operator-console.md), the options are in
+  [console/README.md](../console/README.md), and the local setup/start flow is in
+  [local-first](local-first.md).
+- **It is single-operator.** `LIMES_CONSOLE_TOKEN` is the only credential and authenticates
+  every `/api/*` request; `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the
+  operator on owner and audit fields. There are no per-user identities, alternate
+  authentication modes, or administrator-only endpoints: the token holder sees every session
+  under the home and may call retention report/prune. Removed authentication-mode variables
+  are ignored; the token is still required.
 - **Kubernetes**: `deploy/console.yaml` is the Namespace, Deployment, Service, ServiceAccount
   and the minimal Role (create/get/delete Pods in one namespace). It defines no Secret: both
   `limes-console-token` and `limes-credentials` must already exist (see below). It needs an
   image that contains the console and `kubectl`; the workspace image does not.
-- The console is **single-replica by design**: `launches.jsonl` (who started what) lives on its
-  own volume, so two replicas would have two answers.
+- The console is **single-replica by design**: `launches.jsonl` (which sessions it started
+  and the operator label) lives on its own volume, so two replicas would have two answers.
+- **The console image.** `deploy/container/Containerfile.console` is runtime-only: it copies
+  the static MoonBit console (`build/console/limes-console`, built by
+  `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`.
+  `Containerfile.console-image` is for hosts without a local static link (Windows/kiri): its
+  Debian builder stage installs the MoonBit toolchain, runs `moon update`, builds the static
+  console through `scripts/mooncc` (gcc `-static`) and copies that binary into the same
+  runtime stage; the UI is still the caller's `build/ui`. `just console-image` builds
+  `limes-console:dev`; `release.yml` runs the console smoke and golden suite, builds the static
+  console, smoke-tests the image, and publishes both images to GHCR.
 
 ### Console on Kubernetes
 

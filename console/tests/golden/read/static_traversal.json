@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "case": "read/static_traversal",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "traversal /../Cargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /%2e%2e/Cargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /..%2fCargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /assets/../../Cargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /.env": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a hidden segment\n"
+      },
+      "traversal //etc/passwd": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "not found: /etc/passwd\n"
+      },
+      "traversal /%2e%2e%2f%2e%2e%2fetc%2fpasswd": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /.hidden": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a hidden segment\n"
+      },
+      "traversal /escape.txt": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "not found: /escape.txt\n"
+      },
+      "traversal /ui-dist/../Cargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "traversal /%2e%2e%2fCargo.toml": {
+        "status": 400,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "rejected: the path contains a dot segment\n"
+      },
+      "GET / still serves index": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/html; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+      },
+      "GET /app.js still serves": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/javascript; charset=utf-8",
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-cache"
+        },
+        "body": "// the luna console module\nexport const ready = true;\n"
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      ".env": "SECRET-SENTINEL=do-not-serve\n",
+      "Cargo.toml": "[package]\nname = \"limes\"\n",
+      "outside/secret.txt": "OUTSIDE-UI-SECRET\n",
+      "ui-dist/.hidden": "HIDDEN-SENTINEL\n",
+      "ui-dist/app.js": "// the luna console module\nexport const ready = true;\n",
+      "ui-dist/index.html": "<!DOCTYPE html><html><body><div id=\"app\"></div><script type=\"module\" src=\"app.js\"></script></body></html>"
+    },
+    "tree": [
+      ".env",
+      "Cargo.toml",
+      "outside/",
+      "outside/secret.txt",
+      "ui-dist/",
+      "ui-dist/.hidden",
+      "ui-dist/app.js",
+      "ui-dist/escape.txt",
+      "ui-dist/index.html"
+    ]
+  }
+}

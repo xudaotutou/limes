@@ -1,0 +1,561 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/launcher"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+}
+
+// Values
+pub let agent_container : String
+
+pub let agent_entrypoint : String
+
+pub fn agent_environment(SessionSpec) -> Array[(String, String)]
+
+pub let app_name : String
+
+pub let app_name_label : String
+
+pub async fn append_human(String, String) -> Result[Unit, String]
+
+pub async fn append_launch(String, LaunchRecord) -> Result[Unit, String]
+
+pub fn ascii_lower(String) -> String
+
+pub let backend_k8s : String
+
+pub let backend_local : String
+
+pub fn bind_mount(String, String, Bool, Bool) -> String
+
+pub fn bytes_len(String) -> Int32
+
+pub async fn command_available(String) -> Bool
+
+pub fn constant_time_eq(String, String) -> Bool
+
+pub fn container_diagnostic(String, @json.Json) -> (ContainerDiagnostic, Bool)
+
+pub fn container_names(String) -> Result[(String, String), String]
+
+pub let container_prefix : String
+
+pub fn contains_control(String) -> Bool
+
+pub fn contains_whitespace(String) -> Bool
+
+pub fn debug_quote(String) -> String
+
+pub let default_cpu_limit : String
+
+pub let default_cpu_request : String
+
+pub let default_kubectl_cmd : String
+
+pub let default_launcher_cmd : String
+
+pub let default_launcher_image : String
+
+pub let default_memory_limit : String
+
+pub let default_memory_request : String
+
+pub let default_pull_policy : String
+
+pub let default_user : String
+
+pub async fn detect_host_selinux() -> Bool
+
+pub let diagnostic_event_timeout_secs : Int32
+
+pub let diagnostic_events_limit : Int32
+
+pub let diagnostic_message_limit : Int32
+
+pub fn diagnostics_from_pod(@json.Json) -> SessionDiagnostics?
+
+pub async fn ensure_human_dir(String, String) -> Result[String, String]
+
+pub fn env_pair(String, String) -> @json.Json
+
+pub fn env_with_key(String) -> Map[String, String]
+
+pub fn event_matches_pod(@json.Json, String) -> Bool
+
+pub fn expected_pod_name(SessionHandle) -> Result[String, String]
+
+pub fn failure_message(String, String, CommandOutput) -> String
+
+pub fn filtered_env() -> Map[String, String]
+
+pub fn format_cost(Double) -> String
+
+pub let gateway_container : String
+
+pub let gateway_entrypoint : String
+
+pub fn gateway_environment(LauncherSettings, SessionSpec, EnvValue) -> Array[Env]
+
+pub let gateway_key_var : String
+
+pub let gateway_port : Int32
+
+pub fn generate_session_id() -> String
+
+pub fn handle_for_backend(String, String) -> Result[SessionHandle, String]
+
+pub fn handle_for_session(String) -> Result[SessionHandle, String]
+
+pub fn hardening_arguments(RuntimeProfile) -> Array[String]
+
+pub fn host_platform() -> String
+
+pub fn human_dir(String, String) -> String
+
+pub let human_root_dir : String
+
+pub let human_root_in_container : String
+
+pub fn image_inspect_arguments(String) -> Array[String]
+
+pub fn image_pull_arguments(String) -> Array[String]
+
+pub fn inspect_arguments(String) -> Array[String]
+
+pub fn inspect_exit_code_arguments(String) -> Array[String]
+
+pub fn is_control_char(Char) -> Bool
+
+pub fn is_not_found(String) -> Bool
+
+pub fn is_valid_session_id(String) -> Bool
+
+pub fn join_path(String, String) -> String
+
+pub fn join_path_for(String, String, String) -> String
+
+pub fn json_array(@json.Json) -> Array[@json.Json]?
+
+pub fn json_bool(@json.Json) -> Bool?
+
+pub fn json_get(@json.Json, String) -> @json.Json?
+
+pub fn json_get_string(@json.Json, String) -> String?
+
+pub fn json_int(Int64) -> @json.Json
+
+pub fn json_int32(@json.Json) -> Int32?
+
+pub fn json_int64(@json.Json) -> Int64?
+
+pub fn json_object(@json.Json) -> Map[String, @json.Json]?
+
+pub fn json_opt_string(String?) -> @json.Json
+
+pub fn json_path(@json.Json, Array[String]) -> @json.Json?
+
+pub fn json_path_bool(@json.Json, Array[String]) -> Bool?
+
+pub fn json_path_int32(@json.Json, Array[String]) -> Int32?
+
+pub fn json_path_string(@json.Json, Array[String]) -> String?
+
+pub fn json_string(@json.Json) -> String?
+
+pub let key_secret_field : String
+
+pub let launcher_api_base_var : String
+
+pub let launcher_api_style_var : String
+
+pub let launcher_audit_pvc_var : String
+
+pub let launcher_cmd_var : String
+
+pub let launcher_cpu_limit_var : String
+
+pub let launcher_cpu_request_var : String
+
+pub async fn launcher_from_config(LauncherSettings, String) -> Result[Launcher, String]
+
+pub async fn launcher_from_settings(LauncherSettings, String) -> Result[Launcher, String]
+
+pub let launcher_human_pvc_var : String
+
+pub let launcher_image_var : String
+
+pub let launcher_key_secret_var : String
+
+pub let launcher_mcp_configmap_var : String
+
+pub let launcher_memory_limit_var : String
+
+pub let launcher_memory_request_var : String
+
+pub let launcher_namespace_var : String
+
+pub let launcher_pull_policy_var : String
+
+pub let launcher_pull_var : String
+
+pub let launcher_selinux_var : String
+
+pub let launcher_skills_configmap_var : String
+
+pub let launcher_state_pvc_var : String
+
+pub let launcher_user_var : String
+
+pub let launcher_var : String
+
+pub let launches_file : String
+
+pub let ledger_owner_var : String
+
+pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
+
+pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String) -> Array[String]
+
+pub fn local_label_arguments(String) -> Array[String]
+
+pub fn local_session_label_value(String) -> Result[String, String]
+
+pub let managed_by : String
+
+pub let managed_by_label : String
+
+pub let max_session_id_len : Int32
+
+pub fn model_endpoint_from_settings(LauncherSettings) -> ModelEndpoint
+
+pub fn no_launcher_message() -> String
+
+pub let noop_refusal : String
+
+pub fn now_seconds() -> Int64
+
+pub let owner_file : String
+
+pub fn parse_inspect(String) -> InspectInfo?
+
+pub fn parse_launch_record(String) -> LaunchRecord?
+
+pub fn parse_pod_events(@json.Json, String) -> Array[PodEventDiagnostic]
+
+pub async fn path_exists(String) -> Bool
+
+pub fn pod_event_time(@json.Json) -> String?
+
+pub fn pod_manifest(LauncherSettings, String, SessionSpec, GatewayKeySource) -> Result[@json.Json, String]
+
+pub fn pod_name(String) -> Result[String, String]
+
+pub let pod_prefix : String
+
+pub fn podman_env_arguments(Array[Env]) -> Array[String]
+
+pub async fn probe(LauncherSettings, timeout_ms? : Int32) -> ProbeResult
+
+pub async fn probe_runtime(RuntimeProfile, String, String?, timeout_ms? : Int32) -> ProbeResult
+
+pub let probe_timeout_ms : Int32
+
+pub fn profile_from_command(String) -> RuntimeProfile
+
+pub fn profile_supports_user(RuntimeProfile) -> Bool
+
+pub fn program_basename(String) -> String
+
+pub fn program_for_command(String, String) -> Result[(String, Array[String]), String]
+
+pub let provider_key_file_var : String
+
+pub fn public_endpoint_base(String) -> String
+
+pub async fn pull_runtime_image(RuntimeProfile, String, String, timeout_ms? : Int32) -> Result[Unit, String]
+
+pub async fn read_launch(String, String) -> Result[LaunchRecord?, String]
+
+pub async fn read_launches(String) -> Result[Map[String, LaunchRecord], String]
+
+pub async fn read_owner_file(String) -> String?
+
+pub async fn record_stop(String, LaunchRecord) -> Result[Unit, String]
+
+pub fn remove_arguments(Array[String]) -> Array[String]
+
+pub fn resolve_local_profile(String) -> RuntimeProfile
+
+pub fn resolve_selinux(RuntimeProfile, SelinuxMode, String, Bool) -> Bool
+
+pub async fn run_checked(String, Array[String], Map[String, String], String?, Int32?) -> Result[Unit, String]
+
+pub async fn run_program(String, Array[String], Map[String, String], String?, Int32?) -> Result[CommandOutput, String]
+
+pub fn rust_io_detail(String) -> String
+
+pub fn selinux_mount_suffix(Bool) -> String
+
+pub let selinux_var : String
+
+pub let session_label : String
+
+pub fn session_label_value(String) -> Result[String, String]
+
+pub let state_root_in_container : String
+
+pub fn status_from_pod(@json.Json) -> SessionStatus
+
+pub fn strip_executable_extension(String) -> String
+
+pub fn strip_windows_extended_prefix(String) -> String
+
+pub fn tail(String, Int32) -> String
+
+pub fn terminated_exit_code(@json.Json, String) -> Int32?
+
+pub fn truncate_text(String, Int32) -> String
+
+pub fn valid_dns1123_label(String) -> Bool
+
+pub fn valid_dns1123_subdomain(String) -> Bool
+
+pub fn validate_k8s_settings(LauncherSettings) -> Result[Unit, String]
+
+pub fn validate_session_id(String) -> Result[Unit, String]
+
+pub fn verify_managed_pod(@json.Json, String, String) -> Result[Unit, String]
+
+pub let workdir_in_container : String
+
+pub async fn write_owner_if_absent(String, String) -> Result[Unit, String]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CommandOutput {
+  exit_code : Int32
+  stdout : String
+  stderr : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ContainerDiagnostic {
+  name : String
+  state : String
+  reason : String?
+  exit_code : Int32?
+  message : String?
+}
+pub fn ContainerDiagnostic::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Env {
+  name : String
+  value : EnvValue
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EnvValue {
+  Literal(String)
+  Inherited
+  Secret(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum GatewayKeySource {
+  Inline(String)
+  Secret(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct InspectInfo {
+  id : String?
+  labels : Map[String, String]
+  running : Bool?
+  exit_code : Int32?
+}
+
+pub(all) struct K8sLauncher {
+  settings : LauncherSettings
+  home : String
+}
+pub async fn K8sLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub async fn K8sLauncher::new(LauncherSettings, String) -> Result[Self, String]
+pub async fn K8sLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
+pub async fn K8sLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
+pub async fn K8sLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LaunchRecord {
+  ts : Int64
+  session : String
+  backend : String
+  task : String
+  containers : Array[String]
+  owner : String?
+  model_endpoint : ModelEndpoint?
+  human_claim : String?
+  stopped_at : Int64?
+  runtime : String?
+}
+pub fn LaunchRecord::to_json(Self) -> @json.Json
+pub fn LaunchRecord::to_json_string(Self) -> String
+
+pub(all) enum Launcher {
+  Noop
+  Local(LocalLauncher)
+  K8s(K8sLauncher)
+}
+pub async fn Launcher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub async fn Launcher::start(Self, SessionSpec) -> Result[SessionHandle, String]
+pub async fn Launcher::status(Self, SessionHandle) -> Result[SessionStatus, String]
+pub async fn Launcher::stop(Self, SessionHandle) -> Result[Unit, String]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LauncherBackend {
+  Disabled
+  Local
+  K8s
+}
+pub fn LauncherBackend::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LauncherSettings {
+  mut backend : LauncherBackend
+  mut profile : RuntimeProfile
+  mut command : String
+  mut image : String
+  mut provider_key_file : String?
+  mut kube_namespace : String?
+  mut key_secret : String?
+  mut image_pull_policy : String
+  mut api_base : String?
+  mut api_style : String?
+  mut cpu_request : String
+  mut cpu_limit : String
+  mut memory_request : String
+  mut memory_limit : String
+  mut skills_config_map : String?
+  mut mcp_config_map : String?
+  mut state_pvc : String?
+  mut audit_pvc : String?
+  mut human_pvc : String?
+  mut user : String
+  mut selinux : SelinuxMode
+  mut pull : PullPolicy
+}
+pub fn LauncherSettings::default() -> Self
+pub fn LauncherSettings::from_env((String) -> String?) -> Result[Self, String]
+pub fn LauncherSettings::from_env_default() -> Result[Self, String]
+pub fn LauncherSettings::new() -> Self
+pub impl Default for LauncherSettings
+
+pub(all) struct LocalLauncher {
+  settings : LauncherSettings
+  home : String
+}
+pub async fn LocalLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub fn LocalLauncher::new(LauncherSettings, String) -> Self
+pub async fn LocalLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
+pub async fn LocalLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
+pub async fn LocalLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ModelEndpoint {
+  api_base : String?
+  api_style : String?
+}
+pub fn ModelEndpoint::to_json(Self) -> @json.Json
+pub fn ModelEndpoint::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PodEventDiagnostic {
+  event_type : String
+  reason : String
+  message : String
+}
+pub fn PodEventDiagnostic::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProbeResult {
+  ok : Bool
+  profile : RuntimeProfile
+  version : String
+  engine_ready : Bool
+  image_present : Bool?
+  message : String
+}
+pub fn ProbeResult::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PullPolicy {
+  IfMissing
+  Always
+  Never
+}
+pub fn PullPolicy::as_str(Self) -> String
+pub fn PullPolicy::from_name(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RuntimeProfile {
+  Podman
+  Docker
+  Kiri
+}
+pub fn RuntimeProfile::as_str(Self) -> String
+pub fn RuntimeProfile::from_name(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SelinuxMode {
+  Auto
+  On
+  Off
+}
+pub fn SelinuxMode::as_str(Self) -> String
+pub fn SelinuxMode::from_name(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SessionDiagnostics {
+  phase : String?
+  exit_code : Int32?
+  containers : Array[ContainerDiagnostic]
+  events : Array[PodEventDiagnostic]
+}
+pub fn SessionDiagnostics::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SessionHandle {
+  session : String
+  backend : String
+  containers : Array[String]
+  runtime : String?
+}
+pub fn SessionHandle::to_json(Self) -> @json.Json
+
+pub(all) struct SessionSpec {
+  mut task : String
+  mut session : String?
+  mut workspace : String?
+  mut model : String?
+  mut max_cost_usd : Double?
+  mut owner : String?
+}
+pub fn SessionSpec::new(String) -> Self
+pub impl Default for SessionSpec
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SessionStatus {
+  Running
+  Exited(Int32)
+  Unknown
+}
+
+#derive(Eq, @debug.Debug)
+type TimedEvent
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,17 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/os_error",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitlang/x/fs",
+}
+
+import {
+  "limes/console/core",
+} for "test"
+
+supported_targets = "native"
+
+warnings = "-reserved_keyword"

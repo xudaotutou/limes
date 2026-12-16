@@ -1,0 +1,341 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/core"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/x/fs",
+}
+
+// Values
+pub const ACTION_LAUNCH : String = "launch"
+
+pub const ACTION_MESSAGE : String = "message"
+
+pub const ACTION_STOP : String = "stop"
+
+pub const AUDIT_FILE_VAR : String = "LIMES_AUDIT_FILE"
+
+pub const CONSOLE_AUDIT_FILE : String = "console-audit.jsonl"
+
+pub const DAY_SECONDS : UInt64 = 86400
+
+pub const DEFAULT_CPU_LIMIT : String = "2"
+
+pub const DEFAULT_CPU_REQUEST : String = "250m"
+
+pub const DEFAULT_KUBECTL_CMD : String = "kubectl"
+
+pub const DEFAULT_LAUNCHER_CMD : String = "podman"
+
+pub const DEFAULT_LAUNCHER_IMAGE : String = "limes:dev"
+
+pub const DEFAULT_LAUNCHER_USER : String = "1000:1000"
+
+pub const DEFAULT_LISTEN : String = "127.0.0.1:18991"
+
+pub const DEFAULT_MEMORY_LIMIT : String = "2Gi"
+
+pub const DEFAULT_MEMORY_REQUEST : String = "256Mi"
+
+pub const DEFAULT_PULL_POLICY : String = "IfNotPresent"
+
+pub const DEFAULT_TOKEN_USER : String = "operator"
+
+pub const DEFAULT_UI_DIST : String = "build/ui"
+
+pub const EPHEMERAL_DIR : String = "ephemeral"
+
+pub const HOME_VAR : String = "LIMES_HOME"
+
+pub const LAUNCHER_API_BASE_VAR : String = "LIMES_LAUNCHER_API_BASE"
+
+pub const LAUNCHER_API_STYLE_VAR : String = "LIMES_LAUNCHER_API_STYLE"
+
+pub const LAUNCHER_AUDIT_PVC_VAR : String = "LIMES_LAUNCHER_AUDIT_PVC"
+
+pub const LAUNCHER_CMD_VAR : String = "LIMES_LAUNCHER_CMD"
+
+pub const LAUNCHER_CPU_LIMIT_VAR : String = "LIMES_LAUNCHER_CPU_LIMIT"
+
+pub const LAUNCHER_CPU_REQUEST_VAR : String = "LIMES_LAUNCHER_CPU_REQUEST"
+
+pub const LAUNCHER_HUMAN_PVC_VAR : String = "LIMES_LAUNCHER_HUMAN_PVC"
+
+pub const LAUNCHER_IMAGE_VAR : String = "LIMES_LAUNCHER_IMAGE"
+
+pub const LAUNCHER_KEY_SECRET_VAR : String = "LIMES_LAUNCHER_KEY_SECRET"
+
+pub const LAUNCHER_MCP_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_MCP_CONFIGMAP"
+
+pub const LAUNCHER_MEMORY_LIMIT_VAR : String = "LIMES_LAUNCHER_MEMORY_LIMIT"
+
+pub const LAUNCHER_MEMORY_REQUEST_VAR : String = "LIMES_LAUNCHER_MEMORY_REQUEST"
+
+pub const LAUNCHER_NAMESPACE_VAR : String = "LIMES_LAUNCHER_NAMESPACE"
+
+pub const LAUNCHER_PULL_POLICY_VAR : String = "LIMES_LAUNCHER_PULL_POLICY"
+
+pub const LAUNCHER_PULL_VAR : String = "LIMES_LAUNCHER_PULL"
+
+pub const LAUNCHER_SELINUX_VAR : String = "LIMES_LAUNCHER_SELINUX"
+
+pub const LAUNCHER_SKILLS_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_SKILLS_CONFIGMAP"
+
+pub const LAUNCHER_STATE_PVC_VAR : String = "LIMES_LAUNCHER_STATE_PVC"
+
+pub const LAUNCHER_USER_VAR : String = "LIMES_LAUNCHER_USER"
+
+pub const LAUNCHER_VAR : String = "LIMES_LAUNCHER"
+
+pub const LISTEN_VAR : String = "LIMES_CONSOLE_LISTEN"
+
+pub const MAX_ID_LEN : Int32 = 128
+
+pub const MAX_SESSIONS_VAR : String = "LIMES_MAX_SESSIONS_PER_OWNER"
+
+pub const MAX_SPEND_VAR : String = "LIMES_MAX_SPEND_USD_PER_OWNER"
+
+pub const MAX_SUBJECT_BYTES : Int32 = 128
+
+pub const PROVIDER_KEY_FILE_VAR : String = "LIMES_PROVIDER_KEY_FILE"
+
+pub const PUBLIC_PATH : String = "/api/health"
+
+pub const RETENTION_DAYS_VAR : String = "LIMES_RETENTION_DAYS"
+
+pub const RETENTION_INTERVAL_SECS : UInt64 = 21600
+
+pub const TOKEN_USER_VAR : String = "LIMES_CONSOLE_TOKEN_USER"
+
+pub const TOKEN_VAR : String = "LIMES_CONSOLE_TOKEN"
+
+pub const UI_DIST_VAR : String = "LIMES_UI_DIST"
+
+pub let api_styles : Array[String]
+
+pub fn append(String, ConsoleAuditEntry) -> Result[Unit, String]
+
+pub fn ascii_lower(String) -> String
+
+pub fn authenticate_request(AuthSettings, String, (String) -> String?) -> Result[Identity?, Unauthorized]
+
+pub fn bearer_token(String?) -> String?
+
+pub fn candidates(String, UInt64, UInt64) -> Array[PruneCandidate]
+
+pub fn constant_time_eq(Bytes, Bytes) -> Bool
+
+pub fn constant_time_eq_str(String, String) -> Bool
+
+pub fn create_dir_all(String) -> Result[Unit, String]
+
+pub fn cutoff_for(UInt64, UInt64) -> UInt64
+
+pub fn debug_quote(String) -> String
+
+pub fn dirname(String) -> String
+
+pub fn hex_lower(Int32) -> String
+
+pub fn host_is_loopback(String) -> Bool
+
+pub fn is_blank(String) -> Bool
+
+pub fn is_public_path(String) -> Bool
+
+pub fn is_shell(String) -> Bool
+
+pub fn join_path(String, String) -> String
+
+pub fn json_escape(String) -> String
+
+pub fn log_report(PruneReport) -> Unit
+
+pub fn lstat_kind(String) -> @fs.FileKind?
+
+pub fn non_empty(String?) -> String?
+
+pub fn now_seconds() -> UInt64
+
+pub fn parse_port(StringView) -> UInt16?
+
+pub fn profile_from_command(String) -> RuntimeProfile
+
+pub fn prune(String, UInt64, UInt64) -> PruneReport
+
+pub fn record(String, String, String, String, Bool) -> Unit
+
+pub fn remove_entry(String) -> Result[Unit, String]
+
+pub async fn run_periodically(String, UInt64) -> Unit
+
+pub fn spend_usd_for_owner(String, String) -> Result[Double, String]
+
+pub fn sum_spend(Iter[String], String) -> Double
+
+pub fn sum_spend_text(String, String) -> Double
+
+pub fn token_identity(AuthSettings, (String) -> String?) -> Result[Identity, Unauthorized]
+
+pub fn trim_whitespace(String) -> String
+
+pub fn utf8_byte_compare(String, String) -> Int32
+
+pub fn utf8_len(String) -> Int32
+
+pub fn validate_session_id(String) -> Result[Unit, InvalidSessionId]
+
+pub fn validate_user_name(String, String) -> Result[Unit, String]
+
+// Errors
+
+// Types and methods
+pub(all) struct AuthSettings {
+  mut token : String
+  mut token_user : String
+}
+pub fn AuthSettings::default() -> Self
+pub fn AuthSettings::to_string(Self) -> String
+pub fn AuthSettings::token_mode(String) -> Self
+pub fn AuthSettings::token_mode_for(String, String) -> Self
+pub impl Default for AuthSettings
+pub impl Show for AuthSettings
+
+pub(all) struct Config {
+  mut home : String
+  mut auth : AuthSettings
+  mut listen : ListenAddr
+  mut ui_dist : String
+  mut launcher : LauncherSettings
+  mut max_sessions_per_owner : UInt64
+  mut max_spend_usd_per_owner : Double
+  mut retention_days : UInt64
+  mut audit_file : String
+}
+pub fn Config::from_env() -> Result[Self, String]
+pub fn Config::from_source((String) -> String?, String?) -> Result[Self, String]
+pub fn Config::to_string(Self) -> String
+pub impl Show for Config
+
+pub(all) struct ConsoleAuditEntry {
+  ts : UInt64
+  user : String
+  action : String
+  session : String
+  ok : Bool
+}
+pub fn ConsoleAuditEntry::to_json_line(Self) -> String
+
+pub(all) struct Identity {
+  user : String
+}
+pub fn Identity::new(String) -> Self
+pub fn Identity::to_string(Self) -> String
+pub impl Show for Identity
+
+pub(all) struct InvalidSessionId {
+  message : String
+}
+pub fn InvalidSessionId::message(Self) -> String
+pub fn InvalidSessionId::to_string(Self) -> String
+pub impl Show for InvalidSessionId
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LauncherBackend {
+  NoLauncher
+  Local
+  K8s
+}
+pub fn LauncherBackend::as_str(Self) -> String
+
+pub(all) struct LauncherSettings {
+  mut backend : LauncherBackend
+  mut profile : RuntimeProfile
+  mut command : String
+  mut image : String
+  mut provider_key_file : String?
+  mut namespace : String?
+  mut key_secret : String?
+  mut image_pull_policy : String
+  mut api_base : String?
+  mut api_style : String?
+  mut cpu_request : String
+  mut cpu_limit : String
+  mut memory_request : String
+  mut memory_limit : String
+  mut skills_config_map : String?
+  mut mcp_config_map : String?
+  mut state_pvc : String?
+  mut audit_pvc : String?
+  mut human_pvc : String?
+  mut user : String
+  mut selinux : SelinuxMode
+  mut pull : PullPolicy
+}
+pub fn LauncherSettings::default() -> Self
+pub impl Default for LauncherSettings
+
+pub(all) struct ListenAddr {
+  host : String
+  port : UInt16
+}
+pub fn ListenAddr::is_loopback(Self) -> Bool
+pub fn ListenAddr::parse(String) -> Result[Self, String]
+pub fn ListenAddr::to_string(Self) -> String
+pub impl Show for ListenAddr
+
+pub(all) struct PruneCandidate {
+  session : String
+  path : String
+  last_modified : UInt64
+  age_days : UInt64
+  bytes : UInt64
+}
+
+pub(all) struct PruneReport {
+  days : UInt64
+  cutoff : UInt64
+  removed : Array[String]
+  mut bytes_freed : UInt64
+  errors : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PullPolicy {
+  IfMissing
+  Always
+  Never
+}
+pub fn PullPolicy::as_str(Self) -> String
+pub fn PullPolicy::from_name(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RuntimeProfile {
+  Podman
+  Docker
+  Kiri
+}
+pub fn RuntimeProfile::as_str(Self) -> String
+pub fn RuntimeProfile::from_name(String) -> Self?
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SelinuxMode {
+  Auto
+  On
+  Off
+}
+pub fn SelinuxMode::as_str(Self) -> String
+pub fn SelinuxMode::from_name(String) -> Self?
+
+pub(all) struct Unauthorized {
+  message : String
+  challenge : Bool
+}
+pub fn Unauthorized::bearer(String) -> Self
+pub fn Unauthorized::plain(String) -> Self
+pub fn Unauthorized::to_string(Self) -> String
+pub impl Show for Unauthorized
+
+// Type aliases
+
+// Traits

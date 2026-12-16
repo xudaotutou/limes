@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "case": "read/sessions_list",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "session list": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "probe",
+            "status": "stopped",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          },
+          {
+            "session": "bench",
+            "status": "done",
+            "turns": 7,
+            "cost_usd": 0.5,
+            "task": "benchmark it",
+            "owner": null
+          },
+          {
+            "session": "partial",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "",
+            "owner": null
+          },
+          {
+            "session": "weird",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "",
+            "owner": null
+          }
+        ]
+      },
+      "session list repeat": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "probe",
+            "status": "stopped",
+            "turns": 3,
+            "cost_usd": 0.25,
+            "task": "tidy the build",
+            "owner": null
+          },
+          {
+            "session": "bench",
+            "status": "done",
+            "turns": 7,
+            "cost_usd": 0.5,
+            "task": "benchmark it",
+            "owner": null
+          },
+          {
+            "session": "partial",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "",
+            "owner": null
+          },
+          {
+            "session": "weird",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "",
+            "owner": null
+          }
+        ]
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/bad-json/meta.json": "this is not json",
+      "sessions/bench/meta.json": {
+        "session": "bench",
+        "task": "benchmark it",
+        "turns": 7,
+        "cost_usd": 0.5,
+        "status": "done",
+        "started": "epoch:100"
+      },
+      "sessions/nameless/meta.json": {
+        "turns": 3
+      },
+      "sessions/partial/meta.json": {
+        "session": "partial"
+      },
+      "sessions/probe/meta.json": {
+        "session": "probe",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/probe/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/probe/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ],
+      "sessions/weird/meta.json": {
+        "session": "weird",
+        "task": 42,
+        "turns": "three",
+        "cost_usd": "free",
+        "status": 7,
+        "started": false
+      }
+    },
+    "tree": [
+      "sessions/",
+      "sessions/bad-json/",
+      "sessions/bad-json/meta.json",
+      "sessions/bench/",
+      "sessions/bench/meta.json",
+      "sessions/nameless/",
+      "sessions/nameless/meta.json",
+      "sessions/not-yet/",
+      "sessions/partial/",
+      "sessions/partial/meta.json",
+      "sessions/probe/",
+      "sessions/probe/log/",
+      "sessions/probe/log/tasks/",
+      "sessions/probe/log/tasks/index.jsonl",
+      "sessions/probe/meta.json",
+      "sessions/probe/transcript.json",
+      "sessions/weird/",
+      "sessions/weird/meta.json"
+    ]
+  }
+}

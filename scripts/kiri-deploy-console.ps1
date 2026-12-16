@@ -10,9 +10,9 @@
 #                -> _build/js/release/build/limes/ui/src/src.js -> build/ui/app.js
 #                (the `just ui` recipe, in PowerShell).
 #   2. image     kiri build limes-console:dev from deploy/container/Containerfile.console-image,
-#                which compiles the static musl console binary *inside* the build: this machine
-#                has no musl-gcc, and the console tree is pure Rust, so building on musl is the
-#                trick (gcc/musl-dev/binutils are for build scripts and LTO, not for a cross cc).
+#                whose builder stage compiles the static MoonBit console *inside* the build:
+#                this machine needs no host musl-gcc; the builder is Debian + gcc -static,
+#                and the Alpine runtime stage only carries the resulting static binary.
 #   3. import    the k3s containerd import, two hops:
 #                  kiri save   -> a tar on a host path
 #                  kiri cp     -> the k3s host's /var/lib/rancher/k3s (a shared volume), then
@@ -187,7 +187,7 @@ if ($doUi) {
 
 # ---- 2. The image ----------------------------------------------------------------------
 if ($doImage) {
-    Step_ "building $Tag (the Containerfile compiles the console binary itself)"
+    Step_ "building $Tag (the Containerfile builds the MoonBit console in its builder stage)"
     # Whenever we are about to bake build/ui into an image, it must be this source tree's
     # output -- including on -Step image, which skips the rebuild above.
     if (-not $doUi) { AssertUiBundle }
@@ -202,10 +202,11 @@ if ($doImage) {
     # Prove what is IN the image, not what we meant to put there: the Containerfile's own guard
     # catches a stub binary, but a stale bundle or a truncated copy would still ship. Compare
     # the image's /ui/app.js with the host file byte for byte, and re-check the binary's
-    # token-refusal message here (the semantic test: a `fn main() {}` stub prints nothing).
+    # token refusal here by running the env-driven serve mode without LIMES_CONSOLE_TOKEN
+    # (the semantic test: a `fn main() {}` stub prints nothing and exits 0).
     Step_ "self-checking image $Tag"
     $hostBytes = (Get-Item (Join-Path $UiDist "app.js")).Length
-    $check = "stat -c %s /ui/app.js; /usr/local/bin/limes-console --help 2>&1 | head -1"
+    $check = "stat -c %s /ui/app.js; env -u LIMES_CONSOLE_TOKEN /usr/local/bin/limes-console serve 2>&1 | head -1"
     $out = @(& kiri run --rm --entrypoint /bin/sh $Tag -c $check 2>&1)
     if ($LASTEXITCODE -ne 0) { Fail "the image self-check did not run:`n$($out -join "`n")" }
     $imageBytes = ($out | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1)

@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "case": "k8s/k8s_human_subpath_failure",
+  "group": "k8s",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "create with blocked human root": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "could not start the session: could not create the human channel directory <HOME>/human/pod-human-fail for LIMES_LAUNCHER_HUMAN_PVC; the session Pod mounts subPath \"pod-human-fail\" from the shared claim and needs that directory to exist: Not a directory (os error 20)"
+        }
+      }
+    },
+    "observations": {
+      "runtime after subpath failure": {
+        "runtime": {
+          "local": {},
+          "kubectl": []
+        }
+      }
+    },
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "pod-human-fail",
+          "ok": false
+        }
+      ],
+      "human": "not a directory"
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "human"
+    ]
+  }
+}

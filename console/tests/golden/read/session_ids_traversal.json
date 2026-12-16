@@ -1,0 +1,310 @@
+{
+  "schema": 1,
+  "case": "read/session_ids_traversal",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "GET /api/sessions/..%2f..%2fetc/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "GET /api/sessions/..%2F..%2Foutside%2Fevil/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "GET /api/sessions/..%2Foutside%2Fevil": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "GET /api/sessions/%2e%2e/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain \"..\" (that would leave the sessions root)"
+        }
+      },
+      "GET /api/sessions/../outside/evil/events": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/sessions/..": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain \"..\" (that would leave the sessions root)"
+        }
+      },
+      "GET /api/sessions//events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not be empty"
+        }
+      },
+      "GET /api/sessions/": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/sessions/demo%2Fevents/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "GET /api/sessions/%00/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain control characters"
+        }
+      },
+      "GET /api/sessions/escape": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"escape\" resolves outside the sessions root"
+        }
+      },
+      "GET /api/sessions/escape/events": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"escape\" resolves outside the sessions root"
+        }
+      },
+      "GET symlinked session detail": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"escape\" resolves outside the sessions root"
+        }
+      },
+      "POST /api/sessions/..%2f..%2fetc/messages": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "POST /api/sessions/..%2f..%2fetc/stop": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "POST /api/sessions/escape/messages": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"escape\" resolves outside the sessions root"
+        }
+      },
+      "POST /api/sessions/escape/stop": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"escape\" resolves outside the sessions root"
+        }
+      },
+      "GET real session still works": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "demo",
+          "task": "tidy the build",
+          "status": "stopped",
+          "turns": 3,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.25,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "outside/evil/meta.json": {
+        "session": "outside-evil",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "outside/evil/transcript.json": [
+        {
+          "role": "assistant",
+          "content": "TOP-SECRET-SENTINEL"
+        }
+      ],
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "outside/",
+      "outside/evil/",
+      "outside/evil/meta.json",
+      "outside/evil/transcript.json",
+      "sessions/",
+      "sessions/demo/",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json",
+      "sessions/escape/"
+    ]
+  }
+}

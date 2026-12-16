@@ -1,0 +1,319 @@
+{
+  "schema": 1,
+  "case": "read/session_detail",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "detail demo": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "demo",
+          "task": "tidy the build",
+          "status": "done",
+          "turns": 5,
+          "in_tokens": 100,
+          "out_tokens": 20,
+          "cached_tokens": 7,
+          "cost_usd": 0.125,
+          "started": "epoch:200",
+          "finished": "epoch:300",
+          "summary": "all clean",
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": "minimal",
+          "component_sha256": "abc123",
+          "subtasks": [
+            {
+              "id": 1,
+              "kind": "shell",
+              "harness": null,
+              "at": "log/tasks/1.log",
+              "state": "done",
+              "output": ""
+            },
+            {
+              "id": 2,
+              "kind": "agent",
+              "harness": null,
+              "at": "agents/agent-2",
+              "state": "cancelled",
+              "output": null
+            }
+          ]
+        }
+      },
+      "detail missing": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no session with id \"nope\""
+        }
+      },
+      "detail stale running": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "stale",
+          "task": "was running",
+          "status": "stopped",
+          "turns": 1,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:300",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail done": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "done",
+          "task": "finished it",
+          "status": "done",
+          "turns": 2,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail bare directory": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "bare",
+          "task": "",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": null,
+          "backend": null,
+          "capabilities": {
+            "send_message": true,
+            "stop_command": false,
+            "stop_session": false
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "sessions/bare/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 5,
+        "in_tokens": 100,
+        "out_tokens": 20,
+        "cached_tokens": 7,
+        "cost_usd": 0.125,
+        "status": "done",
+        "started": "epoch:200",
+        "finished": "epoch:300",
+        "summary": "all clean",
+        "harness": "minimal",
+        "component_sha256": "abc123"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ],
+      "sessions/done/meta.json": {
+        "session": "done",
+        "task": "finished it",
+        "turns": 2,
+        "cost_usd": 0.0,
+        "status": "done",
+        "started": "epoch:200"
+      },
+      "sessions/stale/meta.json": {
+        "session": "stale",
+        "task": "was running",
+        "turns": 1,
+        "cost_usd": 0.0,
+        "status": "running",
+        "started": "epoch:300"
+      },
+      "sessions/stale/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ]
+    },
+    "tree": [
+      "sessions/",
+      "sessions/bare/",
+      "sessions/bare/transcript.json",
+      "sessions/demo/",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json",
+      "sessions/done/",
+      "sessions/done/meta.json",
+      "sessions/stale/",
+      "sessions/stale/meta.json",
+      "sessions/stale/transcript.json"
+    ]
+  }
+}

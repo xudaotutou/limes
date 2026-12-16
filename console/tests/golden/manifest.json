@@ -1,0 +1,319 @@
+{
+  "schema": 1,
+  "description": "Normalized reference transcripts for the Limes console black-box contract. Compare with console/tests/run.sh --golden; launcher runtime-protocol calls are stored in canonical invocation order and are advisory unless --strict-runtime-protocol is given.",
+  "runtime_protocol": "advisory",
+  "cases": [
+    {
+      "case": "read/health_public",
+      "group": "read",
+      "description": "health is public, constant JSON; wrong methods are 405 with Allow",
+      "file": "read/health_public.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/auth_token_required",
+      "group": "read",
+      "description": "every API route but health requires the bearer token; 401 shape",
+      "file": "read/auth_token_required.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/unknown_api_404",
+      "group": "read",
+      "description": "unknown API paths are JSON 404 after auth; auth-before-404",
+      "file": "read/unknown_api_404.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/api_methods_and_edges",
+      "group": "read",
+      "description": "405 Allow headers, HEAD, slash and query edges, /api shell boundary",
+      "file": "read/api_methods_and_edges.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/sessions_list",
+      "group": "read",
+      "description": "the session list: fields, ordering, and non-session directories",
+      "file": "read/sessions_list.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/session_detail",
+      "group": "read",
+      "description": "detail equals meta plus summary, defaults, 404 and stale-running derivation",
+      "file": "read/session_detail.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/session_detail_live_lock",
+      "group": "read",
+      "description": "a held session lock reports running and enables soft stop",
+      "file": "read/session_detail_live_lock.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/session_detail_harness_subtasks",
+      "group": "read",
+      "description": "detail names the harness, component digest and delegated subtasks",
+      "file": "read/session_detail_harness_subtasks.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/sessions_events",
+      "group": "read",
+      "description": "events merge transcript then ledger, page by absolute seq, 400 bad cursor",
+      "file": "read/sessions_events.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/events_rich_timeline",
+      "group": "read",
+      "description": "canonical transcript, exec records, agents, ledger and torn lines",
+      "file": "read/events_rich_timeline.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/sessions_launch_only_list",
+      "group": "read",
+      "description": "launch records merge into the list and detail, ordered by recorded time",
+      "file": "read/sessions_launch_only_list.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/static_ui_built",
+      "group": "read",
+      "description": "the built UI is served publicly with the right headers and MIME types",
+      "file": "read/static_ui_built.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/static_traversal",
+      "group": "read",
+      "description": "static paths and hidden files cannot escape the UI directory",
+      "file": "read/static_traversal.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/static_ui_missing",
+      "group": "read",
+      "description": "a missing UI build answers one line on / and 404 for assets",
+      "file": "read/static_ui_missing.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "read/session_ids_traversal",
+      "group": "read",
+      "description": "malformed and escaping session ids are refused without reading outside",
+      "file": "read/session_ids_traversal.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "write/messages_write",
+      "group": "write",
+      "description": "a message appends one line to human/inbox.jsonl and refuses malformed text",
+      "file": "write/messages_write.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "write/messages_limits",
+      "group": "write",
+      "description": "message text limit is 64 KiB by bytes; oversized or empty bodies are refused",
+      "file": "write/messages_limits.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "write/stop_soft",
+      "group": "write",
+      "description": "stop signals SIGUSR1 to the host in host.pid; missing/malformed/stale is 409",
+      "file": "write/stop_soft.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "retention/retention_disabled",
+      "group": "retention",
+      "description": "retention report and prune with days=0: nothing is a candidate or removed",
+      "file": "retention/retention_disabled.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "retention/retention_enabled",
+      "group": "retention",
+      "description": "retention lists and removes only aged ephemeral copies; sessions, young copies and strays stay",
+      "file": "retention/retention_enabled.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/readonly_501",
+      "group": "launcher",
+      "description": "LIMES_LAUNCHER=none answers 501 to create and delete and executes nothing",
+      "file": "launcher/readonly_501.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_create",
+      "group": "launcher",
+      "description": "local create runs agent then gateway with the provider key isolated, and records the launch",
+      "file": "launcher/local_create.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_create_docker",
+      "group": "launcher",
+      "description": "the local launcher is runtime-agnostic: a fake docker command is driven the same way",
+      "file": "launcher/local_create_docker.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_create_generated_id",
+      "group": "launcher",
+      "description": "omitting session generates a valid id and the launch is recorded and readable",
+      "file": "launcher/local_create_generated_id.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_create_validation",
+      "group": "launcher",
+      "description": "create validates task, session id and model before running anything",
+      "file": "launcher/local_create_validation.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_create_conflicts",
+      "group": "launcher",
+      "description": "an existing CLI, broken or another owner's session id is never adopted or reused",
+      "file": "launcher/local_create_conflicts.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_start_failures",
+      "group": "launcher",
+      "description": "missing/empty key and failing runtime runs return 500, clean up and write no launch record",
+      "file": "launcher/local_start_failures.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_delete",
+      "group": "launcher",
+      "description": "DELETE removes exactly the containers the console started, records the stop, and refuses foreign sessions",
+      "file": "launcher/local_delete.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "launcher/local_status_view",
+      "group": "launcher",
+      "description": "local launch status maps runtime running/exited/unknown to launching/exited/failed/unknown with diagnostics",
+      "file": "launcher/local_status_view.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_create_and_manage",
+      "group": "k8s",
+      "description": "K8s create sends one Pod manifest with the key only in the gateway; human claim messages, stop and delete",
+      "file": "k8s/k8s_create_and_manage.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_human_claim_rules",
+      "group": "k8s",
+      "description": "a Pod's human channel needs a launch claim matching the console's configured claim",
+      "file": "k8s/k8s_human_claim_rules.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_no_human_inline",
+      "group": "k8s",
+      "description": "without a human claim, messaging is refused; the key file is inlined into the gateway env only",
+      "file": "k8s/k8s_no_human_inline.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_key_secret",
+      "group": "k8s",
+      "description": "an existing Secret reference wins over the key file; the key is never read or inlined",
+      "file": "k8s/k8s_key_secret.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_human_subpath_failure",
+      "group": "k8s",
+      "description": "a human claim whose subPath cannot be created fails before kubectl runs and records nothing",
+      "file": "k8s/k8s_human_subpath_failure.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_create_failure",
+      "group": "k8s",
+      "description": "kubectl create failure is a 500 naming the Pod and writes no launch record",
+      "file": "k8s/k8s_create_failure.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_key_file_missing",
+      "group": "k8s",
+      "description": "an inline-key k8s launch fails clearly when the key file is missing",
+      "file": "k8s/k8s_key_file_missing.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "k8s/k8s_diagnostics",
+      "group": "k8s",
+      "description": "Pod phase/container states and bounded recent events become diagnostics; foreign or missing Pods are not trusted",
+      "file": "k8s/k8s_diagnostics.json",
+      "unix_only": true,
+      "expected_divergence": null
+    },
+    {
+      "case": "startup/startup_fail_closed",
+      "group": "startup",
+      "description": "configuration errors fail closed with the variable named, before binding",
+      "file": "startup/startup_fail_closed.json",
+      "unix_only": false,
+      "expected_divergence": null
+    },
+    {
+      "case": "startup/startup_announcement",
+      "group": "startup",
+      "description": "the listening line is flushed to a pipe before shutdown; health is reachable",
+      "file": "startup/startup_announcement.json",
+      "unix_only": false,
+      "expected_divergence": null
+    }
+  ]
+}

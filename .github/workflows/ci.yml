@@ -101,6 +101,15 @@ jobs:
       - name: Run the MoonBit tests
         run: just moon-test
 
+      # The console's outer contract: a real loopback process (fail-closed, port 0, auth,
+      # static/traversal, bounded body, SIGTERM) and the 50-case golden harness generated
+      # from the Rust oracle before it was removed (no oracle binary is needed now).
+      - name: Smoke-test the MoonBit console
+        run: just moon-console-smoke
+
+      - name: Run the console contract suite (golden)
+        run: just moon-console-golden
+
       - name: Run every offline check
         run: just check
 

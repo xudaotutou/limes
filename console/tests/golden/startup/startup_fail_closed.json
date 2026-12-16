@@ -1,0 +1,183 @@
+{
+  "schema": 1,
+  "case": "startup/startup_fail_closed",
+  "group": "startup",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {},
+    "observations": {},
+    "processes": {
+      "startup missing token": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_TOKEN": true,
+          "openssl rand": true,
+          "/api/health": true
+        }
+      },
+      "startup blank token": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_TOKEN": true,
+          "empty": true,
+          "openssl rand": true
+        }
+      },
+      "startup spaces token": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_TOKEN": true,
+          "empty": true
+        }
+      },
+      "startup interior whitespace token": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_TOKEN": true,
+          "whitespace": true
+        }
+      },
+      "startup invalid listen address": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_LISTEN": true,
+          "socket address": true
+        }
+      },
+      "startup invalid token user": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_CONSOLE_TOKEN_USER": true,
+          "control characters": true
+        }
+      },
+      "startup invalid launcher backend": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER": true,
+          "none": true,
+          "local": true,
+          "k8s": true
+        }
+      },
+      "startup local launcher without provider key": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_PROVIDER_KEY_FILE": true,
+          "local": true
+        }
+      },
+      "startup k8s launcher without key source": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_PROVIDER_KEY_FILE": true,
+          "LIMES_LAUNCHER_KEY_SECRET": true,
+          "k8s": true
+        }
+      },
+      "startup k8s launcher without kubectl": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "kubectl": true,
+          "LIMES_LAUNCHER_CMD": true
+        }
+      },
+      "startup k8s invalid pull policy": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER_PULL_POLICY": true,
+          "Always": true,
+          "IfNotPresent": true,
+          "Never": true
+        }
+      },
+      "startup k8s invalid namespace": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER_NAMESPACE": true
+        }
+      },
+      "startup k8s invalid key secret name": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER_KEY_SECRET": true
+        }
+      },
+      "startup k8s invalid skills configmap": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER_SKILLS_CONFIGMAP": true
+        }
+      },
+      "startup invalid API style": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_LAUNCHER_API_STYLE": true,
+          "openai": true,
+          "anthropic": true,
+          "auto": true
+        }
+      },
+      "startup invalid retention days": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_RETENTION_DAYS": true
+        }
+      },
+      "startup negative session quota": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_MAX_SESSIONS_PER_OWNER": true
+        }
+      },
+      "startup non-finite spend quota": {
+        "failed": true,
+        "timed_out": false,
+        "stdout_has_listening": false,
+        "markers": {
+          "LIMES_MAX_SPEND_USD_PER_OWNER": true
+        }
+      }
+    },
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {},
+    "tree": []
+  }
+}

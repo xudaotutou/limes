@@ -1,0 +1,27 @@
+import {
+  "limes/console/core",
+  "limes/console/launcher",
+  "limes/console/session",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/moonback",
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
+} for "wbtest"
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/http",
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/socket",
+  ],
+)

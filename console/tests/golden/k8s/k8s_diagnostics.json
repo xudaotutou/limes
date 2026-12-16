@@ -1,0 +1,626 @@
+{
+  "schema": 1,
+  "case": "k8s/k8s_diagnostics",
+  "group": "k8s",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "detail failing pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "pod-fail",
+          "task": "failing pod",
+          "status": "failed",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": [],
+          "diagnostics": {
+            "phase": "Failed",
+            "exit_code": null,
+            "containers": [
+              {
+                "name": "agent",
+                "state": "terminated",
+                "reason": "Error",
+                "exit_code": 2,
+                "message": "agent crashed\nsecond line"
+              },
+              {
+                "name": "gateway",
+                "state": "waiting",
+                "reason": "CrashLoopBackOff",
+                "exit_code": null,
+                "message": "back-off restarting failed container"
+              }
+            ],
+            "events": [
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-03"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-04"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-05"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-06"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-07"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-08"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-09"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-10"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-11"
+              },
+              {
+                "type": "Warning",
+                "reason": "BackOff",
+                "message": "event-12"
+              }
+            ]
+          }
+        }
+      },
+      "list failing pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "pod-foreign",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "foreign pod",
+            "owner": "operator"
+          },
+          {
+            "session": "pod-fail",
+            "status": "failed",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "failing pod",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail foreign pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "pod-fail",
+          "task": "failing pod",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "list foreign pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "pod-foreign",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "foreign pod",
+            "owner": "operator"
+          },
+          {
+            "session": "pod-fail",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "failing pod",
+            "owner": "operator"
+          }
+        ]
+      },
+      "detail kubectl forbidden": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "pod-fail",
+          "task": "failing pod",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail missing pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "pod-fail",
+          "task": "failing pod",
+          "status": "unknown",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "detail pending pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "pod-fail",
+          "task": "failing pod",
+          "status": "launching",
+          "turns": 0,
+          "in_tokens": 0,
+          "out_tokens": 0,
+          "cached_tokens": 0,
+          "cost_usd": 0.0,
+          "started": "epoch:200",
+          "finished": null,
+          "summary": null,
+          "running": false,
+          "owner": "operator",
+          "backend": "k8s",
+          "capabilities": {
+            "send_message": false,
+            "stop_command": false,
+            "stop_session": true
+          },
+          "harness": null,
+          "component_sha256": null,
+          "subtasks": []
+        }
+      },
+      "list pending pod": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": [
+          {
+            "session": "pod-foreign",
+            "status": "unknown",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "foreign pod",
+            "owner": "operator"
+          },
+          {
+            "session": "pod-fail",
+            "status": "launching",
+            "turns": 0,
+            "cost_usd": 0.0,
+            "task": "failing pod",
+            "owner": "operator"
+          }
+        ]
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": [
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "events",
+            "--field-selector=involvedObject.kind=Pod,involvedObject.name=limes-pod-fail",
+            "--request-timeout=5s",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "events",
+            "--field-selector=involvedObject.kind=Pod,involvedObject.name=limes-pod-fail",
+            "--request-timeout=5s",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-fail",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        },
+        {
+          "args": [
+            "--namespace",
+            "limes",
+            "get",
+            "pod",
+            "limes-pod-foreign",
+            "-o",
+            "json"
+          ],
+          "key_in_env": false,
+          "stdin": ""
+        }
+      ]
+    },
+    "files": {
+      "launches.jsonl": [
+        {
+          "ts": "<TS>",
+          "session": "pod-fail",
+          "backend": "k8s",
+          "task": "failing pod",
+          "containers": [
+            "limes-pod-fail"
+          ],
+          "owner": "operator"
+        },
+        {
+          "ts": "<TS>",
+          "session": "pod-foreign",
+          "backend": "k8s",
+          "task": "foreign pod",
+          "containers": [
+            "limes-pod-foreign"
+          ],
+          "owner": "operator"
+        }
+      ]
+    },
+    "tree": [
+      "launches.jsonl"
+    ]
+  }
+}

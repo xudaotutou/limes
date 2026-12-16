@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "case": "launcher/readonly_501",
+  "group": "launcher",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "create read-only": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      },
+      "create read-only invalid body": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      },
+      "create read-only blank task": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      },
+      "delete read-only unknown": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      },
+      "delete read-only existing": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      },
+      "delete read-only traversal": {
+        "status": 501,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "this deployment does not start sessions: LIMES_LAUNCHER=none is the read-only default. Restart the console with LIMES_LAUNCHER=local (and a container runtime it may call) or LIMES_LAUNCHER=k8s (and a kubectl it may call) to enable starting sessions. Everything else on this API keeps working."
+        }
+      }
+    },
+    "observations": {
+      "fake_runtime_installed": true
+    },
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "sessions/cli-session/meta.json": {
+        "session": "cli-session",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/cli-session/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/cli-session/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "provider.key",
+      "sessions/",
+      "sessions/cli-session/",
+      "sessions/cli-session/log/",
+      "sessions/cli-session/log/tasks/",
+      "sessions/cli-session/log/tasks/index.jsonl",
+      "sessions/cli-session/meta.json",
+      "sessions/cli-session/transcript.json"
+    ]
+  }
+}

@@ -6,6 +6,25 @@ Update (same day): the TUI named in the context has since been removed. `orbitd 
 `orbitd say` and `orbitd stop` are the terminal door, so the console is the only full-screen
 UI and the terminal view lives in the one binary rather than a second application.
 
+Update (2026-12-16): the console implementation is being rewritten in MoonBit on
+MoonBack; the Rust service in this ADR is the behaviour oracle during the port and is
+removed at cutover. The control-plane boundary, trust direction, public shell and
+no-provider-key rule in this ADR are unchanged. See
+[ADR 0010](0010-moonbit-console.md).
+
+Update (2026-12-16, cutover): the cutover landed — the Rust console is deleted and the
+MoonBit console in `console/` is the console. The black-box contract now runs in golden mode
+against `console/tests/golden/`. The boundary, trust direction, public shell and
+no-provider-key rule are unchanged.
+
+Update (2026-12-16, single-operator): the multi-user layer (trusted-header and HS256-JWT
+identity modes, proxy secret, owner-based visibility, and administrator-only endpoints) was
+removed. The console authenticates every `/api/*` request with one shared bearer token
+(`LIMES_CONSOLE_TOKEN`); `LIMES_CONSOLE_TOKEN_USER` (default `operator`) is an attribution
+label for owner and audit fields. The bearer-token bootstrap, public shell, 401-before-404,
+trust direction and no-provider-key rule in this ADR are unchanged; the SSO-proxy sentence in
+"The browser bootstrap" is superseded. See [ADR 0011](0011-single-operator-console.md).
+
 ## Context
 
 A person who is not an operator cannot use Limes today. Everything is a shell command,

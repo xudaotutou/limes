@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "case": "read/static_ui_missing",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "GET / no UI": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist — run `just ui` to build it; the JSON API is at /api/*.\n"
+      },
+      "GET / no UI with token": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist — run `just ui` to build it; the JSON API is at /api/*.\n"
+      },
+      "GET /app.js no UI": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist\n"
+      },
+      "GET /app.js no UI no token": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist\n"
+      },
+      "GET /api/sessions no token no UI": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "GET /API/sessions no UI": {
+        "status": 404,
+        "headers": {
+          "content-type": "text/plain; charset=utf-8"
+        },
+        "body": "limes console: no UI build at <HOME>/ui-dist\n"
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {},
+    "tree": []
+  }
+}

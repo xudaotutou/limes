@@ -886,7 +886,7 @@ pub(crate) fn write_agent_meta(dir: &Path, meta: &crate::sessions::Meta) {
 ///
 /// `sessions::Meta::load` takes a *session id* and joins it onto the sessions root, which only
 /// names the same directory when the argument is absolute. With a relative `LIMES_HOME` (the
-/// default `./.limes`) a record's path is relative, so loading it by id would miss the file
+/// default `~/.limes`) a record's path is relative, so loading it by id would miss the file
 /// that is right there and the caller would create a blank record over a real one.
 pub(crate) fn meta_at(dir: &Path) -> Option<crate::sessions::Meta> {
     let absolute = if dir.is_absolute() {

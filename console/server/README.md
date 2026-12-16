@@ -1,0 +1,153 @@
+# console/server — the MoonBack adapter
+
+The only package in the rewritten console that imports MoonBack. Every other console package
+(`console/core`, `console/session`, `console/launcher`) is HTTP-free, so the web framework
+is isolated to this boundary and could be replaced without touching the control plane's rules.
+
+The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
+`auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
+loopback, and the golden contract harness in `console/tests/` is the ongoing parity gate.
+
+## Public API
+
+```moonbit
+pub async fn build_app_with_config(config : @core.Config, launcher : @launcher.Launcher) -> @moonback.App
+pub fn launcher_settings_from(config : @core.Config) -> @launcher.LauncherSettings
+pub async fn build_app(token : String, ui_dist : String) -> @moonback.App   // Phase 0 shim
+pub async fn listen(host : String, port : UInt16) -> @http.Server
+pub let max_body_bytes : Int32 = 65536
+```
+
+`build_app_with_config` is the production constructor: `console/src/main.mbt` parses
+`@core.Config::from_env()`, builds the launcher with
+`@launcher.launcher_from_config(@server.launcher_settings_from(config), config.home)` (which
+performs the Kubernetes `kubectl` startup check), and passes both in. `build_app` is the
+temporary Phase 0 shim used while `console/src` was still token-only: it reads the rest of the
+configuration from the environment and keeps `POST /api/echo` for the old smoke test; the
+production app does **not** expose `/api/echo`.
+
+`launcher_settings_from` maps `@core.LauncherSettings` onto `@launcher.LauncherSettings`
+field by field: `NoLauncher` → `Disabled`, `profile`, `command`, `image`,
+`provider_key_file`, `namespace` → `kube_namespace`, `key_secret`, `image_pull_policy`,
+`api_base`, `api_style`, `cpu_*`, `memory_*`, `skills_config_map`, `mcp_config_map`,
+`state_pvc`, `audit_pvc`, `human_pvc`, `user`, `selinux`, `pull`.
+
+## Authentication and owner attribution
+
+The console is single-operator. Every `/api/*` request except the public `/api/health` probe
+must carry the one shared bearer token (`LIMES_CONSOLE_TOKEN`); `LIMES_CONSOLE_TOKEN_USER`
+(default `operator`) labels the holder on owner fields and audit rows. There are no other
+authentication modes, no administrator role, and no administrator-only endpoints:
+`GET /api/retention` and `POST /api/retention/prune` are available to the token holder.
+
+Owner fields (launch records, session list and detail) and the owner file are attribution, not
+access control. Every session under the console's home and every launch-only record is visible
+to the token holder, including ownerless sessions started by the CLI; write endpoints keep
+their existing launcher and session rules. `LIMES_MAX_SESSIONS_PER_OWNER` and
+`LIMES_MAX_SPEND_USD_PER_OWNER` count only sessions and ledger lines attributed to the token
+holder's user name. A create naming an existing launch record, a session `meta.json` or an
+owner file is a 409; the same 409 is returned whatever the recorded owner or absence of one.
+
+## One dispatcher, not MoonBack's router
+
+MoonBack's router normalizes repeated and trailing slashes and has no per-route `Allow`; axum
+(matchit) matches paths exactly and answers 405 with an `Allow` header. To match the oracle, the
+app registers one app-level middleware that:
+
+1. matches the **raw** `req.path` exactly (see `routes.mbt`): `/api/health`, `/api/sessions`,
+   `/api/sessions/{id}`, `/api/sessions/{id}/{events,messages,stop}`, `/api/retention`,
+   `/api/retention/prune`; everything else is the static catch-all `/{*path}` (GET/HEAD only);
+2. authenticates `/api/*` **before** method matching and before 404, using
+   `@core.authenticate_request` on the raw path (`/api/health` and every path outside `/api/`
+   are public; `/api/health/`, `/api`, `/api%2fnope` follow the oracle's exact rules). A
+   wrong-method request that also fails auth is a 401 carrying the route's `Allow` header, as
+   axum's MethodRouter does;
+3. answers 405 (empty body + `Allow` in axum order: `GET,HEAD`, `GET,HEAD,POST`,
+   `GET,HEAD,DELETE`, `POST`) for a known route with a wrong method, and 405 `GET,HEAD` for any
+   non-GET/HEAD request that falls to the static catch-all;
+4. percent-decodes `{id}` after matching (invalid UTF-8 is the plain 400 `Invalid URL: Invalid
+   UTF-8 in \`id\``), then dispatches to the handlers or the static server.
+
+Token authentication, owner attribution, quotas, audit, retention and the JSON shapes live
+in `api_util.mbt` / `handlers.mbt` and call `console/core`, `console/session` and
+`console/launcher`; this package owns no rule of its own beyond HTTP framing and the route
+table.
+
+## Routes
+
+| method(s) | path | behaviour |
+|---|---|---|
+| GET, HEAD | `/api/health` | public `{"ok":true}` |
+| GET | `/api/sessions` | all sessions + launch-only rows, newest first |
+| POST | `/api/sessions` | start via launcher; 201 handle; 501 when no launcher; 400/413/403/409/500 |
+| GET | `/api/sessions/{id}` | meta + summary + owner/backend/capabilities + subtasks (+ endpoint/diagnostics) |
+| DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
+| GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
+| POST | `/api/sessions/{id}/messages` | validate one-line text, append to the human inbox, audit |
+| POST | `/api/sessions/{id}/stop` | SIGUSR1 via `@session.Session::request_stop`; 409 when no live host; 501 for k8s |
+| GET | `/api/retention` | retention report (any token holder) |
+| POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
+| GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
+
+There are no stubbed routes. `POST /api/echo` exists only in the `build_app` shim.
+
+### Static UI (`static.mbt`)
+
+The catch-all decodes the path, turns anything under `/api` into a JSON 404, answers a missing
+UI root with the one-line note on `/` (200) and a 404 note elsewhere, rejects dot/hidden/empty
+segments with the Rust 400 text, canonicalizes the candidate and requires it to remain a regular
+file under the root (so a symlink cannot escape), and serves files with
+`Content-Type` (the small `assets.rs` MIME table), `X-Content-Type-Options: nosniff`,
+`Cache-Control: no-cache` and `Content-Length`. HEAD returns the headers and no body.
+
+## Request bodies
+
+`POST /api/sessions` and `POST /api/sessions/{id}/messages` read the body through
+`RequestBody::reader(no_buffer=true)` with a **2 MiB raw bound** (axum's default
+`DefaultBodyLimit`), so the JSON envelope around a 64 KiB text/task fits; exceeding it is the
+same 400 extractor refusal Rust gives (`Failed to buffer the request body: length limit
+exceeded`). The **64 KiB field limits** are then applied to `text` and `task` in UTF-8 bytes
+after parsing and answer 413 `text/task must be at most 65536 bytes`; `model` is capped at 512
+bytes and `message` validation checks blank/newline before length, as in Rust. Content-Type is
+checked first (`application/json` or `application/*+json`) because axum's Json extractor does;
+then JSON syntax, then the handler's own validation order (messages validate the body before
+checking the session; create checks the no-launcher 501 before reading a body; invalid ids are
+rejected before the body).
+
+## Tests
+
+`moon test --target native console/server` — 23 tests:
+
+- `adapter_wbtest.mbt`: pure helpers (path safety, MIME table, `since` parsing, route table,
+  percent decoding, message formatting) and real-TCP loopback tests for health/HEAD, auth
+  before 404 and before 405, `Allow` headers, static files/traversal/symlink escape, missing UI,
+  the 64 KiB body limit, and raw invalid-UTF-8 paths. Requests are hand-written HTTP over a
+  socket so attacker paths reach the server byte-for-byte (a high-level client normalizes
+  `..` and `%2f`).
+- `api_wbtest.mbt`: sessions list/detail/events/messages/stop with a fixture home; one
+  token seeing every session and launch-only record (owner fields exposed, ownerless CLI
+  sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit
+  and 409 conflict rules through a local launcher with a fake `podman` script; Kubernetes
+  human-claim message rules; spend quota 403 with owner-attributed ledger lines; failed-start
+  audit. A compatibility script for the fake runtime lives in `install_fake_podman`.
+
+Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
+contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
+only the serde rejection detail normalised) and files, and no longer include a multi-user
+group.
+
+## Known gaps / intentional differences
+
+- **Rejection prose.** Error shapes, statuses and the deterministic handler prefixes match
+  Rust, but the parenthesised serde/JSON-parser detail (line/column, "invalid type: integer
+  `123`") comes from MoonBit's JSON parser and differs from serde's wording. The black-box
+  contract harness normalises only that parenthesised detail (`<REJECTION_DETAIL>`) and keeps
+  the prefix, status and `{"error": ...}` shape strict.
+- **Launcher additions.** The 201 body is emitted as Rust's `{session, backend, containers}`;
+  the launcher's additive `runtime` is stripped there. `launches.jsonl` written by
+  `console/launcher` still carries `runtime` (launcher-owned; not this package).
+- **Single-token authentication.** `@core.authenticate_request` implements the shared
+  bearer token only; the server tests exercise the token path and core's tests cover the
+  token rules.
+- **Soft-stop success path** (SIGUSR1 delivery) is the session package's contract; the server
+  tests cover the 409 refusal paths and the handler wiring.

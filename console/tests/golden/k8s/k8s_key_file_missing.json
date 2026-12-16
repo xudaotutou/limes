@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "case": "k8s/k8s_key_file_missing",
+  "group": "k8s",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "create with missing key file": {
+        "status": 500,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "could not start the session: could not read the provider key file <HOME>/provider.key (set LIMES_PROVIDER_KEY_FILE): No such file or directory (os error 2)"
+        }
+      }
+    },
+    "observations": {
+      "runtime after missing key": {
+        "runtime": {
+          "local": {},
+          "kubectl": []
+        }
+      }
+    },
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "pod-key-fail",
+          "ok": false
+        }
+      ]
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "human/",
+      "human/pod-key-fail/"
+    ]
+  }
+}

@@ -1,0 +1,586 @@
+{
+  "schema": 1,
+  "case": "launcher/local_create_validation",
+  "group": "launcher",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "invalid create not json": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "invalid create array body": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "invalid create missing task": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "invalid create empty task": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "task must not be empty"
+        }
+      },
+      "invalid create blank task": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "task must not be empty"
+        }
+      },
+      "invalid create task too long": {
+        "status": 413,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "task must be at most 65536 bytes"
+        }
+      },
+      "invalid create session traversal": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"../escape\" is invalid: a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "invalid create session slash": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"a/b\" is invalid: a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "invalid create session backslash": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"a\\\\b\" is invalid: a session id must not contain a path separator (after decoding)"
+        }
+      },
+      "invalid create session dot": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \".hidden\" is invalid: a session id must not start with a dot (that names a hidden file)"
+        }
+      },
+      "invalid create session dotdot": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"..\" is invalid: a session id must not contain \"..\" (that would leave the sessions root)"
+        }
+      },
+      "invalid create session too long": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session id \"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\" is invalid: a session id must be at most 128 bytes"
+        }
+      },
+      "invalid create model blank": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "model must not be blank when present"
+        }
+      },
+      "invalid create model too long": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "model must be at most 512 bytes"
+        }
+      },
+      "invalid create model control": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "model must not contain control characters"
+        }
+      },
+      "invalid create task wrong type": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "invalid create session wrong type": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "valid 128-byte id": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "backend": "local",
+          "containers": [
+            "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+            "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway"
+          ]
+        }
+      },
+      "valid with model and extra field": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "valid-extra",
+          "backend": "local",
+          "containers": [
+            "limes-valid-extra",
+            "limes-valid-extra-gateway"
+          ]
+        }
+      }
+    },
+    "observations": {
+      "runtime after valid creates": {
+        "runtime": {
+          "local": {
+            "podman": [
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "-v",
+                  "<HOME>/workspaces/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/work:ro,z",
+                  "-v",
+                  "<HOME>:/state:ro,z",
+                  "-v",
+                  "<HOME>/sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
+                  "-v",
+                  "<HOME>/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
+                  "-v",
+                  "<HOME>/human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/human:ro,z",
+                  "-e",
+                  "LIMES_LLM_PROXY=1",
+                  "-e",
+                  "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+                  "-e",
+                  "LIMES_HOME=/state",
+                  "-e",
+                  "LIMES_WORKDIR=/work",
+                  "-e",
+                  "LIMES_EPHEMERAL=1",
+                  "-e",
+                  "LIMES_HUMAN_DIR=/human",
+                  "limes:test",
+                  "run",
+                  "--session",
+                  "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "long id task"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "--network=container:limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "-e",
+                  "LIMES_API_KEY",
+                  "-e",
+                  "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=operator",
+                  "--entrypoint",
+                  "/usr/local/bin/limes-llm-gateway",
+                  "limes:test"
+                ],
+                "key_in_env": true
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-valid-extra",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "-v",
+                  "<HOME>/workspaces/valid-extra:/work:ro,z",
+                  "-v",
+                  "<HOME>:/state:ro,z",
+                  "-v",
+                  "<HOME>/sessions/valid-extra:/state/sessions/valid-extra:z",
+                  "-v",
+                  "<HOME>/ephemeral/valid-extra:/state/ephemeral/valid-extra:z",
+                  "-v",
+                  "<HOME>/human/valid-extra:/human:ro,z",
+                  "-e",
+                  "LIMES_LLM_PROXY=1",
+                  "-e",
+                  "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+                  "-e",
+                  "LIMES_HOME=/state",
+                  "-e",
+                  "LIMES_WORKDIR=/work",
+                  "-e",
+                  "LIMES_EPHEMERAL=1",
+                  "-e",
+                  "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MODEL=test-model",
+                  "limes:test",
+                  "run",
+                  "--session",
+                  "valid-extra",
+                  "tidy the build"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-valid-extra-gateway",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "--network=container:limes-valid-extra",
+                  "-e",
+                  "LIMES_API_KEY",
+                  "-e",
+                  "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=operator",
+                  "--entrypoint",
+                  "/usr/local/bin/limes-llm-gateway",
+                  "limes:test"
+                ],
+                "key_in_env": true
+              }
+            ]
+          },
+          "kubectl": []
+        }
+      }
+    },
+    "processes": {},
+    "runtime": {
+      "local": {
+        "podman": [
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "-v",
+              "<HOME>/workspaces/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/work:ro,z",
+              "-v",
+              "<HOME>:/state:ro,z",
+              "-v",
+              "<HOME>/sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
+              "-v",
+              "<HOME>/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
+              "-v",
+              "<HOME>/human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/human:ro,z",
+              "-e",
+              "LIMES_LLM_PROXY=1",
+              "-e",
+              "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+              "-e",
+              "LIMES_HOME=/state",
+              "-e",
+              "LIMES_WORKDIR=/work",
+              "-e",
+              "LIMES_EPHEMERAL=1",
+              "-e",
+              "LIMES_HUMAN_DIR=/human",
+              "limes:test",
+              "run",
+              "--session",
+              "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+              "long id task"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "--network=container:limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+              "-e",
+              "LIMES_API_KEY",
+              "-e",
+              "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+              "-e",
+              "LIMES_LEDGER_OWNER=operator",
+              "--entrypoint",
+              "/usr/local/bin/limes-llm-gateway",
+              "limes:test"
+            ],
+            "key_in_env": true
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-valid-extra",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "-v",
+              "<HOME>/workspaces/valid-extra:/work:ro,z",
+              "-v",
+              "<HOME>:/state:ro,z",
+              "-v",
+              "<HOME>/sessions/valid-extra:/state/sessions/valid-extra:z",
+              "-v",
+              "<HOME>/ephemeral/valid-extra:/state/ephemeral/valid-extra:z",
+              "-v",
+              "<HOME>/human/valid-extra:/human:ro,z",
+              "-e",
+              "LIMES_LLM_PROXY=1",
+              "-e",
+              "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+              "-e",
+              "LIMES_HOME=/state",
+              "-e",
+              "LIMES_WORKDIR=/work",
+              "-e",
+              "LIMES_EPHEMERAL=1",
+              "-e",
+              "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MODEL=test-model",
+              "limes:test",
+              "run",
+              "--session",
+              "valid-extra",
+              "tidy the build"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-valid-extra-gateway",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "--network=container:limes-valid-extra",
+              "-e",
+              "LIMES_API_KEY",
+              "-e",
+              "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+              "-e",
+              "LIMES_LEDGER_OWNER=operator",
+              "--entrypoint",
+              "/usr/local/bin/limes-llm-gateway",
+              "limes:test"
+            ],
+            "key_in_env": true
+          }
+        ]
+      },
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "valid-extra",
+          "ok": true
+        }
+      ],
+      "launches.jsonl": [
+        {
+          "ts": "<TS>",
+          "session": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "backend": "local",
+          "task": "long id task",
+          "containers": [
+            "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+            "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway"
+          ],
+          "owner": "operator",
+          "model_endpoint": {
+            "api_base": null,
+            "api_style": null
+          }
+        },
+        {
+          "ts": "<TS>",
+          "session": "valid-extra",
+          "backend": "local",
+          "task": "tidy the build",
+          "containers": [
+            "limes-valid-extra",
+            "limes-valid-extra-gateway"
+          ],
+          "owner": "operator",
+          "model_endpoint": {
+            "api_base": null,
+            "api_style": null
+          }
+        }
+      ],
+      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/owner": "operator\n",
+      "sessions/valid-extra/owner": "operator\n"
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "ephemeral/",
+      "ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
+      "ephemeral/valid-extra/",
+      "human/",
+      "human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
+      "human/valid-extra/",
+      "launches.jsonl",
+      "provider.key",
+      "sessions/",
+      "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
+      "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/owner",
+      "sessions/valid-extra/",
+      "sessions/valid-extra/owner",
+      "workspaces/",
+      "workspaces/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
+      "workspaces/valid-extra/"
+    ]
+  }
+}

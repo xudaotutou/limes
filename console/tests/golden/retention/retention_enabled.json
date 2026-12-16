@@ -1,0 +1,277 @@
+{
+  "schema": 1,
+  "case": "retention/retention_enabled",
+  "group": "retention",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "retention report initially empty": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "candidates": [],
+          "cutoff": "<CUTOFF>",
+          "days": 30,
+          "enabled": true,
+          "root": "<HOME>/ephemeral"
+        }
+      },
+      "retention report": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "candidates": [
+            {
+              "age_days": "<AGE_DAYS>",
+              "bytes": 0,
+              "last_modified": 1700000000,
+              "path": "ephemeral/old-empty",
+              "session": "old-empty"
+            },
+            {
+              "age_days": "<AGE_DAYS>",
+              "bytes": 0,
+              "last_modified": 1700000000,
+              "path": "ephemeral/old-link",
+              "session": "old-link"
+            },
+            {
+              "age_days": "<AGE_DAYS>",
+              "bytes": 4,
+              "last_modified": 1700000000,
+              "path": "ephemeral/old-run",
+              "session": "old-run"
+            }
+          ],
+          "cutoff": "<CUTOFF>",
+          "days": 30,
+          "enabled": true,
+          "root": "<HOME>/ephemeral"
+        }
+      },
+      "retention prune": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "bytes_freed": 4,
+          "cutoff": "<CUTOFF>",
+          "days": 30,
+          "errors": [],
+          "removed": [
+            "old-empty",
+            "old-link",
+            "old-run"
+          ]
+        }
+      },
+      "retention report after prune": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "candidates": [],
+          "cutoff": "<CUTOFF>",
+          "days": 30,
+          "enabled": true,
+          "root": "<HOME>/ephemeral"
+        }
+      },
+      "retention prune again": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "bytes_freed": 0,
+          "cutoff": "<CUTOFF>",
+          "days": 30,
+          "errors": [],
+          "removed": []
+        }
+      }
+    },
+    "observations": {
+      "ephemeral_before_prune": [
+        ".hidden",
+        "old-empty",
+        "old-link",
+        "old-run",
+        "stray.txt",
+        "young-run"
+      ],
+      "ephemeral_after_prune": [
+        ".hidden",
+        "stray.txt",
+        "young-run"
+      ]
+    },
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "ephemeral/stray.txt": "stray",
+      "ephemeral/.hidden/work/seed.txt": "hidden",
+      "ephemeral/young-run/work/seed.txt": "copy",
+      "sessions/kept-session/meta.json": {
+        "session": "kept-session",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/kept-session/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/kept-session/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ],
+      "sessions/old-run/meta.json": {
+        "session": "old-run",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/old-run/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/old-run/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "ephemeral/",
+      "ephemeral/.hidden/",
+      "ephemeral/.hidden/work/",
+      "ephemeral/.hidden/work/seed.txt",
+      "ephemeral/stray.txt",
+      "ephemeral/young-run/",
+      "ephemeral/young-run/work/",
+      "ephemeral/young-run/work/seed.txt",
+      "sessions/",
+      "sessions/kept-session/",
+      "sessions/kept-session/log/",
+      "sessions/kept-session/log/tasks/",
+      "sessions/kept-session/log/tasks/index.jsonl",
+      "sessions/kept-session/meta.json",
+      "sessions/kept-session/transcript.json",
+      "sessions/old-run/",
+      "sessions/old-run/log/",
+      "sessions/old-run/log/tasks/",
+      "sessions/old-run/log/tasks/index.jsonl",
+      "sessions/old-run/meta.json",
+      "sessions/old-run/transcript.json"
+    ]
+  }
+}

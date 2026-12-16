@@ -20,7 +20,10 @@ INTERFACES := \
   "kernel/harnesses/verify/pkg.generated.mbti " + \
   "kernel/harnesses/research/pkg.generated.mbti " + \
   "kernel/harnesses/code-moonbit/pkg.generated.mbti " + \
-  "gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti"
+  "gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti " + \
+  "console/src/pkg.generated.mbti console/server/pkg.generated.mbti " + \
+  "console/core/pkg.generated.mbti console/launcher/pkg.generated.mbti " + \
+  "console/session/pkg.generated.mbti"
 DIST := BUILD + "/components"
 FIXTURES := BUILD + "/fixtures"
 CORE := DIST + "/limes-kernel.core.wasm"
@@ -54,7 +57,7 @@ RESEARCH_WASM := "_build/wasm/release/build/limes/kernel/gen-agent-research/gen-
 MOONBIT_CODE_CORE := DIST + "/limes-harness-code-moonbit.core.wasm"
 MOONBIT_CODE_COMPONENT := DIST + "/limes-harness-code-moonbit.component.wasm"
 MOONBIT_CODE_WASM := "_build/wasm/release/build/limes/kernel/gen-agent-code-moonbit/gen-agent-code-moonbit.wasm"
-# The five Rust crates live under `crates/` and share one Cargo workspace, so every cargo
+# The four Rust crates live under `crates/` and share one Cargo workspace, so every cargo
 # command below runs from the repository root and writes to the root `target/`:
 # `target/release/<binary>` locally, `target/<triple>/release/<binary>` for a cross build.
 
@@ -126,11 +129,12 @@ bindings:
     sh scripts/gen-abi-shim.sh
     git checkout -- kernel/async-core/moon.pkg
 
-# The MoonBit side is three modules, each choosing its own backend in `moon.mod` through
-# `preferred_target`: the kernel workspace (wasm component), `ui/` (js) and `gateway/`
-# (native). A `moon` command therefore takes no `--target` flag; `moon.work` names all
-# three, so every command below runs from the repository root and builds into one `_build/`.
-# The type check runs with `--deny-warn` for all three sets. Two warning classes are silenced
+# The MoonBit side is four modules, each choosing its own backend in `moon.mod` through
+# `preferred_target`: the kernel workspace (wasm component), `ui/` (js), `gateway/` (native)
+# and `console/` (native). A `moon` command therefore takes no `--target` flag; `moon.work`
+# names all four, so every command below runs from the repository root and builds into one
+# `_build/`.
+# The type check runs with `--deny-warn` for all four sets. Two warning classes are silenced
 # where they come from code we do not own: the vendored async-core package silences the
 # `deprecated` class in its own moon.pkg (core 1.0 renamed Set::add/@ref.new; the aliases
 # still compile), and the generated FFI packages silence `unused_async` through
@@ -153,27 +157,27 @@ moon-test:
 # format first-party MoonBit sources
 moon-fmt:
     {{MOON}} fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src
+        gateway/src ui/src console/src console/server console/core console/launcher console/session
 
 # check MoonBit formatting
 moon-fmt-check:
     status=0; \
     {{MOON}} fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src || status=1; \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session || status=1; \
     exit $status
 
-# The public interface of each module as `pkg.generated.mbti`, on its own backend. The six
+# The public interface of each module as `pkg.generated.mbti`, on its own backend. The fifteen
 # first-party files are tracked: `moon-info-check` (in `check`) fails when the checked-in
 # interface no longer matches the sources, so an API change is reviewed instead of slipping in.
 # After an intentional API change: `just moon-info-update`, then commit the .mbti files.
 # regenerate tracked pkg.generated.mbti interfaces
 moon-info:
     {{MOON}} info kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src
+        gateway/src ui/src console/src console/server console/core console/launcher console/session
 
 # regenerate and stage the .mbti interfaces
 moon-info-update: moon-info
-    git add -- {{INTERFACES}}
+    git add -f -- {{INTERFACES}}
 
 # fail when tracked .mbti interfaces drift
 moon-info-check:
@@ -227,7 +231,6 @@ check: kernel gateway audit mcp
     # by hand before, which is the same as not having them.
     @cargo test --release --lib --quiet -p limes
     @just session-test
-    @just console-test
     @sh tests/workspace_tests.sh
     @sh tests/isolation_tests.sh
     @sh tests/capability_tests.sh
@@ -236,6 +239,7 @@ check: kernel gateway audit mcp
     @just mcp-test
     @just audit-test
     @sh scripts/check_imports.sh
+    @sh scripts/check-console-security.sh
     @sh scripts/check-names.sh
     @sh scripts/check-docs.sh
     @sh scripts/check-deploy-state.sh
@@ -296,45 +300,72 @@ ui-check:
 session-test:
     cargo test -p limes-session
 
-# The console control plane (ADR 0006): a read-mostly JSON API over the same session reader
-# the host uses, plus the static UI. It holds no provider key and refuses to start without
-# LIMES_CONSOLE_TOKEN.
-#
-# The workspace release profile carries LTO and `codegen-units = 1`, so a release relink
-# costs ~40 s (measured) even when one line changed: that is the shipping build, not the
-# inner loop. Use `console-check` while editing and `console-dev` when a debug binary is
-# needed.
-# build the release console binary
-console:
-    cargo build --release -p limes-console
-    printf 'built target/release/limes-console (%s bytes)\n' \
-        "$(wc -c < target/release/limes-console | tr -d ' ')"
+# The console control plane (ADR 0006/0010): the MoonBit/MoonBack service under console/.
+# It is a read-mostly JSON API over the same session records the host uses, plus the static
+# UI. It holds no provider key and refuses to start without a console token. The implementation
+# is split into console/src (executable: serve, setup, start), console/server (the only
+# MoonBack contact), console/core, console/launcher and console/session; see console/README.md.
+# build the release console binary (alias of moon-console)
+console: moon-console
 
-# The development loop: type-check the API without linking it. Sub-second after the first
-# run, so it is cheap enough to run after every edit.
-# type-check the console crate
+# The inner loop: type-check every console package (native target), without linking the
+# executable. `just moon-check` checks the whole MoonBit workspace instead.
+# type-check the console packages
 console-check:
-    cargo check -p limes-console
+    {{MOON}} check --deny-warn --target native console/src console/server console/core console/launcher console/session
 
-# A debug binary for running the service by hand: no LTO, no codegen-units=1.
+# A debug executable for running the service by hand.
 # build a debug console binary
 console-dev:
-    cargo build -p limes-console
-    printf 'built target/debug/limes-console (%s bytes)\n' \
-        "$(wc -c < target/debug/limes-console | tr -d ' ')"
+    {{MOON}} build --target native console/src
+    printf 'built _build/native/debug/build/limes/console/src/src.exe\n'
 
-# run the console crate tests
+# Run only the console packages' tests. `just moon-test` runs the whole workspace (kernel,
+# gateway, UI and console); this is the console-only inner loop.
+# run the console package tests
 console-test:
-    cargo test -p limes-console
+    {{MOON}} test --target native --deny-warn console/src console/server console/core console/launcher console/session
 
-# The same static-Linux promise as host-musl. The dependency tree is pure Rust, so this needs
-# no OpenSSL and no C library beyond the linker.
+# The shipping static Linux console binary (alias of moon-console-musl).
 # build the static Linux console binary
-console-musl:
-    rustup target add {{MUSL_TARGET}} >/dev/null
-    cargo build --release --target {{MUSL_TARGET}} -p limes-console
-    printf 'built target/%s/release/limes-console (%s bytes, static)\n' "{{MUSL_TARGET}}" \
-        "$(wc -c < target/{{MUSL_TARGET}}/release/limes-console | tr -d ' ')"
+console-musl: moon-console-musl
+
+# build the MoonBit console binary for local work
+moon-console:
+    {{MOON}} build --release console/src
+    mkdir -p {{BUILD}}/console
+    cp _build/native/release/build/limes/console/src/src.exe {{BUILD}}/console/limes-console
+    chmod 755 {{BUILD}}/console/limes-console
+    printf 'built %s (%s bytes)\n' "{{BUILD}}/console/limes-console" \
+        "$(wc -c < {{BUILD}}/console/limes-console | tr -d ' ')"
+
+# The shipping Linux artifact: the same static link as the gateway, through scripts/mooncc.
+# The console source package is removed first so a previous non-static link is not reused.
+# build the static Linux MoonBit console binary
+moon-console-musl:
+    rm -rf _build/native/release/build/limes/console/src
+    MOON_CC={{MOONCC}}/cc MOON_AR={{MOONCC}}/ar {{MOON}} build --release console/src
+    mkdir -p {{BUILD}}/console
+    cp _build/native/release/build/limes/console/src/src.exe {{BUILD}}/console/limes-console
+    chmod 755 {{BUILD}}/console/limes-console
+    printf 'built %s (%s bytes, static)\n' "{{BUILD}}/console/limes-console" \
+        "$(wc -c < {{BUILD}}/console/limes-console | tr -d ' ')"
+
+# Loopback smoke: fail-closed startup, port 0, auth-before-404, static/traversal, the bounded
+# body, a message write, and SIGTERM draining. The contract harness in console/tests covers
+# the wider API surface.
+# smoke the MoonBit console over loopback
+moon-console-smoke: moon-console
+    @sh scripts/console-moon-smoke.sh {{BUILD}}/console/limes-console
+
+# The 50-case black-box contract harness against the checked-in golden transcripts generated
+# from the Rust oracle before cutover. It needs no Rust oracle, so it keeps working after
+# crates/console is gone; API, filesystem and semantic checks are strict, launcher
+# runtime-protocol preflight differences are advisory. `console/tests/run.sh --write-golden`
+# regenerates the store from an oracle binary when the contract intentionally changes.
+# run the golden black-box contract suite
+moon-console-golden: moon-console
+    @sh console/tests/run.sh --candidate-bin {{BUILD}}/console/limes-console --golden
 
 # Real-model smoke test: skipped unless LIMES_API_KEY (and LIMES_MODEL) are set, so the
 # offline loop and CI stay key-free. Never a build step; run it by hand when a key exists.
@@ -454,6 +485,3 @@ image-toolbox: image
     {{PODMAN}} build --build-arg BASE=limes:dev -t limes:toolbox -f deploy/container/Containerfile.toolbox .
 
 # remove build output
-clean:
-    rm -rf {{BUILD}} target
-    {{MOON}} clean

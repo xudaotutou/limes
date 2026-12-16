@@ -3,8 +3,10 @@
 Everything below is offline: no network, no model API, no container.
 
 ```bash
-just check   # 992 shell checks + 330 Rust tests + 163 MoonBit tests, all offline
-just moon-test   # the kernel, UI and gateway MoonBit tests
+just check   # 998 shell checks + 186 Rust tests + 368 MoonBit tests, all offline
+just moon-test   # the kernel, gateway, UI and console MoonBit tests
+just moon-console-smoke   # console loopback smoke (CI and release)
+just moon-console-golden  # console 39-case golden contract suite (CI and release)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -138,9 +140,11 @@ sections below say what each suite covers, not how many lines it prints.
   target covers typed action compilation and clamping, the prompt the model sees, and the
   wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
-  native target: request/response shapes, routes, the ledger line and config. They run before
-  the shell suites, so a broken workspace fails first. Offline and key-free like everything
-  else here.
+  native target: request/response shapes, routes, the ledger line and config; the console
+  module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`)
+  cover the API, token authentication, session reader, launcher and local-first CLI logic
+  (below). They run before the shell suites, so a broken workspace fails first. Offline and
+  key-free like everything else here.
 - **MCP**: `limes-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
@@ -153,11 +157,35 @@ sections below say what each suite covers, not how many lines it prints.
   product, binary or environment-variable name outside the historical places
   [docs/rename.md](rename.md) lists; the guard exists so a copy-paste cannot bring the old
   name back.
-- **The console suite** (unit and integration tests): the API's auth
-  split (data needs the token, the page shell does not, 401 before 404), id and static-path
-  traversal refusal, the two writes only, no provider key in the crate, per-owner ownership
-  and quotas, and — with a stub container runtime — the launcher's argv: state and workspace
-  mounts, `LIMES_HOME=/state`, and no key in the agent's command line or environment.
+- **The console suite** (MoonBit package tests, black-box contract harness and source
+  gate): the API's auth split (data needs the shared bearer token, the page shell does not,
+  401 before 404), id and static-path traversal refusal, the allow-listed writes, no provider
+  key in `console/server`/`core`/`session` or the agent's environment/argv, the
+  single-operator token and operator label, owner attribution with every session visible to
+  the token holder, quotas applied to the operator, retention report/prune open to the token
+  holder, and the console audit trail; and — with fake container runtimes — the launcher's
+  argv, labels, rollback and stop, plus the local-first `setup`/`start` flag parsing, path
+  containment, config file parsing, key selection, config/key permissions and UI discovery.
+  The package tests are in `console/src`, `console/core`, `console/session`,
+  `console/launcher` and
+  `console/server` and run in `just moon-test`. `just moon-console-smoke` drives the built
+  binary over loopback (fail-closed startup, port 0, auth-before-404, static/traversal, the
+  64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
+  `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
+  a process, only allow-listed modules write files, and MoonBack is imported only by
+  `console/server`. The 39-case black-box contract harness in `console/tests/` runs the real
+  binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
+  against `console/tests/golden/` — 38 normalised transcripts captured from the Rust console
+  before it was removed plus `startup/startup_fail_closed` regenerated from the candidate
+  after the single-operator change (`just moon-console-golden` /
+  `console/tests/run.sh --golden`).
+  `run.sh` defaults to golden mode when no oracle binary is present; the oracle modes
+  (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for intentional contract
+  changes with an externally supplied Rust console binary. CI and release run the golden
+  suite and `just moon-console-smoke`, not `just check`. Runtime-protocol diffs are advisory
+  unless `--strict-runtime-protocol`; Unix-only cases skip on non-POSIX (the harness itself
+  has only been exercised on Linux). See
+  [console/tests/README.md](../console/tests/README.md).
 - **The UI wire test** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
   `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
   poll, and a 401 returning to the token form.
@@ -167,11 +195,15 @@ sections below say what each suite covers, not how many lines it prints.
   has exactly one owner. These run in CI rather than in `just check`.
 
 Every shell suite above is wired into `just check`; none is a side script someone has to
-remember. The Rust tests are run by the same target (`host --lib`, `session`, `console`, `mcp`,
-`audit`), and so are the MoonBit tests (`just moon-test`, before the shell suites), so a change
-that breaks one fails the loop. The one deliberate exception is the browser wire test: it
-needs node/jsdom, so CI runs `just ui-check` and `node ui/test/wire.test.mjs` on every change
-instead; the MoonBit UI tests run in `just moon-test`.
+remember. The Rust tests are run by the same target (`host --lib`, `session`, `mcp`, `audit`),
+and so are the MoonBit tests (`just moon-test`, before the shell suites), so a change that
+breaks one fails the loop. The console's source gate
+(`scripts/check-console-security.sh`) is inside `just check`. Two gates are deliberately
+outside it: the console's loopback smoke and black-box contract harness
+(`just moon-console-smoke`, `just moon-console-golden` / `console/tests/run.sh`), which CI
+and release run as separate steps, and the browser wire test (`node ui/test/wire.test.mjs`),
+which needs node/jsdom, so CI runs `just ui-check` and `just ui` then the wire test; the
+MoonBit UI tests run in `just moon-test`.
 
 The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.

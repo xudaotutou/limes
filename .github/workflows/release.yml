@@ -93,13 +93,19 @@ jobs:
       - name: Build the component, the host and the gateway
         # Every binary the image COPYs, not just the two that existed first: `just image`
         # depends on all of them, and a missing musl artifact is a build failure at COPY time.
-        run: just kernel && just host && just host-musl && just gateway && just mcp-musl && just audit-musl && just console-musl && just ui
+        run: just kernel && just host && just host-musl && just gateway && just mcp-musl && just audit-musl && just ui
 
       # Publishing an image that fails the offline suite would be worse than a slow
       # release: the suite is a minute with a warm cargo cache, so it runs here too
       # instead of trusting that the ci workflow happened to pass.
       - name: Run the offline suite
         run: just check
+
+      - name: Smoke-test the MoonBit console binary
+        run: just moon-console-smoke
+
+      - name: Run the console contract suite (golden)
+        run: just moon-console-golden
 
       # The official path, and the reason it is the official path: a package pushed from the
       # command line is not linked to a repository, and GITHUB_TOKEN may only write a linked
@@ -171,6 +177,45 @@ jobs:
             *) echo "::error title=missing image source label::expected https://github.com/${GITHUB_REPOSITORY}, got '$label'; GHCR links the package by this label and refuses the push without it" >&2
                exit 1 ;;
           esac
+
+      # The console image is the MoonBit control plane + static UI + kubectl, no key. Build the
+      # static console binary last (the smoke/golden steps above link a native binary; the
+      # image needs the static one), then build the exact runtime-only Containerfile.console
+      # the release will publish. The smoke test checks token refusal and /api/health.
+      - name: Build the static console binary for the image
+        run: just console-musl
+
+      - name: Build the console image for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/container/Containerfile.console
+          load: true
+          tags: limes-console:release
+          labels: ${{ steps.console-meta.outputs.labels }}
+          cache-from: type=gha,scope=console
+          cache-to: type=gha,mode=max,scope=console
+
+      - name: Smoke-test the console image before publishing
+        run: |
+          docker run --rm limes-console:release --help | grep -q LIMES_CONSOLE_TOKEN
+          if docker run --rm limes-console:release serve >/tmp/console-no-token.out 2>&1; then
+            echo "the console image started with no token" >&2; exit 1
+          fi
+          grep -q LIMES_CONSOLE_TOKEN /tmp/console-no-token.out
+          docker run -d --rm --name limes-console-smoke -p 18991:18991 \
+            -e LIMES_CONSOLE_TOKEN=smoke-token limes-console:release serve
+          trap 'docker rm -f limes-console-smoke >/dev/null 2>&1 || true' EXIT
+          ok=0
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:18991/api/health >/tmp/console-health.json 2>/dev/null; then ok=1; break; fi
+            sleep 0.2
+          done
+          test "$ok" = 1 || { echo "the console image did not answer /api/health" >&2; docker logs limes-console-smoke >&2 || true; exit 1; }
+          grep -q '"ok":true' /tmp/console-health.json
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18991/api/sessions)
+          test "$code" = 401 || { echo "unauthenticated /api/sessions returned $code, expected 401" >&2; exit 1; }
+          echo "console image smoke ok: token refusal, /api/health, auth-before-401"
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' || inputs.push
