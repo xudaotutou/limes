@@ -211,7 +211,10 @@ jobs:
             echo "the console image started with no token" >&2; exit 1
           fi
           grep -q LIMES_CONSOLE_TOKEN /tmp/console-no-token.out
+          # The console binds loopback by default; a published port needs a container-wide
+          # listener (the same setting deploy/console.yaml uses).
           docker run -d --rm --name limes-console-smoke -p 18991:18991 \
+            -e LIMES_CONSOLE_LISTEN=0.0.0.0:18991 \
             -e LIMES_CONSOLE_TOKEN=smoke-token limes-console:release serve
           trap 'docker rm -f limes-console-smoke >/dev/null 2>&1 || true' EXIT
           ok=0
