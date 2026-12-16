@@ -467,4 +467,16 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
 - **The budget is per session tree, not per fleet.** Two root sessions (two containers) have
   two ceilings; a fleet-wide ceiling would need an external counter and was deliberately
   dropped with the shell runtime.
+- **The Kiri socket path has one Windows/Kiri provider E2E, not a compatibility matrix.**
+  On Windows/Kiri 0.3.3 the console container, socket connection, sibling session containers,
+  gateway and DELETE cleanup were exercised, first with a dummy key (HTTP 401) and then with
+  the local `zai/glm-5.3` provider through `host.docker.internal`: the session completed in
+  3 turns and a shell command's `exec.jsonl` entry recorded exit 0. Automatic continuation is
+  implemented only for Kiri socket sessions: a later message replaces the exited containers
+  and resumes the same session (verified from a remembered `42` across two turns). Running
+  sessions still use the inbox; Docker/Podman/K8s keep their existing message paths and are
+  not re-verified here. The socket mount gives the console
+  effective runtime control (single-operator trust model); Kiri is root-equivalent and the
+  container's added root group does not change its UID. The thin entry targets Windows/Kiri
+  only. See [Console on Windows and Kiri](kiri-local.md).
 

@@ -396,6 +396,7 @@ A short list; each line names the document that argues it.
 | doc | what it covers |
 |---|---|
 | [Local-first console](docs/local-first.md) | build the MoonBit console, `limes-console setup`/`start`/`serve`, every flag, config/key locations and permissions, runtime probe and image pull, UI discovery, troubleshooting, limits |
+| [Console on Windows and Kiri](docs/kiri-local.md) | launching the console from Windows through Kiri's WSL Docker socket: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, token, limits |
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the optional console |
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
 | [The console](console/README.md) | the MoonBit control plane: packages, API, launcher backends, single-operator token authentication, what it refuses |

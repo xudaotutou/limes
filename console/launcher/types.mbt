@@ -35,6 +35,17 @@ pub let launcher_var : String = "LIMES_LAUNCHER"
 pub let launcher_cmd_var : String = "LIMES_LAUNCHER_CMD"
 
 ///|
+/// Docker Engine API Unix socket path used by the socket-first Kiri backend.
+pub let launcher_socket_var : String = "LIMES_LAUNCHER_SOCKET"
+
+///|
+/// Host-visible path of the console's home directory (bind mount source root).
+pub let launcher_host_home_var : String = "LIMES_LAUNCHER_HOST_HOME"
+
+///|
+pub let default_socket_path : String = "/var/run/docker.sock"
+
+///|
 pub let launcher_image_var : String = "LIMES_LAUNCHER_IMAGE"
 
 ///|
@@ -468,6 +479,7 @@ pub fn PullPolicy::from_name(name : String) -> PullPolicy? {
 pub(all) enum LauncherBackend {
   Disabled
   Local
+  KiriSocket
   K8s
 }
 
@@ -476,6 +488,7 @@ pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
   match self {
     LauncherBackend::Disabled => "none"
     LauncherBackend::Local => "local"
+    LauncherBackend::KiriSocket => "kiri-socket"
     LauncherBackend::K8s => "k8s"
   }
 }
@@ -509,6 +522,10 @@ pub(all) struct LauncherSettings {
   mut user : String
   mut selinux : SelinuxMode
   mut pull : PullPolicy
+  /// Docker Engine API Unix socket path inside this process (default /var/run/docker.sock).
+  mut socket_path : String?
+  /// Host-visible path of this console's `home`, used for socket-backend bind sources.
+  mut host_home : String?
 }
 
 ///|
@@ -537,6 +554,8 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     user: default_user,
     selinux: SelinuxMode::Auto,
     pull: PullPolicy::IfMissing,
+    socket_path: Some(default_socket_path),
+    host_home: None,
   }
 }
 

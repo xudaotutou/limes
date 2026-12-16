@@ -19,6 +19,7 @@ pub fn launcher_settings_from(
   let backend = match source.backend {
     @core.LauncherBackend::NoLauncher => @launcher.LauncherBackend::Disabled
     @core.LauncherBackend::Local => @launcher.LauncherBackend::Local
+    @core.LauncherBackend::KiriSocket => @launcher.LauncherBackend::KiriSocket
     @core.LauncherBackend::K8s => @launcher.LauncherBackend::K8s
   }
   let profile = match source.profile {
@@ -59,6 +60,8 @@ pub fn launcher_settings_from(
     user: source.user,
     selinux,
     pull,
+    socket_path: source.socket_path,
+    host_home: source.host_home,
   }
 }
 

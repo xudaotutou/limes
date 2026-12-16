@@ -1,0 +1,243 @@
+// The Docker Engine API calls the host entry needs, plus the pure builders and
+// parsers that tests exercise without a daemon.
+//
+// The container is the ONLY thing this tool creates or removes. Its ownership is
+// proved by three labels: name limes-console is not enough on its own.
+
+import { DockerApiError, LauncherError } from "./errors.mjs";
+
+export const CONTAINER_PORT = 18991;
+export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
+export const CONTAINER_NAME_DEFAULT = "limes-console";
+export const SESSION_IMAGE_DEFAULT = "limes:dev";
+export const DEFAULT_PORT = 18991;
+
+// Do not reuse the session labels (app.kubernetes.io/name + limes/session +
+// limes/managed-by=console): these three mark the console container itself.
+export const CONSOLE_LABELS = Object.freeze({
+  "app.kubernetes.io/name": "limes",
+  "limes/console-managed-by": "limes-launcher",
+  "limes/console-role": "console",
+});
+
+export function shortId(id) {
+  return String(id ?? "").replace(/^sha256:/, "").slice(0, 12);
+}
+
+export function buildConsoleEnv({ token, hostHome, sessionImage, apiBase = null, apiStyle = null }) {
+  const env = [
+    "LIMES_HOME=/state",
+    "LIMES_UI_DIST=/ui",
+    "LIMES_CONSOLE_LISTEN=0.0.0.0:18991",
+    "LIMES_CONSOLE_TOKEN=" + token,
+    "LIMES_LAUNCHER=kiri-socket",
+    "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
+    "LIMES_LAUNCHER_HOST_HOME=" + hostHome,
+    "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
+    "LIMES_LAUNCHER_IMAGE=" + sessionImage,
+  ];
+  if (apiBase) env.push("LIMES_LAUNCHER_API_BASE=" + apiBase);
+  if (apiStyle) env.push("LIMES_LAUNCHER_API_STYLE=" + apiStyle);
+  return env;
+}
+
+export function buildCreateBody({
+  image,
+  token,
+  hostState,
+  hostConfig,
+  socketPath,
+  socketGid,
+  sessionImage,
+  apiBase = null,
+  apiStyle = null,
+  hostPort = DEFAULT_PORT,
+  containerPort = CONTAINER_PORT,
+}) {
+  if (!Number.isInteger(socketGid) || socketGid < 0) {
+    throw new LauncherError(`invalid Docker socket group id: ${socketGid}`);
+  }
+  const portKey = `${containerPort}/tcp`;
+  return {
+    Image: image,
+    Env: buildConsoleEnv({ token, hostHome: hostState, sessionImage, apiBase, apiStyle }),
+    Labels: { ...CONSOLE_LABELS },
+    ExposedPorts: { [portKey]: {} },
+    HostConfig: {
+      Binds: [
+        `${hostState}:/state:rw`,
+        `${hostConfig}:/config:ro`,
+        `${socketPath}:/var/run/docker.sock:ro`,
+      ],
+      // Kiri creates the container from the image's USER 1000; the socket is
+      // root:<gid> 0660 on the WSL filesystem, but Kiri's bind mount inside the
+      // container reports root:root 0660. Include both the host socket gid and
+      // root's group so the non-root console can open the socket. GroupAdd was
+      // verified to take effect; root group membership does not change the UID.
+      GroupAdd: [...new Set([String(socketGid), "0"])],
+      PortBindings: {
+        [portKey]: [{ HostIp: "127.0.0.1", HostPort: String(hostPort) }],
+      },
+    },
+  };
+}
+
+// null when the labels are exactly ours; otherwise a human explanation.
+export function ownedConsoleLabelsProblem(labels) {
+  if (!labels || typeof labels !== "object" || Array.isArray(labels)) {
+    return "the container has no labels";
+  }
+  const missing = [];
+  for (const [key, value] of Object.entries(CONSOLE_LABELS)) {
+    if (labels[key] !== value) missing.push(`${key}=${value}`);
+  }
+  if (missing.length === 0) return null;
+  return `it does not carry this launcher's labels (${missing.join(", ")})`;
+}
+
+export function publishedHostPort(info, containerPort = CONTAINER_PORT) {
+  const key = `${containerPort}/tcp`;
+  const outputs = [
+    info?.NetworkSettings?.Ports?.[key],
+    info?.HostConfig?.PortBindings?.[key],
+  ];
+  for (const bindings of outputs) {
+    if (!Array.isArray(bindings)) continue;
+    const loopback = bindings.find(
+      (b) => b && b.HostPort && (b.HostIp === "127.0.0.1" || !b.HostIp),
+    );
+    const chosen = loopback ?? bindings.find((b) => b && b.HostPort);
+    if (chosen) {
+      const port = Number(chosen.HostPort);
+      if (Number.isInteger(port) && port > 0) return port;
+    }
+  }
+  return null;
+}
+
+export function redactSecret(text, secret) {
+  const value = String(text ?? "");
+  if (!secret) return value;
+  return value.split(secret).join("[redacted]");
+}
+
+// Docker's non-TTY log stream is framed: [stream,0,0,0,size(4 BE)] + payload.
+// Tolerate a plain/empty stream instead of throwing.
+export function demuxDockerLogs(buffer) {
+  if (!buffer || buffer.length === 0) return "";
+  const chunks = [];
+  let offset = 0;
+  let framed = true;
+  while (offset < buffer.length) {
+    if (offset + 8 > buffer.length) {
+      framed = false;
+      break;
+    }
+    const stream = buffer[offset];
+    const size = buffer.readUInt32BE(offset + 4);
+    if (
+      stream > 2 ||
+      buffer[offset + 1] !== 0 ||
+      buffer[offset + 2] !== 0 ||
+      buffer[offset + 3] !== 0 ||
+      size > buffer.length - offset - 8
+    ) {
+      framed = false;
+      break;
+    }
+    chunks.push(buffer.subarray(offset + 8, offset + 8 + size));
+    offset += 8 + size;
+  }
+  if (framed && offset === buffer.length) return Buffer.concat(chunks).toString("utf8");
+  return buffer.toString("utf8");
+}
+
+export class DockerClient {
+  constructor(transport) {
+    this.transport = transport;
+  }
+
+  async request(method, path, { body, timeoutMs } = {}) {
+    const serialized = body === undefined ? undefined : JSON.stringify(body);
+    return this.transport.request({ method, path, body: serialized, timeoutMs });
+  }
+
+  parseJson(response, action) {
+    try {
+      return JSON.parse(response.body.toString("utf8"));
+    } catch {
+      throw new LauncherError(
+        `unexpected non-JSON response from the Kiri Docker API while trying to ${action} (HTTP ${response.status}).`,
+      );
+    }
+  }
+
+  fail(action, response) {
+    throw new DockerApiError(action, response.status, response.body?.toString("utf8") ?? "");
+  }
+
+  async inspectImage(image) {
+    const response = await this.request("GET", `/images/${encodeURIComponent(image)}/json`);
+    if (response.status === 404) return null;
+    if (response.status !== 200) this.fail(`inspect image "${image}"`, response);
+    return this.parseJson(response, `inspect image "${image}"`);
+  }
+
+  async inspectContainer(nameOrId) {
+    const response = await this.request("GET", `/containers/${encodeURIComponent(nameOrId)}/json`);
+    if (response.status === 404) return null;
+    if (response.status !== 200) this.fail(`inspect container "${nameOrId}"`, response);
+    return this.parseJson(response, `inspect container "${nameOrId}"`);
+  }
+
+  async createContainer(name, body) {
+    const response = await this.request(
+      "POST",
+      `/containers/create?name=${encodeURIComponent(name)}`,
+      { body },
+    );
+    if (response.status !== 201) this.fail(`create container "${name}"`, response);
+    const parsed = this.parseJson(response, `create container "${name}"`);
+    if (!parsed || typeof parsed.Id !== "string" || parsed.Id.length === 0) {
+      throw new LauncherError("the Kiri Docker API created a container but returned no Id.");
+    }
+    return parsed.Id;
+  }
+
+  async startContainer(id) {
+    const response = await this.request("POST", `/containers/${encodeURIComponent(id)}/start`);
+    if (response.status !== 204 && response.status !== 304) {
+      this.fail(`start container ${shortId(id)}`, response);
+    }
+  }
+
+  async stopContainer(id, timeoutSeconds = 10) {
+    const response = await this.request(
+      "POST",
+      `/containers/${encodeURIComponent(id)}/stop?t=${timeoutSeconds}`,
+    );
+    if (response.status !== 204 && response.status !== 304) {
+      this.fail(`stop container ${shortId(id)}`, response);
+    }
+  }
+
+  async removeContainer(id, { force = false } = {}) {
+    const response = await this.request(
+      "DELETE",
+      `/containers/${encodeURIComponent(id)}?force=${force ? 1 : 0}`,
+    );
+    if (response.status !== 204 && response.status !== 200 && response.status !== 404) {
+      this.fail(`remove container ${shortId(id)}`, response);
+    }
+  }
+
+  async logs(id, { tail = 80 } = {}) {
+    const response = await this.request(
+      "GET",
+      `/containers/${encodeURIComponent(id)}/logs?stdout=1&stderr=1&tail=${tail}`,
+    );
+    if (response.status === 404) return null;
+    if (response.status !== 200) this.fail(`read logs of container ${shortId(id)}`, response);
+    return demuxDockerLogs(response.body);
+  }
+}

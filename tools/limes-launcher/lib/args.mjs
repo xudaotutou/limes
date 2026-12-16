@@ -1,0 +1,237 @@
+// Command line parsing, environment fallbacks and the help text.
+
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { UsageError } from "./errors.mjs";
+import {
+  CONSOLE_IMAGE_DEFAULT,
+  CONTAINER_NAME_DEFAULT,
+  DEFAULT_PORT,
+  SESSION_IMAGE_DEFAULT,
+} from "./docker.mjs";
+
+export const COMMANDS = ["up", "down", "status"];
+
+const USAGE_LINES = [
+  "limes-launcher: run the Limes console on Windows through Kiri's WSL Docker socket",
+  "",
+  "Usage:",
+  "  node tools/limes-launcher/limes-launcher.mjs up [options]",
+  "  node tools/limes-launcher/limes-launcher.mjs down [options]",
+  "  node tools/limes-launcher/limes-launcher.mjs status [options]",
+  "  node tools/limes-launcher/limes-launcher.mjs --help",
+  "",
+  "Commands:",
+  "  up      replace our console container with a fresh one, wait for /api/health,",
+  "          then print its URL and a one-time token (a fresh token every time)",
+  "  down    stop and remove only the console container this launcher owns;",
+  "          session containers and the state files are left untouched",
+  "  status  print whether the console container is running",
+  "",
+  "Options:",
+  "  --image IMAGE          console image (default: " + CONSOLE_IMAGE_DEFAULT + "; env LIMES_CONSOLE_IMAGE)",
+  "  --name NAME            console container name (default: " + CONTAINER_NAME_DEFAULT + "; env LIMES_CONSOLE_NAME)",
+  "  --port PORT            loopback host port to publish (default: " + DEFAULT_PORT + "; env LIMES_CONSOLE_PORT)",
+  "  --state-dir DIR        host state directory -> /state (default: %USERPROFILE%\\.limes; env LIMES_HOME)",
+  "  --config-dir DIR       directory holding provider.key -> /config read-only",
+  "                         (default: %APPDATA%\\limes; env LIMES_CONSOLE_CONFIG_DIR)",
+  "  --session-image IMAGE  image for sessions the console launches (default: " + SESSION_IMAGE_DEFAULT + ";",
+  "                         env LIMES_LAUNCHER_IMAGE)",
+  "  --api-base URL         provider API base for launched sessions (env LIMES_LAUNCHER_API_BASE);",
+  "                         include the /v1 suffix, e.g. http://host.docker.internal:3425/v1",
+  "  --api-style STYLE      provider wire style: openai, anthropic or auto",
+  "                         (env LIMES_LAUNCHER_API_STYLE; gateway default if omitted)",
+  "  --wsl-distro NAME      WSL distro whose Kiri socket to use (default: auto-detect;",
+  "                         env LIMES_LAUNCHER_WSL_DISTRO)",
+  "  --socket PATH          Docker socket path inside WSL",
+  "                         (default: /mnt/wsl/kiri/sockets/<distro>/docker.sock;",
+  "                         env LIMES_CONSOLE_SOCKET)",
+  "  --timeout SECONDS      how long 'up' waits for /api/health (default: 30; env LIMES_CONSOLE_TIMEOUT)",
+  "  -h, --help             show this help",
+  "",
+  "Paths may be absolute Windows paths (C:\\..., E:\\...), paths in the selected WSL",
+  "distro (/home/you/...), or \\\\wsl.localhost\\<distro>\\... paths. A WSL path is mapped",
+  "to the daemon-visible /mnt/wsl/kiri/roots/<distro>/... for bind mounts.",
+  "",
+  "Environment inside the console container (set by 'up'):",
+  "  LIMES_CONSOLE_TOKEN, LIMES_CONSOLE_LISTEN, LIMES_HOME=/state, LIMES_UI_DIST=/ui,",
+  "  LIMES_LAUNCHER=kiri-socket, LIMES_LAUNCHER_SOCKET=/var/run/docker.sock,",
+  "  LIMES_LAUNCHER_HOST_HOME=<daemon-visible state dir>, LIMES_PROVIDER_KEY_FILE=/config/provider.key,",
+  "  LIMES_LAUNCHER_IMAGE=<session image>.",
+  "  Optional: LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE.",
+  "",
+  "Exit codes:",
+  "  up: 0 running and healthy; 2 error (a failed start is rolled back)",
+  "  down: 0 removed or already absent; 2 error (including a foreign container with that name)",
+  "  status: 0 running; 1 not running/absent; 2 error or a same-named foreign container",
+].join("\n");
+
+export const USAGE = USAGE_LINES;
+
+function nonEmpty(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function defaultDirs({ env, homedir, platform }) {
+  const win = platform === "win32";
+  const join = win ? path.win32.join : path.posix.join;
+  const state = join(homedir, ".limes");
+  let config;
+  if (win) {
+    const appData = nonEmpty(env.APPDATA) ?? join(homedir, "AppData", "Roaming");
+    config = join(appData, "limes");
+  } else {
+    const xdg = nonEmpty(env.XDG_CONFIG_HOME) ?? join(homedir, ".config");
+    config = join(xdg, "limes");
+  }
+  return { state, config };
+}
+
+function mustNonEmpty(value, flag) {
+  const trimmed = String(value).trim();
+  if (trimmed.length === 0) throw new UsageError(`--${flag} must not be empty.`);
+  return trimmed;
+}
+
+function parseInteger(value, name, { min, max }) {
+  if (!/^\d+$/.test(value)) {
+    throw new UsageError(`--${name} must be an integer between ${min} and ${max}, got ${JSON.stringify(value)}.`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new UsageError(`--${name} must be an integer between ${min} and ${max}, got ${JSON.stringify(value)}.`);
+  }
+  return parsed;
+}
+
+function parsePositiveSeconds(value) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new UsageError(`--timeout must be a positive number of seconds, got ${JSON.stringify(value)}.`);
+  }
+  return parsed;
+}
+
+export function parseCli(argv, { env = {}, homedir, platform = process.platform } = {}) {
+  const directoryDefaults = defaultDirs({
+    env,
+    homedir: homedir ?? process.env.USERPROFILE ?? "C:\\Users\\unknown",
+    platform,
+  });
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      strict: true,
+      options: {
+        image: { type: "string" },
+        name: { type: "string" },
+        port: { type: "string" },
+        "state-dir": { type: "string" },
+        "config-dir": { type: "string" },
+        "session-image": { type: "string" },
+        "api-base": { type: "string" },
+        "api-style": { type: "string" },
+        "wsl-distro": { type: "string" },
+        socket: { type: "string" },
+        timeout: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (error) {
+    throw new UsageError(error && error.message ? error.message : String(error));
+  }
+  if (parsed.values.help) return { help: true, command: parsed.positionals[0] ?? null, options: null };
+
+  const command = parsed.positionals[0];
+  if (command === undefined) {
+    throw new UsageError("missing command (expected: up, down or status). Run with --help for usage.");
+  }
+  if (parsed.positionals.length > 1) {
+    throw new UsageError(`unexpected argument ${JSON.stringify(parsed.positionals[1])}; one command only (up, down or status).`);
+  }
+  if (!COMMANDS.includes(command)) {
+    throw new UsageError(`unknown command ${JSON.stringify(command)}; expected up, down or status.`);
+  }
+
+  const values = parsed.values;
+  const name =
+    values.name !== undefined
+      ? mustNonEmpty(values.name, "name")
+      : (nonEmpty(env.LIMES_CONSOLE_NAME) ?? CONTAINER_NAME_DEFAULT);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) {
+    throw new UsageError(
+      `--name must be a Docker container name (letters, digits, '_', '.', '-'; starting with a letter or digit), got ${JSON.stringify(name)}.`,
+    );
+  }
+  const portRaw =
+    values.port !== undefined
+      ? values.port
+      : (nonEmpty(env.LIMES_CONSOLE_PORT) ?? String(DEFAULT_PORT));
+  const port = parseInteger(portRaw, "port", { min: 1, max: 65535 });
+  const timeoutRaw =
+    values.timeout !== undefined
+      ? values.timeout
+      : (nonEmpty(env.LIMES_CONSOLE_TIMEOUT) ?? "30");
+  const timeoutSeconds = parsePositiveSeconds(timeoutRaw);
+  const image =
+    values.image !== undefined
+      ? mustNonEmpty(values.image, "image")
+      : (nonEmpty(env.LIMES_CONSOLE_IMAGE) ?? CONSOLE_IMAGE_DEFAULT);
+  const sessionImage =
+    values["session-image"] !== undefined
+      ? mustNonEmpty(values["session-image"], "session-image")
+      : (nonEmpty(env.LIMES_LAUNCHER_IMAGE) ?? SESSION_IMAGE_DEFAULT);
+  const apiBase =
+    values["api-base"] !== undefined
+      ? mustNonEmpty(values["api-base"], "api-base")
+      : (nonEmpty(env.LIMES_LAUNCHER_API_BASE) ?? null);
+  if (apiBase !== null && !/^https?:\/\//i.test(apiBase)) {
+    throw new UsageError(`--api-base must be an http:// or https:// URL (include /v1), got ${JSON.stringify(apiBase)}.`);
+  }
+  const apiStyle =
+    values["api-style"] !== undefined
+      ? mustNonEmpty(values["api-style"], "api-style")
+      : (nonEmpty(env.LIMES_LAUNCHER_API_STYLE) ?? null);
+  if (apiStyle !== null && !["openai", "anthropic", "auto"].includes(apiStyle)) {
+    throw new UsageError(`--api-style must be one of openai, anthropic, auto, got ${JSON.stringify(apiStyle)}.`);
+  }
+  const stateDir =
+    values["state-dir"] !== undefined
+      ? mustNonEmpty(values["state-dir"], "state-dir")
+      : (nonEmpty(env.LIMES_HOME) ?? directoryDefaults.state);
+  const configDir =
+    values["config-dir"] !== undefined
+      ? mustNonEmpty(values["config-dir"], "config-dir")
+      : (nonEmpty(env.LIMES_CONSOLE_CONFIG_DIR) ?? directoryDefaults.config);
+  const wslDistro =
+    values["wsl-distro"] !== undefined
+      ? mustNonEmpty(values["wsl-distro"], "wsl-distro")
+      : (nonEmpty(env.LIMES_LAUNCHER_WSL_DISTRO) ?? null);
+  const socket =
+    values.socket !== undefined
+      ? mustNonEmpty(values.socket, "socket")
+      : (nonEmpty(env.LIMES_CONSOLE_SOCKET) ?? null);
+
+  return {
+    help: false,
+    command,
+    options: {
+      name,
+      port,
+      timeoutSeconds,
+      timeoutMs: Math.round(timeoutSeconds * 1000),
+      image,
+      sessionImage,
+      apiBase,
+      apiStyle,
+      stateDir,
+      configDir,
+      wslDistro,
+      socket,
+    },
+  };
+}

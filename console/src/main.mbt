@@ -68,6 +68,10 @@ async fn print_banner(config : @core.Config, actual : String) -> Unit {
       print_line(
         "  launcher: local (\{config.launcher.command}; runtime \{config.launcher.profile.as_str()}; image \{config.launcher.image})",
       )
+    @core.LauncherBackend::KiriSocket =>
+      print_line(
+        "  launcher: kiri-socket (Docker API at \{config.launcher.socket_path.unwrap_or("/var/run/docker.sock")}; host state \{config.launcher.host_home.unwrap_or("<unset>")}; image \{config.launcher.image})",
+      )
     @core.LauncherBackend::K8s =>
       print_line(
         "  launcher: k8s (\{config.launcher.command}; image \{config.launcher.image}; namespace \{opt(config.launcher.namespace, "the current context")}; key from \{if config.launcher.key_secret is Some(_) { "a Secret reference" } else { "the key file, inlined into the Pod spec" }})",

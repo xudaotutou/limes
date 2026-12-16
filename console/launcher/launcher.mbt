@@ -8,6 +8,7 @@
 pub(all) enum Launcher {
   Noop
   Local(LocalLauncher)
+  KiriSocket(KiriSocketLauncher)
   K8s(K8sLauncher)
 }
 
@@ -23,6 +24,8 @@ pub async fn launcher_from_config(
     LauncherBackend::Disabled => Ok(Launcher::Noop)
     LauncherBackend::Local =>
       Ok(Launcher::Local(LocalLauncher::new(settings, home)))
+    LauncherBackend::KiriSocket =>
+      Ok(Launcher::KiriSocket(KiriSocketLauncher::new(settings, home)))
     LauncherBackend::K8s =>
       match K8sLauncher::new(settings, home) {
         Ok(k8s) => Ok(Launcher::K8s(k8s))
@@ -51,6 +54,7 @@ pub async fn Launcher::start(
   match self {
     Launcher::Noop => Err(noop_refusal)
     Launcher::Local(local_launcher) => local_launcher.start(spec)
+    Launcher::KiriSocket(socket_launcher) => socket_launcher.start(spec)
     Launcher::K8s(k8s) => k8s.start(spec)
   }
 }
@@ -66,6 +70,7 @@ pub async fn Launcher::status(
   match self {
     Launcher::Noop => Ok(SessionStatus::Unknown)
     Launcher::Local(local_launcher) => local_launcher.status(handle)
+    Launcher::KiriSocket(socket_launcher) => socket_launcher.status(handle)
     Launcher::K8s(k8s) => k8s.status(handle)
   }
 }
@@ -80,7 +85,26 @@ pub async fn Launcher::stop(
   match self {
     Launcher::Noop => Ok(())
     Launcher::Local(local_launcher) => local_launcher.stop(handle)
+    Launcher::KiriSocket(socket_launcher) => socket_launcher.stop(handle)
     Launcher::K8s(k8s) => k8s.stop(handle)
+  }
+}
+
+///|
+/// Continue a finished session with one new task while keeping its transcript and
+/// counters. Only the Kiri socket backend replaces the exited containers; other
+/// backends keep their one-run semantics.
+pub async fn Launcher::continue_session(
+  self : Launcher,
+  handle : SessionHandle,
+  message : String,
+  owner : String?,
+) -> Result[SessionHandle, String] {
+  match self {
+    Launcher::KiriSocket(socket_launcher) =>
+      socket_launcher.continue_session(handle, message, owner)
+    Launcher::Noop | Launcher::Local(_) | Launcher::K8s(_) =>
+      Err("continuing a finished session is not supported by this launcher")
   }
 }
 
@@ -95,6 +119,7 @@ pub async fn Launcher::diagnose(
   match self {
     Launcher::Noop => Ok(None)
     Launcher::Local(local_launcher) => local_launcher.diagnose(handle)
+    Launcher::KiriSocket(socket_launcher) => socket_launcher.diagnose(handle)
     Launcher::K8s(k8s) => k8s.diagnose(handle)
   }
 }

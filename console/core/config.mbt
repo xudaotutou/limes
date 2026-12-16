@@ -41,6 +41,10 @@ pub const UI_DIST_VAR : String = "LIMES_UI_DIST"
 pub const LAUNCHER_VAR : String = "LIMES_LAUNCHER"
 
 ///|
+/// The default Docker Engine API Unix socket inside the console container.
+pub const DEFAULT_LAUNCHER_SOCKET : String = "/var/run/docker.sock"
+
+///|
 /// The command a launch backend shells out to: podman for local (kiri/docker for the
 /// aliases), kubectl for k8s.
 pub const LAUNCHER_CMD_VAR : String = "LIMES_LAUNCHER_CMD"
@@ -48,6 +52,14 @@ pub const LAUNCHER_CMD_VAR : String = "LIMES_LAUNCHER_CMD"
 ///|
 /// The image a launched session runs (limes:dev by default, both backends).
 pub const LAUNCHER_IMAGE_VAR : String = "LIMES_LAUNCHER_IMAGE"
+
+///|
+/// The Docker Engine API Unix socket used by the socket-first local launcher.
+pub const LAUNCHER_SOCKET_VAR : String = "LIMES_LAUNCHER_SOCKET"
+
+///|
+/// The host-visible path of LIMES_HOME, used as the source of container bind mounts.
+pub const LAUNCHER_HOST_HOME_VAR : String = "LIMES_LAUNCHER_HOST_HOME"
 
 ///|
 /// The Kubernetes namespace to create a session Pod in (--namespace on every kubectl).
@@ -256,6 +268,8 @@ pub(all) enum LauncherBackend {
   NoLauncher
   /// One container pair per session, started through LIMES_LAUNCHER_CMD (podman).
   Local
+  /// One container pair per session, created through the Docker Engine API on a Unix socket.
+  KiriSocket
   /// One Pod per session, created/deleted through LIMES_LAUNCHER_CMD (kubectl).
   K8s
 }
@@ -266,6 +280,7 @@ pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
   match self {
     NoLauncher => "none"
     Local => "local"
+    KiriSocket => "kiri-socket"
     K8s => "k8s"
   }
 }
@@ -442,6 +457,10 @@ pub(all) struct LauncherSettings {
   mut selinux : SelinuxMode
   /// Local image pull policy (LIMES_LAUNCHER_PULL, auto/IfMissing by default).
   mut pull : PullPolicy
+  /// Docker Engine API Unix socket inside the console container for the Kiri socket backend.
+  mut socket_path : String?
+  /// Host-visible path corresponding to this console's `home`; bind mount sources use it.
+  mut host_home : String?
 }
 
 ///|
@@ -469,6 +488,8 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     user: DEFAULT_LAUNCHER_USER,
     selinux: Auto,
     pull: IfMissing,
+    socket_path: Some(DEFAULT_LAUNCHER_SOCKET),
+    host_home: None,
   }
 }
 
@@ -868,6 +889,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     "k8s" => (K8s, None)
     "kiri" => (Local, Some(Kiri))
     "docker" => (Local, Some(Docker))
+    "kiri-socket" => (KiriSocket, Some(Kiri))
     other =>
       return Err(
         "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `kiri` or `docker`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR}.\n`kiri` and `docker` are aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
@@ -881,7 +903,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
         Some(profile) => profile.as_str()
         None => DEFAULT_LAUNCHER_CMD
       }
-    NoLauncher => DEFAULT_LAUNCHER_CMD
+    NoLauncher | KiriSocket => DEFAULT_LAUNCHER_CMD
   }
   let command = match non_empty(get(LAUNCHER_CMD_VAR)) {
     Some(command) => command
@@ -892,6 +914,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     None =>
       match backend {
         Local => profile_from_command(command)
+        KiriSocket => Kiri
         NoLauncher | K8s => Podman
       }
   }
@@ -974,8 +997,13 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
       }
     None => IfMissing
   }
+  let socket_path = match non_empty(get(LAUNCHER_SOCKET_VAR)) {
+    Some(value) => Some(value)
+    None => Some(DEFAULT_LAUNCHER_SOCKET)
+  }
+  let host_home = non_empty(get(LAUNCHER_HOST_HOME_VAR))
 
-  if backend is Local && provider_key_file is None {
+  if (backend is Local || backend is KiriSocket) && provider_key_file is None {
     return Err(
       "\{LAUNCHER_VAR}=local needs \{PROVIDER_KEY_FILE_VAR}.\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
     )
@@ -1008,6 +1036,8 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     user,
     selinux,
     pull,
+    socket_path,
+    host_home,
   })
 }
 

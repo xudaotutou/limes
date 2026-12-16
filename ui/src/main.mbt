@@ -1266,24 +1266,42 @@ fn App::send(self : App) -> Unit {
       }
       if status == 200 || status == 201 {
         self.draft.val = ""
-        // `draft` is a `Ref`, so clearing it does not repaint: the box is a live DOM input and
+        // \`draft\` is a \`Ref\`, so clearing it does not repaint: the box is a live DOM input and
         // would keep showing the line that was just sent. Clear the element itself, and only if
         // it still holds what was sent — a line typed while the request was in flight is the
         // person's, not ours to throw away.
         clear_say_box(text)
-        // The console writes `human/inbox.jsonl`; the agent reads it on its next turn, so the
-        // notice says queued rather than delivered. A finished session still has an inbox,
-        // but the person should know nothing is running to pick it up yet.
-        let suffix = match self.meta.get() {
-          Some(current) =>
-            if current.running {
-              ""
-            } else {
-              " (session is not running)"
-            }
-          None => ""
+        let continued = json_bool(parse_json(body), "continued")
+        if continued {
+          self.say("message sent; continuing the session", ok=true)
+          self.load_facts()
+          self.load_events()
+          self.start_polling()
+          // The new host can still be taking the session lock when this response arrives.
+          // One delayed refresh makes the newly running session visible to the poll again.
+          let _ = @js.setTimeout(
+            fn() {
+              if self.selected.get() == id {
+                self.load_facts()
+              }
+            },
+            1200,
+          )
+        } else {
+          // The console writes \`human/inbox.jsonl\`; the agent reads it on its next turn, so the
+          // notice says queued rather than delivered. A finished session still has an inbox,
+          // but the person should know nothing is running to pick it up yet.
+          let suffix = match self.meta.get() {
+            Some(current) =>
+              if current.running {
+                ""
+              } else {
+                " (session is not running)"
+              }
+            None => ""
+          }
+          self.say("queued for the agent's next turn" + suffix, ok=true)
         }
-        self.say("queued for the agent's next turn" + suffix, ok=true)
       } else {
         self.draft.val = text
         set_say_box(text)

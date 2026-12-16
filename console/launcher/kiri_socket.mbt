@@ -1,0 +1,1168 @@
+///|
+/// The socket-first local backend for Kiri: one agent container and one gateway
+/// sidecar per session, created and started through the Docker Engine API on a
+/// Unix socket. The console image carries `curl` for the HTTP transport; no
+/// docker/kiri CLI is involved. The socket gives the console effective control of
+/// the local runtime (the documented single-operator trust model).
+
+///|
+/// One Docker Engine API request. `body` is sent on stdin to curl, never on argv,
+/// so a provider key inside a container-create body cannot appear in `ps`.
+pub(all) struct KiriSocketRequest {
+  verb : String
+  path : String
+  body : String?
+}
+
+///|
+pub(all) struct KiriSocketResponse {
+  status : Int32
+  body : String
+}
+
+///|
+/// The Docker API transport seam. `new` installs the curl transport over the
+/// configured Unix socket; tests inject a fake exchange to exercise the complete
+/// lifecycle offline.
+pub(all) struct KiriSocketLauncher {
+  settings : LauncherSettings
+  home : String
+  audit_file : String
+  exchange : async (KiriSocketRequest) -> Result[KiriSocketResponse, String]
+}
+
+///|
+fn kiri_socket_path(settings : LauncherSettings) -> Result[String, String] {
+  match settings.socket_path {
+    Some(raw) => {
+      let path = raw.trim().to_owned()
+      if path.length() == 0 {
+        Err(
+          "\{launcher_socket_var} is empty: point it at the Docker Engine API Unix socket (usually /var/run/docker.sock)",
+        )
+      } else {
+        Ok(path)
+      }
+    }
+    None => Ok(default_socket_path)
+  }
+}
+
+///|
+/// The host-visible directory that the console sees as `home`. All bind sources are
+/// derived from it: the daemon resolves bind source paths on its own host filesystem,
+/// where the container's `/state` does not exist.
+fn kiri_host_home(settings : LauncherSettings) -> Result[String, String] {
+  let raw = match settings.host_home {
+    Some(value) => value.trim().to_owned()
+    None => ""
+  }
+  if raw.length() == 0 {
+    return Err(
+      "\{launcher_host_home_var} is required for kiri-socket: set it to the host-visible directory that this console sees as \{state_root_in_container}",
+    )
+  }
+  let platform = host_platform()
+  if !is_absolute_path(raw, platform) || is_root_path(raw, platform) {
+    return Err(
+      "\{launcher_host_home_var} must be an absolute, non-root host directory, got \{debug_quote(raw)}",
+    )
+  }
+  let mut clean = raw
+  while clean.length() > 1 && (clean.has_suffix("/") || clean.has_suffix("\\")) {
+    clean = clean[0:clean.length() - 1].to_owned()
+  }
+  Ok(clean)
+}
+
+///|
+/// Map one console-visible state path to the daemon-visible host path.
+fn kiri_map_host_path(
+  path : String,
+  home_real : String,
+  host_home : String,
+) -> Result[String, String] {
+  if path == home_real {
+    Ok(host_home)
+  } else if path.has_prefix(home_real + "/") {
+    Ok(host_home + path[home_real.length():].to_owned())
+  } else {
+    Err(
+      "the kiri-socket backend can only map paths under the console state root (\{debug_quote(home_real)}); got \{debug_quote(path)}. Set \{audit_file_var} under <home>/audit or use a session workspace under the state root.",
+    )
+  }
+}
+
+///|
+fn kiri_percent_char(c : Char) -> String {
+  match c {
+    'A'..<='Z' | 'a'..<='z' | '0'..<='9' | '-' | '_' | '.' | '~' =>
+      c.to_string()
+    '/' => "%2F"
+    ':' => "%3A"
+    '@' => "%40"
+    ' ' => "%20"
+    '+' => "%2B"
+    '?' => "%3F"
+    '#' => "%23"
+    '&' => "%26"
+    '%' => "%25"
+    _ => "%25"
+  }
+}
+
+///|
+/// Percent-encode a Docker API path segment or query value. Unreserved ASCII stays
+/// literal; the Docker-relevant reserved characters are spelled out.
+pub fn kiri_percent_encode(value : String) -> String {
+  let buf = StringBuilder()
+  for c in value.iter() {
+    buf.write_string(kiri_percent_char(c))
+  }
+  buf.to_string()
+}
+
+///|
+fn kiri_env_json(entries : Array[(String, String)]) -> Json {
+  let arr : Array[Json] = []
+  for entry in entries {
+    let (name, value) = entry
+    arr.push(Json::string(name + "=" + value))
+  }
+  Json::array(arr)
+}
+
+///|
+fn kiri_gateway_env_json(entries : Array[Env]) -> Json {
+  let pairs : Array[(String, String)] = []
+  for entry in entries {
+    match entry.value {
+      EnvValue::Literal(value) => pairs.push((entry.name, value))
+      EnvValue::Inherited | EnvValue::Secret(_) => ()
+    }
+  }
+  kiri_env_json(pairs)
+}
+
+///|
+fn kiri_labels_json(label_value : String) -> Json {
+  let labels : Map[String, Json] = Map([])
+  labels.set(app_name_label, Json::string(app_name))
+  labels.set(session_label, Json::string(label_value))
+  labels.set(managed_by_label, Json::string(managed_by))
+  Json::object(labels)
+}
+
+///|
+fn kiri_binds_json(binds : Array[String]) -> Json {
+  let arr : Array[Json] = []
+  for bind in binds {
+    arr.push(Json::string(bind))
+  }
+  Json::array(arr)
+}
+
+///|
+fn kiri_json_string_array(values : Array[String]) -> Json {
+  let arr : Array[Json] = []
+  for value in values {
+    arr.push(Json::string(value))
+  }
+  Json::array(arr)
+}
+
+///|
+/// Agent container create body. The provider key is not an argument here at all.
+fn kiri_agent_create_body(
+  settings : LauncherSettings,
+  session : String,
+  spec : SessionSpec,
+  host_home : String,
+  workspace : String,
+  human : String,
+  state_dir : String,
+  ephemeral : String,
+  label_value : String,
+  selinux : Bool,
+) -> Json {
+  let binds : Array[String] = [
+    bind_mount(workspace, workdir_in_container, true, selinux),
+    bind_mount(host_home, state_root_in_container, true, selinux),
+    bind_mount(
+      state_dir,
+      "\{state_root_in_container}/sessions/\{session}",
+      false,
+      selinux,
+    ),
+    bind_mount(
+      ephemeral,
+      "\{state_root_in_container}/ephemeral/\{session}",
+      false,
+      selinux,
+    ),
+    bind_mount(human, human_root_in_container, true, selinux),
+  ]
+  Json::object({
+    "Image": Json::string(settings.image),
+    "User": Json::string(settings.user),
+    "Cmd": kiri_json_string_array(["run", "--session", session, spec.task]),
+    "Env": kiri_env_json(agent_environment(spec)),
+    "Labels": kiri_labels_json(label_value),
+    "HostConfig": Json::object({
+      "Binds": kiri_binds_json(binds),
+      "ReadonlyRootfs": Json::boolean(true),
+      "CapDrop": Json::array([Json::string("ALL")]),
+      "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
+      "PidsLimit": json_int(256),
+      "Memory": json_int(1073741824),
+      "NanoCpus": json_int(1000000000),
+      "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
+    }),
+  })
+}
+
+///|
+fn kiri_gateway_create_body(
+  settings : LauncherSettings,
+  spec : SessionSpec,
+  key : String,
+  label_value : String,
+  agent_name : String,
+  audit_host_dir : String,
+  audit_container_file : String,
+  selinux : Bool,
+) -> Json {
+  let env = gateway_environment(settings, spec, EnvValue::Literal(key))
+  env.push(Env::{
+    name: audit_file_var,
+    value: EnvValue::Literal(audit_container_file),
+  })
+  let binds : Array[String] = [
+    bind_mount(audit_host_dir, audit_root_in_container, false, selinux),
+  ]
+  Json::object({
+    "Image": Json::string(settings.image),
+    "Entrypoint": kiri_json_string_array([gateway_entrypoint]),
+    "Env": kiri_gateway_env_json(env),
+    "Labels": kiri_labels_json(label_value),
+    "HostConfig": Json::object({
+      "Binds": kiri_binds_json(binds),
+      "NetworkMode": Json::string("container:\{agent_name}"),
+      "ReadonlyRootfs": Json::boolean(true),
+      "CapDrop": Json::array([Json::string("ALL")]),
+      "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
+      "PidsLimit": json_int(256),
+      "Memory": json_int(1073741824),
+      "NanoCpus": json_int(1000000000),
+      "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
+    }),
+  })
+}
+
+///|
+fn kiri_parse_curl_output(raw : String) -> Result[KiriSocketResponse, String] {
+  match raw.rev_find("\n") {
+    Some(index) => {
+      let status_text = raw[index + 1:].trim()
+      let status = @string.parse_int(status_text.to_owned()) catch {
+        _ => return Err("curl returned no readable HTTP status")
+      }
+      Ok(KiriSocketResponse::{ status, body: raw[0:index].to_owned(), })
+    }
+    None => Err("curl returned no HTTP status")
+  }
+}
+
+///|
+async fn kiri_curl_exchange(
+  socket_path : String,
+  request : KiriSocketRequest,
+) -> Result[KiriSocketResponse, String] {
+  let timeout_ms = if request.path.has_prefix("/images/create") {
+    300000
+  } else {
+    35000
+  }
+  let max_time = (timeout_ms / 1000).to_string()
+  let args : Array[String] = [
+    "-q",
+    "-sS",
+    "--max-time",
+    max_time,
+    "--unix-socket",
+    socket_path,
+    "-X",
+    request.verb,
+    "-H",
+    "Content-Type: application/json",
+  ]
+  match request.body {
+    Some(_) => {
+      args.push("--data-binary")
+      args.push("@-")
+    }
+    None => ()
+  }
+  args.push("-w")
+  args.push("\n%{http_code}")
+  args.push("http://localhost" + request.path)
+  let output = match
+    run_program("curl", args, filtered_env(), request.body, Some(timeout_ms)) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        "could not call the Docker Engine API on \{socket_path}: \{error}",
+      )
+  }
+  if output.exit_code != 0 {
+    let detail = output.stderr.trim().to_owned()
+    let shown = if detail.length() == 0 {
+      "curl exited \{output.exit_code}"
+    } else {
+      tail(detail, 500)
+    }
+    return Err(
+      "Docker Engine API request \{request.verb} \{request.path} failed: \{shown}",
+    )
+  }
+  kiri_parse_curl_output(output.stdout)
+}
+
+///|
+pub fn KiriSocketLauncher::new(
+  settings : LauncherSettings,
+  home : String,
+) -> KiriSocketLauncher {
+  let audit_file = resolve_local_audit_file(
+    home,
+    @env.get_env_var(audit_file_var),
+  )
+  let socket = match kiri_socket_path(settings) {
+    Ok(path) => path
+    Err(_) => default_socket_path
+  }
+  {
+    settings,
+    home,
+    audit_file,
+    exchange: async fn(request) { kiri_curl_exchange(socket, request) },
+  }
+}
+
+///|
+/// Construct with an injected exchange and audit path, for offline lifecycle tests.
+pub fn KiriSocketLauncher::with_exchange(
+  settings : LauncherSettings,
+  home : String,
+  audit_file : String,
+  exchange : async (KiriSocketRequest) -> Result[KiriSocketResponse, String],
+) -> KiriSocketLauncher {
+  { settings, home, audit_file, exchange, }
+}
+
+///|
+async fn kiri_api(
+  self : KiriSocketLauncher,
+  verb : String,
+  path : String,
+  body : String?,
+) -> Result[KiriSocketResponse, String] {
+  (self.exchange)(KiriSocketRequest::{ verb, path, body, })
+}
+
+///|
+fn kiri_has_labels(info : InspectInfo, label_value : String) -> Bool {
+  info.labels.get(app_name_label) == Some(app_name) &&
+  info.labels.get(session_label) == Some(label_value) &&
+  info.labels.get(managed_by_label) == Some(managed_by)
+}
+
+///|
+fn kiri_detail(reply : KiriSocketResponse, secret : String?) -> String {
+  let raw = reply.body.trim().to_owned()
+  let text = if raw.length() == 0 { "(empty response)" } else { tail(raw, 500) }
+  match secret {
+    Some(key) if key.length() > 0 => text.replace_all(old=key, new="<redacted>")
+    _ => text
+  }
+}
+
+///|
+async fn kiri_cleanup_ids(
+  self : KiriSocketLauncher,
+  ids : Array[String],
+) -> Unit {
+  for id in ids {
+    let _ = (self.exchange)(KiriSocketRequest::{
+      verb: "DELETE",
+      path: "/containers/" + kiri_percent_encode(id) + "?force=1",
+      body: None,
+    })
+  }
+}
+
+///|
+/// The host treats an existing `ephemeral/<session>` as a resumed run and returns
+/// `ephemeral/<session>/work` without creating it. The launcher pre-creates that
+/// directory for the bind mount, so seed it here from the read-only workspace.
+/// This mirrors `workspace::prepare`'s fresh-copy path; without it the agent's
+/// first `bash -lc` fails with ENOENT on the missing workdir.
+async fn kiri_seed_ephemeral_workspace(
+  workspace : String,
+  workdir : String,
+) -> Result[Unit, String] {
+  let already_a_copy = try (@fs.kind(workdir) is Directory) catch {
+    _ => false
+  }
+  if already_a_copy {
+    return Ok(())
+  }
+  match ensure_dir(workdir) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let entries = @fs.readdir(workspace, sort=true) catch {
+    error =>
+      return Err(
+        "could not read the workspace seed \{debug_quote(workspace)}: \{error}",
+      )
+  }
+  for name in entries {
+    let src = join_path(workspace, name)
+    let dst = join_path(workdir, name)
+    let kind = @fs.kind(src, follow_symlink=false) catch {
+      error =>
+        return Err(
+          "could not inspect workspace entry \{debug_quote(src)}: \{error}",
+        )
+    }
+    match kind {
+      Directory => {
+        match ensure_dir(dst) {
+          Ok(_) => ()
+          Err(error) => return Err(error)
+        }
+        match kiri_seed_ephemeral_workspace(src, dst) {
+          Ok(_) => ()
+          Err(error) => return Err(error)
+        }
+      }
+      Regular => {
+        let bytes = @fs.read_binary(src) catch {
+          error =>
+            return Err(
+              "could not read workspace file \{debug_quote(src)}: \{error}",
+            )
+        }
+        @fs.write_binary(dst, bytes) catch {
+          error =>
+            return Err(
+              "could not copy workspace file to \{debug_quote(dst)}: \{error}",
+            )
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(())
+}
+
+///|
+async fn kiri_container_exists(
+  self : KiriSocketLauncher,
+  name : String,
+) -> Result[Bool, String] {
+  let reply = match
+    kiri_api(
+      self,
+      "GET",
+      "/containers/" + kiri_percent_encode(name) + "/json",
+      None,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if reply.status == 200 {
+    Ok(true)
+  } else if reply.status == 404 {
+    Ok(false)
+  } else {
+    Err(
+      "could not inspect container \{debug_quote(name)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
+    )
+  }
+}
+
+///|
+async fn kiri_ensure_image(self : KiriSocketLauncher) -> Result[Unit, String] {
+  match self.settings.pull {
+    PullPolicy::Never => Ok(())
+    PullPolicy::Always => kiri_pull_image(self)
+    PullPolicy::IfMissing => {
+      let reply = match
+        kiri_api(
+          self,
+          "GET",
+          "/images/" + kiri_percent_encode(self.settings.image) + "/json",
+          None,
+        ) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      if reply.status == 200 {
+        Ok(())
+      } else if reply.status == 404 {
+        kiri_pull_image(self)
+      } else {
+        Err(
+          "could not inspect image \{debug_quote(self.settings.image)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
+        )
+      }
+    }
+  }
+}
+
+///|
+async fn kiri_pull_image(self : KiriSocketLauncher) -> Result[Unit, String] {
+  let reply = match
+    kiri_api(
+      self,
+      "POST",
+      "/images/create?fromImage=" + kiri_percent_encode(self.settings.image),
+      None,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if reply.status >= 200 && reply.status < 300 {
+    Ok(())
+  } else {
+    Err(
+      "could not pull image \{debug_quote(self.settings.image)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
+    )
+  }
+}
+
+///|
+/// Start one agent container and its gateway sidecar through the socket API. The
+/// agent is created and started first; the gateway joins its network namespace. Any
+/// later failure removes only the container IDs captured from this run.
+pub async fn KiriSocketLauncher::start(
+  self : KiriSocketLauncher,
+  spec : SessionSpec,
+) -> Result[SessionHandle, String] {
+  let _socket = match kiri_socket_path(self.settings) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let host_home = match kiri_host_home(self.settings) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if !(self.settings.profile is RuntimeProfile::Kiri) {
+    return Err("kiri-socket requires the Kiri runtime profile")
+  }
+  let session = match spec.session {
+    Some(id) =>
+      match validate_session_id(id) {
+        Ok(_) => id
+        Err(error) => return Err("invalid session id: \{error}")
+      }
+    None => generate_session_id()
+  }
+  match validate_session_id(session) {
+    Err(error) =>
+      return Err(
+        "generated session id \{debug_quote(session)} is invalid: \{error}",
+      )
+    Ok(_) => ()
+  }
+  if spec.task.trim().length() == 0 {
+    return Err("a session needs a non-blank task")
+  }
+  let platform = host_platform()
+  match ensure_dir(self.home) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let home = match realpath(self.home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let sessions_root = join_path(home, "sessions")
+  match ensure_dir(sessions_root) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let state_dir = join_path(sessions_root, session)
+  match ensure_dir(state_dir) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let raw_workspace = match spec.workspace {
+    Some(path) => {
+      match ensure_dir(path) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+      path
+    }
+    None => {
+      let path = join_path(join_path(home, "workspaces"), session)
+      match ensure_dir(path) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+      path
+    }
+  }
+  let workspace = match realpath(raw_workspace) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if workspace == home || !path_is_same_or_ancestor(home, workspace, platform) {
+    return Err(
+      "the kiri-socket backend only mounts a workspace inside the console state root (\{debug_quote(home)}); got \{debug_quote(workspace)}. The host daemon cannot see arbitrary paths from inside this container.",
+    )
+  }
+  let state_dir = match realpath(state_dir) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let human = join_path(join_path(home, human_root_dir), session)
+  match ensure_dir(human) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let human = match realpath(human) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let ephemeral = join_path(join_path(home, "ephemeral"), session)
+  match ensure_dir(ephemeral) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let ephemeral = match realpath(ephemeral) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  // The launcher must pre-create the bind-mount source, but the host uses
+  // `ephemeral/<session>` existence as the resumed-session marker and would
+  // otherwise skip creating `work`. Seed the copy before the agent starts.
+  let ephemeral_work = join_path(ephemeral, "work")
+  match kiri_seed_ephemeral_workspace(workspace, ephemeral_work) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  // Audit ledger: only the gateway gets it, and only its dedicated directory. The
+  // host-visible mapping must stay under the state root because the daemon cannot
+  // see this container's /audit path.
+  let audit_host_file = match
+    resolve_local_audit_path(self.audit_file, @env.current_dir(), platform) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let audit_plan = match audit_mount(audit_host_file, platform) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  match ensure_dir(audit_plan.host_dir) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let audit_dir = match realpath(audit_plan.host_dir) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if !audit_dir_allowed(audit_dir, home, platform) {
+    return Err(
+      "the audit ledger directory \{debug_quote(audit_dir)} is not allowed: inside the state root only <home>/audit and its subdirectories may be mounted read-write at /audit in the gateway container",
+    )
+  }
+  let host_audit_dir = match kiri_map_host_path(audit_dir, home, host_home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let audit_container = AuditMount::{
+    host_file: join_path(
+      audit_dir,
+      path_basename(audit_plan.host_file, platform),
+    ),
+    host_dir: audit_dir,
+    container_file: audit_plan.container_file,
+  }
+  let host_workspace = match kiri_map_host_path(workspace, home, host_home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let host_state_dir = match kiri_map_host_path(state_dir, home, host_home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let host_ephemeral = match kiri_map_host_path(ephemeral, home, host_home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let host_human = match kiri_map_host_path(human, home, host_home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  match
+    apply_root_ownership(self.settings, state_dir, ephemeral, audit_container) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  match spec.owner {
+    Some(owner) =>
+      match write_owner_if_absent(state_dir, owner) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    None => ()
+  }
+  let key = match gateway_key(self.settings) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let (agent, gateway) = match container_names(session) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let label_value = match session_label_value(session) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let host_selinux = if self.settings.selinux is SelinuxMode::Auto &&
+    self.settings.profile != RuntimeProfile::Podman {
+    detect_host_selinux()
+  } else {
+    false
+  }
+  let selinux = resolve_selinux(
+    self.settings.profile,
+    self.settings.selinux,
+    platform,
+    host_selinux,
+  )
+  // Check both names before pulling or creating anything: never adopt a container
+  // this console did not start for this session.
+  for candidate in [agent, gateway] {
+    let exists = match kiri_container_exists(self, candidate) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    if exists {
+      return Err(
+        "container \{debug_quote(candidate)} already exists; refusing to adopt a container this console did not start for session \{debug_quote(session)}. If it is stale, remove it manually with `docker rm -f \{candidate}`.",
+      )
+    }
+  }
+  match kiri_ensure_image(self) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let agent_body = kiri_agent_create_body(
+    self.settings,
+    session,
+    spec,
+    host_home,
+    host_workspace,
+    host_human,
+    host_state_dir,
+    host_ephemeral,
+    label_value,
+    selinux,
+  )
+  let agent_reply = match
+    kiri_api(
+      self,
+      "POST",
+      "/containers/create?name=" + kiri_percent_encode(agent),
+      Some(agent_body.stringify()),
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if agent_reply.status != 201 && agent_reply.status != 200 {
+    return Err(
+      "could not create the agent container (Docker API returned \{agent_reply.status}): \{kiri_detail(agent_reply, None)}",
+    )
+  }
+  let agent_parsed = @json.parse(agent_reply.body) catch {
+    _ =>
+      return Err(
+        "the Docker API created the agent but returned no readable container ID; refusing to start it",
+      )
+  }
+  let agent_id = match json_path_string(agent_parsed, ["Id"]) {
+    Some(value) if value.length() > 0 => value
+    _ =>
+      return Err(
+        "the Docker API created the agent but returned no container ID; refusing to start it",
+      )
+  }
+  let start_agent = match
+    kiri_api(
+      self,
+      "POST",
+      "/containers/" + kiri_percent_encode(agent_id) + "/start",
+      None,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      kiri_cleanup_ids(self, [agent_id])
+      return Err(error)
+    }
+  }
+  if start_agent.status != 204 &&
+    start_agent.status != 200 &&
+    start_agent.status != 304 {
+    let detail = kiri_detail(start_agent, None)
+    kiri_cleanup_ids(self, [agent_id])
+    return Err(
+      "could not start the agent container (Docker API returned \{start_agent.status}): \{detail}",
+    )
+  }
+  let gateway_body = kiri_gateway_create_body(
+    self.settings,
+    spec,
+    key,
+    label_value,
+    agent,
+    host_audit_dir,
+    audit_container.container_file,
+    selinux,
+  )
+  let gateway_reply = match
+    kiri_api(
+      self,
+      "POST",
+      "/containers/create?name=" + kiri_percent_encode(gateway),
+      Some(gateway_body.stringify()),
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      kiri_cleanup_ids(self, [agent_id])
+      return Err(error)
+    }
+  }
+  if gateway_reply.status != 201 && gateway_reply.status != 200 {
+    let detail = kiri_detail(gateway_reply, Some(key))
+    kiri_cleanup_ids(self, [agent_id])
+    return Err(
+      "could not create the gateway container (Docker API returned \{gateway_reply.status}): \{detail}",
+    )
+  }
+  let gateway_parsed = @json.parse(gateway_reply.body) catch {
+    _ => {
+      kiri_cleanup_ids(self, [agent_id])
+      return Err(
+        "the Docker API created the gateway but returned no readable container ID; the agent was removed",
+      )
+    }
+  }
+  let gateway_id = match json_path_string(gateway_parsed, ["Id"]) {
+    Some(value) if value.length() > 0 => value
+    _ => {
+      kiri_cleanup_ids(self, [agent_id])
+      return Err(
+        "the Docker API created the gateway but returned no container ID; the agent was removed",
+      )
+    }
+  }
+  let start_gateway = match
+    kiri_api(
+      self,
+      "POST",
+      "/containers/" + kiri_percent_encode(gateway_id) + "/start",
+      None,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      kiri_cleanup_ids(self, [gateway_id, agent_id])
+      return Err(error)
+    }
+  }
+  if start_gateway.status != 204 &&
+    start_gateway.status != 200 &&
+    start_gateway.status != 304 {
+    let detail = kiri_detail(start_gateway, Some(key))
+    kiri_cleanup_ids(self, [gateway_id, agent_id])
+    return Err(
+      "could not start the gateway container (Docker API returned \{start_gateway.status}): \{detail}",
+    )
+  }
+  let record = LaunchRecord::{
+    ts: now_seconds(),
+    session,
+    backend: backend_local,
+    task: spec.task,
+    containers: [agent, gateway],
+    owner: spec.owner,
+    model_endpoint: Some(model_endpoint_from_settings(self.settings)),
+    human_claim: None,
+    stopped_at: None,
+    runtime: None,
+  }
+  match append_launch(self.home, record) {
+    Err(error) => {
+      kiri_cleanup_ids(self, [gateway_id, agent_id])
+      Err("could not record the launch; the containers were removed: \{error}")
+    }
+    Ok(_) =>
+      Ok(SessionHandle::{
+        session,
+        backend: backend_local,
+        containers: [agent, gateway],
+        runtime: Some(self.settings.profile.as_str()),
+      })
+  }
+}
+
+///|
+/// Pull the LIMES_MODEL value the previous agent container received. A resumed
+/// limes run --session <id> appends its new task to the transcript, but the model
+/// choice is only carried by that environment; recover it before removing the container.
+fn kiri_model_from_agent_json(body : String) -> String? {
+  let parsed = @json.parse(body) catch { _ => return None }
+  let env_value = match json_path(parsed, ["Config", "Env"]) {
+    Some(value) => value
+    None => return None
+  }
+  let entries = match env_value {
+    Array(items) => items
+    _ => return None
+  }
+  for item in entries {
+    match item {
+      String(line) =>
+        if line.has_prefix("LIMES_MODEL=") {
+          let value = line[12:].trim().to_owned()
+          if value.length() > 0 {
+            return Some(value)
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+/// Continue a finished Kiri socket session with one new task. The existing session
+/// directory (transcript, counters, ephemeral work copy) is kept; only the exited
+/// sibling containers are replaced. The previous model selection is recovered from
+/// the old agent container so a follow-up does not fall back to the provider default.
+pub async fn KiriSocketLauncher::continue_session(
+  self : KiriSocketLauncher,
+  handle : SessionHandle,
+  message : String,
+  owner : String?,
+) -> Result[SessionHandle, String] {
+  if message.trim().length() == 0 {
+    return Err("a continuation message needs a non-blank task")
+  }
+  if handle.containers.length() == 0 {
+    return Err(
+      "session \{debug_quote(handle.session)} has no agent container to continue from",
+    )
+  }
+  let name = handle.containers[0]
+  let reply = match
+    kiri_api(
+      self,
+      "GET",
+      "/containers/" + kiri_percent_encode(name) + "/json",
+      None,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if reply.status != 200 {
+    return Err(
+      "could not continue session \{debug_quote(handle.session)}: the previous agent container is unavailable (Docker API returned \{reply.status}): \{kiri_detail(reply, None)}",
+    )
+  }
+  let info = match parse_inspect(reply.body) {
+    Some(value) => value
+    None =>
+      return Err(
+        "could not continue session \{debug_quote(handle.session)}: the previous container state is unreadable",
+      )
+  }
+  match info.running {
+    Some(true) =>
+      return Err(
+        "session \{debug_quote(handle.session)} is still running; send a message to its inbox instead",
+      )
+    Some(false) => ()
+    None =>
+      return Err(
+        "could not continue session \{debug_quote(handle.session)}: its running state is unknown",
+      )
+  }
+  let model = kiri_model_from_agent_json(reply.body)
+  match self.stop(handle) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let spec = SessionSpec::{
+    task: message,
+    session: Some(handle.session),
+    workspace: None,
+    model,
+    max_cost_usd: None,
+    owner,
+  }
+  self.start(spec)
+}
+
+///|
+/// Read the agent container's state through the Docker API. Missing/unreadable is
+/// Unknown, exactly like the local CLI backend; only an explicit inspect state is
+/// reported.
+pub async fn KiriSocketLauncher::status(
+  self : KiriSocketLauncher,
+  handle : SessionHandle,
+) -> Result[SessionStatus, String] {
+  if handle.containers.length() == 0 {
+    return Ok(SessionStatus::Unknown)
+  }
+  let name = handle.containers[0]
+  let reply = match
+    kiri_api(
+      self,
+      "GET",
+      "/containers/" + kiri_percent_encode(name) + "/json",
+      None,
+    ) {
+    Ok(value) => value
+    Err(_) => return Ok(SessionStatus::Unknown)
+  }
+  if reply.status != 200 {
+    return Ok(SessionStatus::Unknown)
+  }
+  match parse_inspect(reply.body) {
+    Some(info) =>
+      match info.running {
+        Some(true) => Ok(SessionStatus::Running)
+        Some(false) =>
+          match info.exit_code {
+            Some(code) => Ok(SessionStatus::Exited(code))
+            None => Ok(SessionStatus::Unknown)
+          }
+        None => Ok(SessionStatus::Unknown)
+      }
+    None => Ok(SessionStatus::Unknown)
+  }
+}
+
+///|
+/// Stop both containers through the Docker API: inspect each name, verify this
+/// console's three labels and captured full ID, then force-delete by that ID. The
+/// gateway is removed before the agent because it shares the agent's network
+/// namespace. Missing containers are already stopped; foreign containers are refused.
+pub async fn KiriSocketLauncher::stop(
+  self : KiriSocketLauncher,
+  handle : SessionHandle,
+) -> Result[Unit, String] {
+  if handle.containers.length() == 0 {
+    return Err(
+      "session \{debug_quote(handle.session)} has no containers to stop",
+    )
+  }
+  let label_value = match session_label_value(handle.session) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let ids : Array[String] = []
+  for name in handle.containers {
+    let reply = match
+      kiri_api(
+        self,
+        "GET",
+        "/containers/" + kiri_percent_encode(name) + "/json",
+        None,
+      ) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    if reply.status == 404 {
+      continue
+    }
+    if reply.status != 200 {
+      return Err(
+        "could not inspect container \{debug_quote(name)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
+      )
+    }
+    let info = match parse_inspect(reply.body) {
+      Some(value) => value
+      None =>
+        return Err(
+          "could not verify container \{debug_quote(name)}: inspect returned no readable container state; refusing to remove it",
+        )
+    }
+    if !kiri_has_labels(info, label_value) {
+      return Err(
+        "refusing to remove \{debug_quote(name)}: it does not carry this console's labels for session \{debug_quote(handle.session)}; a container this console did not start is not ours to stop",
+      )
+    }
+    let id = match info.id {
+      Some(value) if value.length() > 0 => value
+      _ =>
+        return Err(
+          "could not remove \{debug_quote(name)}: inspect reported no container ID; refusing to address it by name",
+        )
+    }
+    ids.push(id)
+  }
+  // Remove in reverse discovery order (gateway first): the gateway's network is the
+  // agent's namespace, so the agent cannot be removed while the gateway still exists.
+  for i in 0..<ids.length() {
+    let id = ids[ids.length() - 1 - i]
+    let reply = match
+      kiri_api(
+        self,
+        "DELETE",
+        "/containers/" + kiri_percent_encode(id) + "?force=1",
+        None,
+      ) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    if reply.status == 200 || reply.status == 204 || reply.status == 404 {
+      continue
+    }
+    return Err(
+      "could not remove the containers for session \{debug_quote(handle.session)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
+    )
+  }
+  Ok(())
+}
+
+///|
+/// Best-effort diagnostics: mirror the local backend and report only a non-zero
+/// exit code. Runtime read errors become "no diagnostics".
+pub async fn KiriSocketLauncher::diagnose(
+  self : KiriSocketLauncher,
+  handle : SessionHandle,
+) -> Result[SessionDiagnostics?, String] {
+  match self.status(handle) {
+    Ok(SessionStatus::Exited(code)) =>
+      if code != 0 {
+        Ok(
+          Some(SessionDiagnostics::{
+            phase: None,
+            exit_code: Some(code),
+            containers: [],
+            events: [],
+          }),
+        )
+      } else {
+        Ok(None)
+      }
+    Ok(_) => Ok(None)
+    Err(_) => Ok(None)
+  }
+}

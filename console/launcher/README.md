@@ -25,6 +25,7 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 | `types.mbt` / `argv.mbt` | SELinux pure resolution and bind-mount rendering |
 | `inspect.mbt` | parsing one local runtime's JSON inspect (ID, labels, state, exit code) |
 | `local.mbt` | `LocalLauncher`: start/preflight/rollback/status/stop/diagnose, audit-directory preparation and root-console ownership handoff |
+| `kiri_socket.mbt` | `KiriSocketLauncher`: the socket-first local backend. Docker Engine API over a Unix socket via the launcher's bounded `curl --unix-socket` exchange (body on stdin); creates/starts agent + gateway siblings, validates labels and captured IDs before `DELETE`, maps console state paths through `LIMES_LAUNCHER_HOST_HOME`. |
 | `k8s_names.mbt` | deterministic DNS-1123 Pod names, session label values, label verification |
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
@@ -40,22 +41,59 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 ### The seam
 
 ```moonbit
-pub(all) enum Launcher { Noop; Local(LocalLauncher); K8s(K8sLauncher) }
+pub(all) enum Launcher { Noop; Local(LocalLauncher); KiriSocket(KiriSocketLauncher); K8s(K8sLauncher) }
 pub async fn launcher_from_config(settings : LauncherSettings, home : String) -> Result[Launcher, String]
 pub async fn Launcher::start(self, spec : SessionSpec) -> Result[SessionHandle, String]
 pub async fn Launcher::status(self, handle : SessionHandle) -> Result[SessionStatus, String]
 pub async fn Launcher::stop(self, handle : SessionHandle) -> Result[Unit, String]
+pub async fn Launcher::continue_session(self, handle : SessionHandle, message : String, owner : String?) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(self, handle : SessionHandle) -> Result[SessionDiagnostics?, String]
 ```
 
 `launcher_from_config` maps `LauncherBackend::Disabled` to `Noop`, `Local` to `LocalLauncher`
-(no validation: like Rust, a missing runtime fails the first start), and `K8s` to
+(no validation: like Rust, a missing runtime fails the first start), `KiriSocket` to
+`KiriSocketLauncher::new` (it validates the backend-specific settings on `start`), and `K8s` to
 `K8sLauncher::new`, which validates the Kubernetes settings and that `kubectl` is executable
 **at startup**. `Noop` refuses a start with `noop_refusal`, reports `Unknown`, stops nothing and has
 no diagnostics. The server's 501 text is `no_launcher_message()`.
 
-`LauncherBackend` variants are `Disabled | Local | K8s`. `Disabled.as_str() == "none"`; the
-variant is not called `None` because that would shadow `Option::None` in MoonBit.
+`LauncherBackend` variants are `Disabled | Local | KiriSocket | K8s`. `Disabled.as_str() == "none"`;
+the variant is not called `None` because that would shadow `Option::None` in MoonBit.
+
+### Kiri socket backend (primary local path)
+
+`LIMES_LAUNCHER=kiri-socket` is the socket-first local mode. It does **not** spawn a runtime CLI:
+a `KiriSocketLauncher` holds a `KiriSocketRequest -> Result[KiriSocketResponse, String]` exchange;
+the production exchange calls `curl` (already in the console image) with `--unix-socket`, a bounded
+timeout, JSON body on stdin and a final HTTP status marker. Tests inject a fake exchange.
+
+Settings: `LIMES_LAUNCHER_SOCKET` (inside the console container, default `/var/run/docker.sock`)
+and `LIMES_LAUNCHER_HOST_HOME` (the daemon-visible directory the console sees as `home`). Bind
+sources are derived only from that mapping; a session workspace outside the state root or an audit
+directory that cannot be mapped is refused. The flow creates the agent, starts it, then creates
+and starts the gateway in the agent's network namespace, with labels and key/audit mounts matching
+`LocalLauncher`. On any later failure only the IDs captured in this run are force-deleted; a
+startup name collision is refused, never adopted. `status`/`diagnose` call `GET /containers/...`.
+`stop` checks all three labels and the captured full ID for each container, then removes the
+gateway before the agent (reverse discovery order).
+
+Before the agent starts, `start` seeds `ephemeral/<session>/work` from the read-only
+workspace. The console pre-creates the bind-mount source directory, and the host treats an
+existing session directory as a resumed run without creating its missing `work` directory;
+seeding first makes the agent's `bash -lc` work and keeps the workspace copy semantics.
+
+A finished socket session can be continued: `continue_session` inspects the old agent container
+(which must still exist), recovers `LIMES_MODEL` from its environment, verifies and removes the
+exited gateway and agent by labels and captured ID, and calls `start` with the same session id
+and the new message as the task. The host's `--session` resume path keeps the transcript, counters
+and ephemeral work copy; `kiri_seed_ephemeral_workspace` skips an existing `work` directory so a
+resume does not overwrite prior edits. The server triggers this only for a KiriSocket session whose
+host lock is free; running sessions still append to the inbox.
+
+The socket backend does not share a PID namespace with sessions: `POST /api/sessions/{id}/stop`
+is a documented 501 and `DELETE /api/sessions/{id}` is the stop path. The console depends on
+`curl` in the image; K8s keeps its existing `kubectl` path and `local`/`docker`/`podman` retain
+their CLI backends.
 
 The handle is passed by value. `status` returns `Result[SessionStatus, String]` (Rust parity; callers
 may `unwrap_or(SessionStatus::Unknown)`). `diagnose` is best effort on Kubernetes: a

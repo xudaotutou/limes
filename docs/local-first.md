@@ -15,7 +15,9 @@ limes-console start    # preflight, generate and print a one-time token, open th
 `serve` remains the environment-driven mode that containers and Kubernetes use. This page is
 the operator guide for the local path; the API and launcher contract are in
 [console/README.md](../console/README.md), the deployment shapes in [deploying](deploy.md), and
-the decision in [ADR 0010](adr/0010-moonbit-console.md).
+the decision in [ADR 0010](adr/0010-moonbit-console.md). On Windows, the console can instead run in a
+container launched through Kiri's WSL Unix socket; see [Console on Windows and Kiri](kiri-local.md)
+and [ADR 0012](adr/0012-kiri-socket-first.md).
 
 ## Build from source
 

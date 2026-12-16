@@ -267,6 +267,32 @@ test "config: kiri and docker are local aliases with their runtime profile" {
   assert_eq(config.launcher.command, "/usr/local/bin/podman")
   assert_eq(config.launcher.profile is @core.RuntimeProfile::Docker, true)
 
+  // kiri-socket is a distinct backend: it uses the Docker Engine API on a socket and
+  // needs the host-visible state root for bind-mount sources.
+  let socket_config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "kiri-socket"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+      (@core.LAUNCHER_SOCKET_VAR, "/run/docker.sock"),
+      (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
+    ],
+    None,
+  )
+  assert_eq(
+    socket_config.launcher.backend is @core.LauncherBackend::KiriSocket,
+    true,
+  )
+  assert_eq(socket_config.launcher.backend.as_str(), "kiri-socket")
+  assert_eq(socket_config.launcher.profile is @core.RuntimeProfile::Kiri, true)
+  assert_eq(socket_config.launcher.socket_path, Some("/run/docker.sock"))
+  assert_eq(socket_config.launcher.host_home, Some("/host/state"))
+  let socket_error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.LAUNCHER_VAR, "kiri-socket"),
+  ])
+  assert_eq(socket_error.contains(@core.PROVIDER_KEY_FILE_VAR), true)
+
   // LIMES_LAUNCHER=local derives the profile from the command basename (either host's
   // separators, with a trailing .exe stripped); unknown names use the podman shape.
   let config = must_ok(

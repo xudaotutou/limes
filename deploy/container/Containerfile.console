@@ -7,7 +7,7 @@
 # MoonBit binary at build/console/limes-console) and `just ui` (build/ui), then this
 # runtime-only Containerfile COPYs both. No compiler or Rust console stage is involved.
 FROM alpine:3.20
-RUN apk add --no-cache kubectl ca-certificates \
+RUN apk add --no-cache kubectl ca-certificates curl \
     && adduser -D -u 1000 limes \
     && mkdir -p /state /ui && chown limes /state
 

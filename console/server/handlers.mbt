@@ -642,6 +642,76 @@ async fn handle_messages(
       )
     }
   }
+  let is_kiri_socket = state.config.launcher.backend
+    is @core.LauncherBackend::KiriSocket
+  let is_local_record = match backend {
+    Some(value) => value == "local"
+    None => false
+  }
+  if is_kiri_socket && is_local_record {
+    let record = match record {
+      Some(value) => value
+      None => return Err(not_found_session(id))
+    }
+    if record.stopped_at is Some(_) {
+      return Err(
+        api_error(
+          409,
+          "session " +
+          rust_quote(id) +
+          " is marked stopped: its containers were removed. Start a new session instead.",
+        ),
+      )
+    }
+    let (current, _dir) = match open_session(state, id) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    if !current.is_running() {
+      // A finished local Kiri session can continue with its next task on the same session
+      // directory. A running session keeps the inbox path below unchanged.
+      let handle = match @launcher.handle_for_backend(id, record.backend) {
+        Ok(value) => value
+        Err(error) =>
+          return Err(
+            api_error(
+              500,
+              "could not build a handle to continue session " +
+              rust_quote(id) +
+              ": " +
+              error,
+            ),
+          )
+      }
+      let outcome = state.launcher.continue_session(handle, text, record.owner)
+      @core.record(
+        state.config.home,
+        identity.user,
+        @core.ACTION_MESSAGE,
+        id,
+        outcome is Ok(_),
+      )
+      match outcome {
+        Err(error) =>
+          return Err(
+            api_error(
+              500,
+              "could not continue session " + rust_quote(id) + ": " + error,
+            ),
+          )
+        Ok(_) => ()
+      }
+      return Ok(
+        reply(
+          200,
+          Json::object({
+            "ok": Json::boolean(true),
+            "continued": Json::boolean(true),
+          }),
+        ),
+      )
+    }
+  }
   match backend {
     None =>
       match open_session(state, id) {
@@ -708,6 +778,19 @@ async fn handle_stop(
         "session " +
         rust_quote(id) +
         " runs as a Kubernetes Pod: soft stop needs the host process inside the Pod's PID namespace, which the console cannot reach. Use DELETE /api/sessions/" +
+        id +
+        " to stop the session itself.",
+      ),
+    )
+  }
+  if backend is Some(_) &&
+    state.config.launcher.backend is @core.LauncherBackend::KiriSocket {
+    return Err(
+      api_error(
+        501,
+        "session " +
+        rust_quote(id) +
+        " runs in sibling containers started through the Kiri socket: soft stop needs the host process inside the session's PID namespace, which this console cannot reach. Use DELETE /api/sessions/" +
         id +
         " to stop the session itself.",
       ),

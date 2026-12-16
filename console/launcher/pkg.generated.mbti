@@ -73,6 +73,8 @@ pub let default_memory_request : String
 
 pub let default_pull_policy : String
 
+pub let default_socket_path : String
+
 pub let default_user : String
 
 pub async fn detect_host_selinux() -> Bool
@@ -181,6 +183,8 @@ pub fn json_string(@json.Json) -> String?
 
 pub let key_secret_field : String
 
+pub fn kiri_percent_encode(String) -> String
+
 pub let launcher_api_base_var : String
 
 pub let launcher_api_style_var : String
@@ -196,6 +200,8 @@ pub let launcher_cpu_request_var : String
 pub async fn launcher_from_config(LauncherSettings, String) -> Result[Launcher, String]
 
 pub async fn launcher_from_settings(LauncherSettings, String) -> Result[Launcher, String]
+
+pub let launcher_host_home_var : String
 
 pub let launcher_human_pvc_var : String
 
@@ -218,6 +224,8 @@ pub let launcher_pull_var : String
 pub let launcher_selinux_var : String
 
 pub let launcher_skills_configmap_var : String
+
+pub let launcher_socket_var : String
 
 pub let launcher_state_pvc_var : String
 
@@ -421,6 +429,31 @@ pub async fn K8sLauncher::start(Self, SessionSpec) -> Result[SessionHandle, Stri
 pub async fn K8sLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
 pub async fn K8sLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
 
+pub(all) struct KiriSocketLauncher {
+  settings : LauncherSettings
+  home : String
+  audit_file : String
+  exchange : async (KiriSocketRequest) -> Result[KiriSocketResponse, String]
+}
+pub async fn KiriSocketLauncher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
+pub async fn KiriSocketLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub fn KiriSocketLauncher::new(LauncherSettings, String) -> Self
+pub async fn KiriSocketLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
+pub async fn KiriSocketLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
+pub async fn KiriSocketLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
+pub fn KiriSocketLauncher::with_exchange(LauncherSettings, String, String, async (KiriSocketRequest) -> Result[KiriSocketResponse, String]) -> Self
+
+pub(all) struct KiriSocketRequest {
+  verb : String
+  path : String
+  body : String?
+}
+
+pub(all) struct KiriSocketResponse {
+  status : Int32
+  body : String
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct LaunchRecord {
   ts : Int64
@@ -440,8 +473,10 @@ pub fn LaunchRecord::to_json_string(Self) -> String
 pub(all) enum Launcher {
   Noop
   Local(LocalLauncher)
+  KiriSocket(KiriSocketLauncher)
   K8s(K8sLauncher)
 }
+pub async fn Launcher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
 pub async fn Launcher::start(Self, SessionSpec) -> Result[SessionHandle, String]
 pub async fn Launcher::status(Self, SessionHandle) -> Result[SessionStatus, String]
@@ -451,6 +486,7 @@ pub async fn Launcher::stop(Self, SessionHandle) -> Result[Unit, String]
 pub(all) enum LauncherBackend {
   Disabled
   Local
+  KiriSocket
   K8s
 }
 pub fn LauncherBackend::as_str(Self) -> String
@@ -479,6 +515,8 @@ pub(all) struct LauncherSettings {
   mut user : String
   mut selinux : SelinuxMode
   mut pull : PullPolicy
+  mut socket_path : String?
+  mut host_home : String?
 }
 pub fn LauncherSettings::default() -> Self
 pub fn LauncherSettings::from_env((String) -> String?) -> Result[Self, String]

@@ -46,7 +46,7 @@ RUN set -eu; \
 # The runtime stage is the same image Containerfile.console describes: the control plane and
 # the static UI, kubectl as its only dependency, no provider key.
 FROM alpine:3.20
-RUN apk add --no-cache kubectl ca-certificates \
+RUN apk add --no-cache kubectl ca-certificates curl \
     && adduser -D -u 1000 limes \
     && mkdir -p /state /ui && chown limes /state
 

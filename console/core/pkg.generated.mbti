@@ -29,6 +29,8 @@ pub const DEFAULT_LAUNCHER_CMD : String = "podman"
 
 pub const DEFAULT_LAUNCHER_IMAGE : String = "limes:dev"
 
+pub const DEFAULT_LAUNCHER_SOCKET : String = "/var/run/docker.sock"
+
 pub const DEFAULT_LAUNCHER_USER : String = "1000:1000"
 
 pub const DEFAULT_LISTEN : String = "127.0.0.1:18991"
@@ -59,6 +61,8 @@ pub const LAUNCHER_CPU_LIMIT_VAR : String = "LIMES_LAUNCHER_CPU_LIMIT"
 
 pub const LAUNCHER_CPU_REQUEST_VAR : String = "LIMES_LAUNCHER_CPU_REQUEST"
 
+pub const LAUNCHER_HOST_HOME_VAR : String = "LIMES_LAUNCHER_HOST_HOME"
+
 pub const LAUNCHER_HUMAN_PVC_VAR : String = "LIMES_LAUNCHER_HUMAN_PVC"
 
 pub const LAUNCHER_IMAGE_VAR : String = "LIMES_LAUNCHER_IMAGE"
@@ -80,6 +84,8 @@ pub const LAUNCHER_PULL_VAR : String = "LIMES_LAUNCHER_PULL"
 pub const LAUNCHER_SELINUX_VAR : String = "LIMES_LAUNCHER_SELINUX"
 
 pub const LAUNCHER_SKILLS_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_SKILLS_CONFIGMAP"
+
+pub const LAUNCHER_SOCKET_VAR : String = "LIMES_LAUNCHER_SOCKET"
 
 pub const LAUNCHER_STATE_PVC_VAR : String = "LIMES_LAUNCHER_STATE_PVC"
 
@@ -244,6 +250,7 @@ pub impl Show for InvalidSessionId
 pub(all) enum LauncherBackend {
   NoLauncher
   Local
+  KiriSocket
   K8s
 }
 pub fn LauncherBackend::as_str(Self) -> String
@@ -271,6 +278,8 @@ pub(all) struct LauncherSettings {
   mut user : String
   mut selinux : SelinuxMode
   mut pull : PullPolicy
+  mut socket_path : String?
+  mut host_home : String?
 }
 pub fn LauncherSettings::default() -> Self
 pub impl Default for LauncherSettings

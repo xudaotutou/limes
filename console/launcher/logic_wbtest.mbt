@@ -780,6 +780,42 @@ test "config: from_env maps aliases, profiles, new knobs and errors" {
   @debug.assert_eq(k8s.image_pull_policy, "Never")
   @debug.assert_eq(k8s.human_pvc, Some("limes-human"))
 
+  // kiri-socket is the socket-first backend: no runtime CLI, explicit host-home.
+  let socket_cfg = match
+    config_from_env([
+      ("LIMES_LAUNCHER", "kiri-socket"),
+      ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+      ("LIMES_LAUNCHER_SOCKET", "/run/kiri/docker.sock"),
+      ("LIMES_LAUNCHER_HOST_HOME", "/host/state"),
+    ]) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(socket_cfg.backend, LauncherBackend::KiriSocket)
+  @debug.assert_eq(socket_cfg.profile, RuntimeProfile::Kiri)
+  @debug.assert_eq(socket_cfg.socket_path, Some("/run/kiri/docker.sock"))
+  @debug.assert_eq(socket_cfg.host_home, Some("/host/state"))
+  match
+    config_from_env([
+      ("LIMES_LAUNCHER", "kiri-socket"),
+      ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+    ]) {
+    Err(error) =>
+      check(
+        error.contains("LIMES_LAUNCHER_HOST_HOME"),
+        "socket mode names the missing host-home variable: \{error}",
+      )
+    Ok(_) => fail("kiri-socket without LIMES_LAUNCHER_HOST_HOME must fail")
+  }
+  match config_from_env([("LIMES_LAUNCHER", "kiri-socket")]) {
+    Err(error) =>
+      check(
+        error.contains("LIMES_PROVIDER_KEY_FILE"),
+        "socket mode still requires the key file: \{error}",
+      )
+    Ok(_) => fail("kiri-socket without a key must fail")
+  }
+
   // Errors name the variable and do not echo a key.
   for
     bad in [
