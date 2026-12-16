@@ -1,7 +1,13 @@
-# MCP — external tools through the credential gateway (Phase 1)
+# MCP — external tools through the credential gateway
 
-Status: Phase 1 implemented (HTTP transport, gateway relay). The host does **not** speak MCP;
-the model reaches external tools the same way it reaches a compiler: with a command.
+Status: Phase 2 partial. The console owns the MCP registry and per-server secret files; a
+per-session gateway verifies a session capability token, leases a credential from the console,
+and proxies standard MCP JSON-RPC. The legacy Phase 1 environment-key relay remains as a
+compatibility path. OAuth refresh-token custody and true streaming are still pending.
+
+The host does **not** speak MCP; the model reaches external tools the same way it reaches a
+compiler: with a command. The client library is reusable, but a typed host tool import is
+deferred ([ADR 0014](adr/0014-tools-capability.md)).
 
 The design goal is the one from ADR 0003, applied to a second credential class. An MCP server
 needs a token. If that token were in the sandbox's environment, a model command could read it.
@@ -187,12 +193,11 @@ error mapping.
 
 ## Phase 2 (what is deliberately missing)
 
-- **SSE / full Streamable HTTP.** A server that answers `text/event-stream` is passed through
-  verbatim today (honest but unparsed). Phase 2 parses event streams, handles
-  `initialize`/`tools/list` negotiation, and supports server notifications.
-- **Tool schemas.** The catalog lists name + description only. Phase 2 adds `inputSchema` (and
-  an optional generator that turns a live server's `tools/list` into the catalog), so the model
-  can see argument shapes without guessing.
+- **SSE / full Streamable HTTP.** The gateway forwards SSE response bytes and the standard
+  endpoint; the CLI is still one request per invocation and does not parse event streams or
+  maintain `Mcp-Session-Id` across calls. A stateful client is the next step.
+- **Tool schemas.** The console catalog now carries `inputSchema` when the operator supplies it,
+  and `limes-mcp describe` prints it. A live `tools/list` import is the remaining piece.
 - **Host-native import.** Phase 1 keeps MCP at the command layer on purpose: no new host code,
   no new boundary. Phase 2 can expose tools as a typed host import for the guest, at the cost
   of a protocol implementation inside the runtime and a review of what new authority that
@@ -200,9 +205,65 @@ error mapping.
 - **Cancellation and gateway-side timeouts.** A client that times out leaves the gateway's
   upstream request running; the ledger line arrives late. Phase 2 ties upstream cancellation
   to the client connection and adds `LIMES_MCP_UPSTREAM_TIMEOUT_MS`.
-- **OAuth-capable servers.** Only static bearer/key headers are supported. Servers that need
-  OAuth (or refresh) need a token store in the gateway; not in Phase 1.
+- **OAuth-capable servers.** Static key/bearer credentials are implemented through the console
+  lease. OAuth refresh-token custody and automatic refresh are not implemented yet; a
+  deployment can place a pre-exchanged access token in the server's secret file for now.
 - **Big responses.** The whole tool result is buffered in memory and printed; there is no
   streaming to the model and no size cap beyond the transport's.
 - **Directory catalogs.** One file, `$LIMES_MCP_CATALOG`. A directory of `*.json` files is a
   small Phase 2 convenience.
+
+## Phase 2: console-owned credentials
+
+The single-operator console can own the MCP server registry and credentials:
+
+```text
+console (operator-only /config)
+  servers.json          names, URLs, auth headers, tool schemas, session allowlist
+  mcp-secrets/<name>    one credential file, 0600, never mounted into an agent
+        |
+        | authenticated internal API
+        v
+per-session gateway
+  verifies x-limes-session-token
+  loads /mcp/<server> or /mcp/<server>/<tool>
+  leases the credential from the console
+  injects the auth header and forwards
+```
+
+Environment:
+
+| variable | process | meaning |
+|---|---|---|
+| `LIMES_MCP_CONFIG_FILE` | console | operator MCP registry; empty disables MCP |
+| `LIMES_MCP_SECRETS_DIR` | console | directory of per-server credential files |
+| `LIMES_MCP_INTERNAL_TOKEN` | console + gateway | service token for the internal lease API |
+| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | console launcher | URL the gateway uses for the console (Kiri sets `http://limes-console:18991`) |
+| `LIMES_MCP_SESSION_TOKEN` | agent + gateway | opaque per-session capability token |
+| `LIMES_SESSION_ID` | gateway | session id sent with a lease request |
+
+The gateway no longer treats `LIMES_MCP_<SERVER>_*` as the primary path. It uses the console
+lease when `LIMES_CONSOLE_INTERNAL_URL` is set, and keeps the environment form only for older
+deployments. A call without the session token is refused; an unknown session/server/tool is
+refused before any upstream request.
+
+`tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and
+`limes-mcp`, and checks the lease, standard `/mcp/{server}` route, wrong-token refusal and
+fail-closed behaviour after the console is killed.
+
+## Phase 2 design
+
+The Phase 1 relay is superseded by [ADR 0013](adr/0013-mcp-gateway.md). The durable shape is:
+
+- the console owns the MCP server registry, tool catalog, encrypted credentials and per-session
+  allowlist;
+- the per-session gateway verifies an opaque session capability token and leases credentials
+  from the console's internal read-only API;
+- `POST /mcp/{server}` carries standard MCP JSON-RPC and the legacy
+  `POST /mcp/{server}/{tool}` remains as a compatibility shorthand;
+- the `limes-mcp` crate becomes a reusable MCP client library plus the CLI;
+- stdio MCP servers, multiuser/RBAC, resources/prompts/sampling and automatic tool selection are
+  explicitly out of scope for v1.
+
+Phase 1's environment-key path is a migration aid, not the target deployment. New deployments
+should use the console lease path once Phase 2 lands.

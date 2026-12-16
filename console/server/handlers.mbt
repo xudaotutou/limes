@@ -395,6 +395,7 @@ async fn handle_create(
     model,
     max_cost_usd: None,
     owner: Some(identity.user),
+    session_token: "",
   }
   let requested = session
   match state.launcher.start(spec) {

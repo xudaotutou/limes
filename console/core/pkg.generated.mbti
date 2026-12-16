@@ -3,6 +3,7 @@ package "limes/console/core"
 
 import {
   "moonbitlang/core/debug",
+  "moonbitlang/core/json",
   "moonbitlang/x/fs",
 }
 
@@ -71,11 +72,15 @@ pub const LAUNCHER_KEY_SECRET_VAR : String = "LIMES_LAUNCHER_KEY_SECRET"
 
 pub const LAUNCHER_MCP_CONFIGMAP_VAR : String = "LIMES_LAUNCHER_MCP_CONFIGMAP"
 
+pub const LAUNCHER_MCP_INTERNAL_URL_VAR : String = "LIMES_LAUNCHER_MCP_INTERNAL_URL"
+
 pub const LAUNCHER_MEMORY_LIMIT_VAR : String = "LIMES_LAUNCHER_MEMORY_LIMIT"
 
 pub const LAUNCHER_MEMORY_REQUEST_VAR : String = "LIMES_LAUNCHER_MEMORY_REQUEST"
 
 pub const LAUNCHER_NAMESPACE_VAR : String = "LIMES_LAUNCHER_NAMESPACE"
+
+pub const LAUNCHER_NETWORK_VAR : String = "LIMES_LAUNCHER_NETWORK"
 
 pub const LAUNCHER_PULL_POLICY_VAR : String = "LIMES_LAUNCHER_PULL_POLICY"
 
@@ -102,6 +107,12 @@ pub const MAX_SESSIONS_VAR : String = "LIMES_MAX_SESSIONS_PER_OWNER"
 pub const MAX_SPEND_VAR : String = "LIMES_MAX_SPEND_USD_PER_OWNER"
 
 pub const MAX_SUBJECT_BYTES : Int32 = 128
+
+pub const MCP_CONFIG_FILE_VAR : String = "LIMES_MCP_CONFIG_FILE"
+
+pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
+
+pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
 
 pub const PROVIDER_KEY_FILE_VAR : String = "LIMES_PROVIDER_KEY_FILE"
 
@@ -217,6 +228,9 @@ pub(all) struct Config {
   mut max_spend_usd_per_owner : Double
   mut retention_days : UInt64
   mut audit_file : String
+  mut mcp_config_file : String
+  mut mcp_secrets_dir : String
+  mut mcp_internal_token : String
 }
 pub fn Config::from_env() -> Result[Self, String]
 pub fn Config::from_source((String) -> String?, String?) -> Result[Self, String]
@@ -280,6 +294,9 @@ pub(all) struct LauncherSettings {
   mut pull : PullPolicy
   mut socket_path : String?
   mut host_home : String?
+  mut mcp_internal_url : String?
+  mut mcp_internal_token : String?
+  mut network : String?
 }
 pub fn LauncherSettings::default() -> Self
 pub impl Default for LauncherSettings
@@ -292,6 +309,42 @@ pub fn ListenAddr::is_loopback(Self) -> Bool
 pub fn ListenAddr::parse(String) -> Result[Self, String]
 pub fn ListenAddr::to_string(Self) -> String
 pub impl Show for ListenAddr
+
+pub(all) struct McpControl {
+  enabled : Bool
+  servers : Array[McpServer]
+  secrets_dir : String
+  sessions : Map[String, Array[String]]
+}
+pub fn McpControl::catalog_json(Self, String) -> @json.Json
+pub fn McpControl::disabled() -> Self
+pub fn McpControl::lease(Self, String, String) -> Result[McpLease, String]
+pub fn McpControl::load(String, String) -> Result[Self, String]
+pub fn McpControl::policy_json(Self, String) -> @json.Json
+pub fn McpControl::server(Self, String) -> McpServer?
+pub fn McpControl::session_allows(Self, String, String) -> Bool
+pub fn McpControl::write_catalog(Self, String) -> Result[Unit, String]
+
+pub(all) struct McpLease {
+  server : String
+  url : String
+  auth_header : String
+  value : String
+}
+
+pub(all) struct McpServer {
+  name : String
+  url : String
+  auth_header : String
+  credential : String
+  tools : Array[McpTool]
+}
+
+pub(all) struct McpTool {
+  name : String
+  description : String
+  input_schema : @json.Json
+}
 
 pub(all) struct PruneCandidate {
   session : String

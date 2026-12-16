@@ -287,6 +287,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     model: Some("test-model"),
     max_cost_usd: Some(1.5),
     owner: Some("alice"),
+    session_token: "",
   }
   let agent = local_agent_arguments(
     settings, "1a2b3c-abcdef", "/srv/work", "/srv/home", "/srv/home/sessions/1a2b3c-abcdef",
@@ -359,7 +360,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
   @debug.assert_eq(audit.container_file, "/audit/usage.jsonl")
   let gateway = local_gateway_arguments(
     settings, "limes-1a2b3c-abcdef-gateway", "limes-1a2b3c-abcdef", spec, "1a2b3c-abcdef",
-    audit, true,
+    "1a2b3c-abcdef", audit, true,
   )
   check(
     array_has(gateway, "--network=container:limes-1a2b3c-abcdef"),
@@ -476,6 +477,7 @@ test "argv: kiri --user takes LIMES_LAUNCHER_USER, including 0:0 for a root imag
       "limes-sess",
       SessionSpec::new("task"),
       "sess",
+      "sess",
       audit,
       false,
     )
@@ -533,7 +535,7 @@ test "argv: audit ledger mount maps default and custom host paths, gateway-only"
     spec, "limes-sess", "sess", false,
   )
   let gateway = local_gateway_arguments(
-    settings, "limes-sess-gateway", "limes-sess", spec, "sess", custom, false,
+    settings, "limes-sess-gateway", "limes-sess", spec, "sess", "sess", custom, false,
   )
   check(
     array_has(gateway, "/var/lib/limes-ledger:/audit"),
@@ -648,11 +650,13 @@ test "env: gateway entries only carry configured overrides and never reach the a
     settings,
     SessionSpec::new(""),
     EnvValue::Inherited,
+    "sess",
   )
-  @debug.assert_eq(unset.length(), 2)
+  @debug.assert_eq(unset.length(), 3)
   @debug.assert_eq(unset[0].name, "LIMES_API_KEY")
   @debug.assert_eq(unset[0].value, EnvValue::Inherited)
   @debug.assert_eq(unset[1].name, "LIMES_GATEWAY_LISTEN")
+  @debug.assert_eq(unset[2].name, "LIMES_SESSION_ID")
 
   settings.api_base = Some("http://magpie.edge.svc.cluster.local:8080/v1")
   settings.api_style = Some("anthropic")
@@ -662,6 +666,7 @@ test "env: gateway entries only carry configured overrides and never reach the a
     settings,
     spec,
     EnvValue::Secret("limes-credentials"),
+    "sess",
   )
   check(
     configured.contains(Env::{
@@ -1007,6 +1012,7 @@ test "k8s manifest: Pod shape, agent command, key only on the gateway, no env le
     model: Some("test-model"),
     max_cost_usd: None,
     owner: Some("alice"),
+    session_token: "",
   }
   let manifest = match
     pod_manifest(

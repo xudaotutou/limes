@@ -188,6 +188,9 @@ pub fn LauncherSettings::from_env(
     None => Some(default_socket_path)
   }
   let host_home = non_empty(get, launcher_host_home_var)
+  let mcp_internal_url = non_empty(get, launcher_mcp_internal_url_var)
+  let mcp_internal_token = non_empty(get, mcp_internal_token_var)
+  let network = non_empty(get, launcher_network_var)
   if (
       backend is LauncherBackend::Local ||
       backend is LauncherBackend::KiriSocket
@@ -234,6 +237,9 @@ pub fn LauncherSettings::from_env(
     pull,
     socket_path,
     host_home,
+    mcp_internal_url,
+    mcp_internal_token,
+    network,
   })
 }
 

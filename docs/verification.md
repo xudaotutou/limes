@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1003 shell checks + 186 Rust tests + 387 MoonBit tests, all offline
+just check   # 1013 shell checks + 186 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI and console MoonBit tests
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)

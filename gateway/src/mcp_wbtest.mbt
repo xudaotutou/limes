@@ -134,3 +134,61 @@ test "mcp: arguments reject a mismatch, a missing field and a malformed body" {
     }
   }
 }
+
+///|
+test "mcp: the session token compare is exact and accepts only the configured value" {
+  if !mcp_token_eq("abc123", "abc123") {
+    fail("equal tokens must compare equal")
+  }
+  if mcp_token_eq("abc123", "abc124") {
+    fail("different tokens must compare unequal")
+  }
+  if mcp_token_eq("abc123", "abc1234") {
+    fail("a longer token must compare unequal")
+  }
+}
+
+///|
+test "mcp: a console lease accepts the direct and enveloped shapes" {
+  let direct = mcp_lease_from_json(
+    "{\"url\":\"https://mcp.example/rpc\",\"auth_header\":\"authorization\",\"value\":\"secret\"}",
+    "github",
+  )
+  match direct {
+    Ok(srv) => {
+      @debug.assert_eq(srv.url, "https://mcp.example/rpc")
+      @debug.assert_eq(srv.key, "secret")
+      @debug.assert_eq(srv.auth_header, "authorization")
+    }
+    Err(reason) => fail(reason)
+  }
+  let enveloped = mcp_lease_from_json(
+    "{\"server\":{\"url\":\"https://mcp.example/rpc\",\"value\":\"\"}}", "public",
+  )
+  match enveloped {
+    Ok(srv) => @debug.assert_eq(srv.auth_header, "authorization")
+    Err(reason) => fail(reason)
+  }
+  if mcp_lease_from_json("{\"value\":\"x\"}", "bad") is Ok(_) {
+    fail("a lease without a url must be refused")
+  }
+}
+
+///|
+test "mcp: standard JSON-RPC calls identify the method and tool for the ledger" {
+  match
+    mcp_method_and_tool(
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search\",\"arguments\":{}}}",
+    ) {
+    (rpc_method, tool) => {
+      @debug.assert_eq(rpc_method, "tools/call")
+      @debug.assert_eq(tool, "search")
+    }
+  }
+  match mcp_method_and_tool("{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\"}") {
+    (rpc_method, tool) => {
+      @debug.assert_eq(rpc_method, "tools/list")
+      @debug.assert_eq(tool, "")
+    }
+  }
+}

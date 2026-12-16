@@ -106,13 +106,21 @@ test "route: an MCP path with a non-POST method is 405" {
 ///|
 test "route: a malformed MCP path is 404, not a forward" {
   let paths : Array[String] = [
-    "/mcp", "/mcp/", "/mcp/github", "/mcp/github/", "/mcp//tool", "/mcp/github/tool/extra",
+    "/mcp", "/mcp/", "/mcp/github/", "/mcp//tool", "/mcp/github/tool/extra",
   ]
   for path in paths {
     match classify_route("POST", path) {
       BadMcpPath => ()
       _ => fail("expected a malformed MCP path for " + path)
     }
+  }
+}
+
+///|
+test "route: the standard MCP endpoint is a JSON-RPC POST" {
+  match classify_route("POST", "/mcp/github") {
+    McpJson(server) => @debug.assert_eq(server, "github")
+    _ => fail("expected the standard MCP JSON-RPC route")
   }
 }
 

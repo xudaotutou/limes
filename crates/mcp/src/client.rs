@@ -26,6 +26,12 @@ pub fn url(addr: &GatewayAddr, server: &str, tool: &str) -> String {
     format!("http://{}/mcp/{}/{}", addr.authority(), server, tool)
 }
 
+/// The standard MCP JSON-RPC endpoint for one server. The legacy `url` remains for the
+/// `call <server> <tool>` shorthand.
+pub fn rpc_url(addr: &GatewayAddr, server: &str) -> String {
+    format!("http://{}/mcp/{}", addr.authority(), server)
+}
+
 /// The sentence for a non-2xx gateway response: the gateway's own message when it sent one,
 /// otherwise the status. Never the request body (it holds tool arguments) and never a key.
 pub fn gateway_failure(server: &str, tool: &str, status: u16, body: &str) -> String {
@@ -94,25 +100,23 @@ fn is_timeout(transport: &ureq::Transport) -> bool {
     )
 }
 
-/// Perform one `tools/call` through the gateway. `Ok` is the response body as the upstream
-/// sent it (or the gateway's error text, turned into a sentence); `Err` is a complete,
-/// printable explanation.
-pub fn call(
+fn send(
     addr: &GatewayAddr,
-    timeout_ms: u64,
+    agent: &ureq::Agent,
+    target: &str,
     server: &str,
     tool: &str,
     body: &str,
+    session_token: Option<&str>,
 ) -> Result<String, String> {
-    let target = url(addr, server, tool);
-    let timeout = Duration::from_millis(timeout_ms);
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
-    match agent
-        .post(&target)
+    let mut request = agent
+        .post(target)
         .set("content-type", "application/json")
-        .set("accept", "application/json, text/event-stream")
-        .send_string(body)
-    {
+        .set("accept", "application/json, text/event-stream");
+    if let Some(token) = session_token {
+        request = request.set("x-limes-session-token", token);
+    }
+    match request.send_string(body) {
         Ok(response) => {
             let status = response.status();
             let text = response
@@ -138,6 +142,38 @@ pub fn call(
             Err(transport_failure(addr, is_timeout(&transport), &detail))
         }
     }
+}
+
+/// Perform one `tools/call` through the gateway. `Ok` is the response body as the upstream
+/// sent it (or the gateway's error text, turned into a sentence); `Err` is a complete,
+/// printable explanation.
+pub fn call(
+    addr: &GatewayAddr,
+    timeout_ms: u64,
+    server: &str,
+    tool: &str,
+    body: &str,
+    session_token: Option<&str>,
+) -> Result<String, String> {
+    let target = url(addr, server, tool);
+    let timeout = Duration::from_millis(timeout_ms);
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    send(addr, &agent, &target, server, tool, body, session_token)
+}
+
+/// Perform one standard MCP JSON-RPC request through `POST /mcp/{server}`. The body is the
+/// caller's JSON-RPC envelope; the gateway only verifies the session and injects auth.
+pub fn rpc(
+    addr: &GatewayAddr,
+    timeout_ms: u64,
+    server: &str,
+    body: &str,
+    session_token: Option<&str>,
+) -> Result<String, String> {
+    let target = rpc_url(addr, server);
+    let timeout = Duration::from_millis(timeout_ms);
+    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+    send(addr, &agent, &target, server, "jsonrpc", body, session_token)
 }
 
 #[cfg(test)]

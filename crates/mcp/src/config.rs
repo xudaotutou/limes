@@ -14,6 +14,14 @@ pub const DEFAULT_GATEWAY_PORT: u16 = 18990;
 /// One minute: an MCP tool call is one upstream HTTP request, not a session.
 pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 
+/// The session capability token the gateway requires on MCP routes. It is not an MCP
+/// server credential; it only says which session is asking.
+pub fn session_token(lookup: Lookup<'_>) -> Option<String> {
+    lookup("LIMES_MCP_SESSION_TOKEN")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Look up an environment variable; a test supplies its own map.
 pub type Lookup<'a> = &'a dyn Fn(&str) -> Option<String>;
 

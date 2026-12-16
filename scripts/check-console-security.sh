@@ -71,6 +71,9 @@ grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|re
       case "$file" in
         console/launcher/*|console/session/*|console/src/*) ;;
         console/core/audit.mbt|console/core/retention.mbt|console/core/internal.mbt) ;;
+        # The MCP control plane may write only its discovery catalog under <home>/mcp;
+        # credentials remain operator-supplied files and are never written here.
+        console/core/mcp.mbt) ;;
         *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
       esac
     done > "$tmp/write-hits"

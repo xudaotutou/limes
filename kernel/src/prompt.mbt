@@ -69,7 +69,7 @@ pub fn system_prompt(
   s = s +
     "Skills, when this machine has any, are indexed at $LIMES_SESSION_DIR/skills/index.json ({\"name\",\"description\",\"path\"}); when a task matches one, read that SKILL.md yourself.\n\n"
   s = s +
-    "External tools, when this machine has any, are discovered with `limes-mcp list` and called with `limes-mcp call <server> <tool> '<json args>'`; the catalog is at $LIMES_MCP_CATALOG.\n\n"
+    "External tools, when this machine has any, are discovered with `limes-mcp list`, described with `limes-mcp describe <server> <tool>`, and called with `limes-mcp call <server> <tool> '<json args>'`; the catalog is at $LIMES_MCP_CATALOG. A live server can be asked for its current tool list with `limes-mcp discover <server>`.\n\n"
   s = s +
     "A person may talk to you while you work: their messages arrive as \"[human] ...\" entries in your context, and you cannot write them back. If a command stops early it returns exit code 130 and says so; that is a person asking you to change course, not a failure of your command.\n\n"
   s = s +

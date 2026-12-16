@@ -44,6 +44,24 @@ pub fn call_body(id: u64, tool: &str, arguments: &Value) -> Result<String, Strin
     Ok(body.to_string())
 }
 
+/// Build a generic JSON-RPC request. `params` must be an object, because both
+/// `initialize` and `tools/list` use object params.
+pub fn request_body(id: u64, method: &str, params: Value) -> Result<String, String> {
+    if !params.is_object() {
+        return Err(format!("JSON-RPC params must be an object, got {}", json_type(&params)));
+    }
+    if method.trim().is_empty() {
+        return Err("the JSON-RPC method is empty".to_string());
+    }
+    Ok(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params,
+    })
+    .to_string())
+}
+
 /// Parse an error object out of a response body. Returns `None` when the body is not JSON
 /// or carries no error.
 pub fn remote_error(body: &str) -> Option<RemoteError> {

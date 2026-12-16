@@ -39,6 +39,10 @@ pub struct Tool {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// JSON Schema for the tool arguments. Older catalogs omit it; the CLI then says the
+    /// schema is unavailable rather than inventing one.
+    #[serde(default, rename = "inputSchema", skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
 }
 
 impl Catalog {

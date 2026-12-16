@@ -49,6 +49,18 @@ pub let default_socket_path : String = "/var/run/docker.sock"
 pub let launcher_image_var : String = "LIMES_LAUNCHER_IMAGE"
 
 ///|
+/// Console-internal MCP lease base passed to a session gateway.
+pub let launcher_mcp_internal_url_var : String = "LIMES_LAUNCHER_MCP_INTERNAL_URL"
+
+///|
+/// Service token for the console-internal MCP API.
+pub let mcp_internal_token_var : String = "LIMES_MCP_INTERNAL_TOKEN"
+
+///|
+/// User-defined Docker network shared by the console and session containers.
+pub let launcher_network_var : String = "LIMES_LAUNCHER_NETWORK"
+
+///|
 pub let launcher_namespace_var : String = "LIMES_LAUNCHER_NAMESPACE"
 
 ///|
@@ -526,6 +538,12 @@ pub(all) struct LauncherSettings {
   mut socket_path : String?
   /// Host-visible path of this console's `home`, used for socket-backend bind sources.
   mut host_home : String?
+  /// Console-internal MCP lease base passed to a session gateway.
+  mut mcp_internal_url : String?
+  /// Service token for the console-internal MCP API.
+  mut mcp_internal_token : String?
+  /// User-defined Docker network shared by the console and session containers.
+  mut network : String?
 }
 
 ///|
@@ -556,6 +574,9 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     pull: PullPolicy::IfMissing,
     socket_path: Some(default_socket_path),
     host_home: None,
+    mcp_internal_url: None,
+    mcp_internal_token: None,
+    network: None,
   }
 }
 
@@ -588,6 +609,9 @@ pub(all) struct SessionSpec {
   mut model : String?
   mut max_cost_usd : Double?
   mut owner : String?
+  /// Opaque per-session capability token for the gateway's MCP routes. Empty means the
+  /// launcher will generate one when the session starts.
+  mut session_token : String
 }
 
 ///|
@@ -599,6 +623,7 @@ pub impl Default for SessionSpec with fn default() -> SessionSpec {
     model: None,
     max_cost_usd: None,
     owner: None,
+    session_token: "",
   }
 }
 
@@ -611,6 +636,7 @@ pub fn SessionSpec::new(task : String) -> SessionSpec {
     model: None,
     max_cost_usd: None,
     owner: None,
+    session_token: "",
   }
 }
 

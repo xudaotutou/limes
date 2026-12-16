@@ -74,6 +74,14 @@ struct Cfg {
   redact : Bool
   /// Also mask personal data (emails, phone numbers, ...) while `redact` is on.
   redact_pii : Bool
+  /// Console internal MCP control-plane base (empty = legacy environment MCP config).
+  console_url : String
+  /// Service token used only for the console internal MCP API.
+  console_token : String
+  /// The session this gateway belongs to, sent with every MCP lease request.
+  session_id : String
+  /// Opaque per-session capability token required on MCP routes (empty = MCP disabled).
+  session_token : String
 }
 
 ///|
@@ -118,7 +126,8 @@ fn env_flag(env : Map[String, String], name : String) -> Bool {
 let config_env_names : Array[String] = [
   "LIMES_API_KEY", "LIMES_GATEWAY_KEY_FILE", "LIMES_API_BASE", "LIMES_API_STYLE",
   "LIMES_API_TAGS", "LIMES_ANTHROPIC_VERSION", "LIMES_AUDIT_FILE", "LIMES_AUDIT_STRICT",
-  "LIMES_LEDGER_OWNER", "LIMES_GATEWAY_REDACT", "LIMES_GATEWAY_REDACT_PII",
+  "LIMES_LEDGER_OWNER", "LIMES_GATEWAY_REDACT", "LIMES_GATEWAY_REDACT_PII", "LIMES_CONSOLE_INTERNAL_URL",
+  "LIMES_CONSOLE_INTERNAL_TOKEN", "LIMES_SESSION_ID", "LIMES_MCP_SESSION_TOKEN",
 ]
 
 ///|
@@ -183,6 +192,10 @@ fn config_from_env(
   let audit_strict = env_flag(env, "LIMES_AUDIT_STRICT")
   let redact = env_flag(env, "LIMES_GATEWAY_REDACT")
   let redact_pii = env_flag(env, "LIMES_GATEWAY_REDACT_PII")
+  let console_url = env_or_map(env, "LIMES_CONSOLE_INTERNAL_URL", "")
+  let console_token = env_or_map(env, "LIMES_CONSOLE_INTERNAL_TOKEN", "")
+  let session_id = env_or_map(env, "LIMES_SESSION_ID", "")
+  let session_token = env_or_map(env, "LIMES_MCP_SESSION_TOKEN", "")
   // Attribution, not authentication: the label is copied from the environment as-is, so
   // whoever configures this process decides what every line says. Empty means omit the field.
   let owner = match env.get("LIMES_LEDGER_OWNER") {
@@ -200,6 +213,10 @@ fn config_from_env(
     owner,
     redact,
     redact_pii,
+    console_url,
+    console_token,
+    session_id,
+    session_token,
   })
 }
 
@@ -1049,26 +1066,13 @@ async fn handle_mcp(
   body : String,
   conn : @http.ServerConnection,
 ) -> Unit {
-  let srv = match mcp_configured(server) {
-    McpNotConfigured => {
-      respond(
-        conn,
-        404,
-        "application/json",
-        json_error("gateway: MCP server '\{server}' is not configured"),
-      )
+  let srv = match mcp_server_for(cfg, server) {
+    Ok(srv) => srv
+    Err(reason) => {
+      let code = if reason.contains("not configured") { 404 } else { 503 }
+      respond(conn, code, "application/json", json_error("gateway: \{reason}"))
       return
     }
-    McpMisconfigured(reason) => {
-      respond(
-        conn,
-        500,
-        "application/json",
-        json_error("gateway: MCP server '\{server}' is not usable: \{reason}"),
-      )
-      return
-    }
-    McpConfigured(srv) => srv
   }
   let arguments = match mcp_arguments(body, tool) {
     Ok(arguments) => arguments
@@ -1292,6 +1296,8 @@ enum Route {
   ModelList(String)
   /// POST /mcp/<server>/<tool>.
   Mcp(String, String)
+  /// POST /mcp/<server>: standard MCP JSON-RPC.
+  McpJson(String)
   /// A known path with the wrong method.
   MethodNotAllowed
   /// No such path.
@@ -1323,6 +1329,9 @@ fn classify_route(meth : String, path : String) -> Route {
       parts.push(part.to_owned())
     }
     // "/mcp/<server>/<tool>" splits into ["", "mcp", server, tool].
+    if parts.length() == 3 && parts[1] == "mcp" && parts[2].length() > 0 {
+      return McpJson(parts[2])
+    }
     if parts.length() == 4 &&
       parts[1] == "mcp" &&
       parts[2].length() > 0 &&
@@ -1365,8 +1374,30 @@ async fn handle(
         "{\"ok\":true,\"style\":\"\{cfg.style}\"}",
       )
     Mcp(server, tool) => {
+      if !mcp_request_authorized(cfg, req) {
+        respond(
+          conn,
+          401,
+          "application/json",
+          json_error("gateway: missing or invalid MCP session token"),
+        )
+        return
+      }
       let body = conn.text.read_all() catch { _ => "" }
       handle_mcp(cfg, server, tool, body, conn)
+    }
+    McpJson(server) => {
+      if !mcp_request_authorized(cfg, req) {
+        respond(
+          conn,
+          401,
+          "application/json",
+          json_error("gateway: missing or invalid MCP session token"),
+        )
+        return
+      }
+      let body = conn.text.read_all() catch { _ => "" }
+      handle_mcp_jsonrpc(cfg, server, req, body, conn)
     }
     ModelPost(path) => {
       let body = conn.text.read_all() catch { _ => "" }
@@ -1392,7 +1423,9 @@ async fn handle(
         conn,
         404,
         "application/json",
-        json_error("gateway: an MCP path is /mcp/<server>/<tool>"),
+        json_error(
+          "gateway: an MCP path is /mcp/<server> or /mcp/<server>/<tool>",
+        ),
       )
   }
 }

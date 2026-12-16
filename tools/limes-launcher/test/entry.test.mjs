@@ -50,6 +50,8 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
 
   assert.deepEqual(fake.names(), [
     "inspectImage",
+    "inspectNetwork",
+    "createNetwork",
     "inspectContainer",
     "createContainer",
     "startContainer",
@@ -70,6 +72,10 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
     SOCKET + ":/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
+  assert.equal(body.HostConfig.NetworkMode, "limes-console-net");
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_NETWORK=limes-console-net"));
+  assert.ok(body.Env.some((line) => line.startsWith("LIMES_MCP_INTERNAL_TOKEN=")));
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991"));
   assert.deepEqual(body.HostConfig.PortBindings["18991/tcp"], [
     { HostIp: "127.0.0.1", HostPort: "18991" },
   ]);
@@ -105,7 +111,7 @@ test("up: refuses to replace a same-named container without our labels", async (
   const fake = new FakeDocker({ containers: [foreign] });
   const opts = upOptions(fake);
   await assert.rejects(() => upCommand(opts), /not managed by limes-launcher/);
-  assert.deepEqual(fake.names(), ["inspectImage", "inspectContainer"]);
+  assert.deepEqual(fake.names(), ["inspectImage", "inspectNetwork", "createNetwork", "inspectContainer"]);
   assert.equal(fake.byId(foreign.Id).State.Running, true, "the foreign container is untouched");
   assert.ok(fake.containers.has("limes-console"), "the foreign container still owns the name");
 });

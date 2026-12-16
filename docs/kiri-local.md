@@ -304,6 +304,15 @@ Live checks on the authoring machine (Windows, WSL2 Ubuntu-20.04, Node 26.13.1, 
   [verification](verification.md) for the repository-wide evidence table and
   [limitations](limitations.md) for what is not yet proven.
 
+## MCP credential broker on Kiri
+
+The host entry creates the `limes-console-net` Docker network and starts the console on it.
+Session containers join the same network; each gateway reaches the console at
+`http://limes-console:18991`, presents `LIMES_MCP_INTERNAL_TOKEN`, and leases only the MCP
+servers allowed for its session. The provider/MCP credentials never enter the agent
+container. The internal console endpoint is not published on the host. The network is
+created once and left in place by `down`; it carries no credentials.
+
 ## Security notes and limits
 
 - **Kiri is root-equivalent.** The console container mounts the Docker socket and can

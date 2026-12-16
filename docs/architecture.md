@@ -557,6 +557,13 @@ That trade is deliberate and recorded in [ADR 0002](adr/0002-rust-host.md): keep
 substrate for model-spawned sub-agents, and keep a test that fails if the pooling property
 ever regresses.
 
+## MCP tool capability after the proxy
+
+The first MCP integration is the CLI path (`limes-mcp` through the per-session gateway), documented
+in [ADR 0013](adr/0013-mcp-gateway.md). A typed `tools` import is deliberately deferred and
+evaluated in [ADR 0014](adr/0014-tools-capability.md): adding it changes the five-import
+contract, so it needs its own ADR, import-audit update and separated-sandbox evidence.
+
 ## What the toolchain actually allows
 
 Each of these was measured, not assumed (wasmtime 48.0.11, MoonBit 0.1.20261126,

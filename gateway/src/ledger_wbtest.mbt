@@ -304,6 +304,10 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     owner: "",
     redact: false,
     redact_pii: false,
+    console_url: "",
+    console_token: "",
+    session_id: "",
+    session_token: "",
   }
   let strict : Cfg = {
     key: "k",
@@ -316,6 +320,10 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     owner: "",
     redact: false,
     redact_pii: false,
+    console_url: "",
+    console_token: "",
+    session_id: "",
+    session_token: "",
   }
   match unrecorded_status(lenient, false) {
     None => ()

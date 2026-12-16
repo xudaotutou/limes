@@ -38,6 +38,7 @@ export class FakeDocker {
     this.createError = createError;
     this.calls = [];
     this.containers = new Map();
+    this.networks = new Map();
     this.nextId = "b".repeat(64);
     for (const container of containers) this.add(container);
   }
@@ -58,6 +59,18 @@ export class FakeDocker {
 
   names(call) {
     return this.calls.map((entry) => entry.name);
+  }
+
+  async inspectNetwork(name) {
+    this.calls.push({ name: "inspectNetwork", args: [name] });
+    return this.networks.get(name) ?? null;
+  }
+
+  async createNetwork(name) {
+    this.calls.push({ name: "createNetwork", args: [name] });
+    const network = { Name: name, Labels: { "limes/console-network": "limes-launcher" } };
+    this.networks.set(name, network);
+    return { Id: "network-" + name };
   }
 
   async inspectImage(image) {

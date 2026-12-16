@@ -62,6 +62,15 @@ pub const LAUNCHER_SOCKET_VAR : String = "LIMES_LAUNCHER_SOCKET"
 pub const LAUNCHER_HOST_HOME_VAR : String = "LIMES_LAUNCHER_HOST_HOME"
 
 ///|
+/// The internal console base URL a session gateway uses for MCP credential leases
+/// (for example http://limes-console:18991).
+pub const LAUNCHER_MCP_INTERNAL_URL_VAR : String = "LIMES_LAUNCHER_MCP_INTERNAL_URL"
+
+///|
+/// The user-defined Docker network shared by the console and its session containers.
+pub const LAUNCHER_NETWORK_VAR : String = "LIMES_LAUNCHER_NETWORK"
+
+///|
 /// The Kubernetes namespace to create a session Pod in (--namespace on every kubectl).
 pub const LAUNCHER_NAMESPACE_VAR : String = "LIMES_LAUNCHER_NAMESPACE"
 
@@ -461,6 +470,12 @@ pub(all) struct LauncherSettings {
   mut socket_path : String?
   /// Host-visible path corresponding to this console's `home`; bind mount sources use it.
   mut host_home : String?
+  /// Console-internal MCP lease base passed to each session gateway.
+  mut mcp_internal_url : String?
+  /// Service token for the console-internal MCP API.
+  mut mcp_internal_token : String?
+  /// Docker network shared by the console and Kiri socket session containers.
+  mut network : String?
 }
 
 ///|
@@ -490,6 +505,9 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     pull: IfMissing,
     socket_path: Some(DEFAULT_LAUNCHER_SOCKET),
     host_home: None,
+    mcp_internal_url: None,
+    mcp_internal_token: None,
+    network: None,
   }
 }
 
@@ -591,6 +609,20 @@ pub impl Show for ListenAddr with fn to_string(self : ListenAddr) -> String {
 ///
 /// Every field is public and mutable so tests (and the server's fixture harness) can build a
 /// configuration and adjust one knob without re-parsing an environment map.
+
+///|
+/// The operator-only MCP server registry. Empty means MCP is off.
+pub const MCP_CONFIG_FILE_VAR : String = "LIMES_MCP_CONFIG_FILE"
+
+///|
+/// Directory containing one credential file per MCP server, readable by the console only.
+pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
+
+///|
+/// Service token the per-session gateway uses on the console-internal MCP API.
+pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
+
+///|
 pub(all) struct Config {
   /// $LIMES_HOME: sessions live at <home>/sessions/<id>.
   mut home : String
@@ -611,12 +643,18 @@ pub(all) struct Config {
   /// The gateway's usage ledger the spend quota reads (LIMES_AUDIT_FILE, or
   /// <home>/audit/usage.jsonl).
   mut audit_file : String
+  /// The operator-only MCP registry file; empty = MCP disabled.
+  mut mcp_config_file : String
+  /// Directory of per-server credential files; never mounted into an agent.
+  mut mcp_secrets_dir : String
+  /// Service token for the gateway -> console internal MCP API; empty = disabled.
+  mut mcp_internal_token : String
 }
 
 ///|
 /// Redacted display: every secret is replaced before printing.
 pub impl Show for Config with fn to_string(self : Config) -> String {
-  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)} }"
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted> }"
 }
 
 ///|
@@ -711,6 +749,9 @@ pub fn Config::from_source(
     Some(path) => path
     None => join_path(join_path(resolved_home, "audit"), "usage.jsonl")
   }
+  let mcp_config_file = non_empty(get(MCP_CONFIG_FILE_VAR)).unwrap_or("")
+  let mcp_secrets_dir = non_empty(get(MCP_SECRETS_DIR_VAR)).unwrap_or("")
+  let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR)).unwrap_or("")
   Ok({
     home: resolved_home,
     auth,
@@ -721,6 +762,9 @@ pub fn Config::from_source(
     max_spend_usd_per_owner,
     retention_days,
     audit_file,
+    mcp_config_file,
+    mcp_secrets_dir,
+    mcp_internal_token,
   })
 }
 
@@ -1002,6 +1046,9 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     None => Some(DEFAULT_LAUNCHER_SOCKET)
   }
   let host_home = non_empty(get(LAUNCHER_HOST_HOME_VAR))
+  let mcp_internal_url = non_empty(get(LAUNCHER_MCP_INTERNAL_URL_VAR))
+  let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR))
+  let network = non_empty(get(LAUNCHER_NETWORK_VAR))
 
   if (backend is Local || backend is KiriSocket) && provider_key_file is None {
     return Err(
@@ -1038,6 +1085,9 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     pull,
     socket_path,
     host_home,
+    mcp_internal_url,
+    mcp_internal_token,
+    network,
   })
 }
 

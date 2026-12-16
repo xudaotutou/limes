@@ -66,6 +66,10 @@ spec:
           value: "openai"
         - name: LIMES_GATEWAY_LISTEN
           value: "127.0.0.1:18990"
+        # MCP v2 session capability (set the same value on the agent). A Secret is better
+        # than a literal in a real deployment.
+        - name: LIMES_MCP_SESSION_TOKEN
+          value: ""
         # Request redaction: replace secrets in model requests with placeholders before
         # they leave the Pod, and restore them in the reply. Off by default.
         # - name: LIMES_GATEWAY_REDACT
@@ -145,6 +149,8 @@ spec:
         # command that calls a tool never possesses the key that authenticates it.
         - name: LIMES_MCP_CATALOG
           value: "/mcp/catalog.json"
+        - name: LIMES_MCP_SESSION_TOKEN
+          value: ""
         # Ceilings. Delete a line to leave that knob open.
         - { name: LIMES_MAX_TURNS, value: "60" }
         - { name: LIMES_MAX_COST, value: "2000000" }   # micro-dollars: $2

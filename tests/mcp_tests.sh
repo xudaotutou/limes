@@ -73,6 +73,7 @@ PROBE
 MOCK_URL=http://127.0.0.1:$MOCK_PORT
 REC=$TMP/$MOCK_PORT.last_request
 LEDGER=$TMP/usage.jsonl
+SESSION_TOKEN=session-test-token-2f8c1d7a
 
 # ---- the catalog: one read-only file, the shape the docs promise ---------------------
 CAT=$TMP/catalog.json
@@ -114,6 +115,7 @@ run_mcp() {
   rc=0
   # shellcheck disable=SC2086
   env $NO_CREDS LIMES_MCP_CATALOG="$CAT" LIMES_GATEWAY_PORT="$GW_PORT" \
+    LIMES_MCP_SESSION_TOKEN="$SESSION_TOKEN" \
     "$@" > "$out" 2> "$err" || rc=$?
   echo "$rc"
 }
@@ -162,6 +164,7 @@ wait_port "$MOCK_PORT" "$TMP/mock.log"
   LIMES_MCP_PUBLIC_URL="$MOCK_URL/ok" \
   LIMES_MCP_FAIL_URL="$MOCK_URL/fail" \
   LIMES_MCP_SLOW_URL="$MOCK_URL/slow" \
+  LIMES_MCP_SESSION_TOKEN="$SESSION_TOKEN" \
   "$GATEWAY" > "$TMP/gw.out" 2> "$TMP/gw.err") &
 track $!
 wait_port "$GW_PORT" "$TMP/gw.err"
@@ -253,7 +256,8 @@ esac
 # ---- an unconfigured server is a 404 that names no other server ---------------------
 before=$(wc -l < "$LEDGER" | tr -d ' ')
 code=$(curl -s -o "$TMP/ghost.body" -w '%{http_code}' -X POST \
-  -H 'content-type: application/json' --data-binary '{"arguments":{}}' \
+  -H 'content-type: application/json' -H "x-limes-session-token: $SESSION_TOKEN" \
+  --data-binary '{"arguments":{}}' \
   "$GW_URL/mcp/ghost/nothing")
 check "an unconfigured server is a 404" "404" "$code"
 case $(cat "$TMP/ghost.body") in
@@ -273,7 +277,11 @@ esac
 code=$(curl -s -o /dev/null -w '%{http_code}' "$GW_URL/mcp/github/search_code")
 check "GET on an MCP route is 405" "405" "$code"
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-  -H 'content-type: application/json' --data-binary '{}' "$GW_URL/mcp/github")
+  -H 'content-type: application/json' --data-binary '{}' "$GW_URL/mcp/github/search_code")
+check "an MCP call without a session token is 401" "401" "$code"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H 'content-type: application/json' -H "x-limes-session-token: $SESSION_TOKEN" \
+  --data-binary '{}' "$GW_URL/mcp/github/tool/extra")
 check "a malformed MCP path is 404" "404" "$code"
 
 # ---- the catalog is the discovery surface: unknown names fail before any call -------
@@ -340,6 +348,7 @@ fi
 # ---- a slow upstream is a timeout the model can understand (run last) ---------------
 rc=0
 env $NO_CREDS LIMES_MCP_CATALOG="$CAT" LIMES_GATEWAY_PORT="$GW_PORT" \
+  LIMES_MCP_SESSION_TOKEN="$SESSION_TOKEN" \
   LIMES_MCP_TIMEOUT_MS=300 "$MCP" call slow snooze '{}' \
   > "$TMP/timeout.out" 2> "$TMP/timeout.err" || rc=$?
 check "a slow tool times out instead of hanging" "1" "$rc"

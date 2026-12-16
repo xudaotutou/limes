@@ -665,6 +665,7 @@ pub async fn LocalLauncher::start(
     gateway,
     agent,
     spec,
+    session,
     label_value,
     audit,
     selinux,

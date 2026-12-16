@@ -11,6 +11,8 @@ import {
   redactSecret,
   shortId,
   CONTAINER_PORT,
+  DEFAULT_NETWORK,
+  NETWORK_LABELS,
 } from "./docker.mjs";
 import { probeHealth as defaultProbeHealth } from "./probe.mjs";
 
@@ -63,6 +65,20 @@ export async function waitForHealthy({
   throw new LauncherError(
     `the console did not answer /api/health at http://127.0.0.1:${port}/ within ${Math.round(timeoutMs / 1000)}s (last error: ${lastError})`,
   );
+}
+
+async function ensureNetwork(docker, name) {
+  const existing = await docker.inspectNetwork(name);
+  if (existing) {
+    const labels = existing.Labels ?? {};
+    if (labels["limes/console-network"] !== NETWORK_LABELS["limes/console-network"]) {
+      throw new LauncherError(
+        `network "${name}" already exists but is not managed by limes-launcher; choose another network name`,
+      );
+    }
+    return;
+  }
+  await docker.createNetwork(name);
 }
 
 async function safeLogs(docker, id, token) {
@@ -119,6 +135,8 @@ export async function upCommand(opts) {
     hostConfig,
     socketPath,
     socketGid,
+    network = DEFAULT_NETWORK,
+    mcpInternalToken = newToken(),
   } = opts;
   const token = opts.token ?? newToken();
   const probeHealth = opts.probeHealth ?? defaultProbeHealth;
@@ -133,6 +151,7 @@ export async function upCommand(opts) {
       );
     }
 
+    await ensureNetwork(docker, network);
     const existing = await docker.inspectContainer(name);
     if (existing) {
       const labelProblem = ownedConsoleLabelsProblem(existing.Config?.Labels ?? {});
@@ -156,6 +175,9 @@ export async function upCommand(opts) {
       apiBase,
       apiStyle,
       hostPort: port,
+      network,
+      mcpInternalToken,
+      consoleName: name,
     });
     const id = await docker.createContainer(name, body);
     err(`limes-launcher: created container ${name} (${shortId(id)})`);

@@ -62,6 +62,9 @@ pub fn launcher_settings_from(
     pull,
     socket_path: source.socket_path,
     host_home: source.host_home,
+    mcp_internal_url: source.mcp_internal_url,
+    mcp_internal_token: source.mcp_internal_token,
+    network: source.network,
   }
 }
 
@@ -71,7 +74,19 @@ pub async fn build_app_with_config(
   config : @core.Config,
   launcher : @launcher.Launcher,
 ) -> @moonback.App {
-  let state : ServerState = { config, launcher, legacy_echo: false, }
+  let mcp = match
+    @core.McpControl::load(config.mcp_config_file, config.mcp_secrets_dir) {
+    Ok(mcp) => mcp
+    Err(error) => {
+      eprintln("limes-console: warning: MCP control plane disabled: " + error)
+      @core.McpControl::disabled()
+    }
+  }
+  match mcp.write_catalog(config.home) {
+    Ok(_) => ()
+    Err(error) => eprintln("limes-console: warning: " + error)
+  }
+  let state : ServerState = { config, launcher, mcp, legacy_echo: false, }
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 
@@ -125,7 +140,19 @@ pub async fn build_app(token : String, ui_dist : String) -> @moonback.App {
       @launcher.Launcher::Noop
     }
   }
-  let state : ServerState = { config, launcher, legacy_echo: true, }
+  let mcp = match
+    @core.McpControl::load(config.mcp_config_file, config.mcp_secrets_dir) {
+    Ok(mcp) => mcp
+    Err(error) => {
+      eprintln("limes-console: warning: MCP control plane disabled: " + error)
+      @core.McpControl::disabled()
+    }
+  }
+  match mcp.write_catalog(config.home) {
+    Ok(_) => ()
+    Err(error) => eprintln("limes-console: warning: " + error)
+  }
+  let state : ServerState = { config, launcher, mcp, legacy_echo: true, }
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 

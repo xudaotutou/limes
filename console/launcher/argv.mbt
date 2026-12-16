@@ -22,6 +22,7 @@ pub fn gateway_environment(
   settings : LauncherSettings,
   spec : SessionSpec,
   key : EnvValue,
+  session_id : String,
 ) -> Array[Env] {
   let env : Array[Env] = [
     Env::{ name: gateway_key_var, value: key, },
@@ -48,6 +49,32 @@ pub fn gateway_environment(
       env.push(Env::{ name: ledger_owner_var, value: EnvValue::Literal(owner), })
     None => ()
   }
+  if spec.session_token.length() > 0 {
+    env.push(Env::{
+      name: "LIMES_MCP_SESSION_TOKEN",
+      value: EnvValue::Literal(spec.session_token),
+    })
+  }
+  env.push(Env::{
+    name: "LIMES_SESSION_ID",
+    value: EnvValue::Literal(session_id),
+  })
+  match settings.mcp_internal_url {
+    Some(url) =>
+      env.push(Env::{
+        name: "LIMES_CONSOLE_INTERNAL_URL",
+        value: EnvValue::Literal(url),
+      })
+    None => ()
+  }
+  match settings.mcp_internal_token {
+    Some(token) =>
+      env.push(Env::{
+        name: "LIMES_CONSOLE_INTERNAL_TOKEN",
+        value: EnvValue::Literal(token),
+      })
+    None => ()
+  }
   env
 }
 
@@ -63,6 +90,7 @@ pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
     ("LIMES_WORKDIR", workdir_in_container),
     ("LIMES_EPHEMERAL", "1"),
     ("LIMES_HUMAN_DIR", human_root_in_container),
+    ("LIMES_MCP_CATALOG", state_root_in_container + "/mcp/catalog.json"),
   ]
   match spec.model {
     Some(model) => {
@@ -76,6 +104,9 @@ pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
   match spec.max_cost_usd {
     Some(cost) => env.push(("LIMES_MAX_COST", format_cost(cost)))
     None => ()
+  }
+  if spec.session_token.length() > 0 {
+    env.push(("LIMES_MCP_SESSION_TOKEN", spec.session_token))
   }
   env
 }
@@ -272,6 +303,7 @@ pub fn local_gateway_arguments(
   name : String,
   agent : String,
   spec : SessionSpec,
+  session_id : String,
   label_value : String,
   audit : AuditMount,
   selinux : Bool,
@@ -286,7 +318,7 @@ pub fn local_gateway_arguments(
   args.push("--network=container:\{agent}")
   args.push("-v")
   args.push(bind_mount(audit.host_dir, audit_root_in_container, false, selinux))
-  let env = gateway_environment(settings, spec, EnvValue::Inherited)
+  let env = gateway_environment(settings, spec, EnvValue::Inherited, session_id)
   env.push(Env::{
     name: audit_file_var,
     value: EnvValue::Literal(audit.container_file),

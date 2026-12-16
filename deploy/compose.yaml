@@ -35,6 +35,15 @@ services:
       LIMES_GATEWAY_REDACT: ${LIMES_GATEWAY_REDACT:-}
       LIMES_GATEWAY_REDACT_PII: ${LIMES_GATEWAY_REDACT_PII:-}
       LIMES_GATEWAY_LISTEN: 127.0.0.1:18990
+      # MCP v2: the per-session capability token. Set the same non-empty value on the
+      # gateway and agent to enable MCP; empty leaves MCP disabled. The console generates
+      # this automatically for sessions it launches.
+      LIMES_MCP_SESSION_TOKEN: ${LIMES_MCP_SESSION_TOKEN:-}
+      # Optional console credential broker. When set, the gateway leases MCP credentials
+      # from the console instead of reading LIMES_MCP_<SERVER>_* below.
+      # LIMES_CONSOLE_INTERNAL_URL: http://limes-console:18991
+      # LIMES_CONSOLE_INTERNAL_TOKEN: ${LIMES_MCP_INTERNAL_TOKEN:-}
+      # LIMES_SESSION_ID: ${LIMES_SESSION_ID:-}
       # The authoritative usage ledger: written by the gateway, on a volume the agent's
       # container never mounts, so what a session spent is the gateway's record, not its own.
       LIMES_AUDIT_FILE: /audit/usage.jsonl
@@ -100,6 +109,8 @@ services:
       # those servers are in the gateway, not here -- this container holds none, so a model
       # command that calls a tool cannot read the key that authenticates it.
       LIMES_MCP_CATALOG: /mcp/catalog.json
+      # MCP v2 session capability; must match the gateway's value.
+      LIMES_MCP_SESSION_TOKEN: ${LIMES_MCP_SESSION_TOKEN:-}
       # Ceilings: 0 or empty means "no ceiling" for that knob.
       LIMES_MAX_COST: ${LIMES_MAX_COST:-}
       LIMES_MAX_TURNS: ${LIMES_MAX_TURNS:-}

@@ -13,6 +13,26 @@ pub(all) enum Launcher {
 }
 
 ///|
+/// A fresh per-session capability token. 32 random bytes, lower-case hex. This is not a
+/// provider credential: it only lets the sandbox use the MCP servers already allowed for
+/// this session, and a leak costs no more than the session's own capability set.
+fn generate_session_token() -> Result[String, String] {
+  match @env.rand(32) {
+    Some(bytes) => {
+      if bytes.length() != 32 {
+        return Err("could not read 32 random bytes for the MCP session token")
+      }
+      let buf = StringBuilder()
+      for byte in bytes {
+        buf.write_string(byte.to_hex())
+      }
+      Ok(buf.to_string())
+    }
+    None => Err("could not read random bytes for the MCP session token")
+  }
+}
+
+///|
 /// Build the launcher for a configuration. This is the only place that maps the
 /// configured backend to an implementation. Fallible for k8s only: it checks at
 /// startup that kubectl exists and the Kubernetes-specific settings are well formed.
@@ -51,6 +71,13 @@ pub async fn Launcher::start(
   self : Launcher,
   spec : SessionSpec,
 ) -> Result[SessionHandle, String] {
+  let spec = spec
+  if spec.session_token.length() == 0 {
+    match generate_session_token() {
+      Ok(token) => spec.session_token = token
+      Err(error) => return Err(error)
+    }
+  }
   match self {
     Launcher::Noop => Err(noop_refusal)
     Launcher::Local(local_launcher) => local_launcher.start(spec)

@@ -109,7 +109,7 @@ pub let gateway_default_user : String
 
 pub let gateway_entrypoint : String
 
-pub fn gateway_environment(LauncherSettings, SessionSpec, EnvValue) -> Array[Env]
+pub fn gateway_environment(LauncherSettings, SessionSpec, EnvValue, String) -> Array[Env]
 
 pub let gateway_key_var : String
 
@@ -211,11 +211,15 @@ pub let launcher_key_secret_var : String
 
 pub let launcher_mcp_configmap_var : String
 
+pub let launcher_mcp_internal_url_var : String
+
 pub let launcher_memory_limit_var : String
 
 pub let launcher_memory_request_var : String
 
 pub let launcher_namespace_var : String
+
+pub let launcher_network_var : String
 
 pub let launcher_pull_policy_var : String
 
@@ -239,7 +243,7 @@ pub let ledger_owner_var : String
 
 pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
 
-pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String, AuditMount, Bool) -> Array[String]
+pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String, String, AuditMount, Bool) -> Array[String]
 
 pub fn local_label_arguments(String) -> Array[String]
 
@@ -250,6 +254,8 @@ pub let managed_by : String
 pub let managed_by_label : String
 
 pub let max_session_id_len : Int32
+
+pub let mcp_internal_token_var : String
 
 pub fn model_endpoint_from_settings(LauncherSettings) -> ModelEndpoint
 
@@ -517,6 +523,9 @@ pub(all) struct LauncherSettings {
   mut pull : PullPolicy
   mut socket_path : String?
   mut host_home : String?
+  mut mcp_internal_url : String?
+  mut mcp_internal_token : String?
+  mut network : String?
 }
 pub fn LauncherSettings::default() -> Self
 pub fn LauncherSettings::from_env((String) -> String?) -> Result[Self, String]
@@ -615,6 +624,7 @@ pub(all) struct SessionSpec {
   mut model : String?
   mut max_cost_usd : Double?
   mut owner : String?
+  mut session_token : String
 }
 pub fn SessionSpec::new(String) -> Self
 pub impl Default for SessionSpec

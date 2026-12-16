@@ -202,22 +202,28 @@ fn kiri_agent_create_body(
     ),
     bind_mount(human, human_root_in_container, true, selinux),
   ]
+  let host_config : Map[String, Json] = {
+    "Binds": kiri_binds_json(binds),
+    "ReadonlyRootfs": Json::boolean(true),
+    "CapDrop": Json::array([Json::string("ALL")]),
+    "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
+    "PidsLimit": json_int(256),
+    "Memory": json_int(1073741824),
+    "NanoCpus": json_int(1000000000),
+    "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
+  }
+  match settings.network {
+    Some(network) if network.trim().length() > 0 =>
+      host_config["NetworkMode"] = Json::string(network.trim().to_owned())
+    _ => ()
+  }
   Json::object({
     "Image": Json::string(settings.image),
     "User": Json::string(settings.user),
     "Cmd": kiri_json_string_array(["run", "--session", session, spec.task]),
     "Env": kiri_env_json(agent_environment(spec)),
     "Labels": kiri_labels_json(label_value),
-    "HostConfig": Json::object({
-      "Binds": kiri_binds_json(binds),
-      "ReadonlyRootfs": Json::boolean(true),
-      "CapDrop": Json::array([Json::string("ALL")]),
-      "SecurityOpt": Json::array([Json::string("no-new-privileges:true")]),
-      "PidsLimit": json_int(256),
-      "Memory": json_int(1073741824),
-      "NanoCpus": json_int(1000000000),
-      "Tmpfs": Json::object({ "/tmp": Json::string("rw,size=64m") }),
-    }),
+    "HostConfig": Json::object(host_config),
   })
 }
 
@@ -232,7 +238,12 @@ fn kiri_gateway_create_body(
   audit_container_file : String,
   selinux : Bool,
 ) -> Json {
-  let env = gateway_environment(settings, spec, EnvValue::Literal(key))
+  let env = gateway_environment(
+    settings,
+    spec,
+    EnvValue::Literal(key),
+    spec.session.unwrap_or(""),
+  )
   env.push(Env::{
     name: audit_file_var,
     value: EnvValue::Literal(audit_container_file),
@@ -361,7 +372,7 @@ pub fn KiriSocketLauncher::with_exchange(
 }
 
 ///|
-async fn kiri_api(
+async fn KiriSocketLauncher::kiri_api(
   self : KiriSocketLauncher,
   verb : String,
   path : String,
@@ -388,7 +399,7 @@ fn kiri_detail(reply : KiriSocketResponse, secret : String?) -> String {
 }
 
 ///|
-async fn kiri_cleanup_ids(
+async fn KiriSocketLauncher::kiri_cleanup_ids(
   self : KiriSocketLauncher,
   ids : Array[String],
 ) -> Unit {
@@ -468,13 +479,12 @@ async fn kiri_seed_ephemeral_workspace(
 }
 
 ///|
-async fn kiri_container_exists(
+async fn KiriSocketLauncher::kiri_container_exists(
   self : KiriSocketLauncher,
   name : String,
 ) -> Result[Bool, String] {
   let reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "GET",
       "/containers/" + kiri_percent_encode(name) + "/json",
       None,
@@ -494,14 +504,15 @@ async fn kiri_container_exists(
 }
 
 ///|
-async fn kiri_ensure_image(self : KiriSocketLauncher) -> Result[Unit, String] {
+async fn KiriSocketLauncher::kiri_ensure_image(
+  self : KiriSocketLauncher,
+) -> Result[Unit, String] {
   match self.settings.pull {
     PullPolicy::Never => Ok(())
-    PullPolicy::Always => kiri_pull_image(self)
+    PullPolicy::Always => self.kiri_pull_image()
     PullPolicy::IfMissing => {
       let reply = match
-        kiri_api(
-          self,
+        self.kiri_api(
           "GET",
           "/images/" + kiri_percent_encode(self.settings.image) + "/json",
           None,
@@ -512,7 +523,7 @@ async fn kiri_ensure_image(self : KiriSocketLauncher) -> Result[Unit, String] {
       if reply.status == 200 {
         Ok(())
       } else if reply.status == 404 {
-        kiri_pull_image(self)
+        self.kiri_pull_image()
       } else {
         Err(
           "could not inspect image \{debug_quote(self.settings.image)}: Docker API returned \{reply.status}: \{kiri_detail(reply, None)}",
@@ -523,10 +534,11 @@ async fn kiri_ensure_image(self : KiriSocketLauncher) -> Result[Unit, String] {
 }
 
 ///|
-async fn kiri_pull_image(self : KiriSocketLauncher) -> Result[Unit, String] {
+async fn KiriSocketLauncher::kiri_pull_image(
+  self : KiriSocketLauncher,
+) -> Result[Unit, String] {
   let reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "POST",
       "/images/create?fromImage=" + kiri_percent_encode(self.settings.image),
       None,
@@ -551,6 +563,13 @@ pub async fn KiriSocketLauncher::start(
   self : KiriSocketLauncher,
   spec : SessionSpec,
 ) -> Result[SessionHandle, String] {
+  let spec = spec
+  if spec.session_token.length() == 0 {
+    match generate_session_token() {
+      Ok(token) => spec.session_token = token
+      Err(error) => return Err(error)
+    }
+  }
   let _socket = match kiri_socket_path(self.settings) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -577,6 +596,7 @@ pub async fn KiriSocketLauncher::start(
       )
     Ok(_) => ()
   }
+  spec.session = Some(session)
   if spec.task.trim().length() == 0 {
     return Err("a session needs a non-blank task")
   }
@@ -748,7 +768,7 @@ pub async fn KiriSocketLauncher::start(
   // Check both names before pulling or creating anything: never adopt a container
   // this console did not start for this session.
   for candidate in [agent, gateway] {
-    let exists = match kiri_container_exists(self, candidate) {
+    let exists = match self.kiri_container_exists(candidate) {
       Ok(value) => value
       Err(error) => return Err(error)
     }
@@ -758,7 +778,7 @@ pub async fn KiriSocketLauncher::start(
       )
     }
   }
-  match kiri_ensure_image(self) {
+  match self.kiri_ensure_image() {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
@@ -775,8 +795,7 @@ pub async fn KiriSocketLauncher::start(
     selinux,
   )
   let agent_reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "POST",
       "/containers/create?name=" + kiri_percent_encode(agent),
       Some(agent_body.stringify()),
@@ -803,15 +822,14 @@ pub async fn KiriSocketLauncher::start(
       )
   }
   let start_agent = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "POST",
       "/containers/" + kiri_percent_encode(agent_id) + "/start",
       None,
     ) {
     Ok(value) => value
     Err(error) => {
-      kiri_cleanup_ids(self, [agent_id])
+      self.kiri_cleanup_ids([agent_id])
       return Err(error)
     }
   }
@@ -819,7 +837,7 @@ pub async fn KiriSocketLauncher::start(
     start_agent.status != 200 &&
     start_agent.status != 304 {
     let detail = kiri_detail(start_agent, None)
-    kiri_cleanup_ids(self, [agent_id])
+    self.kiri_cleanup_ids([agent_id])
     return Err(
       "could not start the agent container (Docker API returned \{start_agent.status}): \{detail}",
     )
@@ -835,28 +853,27 @@ pub async fn KiriSocketLauncher::start(
     selinux,
   )
   let gateway_reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "POST",
       "/containers/create?name=" + kiri_percent_encode(gateway),
       Some(gateway_body.stringify()),
     ) {
     Ok(value) => value
     Err(error) => {
-      kiri_cleanup_ids(self, [agent_id])
+      self.kiri_cleanup_ids([agent_id])
       return Err(error)
     }
   }
   if gateway_reply.status != 201 && gateway_reply.status != 200 {
     let detail = kiri_detail(gateway_reply, Some(key))
-    kiri_cleanup_ids(self, [agent_id])
+    self.kiri_cleanup_ids([agent_id])
     return Err(
       "could not create the gateway container (Docker API returned \{gateway_reply.status}): \{detail}",
     )
   }
   let gateway_parsed = @json.parse(gateway_reply.body) catch {
     _ => {
-      kiri_cleanup_ids(self, [agent_id])
+      self.kiri_cleanup_ids([agent_id])
       return Err(
         "the Docker API created the gateway but returned no readable container ID; the agent was removed",
       )
@@ -865,22 +882,21 @@ pub async fn KiriSocketLauncher::start(
   let gateway_id = match json_path_string(gateway_parsed, ["Id"]) {
     Some(value) if value.length() > 0 => value
     _ => {
-      kiri_cleanup_ids(self, [agent_id])
+      self.kiri_cleanup_ids([agent_id])
       return Err(
         "the Docker API created the gateway but returned no container ID; the agent was removed",
       )
     }
   }
   let start_gateway = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "POST",
       "/containers/" + kiri_percent_encode(gateway_id) + "/start",
       None,
     ) {
     Ok(value) => value
     Err(error) => {
-      kiri_cleanup_ids(self, [gateway_id, agent_id])
+      self.kiri_cleanup_ids([gateway_id, agent_id])
       return Err(error)
     }
   }
@@ -888,7 +904,7 @@ pub async fn KiriSocketLauncher::start(
     start_gateway.status != 200 &&
     start_gateway.status != 304 {
     let detail = kiri_detail(start_gateway, Some(key))
-    kiri_cleanup_ids(self, [gateway_id, agent_id])
+    self.kiri_cleanup_ids([gateway_id, agent_id])
     return Err(
       "could not start the gateway container (Docker API returned \{start_gateway.status}): \{detail}",
     )
@@ -907,7 +923,7 @@ pub async fn KiriSocketLauncher::start(
   }
   match append_launch(self.home, record) {
     Err(error) => {
-      kiri_cleanup_ids(self, [gateway_id, agent_id])
+      self.kiri_cleanup_ids([gateway_id, agent_id])
       Err("could not record the launch; the containers were removed: \{error}")
     }
     Ok(_) =>
@@ -970,8 +986,7 @@ pub async fn KiriSocketLauncher::continue_session(
   }
   let name = handle.containers[0]
   let reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "GET",
       "/containers/" + kiri_percent_encode(name) + "/json",
       None,
@@ -1014,6 +1029,7 @@ pub async fn KiriSocketLauncher::continue_session(
     model,
     max_cost_usd: None,
     owner,
+    session_token: "",
   }
   self.start(spec)
 }
@@ -1031,8 +1047,7 @@ pub async fn KiriSocketLauncher::status(
   }
   let name = handle.containers[0]
   let reply = match
-    kiri_api(
-      self,
+    self.kiri_api(
       "GET",
       "/containers/" + kiri_percent_encode(name) + "/json",
       None,
@@ -1079,8 +1094,7 @@ pub async fn KiriSocketLauncher::stop(
   let ids : Array[String] = []
   for name in handle.containers {
     let reply = match
-      kiri_api(
-        self,
+      self.kiri_api(
         "GET",
         "/containers/" + kiri_percent_encode(name) + "/json",
         None,
@@ -1122,8 +1136,7 @@ pub async fn KiriSocketLauncher::stop(
   for i in 0..<ids.length() {
     let id = ids[ids.length() - 1 - i]
     let reply = match
-      kiri_api(
-        self,
+      self.kiri_api(
         "DELETE",
         "/containers/" + kiri_percent_encode(id) + "?force=1",
         None,

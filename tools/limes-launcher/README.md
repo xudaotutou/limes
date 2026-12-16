@@ -13,6 +13,16 @@ Kiri/WSL layout and current verification status, is
 [docs/kiri-local.md](../../docs/kiri-local.md); the launcher contract is in
 [the console README](../../console/README.md).
 
+## MCP internal network
+
+`up` creates (or reuses, only if it carries the `limes/console-network=limes-launcher`
+label) the user-defined Docker network `limes-console-net`. The console and every session
+container join it, so the gateway can reach the console's internal MCP lease API at
+`http://limes-console:18991`. The launcher passes a fresh service token to the console as
+`LIMES_MCP_INTERNAL_TOKEN`; the console's own launcher forwards it only to session gateways.
+The internal API is not published on the host; the console's UI port remains
+`127.0.0.1:<port>` only.
+
 ## Commands
 
 Run from the repository root with Windows Node:

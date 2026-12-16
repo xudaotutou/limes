@@ -1280,11 +1280,7 @@ fn App::send(self : App) -> Unit {
           // The new host can still be taking the session lock when this response arrives.
           // One delayed refresh makes the newly running session visible to the poll again.
           let _ = @js.setTimeout(
-            fn() {
-              if self.selected.get() == id {
-                self.load_facts()
-              }
-            },
+            fn() { if self.selected.get() == id { self.load_facts() } },
             1200,
           )
         } else {

@@ -60,6 +60,9 @@ async test "kiri socket: start creates two labelled containers with key only in 
   let key = "sk-kiri-test-secret"
   @fs.write_text(join_path(root, "provider.key"), key)
   let settings = kiri_test_settings(root)
+  settings.network = Some("limes-console-net")
+  settings.mcp_internal_url = Some("http://limes-console:18991")
+  settings.mcp_internal_token = Some("service-token")
   let seed_dir = join_path(
     join_path(join_path(root, "state"), "workspaces"),
     "socket-test-1",
@@ -152,6 +155,20 @@ async test "kiri socket: start creates two labelled containers with key only in 
           request_body.contains("container:limes-socket-test-1"),
           "gateway joins the agent network namespace",
         )
+        check(
+          request_body.contains(
+            "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991",
+          ),
+          "gateway gets the internal console URL",
+        )
+        check(
+          request_body.contains("LIMES_MCP_SESSION_TOKEN="),
+          "gateway gets a per-session capability token",
+        )
+        check(
+          request_body.contains("LIMES_SESSION_ID=socket-test-1"),
+          "gateway gets the session id",
+        )
       } else {
         saw_agent_create = true
         check(
@@ -183,6 +200,14 @@ async test "kiri socket: start creates two labelled containers with key only in 
         check(
           request_body.contains("app.kubernetes.io/name"),
           "agent has ownership labels",
+        )
+        check(
+          request_body.contains("\"NetworkMode\":\"limes-console-net\""),
+          "agent joins the shared console network",
+        )
+        check(
+          request_body.contains("LIMES_MCP_SESSION_TOKEN="),
+          "agent gets the per-session capability token",
         )
       }
     }

@@ -126,7 +126,7 @@ pub fn pod_manifest(
     GatewayKeySource::Secret(name) => EnvValue::Secret(name)
   }
   let gateway_env = match
-    pod_env(gateway_environment(settings, spec, key_env)) {
+    pod_env(gateway_environment(settings, spec, key_env, session)) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -156,6 +156,9 @@ pub fn pod_manifest(
   match spec.max_cost_usd {
     Some(cost) => agent_env.push(env_pair("LIMES_MAX_COST", format_cost(cost)))
     None => ()
+  }
+  if spec.session_token.length() > 0 {
+    agent_env.push(env_pair("LIMES_MCP_SESSION_TOKEN", spec.session_token))
   }
 
   let human_mount = match settings.human_pvc {

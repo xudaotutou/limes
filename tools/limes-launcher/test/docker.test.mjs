@@ -37,13 +37,17 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
+  assert.equal(body.HostConfig.NetworkMode, "limes-console-net");
+  assert.deepEqual(body.NetworkingConfig, {
+    EndpointsConfig: { "limes-console-net": { Aliases: ["limes-console"] } },
+  });
   assert.deepEqual(body.HostConfig.PortBindings, {
     "18991/tcp": [{ HostIp: "127.0.0.1", HostPort: "19100" }],
   });
   assert.deepEqual(body.ExposedPorts, { "18991/tcp": {} });
 
   const env = body.Env;
-  assert.equal(env.length, 9);
+  assert.equal(env.length, 11);
   for (const expected of [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
@@ -54,15 +58,17 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     "LIMES_LAUNCHER_HOST_HOME=/mnt/c/Users/tester/.limes",
     "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
     "LIMES_LAUNCHER_IMAGE=limes:dev",
+    "LIMES_LAUNCHER_NETWORK=limes-console-net",
+    "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991",
   ]) {
     assert.ok(env.includes(expected), "missing env " + expected);
   }
   assert.equal(env.filter((x) => x.includes(token)).length, 1, "token appears in exactly one env var");
-  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 9);
+  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 11);
   const withApi = buildCreateBody({ ...base, apiBase: "http://host.docker.internal:3425/v1", apiStyle: "openai" });
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_BASE=http://host.docker.internal:3425/v1"));
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_STYLE=openai"));
-  assert.equal(withApi.Env.length, 11);
+  assert.equal(withApi.Env.length, 13);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
 });
 

@@ -7,10 +7,7 @@
 //!   limes-mcp list [--json]
 //!   limes-mcp call <server> <tool> ['<json arguments>']
 
-mod catalog;
-mod client;
-mod config;
-mod jsonrpc;
+use limes_mcp::{catalog, client, config, jsonrpc};
 
 use serde_json::{json, Value};
 use std::env;
@@ -25,6 +22,8 @@ usage:
   limes-mcp call <server> <tool> ['<json arguments>']
 
   list            print the servers and tools in $LIMES_MCP_CATALOG
+  describe        print one tool's description and input schema
+  discover        ask the gateway for a server's live tools/list
   call            POST one JSON-RPC tools/call through the credential gateway
 
   No credential is needed here: each server's key lives in the gateway, which forwards the
@@ -35,7 +34,9 @@ environment:
   LIMES_MCP_CATALOG      catalog path (default /mcp/catalog.json)
   LIMES_GATEWAY_PORT     gateway port on 127.0.0.1 (default 18990)
   LIMES_API_BASE         gateway base URL, used when LIMES_GATEWAY_PORT is unset
-  LIMES_MCP_TIMEOUT_MS   call timeout in milliseconds (default 60000)";
+  LIMES_MCP_TIMEOUT_MS   call timeout in milliseconds (default 60000)
+  LIMES_MCP_SESSION_TOKEN per-session capability token required by the gateway
+  LIMES_MCP_SESSION_TOKEN per-session capability token required by the gateway";
 
 /// One printable failure: a message for stderr and the exit status.
 struct Failure {
@@ -79,6 +80,8 @@ fn lookup(name: &str) -> Option<String> {
 fn run(args: &[String]) -> Result<(), Failure> {
     match args.first().map(String::as_str) {
         Some("list") => list(&args[1..]),
+        Some("describe") => describe(&args[1..]),
+        Some("discover") => discover(&args[1..]),
         Some("call") => call(&args[1..]),
         Some("--help" | "-h") => {
             println!("{USAGE}");
@@ -130,6 +133,59 @@ fn list(args: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
+fn describe(args: &[String]) -> Result<(), Failure> {
+    let (server, tool) = match args {
+        [server, tool] => (server.as_str(), tool.as_str()),
+        _ => return Err(Failure::usage("describe needs <server> <tool>")),
+    };
+    let path = config::catalog_path(&lookup);
+    let catalog = catalog::load(&path).map_err(|error| Failure::runtime(error.to_string()))?;
+    catalog.validate(server, tool).map_err(Failure::runtime)?;
+    let found = catalog
+        .server(server)
+        .and_then(|server| server.tools.iter().find(|entry| entry.name == tool))
+        .ok_or_else(|| Failure::runtime("the catalog changed while reading it"))?;
+    println!("{}\t{}", server, tool);
+    if found.description.is_empty() {
+        println!("(no description)");
+    } else {
+        println!("{}", found.description);
+    }
+    match &found.input_schema {
+        Some(schema) => {
+            println!("inputSchema:");
+            println!("{}", serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string()));
+        }
+        None => println!("inputSchema: unavailable (older catalog)"),
+    }
+    Ok(())
+}
+
+fn discover(args: &[String]) -> Result<(), Failure> {
+    let server = match args {
+        [server] => server.as_str(),
+        _ => return Err(Failure::usage("discover needs <server>")),
+    };
+    if !client::is_path_safe(server) {
+        return Err(Failure::usage(format!("server name {server:?} is not URL-safe")));
+    }
+    let path = config::catalog_path(&lookup);
+    let catalog = catalog::load(&path).map_err(|error| Failure::runtime(error.to_string()))?;
+    if catalog.server(server).is_none() {
+        return Err(Failure::runtime(format!("no MCP server named {server:?} in the catalog")));
+    }
+    let timeout_ms = config::timeout_ms(&lookup).map_err(Failure::runtime)?;
+    let addr = config::gateway_addr(&lookup).map_err(Failure::runtime)?;
+    let token = config::session_token(&lookup);
+    let body = jsonrpc::request_body(request_id(), "tools/list", json!({}))
+        .map_err(Failure::runtime)?;
+    let response = client::rpc(&addr, timeout_ms, server, &body, token.as_deref())
+        .map_err(Failure::runtime)?;
+    println!("{response}");
+    Ok(())
+}
+
+///|
 fn call(args: &[String]) -> Result<(), Failure> {
     let (server, tool, raw_arguments) = match args {
         [server, tool] => (server.as_str(), tool.as_str(), None),
@@ -169,7 +225,16 @@ fn call(args: &[String]) -> Result<(), Failure> {
     let addr = config::gateway_addr(&lookup).map_err(Failure::runtime)?;
     let body = jsonrpc::call_body(request_id(), tool, &arguments).map_err(Failure::runtime)?;
 
-    let response = client::call(&addr, timeout_ms, server, tool, &body).map_err(Failure::runtime)?;
+    let token = config::session_token(&lookup);
+    let response = client::call(
+        &addr,
+        timeout_ms,
+        server,
+        tool,
+        &body,
+        token.as_deref(),
+    )
+    .map_err(Failure::runtime)?;
     // The upstream response is the output, byte for byte; a missing trailing newline is
     // added so a terminal does not glue the next prompt to it.
     print!("{response}");

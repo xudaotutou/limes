@@ -5,6 +5,10 @@ edition = "2021"
 description = "Limes MCP client: discover external tools from the catalog and call them through the credential gateway"
 license = "Apache-2.0"
 
+[lib]
+name = "limes_mcp"
+path = "src/lib.rs"
+
 [[bin]]
 name = "limes-mcp"
 path = "src/main.rs"

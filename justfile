@@ -494,8 +494,9 @@ mcp-musl:
 # Offline and key-free: a python mock MCP server, a real gateway that holds the fake
 # credential, and the real client on loopback. Also runs the crate's unit tests.
 # run the MCP shell and crate tests
-mcp-test: gateway mcp
+mcp-test: gateway mcp moon-console
     @sh tests/mcp_tests.sh
+    @sh tests/mcp_console_tests.sh
     cargo test --release -p limes-mcp
 
 # One session, credential outside the sandbox, hardened container. `just run-hardened "task"`

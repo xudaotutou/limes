@@ -12,6 +12,7 @@
 priv struct ServerState {
   config : @core.Config
   launcher : @launcher.Launcher
+  mcp : @core.McpControl
   /// The Phase 0 shim keeps POST /api/echo for its smoke test; the production app does not
   /// expose it.
   legacy_echo : Bool
@@ -67,6 +68,12 @@ async fn dispatch(
   res : @moonback.Responder,
 ) -> Unit {
   let raw_path = req.path.to_owned()
+  // The gateway's MCP lease API has its own service-token authentication and is never
+  // part of the operator API or the public static shell.
+  if raw_path.has_prefix("/internal/") {
+    handle_internal_mcp(state, req, res)
+    return
+  }
   let route = if state.legacy_echo && raw_path == "/api/echo" {
     echo_route()
   } else {

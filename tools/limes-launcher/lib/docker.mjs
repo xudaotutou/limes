@@ -11,6 +11,11 @@ export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
 export const DEFAULT_PORT = 18991;
+export const DEFAULT_NETWORK = "limes-console-net";
+
+export const NETWORK_LABELS = Object.freeze({
+  "limes/console-network": "limes-launcher",
+});
 
 // Do not reuse the session labels (app.kubernetes.io/name + limes/session +
 // limes/managed-by=console): these three mark the console container itself.
@@ -24,7 +29,16 @@ export function shortId(id) {
   return String(id ?? "").replace(/^sha256:/, "").slice(0, 12);
 }
 
-export function buildConsoleEnv({ token, hostHome, sessionImage, apiBase = null, apiStyle = null }) {
+export function buildConsoleEnv({
+  token,
+  hostHome,
+  sessionImage,
+  apiBase = null,
+  apiStyle = null,
+  network = DEFAULT_NETWORK,
+  mcpInternalToken = null,
+  consoleName = CONTAINER_NAME_DEFAULT,
+}) {
   const env = [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
@@ -35,7 +49,10 @@ export function buildConsoleEnv({ token, hostHome, sessionImage, apiBase = null,
     "LIMES_LAUNCHER_HOST_HOME=" + hostHome,
     "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
     "LIMES_LAUNCHER_IMAGE=" + sessionImage,
+    "LIMES_LAUNCHER_NETWORK=" + network,
+    "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://" + consoleName + ":18991",
   ];
+  if (mcpInternalToken) env.push("LIMES_MCP_INTERNAL_TOKEN=" + mcpInternalToken);
   if (apiBase) env.push("LIMES_LAUNCHER_API_BASE=" + apiBase);
   if (apiStyle) env.push("LIMES_LAUNCHER_API_STYLE=" + apiStyle);
   return env;
@@ -53,6 +70,9 @@ export function buildCreateBody({
   apiStyle = null,
   hostPort = DEFAULT_PORT,
   containerPort = CONTAINER_PORT,
+  network = DEFAULT_NETWORK,
+  mcpInternalToken = null,
+  consoleName = CONTAINER_NAME_DEFAULT,
 }) {
   if (!Number.isInteger(socketGid) || socketGid < 0) {
     throw new LauncherError(`invalid Docker socket group id: ${socketGid}`);
@@ -60,10 +80,25 @@ export function buildCreateBody({
   const portKey = `${containerPort}/tcp`;
   return {
     Image: image,
-    Env: buildConsoleEnv({ token, hostHome: hostState, sessionImage, apiBase, apiStyle }),
+    Env: buildConsoleEnv({
+      token,
+      hostHome: hostState,
+      sessionImage,
+      apiBase,
+      apiStyle,
+      network,
+      mcpInternalToken,
+      consoleName,
+    }),
     Labels: { ...CONSOLE_LABELS },
+    NetworkingConfig: {
+      EndpointsConfig: {
+        [network]: { Aliases: [consoleName] },
+      },
+    },
     ExposedPorts: { [portKey]: {} },
     HostConfig: {
+      NetworkMode: network,
       Binds: [
         `${hostState}:/state:rw`,
         `${hostConfig}:/config:ro`,
@@ -188,6 +223,23 @@ export class DockerClient {
     if (response.status === 404) return null;
     if (response.status !== 200) this.fail(`inspect container "${nameOrId}"`, response);
     return this.parseJson(response, `inspect container "${nameOrId}"`);
+  }
+
+  async inspectNetwork(name) {
+    const response = await this.request("GET", `/networks/${encodeURIComponent(name)}`);
+    if (response.status === 404) return null;
+    if (response.status !== 200) this.fail(`inspect network "${name}"`, response);
+    return this.parseJson(response, `inspect network "${name}"`);
+  }
+
+  async createNetwork(name) {
+    const response = await this.request("POST", "/networks/create", {
+      body: { Name: name, CheckDuplicate: true, Labels: { ...NETWORK_LABELS } },
+    });
+    if (response.status !== 201 && response.status !== 409) {
+      this.fail(`create network "${name}"`, response);
+    }
+    return this.parseJson(response, `create network "${name}"`);
   }
 
   async createContainer(name, body) {

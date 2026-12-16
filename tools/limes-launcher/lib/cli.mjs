@@ -5,7 +5,7 @@ import path from "node:path";
 import { parseCli, USAGE } from "./args.mjs";
 import { LauncherError, UsageError } from "./errors.mjs";
 import { WslHost } from "./wsl.mjs";
-import { DockerClient } from "./docker.mjs";
+import { DEFAULT_NETWORK, DockerClient } from "./docker.mjs";
 import { upCommand, downCommand, statusCommand } from "./entry.mjs";
 import {
   assertSafeDirectory,
@@ -178,6 +178,7 @@ export async function runCli(argv, deps = {}) {
       hostConfig: dirs.config.daemonPath,
       socketPath: kiri.socketPath,
       socketGid: kiri.gid,
+      network: env.LIMES_LAUNCHER_NETWORK || DEFAULT_NETWORK,
       token: deps.token,
       probeHealth: deps.probeHealth,
       sleep: deps.sleep,

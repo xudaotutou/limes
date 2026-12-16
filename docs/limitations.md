@@ -480,3 +480,20 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   container's added root group does not change its UID. The thin entry targets Windows/Kiri
   only. See [Console on Windows and Kiri](kiri-local.md).
 
+
+- **The MCP console credential broker is not a complete OAuth authorization server.** The
+  console stores per-server secret files and returns them to an authenticated session gateway;
+  static bearer/API-key credentials work end to end. OAuth refresh-token custody and automatic
+  refresh are the next increment. Until then, an OAuth-only MCP server needs a pre-exchanged
+  access token in its secret file or must wait for that increment. The console registry is an
+  operator-managed file, not a UI/API mutation surface; the file is read-only in normal
+  operation and must be protected like the provider key.
+- **The MCP client is still one request per invocation.** The gateway forwards SSE bytes and
+  the standard `/mcp/{server}` route, but `limes-mcp` does not yet parse event streams or keep
+  `Mcp-Session-Id` across calls. A stateful client is required for servers that use
+  server-initiated notifications or resumable streams.
+- **The Kiri MCP network path is implemented and unit-tested, not live-tested in this pass.**
+  The console and session containers share `limes-console-net`, the gateway gets the internal
+  URL and service token, and a wrong/missing session token fails closed. The existing live
+  Kiri evidence predates this network path; a fresh Kiri run should be recorded before calling
+  it proven.
