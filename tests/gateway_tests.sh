@@ -153,6 +153,27 @@ case $models in
 esac
 stop_gateway
 
+# ---- request redaction: the provider never sees the secret, the caller gets it back ----
+start_gateway $(($BASE + 2)) "http://127.0.0.1:$(($BASE + 1))/v1" LIMES_GATEWAY_REDACT=1
+secret='sk-proj-9Xk2mPq7vL4nR8wT1zB5cY3fH6jD0sA9eU2iO4'
+redact_body="{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"my key is $secret\"}]}"
+out=$(request POST $(($BASE + 2)) /v1/chat/completions "$redact_body")
+sent=$(record body)
+case $sent in
+  *"$secret"*) bad "the provider received the API key in clear" ;;
+  *'{{MOONLEAK_'*) ok "the provider received a placeholder instead of the API key" ;;
+  *) bad "the provider saw neither the key nor a placeholder: $sent" ;;
+esac
+case $out in
+  *"$secret"*) ok "the caller got the API key back from the provider's reply" ;;
+  *) bad "the restored reply did not carry the API key" ;;
+esac
+case $out in
+  *'{{MOONLEAK_'*) bad "the gateway leaked its placeholder to the caller" ;;
+  *) ok "the gateway restored every placeholder before answering" ;;
+esac
+stop_gateway
+
 # ---- an unreachable provider is a 502 with no credential in it -----------------------
 # The failure must be visible in the response *and* leave the process alive: a sidecar that
 # dies on the failure path is not restarted by the deployment, and a SIGSEGV (shell status

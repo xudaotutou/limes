@@ -19,6 +19,9 @@
 ///   LIMES_AUDIT_STRICT                        1 = refuse a call whose ledger line could not
 ///                                             be written (500) instead of serving unrecorded
 ///   LIMES_LEDGER_OWNER                        attribution written to every line; empty = omitted
+///   LIMES_GATEWAY_REDACT                      1/true/yes = mask secrets in model requests before
+///                                             forwarding and restore them in the reply (default off)
+///   LIMES_GATEWAY_REDACT_PII                  with redaction on, mask personal data too (default off)
 ///   LIMES_MCP_<SERVER>_URL                    an MCP server to expose (see below)
 ///   LIMES_MCP_<SERVER>_KEY[_FILE]             its credential, held only here
 ///   LIMES_MCP_<SERVER>_AUTH_HEADER            header name, default authorization
@@ -66,6 +69,11 @@ struct Cfg {
   audit_strict : Bool
   /// Who to attribute each ledger line to. Empty = do not write an `owner` field.
   owner : String
+  /// Mask secrets in model request bodies before forwarding and put them back in the reply.
+  /// Off by default; when on, the redactor lives only in this process's memory.
+  redact : Bool
+  /// Also mask personal data (emails, phone numbers, ...) while `redact` is on.
+  redact_pii : Bool
 }
 
 ///|
@@ -92,12 +100,25 @@ fn env_or_map(
 }
 
 ///|
+/// Whether an environment flag is on: `1`, `true` or `yes`, case-insensitively. Every flag
+/// in this gateway has the same spelling.
+fn env_flag(env : Map[String, String], name : String) -> Bool {
+  match env.get(name) {
+    Some(v) => {
+      let t = v.trim().to_lower()
+      t == "1" || t == "true" || t == "yes"
+    }
+    None => false
+  }
+}
+
+///|
 /// Every environment variable `load_config` looks at. Reading them in one place keeps the
 /// pure parser below a function of a map.
 let config_env_names : Array[String] = [
   "LIMES_API_KEY", "LIMES_GATEWAY_KEY_FILE", "LIMES_API_BASE", "LIMES_API_STYLE",
   "LIMES_API_TAGS", "LIMES_ANTHROPIC_VERSION", "LIMES_AUDIT_FILE", "LIMES_AUDIT_STRICT",
-  "LIMES_LEDGER_OWNER",
+  "LIMES_LEDGER_OWNER", "LIMES_GATEWAY_REDACT", "LIMES_GATEWAY_REDACT_PII",
 ]
 
 ///|
@@ -159,10 +180,9 @@ fn config_from_env(
   // `LIMES_AUDIT_STRICT=1` turns a ledger write failure into a failed request. Without it the
   // gateway keeps serving and the only trace is a stderr line: a call is paid for and never
   // recorded, and the chain still verifies because the line simply does not exist.
-  let audit_strict = match env.get("LIMES_AUDIT_STRICT") {
-    Some(v) => v.trim() == "1" || v.trim() == "true" || v.trim() == "yes"
-    None => false
-  }
+  let audit_strict = env_flag(env, "LIMES_AUDIT_STRICT")
+  let redact = env_flag(env, "LIMES_GATEWAY_REDACT")
+  let redact_pii = env_flag(env, "LIMES_GATEWAY_REDACT_PII")
   // Attribution, not authentication: the label is copied from the environment as-is, so
   // whoever configures this process decides what every line says. Empty means omit the field.
   let owner = match env.get("LIMES_LEDGER_OWNER") {
@@ -178,6 +198,8 @@ fn config_from_env(
     audit,
     audit_strict,
     owner,
+    redact,
+    redact_pii,
   })
 }
 
@@ -1137,13 +1159,43 @@ async fn forward(
   body : String,
   conn : @http.ServerConnection,
   ledgered : Bool,
+  redactor : Redactor?,
 ) -> Unit {
   let url = cfg.base + path
   let headers = auth_headers(cfg, meth == "POST")
   let started = @env.now()
+  // Mask only model request bodies, never MCP tool arguments or the credential header.
+  // With redaction enabled and no redactor available, refuse before the provider sees
+  // anything: this path must fail closed.
+  let outbound = if meth == "POST" {
+    let tagged = with_tags(cfg, body)
+    if ledgered {
+      match redactor {
+        Some(r) => r.mask_request(tagged)
+        None =>
+          if cfg.redact {
+            respond(
+              conn,
+              500,
+              "application/json",
+              json_error(
+                "gateway: request redaction is enabled but unavailable; the request was not sent",
+              ),
+            )
+            return
+          } else {
+            tagged
+          }
+      }
+    } else {
+      tagged
+    }
+  } else {
+    body
+  }
   let result = try {
     if meth == "POST" {
-      Some(@http.post_text(url, with_tags(cfg, body), headers~))
+      Some(@http.post_text(url, outbound, headers~))
     } else {
       Some(@http.get(url, headers~))
     }
@@ -1155,12 +1207,13 @@ async fn forward(
       let content_type = head.headers
         .get("content-type")
         .unwrap_or("application/json")
-      let payload = msg.binary()
+      let raw_payload = msg.binary()
       let mut recorded = true
       if ledgered {
         // Record before answering, so a caller that has its response can rely on the
-        // ledger line already being there.
-        let text = @utf8.decode_lossy(payload)
+        // ledger line already being there. The ledger sees the upstream body as the
+        // provider wrote it (placeholders, never restored values).
+        let text = @utf8.decode_lossy(raw_payload)
         recorded = record_usage(
           cfg,
           started,
@@ -1181,6 +1234,17 @@ async fn forward(
             json_error(unrecorded_refusal_message),
           )
         None => {
+          let payload = if ledgered && response_may_be_restored(content_type) {
+            match redactor {
+              Some(r) =>
+                @utf8.encode(
+                  r.restore_response(@utf8.decode_lossy(raw_payload)),
+                )
+              None => raw_payload
+            }
+          } else {
+            raw_payload
+          }
           conn.send_response(head.code, head.reason, extra_headers={
             "content-type": content_type,
           })
@@ -1289,6 +1353,7 @@ async fn handle(
   cfg : Cfg,
   req : @http.RequestHeader,
   conn : @http.ServerConnection,
+  redactor : Redactor?,
 ) -> Unit {
   let meth = @debug.to_string(req.meth).to_upper()
   match classify_route(meth, req.path) {
@@ -1305,9 +1370,9 @@ async fn handle(
     }
     ModelPost(path) => {
       let body = conn.text.read_all() catch { _ => "" }
-      forward(cfg, meth, path, body, conn, true)
+      forward(cfg, meth, path, body, conn, true, redactor)
     }
-    ModelList(path) => forward(cfg, meth, path, "", conn, false)
+    ModelList(path) => forward(cfg, meth, path, "", conn, false, None)
     MethodNotAllowed =>
       respond(
         conn,
@@ -1341,6 +1406,19 @@ async fn main {
       @env.exit(2)
     }
   }
+  // One Engine and one Vault for this gateway process (one session): the same secret gets
+  // the same placeholder across turns, and the mapping never leaves this process's memory.
+  let redactor : Redactor? = if cfg.redact {
+    match Redactor::new(cfg.redact_pii) {
+      Ok(r) => Some(r)
+      Err(e) => {
+        eprintln("limes-llm-gateway: \{e}")
+        @env.exit(2)
+      }
+    }
+  } else {
+    None
+  }
   let listen = env_or("LIMES_GATEWAY_LISTEN", "127.0.0.1:18990")
   let addr = @socket.Addr::parse(listen) catch {
     _ => {
@@ -1354,6 +1432,14 @@ async fn main {
   eprintln(
     "limes-llm-gateway: listening on \{listen} -> \{cfg.base} (\{cfg.style})",
   )
+  if cfg.redact {
+    let scope = if cfg.redact_pii {
+      "secrets and personal data"
+    } else {
+      "secrets"
+    }
+    eprintln("limes-llm-gateway: request redaction is on (\{scope})")
+  }
   if cfg.audit.length() > 0 {
     eprintln("limes-llm-gateway: usage ledger -> \{cfg.audit}")
     // Before the first append, so the chain continues where the last process left it.
@@ -1379,6 +1465,6 @@ async fn main {
         }
       None => ()
     }
-    server.run_forever() <| ((req, conn) => handle(cfg, req, conn))
+    server.run_forever() <| ((req, conn) => handle(cfg, req, conn, redactor))
   })
 }

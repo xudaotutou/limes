@@ -184,3 +184,20 @@ and the offline HTTPS smoke (`gateway/tests/tls_smoke.sh`, wired into `just chec
 `example.com` (HTTP 405 as expected), the Alpine image passed the 10/10 HTTPS smoke, the
 Kiri-run image gateway passed its smoke, and the gateway tests pass. A real model provider
 over HTTPS was not run (no key; a local HTTP mock was used).
+
+## Update (2026-12-16 — optional request redaction)
+
+The gateway gains one opt-in exceptional transform: with `LIMES_GATEWAY_REDACT=1` it masks
+secrets in model request bodies (`/v1/chat/completions`, `/v1/messages`) with placeholders
+from the `yzyqwd/moonleak` engine and restores them in the provider's reply. This is a
+confidentiality transform for accidental pastes and tool output, not a decision about the
+task, routing or spend, and it is off by default.
+
+The properties the ADR assumes still hold: the provider key remains in this process only;
+the agent component's five typed imports and zero-WASI contract are unchanged; MCP tool
+arguments are not rewritten; the ledger sees the upstream body (placeholders, never restored
+values); and the placeholder mapping lives in gateway memory, which is already outside the
+sandbox and is not persisted. Adding a parser and rule set to the gateway does enlarge its
+TCB versus the "forwards HTTP and nothing else" line above, which is why the feature is
+explicitly opt-in and documented in [gateway/README.md](../../gateway/README.md). A deployment
+that already masks at Magpie should leave this off to avoid a second substitution pass.

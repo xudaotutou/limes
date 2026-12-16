@@ -409,6 +409,7 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_MODEL`, `LIMES_API_BASE`, `LIMES_API_STYLE` | which model and endpoint, and `openai`/`anthropic`/`auto` | endpoint's first model / provider default / `auto` |
 | `LIMES_API_KEY`, `LIMES_LLM_PROXY` | the credential (a development convenience), or "no key: talk to the gateway" | unset |
 | `LIMES_API_TAGS`, `LIMES_ANTHROPIC_VERSION` | gateway-side request tags, and the Anthropic version header | unset |
+| `LIMES_GATEWAY_REDACT`, `LIMES_GATEWAY_REDACT_PII` | gateway-side request masking: replace secrets (and optionally personal data) in model requests with placeholders, restore them in the reply | off |
 | `LIMES_LLM_RETRIES`, `LIMES_LLM_MIN_INTERVAL_MS` | retries for 429/5xx, and a floor between calls | `3`, unset |
 | `LIMES_MAX_TOKENS`, `LIMES_TEMPERATURE`, `LIMES_RESPONSE_FORMAT` | sampling knobs forwarded to the provider | provider defaults |
 | `LIMES_EPHEMERAL`, `LIMES_EXEC_LOG`, `LIMES_HUMAN_DIR`, `LIMES_SKILLS` | copy-in workspace, the command record's path, the human's directory, the skill catalog | off, `<session>/exec.jsonl`, `<session>/human`, `/skills` |

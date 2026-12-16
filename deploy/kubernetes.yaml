@@ -66,6 +66,12 @@ spec:
           value: "openai"
         - name: LIMES_GATEWAY_LISTEN
           value: "127.0.0.1:18990"
+        # Request redaction: replace secrets in model requests with placeholders before
+        # they leave the Pod, and restore them in the reply. Off by default.
+        # - name: LIMES_GATEWAY_REDACT
+        #   value: "1"
+        # - name: LIMES_GATEWAY_REDACT_PII
+        #   value: "1"
         # The agent writes this file when the session ends, and the gateway leaves with it:
         # without that handshake a one-shot Pod would never reach Succeeded.
         - name: LIMES_GATEWAY_EXIT_FILE

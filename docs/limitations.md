@@ -189,6 +189,15 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   guarantee rather than a procedural one. The console's launchers always mount the seed
   read-only; `deploy/container/run.sh` keeps the writable mount by default (`EPHEMERAL=1` switches
   it), because "work in this directory" is that script's bargain.
+- **Gateway request redaction protects the model provider, not the sandbox.** With
+  `LIMES_GATEWAY_REDACT=1`, the credential gateway replaces secrets in model requests with
+  placeholders before forwarding and restores them in the reply, so an API key or private key
+  pasted into a prompt or a tool output does not reach the provider. It is a best-effort
+  detector over the model's request body (not MCP tool arguments, and not a proof that nothing
+  was missed), and it does not stop a shell command that already holds a secret from
+  exfiltrating it or writing it to disk; keeping long-lived credentials out of the sandbox is a
+  separate boundary. The mapping is held in gateway memory only, so a restart loses it and the
+  next request masks the value afresh.
 - **Workspace hygiene is a step, not a boundary.** `scripts/workspace-scan.sh` reports the
   credential files it knows about (`.env*`, private keys, `.npmrc`, `.git-credentials`, cloud
   credential files, key material, tokens in `.git/config`, sockets) before a container starts,

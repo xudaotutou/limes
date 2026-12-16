@@ -13,6 +13,8 @@ test "auth: OpenAI POST gets a bearer token and a content-type" {
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let headers = auth_headers(cfg, true)
   @debug.assert_eq(
@@ -40,6 +42,8 @@ test "auth: OpenAI GET carries the token but no content-type" {
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let headers = auth_headers(cfg, false)
   @debug.assert_eq(
@@ -63,6 +67,8 @@ test "auth: Anthropic uses x-api-key and anthropic-version, never a bearer token
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let headers = auth_headers(cfg, true)
   @debug.assert_eq(
@@ -90,6 +96,8 @@ test "tags: an OpenAI body gets the configured tags array" {
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let out = with_tags(cfg, "{\"model\":\"gpt-4o\"}")
   match @json.parse(out) {
@@ -125,6 +133,8 @@ test "tags: a body that already carries tags is forwarded verbatim" {
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let body = "{\"model\":\"m\",\"tags\":[\"mine\"]}"
   @debug.assert_eq(with_tags(cfg, body), body)
@@ -141,6 +151,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   @debug.assert_eq(
     with_tags(anthropic, "{\"model\":\"m\"}"),
@@ -155,6 +167,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   @debug.assert_eq(
     with_tags(untagged, "{\"model\":\"m\"}"),
@@ -171,6 +185,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     audit: "",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   @debug.assert_eq(with_tags(tagged, "[1,2,3]"), "[1,2,3]")
 }

@@ -166,3 +166,34 @@ test "config: auto infers the wire style from the base" {
   @debug.assert_eq(cfg2.style, "openai")
   @debug.assert_eq(cfg2.base, "http://magpie.example:3425")
 }
+
+///|
+test "config: request redaction is off by default and parsed case-insensitively" {
+  let env : Map[String, String] = Map([])
+  let cfg = match config_from_env(env, Some("k")) {
+    Ok(c) => c
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg.redact, false)
+  @debug.assert_eq(cfg.redact_pii, false)
+
+  let on : Map[String, String] = Map([])
+  on["LIMES_GATEWAY_REDACT"] = "YES"
+  on["LIMES_GATEWAY_REDACT_PII"] = "true"
+  let cfg2 = match config_from_env(on, Some("k")) {
+    Ok(c) => c
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg2.redact, true)
+  @debug.assert_eq(cfg2.redact_pii, true)
+
+  let off : Map[String, String] = Map([])
+  off["LIMES_GATEWAY_REDACT"] = "0"
+  off["LIMES_GATEWAY_REDACT_PII"] = "  "
+  let cfg3 = match config_from_env(off, Some("k")) {
+    Ok(c) => c
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg3.redact, false)
+  @debug.assert_eq(cfg3.redact_pii, false)
+}

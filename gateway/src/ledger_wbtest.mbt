@@ -302,6 +302,8 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     audit: "/audit/usage.jsonl",
     audit_strict: false,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   let strict : Cfg = {
     key: "k",
@@ -312,6 +314,8 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     audit: "/audit/usage.jsonl",
     audit_strict: true,
     owner: "",
+    redact: false,
+    redact_pii: false,
   }
   match unrecorded_status(lenient, false) {
     None => ()

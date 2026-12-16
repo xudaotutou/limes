@@ -5,6 +5,30 @@ to the provider. It runs no command and decides nothing; `src/main.mbt` document
 contract, the usage ledger and the configuration. This file covers how the native binary is
 built and tested, because that is where TLS is not self-contained.
 
+## Request redaction
+
+With `LIMES_GATEWAY_REDACT=1` (or `true`/`yes`), the gateway masks secrets in model request
+bodies before forwarding them to the provider and puts the values back in the provider's
+reply. `LIMES_GATEWAY_REDACT_PII=1` also masks the personal-data categories the detector
+knows (emails, phone numbers, ...). Both are off by default.
+
+- **Scope:** `POST /v1/chat/completions` and `POST /v1/messages` only. MCP tool arguments,
+  `/v1/models`, the provider credential header and the usage ledger are not masked or
+  rewritten; the ledger records the upstream reply as the provider sent it (placeholders,
+  never restored values).
+- **How:** the rules and Vault are from `yzyqwd/moonleak` (`gateway/src/redact.mbt`). Requests
+  use MoonLeak's JSON syntax mode so escaped PEM blocks are matched and the body stays valid
+  JSON. The response is restored before it is written to the caller.
+- **State:** one `Engine` and one in-memory `Vault` per gateway process (a session sidecar
+  is one session). The same secret gets the same placeholder across turns; nothing is
+  written to disk, and a restart loses the mapping (the next request masks the value afresh).
+- **Fail closed:** if redaction is on and the engine cannot start, the gateway exits before
+  serving; if the handler has no redactor, the request is refused with a 500 rather than
+  forwarded in clear.
+- **Not a sandbox boundary:** this protects the model provider from accidental pastes and
+  tool output; it does not stop a command that already has a secret from using or exfiltrating
+  it. Credentials meant for tools still belong in the gateway/broker, not the sandbox.
+
 ## Two build artifacts
 
 The gateway is a MoonBit native module (`preferred_target = "native"`). On Linux its TLS
@@ -42,8 +66,8 @@ HTTP and never opens a TLS connection. Do not use it for the gateway.
 
 ## Tests
 
-- `moon test gateway/src` (or `just moon-test`) covers config, routes, auth/tags, ledger and
-  MCP helpers offline.
+- `moon test gateway/src` (or `just moon-test`) covers config, routes, auth/tags, ledger,
+  request masking/restoration and MCP helpers offline.
 - `tests/gateway_tests.sh` and `tests/gateway_ledger_tests.sh` drive the host artifact over
   loopback against an HTTP mock provider.
 - `gateway/tests/tls_smoke.sh [binary]` is the HTTPS counterpart: a loopback HTTPS mock
