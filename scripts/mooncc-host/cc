@@ -6,4 +6,6 @@
 # loader when the host glibc differs from the build glibc.
 # See scripts/mooncc-musl for the Alpine-image artifact and scripts/mooncc for the static
 # console binary (which never opens a TLS connection).
-exec /usr/bin/gcc "$@"
+# See scripts/mooncc: GCC 14 promotes MoonBit core async's FFI pointer mismatch to an
+# error; keep it a warning so the console and gateway still compile on newer distros.
+exec /usr/bin/gcc -Wno-error=incompatible-pointer-types "$@"

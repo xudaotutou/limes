@@ -345,7 +345,7 @@ console-musl: moon-console-musl
 
 # build the MoonBit console binary for local work
 moon-console:
-    {{MOON}} build --release console/src
+    MOON_CC={{MOONCC_HOST}}/cc MOON_AR={{MOONCC_HOST}}/ar {{MOON}} build --release console/src
     mkdir -p {{BUILD}}/console
     cp _build/native/release/build/limes/console/src/src.exe {{BUILD}}/console/limes-console
     chmod 755 {{BUILD}}/console/limes-console

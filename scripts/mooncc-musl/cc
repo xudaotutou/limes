@@ -9,4 +9,7 @@ cc=x86_64-linux-musl-gcc
 if ! command -v "$cc" >/dev/null 2>&1; then
   cc=musl-gcc
 fi
-exec "$cc" -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu "$@"
+# GCC 14 makes MoonBit core async's FFI pointer mismatch an error by default; keep it a
+# warning, as in scripts/mooncc.
+exec "$cc" -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu \
+  -Wno-error=incompatible-pointer-types "$@"

@@ -5,4 +5,7 @@
 # only dlopen a libc of the same version as the one it was linked with, and the gateway
 # does exactly that for TLS. The gateway uses scripts/mooncc-host (dynamic glibc) for the
 # host/test artifact and scripts/mooncc-musl (dynamic musl) for the Alpine image.
-exec /usr/bin/gcc -static "$@"
+# MoonBit's generated C for core async passes a byte pointer where the prototyped FFI
+# declaration says int64_t*; GCC 14 makes that mismatch an error by default. This is
+# MoonBit core's declaration, not this project's code, so keep the warning but not an error.
+exec /usr/bin/gcc -static -Wno-error=incompatible-pointer-types "$@"

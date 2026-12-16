@@ -83,6 +83,13 @@ jobs:
         with:
           workspaces: .
 
+      # The workspace names all modules, and both the gateway (`yzyqwd/moonleak`) and the UI
+      # have third-party registry deps. A fresh runner's index does not know them, and even
+      # `moon build kernel/...` resolves the whole workspace: warm the index before any
+      # MoonBit build, not only before type-check.
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
       - name: Regenerate the typed bindings from the WIT
         run: just bindings
 
@@ -91,12 +98,6 @@ jobs:
         # HTTPS loopback smoke); the musl one is what the Alpine image COPYs, so build it
         # here to catch a broken wrapper or missing header before a release does.
         run: just kernel && just host && just gateway && just gateway-musl
-
-      # The workspace names all three modules; the UI has pre-1.0 registry deps, so the index
-      # has to be warm first — a fresh runner otherwise fails with "module was not found in
-      # the registry". Warm it once for the whole workspace, not per module.
-      - name: Refresh the MoonBit registry index
-        run: moon update
 
       - name: Type-check the MoonBit workspace
         run: just moon-check
