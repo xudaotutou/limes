@@ -31,9 +31,12 @@
         │           ↑ the whole agent loop lives in this layer
         │
         └── gateway container, same network namespace as the agent ← boundary 4: credential
-              limes-llm-gateway (MoonBit, native, static, 2.7 MB)
+              limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~1.7 MB,
+                                 dlopens libssl.so.3; host/test build is dynamic glibc)
               holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
-              never runs a command, never mounts a file, never reads the transcript
+              never runs a command or reads the transcript/workspace; where a deployment
+              mounts anything it is the usage-ledger directory at /audit (local launches,
+              Compose, K8s) or a read-only key file (the hardened run.sh)
 ```
 
 Each layer does only what the others cannot:
@@ -43,7 +46,7 @@ Each layer does only what the others cannot:
 | container | keep damage inside | reason, schedule, decide |
 | `limes` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
 | MoonBit component | loop, decide, remember, choose deadlines, fan commands out | spawn processes, open sockets, touch the disk |
-| gateway | hold the key, add the auth header, forward one HTTP request | run a command, read a file, decide what a command may do, retry |
+| gateway | hold the key, add the auth header, forward one HTTP request, append its usage ledger | run a command, read the transcript/workspace, decide what a command may do, retry |
 
 Everything a component cannot do is a typed import; everything the model should decide is
 inside the component. That is the whole design in one sentence.

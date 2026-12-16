@@ -11,7 +11,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   container, Pod or provider sandbox — `LIMES_SANDBOX=local|auto|opensandbox` (default
   `local`, Tier 0), with the lightweight local form `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
   (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI
-  (OpenSandbox first; no real provider run from this environment yet). The old in-repo
+  (OpenSandbox first; no real OpenSandbox run from this environment yet). The old in-repo
   `sandboxd`/UDS backend (`LIMES_SANDBOX=uds`) was **removed** during v0.17 development
   (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
   and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
@@ -38,19 +38,19 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `crates/` | the four Rust crates, one Cargo workspace: root `Cargo.toml`, one `Cargo.lock`, one `target/`. `host/`, `session/`, `mcp/` and `audit/` live under it, so every cargo command runs from the repository root. |
 | `crates/host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`; the executor seam and provider SPI in `crates/host/src/sandbox.rs`, the OpenSandbox client in `crates/host/src/sandbox_opensandbox.rs`, local bubblewrap planning/probes in `crates/host/src/bwrap.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
-| `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command. [ADR 0003](docs/adr/0003-isolation-gateway.md). |
+| `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command and appends only its usage ledger. Built twice: `build/gateway/limes-llm-gateway` (dynamic glibc, for the host and `just check`) and `build/gateway/limes-llm-gateway-musl` (dynamic musl, what the Alpine image copies). Its TLS client dlopens `libssl.so.3`, so the image installs `libssl3` and the two artifacts are not interchangeable. [gateway/README.md](gateway/README.md), [ADR 0003](docs/adr/0003-isolation-gateway.md). |
 | `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`): `src/` executable and local-first `setup`/`start`/`serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit/quota/retention, `launcher/` local Kiri/Docker/Podman profiles + K8s Pods + launch records/probes, `session/` the MoonBit session reader, `tests/` the 39-case black-box contract harness and golden store. `console/server`, `core` and `session` never name a provider key or spawn a process; only `launcher` and `src` do. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md). |
 | `crates/session/` | `limes-session`: the Rust reader of a session directory used by the CLI and `limes watch`. The MoonBit console reads through `console/session`; both are exercised by the golden black-box harness and shared fixtures. |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds three hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records and the usage ledger outlive the Pod and a Pod can receive console messages through the shared human channel (single-node; replace with RWX on multi-node). Secrets are created out of band; see `k8s/README.md`. |
-| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime, + `.toolbox`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + kubectl; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
+| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (Debian bookworm + MoonBit; copies the host glibc gateway artifact), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + kubectl; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `crates/host/tests/provider_conformance.rs` is the provider contract); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
-| `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, `mooncc`, and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
+| `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, the C-compiler wrappers `mooncc` (static, console only), `mooncc-host` (gateway dynamic glibc) and `mooncc-musl` (gateway dynamic musl), and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
-| `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (the native gateway binary), `build/ui/` (the console's static UI bundle) and `build/console/limes-console` (the MoonBit console binary). |
-| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, `just check` and the UI wire test; `release.yml` builds the runtime and the MoonBit console images on main/tags and publishes them to GHCR. |
+| `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (both native gateway artifacts: host glibc and musl), `build/ui/` (the console's static UI bundle) and `build/console/limes-console` (the MoonBit console binary). |
+| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts, runs `just check` and the UI wire test; `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -63,7 +63,7 @@ your shell. CI pins versions in `.github/workflows/ci.yml`.
 
 | command | does | needs |
 |---|---|---|
-| `just check` | every offline shell suite + the Rust crates' tests + the MoonBit tests (including the console packages) + the console security gate | a previous `just host`; moon, wasm-tools, cargo, python3, node, curl |
+| `just check` | every offline shell suite (including the gateway HTTPS loopback smoke) + the Rust crates' tests + the MoonBit tests (including the console packages) + the console security gate | a previous `just host`; moon, wasm-tools, cargo, python3, node, curl, openssl |
 | `just host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `just kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
 | `just bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
@@ -79,9 +79,11 @@ your shell. CI pins versions in `.github/workflows/ci.yml`.
 | `just moon-console-golden` | the 39-case black-box contract harness in candidate-only golden mode against `console/tests/golden/` (CI and release run it; not in `just check`) | moon, a C toolchain, python3 ≥ 3.10 |
 | `just session-test`, `just mcp-test`, `just audit-test` | one Rust crate's tests | cargo (+ moon for the gateway) |
 | `just ui` / `just ui-check` | builds / type-checks the browser bundle | moon (JS target) |
-| `just gateway` | the static MoonBit gateway binary | moon (native) + gcc/ar |
+| `just gateway` | `build/gateway/limes-llm-gateway`, the dynamic-glibc gateway for the host and `just check` | moon (native) + host C toolchain (gcc/ar) |
+| `just gateway-musl` | `build/gateway/limes-llm-gateway-musl`, the dynamic-musl gateway the Alpine image copies; `just image` depends on it | moon (native) + a musl C toolchain (`musl-gcc` / `x86_64-linux-musl-gcc`) |
+| `just gateway-tls-test`, `gateway-test` | the offline HTTPS loopback smoke for the host gateway (`gateway/tests/tls_smoke.sh`); also run by `just check` | gateway binary, python3, openssl, curl |
 | `just host-musl`, `mcp-musl`, `audit-musl` | static Linux binaries for the runtime image | rustup musl target + musl-gcc |
-| `just image` / `just image-toolbox` | the Alpine image / the shipped image + jj; `just run-hardened` runs it | podman, all musl builds, network for the base image |
+| `just image` / `just image-toolbox` | the Alpine image / the shipped image + jj; `just run-hardened` runs it | podman, all musl builds (including `gateway-musl`), network for the base image |
 | `just console-image` | the console image: static MoonBit console + `build/ui` + kubectl | podman, `just moon-console-musl`, `just ui` |
 | `just host-agent "..." [session] [workdir]` | one real session | a host build; optionally a real key |
 | `just smoke-model` | one task against a real endpoint; skips without a key | `LIMES_API_KEY` + `LIMES_MODEL` |
@@ -147,8 +149,19 @@ host.
   `scripts/check-console-security.sh` is the source gate and runs in `just check`. `setup` writes
   `provider.key` (0600) in the config dir, outside `$LIMES_HOME` (0700 config dir); a launched
   agent gets the home read-only, never the key directory. The console token is generated at
-  `start`, printed once and never persisted. **Kiri is root-equivalent** and its launcher
-  profile omits `--user`; agents launched through it are downweighted, not trusted.
+  `start`, printed once and never persisted. **Kiri is root-equivalent**, but its launcher
+  profile passes `--user <LIMES_LAUNCHER_USER>` (verified on Kiri 0.3.3 with `1000:1000` and
+  `0:0`; the default stays `1000:1000`); agents launched through it are still downweighted,
+  not trusted. A local launch creates the console's usage-ledger directory and mounts it
+  read-write at `/audit` in the **gateway** container only (never the agent), with
+  `LIMES_AUDIT_FILE=/audit/<basename>`. Inside `LIMES_HOME` only `<home>/audit` and its
+  subdirectories are allowed; the home itself, its ancestors and every other in-home location
+  (`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused, while a
+  directory outside the home is allowed. K8s keeps its own `/audit` volume. When the console
+  runs as root on Linux it chowns `sessions/<id>` and `ephemeral/<id>` to
+  `LIMES_LAUNCHER_USER`, and the audit directory plus an existing regular ledger to the image
+  user `1000:1000`; a non-root console does nothing, and a failed chown fails the start before
+  any container runs.
 - **The console is single-operator.** One shared bearer token (`LIMES_CONSOLE_TOKEN`)
   authenticates every `/api/*` request (except the public `/api/health` probe);
   `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the operator on owner and audit
@@ -188,7 +201,9 @@ host.
   once for the UI's pre-1.0 dependencies (needs node) and the gateway needs a C toolchain;
   `console/` resolves MoonBack and `moonbitlang/x` from the registry. The gateway's 41 tests
   live in `gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP), split out of
-  `main.mbt` so the implementation file stays implementation.
+  `main.mbt` so the implementation file stays implementation. The HTTPS loopback smoke
+  `gateway/tests/tls_smoke.sh` (python3 + openssl + curl, no network) runs in `just check` and
+  `just gateway-test`; it catches the TLS dlopen/loader mismatch the old static build hid.
   The console's package tests run in `just moon-test` (or `just console-test` for the console
   packages only); its outer contract is tested by the black-box harness in `console/tests/`
   (39 cases over real loopback with fake runtimes, candidate-only golden mode against
@@ -209,6 +224,8 @@ host.
 
 - Docs are indexed in README's **Documentation** table; a new `docs/*.md` page needs a row.
   (`docs/adr/` is exempt: the ADR row is enough.)
+- Gateway build/TLS notes: [gateway/README.md](gateway/README.md) records the two artifacts,
+  the libc/OpenSSL constraint and the offline HTTPS smoke.
 - Console docs: [docs/local-first.md](docs/local-first.md) is the operator guide (build,
   `setup`/`start`/`serve`, flags, config/key, probe, troubleshooting, limits);
   [console/README.md](console/README.md) is the module map and contract;

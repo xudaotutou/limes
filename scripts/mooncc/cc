@@ -1,5 +1,8 @@
 #!/bin/sh
-# MoonBit native builds through the system C compiler. Adding -static here is what makes
-# the gateway a single self-contained file (no libc, no libssl at runtime), which is what
-# the image and the sidecar container need.
+# MoonBit native builds through the system C compiler. Adding -static here makes the
+# MoonBit console a single self-contained file that runs in the Alpine image and needs no
+# libc. Keep this wrapper to programs that never dlopen OpenSSL: a static glibc binary can
+# only dlopen a libc of the same version as the one it was linked with, and the gateway
+# does exactly that for TLS. The gateway uses scripts/mooncc-host (dynamic glibc) for the
+# host/test artifact and scripts/mooncc-musl (dynamic musl) for the Alpine image.
 exec /usr/bin/gcc -static "$@"

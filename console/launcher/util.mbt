@@ -48,6 +48,189 @@ pub fn join_path_for(
 }
 
 ///|
+/// True when `path` is absolute on `platform`. Both host separators are accepted on
+/// Windows, as is a drive prefix; POSIX platforms accept a leading `/`.
+pub fn is_absolute_path(path : String, platform : String) -> Bool {
+  let clean = strip_windows_extended_prefix(path)
+  let chars = clean.to_array()
+  if chars.length() == 0 {
+    false
+  } else if platform == "windows" {
+    if chars[0] == '/' || chars[0] == '\\' {
+      true
+    } else if chars.length() >= 2 && chars[1] == ':' {
+      (chars[0] >= 'A' && chars[0] <= 'Z') ||
+      (chars[0] >= 'a' && chars[0] <= 'z')
+    } else {
+      false
+    }
+  } else {
+    chars[0] == '/'
+  }
+}
+
+///|
+/// The last path component, splitting at `/` (and `\\` on Windows). A trailing
+/// separator yields an empty component.
+pub fn path_basename(path : String, platform : String) -> String {
+  let clean = strip_windows_extended_prefix(path)
+  let chars = clean.to_array()
+  let mut last = -1
+  for i in 0..<chars.length() {
+    let c = chars[i]
+    if c == '/' || (platform == "windows" && c == '\\') {
+      last = i
+    }
+  }
+  if last < 0 {
+    return clean
+  }
+  let buf = StringBuilder()
+  for i in (last + 1)..<chars.length() {
+    buf.write_char(chars[i])
+  }
+  buf.to_string()
+}
+
+///|
+/// Everything before the last path separator, or None when there is none. A path whose
+/// only separator is the leading `/` has parent `/`; a Windows drive root keeps its
+/// separator (`C:\\`).
+pub fn path_parent(path : String, platform : String) -> String? {
+  let clean = strip_windows_extended_prefix(path)
+  let chars = clean.to_array()
+  let mut last = -1
+  for i in 0..<chars.length() {
+    let c = chars[i]
+    if c == '/' || (platform == "windows" && c == '\\') {
+      last = i
+    }
+  }
+  if last < 0 {
+    return None
+  }
+  if last == 0 {
+    return Some("/")
+  }
+  if platform == "windows" && last == 2 && chars[1] == ':' {
+    return Some(clean[0:3].to_owned())
+  }
+  let buf = StringBuilder()
+  for i in 0..<last {
+    buf.write_char(chars[i])
+  }
+  Some(buf.to_string())
+}
+
+///|
+/// True when `path` names a filesystem root or drive root and so must never be mounted
+/// as the gateway's audit directory.
+pub fn is_root_path(path : String, platform : String) -> Bool {
+  let clean = strip_windows_extended_prefix(path)
+  if platform == "windows" {
+    clean == "/" ||
+    clean == "\\" ||
+    (
+      clean.length() == 3 &&
+      clean[1] == ':' &&
+      (clean[2] == '\\' || clean[2] == '/')
+    )
+  } else {
+    clean == "/"
+  }
+}
+
+///|
+fn trim_trailing_path_separators(path : String, platform : String) -> String {
+  let chars = path.to_array()
+  let mut end = chars.length()
+  while end > 1 {
+    let c = chars[end - 1]
+    if c == '/' || (platform == "windows" && c == '\\') {
+      // Keep a Windows drive root ("C:\\") intact.
+      if platform == "windows" && end == 3 && chars[1] == ':' {
+        break
+      }
+      end -= 1
+    } else {
+      break
+    }
+  }
+  let buf = StringBuilder()
+  for i in 0..<end {
+    buf.write_char(chars[i])
+  }
+  buf.to_string()
+}
+
+///|
+/// True when `ancestor` and `descendant` are the same path or `ancestor` contains
+/// `descendant`. Used to refuse an audit mount that would expose the console home.
+pub fn path_is_same_or_ancestor(
+  ancestor : String,
+  descendant : String,
+  platform : String,
+) -> Bool {
+  let a = trim_trailing_path_separators(
+    strip_windows_extended_prefix(ancestor),
+    platform,
+  )
+  let d = trim_trailing_path_separators(
+    strip_windows_extended_prefix(descendant),
+    platform,
+  )
+  let a_cmp = if platform == "windows" { ascii_lower(a) } else { a }
+  let d_cmp = if platform == "windows" { ascii_lower(d) } else { d }
+  if a_cmp == d_cmp {
+    return true
+  }
+  if is_root_path(a_cmp, platform) {
+    return if platform == "windows" {
+      is_absolute_path(d_cmp, platform)
+    } else {
+      d_cmp.has_prefix("/")
+    }
+  }
+  let sep = if platform == "windows" { "\\" } else { "/" }
+  d_cmp.has_prefix(a_cmp + sep)
+}
+
+///|
+/// Whether a canonical audit directory may be mounted read-write at /audit in the
+/// gateway container. Only two shapes are allowed: a directory outside LIMES_HOME
+/// (dedicated to the ledger), or \`<home>/audit\` / a subdirectory of it. The home itself,
+/// any ancestor of it, and every other subdirectory inside the home (sessions,
+/// ephemeral, human, workspaces, ...) are refused, because mounting them rw would hand
+/// the gateway the session records or other console state.
+pub fn audit_dir_allowed(
+  audit_dir : String,
+  home : String,
+  platform : String,
+) -> Bool {
+  let dir = trim_trailing_path_separators(
+    strip_windows_extended_prefix(audit_dir),
+    platform,
+  )
+  let home_clean = trim_trailing_path_separators(
+    strip_windows_extended_prefix(home),
+    platform,
+  )
+  // The home itself or any ancestor of it would expose the whole console home.
+  if path_is_same_or_ancestor(dir, home_clean, platform) {
+    return false
+  }
+  // Outside LIMES_HOME: the operator chose a dedicated ledger directory.
+  if !path_is_same_or_ancestor(home_clean, dir, platform) {
+    return true
+  }
+  // Inside LIMES_HOME: only <home>/audit and its subdirectories are allowed. Mounting
+  // any other subdirectory (sessions, ephemeral, human, workspaces, ...) rw into the
+  // gateway would expose console state the gateway must not receive.
+  let audit_root = join_path_for(home_clean, "audit", platform)
+  path_is_same_or_ancestor(audit_root, dir, platform)
+}
+
+///|
 pub fn is_control_char(c : Char) -> Bool {
   c.is_control()
 }

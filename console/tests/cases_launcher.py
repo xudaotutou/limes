@@ -199,7 +199,7 @@ def readonly_501(ctx):
 @case(
     "local_create",
     "launcher",
-    "local create runs agent then gateway with the provider key isolated, and records the launch",
+    "local create runs agent then gateway with the provider key isolated, creates the audit ledger dir, and records the launch",
     env=local_env(
         runtime="podman",
         LIMES_LAUNCHER_API_BASE="http://operator:s3cret@magpie.limes.svc.cluster.local:8080/v1",
@@ -353,7 +353,7 @@ def local_create(ctx):
 @case(
     "local_create_docker",
     "launcher",
-    "the local launcher is runtime-agnostic: a fake docker command is driven the same way",
+    "the local launcher is runtime-agnostic: a fake docker command is driven the same way and mounts the audit ledger",
     env=local_env(runtime="docker"),
 )
 def local_create_docker(ctx):
@@ -388,7 +388,7 @@ def local_create_docker(ctx):
 @case(
     "local_create_generated_id",
     "launcher",
-    "omitting session generates a valid id and the launch is recorded and readable",
+    "omitting session generates a valid id; the launch and audit dir are recorded and readable",
     env=local_env(runtime="podman"),
 )
 def local_create_generated_id(ctx):

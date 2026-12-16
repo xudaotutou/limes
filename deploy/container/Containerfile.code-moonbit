@@ -41,7 +41,11 @@ RUN printf '%s\n' 'export PATH="/opt/moon/bin:$PATH"' 'export MOON_HOME=/opt/moo
       > /etc/profile.d/moonbit.sh \
     && chmod 644 /etc/profile.d/moonbit.sh
 
-# Same static binaries and components as the runtime image. No provider key, no session data.
+# Same binaries and components as the runtime image, except the gateway: this base is
+# Debian bookworm (glibc), so it copies the dynamically linked host gateway artifact
+# (`just gateway`), whose dlopen("libssl.so.3") loads bookworm's glibc libssl. A
+# musl-dynamic gateway cannot run here. Build that artifact on glibc no newer than
+# bookworm's (Debian 12 / bookworm) so it starts here. No provider key, no session data.
 COPY target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
 COPY build/gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
 COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp

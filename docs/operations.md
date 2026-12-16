@@ -109,9 +109,11 @@ process-isolation revision. Which mode is active is reported, not assumed;
 `LIMES_ISOLATE_COMMANDS` is described under [Commands](#commands).
 
 The image is Alpine + three **statically linked** Rust binaries (`limes`, `limes-mcp`,
-`limes-audit`) + the static MoonBit gateway + both harness components: **28.5 MB** on disk
-(about 12.2 MB compressed; the size that ships is the size of the next tag's build), and it
-runs as UID 1000 with no daemon inside. `limes` embeds
+`limes-audit`) + the dynamic-musl MoonBit gateway (the image installs `libssl3`, which the
+gateway dlopens at its first `https://` request; see [gateway/README.md](../gateway/README.md))
++ both harness components. The size that ships is the size of the next tag's build (the
+previous static-gateway image measured 28.5 MB on disk, 12.2 MB compressed). It runs as UID
+1000 with no daemon inside. `limes` embeds
 wasmtime, so there is no `wasmtime` CLI in the image (it existed for the removed shell
 driver); `git`, `curl`, `jq` and a MoonBit toolchain are absent too — the host uses `ureq`
 and `serde_json`, so this image stays free of version control. A task that wants version
@@ -123,7 +125,8 @@ it is not part of `just image`, `just check` or a release, and it is described u
 [ADR 0007](adr/0007-tools-and-verification.md). `bash` stays — that is how model commands
 run. Measured on a real AlmaLinux 9 host with podman 5.8.2: `version`, `doctor`, a
 scripted session, a background task, a keyless session through the gateway, and the hardened
-flag set all run inside the container.
+flag set all run inside the container. The current image was also run on AlmaLinux 9 with
+Kiri 0.3.3 for the console flow and the gateway's HTTPS smoke (see [verification](verification.md)).
 
 Licence: the project is Apache-2.0 — the root `LICENSE` is the licence text, and `NOTICE`
 carries the attribution and the bundled third-party licences (the vendored
@@ -182,7 +185,17 @@ The gateway is not in the action path. It adds `Authorization` (or `x-api-key` a
 `anthropic-version`), optionally injects `LIMES_API_TAGS` into an OpenAI body, forwards the
 request, and returns the provider's status and body unchanged — a 429 stays a 429, because
 retrying is the agent's job and retrying in two places would double the wait. It has no
-allowlist, no rewriting and no approval step, and it never runs a command or reads a file.
+allowlist, no rewriting and no approval step; it never runs a command or reads the
+transcript/workspace, writes only its own usage ledger, and may read an operator-supplied
+key file.
+
+For HTTPS the MoonBit runtime calls `dlopen("libssl.so.3")` at the first request, so the
+gateway binary must match the target's libc/OpenSSL: `build/gateway/limes-llm-gateway` is the
+dynamic-glibc artifact for the host and tests, and `build/gateway/limes-llm-gateway-musl` is
+the dynamic-musl artifact the Alpine image copies (the image installs `libssl3`). A static
+glibc gateway crashed in the loader on AlmaLinux 9 and in the Alpine image; see
+[gateway/README.md](../gateway/README.md) for the root cause, the per-target guidance and the
+offline HTTPS smoke.
 
 Settings live where they belong: model, base, retries and context limit are the agent's
 (`LIMES_MODEL`, `LIMES_LLM_PROXY`, `LIMES_API_BASE`); the credential, style and tags are the
@@ -472,7 +485,10 @@ prompt — a catalog the model never opens costs no tokens.
 `LIMES_AUDIT_FILE` (default `/audit/usage.jsonl`, empty disables) is the gateway's usage
 ledger: one JSON line per forwarded model call. It is written where the agent's container
 cannot reach, so a session cannot rewrite what it spent; `meta.json` is a convenience. The
-shipped manifests mount it as its own volume.
+shipped manifests mount it as its own volume. For a local console launch the launcher resolves
+the console's audit file (`LIMES_AUDIT_FILE` or `<home>/audit/usage.jsonl`), creates its
+directory, mounts that directory at `/audit` in the gateway container only and sets
+`LIMES_AUDIT_FILE=/audit/<basename>`; see [audit](audit.md) and [local-first](local-first.md).
 
 `LIMES_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without

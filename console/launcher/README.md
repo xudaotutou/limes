@@ -5,7 +5,8 @@ Kiri profiles), Kubernetes Pods through `kubectl`, append-only launch records, t
 per-session owner file, the human channel, runtime probes, and failure diagnostics.
 The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
 the behavior oracle; this package ports that behavior and adds the runtime-profile
-requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes).
+requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
+local gateway's usage-ledger mount and root-console directory ownership).
 
 It is a single package `limes/console/launcher` (folder `console/launcher/`) with no dependency on
 `console/core`, `console/server` or `console/session`, so it can be tested and used on its own.
@@ -16,14 +17,14 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 
 | file | what it holds |
 |---|---|
-| `types.mbt` | constants, enums (runtime profile, SELinux mode, pull policy, backend), `SessionSpec`/`SessionHandle`/`SessionStatus`, launch record, diagnostics, env types, JSON shapes |
+| `types.mbt` | constants (including `LIMES_AUDIT_FILE` and `gateway_default_user`), enums (runtime profile, SELinux mode, pull policy, backend), `SessionSpec`/`SessionHandle`/`SessionStatus`, `AuditMount`, launch record, diagnostics, env types, JSON shapes |
 | `config.mbt` | `LauncherSettings::from_env` (the launcher-local parser for every `LIMES_LAUNCHER*` variable) |
-| `util.mbt` | paths, env filtering, JSON accessors, boundary-safe truncation, debug quoting, timestamps |
+| `util.mbt` | paths (including absolute/ancestor checks for the audit mount), env filtering, JSON accessors, boundary-safe truncation, debug quoting, timestamps |
 | `process.mbt` | child-process runner: no inherited environment, optional stdin, timeout, Windows `.cmd` handling, `ETXTBSY` retry |
-| `argv.mbt` | pure argv/environment builders (agent/gateway, mounts, labels, hardening, image inspect/pull) |
+| `argv.mbt` | pure argv/environment builders (agent/gateway, mounts, labels, hardening, image inspect/pull), `audit_mount` mapping |
 | `types.mbt` / `argv.mbt` | SELinux pure resolution and bind-mount rendering |
 | `inspect.mbt` | parsing one local runtime's JSON inspect (ID, labels, state, exit code) |
-| `local.mbt` | `LocalLauncher`: start/preflight/rollback/status/stop/diagnose |
+| `local.mbt` | `LocalLauncher`: start/preflight/rollback/status/stop/diagnose, audit-directory preparation and root-console ownership handoff |
 | `k8s_names.mbt` | deterministic DNS-1123 Pod names, session label values, label verification |
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
@@ -123,8 +124,12 @@ when no image was requested.
 
 `profile_from_command`, `resolve_local_profile`, `resolve_selinux`, `selinux_mount_suffix`,
 `bind_mount`, `profile_supports_user`, `hardening_arguments`,
-`local_agent_arguments`/`local_gateway_arguments`/`local_label_arguments`,
+`local_agent_arguments`/`local_gateway_arguments`/`local_label_arguments`
+(`local_gateway_arguments` takes the `AuditMount` and resolved SELinux flag),
 `gateway_environment`, `agent_environment`, `podman_env_arguments`, `pod_manifest`,
+`audit_mount`, `default_audit_file`, `resolve_local_audit_file`,
+`resolve_local_audit_path`, `audit_dir_allowed`, `path_is_same_or_ancestor`,
+`is_absolute_path`, `path_parent`, `path_basename`, `is_root_path`,
 `pod_name`, `session_label_value`, `valid_dns1123_label`/`valid_dns1123_subdomain`,
 `validate_session_id`, `generate_session_id`, `container_names`, `handle_for_session`,
 `handle_for_backend`, `parse_inspect`, `parse_launch_record`, `status_from_pod`,
@@ -196,6 +201,13 @@ fn launcher_settings_from_core(core : @core.LauncherSettings) -> @launcher.Launc
 @@BT@@@@BT@@@@BT@@
 
 Then call @@BT@@@launcher.launcher_from_config(settings, config.home)@@BT@@ once at startup.
+The audit ledger path is **not** a `LauncherSettings` field (it lives on core's
+`Config.audit_file`): `LocalLauncher::new(settings, home)` resolves the same rule the
+console does — `LIMES_AUDIT_FILE` when set and non-blank, otherwise
+`<home>/audit/usage.jsonl` — so the gateway writes the file the spend quota reads without
+changing the adapter. An adapter that already holds `config.audit_file` can call
+`LocalLauncher::new_with_audit_file(settings, home, config.audit_file)` to pass the exact
+path.
 @@BT@@LauncherSettings::from_env(get)@@BT@@ in this package mirrors the core parser's defaults, aliases
 (@@BT@@kiri@@BT@@/@@BT@@docker@@BT@@ -> local + profile + default command), validation and messages for
 every @@BT@@LIMES_LAUNCHER*@@BT@@ variable, including @@BT@@LIMES_LAUNCHER_USER@@BT@@,
@@ -210,10 +222,36 @@ environment, so there is one config source of truth.
   `--memory=1g`, `--cpus=1`, `--read-only`, `--tmpfs /tmp:rw,size=64m`.
   Podman adds `--userns=keep-id` and uses `no-new-privileges`; Docker/Kiri omit
   `keep-id` and use `no-new-privileges:true`.
-- `LIMES_LAUNCHER_USER` (default `1000:1000`): Podman and Docker pass `--user <spec>` to
-  the **agent** container on Linux and Windows. The gateway keeps the image user. Kiri's
-  `--user` support is unverified here, so the builder omits `--user` for Kiri and is
-  profile-aware (`profile_supports_user`); flip that predicate when Kiri confirms the flag.
+- `LIMES_LAUNCHER_USER` (default `1000:1000`): Podman, Docker **and Kiri** pass
+  `--user <spec>` to the **agent** container on Linux and Windows; `profile_supports_user`
+  is true for all three. Kiri 0.3.3 accepts `--user 0:0` and `--user 1000:1000` (real run on
+  AlmaLinux 9.9: both succeed); setting `LIMES_LAUNCHER_USER=0:0` makes the agent image run
+  as root. The gateway keeps the image user (the shipped `limes:dev` image runs as
+  uid/gid 1000, `gateway_default_user`). Kiri remains a **root-equivalent runtime**: passing
+  `--user` chooses the process uid inside a container Kiri does not isolate strongly, so
+  treat Kiri-launched agents as downweighted.
+- **Local usage ledger**: the console reads `LIMES_AUDIT_FILE` or
+  `<home>/audit/usage.jsonl`. A local start creates that ledger's host directory, mounts it
+  read-write at `/audit` in the **gateway container only**, and passes the gateway
+  `LIMES_AUDIT_FILE=/audit/<basename>`; the agent gets neither the mount nor the variable.
+  For the default path that is `-v <home>/audit:/audit` and
+  `LIMES_AUDIT_FILE=/audit/usage.jsonl`. A custom `LIMES_AUDIT_FILE` mounts its parent
+  directory at `/audit` and uses its basename under `/audit`. Inside `LIMES_HOME` only
+  `<home>/audit` and its subdirectories are allowed; every other in-home location
+  (`sessions`, `ephemeral`, `human`, `workspaces`, the home itself) and every ancestor of
+  the home is refused, so the gateway can never mount session records rw. A directory
+  outside `LIMES_HOME` is allowed as a dedicated ledger location. The path must be absolute
+  (relative paths are resolved against the console's working directory). K8s already sets
+  `LIMES_AUDIT_FILE=/audit/usage.jsonl` and mounts its audit volume.
+- **Root console ownership (Linux)**: a root-run console creates host directories owned by
+  root, while the agent runs as `LIMES_LAUNCHER_USER` and the gateway as the image user, so
+  both would fail to write. When the console process is root (checked with `id -u` on Linux),
+  after creating the session/ephemeral/audit directories the launcher chowns the session and
+  ephemeral directories to `LIMES_LAUNCHER_USER` (for example `1000:1000`, or `0:0` for a
+  root-run agent) and the audit directory (and an existing regular ledger file) to
+  `gateway_default_user` (`1000:1000`). Non-root consoles do nothing: their uid already owns
+  the directories. A root console with a non-numeric `LIMES_LAUNCHER_USER` that `chown` cannot
+  resolve fails before any container runs with a clear message.
 - SELinux: `On` adds `:z` (or `ro,z`) to **bind mounts only**; `Off` never does; `Auto`
   enables it for Podman on Linux and, for Docker/Kiri, when the host reports SELinux
   (`/sys/fs/selinux/enforce` or `getenforce`). Windows and macOS never append it.
@@ -249,7 +287,26 @@ environment, so there is one config source of truth.
   `secretKeyRef`. It is never on argv, in kubectl's environment, in logs, in a launch
   record, or in diagnostics. Every child is built with `inherit_env=false` and a filtered
   environment that strips `LIMES_API_KEY`, `LIMES_CONSOLE_TOKEN` and
-  `LIMES_PROVIDER_KEY_FILE`; only the gateway invocation adds the key back.
+  `LIMES_PROVIDER_KEY_FILE`; only the gateway invocation adds the key back. The audit
+  mount adds only a host directory path and `LIMES_AUDIT_FILE=/audit/<basename>` to the
+  gateway argv, never a key.
+- **Audit mount is gateway-only**: the agent argv contains no audit mount and no
+  `LIMES_AUDIT_FILE`; the gateway argv gets exactly one rw bind mount, the ledger's host
+  directory at `/audit`, and the matching env. The mount source's directory must be outside
+  `LIMES_HOME` or be `<home>/audit` / a subdirectory of it; the home itself, its ancestors,
+  and every other in-home subdirectory (sessions, ephemeral, human, workspaces, ...) are
+  refused. A custom `LIMES_AUDIT_FILE` therefore can never hand the gateway read-write
+  access to session records. An audit path whose host directory cannot be created fails the
+  start before any runtime command; the container runtime is never asked to create the
+  ledger directory.
+- **Root console ownership**: only when the console process is root on Linux does the
+  launcher chown the writable host directories (session + ephemeral to
+  `LIMES_LAUNCHER_USER`; audit directory and an existing ledger file to
+  `gateway_default_user = 1000:1000`). It uses `id -u` to detect root and `chown` with an
+  argv array (never a shell); a failed `chown` fails the start before any container runs,
+  naming the path, owner and how to fix it. On Windows/macOS nothing changes, and a non-root
+  console never chowns. A custom image whose gateway default user is not `1000:1000` needs
+  its audit directory ownership adjusted out of band.
 - **ETXTBSY retry**: exec'ing a runtime that is momentarily open for writing retries up
   to 10 times at 10 ms (the Rust launcher's busy-binary behavior), so concurrent test
   scripts or an in-place runtime upgrade do not turn into bogus failures.
@@ -266,18 +323,27 @@ environment, so there is one config source of truth.
 ## Tests
 
 Command: `moon test --target native console/launcher` (from the repository root; add
-`/root/.moon/bin` to PATH if moon is not on it). 47 tests, all passing, with
+`/root/.moon/bin` to PATH if moon is not on it). 59 tests, all passing, with
 `--deny-warn` too:
 
 - `logic_wbtest.mbt`: ids, handles, profiles, Windows path/@BT@@.cmd` handling, SELinux, argv and
-  user/SELinux/profile differences, env isolation, `from_env`, endpoint redaction,
-  launch-record parse/serialize, Pod names/labels, manifest shape (inline/Secret,
-  claims, human PVC, API override), diagnostics, events, inspect parsing.
+  user/SELinux/profile differences (including Kiri `--user` with `1000:1000` and `0:0`),
+  audit-mount mapping (default, custom basename, Windows drive path, refusals),
+  audit-directory policy (only `<home>/audit` and its subdirectories, or outside home),
+  gateway-only audit env/mount, path resolution/ancestor guard, root owner specs, env
+  isolation, `from_env`, endpoint redaction, launch-record parse/serialize, Pod
+  names/labels, manifest shape (inline/Secret, claims, human PVC, API override),
+  diagnostics, events, inspect parsing.
 - `local_wbtest.mbt`: fake podman/docker/kiri scripts covering start ordering, key
-  isolation, mounts, preflight refusal, rollback on gateway/record failure, label-checked
+  isolation, mounts, audit directory creation and gateway-only `/audit` mount/env, custom
+  audit path mapping, in-home audit refusals (sessions/ephemeral/human/workspaces) with
+  `<home>/audit/sub` allowed, audit refusal/failure before any run, root-console ownership handoff
+  (and failed handoff), preflight refusal, rollback on gateway/record failure, label-checked
   stop by ID, idempotent second stop, foreign/old container refusal, inspect/`rm` error
   reporting, status Running/Exited/Unknown, diagnostics, image policy, invalid input
-  refusals, profile argv shapes, and `ETXTBSY` retry.
+  refusals, profile argv shapes, and `ETXTBSY` retry. The two root-only ownership
+  assertions are skipped when the test runner is not root; they ran under root in this
+  environment.
 - `k8s_wbtest.mbt`: fake kubectl covering manifest on stdin, Secret precedence, create
   failure, startup validation, phase mapping, label-checked stop, diagnostics with
   bounded events and best-effort behavior, human PVC.
@@ -287,22 +353,27 @@ Command: `moon test --target native console/launcher` (from the repository root;
   stop markers, owner file, human channel.
 - `launcher_wbtest.mbt`: Noop, `launcher_from_config` for Local/K8s, 501 text.
 
-### Contract harness (black-box parity against the Rust oracle)
+### Contract harness (black-box golden contract)
 
-Run against a rebuilt candidate (@@BT@@moon build --release console/src@@BT@@ -> @@BT@@_build/native/release/build/limes/console/src/src.exe@@BT@@):
+Run the full golden suite against a rebuilt candidate (`just moon-console` -> `build/console/limes-console`):
 
-@@BT@@@@BT@@@@BT@@sh
-python3 console/tests/contract_harness.py --ignore-runtime-protocol \
-  --candidate-bin _build/native/release/build/limes/console/src/src.exe \
-  --group launcher --group k8s
-@@BT@@@@BT@@@@BT@@
+```sh
+console/tests/run.sh --golden --candidate-bin build/console/limes-console
+# or: just moon-console-golden
+```
 
-- @@BT@@launcher@@BT@@ group: **9/9 pass** (readonly_501, local_create, local_create_docker,
-  local_create_generated_id, local_create_validation, local_create_conflicts,
-  local_start_failures, local_delete, local_status_view). The 8 live-launch cases carry
-  runtime-protocol advisories (our plan-required preflight @@BT@@inspect@@BT@@ of both names and
-  @@BT@@image inspect@@BT@@/@@BT@@pull@@BT@@ make the fake-runtime call log longer than the Rust oracle's);
-  API, filesystem and process-visible outcomes match.
+- Full golden suite (`console/tests/run.sh --golden --candidate-bin build/console/limes-console`):
+  **39/39 pass, 5 with runtime-protocol advisory, 0 failed** after the 2026-12-16 golden
+  refresh. The launcher group is 9/9: `local_create`, `local_create_docker` and
+  `local_create_generated_id` now match their refreshed goldens exactly (the only API delta
+  in those was the new `audit/` home-tree entry; their runtime argv now records the
+  gateway's audit mount + `LIMES_AUDIT_FILE` and the agent's `--user 1000:1000`), while
+  `readonly_501` passes clean and `local_create_validation`, `local_create_conflicts`,
+  `local_start_failures`, `local_delete` and `local_status_view` pass with advisory
+  runtime-protocol differences. `local_delete` is the only advisory case that exercises
+  Kiri, so its runtime diff includes the new Kiri `--user` argument alongside the
+  launcher's preflight differences. `--strict-runtime-protocol` fails exactly those 5
+  (expected while the MoonBit launcher keeps its preflight).
 - @@BT@@k8s@@BT@@ group: **8/8 pass** (k8s_create_and_manage, k8s_human_claim_rules,
   k8s_no_human_inline, k8s_key_secret, k8s_human_subpath_failure, k8s_create_failure,
   k8s_key_file_missing, k8s_diagnostics).
@@ -314,19 +385,32 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
 
 ## Known gaps / limits
 
-- **No real runtime in this environment**: no `podman`, `docker`, `kiri` or `kubectl` is
-  installed here, so no real smoke was run. Tests use fake runtime scripts and pure
-  logic; `kiri` CLI specifics are unverified (see `--user` above; `image inspect` and
-  `engine status` are assumed Docker-compatible). Real Kiri/Docker smoke is the main
-  remaining gap before cutover.
-- **Kiri `--user`**: omitted pending CLI confirmation. `--userns=keep-id` is podman-only.
+- **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
+  logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
+  Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real
+  Docker/Podman/kubectl smoke on that host is still the remaining gap.
+- **Kiri is root-equivalent**: its profile now passes `--user`, so the agent runs as
+  `LIMES_LAUNCHER_USER` inside the container, but Kiri's container boundary is not a strong
+  security boundary. Treat agents launched through Kiri as downweighted.
+- **Root console ownership is Linux-only and numeric-user friendly**: when the console runs
+  as root, it detects root with `id -u` and chowns writable host directories with `chown`.
+  The session/ephemeral owner is `LIMES_LAUNCHER_USER` (use a numeric `uid:gid` such as
+  `1000:1000` or `0:0`; a name only works if the host resolves it); the audit directory is
+  given to `gateway_default_user = 1000:1000`, matching the shipped image's default user.
+  A custom gateway image running as another uid needs the audit directory ownership adjusted
+  out of band. A non-root console whose uid differs from `LIMES_LAUNCHER_USER` still needs
+  the operator to arrange directory ownership (or use `LIMES_LAUNCHER_USER` matching).
+- **Audit ledger mount granularity**: the local launcher mounts the ledger's parent directory
+  at `/audit`, not a single file, so the gateway can create the ledger under a read-only
+  root. A custom `LIMES_AUDIT_FILE` must therefore live in a dedicated directory: either
+  outside `LIMES_HOME`, or `<home>/audit` / a subdirectory of it. The home itself, any
+  ancestor of it, and every other in-home directory (`sessions`, `ephemeral`, `human`,
+  `workspaces`, ...) are refused because mounting them rw would expose console state to the
+  gateway. The supported default is `<home>/audit/usage.jsonl`; `<home>/audit/custom.jsonl`
+  or `<home>/audit/sub/custom.jsonl` are allowed. K8s keeps its own `/audit` volume and
+  `LIMES_AUDIT_FILE=/audit/usage.jsonl`.
 - **Windows `.cmd` execution** is implemented as `cmd.exe /C` in `program_for_command` and
   covered by a pure test, but was not executed on a Windows host here.
-- **`--user 1000:1000` with `--userns=keep-id` and host-owned bind mounts**: the default is
-  what the plan asks for; on a root/operator host, container uid 1000 may not be able
-  to write the host state/ephemeral directories unless the operator runs the console
-  as uid 1000 or adjusts ownership. This is an operational limitation to verify with a
-  real runtime.
 - **Id validation** is duplicated from `crates/console/src/ids.rs` inside this package
   (`validate_session_id`) so the launcher does not depend on `console/core`. The rules
   match Rust; when core exports its own validator, dedupe (the launcher accepts any

@@ -146,3 +146,41 @@ mode turns a failed append into a 500), so the spend is visible, not bounded. Th
 host and the model's commands share one uid, and a token a command can read is not a secret —
 or a spend ceiling enforced at the gateway. [The ADR 0005 update](0005-security-posture.md)
 records the budget change itself; [limitations](../limitations.md) carries this bypass.
+
+## Update (2026-12-16 — TLS is not self-contained: two gateway artifacts)
+
+The Implementation note above says the gateway is built statically with OpenSSL linked
+statically, and the Consequences say the image needs no libssl. A real AlmaLinux 9 run
+falsified that: MoonBit's native TLS client does not link OpenSSL statically — at the first
+`https://` request the runtime calls `dlopen("libssl.so.3")` in the running process. A
+statically linked glibc binary can only dlopen an OpenSSL built against the exact same glibc,
+and the mismatch crashed inside the loader before any error could be returned: on AlmaLinux 9
+(glibc 2.34) a glibc-2.36 build died with SIGFPE in `__libc_early_init` (exit 136), and in the
+Alpine image a static glibc loader loading musl-linked libssl died with SIGSEGV (exit 139).
+
+The gateway is therefore built as **two dynamically linked artifacts**:
+`build/gateway/limes-llm-gateway` (host glibc, used by `just check`, the gateway shell suites
+and a direct host run) and `build/gateway/limes-llm-gateway-musl` (musl, copied by
+`deploy/container/Containerfile`, which now installs `libssl3`).
+`deploy/container/Containerfile.code-moonbit` is Debian bookworm (glibc) and copies the host
+artifact. `scripts/mooncc` remains a static link used only by the console, which serves HTTP
+and never opens a TLS connection. The earlier static-build numbers and the "no libssl
+at runtime" statement are kept as history, not current fact.
+
+The gateway now also mounts one directory in the local console deployment: the launcher
+resolves the console's usage-ledger file (`LIMES_AUDIT_FILE` or
+`<home>/audit/usage.jsonl`), mounts that directory read-write at `/audit` in the **gateway
+container only** and sets `LIMES_AUDIT_FILE=/audit/<basename>`, so the console's spend quota
+reads the ledger the gateway appends. The agent never receives that mount or variable. The
+mount is refused unless its directory is `<home>/audit` (or a subdirectory of it) or outside
+`LIMES_HOME`: the home itself, its ancestors and other in-home locations (`sessions`,
+`ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused. The earlier
+"no filesystem" shorthand is therefore now "no workspace or transcript access, and only its
+ledger directory"; K8s keeps its own `/audit` volume.
+
+[gateway/README.md](../../gateway/README.md) records the root cause, the per-target guidance
+and the offline HTTPS smoke (`gateway/tests/tls_smoke.sh`, wired into `just check` and
+`just gateway-test`). Verified on AlmaLinux 9: the host artifact forwarded HTTPS to
+`example.com` (HTTP 405 as expected), the Alpine image passed the 10/10 HTTPS smoke, the
+Kiri-run image gateway passed its smoke, and the gateway tests pass. A real model provider
+over HTTPS was not run (no key; a local HTTP mock was used).

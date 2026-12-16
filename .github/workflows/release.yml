@@ -2,7 +2,7 @@ name: release
 
 # Builds the image once, proves it runs, and only then publishes it to GitHub Container
 # Registry. The image is not built by a Dockerfile alone: it needs three artifacts that
-# only exist after compilation (the static Rust host, the static MoonBit gateway, and the
+# only exist after compilation (the static Rust host, the MoonBit gateway, and the
 # MoonBit component), so the job compiles first, tests, builds, smoke-tests, and pushes.
 #
 #   main branch     -> ghcr.io/<repo>:edge, :sha-<short>
@@ -90,10 +90,12 @@ jobs:
       - name: Refresh the MoonBit registry index
         run: moon update
 
-      - name: Build the component, the host and the gateway
+      - name: Build the component, the host and the gateways
         # Every binary the image COPYs, not just the two that existed first: `just image`
         # depends on all of them, and a missing musl artifact is a build failure at COPY time.
-        run: just kernel && just host && just host-musl && just gateway && just mcp-musl && just audit-musl && just ui
+        # The runtime image copies the musl-linked gateway (its TLS client dlopens Alpine's
+        # musl libssl); the glibc-linked one is for host runs and the offline suite.
+        run: just kernel && just host && just host-musl && just gateway && just gateway-musl && just mcp-musl && just audit-musl && just ui
 
       # Publishing an image that fails the offline suite would be worse than a slow
       # release: the suite is a minute with a warm cargo cache, so it runs here too
@@ -162,6 +164,12 @@ jobs:
           # build target, the image still builds and the tool is missing at run time.
           docker run --rm --entrypoint /usr/local/bin/limes-mcp limes:release --version
           docker run --rm --entrypoint /usr/local/bin/limes-audit limes:release --help
+          # The gateway is the one image binary that is not static: its TLS client dlopens
+          # OpenSSL at run time, so the image must carry the dynamic-musl gateway (the host
+          # artifact is dynamic glibc; a static-glibc gateway aborted on Alpine's libssl).
+          # Listing it with the musl loader fails for a static or glibc-linked binary.
+          docker run --rm --entrypoint /lib/ld-musl-x86_64.so.1 limes:release \
+            --list /usr/local/bin/limes-llm-gateway >/dev/null
           docker run --rm -v "$PWD/tests:/tests:ro" \
             -e LIMES_MOCK=/tests/limes-image-mock.txt \
             limes:release run "write a file in the container"

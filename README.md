@@ -8,9 +8,9 @@ on MoonBack 0.9.0; `limes-console setup` / `start` is the local-first way to run
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **998** offline shell checks, **186** Rust tests and **368** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| checks | **1000** offline shell checks, **186** Rust tests and **381** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
-| images | `ghcr.io/xudaotutou/limes` — Alpine + static `limes`, gateway, `limes-mcp`, `limes-audit` + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
+| images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -82,13 +82,22 @@ prints is that shared credential: generated fresh on every run, printed once, ne
 never put in the URL — paste it into the browser form. The provider key
 goes only to the gateway container (for local launches by environment-variable name, never on
 the agent's argv or in its environment), and `setup` refuses a config dir or key inside
-`$LIMES_HOME`. **Kiri is root-equivalent** and its launcher profile omits `--user`: treat
-agents launched through Kiri as downweighted, with a disposable workspace and no host secrets.
-Docker and Podman run as `--user 1000:1000` (Podman adds `--userns=keep-id`); none of that
-replaces the gateway boundary. The operator guide — every flag, the config schema, key
-selection, probing and image pull, UI discovery, stopping/deleting sessions, runtime notes,
-troubleshooting and what is not covered — is
-[Local-first console](docs/local-first.md). The full rationale is
+`$LIMES_HOME`. A local launch also creates the usage ledger's directory and mounts it
+read-write at `/audit` in the **gateway container only**, so the console's spend quota reads
+the gateway's hash-chained `audit/usage.jsonl` (a custom `LIMES_AUDIT_FILE` keeps its basename
+under `/audit`; its directory must be `<home>/audit` or a subdirectory of it, or a directory
+outside `LIMES_HOME`). **Kiri is
+root-equivalent**, but its 0.3.3 profile does accept `--user`: launcher profiles run the agent
+as `LIMES_LAUNCHER_USER` (default `1000:1000`; `0:0` runs it as root; Podman adds
+`--userns=keep-id`), and a console started as root on Linux hands the session, ephemeral and
+audit directories to the container users (`sessions/<id>` and `ephemeral/<id>` to
+`LIMES_LAUNCHER_USER`, the audit directory and an existing ledger to `1000:1000`); a failed
+chown fails the start. That selects the process uid inside a container — it does not make
+Kiri a strong boundary, so treat agents launched through Kiri as downweighted, with a
+disposable workspace and no host secrets. None of this replaces the gateway boundary. The
+operator guide — every flag, the config schema, key selection, probing and image pull, UI
+discovery, stopping/deleting sessions, runtime notes, troubleshooting and what is not
+covered — is [Local-first console](docs/local-first.md). The full rationale is
 [ADR 0010](docs/adr/0010-moonbit-console.md).
 
 ## Architecture
@@ -112,8 +121,10 @@ troubleshooting and what is not covered — is
         │           the `plan` harness: the same loop, a different policy
         │
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
-            limes-llm-gateway (MoonBit, native, static, 2.7 MB)
+            limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~1.7 MB,
+                               dlopens libssl.so.3; host build is dynamic glibc)
             holds the provider key, forwards model calls, runs no commands
+            local launches mount only its usage-ledger directory at /audit (never the home)
 ```
 
 | layer | only job | does not |
@@ -232,8 +243,11 @@ the launcher hands it only to the gateway; `scripts/check-console-security.sh` e
 only `console/launcher` and `console/src` name a key or spawn a process. The console is
 single-operator: its API is protected by one shared bearer token, not per-user accounts or
 roles, so expose it only behind a TLS proxy you trust. **Kiri is
-root-equivalent**, so agents launched through it are treated as downweighted — a disposable
-workspace, no host secrets, a key scoped to the experiment. The reasoning, including what is
+root-equivalent**: its 0.3.3 profile now passes `--user` (verified with `1000:1000` and `0:0`;
+the default remains `1000:1000`), and a root console on Linux chowns the writable session,
+ephemeral and audit directories to the container users, but that selects a uid inside a
+container Kiri does not strongly isolate — agents launched through it are still treated as
+downweighted: a disposable workspace, no host secrets, a key scoped to the experiment. The reasoning, including what is
 deliberately *not* built (an approval step, a credential issuer), is
 [ADR 0005](docs/adr/0005-security-posture.md).
 
@@ -289,7 +303,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 998 shell checks, 186 Rust tests and 368 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1000 shell checks, 186 Rust tests and 381 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -366,10 +380,12 @@ A short list; each line names the document that argues it.
   `limes-audit verify` recomputes both from raw bytes ([audit](docs/audit.md)).
 - **Deployment manifests and an image** — Compose and a Kubernetes Pod over the same pair of
   containers, plus the experimental OpenSandbox provider profiles; the image ships both
-  components ([deploying](docs/deploy.md)). The console image is the static MoonBit console
-  plus the browser UI and `kubectl`; the Consolefiles copy `build/console/limes-console` and
-  `build/ui`.
-- **Measured, not asserted** — 998 offline shell checks, 186 Rust tests and 368 MoonBit tests in `just check`, a
+  components and `libssl3` ([deploying](docs/deploy.md)). The gateway is built twice — dynamic
+  glibc for the host/tests and dynamic musl for the Alpine image — because its TLS client
+  dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The console image is the
+  static MoonBit console plus the browser UI and `kubectl`; the Consolefiles copy
+  `build/console/limes-console` and `build/ui`.
+- **Measured, not asserted** — 1000 offline shell checks, 186 Rust tests and 381 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -383,6 +399,7 @@ A short list; each line names the document that argues it.
 | [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the optional console |
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
 | [The console](console/README.md) | the MoonBit control plane: packages, API, launcher backends, single-operator token authentication, what it refuses |
+| [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
 | [MCP](docs/mcp.md) | external tools through the gateway: the client holds no credential (Phase 1) |
@@ -395,7 +412,7 @@ A short list; each line names the document that argues it.
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the Rust reader the CLI uses: layout, timeline, the human channel; the MoonBit console has its own `console/session` |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 998 checks cover |
+| [Verification](docs/verification.md) | exactly what the 1000 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

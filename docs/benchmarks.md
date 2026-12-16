@@ -34,6 +34,9 @@ Runtime overhead, same host, scripted model (so it measures the runtime): 323 ms
 process start to the first model call, 42 ms per command — of which 41 ms is `bash -lc`
 itself on this host, so the runtime's own share is about 1 ms — 30.9 MB resident per
 session, 28.2 MB image (2.7 MB of it is the gateway binary), 1.15 s container start.
+(The image/gateway sizes were measured before the 2026-12-16 gateway artifact split; the
+gateway is now a ~1.7 MB dynamic-musl binary in the image and the image also installs
+`libssl3`, so those size figures are historical.)
 
 **Cross-harness comparison.** The same six tasks, the same model
 (`deepseek/deepseek-v4.1-flash`, the cheapest model on the catalog) and the same verifiers,

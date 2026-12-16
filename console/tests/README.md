@@ -6,16 +6,21 @@ console/tests/ -- MoonBit console candidate vs the checked-in golden store
 ```
 
 The **golden store** under `golden/` is the contract reference: the normalised transcripts
-of 39 scenarios. 38 were captured from the Rust console before it was removed;
+of 39 scenarios. 35 were captured from the Rust console before it was removed;
 `startup/startup_fail_closed` was regenerated from the MoonBit candidate after the
-multi-user removal. This directory drives the **MoonBit console binary** over real loopback
-sockets, under isolated throwaway `$LIMES_HOME` fixtures and fake container runtimes, and
-diffs everything a caller can observe:
+multi-user removal, and `launcher/local_create`, `launcher/local_create_docker` and
+`launcher/local_create_generated_id` were regenerated from the candidate when the local
+launcher gained the `/audit` usage-ledger mount/env and began passing `--user` to Kiri
+(documented under *Golden mode and the golden store*). This directory drives the **MoonBit
+console
+binary** over real loopback sockets, under isolated throwaway `$LIMES_HOME` fixtures and
+fake container runtimes, and diffs everything a caller can observe:
 
 - HTTP status, contract headers, JSON/text bodies (raw path bytes are sent on the
   wire, so `..` and `%2f` traversal cases reach the server un-normalised);
 - session files and trees the console writes (`human/…/inbox.jsonl`, `sessions/<id>/owner`,
-  `launches.jsonl`, `console-audit.jsonl`, retention effects, …);
+  the `audit/` usage-ledger directory, `launches.jsonl`, `console-audit.jsonl`,
+  retention effects, …);
 - the fake runtime's invocation log: `podman`/`docker`/`kiri` argv, which invocation saw
   `LIMES_API_KEY` in its environment, and `kubectl` argv + stdin Pod manifests.
 
@@ -94,7 +99,7 @@ the full diff report is written to
 | `contract_harness.py` | CLI, mode/binary resolution, per-case oracle-or-golden run, normalised diff, diff classification, report |
 | `harness_lib.py` | raw HTTP/1.1 client, process/server management, fixture helpers, fake runtimes, normalisation, transcript snapshot, registry |
 | `golden_lib.py` | golden store format: manifest/case load+write, validation, runtime-invocation canonicalisation |
-| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; captured from the pre-cutover Rust console, except `startup/startup_fail_closed` regenerated from the MoonBit candidate (see below) |
+| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; captured from the pre-cutover Rust console, except `startup/startup_fail_closed` and the three local-create goldens regenerated from the MoonBit candidate (see below) |
 | `cases_read.py` | read-only, shared-token auth, static/traversal, messages, soft stop, retention |
 | `cases_launcher.py` | read-only 501, local launcher (podman/docker/kiri), status/capabilities, K8s launcher |
 | `cases_startup.py` | fail-closed single-operator configuration, stdout announcement |
@@ -271,9 +276,13 @@ The MoonBit local launcher is intentionally hardened beyond the removed Rust con
 preflights both container names with full JSON `inspect`, honours
 `LIMES_LAUNCHER_PULL_POLICY` with `image inspect`/`pull`, adds `--user` and session/owner
 `--label` arguments, uses profile-specific hardening, and stops by inspecting and
-verifying labels before an ID-based `rm -f`), which is why the local-launcher cases are
-runtime-advisory. K8s launch invocations and Pod manifests are compared exactly and matched
-the oracle when the goldens were captured.
+verifying labels before an ID-based `rm -f`), which is why local-launcher runtime-protocol
+differences are advisory. The three local-create goldens (`launcher/local_create`,
+`launcher/local_create_docker`, `launcher/local_create_generated_id`) were regenerated
+from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), so
+those cases now match exactly; the remaining local-launcher cases stay runtime-advisory.
+K8s launch invocations and Pod manifests are compared exactly and matched the oracle when
+the goldens were captured.
 
 ## Golden mode and the golden store
 
@@ -291,8 +300,22 @@ golden/
 > MoonBit candidate's normalised transcript after the multi-user removal (header, JWT,
 > administrator and proxy scenarios deleted; single-operator scenarios kept). Do not use
 > the old Rust oracle to regenerate this case: it predates the single-operator contract and
-> its auth-mode scenarios are gone. The other 38 goldens were captured from the Rust console
-> before it was removed.
+> its auth-mode scenarios are gone.
+>
+> **Provenance note (local-create goldens):** `golden/launcher/local_create.json`,
+> `golden/launcher/local_create_docker.json` and
+> `golden/launcher/local_create_generated_id.json` were regenerated from the MoonBit
+> candidate's normalised transcript when the local launcher began creating and bind-mounting
+> the usage-ledger directory (`$LIMES_HOME/audit/`, or a custom `LIMES_AUDIT_FILE`'s
+> parent directory, at `/audit` in the gateway, with `LIMES_AUDIT_FILE=/audit/<file>` in
+> the gateway env) and the Kiri profile began passing `--user`. The reviewed API delta is
+> exactly the new `audit/` home-tree entry: `steps`, `files`, `processes` and
+> non-runtime observations are unchanged from the previous goldens. The runtime calls now
+> also record the candidate's `--user` and audit mount/env argv, so these three cases are
+> no longer runtime-advisory (`local_delete` still shows the Kiri `--user` diff as
+> advisory). Do not use the old Rust oracle to regenerate these cases: it predates this
+> contract. The other 36 goldens were not touched; 35 are still Rust-console captures and
+> `startup/startup_fail_closed` is the earlier candidate-derived exception.
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
 `description`, `file`, `unix_only` and `expected_divergence`. A case file is:
@@ -320,9 +343,9 @@ golden/
   Add `--case`, `--group` or `--filter` to regenerate a subset (other golden files are
   untouched). `--write-golden` never runs the candidate and never blesses candidate
   output: only the supplied oracle binary is the source, except for the documented
-  candidate-regenerated `startup/startup_fail_closed` golden above. It exits `2` on an
-  oracle sanity/crash error, a missing oracle binary, or a write failure. Run
-  `console/tests/run.sh --golden` afterwards to check the candidate.
+  candidate-regenerated `startup/startup_fail_closed` and local-create goldens above. It
+  exits `2` on an oracle sanity/crash error, a missing oracle binary, or a write failure.
+  Run `console/tests/run.sh --golden` afterwards to check the candidate.
 - **Check:** `console/tests/run.sh --golden` (or `just moon-console-golden`, which
   builds the candidate and passes `--candidate-bin build/console/limes-console`)
   runs only the candidate, normalises it, and diffs against each golden file. Diffs are
@@ -352,7 +375,8 @@ golden/
   the scenario and regenerate from a supplied Rust console binary
   (`--write-golden --oracle-bin PATH`), or make a deliberate, reviewed golden update
   when no oracle binary is available. The multi-user-removal update to
-  `startup/startup_fail_closed` is such a reviewed candidate-derived update.
+  `startup/startup_fail_closed` and the local usage-ledger/Kiri `--user` update to the
+  three local-create goldens are such reviewed candidate-derived updates.
 
 ## Fake runtimes
 
@@ -430,37 +454,59 @@ sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink) and
 
 ## Current results and known differences (snapshot 2026-12-16)
 
-Candidate: `build/console/limes-console`, sha256 `b2c032c7fd68e860` (3154352 bytes,
-release build, `just moon-console`; rebuilt after the single-operator changes). The
-in-tree oracle is gone; the golden store holds 39 reference cases: 38 captured from the
-pre-cutover Rust console and `startup/startup_fail_closed` regenerated from the candidate
-after the multi-user removal.
+Candidate: `build/console/limes-console`, sha256 `2cc5abc5155cfb78` (3212816 bytes,
+release build, `just moon-console`; rebuilt 2026-12-16 11:34 UTC with the local launcher
+audit-ledger mount/env, Kiri `--user` and setup runtime summary). The in-tree oracle is
+gone; the golden store holds 39 reference cases: 35 captured from the pre-cutover Rust
+console, `startup/startup_fail_closed` regenerated from the candidate after the
+multi-user removal, and `launcher/local_create`, `launcher/local_create_docker` and
+`launcher/local_create_generated_id` regenerated from the candidate after the local
+usage-ledger/Kiri `--user` contract change.
 
 | run | result |
 |---|---|
-| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **39 passed (8 with runtime-protocol advisory), 0 failed, 0 errors** |
+| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **39 passed (5 with runtime-protocol advisory), 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
-| golden mode, `--strict-runtime-protocol` | 31 passed, 8 failed, 0 errors — all 8 failures runtime-only |
+| golden mode, `--strict-runtime-protocol` | 34 passed, 5 failed, 0 errors — all 5 failures runtime-only |
 
-All 39 cases pass against the current candidate in golden mode. The only differences from
-the captured reference are the intentional local-launcher runtime preflight protocol in
-these 8 advisory cases:
+All 39 cases pass against the current candidate in golden mode. The three local-create
+goldens were regenerated from the candidate: their only API delta is the new `audit/`
+home-tree entry, and their runtime calls (the gateway's audit mount and
+`LIMES_AUDIT_FILE=/audit/usage.jsonl`, and the agent's `--user 1000:1000`) now match the
+candidate exactly. The only remaining differences from the captured reference are the
+intentional local-launcher runtime preflight protocol in these 5 advisory cases:
 
-- `launcher/local_create`, `launcher/local_create_docker`,
-  `launcher/local_create_generated_id`, `launcher/local_create_validation`,
-  `launcher/local_create_conflicts`, `launcher/local_start_failures`,
-  `launcher/local_delete`, `launcher/local_status_view`.
+- `launcher/local_create_validation`, `launcher/local_create_conflicts`,
+  `launcher/local_start_failures`, `launcher/local_delete`,
+  `launcher/local_status_view`.
 
 K8s invocations and Pod manifests matched the oracle exactly when the goldens were
-captured. `--strict-runtime-protocol` fails only those 8 (each otherwise passes); that is
+captured. `--strict-runtime-protocol` fails only those 5 (each otherwise passes); that is
 the expected strict outcome while the MoonBit launcher keeps its required preflight.
+`local_delete` is the only advisory case that also exercises the Kiri profile, so its
+runtime diff includes the new Kiri `--user` argument alongside the preflight differences.
+
+Local usage-ledger and Kiri `--user` contract (2026-12-16): a local launch now creates
+`$LIMES_HOME/audit/` (the default host ledger is `$LIMES_HOME/audit/usage.jsonl`; a custom
+`LIMES_AUDIT_FILE` mounts its parent directory at `/audit`). The gateway container gets a
+read-write bind mount of that directory at `/audit` and
+`LIMES_AUDIT_FILE=/audit/<file>`; the agent container gets neither. The local launcher
+passes `--user 1000:1000` (or `LIMES_LAUNCHER_USER`) to the agent for podman and docker,
+and now for Kiri too; Kiri remains root-equivalent. The three regenerated goldens record
+the new `audit/` tree entry and the podman/docker runtime argv with these mounts, env and
+flags; the Kiri argv change shows up in the advisory `local_delete` runtime diff because
+that golden was left untouched.
 
 History: the multi-user removal deleted `cases_multiuser.py` (10 cases), its
 `golden/multiuser/` files, and `startup/jwt_secret_floor_divergence`;
 `startup/startup_fail_closed` was trimmed to single-operator scenarios and its golden
 regenerated from the candidate (captured against the rebuilt candidate and byte-identical
-to the earlier candidate capture). The store went from 50 to 39 cases.
+to the earlier candidate capture). The store went from 50 to 39 cases. The 2026-12-16
+local usage-ledger/Kiri `--user` change regenerated the three local-create goldens from
+the candidate; the reviewed API delta was the single `audit/` tree entry, leaving steps,
+files, processes and non-runtime observations unchanged, and the runtime-protocol advisory
+count dropped from 8 to 5.
 
 ## Adding a case
 
@@ -517,10 +563,14 @@ Regenerating `--write-golden` also refreshes the manifest's descriptions and
   oracle-side sanity checks; `--golden` trusts the sanity checks that passed when the
   golden was written. The candidate-regenerated `startup/startup_fail_closed` golden was
   validated with the same process assertions (non-zero exit, no listener, expected stderr
-  markers) when it was captured.
+  markers) when it was captured, and the three local-create goldens were validated against
+  the previous goldens: only the new `audit/` tree entry changed in the API surface, while
+  steps, files, processes and non-runtime observations stayed identical (their runtime argv
+  records the candidate's audit mount/env and `--user` flags).
 - Golden mode only exercises the MoonBit candidate; it cannot detect a contract bug
   that was already present in the reference snapshot. When the contract intentionally
   changes, change the scenario and regenerate from a supplied Rust console binary
   (`--write-golden --oracle-bin PATH`), or make a deliberate, reviewed golden update
   when no oracle binary is available (as done for `startup/startup_fail_closed` after
-  the multi-user removal).
+  the multi-user removal and the three local-create goldens after the local
+  usage-ledger/Kiri `--user` change).

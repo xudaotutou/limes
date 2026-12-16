@@ -278,8 +278,9 @@ not, the policies match nothing and are inert rather than breaking the session.
 
 ### What remains to verify on a target machine
 
-This environment has no Docker/podman/K3s, so the following are written down rather than
-measured:
+Docker, Podman, K3s and a real OpenSandbox server have not been run for this profile, so
+the following are written down rather than measured (the separate local Kiri 0.3.3 console
+smoke is recorded in [verification](verification.md)):
 
 - run [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh) in both volume modes
   (`OSB_VOLUME=pvc` and `OSB_VOLUME=host`) on Docker, rootless podman and Kiri; it asserts
@@ -322,7 +323,7 @@ Prefer a copy over a mount when the directory matters: `cp -a project /tmp/sessi
 ## Prerequisites
 
 ```bash
-just image                     # ~2 minutes: musl binaries + Alpine image (~28 MB; GHCR has the exact size)
+just image                     # ~2 minutes: musl binaries + Alpine image (installs libssl3; GHCR has the exact size)
 export LIMES_API_KEY=sk-...    # the key never enters the agent container
 export LIMES_MODEL=gpt-4o-mini
 ```
@@ -360,9 +361,10 @@ session ([ADR 0007](adr/0007-tools-and-verification.md),
 
 ## The code-moonbit toolchain image
 
-`just image-code-moonbit` builds `limes:code-moonbit`, a Debian image with the MoonBit
-toolchain under `/opt/moon` plus the same static `limes`/gateway/MCP/audit binaries and six
-harness components. Use it when a session needs the `code-moonbit` profile and the workspace
+`just image-code-moonbit` builds `limes:code-moonbit`, a Debian (bookworm, glibc) image with
+the MoonBit toolchain under `/opt/moon` plus the same static `limes`/MCP/audit binaries, the
+dynamically linked host gateway artifact (bookworm's glibc/OpenSSL; the musl artifact cannot
+run here) and six harness components. Use it when a session needs the `code-moonbit` profile and the workspace
 does not already carry a MoonBit toolchain:
 
 ```bash
@@ -599,8 +601,10 @@ LIMES_LAUNCHER=none \
 - **`LIMES_LAUNCHER=none` is the read-only default**: list, read, message, stop — but
   `POST /api/sessions` answers 501 and says why, so a console without a container runtime is
   still useful (and the browser shows that sentence verbatim).
-- **`local`** starts the same two containers `deploy/container/run.sh` starts, through podman or
-  docker; **`k8s`** creates one Pod per session with `kubectl`. Both need a provider key they
+- **`local`** starts the same two containers `deploy/container/run.sh` starts, through the
+  Kiri, Docker or Podman profile; a local launch also mounts the console's usage-ledger
+  directory read-write at `/audit` in the gateway container only ([local-first](local-first.md)).
+  **`k8s`** creates one Pod per session with `kubectl`. Both need a provider key they
   can hand to the gateway and nowhere else: `LIMES_LAUNCHER_KEY_SECRET` (preferred) or
   `LIMES_PROVIDER_KEY_FILE`.
 - **It holds no provider key itself** and decides nothing from model-written content; the

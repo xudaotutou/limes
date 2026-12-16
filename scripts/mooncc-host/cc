@@ -1,0 +1,9 @@
+#!/bin/sh
+# MoonBit native builds through the system C compiler, dynamically linked against the host
+# glibc. This is the gateway's host/test artifact (`just gateway`): at the first https://
+# request the MoonBit runtime dlopens the host's libssl.so.3, which only works when the
+# gateway itself uses the runtime libc. A statically linked glibc gateway crashes in the
+# loader when the host glibc differs from the build glibc.
+# See scripts/mooncc-musl for the Alpine-image artifact and scripts/mooncc for the static
+# console binary (which never opens a TLS connection).
+exec /usr/bin/gcc "$@"

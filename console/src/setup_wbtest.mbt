@@ -30,7 +30,7 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
     _ => @launcher.join_path(root, "ui")
   }
   @debug.assert_eq(summary.runtime, @launcher.RuntimeProfile::Kiri)
-  @debug.assert_eq(summary.version, "9.9.9")
+  @debug.assert_eq(summary.version, "0.3.3")
   @debug.assert_eq(summary.image, "limes:test")
   @debug.assert_eq(summary.command, expected_command)
   @debug.assert_eq(summary.ui_dist, expected_ui)
@@ -76,7 +76,15 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   let key_text = read_text_or_empty(summary.key_path)
   @debug.assert_eq(key_text.trim().to_owned(), "sk-cli-test-secret-7c31")
   let text = summary.to_text()
-  check(text.contains("runtime:    kiri 9.9.9"), text)
+  check(text.contains("runtime:    kiri 0.3.3\n"), text)
+  check(
+    !text.contains("Client:"),
+    "the summary must not dump the raw kiri version report",
+  )
+  check(
+    !text.contains("Server: Kiri"),
+    "the summary must not dump the raw kiri version report",
+  )
   check(text.contains("image:      limes:test (pulled)"), text)
   check(text.contains("next: run"), text)
   check(text.contains("limes-console start"), text)
@@ -118,6 +126,16 @@ async test "setup: --no-pull refuses a missing image with the just image hint an
       check(error.contains("--no-pull"), error)
       check(error.contains("just image"), error)
       check(error.contains("limes:test"), error)
+      check(error.contains("kiri 0.3.3: image"), error)
+      check(error.contains("not present"), error)
+      check(
+        !error.contains("Client:"),
+        "the error keeps diagnostics without the raw version report",
+      )
+      check(
+        !error.contains("Server: Kiri"),
+        "the error keeps diagnostics without the raw version report",
+      )
     }
   }
   let exists = @fs.exists(config_dir(root)) catch { _ => false }
@@ -427,7 +445,9 @@ async test "setup: auto-detect picks kiri, then docker, then podman" {
   }
   @debug.assert_eq(first.runtime, @launcher.RuntimeProfile::Kiri)
   @debug.assert_eq(first.command, fake_command(root, "kiri"))
+  @debug.assert_eq(first.version, "0.3.3")
   @debug.assert_eq(first.pulled, false)
+  check(first.to_text().contains("runtime:    kiri 0.3.3\n"), first.to_text())
   @fs.remove(@launcher.join_path(root, "bin/kiri"), allow_missing=true)
   let second = match
     run_setup_with(
@@ -445,6 +465,11 @@ async test "setup: auto-detect picks kiri, then docker, then podman" {
   }
   @debug.assert_eq(second.runtime, @launcher.RuntimeProfile::Docker)
   @debug.assert_eq(second.command, fake_command(root, "docker"))
+  @debug.assert_eq(second.version, "9.9.9")
+  check(
+    second.to_text().contains("runtime:    docker 9.9.9\n"),
+    second.to_text(),
+  )
   @fs.remove(@launcher.join_path(root, "bin/docker"), allow_missing=true)
   let third = match
     run_setup_with(
@@ -462,6 +487,8 @@ async test "setup: auto-detect picks kiri, then docker, then podman" {
   }
   @debug.assert_eq(third.runtime, @launcher.RuntimeProfile::Podman)
   @debug.assert_eq(third.command, fake_command(root, "podman"))
+  @debug.assert_eq(third.version, "9.9.9")
+  check(third.to_text().contains("runtime:    podman 9.9.9\n"), third.to_text())
   let loaded = match
     load_config_file(
       @launcher.join_path(config_dir(root), "config.json"),
@@ -528,6 +555,10 @@ async test "setup: an explicit --runtime never falls back" {
       check(error.contains("is not ready"), error)
       check(error.contains("never falls back"), error)
       check(error.contains("kiri"), error)
+      check(error.contains("kiri 0.3.3: engine is not ready"), error)
+      check(error.contains("engine is not running"), error)
+      check(!error.contains("Client:"), error)
+      check(!error.contains("Server: Kiri"), error)
     }
   }
   check(
@@ -565,6 +596,10 @@ async test "setup: auto-detect skips an unready runtime and reports when none is
   }
   @debug.assert_eq(summary.runtime, @launcher.RuntimeProfile::Docker)
   @debug.assert_eq(summary.version, "9.9.9")
+  check(
+    summary.to_text().contains("runtime:    docker 9.9.9\n"),
+    summary.to_text(),
+  )
   // None usable: the error lists what was tried.
   let root2 = @fs.tmpdir(prefix="limes-cli-noruntime-")
   install_fake(root2, "kiri")
@@ -584,9 +619,12 @@ async test "setup: auto-detect skips an unready runtime and reports when none is
     Err(error) => {
       check(error.contains("no usable container runtime found"), error)
       check(error.contains("kiri"), error)
+      check(error.contains("kiri 0.3.3: engine is not ready"), error)
       check(error.contains("engine is not running"), error)
       check(error.contains("docker: not found"), error)
       check(error.contains("podman: not found"), error)
+      check(!error.contains("Client:"), error)
+      check(!error.contains("Server: Kiri"), error)
     }
   }
   @fs.remove(root, recursive=true, allow_missing=true)
@@ -624,4 +662,139 @@ async test "setup: a selected runtime without the image does not fall back when 
     "docker must not be probed after kiri was chosen",
   )
   @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+/// The real multi-line 'kiri version' report (Kiri 0.3.3 on alma9): the Client and
+/// Engine blocks name Docker/engine versions; the trailing Kiri block names Kiri's own.
+fn realistic_kiri_version_report() -> String {
+  "Client:\n" +
+  " Version:           29.9.2\n" +
+  " API version:       1.47 (downgraded from 1.56)\n" +
+  " Go version:        go1.26.10\n" +
+  " Git commit:        a82e528\n" +
+  " Built:             Tue Oct 20 18:44:02 2026\n" +
+  " OS/Arch:           linux/amd64\n" +
+  " Context:           default\n" +
+  "\n" +
+  "Server: Kiri\n" +
+  " Engine:\n" +
+  "  Version:          27.5.1\n" +
+  "  API version:      1.47 (minimum version 1.24)\n" +
+  "  Go version:       n/a (Rust)\n" +
+  "  Git commit:       \n" +
+  "  Built:            \n" +
+  "  OS/Arch:          linux/amd64\n" +
+  "  Experimental:     \n" +
+  " Kiri:\n" +
+  "  Version:          0.3.3"
+}
+
+///|
+test "setup: compact runtime versions pick Kiri's own version and leave podman/docker unchanged" {
+  let report = realistic_kiri_version_report()
+  @debug.assert_eq(
+    compact_runtime_version(@launcher.RuntimeProfile::Kiri, report),
+    "0.3.3",
+  )
+  // Single-line and CRLF forms compact to the same stable value.
+  @debug.assert_eq(
+    compact_runtime_version(@launcher.RuntimeProfile::Kiri, "kiri 0.3.3"),
+    "0.3.3",
+  )
+  @debug.assert_eq(
+    compact_runtime_version(
+      @launcher.RuntimeProfile::Kiri,
+      "kiri version 0.3.3",
+    ),
+    "0.3.3",
+  )
+  @debug.assert_eq(
+    compact_runtime_version(@launcher.RuntimeProfile::Kiri, "0.3.3"),
+    "0.3.3",
+  )
+  @debug.assert_eq(
+    compact_runtime_version(
+      @launcher.RuntimeProfile::Kiri,
+      "Server: Kiri\r\n Kiri:\r\n  Version: 0.3.3\r\n",
+    ),
+    "0.3.3",
+  )
+  // An unrecognised multi-line report is still reduced to one line.
+  @debug.assert_eq(
+    compact_runtime_version(
+      @launcher.RuntimeProfile::Kiri,
+      "Client:\n Version: 1.2.3\n",
+    ),
+    "Client:",
+  )
+  // podman and docker keep their single-line version exactly as before.
+  @debug.assert_eq(
+    compact_runtime_version(@launcher.RuntimeProfile::Podman, "9.9.9"),
+    "9.9.9",
+  )
+  @debug.assert_eq(
+    compact_runtime_version(@launcher.RuntimeProfile::Docker, "9.9.9"),
+    "9.9.9",
+  )
+  @debug.assert_eq(
+    compact_runtime_version(
+      @launcher.RuntimeProfile::Docker,
+      "Docker version 27.5.1, build abcdef",
+    ),
+    "Docker version 27.5.1, build abcdef",
+  )
+}
+
+///|
+test "setup: to_text compacts a raw Kiri version and probe errors keep their diagnostics" {
+  let report = realistic_kiri_version_report()
+  let summary = SetupSummary::{
+    runtime: @launcher.RuntimeProfile::Kiri,
+    version: report,
+    image: "limes:dev",
+    command: "/usr/bin/kiri",
+    ui_dist: "/srv/ui",
+    home: "/home/alice/.limes",
+    config_dir: "/home/alice/.config/limes",
+    config_path: "/home/alice/.config/limes/config.json",
+    key_path: "/home/alice/.config/limes/provider.key",
+    key_source: KeySource::Env,
+    force: false,
+    pulled: false,
+  }
+  let text = summary.to_text()
+  check(text.contains("  runtime:    kiri 0.3.3\n"), text)
+  check(!text.contains("Client:"), "summary must not print the raw report")
+  check(!text.contains("Server: Kiri"), "summary must not print the raw report")
+  // A raw Kiri version in a probe message is compacted in the prefix while the
+  // actual problems (engine not ready, image missing) stay in the diagnostic.
+  let probe = @launcher.ProbeResult::{
+    ok: false,
+    profile: @launcher.RuntimeProfile::Kiri,
+    version: report,
+    engine_ready: false,
+    image_present: Some(false),
+    message: "kiri " +
+    report +
+    ": engine is not ready: engine is not running; image \"limes:dev\" is not present",
+  }
+  let message = compact_probe_message(probe)
+  check(
+    message.contains("kiri 0.3.3: engine is not ready: engine is not running"),
+    message,
+  )
+  check(message.contains("image \"limes:dev\" is not present"), message)
+  check(!message.contains("Client:"), message)
+  check(!message.contains("Server: Kiri"), message)
+  // Non-Kiri probe messages are untouched.
+  let podman = @launcher.ProbeResult::{
+    ok: false,
+    profile: @launcher.RuntimeProfile::Podman,
+    version: "9.9.9",
+    engine_ready: true,
+    image_present: Some(false),
+    message: "podman 9.9.9: image \"limes:dev\" is not present",
+  }
+  @debug.assert_eq(compact_probe_message(podman), podman.message)
 }

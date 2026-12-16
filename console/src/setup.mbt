@@ -9,6 +9,128 @@
 const PULL_TIMEOUT_MS : Int32 = 300_000
 
 ///|
+/// One line of a runtime version report, stripped of a trailing CR and surrounding
+/// whitespace. Returns "" for a blank line.
+fn version_report_line(part : String) -> String {
+  let line = match part.strip_suffix("\r") {
+    Some(value) => value.to_owned()
+    None => part
+  }
+  line.trim().to_owned()
+}
+
+///|
+/// Compact version text for Kiri. `kiri version` prints a Docker-style multi-line
+/// report: the Client and Engine blocks carry Docker/engine versions while the trailing
+/// `Kiri:` block holds Kiri's own version. Pick that block so the setup summary is a
+/// stable `kiri 0.3.3`, and keep single-line (`kiri 0.3.3`, `kiri --version`) or
+/// unrecognised reports on one line too.
+fn compact_kiri_version(raw : String) -> String {
+  let text = raw.trim().to_owned()
+  if text.length() == 0 {
+    return ""
+  }
+  let mut in_kiri = false
+  for part in text.split("\n") {
+    let line = version_report_line(part.to_owned())
+    if line.length() == 0 {
+      continue
+    }
+    let lower = line.to_lower()
+    if !in_kiri {
+      if lower == "kiri:" {
+        in_kiri = true
+      } else if lower.has_prefix("kiri:") {
+        let rest = line[5:].trim().to_owned()
+        if rest.length() > 0 {
+          return rest
+        }
+        in_kiri = true
+      }
+    } else if lower.has_prefix("version:") {
+      let value = line[8:].trim().to_owned()
+      if value.length() > 0 {
+        return value
+      }
+    }
+  }
+  let mut fallback = ""
+  for part in text.split("\n") {
+    let line = version_report_line(part.to_owned())
+    if line.length() == 0 {
+      continue
+    }
+    if fallback.length() == 0 {
+      fallback = line
+    }
+    let lower = line.to_lower()
+    if lower == "kiri" {
+      continue
+    }
+    if lower.has_prefix("kiri ") {
+      let rest = line[5:].trim().to_owned()
+      let rest_lower = rest.to_lower()
+      let value = if rest_lower == "version" {
+        ""
+      } else if rest_lower.has_prefix("version ") {
+        rest[8:].trim().to_owned()
+      } else {
+        rest
+      }
+      if value.length() > 0 {
+        return value
+      }
+    }
+  }
+  fallback
+}
+
+///|
+/// The version string the setup summary shows for a runtime. Kiri's multi-line report
+/// is compacted to its own version; docker and podman keep their previous value (their
+/// probe version is already a single line).
+fn compact_runtime_version(
+  profile : @launcher.RuntimeProfile,
+  raw : String,
+) -> String {
+  match profile {
+    @launcher.RuntimeProfile::Kiri => compact_kiri_version(raw)
+    _ => raw
+  }
+}
+
+///|
+/// Probe diagnostics for setup errors: keep every problem the probe reported but replace
+/// the raw version block in its prefix with the compact runtime version, so a Kiri
+/// failure does not dump the whole `kiri version` report while still naming the error
+/// (engine not ready, image missing, version check failure, ...).
+fn compact_probe_message(probe : @launcher.ProbeResult) -> String {
+  let raw = probe.version
+  if raw.length() == 0 {
+    return probe.message
+  }
+  let compact = compact_runtime_version(probe.profile, raw)
+  if compact == raw {
+    return probe.message
+  }
+  let runtime = probe.profile.as_str()
+  let prefix = runtime + " " + raw
+  match probe.message.find(prefix) {
+    Some(index) => {
+      let shown = if compact.length() == 0 {
+        runtime
+      } else {
+        "\{runtime} \{compact}"
+      }
+      let before = probe.message[0:index].to_owned()
+      let after = probe.message[index + prefix.length():].to_owned()
+      before + shown + after
+    }
+    None => probe.message
+  }
+}
+
+///|
 /// What setup found and wrote. Printed as the summary after the files are in place;
 /// never contains the provider key.
 #derive(Eq, Debug)
@@ -29,12 +151,13 @@ pub(all) struct SetupSummary {
 
 ///|
 pub fn SetupSummary::to_text(self : SetupSummary) -> String {
-  let runtime = if self.version.length() == 0 {
+  let version = compact_runtime_version(self.runtime, self.version)
+  let runtime = if version.length() == 0 {
     self.runtime.as_str()
-  } else if self.version.to_lower().has_prefix(self.runtime.as_str()) {
-    self.version
+  } else if version.to_lower().has_prefix(self.runtime.as_str()) {
+    version
   } else {
-    "\{self.runtime.as_str()} \{self.version}"
+    "\{self.runtime.as_str()} \{version}"
   }
   let pulled = if self.pulled { " (pulled)" } else { "" }
   let key_note = match self.key_source {
@@ -82,7 +205,7 @@ fn image_missing_error(
   } else {
     "it is still not present after pulling."
   }
-  "image \{@core.debug_quote(image)} is not available for \{runtime} (\{probe.message}).\n\n\{reason} \{image_hint(image, profile)}"
+  "image \{@core.debug_quote(image)} is not available for \{runtime} (\{compact_probe_message(probe)}).\n\n\{reason} \{image_hint(image, profile)}"
 }
 
 ///|
@@ -92,7 +215,7 @@ fn explicit_runtime_error(
   probe : @launcher.ProbeResult,
 ) -> String {
   let runtime = profile.as_str()
-  "runtime \{@core.debug_quote(runtime)} is not ready (command \{@core.debug_quote(command)}): \{probe.message}\n\n--runtime \{runtime} never falls back to another runtime. Start the runtime and its engine, or rerun setup without --runtime (it tries kiri, docker, podman in that order) or with a different --runtime."
+  "runtime \{@core.debug_quote(runtime)} is not ready (command \{@core.debug_quote(command)}): \{compact_probe_message(probe)}\n\n--runtime \{runtime} never falls back to another runtime. Start the runtime and its engine, or rerun setup without --runtime (it tries kiri, docker, podman in that order) or with a different --runtime."
 }
 
 ///|
@@ -106,7 +229,7 @@ async fn ensure_image(
   probe : @launcher.ProbeResult,
   no_pull : Bool,
 ) -> Result[RuntimeChoice, String] {
-  let base_version = if probe.version.length() > 0 { probe.version } else { "" }
+  let base_version = compact_runtime_version(profile, probe.version)
   if probe.image_present is Some(true) {
     return Ok(RuntimeChoice::{
       profile,
@@ -136,7 +259,7 @@ async fn ensure_image(
   )
   if again.ok && again.image_present is Some(true) {
     let version = if again.version.length() > 0 {
-      again.version
+      compact_runtime_version(profile, again.version)
     } else {
       base_version
     }
@@ -210,7 +333,7 @@ async fn resolve_auto_runtime(
       timeout_ms=@launcher.probe_timeout_ms,
     )
     if probe.version.length() == 0 || !probe.engine_ready {
-      failures.push(probe.message)
+      failures.push(compact_probe_message(probe))
       continue
     }
     return ensure_image(profile, command, image, probe, no_pull)

@@ -71,8 +71,17 @@ KERNEL_PACKAGES := \
 
 MUSL_TARGET := "x86_64-unknown-linux-musl"
 MOONBIT_VERSION := "latest"
+# Three C-compiler wrappers. scripts/mooncc links statically: right for the console, which
+# serves HTTP and never opens a TLS connection. The gateway's TLS client dlopens libssl.so.3
+# at the first https:// request, and a static glibc loader can only load an OpenSSL built
+# against the exact same libc -- so the gateway gets a dynamic host artifact
+# (scripts/mooncc-host, the glibc build) and a dynamic Alpine-image artifact
+# (scripts/mooncc-musl, the musl build). See gateway/README.md.
 MOONCC := replace(absolute_path("scripts/mooncc"), "\\", "/")
+MOONCC_HOST := replace(absolute_path("scripts/mooncc-host"), "\\", "/")
+MOONCC_MUSL := replace(absolute_path("scripts/mooncc-musl"), "\\", "/")
 GATEWAY := BUILD + "/gateway/limes-llm-gateway"
+GATEWAY_MUSL := BUILD + "/gateway/limes-llm-gateway-musl"
 WORKDIR := replace(absolute_path("."), "\\", "/")
 
 # The default recipe: the kernel only.
@@ -190,6 +199,9 @@ moon-info-check:
 # record with `limes-audit`, the MCP bridge through the gateway. So the check recipe builds
 # them, instead of hoping an earlier step did.
 # The code-moonbit toolchain image: Debian + MoonBit, same limes/components as limes:dev.
+# Its base is Debian bookworm (glibc), so it copies the dynamically linked host gateway
+# artifact (`gateway`), not the musl one; a musl-dynamic binary cannot run there. Build
+# the host artifact on a glibc no newer than bookworm's (Debian 12 or bookworm itself).
 # Pin MOONBIT_VERSION for a reproducible build.
 # build the code-moonbit toolchain image
 image-code-moonbit: kernel host-musl gateway mcp-musl audit-musl
@@ -224,6 +236,7 @@ check: kernel gateway audit mcp
     @sh tests/gateway_ledger_tests.sh
     @sh tests/skills_tests.sh
     @sh tests/gateway_tests.sh
+    @sh gateway/tests/tls_smoke.sh {{GATEWAY}}
     @sh tests/deploy_tests.sh
     @sh tests/local_sandbox_tests.sh
     @sh tests/hygiene_tests.sh
@@ -339,8 +352,10 @@ moon-console:
     printf 'built %s (%s bytes)\n' "{{BUILD}}/console/limes-console" \
         "$(wc -c < {{BUILD}}/console/limes-console | tr -d ' ')"
 
-# The shipping Linux artifact: the same static link as the gateway, through scripts/mooncc.
-# The console source package is removed first so a previous non-static link is not reused.
+# The shipping Linux artifact: a static link through scripts/mooncc. The console serves
+# HTTP and never opens a TLS connection, so the static-glibc loader problem that affects the
+# gateway does not apply to it. The console source package is removed first so a previous
+# non-static link is not reused.
 # build the static Linux MoonBit console binary
 moon-console-musl:
     rm -rf _build/native/release/build/limes/console/src
@@ -382,20 +397,51 @@ host-test: kernel host
     cargo test --release -p limes --test provider_conformance
 
 # The credential gateway: it holds the provider key so the sandbox does not have to.
-# Written in MoonBit as the module `gateway/` (`preferred_target = "native"`) and linked
-# natively with -static, so the image gains one self-contained file (~2.7 MB) and no
-# runtime. It forwards HTTP and decides nothing.
-# build the static credential gateway
+# Written in MoonBit as the module `gateway/` (`preferred_target = "native"`), it forwards
+# HTTP and decides nothing.
+#
+# It is built twice because TLS is not self-contained: at the first https:// request the
+# MoonBit runtime calls dlopen("libssl.so.3") in the running process. A statically linked
+# glibc binary can only dlopen an OpenSSL built against the exact same glibc (a different
+# glibc aborts inside the loader before any error can be caught; a musl OpenSSL fails too).
+# So there is a dynamically linked glibc artifact for the host and its tests, and a
+# dynamically linked musl artifact for the Alpine runtime image, where OpenSSL is musl-linked.
+# See gateway/README.md for the full explanation and the AlmaLinux 9 evidence.
+
+# Host and test artifact: dynamically linked glibc (~1.8 MB). `just check`, the gateway
+# suites and a direct run on the host use this one. MoonBit relinks when a source file
+# changes; after changing scripts/mooncc-host, remove the stale package under _build/native
+# (or use a fresh build directory) so the new wrapper is picked up.
+# build the credential gateway for the host and its tests
 gateway:
-    MOON_CC={{MOONCC}}/cc MOON_AR={{MOONCC}}/ar {{MOON}} build --release gateway/src
+    MOON_CC={{MOONCC_HOST}}/cc MOON_AR={{MOONCC_HOST}}/ar {{MOON}} build --release gateway/src
     mkdir -p {{BUILD}}/gateway
     cp _build/native/release/build/limes/gateway/src/src.exe {{GATEWAY}}
     chmod 755 {{GATEWAY}}
-    printf 'built %s (%s bytes, static)\n' "{{GATEWAY}}" "$(wc -c < {{GATEWAY}} | tr -d ' ')"
+    printf 'built %s (%s bytes, dynamic glibc)\n' "{{GATEWAY}}" "$(wc -c < {{GATEWAY}} | tr -d ' ')"
+
+# Alpine-image artifact: dynamically linked musl. deploy/container/Containerfile COPYs this
+# one; its dlopen("libssl.so.3") loads Alpine's musl OpenSSL instead of crashing a static
+# glibc loader. A separate --target-dir keeps the musl and glibc runtime objects apart;
+# after changing scripts/mooncc-musl, remove _build/musl so the new wrapper is picked up.
+# build the credential gateway for the Alpine image
+gateway-musl:
+    MOON_CC={{MOONCC_MUSL}}/cc MOON_AR={{MOONCC_MUSL}}/ar {{MOON}} build --release gateway/src --target-dir _build/musl
+    mkdir -p {{BUILD}}/gateway
+    cp _build/musl/native/release/build/limes/gateway/src/src.exe {{GATEWAY_MUSL}}
+    chmod 755 {{GATEWAY_MUSL}}
+    printf 'built %s (%s bytes, dynamic musl)\n' "{{GATEWAY_MUSL}}" "$(wc -c < {{GATEWAY_MUSL}} | tr -d ' ')"
+
+# The HTTPS loopback smoke for the host gateway: self-signed mock provider, no network.
+# `just check` runs it too; it fails loudly if the gateway cannot dlopen the host's OpenSSL.
+# run the gateway HTTPS smoke test
+gateway-tls-test: gateway
+    @sh gateway/tests/tls_smoke.sh {{GATEWAY}}
 
 # run the gateway shell tests
 gateway-test: gateway host
     @sh tests/gateway_tests.sh
+    @sh gateway/tests/tls_smoke.sh {{GATEWAY}}
 
 # The usage ledger: the gateway sees every model response, so the lines it appends are the
 # authoritative record of what a session spent -- nothing the model can write can rewrite
@@ -466,7 +512,7 @@ host-agent TASK="" SESSION="" workdir=WORKDIR: host
         target/release/limes run {{if SESSION != "" { "--session " + SESSION } else { "" }}} "{{TASK}}"
 
 # build the runtime image
-image: kernel host-musl gateway mcp-musl audit-musl
+image: kernel host-musl gateway-musl mcp-musl audit-musl
     {{PODMAN}} build -t limes:dev -f deploy/container/Containerfile .
 
 # The console image is separate: the control plane carries kubectl and the static UI, never

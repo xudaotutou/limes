@@ -1,9 +1,10 @@
 # Verification
 
-Everything below is offline: no network, no model API, no container.
+Everything in the suites below is offline: no network, no model API, no container. The
+separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 998 shell checks + 186 Rust tests + 368 MoonBit tests, all offline
+just check   # 1000 shell checks + 186 Rust tests + 381 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI and console MoonBit tests
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)
@@ -100,7 +101,11 @@ sections below say what each suite covers, not how many lines it prints.
   start, a run with no key and no gateway fails with a message naming the alternative, the
   same run completes through the gateway, `doctor` says where the key lives without printing
   it, and a one-shot deployment can finish: the gateway exits when the session's done file
-  appears instead of serving forever.
+  appears instead of serving forever. The offline HTTPS leg (`gateway/tests/tls_smoke.sh`,
+  in `just check` and `just gateway-test`) runs a loopback HTTPS mock provider with a
+  throwaway self-signed certificate trusted through `SSL_CERT_FILE`: the gateway must survive
+  `dlopen("libssl.so.3")`, add the key, forward the body over TLS and return 200; a loader
+  crash (136/139) fails loudly.
 - **Skills**: a catalog is scanned into `<session>/skills/index.json` with names,
   descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
   never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
@@ -164,8 +169,11 @@ sections below say what each suite covers, not how many lines it prints.
   single-operator token and operator label, owner attribution with every session visible to
   the token holder, quotas applied to the operator, retention report/prune open to the token
   holder, and the console audit trail; and — with fake container runtimes — the launcher's
-  argv, labels, rollback and stop, plus the local-first `setup`/`start` flag parsing, path
-  containment, config file parsing, key selection, config/key permissions and UI discovery.
+  argv, labels, rollback and stop, the gateway-only local audit mount and its refusal rules,
+  the root-console ownership spec (root-only assertions skip when the runner is not root),
+  plus the local-first `setup`/`start` flag parsing, path containment, config file parsing,
+  key selection, config/key permissions and UI discovery (including the compact Kiri version
+  and probe error text).
   The package tests are in `console/src`, `console/core`, `console/session`,
   `console/launcher` and
   `console/server` and run in `just moon-test`. `just moon-console-smoke` drives the built
@@ -175,9 +183,10 @@ sections below say what each suite covers, not how many lines it prints.
   a process, only allow-listed modules write files, and MoonBack is imported only by
   `console/server`. The 39-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
-  against `console/tests/golden/` — 38 normalised transcripts captured from the Rust console
-  before it was removed plus `startup/startup_fail_closed` regenerated from the candidate
-  after the single-operator change (`just moon-console-golden` /
+  against `console/tests/golden/` — 35 normalised transcripts captured from the Rust console
+  before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
+  after the single-operator change and the three `local_create*` launcher cases after the
+  local-audit/Kiri `--user` change) (`just moon-console-golden` /
   `console/tests/run.sh --golden`).
   `run.sh` defaults to golden mode when no oracle binary is present; the oracle modes
   (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for intentional contract
@@ -215,4 +224,31 @@ The container is verified two ways: by the `release` workflow on a tag (green on
 builds the musl binaries and both components, runs `version` and `doctor`, runs an offline
 session, and checks that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
-session through the gateway, and the hardened flag set.
+session through the gateway, and the hardened flag set. The current image was later run on
+AlmaLinux 9 with Kiri 0.3.3; that evidence follows.
+
+## Real-runtime evidence (not part of `just check`)
+
+The offline suite cannot prove an engine accepts the argv or that a runtime's libssl loads.
+On an AlmaLinux 9.9 host with Kiri 0.3.3 installed and active, a fresh `limes:dev` built from
+the current source was exercised through the real console and gateway:
+
+- **Non-root console (uid 1000, `orbitprobe`).** `limes-console setup --runtime kiri` and
+  `start --no-open` against Kiri; a session launched through the console ran the agent loop
+  against an HTTP mock provider at `10.99.0.2:18080` (the address the Kiri container
+  reached), reached status `done`, wrote `meta.json`/`memory/transcript.json`/events, left
+  console audit rows and a hash-chained `home/audit/usage.jsonl`, and
+  `DELETE /api/sessions/<id>` removed the containers cleanly.
+- **Root console.** The default `LIMES_LAUNCHER_USER=1000:1000` run produced a done session
+  with 1000:1000 session/ephemeral directories and a hash-chained `home/audit/usage.jsonl`
+  (the root-run console chowned them); `LIMES_LAUNCHER_USER=0:0` also worked, with the agent
+  running as root.
+- **Gateway HTTPS.** The host glibc-dynamic artifact forwarded a real HTTPS request to
+  `example.com` (HTTP 405 as expected for that method/endpoint); the Alpine image's
+  `limes-llm-gateway` passed the 10/10 HTTPS smoke; the Kiri-run image gateway passed its
+  smoke too, and the gateway tests pass against the host artifact.
+- **Not run:** a real model provider over HTTPS (no key was available; the provider was the
+  a local HTTP mock), a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s
+  channel, a desktop browser, Windows, and installers/signed binaries.
+  [limitations](limitations.md) records these; the two-artifact gateway fix and its root cause
+  are in [gateway/README.md](../gateway/README.md).

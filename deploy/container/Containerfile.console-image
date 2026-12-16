@@ -27,7 +27,8 @@ COPY scripts/mooncc scripts/mooncc
 WORKDIR /src/console
 # Dependencies (moonbitlang/moonback@0.9.0, moonbitlang/x@0.5.9) come from mooncakes.io;
 # refresh the registry index first, as CI does, then build a static native binary through
-# the same wrappers as `just gateway` / `just moon-console-musl`.
+# the same static wrapper as `just moon-console-musl` (`scripts/mooncc`; the console never
+# opens a TLS connection, the gateway does and is not built in this image).
 RUN moon update
 RUN set -eu; \
     MOON_CC=/src/scripts/mooncc/cc MOON_AR=/src/scripts/mooncc/ar \

@@ -174,7 +174,7 @@
     {
       "case": "launcher/local_create",
       "group": "launcher",
-      "description": "local create runs agent then gateway with the provider key isolated, and records the launch",
+      "description": "local create runs agent then gateway with the provider key isolated, creates the audit ledger dir, and records the launch",
       "file": "launcher/local_create.json",
       "unix_only": true,
       "expected_divergence": null
@@ -182,7 +182,7 @@
     {
       "case": "launcher/local_create_docker",
       "group": "launcher",
-      "description": "the local launcher is runtime-agnostic: a fake docker command is driven the same way",
+      "description": "the local launcher is runtime-agnostic: a fake docker command is driven the same way and mounts the audit ledger",
       "file": "launcher/local_create_docker.json",
       "unix_only": true,
       "expected_divergence": null
@@ -190,7 +190,7 @@
     {
       "case": "launcher/local_create_generated_id",
       "group": "launcher",
-      "description": "omitting session generates a valid id and the launch is recorded and readable",
+      "description": "omitting session generates a valid id; the launch and audit dir are recorded and readable",
       "file": "launcher/local_create_generated_id.json",
       "unix_only": true,
       "expected_divergence": null

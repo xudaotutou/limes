@@ -8,6 +8,61 @@
 pub(all) struct LocalLauncher {
   settings : LauncherSettings
   home : String
+  audit_file : String
+}
+
+///|
+/// The default host audit ledger: \`<home>/audit/usage.jsonl\`. It is the same file the
+/// console's spend quota reads when \`LIMES_AUDIT_FILE\` is unset, and the local launcher
+/// mounts its directory at /audit in the gateway container.
+pub fn default_audit_file(home : String) -> String {
+  join_path(join_path(home, "audit"), "usage.jsonl")
+}
+
+///|
+/// Resolve the console's audit ledger host path: \`LIMES_AUDIT_FILE\` when set and
+/// non-blank, otherwise \`<home>/audit/usage.jsonl\`. Mirrors \`console/core\`'s
+/// \`Config.audit_file\` rule so the gateway writes the file the spend quota reads.
+pub fn resolve_local_audit_file(home : String, configured : String?) -> String {
+  match configured {
+    Some(raw) => {
+      let trimmed = raw.trim().to_owned()
+      if trimmed.length() > 0 {
+        trimmed
+      } else {
+        default_audit_file(home)
+      }
+    }
+    None => default_audit_file(home)
+  }
+}
+
+///|
+/// Turn the configured audit ledger path into an absolute host path. A relative
+/// \`LIMES_AUDIT_FILE\` is resolved against the console's working directory, which is how
+/// the console itself reads it; the gateway container needs an absolute bind-mount source.
+pub fn resolve_local_audit_path(
+  configured : String,
+  cwd : String?,
+  platform : String,
+) -> Result[String, String] {
+  let clean = strip_windows_extended_prefix(configured.trim().to_owned())
+  if clean.length() == 0 {
+    return Err(
+      "the local audit ledger path is empty; set \{audit_file_var} to an absolute host path or leave it unset for <home>/audit/usage.jsonl",
+    )
+  }
+  if is_absolute_path(clean, platform) {
+    Ok(clean)
+  } else {
+    match cwd {
+      Some(dir) => Ok(join_path_for(dir, clean, platform))
+      None =>
+        Err(
+          "\{audit_file_var} is relative (\{debug_quote(clean)}) and the current working directory is unknown; use an absolute host path for a local launch",
+        )
+    }
+  }
 }
 
 ///|
@@ -15,7 +70,24 @@ pub fn LocalLauncher::new(
   settings : LauncherSettings,
   home : String,
 ) -> LocalLauncher {
-  { settings, home, }
+  let audit_file = resolve_local_audit_file(
+    home,
+    @env.get_env_var(audit_file_var),
+  )
+  { settings, home, audit_file, }
+}
+
+///|
+/// Construct a local launcher with an explicit host audit ledger path. \`new\` resolves
+/// \`LIMES_AUDIT_FILE\` (or the default under \`home\`) like \`serve\` does; this constructor
+/// is for callers that already have the path, and for tests that must not depend on the
+/// process environment.
+pub fn LocalLauncher::new_with_audit_file(
+  settings : LauncherSettings,
+  home : String,
+  audit_file : String,
+) -> LocalLauncher {
+  { settings, home, audit_file, }
 }
 
 ///|
@@ -43,6 +115,120 @@ async fn realpath(path : String) -> Result[String, String] {
   Ok(@fs.realpath(path)) catch {
     error => Err("could not resolve \{path}: \{error}")
   }
+}
+
+///|
+/// The owner specs a root-run console hands to the container-writable host directories:
+/// the agent's configured user spec for the session/ephemeral dirs, and the image's
+/// default user for the audit dir (the gateway sidecar never takes \`--user\`). The
+/// console runs as root in this path, so chown is permitted; both specs are passed to
+/// chown, never to a shell.
+fn root_ownership(user : String) -> Result[(String, String), String] {
+  let spec = user.trim().to_owned()
+  if spec.length() == 0 ||
+    spec.has_prefix("-") ||
+    contains_control(spec) ||
+    contains_whitespace(spec) {
+    return Err(
+      "running limes-console as root cannot hand the session directories to \{launcher_user_var}=\{debug_quote(user)}: chown needs a user spec such as 1000:1000 or 0:0. Use a numeric uid:gid, or run the console as the same non-root user.",
+    )
+  }
+  Ok((spec, gateway_default_user))
+}
+
+///|
+/// Whether the console process is root on Linux. A root-run console creates host
+/// directories owned by root; container processes may run as another user (for example
+/// 1000), so the launcher hands the writable directories to the container users. Other
+/// platforms keep their existing behavior.
+async fn host_is_root() -> Bool {
+  if host_platform() != "linux" {
+    return false
+  }
+  match run_program("id", ["-u"], filtered_env(), None, None) {
+    Ok(output) => output.exit_code == 0 && output.stdout.trim() == "0"
+    Err(_) => false
+  }
+}
+
+///|
+/// chown one or more host paths to \`owner\`. Never invoked for a non-root console. The
+/// error names the paths and owner (never a secret) and tells the operator how to fix it.
+async fn chown_paths(
+  owner : String,
+  paths : Array[String],
+  reason : String,
+) -> Result[Unit, String] {
+  if paths.length() == 0 {
+    return Ok(())
+  }
+  let args : Array[String] = [owner]
+  for path in paths {
+    args.push(path)
+  }
+  let output = match run_program("chown", args, filtered_env(), None, None) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        "could not run chown to give \{paths.join(", ")} to \{owner} (\{reason}): \{error}. Use a LIMES_LAUNCHER_USER the host understands (for example 1000:1000), or run the console as that user instead of root.",
+      )
+  }
+  if output.exit_code == 0 {
+    return Ok(())
+  }
+  let stderr = output.stderr.trim().to_owned()
+  let stdout = output.stdout.trim().to_owned()
+  let detail = if stderr.length() > 0 {
+    tail(stderr, 500)
+  } else {
+    tail(stdout, 500)
+  }
+  Err(
+    "could not give \{paths.join(", ")} to \{owner} (\{reason}): chown exited \{output.exit_code}: \{detail}. Use a LIMES_LAUNCHER_USER the host understands (for example 1000:1000), or run the console as that user instead of root.",
+  )
+}
+
+///|
+/// When the console runs as root (Linux), give the directories a container writes to the
+/// users those containers run as: the session and ephemeral directories to the agent's
+/// \`LIMES_LAUNCHER_USER\`, and the audit directory (plus an existing ledger file) to the
+/// image's default user, which is what the gateway sidecar keeps. This makes a root-run
+/// console provision the same ownership as a console run by that non-root user.
+/// Non-root consoles do nothing here: their uid already owns the directories.
+async fn apply_root_ownership(
+  settings : LauncherSettings,
+  state_dir : String,
+  ephemeral : String,
+  audit : AuditMount,
+) -> Result[Unit, String] {
+  if !host_is_root() {
+    return Ok(())
+  }
+  let (agent_owner, gateway_owner) = match root_ownership(settings.user) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  match
+    chown_paths(
+      agent_owner,
+      [state_dir, ephemeral],
+      "the agent container runs as \{agent_owner} and writes the session record and ephemeral workspace",
+    ) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let audit_paths : Array[String] = [audit.host_dir]
+  let audit_file_is_regular = try (@fs.kind(audit.host_file) is Regular) catch {
+    _ => false
+  }
+  if audit_file_is_regular {
+    audit_paths.push(audit.host_file)
+  }
+  chown_paths(
+    gateway_owner,
+    audit_paths,
+    "the gateway container runs as the image default user \{gateway_owner} and writes the usage ledger",
+  )
 }
 
 ///|
@@ -337,7 +523,60 @@ pub async fn LocalLauncher::start(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  // 2b. Ownership metadata, written before anything runs and never overwritten.
+  // 2a. The audit ledger: the console reads <home>/audit/usage.jsonl (or a custom
+  //     LIMES_AUDIT_FILE), so the gateway must write that exact file. Its directory is
+  //     mounted read-write at /audit in the gateway container only; the mount must not
+  //     expose the console home (the gateway never receives the state volume).
+  let platform = host_platform()
+  let audit_host_file = match
+    resolve_local_audit_path(self.audit_file, @env.current_dir(), platform) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let audit_plan = match audit_mount(audit_host_file, platform) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  match ensure_dir(audit_plan.host_dir) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let audit_dir = match realpath(audit_plan.host_dir) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  if !audit_dir_allowed(audit_dir, home, platform) {
+    let audit_root = join_path(home, "audit")
+    // A directory strictly inside the home (but not under <home>/audit) is the
+    // dangerous case: mounting <home>/sessions or <home>/ephemeral rw at /audit would
+    // hand the gateway session records or workspaces. Name that rule separately from
+    // the home/ancestor case.
+    let inside_home = path_is_same_or_ancestor(home, audit_dir, platform) &&
+      !path_is_same_or_ancestor(audit_dir, home, platform)
+    if inside_home {
+      return Err(
+        "the local audit ledger directory \{debug_quote(audit_dir)} is inside LIMES_HOME (\{debug_quote(home)}) but is not under \{debug_quote(audit_root)}; the gateway container mounts that directory read-write at \{audit_root_in_container}, which would expose console state (session records, ephemeral workspaces, human channels) to the gateway. Keep \{audit_file_var} under \{debug_quote(join_path(audit_root, "usage.jsonl"))} or a subdirectory of \{debug_quote(audit_root)}, or in a directory outside LIMES_HOME. Only LIMES_HOME/audit and its subdirectories are allowed inside the home.",
+      )
+    }
+    return Err(
+      "the local audit ledger directory \{debug_quote(audit_dir)} is or contains LIMES_HOME (\{debug_quote(home)}); the gateway container mounts that directory read-write at \{audit_root_in_container}, which would expose the console home and session records to the gateway. Keep \{audit_file_var} in a dedicated directory below LIMES_HOME (the default is \{debug_quote(default_audit_file(home))}) or in its own directory outside the home, and not in an ancestor of LIMES_HOME.",
+    )
+  }
+  let audit = AuditMount::{
+    host_file: join_path(
+      audit_dir,
+      path_basename(audit_plan.host_file, platform),
+    ),
+    host_dir: audit_dir,
+    container_file: audit_plan.container_file,
+  }
+  // 2b. A root-run console creates root-owned directories; hand the writable ones to
+  //     the users the containers run as. A non-root console does nothing here.
+  match apply_root_ownership(self.settings, state_dir, ephemeral, audit) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  // 2c. Ownership metadata, written before anything runs and never overwritten.
   match spec.owner {
     Some(owner) =>
       match write_owner_if_absent(state_dir, owner) {
@@ -427,6 +666,8 @@ pub async fn LocalLauncher::start(
     agent,
     spec,
     label_value,
+    audit,
+    selinux,
   )
   let gateway_output = match
     local_run(self.settings.command, gateway_args, env_with_key(key), None) {

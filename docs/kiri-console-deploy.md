@@ -87,10 +87,13 @@ working.
 ## The MoonBit build: no Rust or Cargo in the image
 
 `limes-console` is a static Linux binary built by `just moon-console-musl`: MoonBit compiles
-`console/src` for the native target and the link goes through `scripts/mooncc`, which is the
-same `-static` promise as the gateway (static glibc; it runs on Alpine without a dynamic
-loader). The console module's MoonBack and `moonbitlang/x` dependencies come from the MoonBit
-registry; there is no Rust crate tree, no rustup target and no Cargo layer in either console
+`console/src` for the native target and the link goes through `scripts/mooncc`, a static glibc
+link that runs on Alpine without a dynamic loader. The console serves HTTP and never opens a
+TLS connection, so `scripts/mooncc` is still used only for it; the gateway is different — its
+TLS client dlopens `libssl.so.3`, so it is built as two dynamic artifacts (host glibc and
+image musl) and the Alpine image installs `libssl3` ([gateway README](../gateway/README.md)).
+The console module's MoonBack and `moonbitlang/x` dependencies come from the MoonBit registry;
+there is no Rust crate tree, no rustup target and no Cargo layer in either console
 Containerfile.
 
 - `deploy/container/Containerfile.console` is **runtime-only** (the `just console-image`
@@ -227,11 +230,13 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
   Deployment names.
 - The console listens on plaintext HTTP inside the cluster; that is `deploy/console.yaml`'s
   decision, not this channel's.
-- **No real Kiri/Docker/Podman smoke ran in the environment this tree is checked in** (no
-  runtime installed there). The script and the local-first `setup`/`start` probes are
-  exercised against fake runtimes and unit tests only; run this channel on the target kiri
-  machine and record the result. Kiri is root-equivalent; treat launched agents as downweighted.
-  See [limitations](limitations.md).
+- **The local Kiri runtime is verified; this k3s channel is not.** On an AlmaLinux 9.9 host,
+  Kiri 0.3.3 ran the local-first console end to end (non-root and root flows, `--user`
+  `1000:1000`/`0:0`, the hash-chained local audit ledger) and the gateway's HTTPS smoke
+  ([verification](verification.md)). The k3s image-hop/deploy script on this page, real
+  Docker/Podman/Kubernetes runtimes, a real provider model over HTTPS, Windows and
+  installers/signed binaries remain unverified. Kiri is root-equivalent; treat launched
+  agents as downweighted. See [limitations](limitations.md).
 
 ## Shared storage: session records, usage ledger and human channels
 

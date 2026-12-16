@@ -5,6 +5,11 @@
 #   limes-llm-gateway     — holds the provider key, forwards model calls; never runs commands
 #   component             — the MoonBit agent, with seven typed imports and no WASI at all
 #
+# The gateway is the one binary that is not static: its MoonBit TLS client dlopens
+# libssl.so.3 in the running process, so in this image it must be the musl-linked build
+# (build/gateway/limes-llm-gateway-musl, from `just gateway-musl`) and link Alpine's
+# libssl3. A static-glibc gateway aborts in the loader on Alpine's musl OpenSSL.
+#
 # One image, two roles: the agent starts `limes`, the credential sidecar starts the gateway
 # with `--entrypoint /usr/local/bin/limes-llm-gateway`. They share a network namespace and
 # nothing else, which is what keeps the key out of reach of the model's commands.
@@ -35,13 +40,15 @@ LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
 # remain the strong isolation
 # (the local-sandbox design notes are out of tree). Alpine v3.20 carries
 # bubblewrap 0.10.0-r0 in main.
-RUN apk add --no-cache bash ca-certificates bubblewrap \
+RUN apk add --no-cache bash ca-certificates bubblewrap libssl3 \
     && adduser -D -u 1000 limes \
     && mkdir -p /work /state /opt/limes && chown limes /work /state
 
-# Static binaries: no glibc, no OpenSSL, no curl dependency for the model call.
+# Static binaries: no glibc, no OpenSSL, no curl dependency for the model call. The host,
+# MCP client and audit verifier are static musl; the gateway is dynamic musl because its
+# TLS client dlopens OpenSSL at the first https:// request (see the header comment).
 COPY target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
-COPY build/gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
+COPY build/gateway/limes-llm-gateway-musl /usr/local/bin/limes-llm-gateway
 COPY build/components/limes-agent.component.wasm /opt/limes/limes-agent.component.wasm
 # Extra loops are optional: a run reaches one only when LIMES_HARNESSES names it. They are
 # in the image so a deployment can opt in without building a second image.

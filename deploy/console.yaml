@@ -37,7 +37,10 @@
 #   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
 #   $LIMES_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
 #   keeps its own emptyDir ledger, a collector must ship those ledgers to this path before
-#   the spend quota means anything. The session-count quota
+#   the spend quota means anything. (A local `setup`/`start` launch instead mounts the
+#   console's audit directory at /audit in the gateway container only — see
+#   docs/local-first.md; this manifest's Pods keep their own `/audit` volume.) The
+#   session-count quota
 #   (LIMES_MAX_SESSIONS_PER_OWNER) asks `kubectl` for each recorded Pod's phase.
 #   Retention (LIMES_RETENTION_DAYS) prunes only $LIMES_HOME/ephemeral/ workspace copies,
 #   never session records; this Deployment sets it to 0 (off).

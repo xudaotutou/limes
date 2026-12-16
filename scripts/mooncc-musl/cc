@@ -1,0 +1,12 @@
+#!/bin/sh
+# MoonBit native builds for the Alpine runtime image, dynamically linked against musl.
+# The gateway's TLS client dlopens libssl.so.3 at the first https:// request, and Alpine's
+# OpenSSL is linked against musl; a statically linked glibc gateway crashes trying to load
+# it. musl-gcc has its own sysroot without Linux UAPI headers, so add the system kernel
+# headers after the musl ones (the MoonBit runtime includes linux/fs.h, linux/version.h and
+# asm/ioctls.h).
+cc=x86_64-linux-musl-gcc
+if ! command -v "$cc" >/dev/null 2>&1; then
+  cc=musl-gcc
+fi
+exec "$cc" -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu "$@"

@@ -81,13 +81,15 @@ pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
 }
 
 ///|
-/// Whether this runtime profile is known to accept `--user`. Podman and Docker do.
-/// Kiri's flag support is unverified in this environment, so its argv omits `--user`
-/// (documented in README.md); flip this predicate when Kiri confirms the flag.
+/// Whether this runtime profile accepts `--user`. Podman and Docker do, and Kiri 0.3.3
+/// does: `kiri run --rm --user 0:0 ...` and `--user 1000:1000 ...` both run the image
+/// with that user. Kiri remains a root-equivalent runtime (its containers are not a strong
+/// security boundary); passing `--user` selects the container process's uid, it does not
+/// make Kiri trustworthy.
 pub fn profile_supports_user(profile : RuntimeProfile) -> Bool {
   match profile {
-    RuntimeProfile::Podman | RuntimeProfile::Docker => true
-    RuntimeProfile::Kiri => false
+    RuntimeProfile::Podman | RuntimeProfile::Docker | RuntimeProfile::Kiri =>
+      true
   }
 }
 
@@ -213,8 +215,57 @@ pub fn podman_env_arguments(env : Array[Env]) -> Array[String] {
 }
 
 ///|
+/// How the local launcher turns the host audit file into the gateway's /audit mount and
+/// `LIMES_AUDIT_FILE`. The parent directory is the mount unit (so the gateway can create
+/// the ledger file under a read-only root), and the container path always lives under
+/// /audit with the host basename so the console reads back exactly the file the gateway
+/// appends to. Refuses a relative path and a filesystem/drive root; the caller resolves
+/// relative host paths against its working directory and checks that the mount does not
+/// expose the console home.
+pub fn audit_mount(
+  host_audit_file : String,
+  platform : String,
+) -> Result[AuditMount, String] {
+  let raw = strip_windows_extended_prefix(host_audit_file.trim().to_owned())
+  if raw.length() == 0 {
+    return Err(
+      "\{audit_file_var} is empty. Point it at a ledger file (the default is <home>/audit/usage.jsonl) or leave it unset to use that default.",
+    )
+  }
+  if !is_absolute_path(raw, platform) {
+    return Err(
+      "\{audit_file_var} must be an absolute host path for a local launch, got \{debug_quote(raw)}; the launcher bind-mounts the ledger's directory into the gateway container at \{audit_root_in_container}.",
+    )
+  }
+  let base = path_basename(raw, platform)
+  if base.length() == 0 || base == "." || base == ".." {
+    return Err(
+      "\{audit_file_var} must name a ledger file, not a directory: \{debug_quote(raw)}. The launcher mounts the file's directory at \{audit_root_in_container} and sets \{audit_file_var}=\{audit_root_in_container}/<file>.",
+    )
+  }
+  let parent = match path_parent(raw, platform) {
+    Some(value) => value
+    None =>
+      return Err(
+        "\{audit_file_var} must name a ledger file inside a directory, got \{debug_quote(raw)}.",
+      )
+  }
+  if is_root_path(parent, platform) {
+    return Err(
+      "\{audit_file_var}=\{debug_quote(raw)} would mount the filesystem root read-write at \{audit_root_in_container} in the gateway container. Put the ledger in its own directory instead, for example $LIMES_HOME/audit/usage.jsonl (the default) or /var/lib/limes-audit/usage.jsonl.",
+    )
+  }
+  Ok(AuditMount::{
+    host_file: raw,
+    host_dir: parent,
+    container_file: audit_root_in_container + "/" + base,
+  })
+}
+
+///|
 /// The gateway container argv: hardened, in the agent's network namespace, with the
-/// shared gateway environment (the key by name only), and the gateway entrypoint.
+/// shared gateway environment (the key by name only), the audit ledger mounted read-write
+/// at /audit (gateway only; the agent never receives it), and the gateway entrypoint.
 /// It does not mount the workspace, the state volume or the human channel.
 pub fn local_gateway_arguments(
   settings : LauncherSettings,
@@ -222,6 +273,8 @@ pub fn local_gateway_arguments(
   agent : String,
   spec : SessionSpec,
   label_value : String,
+  audit : AuditMount,
+  selinux : Bool,
 ) -> Array[String] {
   let args : Array[String] = ["run", "-d", "--name", name]
   for item in hardening_arguments(settings.profile) {
@@ -231,10 +284,14 @@ pub fn local_gateway_arguments(
     args.push(item)
   }
   args.push("--network=container:\{agent}")
-  for
-    item in podman_env_arguments(
-      gateway_environment(settings, spec, EnvValue::Inherited),
-    ) {
+  args.push("-v")
+  args.push(bind_mount(audit.host_dir, audit_root_in_container, false, selinux))
+  let env = gateway_environment(settings, spec, EnvValue::Inherited)
+  env.push(Env::{
+    name: audit_file_var,
+    value: EnvValue::Literal(audit.container_file),
+  })
+  for item in podman_env_arguments(env) {
     args.push(item)
   }
   args.push("--entrypoint")

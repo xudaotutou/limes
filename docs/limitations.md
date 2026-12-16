@@ -80,9 +80,10 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   the next sweep takes it. That is deliberate — the `task` action is the managed way to keep
   work running, with a handle, a log and a deadline — but it means a model that backgrounds
   work with `&` will find it gone.
-- **`limes` is 13.0 MB of Rust** (static musl), the gateway is 2.7 MB of MoonBit (static, linking
-  OpenSSL for TLS), and each component is about 200 KB because it
-  ships MoonBit's async runtime. The host is the price of embedding wasmtime.
+- **`limes` is 13.0 MB of Rust** (static musl), the gateway is ~1.7 MB of MoonBit per artifact
+  (dynamic: musl in the image, glibc on the host; it dlopens `libssl.so.3` for TLS, and the
+  image installs `libssl3`), and each component is about 200 KB because it ships MoonBit's
+  async runtime. The host is the price of embedding wasmtime.
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long
   session would want a log-structured format.
 - **Retries are one process's, not a tree's.** A rate limit or a 5xx is retried with backoff,
@@ -174,8 +175,9 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     a server accepts a per-sandbox gVisor/Kata override is unverified. Tier 3 remains G3, and
     a deployment must not infer it from a Kubernetes runtime alone.
   - **The profiles are static templates.** `deploy/opensandbox/` was validated syntactically,
-    not run; rootless podman uid mapping (same-path host binds) and Kiri/Docker API
-    compatibility need the target-machine PoC. The OpenSandbox Compose profile shares a host
+    not run; rootless podman uid mapping (same-path host binds) and the provider's
+    Kiri/Docker API compatibility need the target-machine PoC (the separate local Kiri 0.3.3
+    console smoke did not exercise this profile). The OpenSandbox Compose profile shares a host
     root at the same absolute path and needs that path writable by uid 1000.
 
 - **A disposable workspace is the default only where the console starts the session.** `run --ephemeral` copies
@@ -231,26 +233,33 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
-- **The local-first `setup`/`start` path is new and has only offline coverage.** No Kiri,
-  Docker, Podman or `kubectl` is installed in the environment this tree is checked in, so the
-  end-to-end path — runtime detection, engine readiness, image inspect/pull (including registry
-  auth and slow pulls), launching containers/Pods, the browser opener, and a real Kiri 0.3.3 /
-  Docker 27.5.1 / Podman / Kubernetes session — has not been run here. The probes, image
-  policy, argv/labels/rollback/stop, UI discovery, key selection, config/key permissions, layout
-  refusals, token generation and browser command selection are covered by pure tests and
-  fake-runtime scripts. Run `limes-console setup`/`start` and a real session on the target
-  machine before treating the path as smoke-tested; a fake runtime proves the command shape,
-  not that the engine accepts it. `setup`/`start` configure local runtimes only; Kubernetes
-  remains the environment-driven `serve` path.
-- **Kiri is root-equivalent, and the Kiri profile rests on assumptions.** Kiri wraps a runtime
-  with root-level authority on the host, so a Kiri "container" is not a strong security
-  boundary: agents launched through Kiri are treated as downweighted, not trusted. Its profile
-  assumes the CLI is Docker-compatible (`kiri version`, `kiri info` with an `engine status`
-  fallback, `kiri image inspect`, `kiri pull`, `kiri run -d`); none of that has been run against
-  a real Kiri here. `--user` is deliberately omitted because Kiri's flag support is unverified,
-  and Kiri gets no `--userns=keep-id`; its hardening uses `no-new-privileges:true`. Revisit the
-  predicates in `console/launcher/argv.mbt` when a target machine confirms the flags. Real
-  Kiri/Docker/Podman/Kubernetes smoke is the remaining gate.
+- **Real-runtime verification is Kiri-only, and one provider was a local HTTP mock.** On an
+  AlmaLinux 9.9 host, Kiri 0.3.3 was installed and active, a fresh `limes:dev` was built from
+  the current source, and the real control plane ran: the non-root `orbitprobe` (uid 1000)
+  `setup`/`start` flow with Kiri, with an HTTP mock provider at `10.99.0.2:18080` (the
+  address the Kiri container reached), a session reaching `done` with
+  meta/transcript/events, console audit rows, the gateway's hash-chained
+  `home/audit/usage.jsonl`, and DELETE cleanup; the root console flow with the
+  default `1000:1000` user (1000:1000 session and ephemeral directories, hash-chained audit
+  ledger) and with `LIMES_LAUNCHER_USER=0:0`. The image's gateway was exercised over HTTPS
+  too (host glibc artifact to `example.com`; Alpine image smoke 10/10; Kiri image smoke).
+  Still unverified: a real model provider over HTTPS (no key was available; the provider was
+  a local HTTP mock), real Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s
+  deployment channel, a desktop browser opener, Windows, and installers/signed binaries. The
+  probes, image policy, argv/labels/rollback/stop, UI discovery, key selection, config/key
+  permissions, layout refusals, token generation and browser command selection are also
+  covered by pure tests and fake-runtime scripts; a fake runtime proves the command shape,
+  not that a new engine version accepts it. `setup`/`start` configure local runtimes only;
+  Kubernetes remains the environment-driven `serve` path.
+- **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a
+  runtime with root-level authority on the host, so a Kiri "container" is not a strong
+  security boundary: agents launched through Kiri are treated as downweighted, not trusted.
+  Kiri 0.3.3 on AlmaLinux 9.9 was exercised with `kiri version`, `kiri info`/`engine status`,
+  `kiri image inspect` and `kiri run -d --user <spec>` (`1000:1000` and `0:0` both run the
+  agent as that uid); the profile is still Docker-shaped and Kiri gets no `--userns=keep-id`.
+  `--user` chooses the process uid inside the container; it does not isolate the container
+  from a root-equivalent runtime, so the downweighting rule stands. Real Docker/Podman/kubectl
+  smoke and the Kiri k3s channel remain unverified.
 - **Windows native console and `.cmd`/`.bat` runtime handling are untested.** The Windows
   branches are implemented from the plan: `%USERPROFILE%` and `%APPDATA%` path resolution,
   drive-letter and case-insensitive containment rules, `cmd.exe /C start` browser opening,
@@ -264,17 +273,24 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Kiri launch the agent as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds
   `--userns=keep-id`. The home (`/state`), session state directory and `/human` are host bind
   mounts, so the console's host uid, the container's user and the mounted files' ownership must
-  agree. `setup` reads the key on the host, and the key never enters the home; only the
+  agree. A root-run console on Linux chowns `sessions/<id>` and `ephemeral/<id>` to
+  `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to the
+  shipped image user `1000:1000`; a non-root console does nothing, so a non-1000 host uid must
+  match the container user or use a matching mapping. A failed chown fails the start. A custom
+  image whose gateway user is not `1000:1000` needs its audit directory ownership adjusted out
+  of band. `setup` reads the key on the host, and the key never enters the home; only the
   gateway gets it (local launches by environment variable from the console's child environment;
   K8s by Secret reference, or inlined into the Pod spec when `LIMES_PROVIDER_KEY_FILE` is
-  used). None of the uid mappings, nor a non-1000 host user with keep-id, has been run against
-  a real runtime here; a mismatch shows up as permission errors on the session record or human
-  inbox.
+  used). The AlmaLinux 9 Kiri runs used host user 1000 (non-root `orbitprobe`, and root with
+  the default `1000:1000` and with `0:0`); rootless Podman `keep-id`, a non-1000 host user and
+  Docker/Podman remain unverified. A mismatch shows up as permission errors on the session
+  record or human inbox.
 - **The 39-case contract harness runs against golden transcripts, not a live oracle, and is
   not a proof.** The Rust console is no longer in the tree; the harness compares the MoonBit
-  binary with the committed golden store in `console/tests/golden/` — 38 transcripts captured
-  before it was removed plus `startup/startup_fail_closed` regenerated from the candidate
-  after the single-operator change (`just moon-console-golden` /
+  binary with the committed golden store in `console/tests/golden/` — 35 transcripts captured
+  before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
+  after the single-operator change and the three `local_create*` launcher cases after the
+  local-audit/Kiri `--user` change) (`just moon-console-golden` /
   `console/tests/run.sh --golden`). The oracle modes (`--oracle-bin`, `--oracle-only`,
   `--write-golden`) remain for intentional contract changes when a Rust console binary is
   supplied externally. Runtime-protocol differences are advisory
@@ -284,7 +300,8 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   run it and the loopback smoke, but it is not part of `just check`. The source gate
   `scripts/check-console-security.sh` is static, and the loopback smoke covers startup,
   auth-before-404, static/traversal, the body limit and SIGTERM; none of these replaces a real
-  runtime or cluster smoke.
+  runtime or cluster smoke. The separate AlmaLinux 9 Kiri run above is one real-runtime data
+  point; it does not cover Docker, Podman, Kubernetes or the Kiri k3s channel.
 - **The session layout has two first-party readers.** Rust `limes-session` serves the terminal
   door and `limes watch`; MoonBit `console/session` serves the console.
   `crates/host/src/sessions.rs` is the host's writer-side parser for the lock, `meta.json` and
@@ -346,6 +363,29 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   not enforce NetworkPolicy, it has no scheduler and no RuntimeClass, and Swarm gives no Pod,
   no NetworkPolicy and no RuntimeClass for more engineering than Compose. Multi-host is K3s.
   A deployment that needs either reopens the question with its constraints.
+- **The gateway's TLS is not self-contained, so its binary must match the target.** On Linux
+  the MoonBit runtime's TLS client calls `dlopen("libssl.so.3")` at the first `https://`
+  request; a statically linked glibc gateway could only load an OpenSSL built against the
+  same glibc, and a mismatch crashed in the loader before any error (SIGFPE on AlmaLinux 9
+  with a Debian 12 build; SIGSEGV in the Alpine image with musl OpenSSL). The build is now
+  two dynamically linked artifacts — glibc for host/tests, musl for the Alpine image (which
+  installs `libssl3`) — and `gateway/tests/tls_smoke.sh` covers the TLS leg offline. The
+  remaining constraints: the host artifact must be built on a glibc no newer than the
+  target's, the musl artifact only runs in the musl image, and the gateway is no longer one
+  static binary. [gateway/README.md](../gateway/README.md) has the root cause and per-target
+  guidance. Host HTTPS to a real endpoint (`example.com`, expect 405) and the Alpine/Kiri
+  image smokes were verified on AlmaLinux 9; a real model provider was not.
+- **Locally launched sessions share one ledger file by default.** The local console mounts its
+  one audit file's directory at `/audit` into each session's gateway, so every local launch
+  appends to `<home>/audit/usage.jsonl` (or the configured `LIMES_AUDIT_FILE`). The gateway's
+  chain head is process-local and assumes one writer per ledger file: concurrent local
+  sessions from one console can interleave and fork the chain. The Kiri smoke was a single
+  session; until a per-session local ledger (or a writer lock) exists, serialize local
+  launches or use separate consoles/homes when each chain must verify independently. The
+  audit-directory guard allows only `<home>/audit` (and its subdirectories) or a directory
+  outside `LIMES_HOME`; the home itself, its ancestors and every other in-home location
+  (`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused, so a custom
+  `LIMES_AUDIT_FILE` cannot mount session records or other console state into the gateway.
 - **The gateway is a loopback HTTP server, and it does not authenticate the caller.** It
   shares the agent's network namespace, and that namespace includes the model's commands, so
   a command can `POST 127.0.0.1:18990/v1/chat/completions` directly: the call is forwarded,

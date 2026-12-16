@@ -95,7 +95,7 @@ fn preflight_error(
   probe : @launcher.ProbeResult,
 ) -> String {
   let runtime = config.runtime.as_str()
-  "runtime preflight failed for the configured \{runtime} runtime (command \{@core.debug_quote(config.command)}, image \{@core.debug_quote(config.image)}): \{probe.message}\n\nlimes-console start does not fall back to another runtime and does not pull images. Start the runtime and its engine, build the image with `just image` (or pull it with `\{runtime} pull \{config.image}`), or rerun `limes-console setup` to choose another runtime."
+  "runtime preflight failed for the configured \{runtime} runtime (command \{@core.debug_quote(config.command)}, image \{@core.debug_quote(config.image)}): \{compact_probe_message(probe)}\n\nlimes-console start does not fall back to another runtime and does not pull images. Start the runtime and its engine, build the image with `just image` (or pull it with `\{runtime} pull \{config.image}`), or rerun `limes-console setup` to choose another runtime."
 }
 
 ///|

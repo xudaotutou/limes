@@ -43,6 +43,48 @@ fn empty_start_prepared() -> StartPrepared {
 
 ///|
 #cfg(not(platform="windows"))
+fn fake_kiri_version_output() -> String {
+  // The real 'kiri version' output on alma9 (Kiri 0.3.3): a Docker-style Client/Server
+  // report whose trailing 'Kiri:' block carries Kiri's own version.
+  (
+    #|    printf '%s\n' \
+    #|      'Client:' \
+    #|      ' Version:           29.9.2' \
+    #|      ' API version:       1.47 (downgraded from 1.56)' \
+    #|      ' Go version:        go1.26.10' \
+    #|      ' Git commit:        a82e528' \
+    #|      ' Built:             Tue Oct 20 18:44:02 2026' \
+    #|      ' OS/Arch:           linux/amd64' \
+    #|      ' Context:           default' \
+    #|      '' \
+    #|      'Server: Kiri' \
+    #|      ' Engine:' \
+    #|      '  Version:          27.5.1' \
+    #|      '  API version:      1.47 (minimum version 1.24)' \
+    #|      '  Go version:       n/a (Rust)' \
+    #|      '  Git commit:       ' \
+    #|      '  Built:            ' \
+    #|      '  OS/Arch:          linux/amd64' \
+    #|      '  Experimental:     ' \
+    #|      ' Kiri:' \
+    #|      '  Version:          0.3.3'
+  ) +
+  "\n"
+}
+
+///|
+#cfg(not(platform="windows"))
+fn fake_version_output(name : String) -> String {
+  if name == "kiri" {
+    fake_kiri_version_output()
+  } else {
+    // podman/docker stay single-line; setup must keep showing them as before.
+    "    printf '%s\\n' '9.9.9'\n"
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
 fn fake_script(root : String, name : String) -> String {
   let state = @launcher.join_path(root, "state-" + name)
   let log = @launcher.join_path(root, name + ".log")
@@ -57,7 +99,7 @@ fn fake_script(root : String, name : String) -> String {
   "case \"$1\" in\n" +
   "  version)\n" +
   "    if [ -f \"$state/version-fails\" ]; then echo 'not installed' >&2; exit 1; fi\n" +
-  "    echo '9.9.9'\n" +
+  fake_version_output(name) +
   "    exit 0 ;;\n" +
   "  info)\n" +
   "    if [ -f \"$state/not-ready\" ]; then echo 'engine is not running' >&2; exit 1; fi\n" +

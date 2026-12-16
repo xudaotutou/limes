@@ -100,9 +100,15 @@
             "podman": [
               {
                 "args": [
+                  "image",
                   "inspect",
-                  "--format",
-                  "{{.State.Running}}",
+                  "limes:test"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
                   "limes-<SESSION_ID>"
                 ],
                 "key_in_env": false
@@ -110,8 +116,6 @@
               {
                 "args": [
                   "inspect",
-                  "--format",
-                  "{{.State.Running}}",
                   "limes-<SESSION_ID>"
                 ],
                 "key_in_env": false
@@ -119,8 +123,6 @@
               {
                 "args": [
                   "inspect",
-                  "--format",
-                  "{{.State.Running}}",
                   "limes-<SESSION_ID>"
                 ],
                 "key_in_env": false
@@ -128,9 +130,21 @@
               {
                 "args": [
                   "inspect",
-                  "--format",
-                  "{{.State.Running}}",
                   "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-<SESSION_ID>"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-<SESSION_ID>-gateway"
                 ],
                 "key_in_env": false
               },
@@ -140,6 +154,8 @@
                   "-d",
                   "--name",
                   "limes-<SESSION_ID>",
+                  "--user",
+                  "1000:1000",
                   "--userns=keep-id",
                   "--cap-drop=ALL",
                   "--security-opt",
@@ -150,6 +166,12 @@
                   "--read-only",
                   "--tmpfs",
                   "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=<SESSION_ID>",
+                  "--label",
+                  "limes/managed-by=console",
                   "-v",
                   "<HOME>/workspaces/<SESSION_ID>:/work:ro,z",
                   "-v",
@@ -196,13 +218,23 @@
                   "--read-only",
                   "--tmpfs",
                   "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=<SESSION_ID>",
+                  "--label",
+                  "limes/managed-by=console",
                   "--network=container:limes-<SESSION_ID>",
+                  "-v",
+                  "<HOME>/audit:/audit:z",
                   "-e",
                   "LIMES_API_KEY",
                   "-e",
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
                   "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
                   "/usr/local/bin/limes-llm-gateway",
                   "limes:test"
@@ -221,9 +253,15 @@
         "podman": [
           {
             "args": [
+              "image",
               "inspect",
-              "--format",
-              "{{.State.Running}}",
+              "limes:test"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
               "limes-<SESSION_ID>"
             ],
             "key_in_env": false
@@ -231,8 +269,6 @@
           {
             "args": [
               "inspect",
-              "--format",
-              "{{.State.Running}}",
               "limes-<SESSION_ID>"
             ],
             "key_in_env": false
@@ -240,8 +276,6 @@
           {
             "args": [
               "inspect",
-              "--format",
-              "{{.State.Running}}",
               "limes-<SESSION_ID>"
             ],
             "key_in_env": false
@@ -249,9 +283,21 @@
           {
             "args": [
               "inspect",
-              "--format",
-              "{{.State.Running}}",
               "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-<SESSION_ID>"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-<SESSION_ID>-gateway"
             ],
             "key_in_env": false
           },
@@ -261,6 +307,8 @@
               "-d",
               "--name",
               "limes-<SESSION_ID>",
+              "--user",
+              "1000:1000",
               "--userns=keep-id",
               "--cap-drop=ALL",
               "--security-opt",
@@ -271,6 +319,12 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=<SESSION_ID>",
+              "--label",
+              "limes/managed-by=console",
               "-v",
               "<HOME>/workspaces/<SESSION_ID>:/work:ro,z",
               "-v",
@@ -317,13 +371,23 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=<SESSION_ID>",
+              "--label",
+              "limes/managed-by=console",
               "--network=container:limes-<SESSION_ID>",
+              "-v",
+              "<HOME>/audit:/audit:z",
               "-e",
               "LIMES_API_KEY",
               "-e",
               "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
               "-e",
               "LIMES_LEDGER_OWNER=operator",
+              "-e",
+              "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
               "limes:test"
@@ -373,6 +437,7 @@
       "sessions/<SESSION_ID>/owner": "operator\n"
     },
     "tree": [
+      "audit/",
       "console-audit.jsonl",
       "ephemeral/",
       "ephemeral/<SESSION_ID>/",

@@ -3,7 +3,7 @@
 The Limes control plane, written in MoonBit on
 [MoonBack 0.9.0](https://github.com/moonbitlang/moonback) and `moonbitlang/x`. It replaced
 the earlier Rust console, which was kept as the behaviour oracle during the port and has
-since been removed. The Rust host, `crates/session` and the gateway are unchanged.
+since been removed. The Rust host, `crates/session` and the gateway remain in the tree; the gateway is still its own MoonBit module (now built as two dynamic artifacts — see [gateway/README.md](../gateway/README.md)).
 
 The operator guide is [docs/local-first.md](../docs/local-first.md): build, `limes-console
 setup` / `start` / `serve`, every flag, config/key locations, runtime notes, troubleshooting
@@ -13,9 +13,11 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 
 Feature-complete: the API, the local-first `setup`/`start` CLI and the golden black-box
 contract are implemented, and `just console*` / the console Containerfiles build this module.
-The 39-case contract runs against a checked-in golden store: 38 transcripts captured from the
-Rust console before it was removed, plus `startup/startup_fail_closed` regenerated from the
-MoonBit candidate after the single-operator change. Nothing here depends on that console.
+The 39-case contract runs against a checked-in golden store: 35 transcripts captured from the
+Rust console before it was removed, plus four regenerated from the MoonBit candidate —
+`startup/startup_fail_closed` after the single-operator change and the three `local_create*`
+launcher cases after the local usage-ledger/Kiri `--user` change. Nothing here depends on that
+console.
 
 | package | owns | state |
 |---|---|---|
@@ -31,11 +33,11 @@ Contract state measured on 2026-12-16: **39/39 golden harness cases pass**
 differences: the MoonBit launcher performs the new preflight — inspect both names before
 running, image inspect/pull — which is recorded as runtime protocol and is advisory rather
 than a semantic difference; API, filesystem and semantic checks are strict. The golden store
-holds 38 normalised transcripts captured from the Rust oracle before it was removed plus one
-(`startup/startup_fail_closed`) regenerated from the MoonBit candidate after the
-single-operator change; the suite runs in candidate-only golden mode. Package tests: core 65,
-session 40, launcher 47, server 23, src 46; `just moon-test` runs them (with the rest of the
-workspace), or `just console-test` for the console packages only.
+holds 35 normalised transcripts captured from the Rust oracle before it was removed plus four
+regenerated from the MoonBit candidate (the single-operator and local-audit/Kiri changes); the
+suite runs in candidate-only golden mode. Package tests: core 48, session 40, launcher 59,
+server 23, src 48; `just moon-test` runs them (with the rest of the workspace), or `just
+console-test` for the console packages only.
 
 ## Build and test
 
@@ -76,12 +78,28 @@ contract changes when a Rust console binary is supplied externally. See
   The config dir and `provider.key` must be outside the console home
   (`$LIMES_HOME`, default `~/.limes`), and the home must not sit under the config dir; a
   same-directory, inside-home, key-inside-home or home-inside-config layout is refused.
+  Setup's summary compacts Kiri's multi-line `kiri version` report to Kiri's own version
+  (`kiri 0.3.3`); probe errors use the same compact text. Docker and Podman summaries are
+  unchanged.
 - `limes-console start` reads `config.json`, re-checks the layout and key, preflights the
   configured runtime and image (no fallback, no pull), generates a fresh 32-byte token
   (64 lower-case hex, printed once, never saved, never in the URL/argv/audit), prints the
   home and URL, opens the base URL in a browser (unless `--no-open` / `LIMES_NO_BROWSER=1`),
   and serves. It sets the serving environment from the config; other `LIMES_*` settings still
-  apply.
+  apply. A local session launch also prepares the usage ledger: it resolves `LIMES_AUDIT_FILE` or
+  `<home>/audit/usage.jsonl`, creates the host directory, mounts it read-write at `/audit` in
+  the **gateway container only** and passes the gateway `LIMES_AUDIT_FILE=/audit/<basename>`
+  (the agent gets neither). A custom path keeps its basename under `/audit`, is resolved
+  against the console's working directory when relative, and is refused when empty, a
+  directory/trailing slash, or the filesystem root. Inside `LIMES_HOME` only `<home>/audit`
+  and its subdirectories are allowed; the home itself, its ancestors and every other in-home
+  location (`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused, while
+  a directory outside the home is allowed. On Linux, a root-run console chowns
+  `sessions/<id>` and `ephemeral/<id>` to
+  `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to the
+  shipped image's default user `1000:1000`; a non-root console does nothing and a failed
+  chown fails the start. `LIMES_LAUNCHER_USER=0:0` runs the agent as root. K8s keeps its own
+  `/audit` volume.
 - `limes-console serve` (and the default with no command) is the environment-driven mode the
   containers and Kubernetes use: `LIMES_CONSOLE_TOKEN` is required;
   `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the operator; and the
@@ -141,9 +159,9 @@ command contract is the help text in `console/src/cli.mbt`.
   the console token once, never persists it, and opens the base URL (never a token URL);
   `serve` stays the env-driven container/K8s mode. Kubernetes is not configured by
   `setup`/`start`.
-- **Runtime profiles**: Kiri is primary, Docker the fallback, Podman supported; Kiri is
-  root-equivalent and its profile omits `--user` until that flag is verified, so Kiri-launched
-  agents are treated as downweighted.
+- **Runtime profiles**: Kiri is primary, Docker the fallback, Podman supported; all three pass
+  `--user <LIMES_LAUNCHER_USER>` (default `1000:1000`; verified on Kiri 0.3.3 with `1000:1000`
+  and `0:0`). Kiri remains root-equivalent, so Kiri-launched agents are treated as downweighted.
 
 ## MoonBack findings (0.9.0)
 
@@ -183,23 +201,32 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
 
 ## Known gaps / limits
 
-- **No real Kiri, Docker, Podman or kubectl ran in this environment.** Runtime probes, image
-  inspect/pull, argv, labels, rollback, stop and UI discovery are covered by pure tests and
-  fake-runtime scripts; real Kiri 0.3.3 / Docker 27.5.1 / Podman / Kubernetes smoke must run
-  on the target machine. Kiri's CLI is assumed Docker-compatible, and its `--user` support is
-  unverified (the profile omits it). Kiri is root-equivalent.
-- **`setup`/`start` are new and only offline-tested.** Parsing, path containment, key
+- **Real-runtime coverage is Kiri-only so far.** A real AlmaLinux 9.9 host with Kiri 0.3.3
+  ran the non-root `setup`/`start` flow end to end (fresh `limes:dev`, a local HTTP mock
+  provider, status `done`, meta/transcript/events, console audit and DELETE cleanup), the
+  root console flow (default `1000:1000` ownership with a hash-chained
+  `home/audit/usage.jsonl`, plus `LIMES_LAUNCHER_USER=0:0`), and the image's HTTPS gateway
+  smoke. Not run: a real provider model over HTTPS (no key; a local HTTP mock was used), a
+  desktop browser, real Docker/Podman/kubectl runtimes, or the Kiri k3s channel. Those,
+  Windows native, and installers/signed binaries remain unverified; see
+  [docs/limitations.md](../docs/limitations.md).
+- **Root-console ownership is Linux-only and assumes the image user.** A root-run console
+  chowns the writable directories as described above; a custom image whose gateway user is
+  not `1000:1000` needs its audit ownership adjusted out of band. A non-root console never
+  chowns, so its uid (or Podman's `keep-id` mapping) must match what the container writes as.
+- **`setup`/`start` browser opening is untested on a desktop.** Path containment, key
   selection, config/key permissions, token generation and browser command selection have
-  tests; an end-to-end run against a real runtime and a desktop browser has not been done here.
-  K8s stays the env-driven `serve` path.
+  tests; the non-root AlmaLinux 9 run used `--no-open`. K8s stays the env-driven `serve` path.
 - **Windows native and `.cmd`/`.bat` handling are implemented but not exercised** on this
   Linux host. The Windows path, `%APPDATA%`/`%USERPROFILE%`, browser and console-control
   branches are tested purely where possible; POSIX `0600`/`0700` modes are not enforced by
   the Windows branch.
 - **Provider-key/user mapping on rootless Podman (`keep-id`) and non-1000 hosts is not
-  proven.** Docker/Kiri run the agent as `LIMES_LAUNCHER_USER` (default `1000:1000`);
-  Podman adds `--userns=keep-id`. The home, session state and human mounts must agree with
-  the mapped uid.
+  proven.** Kiri/Docker run the agent as `LIMES_LAUNCHER_USER` (default `1000:1000`);
+  Podman adds `--userns=keep-id`. A root-run console on Linux chowns the session, ephemeral
+  and audit directories as described above; a non-root console does not, so the home, session
+  state and human mounts must agree with the mapped uid. The AlmaLinux 9 Kiri runs used host
+  user 1000; a non-1000 host user and real Docker/Podman remain unverified.
 - **The black-box contract harness runs in golden mode.** 39 cases with fake runtimes compare
   the MoonBit binary against `console/tests/golden/`; CI and release run it alongside the
   loopback smoke, but neither is in `just check`. Runtime-protocol differences are advisory

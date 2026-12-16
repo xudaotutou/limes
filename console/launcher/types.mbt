@@ -116,6 +116,12 @@ pub let default_memory_limit : String = "2Gi"
 pub let default_user : String = "1000:1000"
 
 ///|
+/// The user the shipped image runs as. The gateway sidecar keeps the image user (the
+/// launcher never passes `--user` to it), so a root-run console gives the audit directory
+/// to this uid:gid. The shipped `limes:dev` image runs as uid/gid 1000.
+pub let gateway_default_user : String = "1000:1000"
+
+///|
 pub let container_prefix : String = "limes-"
 
 ///|
@@ -153,6 +159,18 @@ pub let key_secret_field : String = "provider-key"
 
 ///|
 pub let state_root_in_container : String = "/state"
+
+///|
+/// The gateway's usage ledger variable. The console reads the same file for the spend
+/// quota; the local launcher mounts the host ledger directory at /audit in the gateway
+/// container only and passes this variable consistently.
+pub let audit_file_var : String = "LIMES_AUDIT_FILE"
+
+///|
+/// Where the gateway container sees the audit ledger directory. K8s already mounts the
+/// audit volume here; the local launcher gives only the gateway container an rw bind mount
+/// at this path.
+pub let audit_root_in_container : String = "/audit"
 
 ///|
 pub let workdir_in_container : String = "/work"
@@ -840,6 +858,19 @@ pub(all) enum EnvValue {
 pub(all) struct Env {
   name : String
   value : EnvValue
+}
+
+///|
+/// The host audit directory the local gateway container mounts at /audit and the
+/// `LIMES_AUDIT_FILE` path it sees there. `host_file` is the host file the console reads
+/// (the default is `<home>/audit/usage.jsonl`); `container_file` is `/audit/<basename>`.
+/// The mount is always a directory, so the gateway can create the ledger file even with a
+/// read-only root filesystem.
+#derive(Eq, Debug)
+pub(all) struct AuditMount {
+  host_file : String
+  host_dir : String
+  container_file : String
 }
 
 ///|

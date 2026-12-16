@@ -350,8 +350,16 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     "agent no provider base",
   )
 
+  let audit = match audit_mount("/srv/home/audit/usage.jsonl", "linux") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(audit.host_dir, "/srv/home/audit")
+  @debug.assert_eq(audit.host_file, "/srv/home/audit/usage.jsonl")
+  @debug.assert_eq(audit.container_file, "/audit/usage.jsonl")
   let gateway = local_gateway_arguments(
     settings, "limes-1a2b3c-abcdef-gateway", "limes-1a2b3c-abcdef", spec, "1a2b3c-abcdef",
+    audit, true,
   )
   check(
     array_has(gateway, "--network=container:limes-1a2b3c-abcdef"),
@@ -377,6 +385,24 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     array_has(gateway, "LIMES_LEDGER_OWNER=alice"),
     "gateway gets the owner",
   )
+  // The audit ledger is mounted rw at /audit in the gateway only, and the gateway's
+  // LIMES_AUDIT_FILE names the file under /audit that the console reads on the host.
+  check(
+    array_has(gateway, "/srv/home/audit:/audit:z"),
+    "gateway mounts the audit directory rw with SELinux labelling",
+  )
+  check(
+    array_has(gateway, "LIMES_AUDIT_FILE=/audit/usage.jsonl"),
+    "gateway ledger path matches the console audit file",
+  )
+  check(
+    !contains(agent.join(" "), "/audit"),
+    "agent never mounts the audit directory",
+  )
+  check(
+    !contains(agent.join(" "), "LIMES_AUDIT_FILE"),
+    "agent never sees the audit ledger variable",
+  )
   @debug.assert_eq(gateway[gateway.length() - 3], "--entrypoint")
   @debug.assert_eq(gateway[gateway.length() - 2], gateway_entrypoint)
   @debug.assert_eq(gateway[gateway.length() - 1], "limes:test")
@@ -385,7 +411,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
 }
 
 ///|
-test "argv: docker and kiri profiles differ in user namespace, security option and user" {
+test "argv: docker and kiri profiles differ in user namespace and security option, both take --user" {
   for profile in [RuntimeProfile::Docker, RuntimeProfile::Kiri] {
     let settings = LauncherSettings::new()
     settings.profile = profile
@@ -404,18 +430,215 @@ test "argv: docker and kiri profiles differ in user namespace, security option a
       "docker/kiri colon security option",
     )
     check(!array_has(agent, "no-new-privileges"), "bare option is podman-only")
-    if profile is RuntimeProfile::Docker {
-      check(array_has(agent, "--user"), "docker gets --user")
-    } else {
-      check(
-        !array_has(agent, "--user"),
-        "kiri omits --user (unverified flag support)",
-      )
-    }
+    check(array_has(agent, "--user"), "\{profile.as_str()} gets --user")
+    check(array_has(agent, "1000:1000"), "the default user spec")
   }
   @debug.assert_eq(profile_supports_user(RuntimeProfile::Podman), true)
   @debug.assert_eq(profile_supports_user(RuntimeProfile::Docker), true)
-  @debug.assert_eq(profile_supports_user(RuntimeProfile::Kiri), false)
+  @debug.assert_eq(profile_supports_user(RuntimeProfile::Kiri), true)
+}
+
+///|
+test "argv: kiri --user takes LIMES_LAUNCHER_USER, including 0:0 for a root image" {
+  for user in ["1000:1000", "0:0"] {
+    let settings = LauncherSettings::new()
+    settings.profile = RuntimeProfile::Kiri
+    settings.image = "limes:test"
+    settings.user = user
+    let agent = local_agent_arguments(
+      settings,
+      "sess",
+      "/w",
+      "/h",
+      "/h/sessions/sess",
+      "/h/human/sess",
+      "/h/ephemeral/sess",
+      SessionSpec::new("task"),
+      "limes-sess",
+      "sess",
+      false,
+    )
+    let mut value = None
+    for i in 1..<agent.length() {
+      if agent[i - 1] == "--user" {
+        value = Some(agent[i])
+      }
+    }
+    @debug.assert_eq(value, Some(user))
+    // The gateway still keeps the image user; only the agent gets --user.
+    let audit = match audit_mount("/srv/home/audit/usage.jsonl", "linux") {
+      Ok(mount) => mount
+      Err(error) => fail(error)
+    }
+    let gateway = local_gateway_arguments(
+      settings,
+      "limes-sess-gateway",
+      "limes-sess",
+      SessionSpec::new("task"),
+      "sess",
+      audit,
+      false,
+    )
+    check(!array_has(gateway, "--user"), "gateway keeps the image user")
+  }
+}
+
+///|
+test "argv: audit ledger mount maps default and custom host paths, gateway-only" {
+  // Default ledger: parent directory mounted at /audit, container path /audit/usage.jsonl.
+  let default = match audit_mount("/srv/home/audit/usage.jsonl", "linux") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(default.host_dir, "/srv/home/audit")
+  @debug.assert_eq(default.host_file, "/srv/home/audit/usage.jsonl")
+  @debug.assert_eq(default.container_file, "/audit/usage.jsonl")
+  // A custom LIMES_AUDIT_FILE keeps its basename under /audit and mounts its directory.
+  let custom = match audit_mount("/var/lib/limes-ledger/spend.jsonl", "linux") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(custom.host_dir, "/var/lib/limes-ledger")
+  @debug.assert_eq(custom.container_file, "/audit/spend.jsonl")
+  let custom_nested = match
+    audit_mount("/var/lib/limes/audit/custom.jsonl", "linux") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(custom_nested.host_dir, "/var/lib/limes/audit")
+  @debug.assert_eq(custom_nested.container_file, "/audit/custom.jsonl")
+  // Absolute paths on Windows keep the drive prefix in the mount source.
+  let windows = match audit_mount("C:\\limes\\audit\\usage.jsonl", "windows") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(windows.host_dir, "C:\\limes\\audit")
+  @debug.assert_eq(windows.container_file, "/audit/usage.jsonl")
+  // Refusals: relative, directory, filesystem root, dot components.
+  for
+    bad in [
+      "relative/usage.jsonl", "/srv/audit/", "/", "/usage.jsonl", "/srv/..",
+    ] {
+    match audit_mount(bad, "linux") {
+      Ok(_) => fail("audit_mount must refuse \{bad}")
+      Err(error) => check(error.length() > 0, "refusal explains itself")
+    }
+  }
+  // Gateway-only: the agent argv carries neither the mount nor LIMES_AUDIT_FILE.
+  let settings = LauncherSettings::new()
+  settings.image = "limes:test"
+  let spec = SessionSpec::new("task")
+  let agent = local_agent_arguments(
+    settings, "sess", "/w", "/h", "/h/sessions/sess", "/h/human/sess", "/h/ephemeral/sess",
+    spec, "limes-sess", "sess", false,
+  )
+  let gateway = local_gateway_arguments(
+    settings, "limes-sess-gateway", "limes-sess", spec, "sess", custom, false,
+  )
+  check(
+    array_has(gateway, "/var/lib/limes-ledger:/audit"),
+    "custom audit dir mounted rw at /audit",
+  )
+  check(
+    array_has(gateway, "LIMES_AUDIT_FILE=/audit/spend.jsonl"),
+    "gateway uses the custom ledger basename",
+  )
+  check(
+    !array_has(agent, "/var/lib/limes-ledger:/audit"),
+    "agent no audit mount",
+  )
+  check(!contains(agent.join(" "), "LIMES_AUDIT_FILE"), "agent no audit path")
+}
+
+///|
+test "paths and ownership: audit resolution, ancestor guard and root owner specs" {
+  @debug.assert_eq(
+    resolve_local_audit_file("/srv/home", None),
+    "/srv/home/audit/usage.jsonl",
+  )
+  @debug.assert_eq(
+    resolve_local_audit_file("/srv/home", Some("  ")),
+    "/srv/home/audit/usage.jsonl",
+  )
+  @debug.assert_eq(
+    resolve_local_audit_file("/srv/home", Some(" /var/ledger/usage.jsonl ")),
+    "/var/ledger/usage.jsonl",
+  )
+  match
+    resolve_local_audit_path("/var/ledger/usage.jsonl", Some("/cwd"), "linux") {
+    Ok(value) => @debug.assert_eq(value, "/var/ledger/usage.jsonl")
+    Err(error) => fail(error)
+  }
+  match resolve_local_audit_path("ledger/usage.jsonl", Some("/cwd"), "linux") {
+    Ok(value) => @debug.assert_eq(value, "/cwd/ledger/usage.jsonl")
+    Err(error) => fail(error)
+  }
+  check(
+    resolve_local_audit_path("ledger/usage.jsonl", None, "linux") is Err(_),
+    "relative audit path needs a working directory",
+  )
+  check(
+    resolve_local_audit_path("   ", Some("/cwd"), "linux") is Err(_),
+    "empty audit path is refused",
+  )
+  // An audit directory equal to or above the console home would expose the home to the
+  // gateway when mounted read-write at /audit.
+  @debug.assert_eq(
+    path_is_same_or_ancestor("/srv/home", "/srv/home", "linux"),
+    true,
+  )
+  @debug.assert_eq(path_is_same_or_ancestor("/srv", "/srv/home", "linux"), true)
+  @debug.assert_eq(path_is_same_or_ancestor("/", "/srv/home", "linux"), true)
+  @debug.assert_eq(
+    path_is_same_or_ancestor("/srv/home/audit", "/srv/home", "linux"),
+    false,
+  )
+  @debug.assert_eq(
+    path_is_same_or_ancestor("/srv/home", "/srv/home2", "linux"),
+    false,
+  )
+  // Root-run consoles hand the agent dirs to LIMES_LAUNCHER_USER and the audit dir to
+  // the image's default user (the gateway keeps the image user).
+  @debug.assert_eq(root_ownership("1000:1000"), Ok(("1000:1000", "1000:1000")))
+  @debug.assert_eq(root_ownership("0:0"), Ok(("0:0", "1000:1000")))
+  @debug.assert_eq(root_ownership("2000:2000"), Ok(("2000:2000", "1000:1000")))
+  check(
+    root_ownership("--reference=/etc/passwd") is Err(_),
+    "an option-looking user spec is refused",
+  )
+  check(root_ownership("  ") is Err(_), "a blank user spec is refused")
+}
+
+///|
+test "paths: audit directory policy allows only <home>/audit or paths outside home" {
+  // Allowed: <home>/audit and any subdirectory of it, or a directory outside the home.
+  for
+    allowed in [
+      "/srv/home/audit", "/srv/home/audit/sub", "/srv/home/audit/a/b", "/var/lib/limes-audit",
+      "/srv/home2",
+    ] {
+    @debug.assert_eq(audit_dir_allowed(allowed, "/srv/home", "linux"), true)
+  }
+  // Refused: the home itself, its ancestors, and every other subdirectory inside it
+  // (mounting sessions/ephemeral/human/workspaces rw would expose console state).
+  for
+    refused in [
+      "/srv/home", "/srv", "/", "/srv/home/sessions", "/srv/home/sessions/abc", "/srv/home/ephemeral",
+      "/srv/home/human", "/srv/home/workspaces", "/srv/home/audit2",
+    ] {
+    @debug.assert_eq(audit_dir_allowed(refused, "/srv/home", "linux"), false)
+  }
+  // The rule is case-insensitive on Windows drive paths.
+  @debug.assert_eq(
+    audit_dir_allowed(
+      "C:\\Limes\\home\\audit\\sub", "C:\\Limes\\home", "windows",
+    ),
+    true,
+  )
+  @debug.assert_eq(
+    audit_dir_allowed("C:\\Limes\\home\\sessions", "C:\\Limes\\home", "windows"),
+    false,
+  )
 }
 
 ///|

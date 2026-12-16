@@ -13,7 +13,9 @@ just check        # build the components + every offline check (~1 min, no key, 
 just kernel       # MoonBit -> core wasm -> the harness components + the kernel fixture
 just host         # limes for local work (glibc, fast iteration)
 just host-musl    # the static musl binary that ships
-just gateway      # the credential gateway, static (MoonBit native; needs gcc + ar)
+just gateway      # host/test gateway: dynamic glibc (MoonBit native; needs gcc + ar)
+just gateway-musl # Alpine-image gateway: dynamic musl (needs a musl C toolchain)
+just gateway-tls-test  # offline HTTPS loopback smoke against the host gateway
 just bindings     # regenerate kernel/gen* after editing the WIT
 
 just moon-console          # build the MoonBit console: build/console/limes-console (native)
@@ -52,7 +54,7 @@ inside the two hardened containers.
 
 Everything the justfile builds lands under `build/`: `build/components/` holds the harness
 components (and the core wasm they are made from), `build/fixtures/` holds the pure kernel
-component, `build/gateway/` holds the native gateway binary, `build/ui/` holds the console's
+component, `build/gateway/` holds both native gateway artifacts (host glibc and musl), `build/ui/` holds the console's
 static UI bundle and `build/console/limes-console` is the MoonBit console binary. That is
 separate from Cargo's root `target/` and from moon's `_build/`, which are toolchain output.
 
@@ -64,7 +66,7 @@ The MoonBit side is four modules, each a `moon.mod` that picks its own backend w
 | module | `preferred_target` | what it is |
 |---|---|---|
 | `kernel/` | `wasm` | the kernel component |
-| `gateway/` | `native` | the credential gateway, one static binary (needs a C toolchain) |
+| `gateway/` | `native` | the credential gateway, two dynamic artifacts (host glibc for tests, musl for the image; needs a C toolchain) |
 | `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
 | `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`serve`, HTTP adapter, config/token authentication, launcher, session reader |
 
@@ -86,7 +88,8 @@ just moon-info-update # refresh the tracked interfaces after an intentional API 
 just moon-fmt       # format first-party sources (including the console packages)
 just moon-fmt-check # report formatting drift; runs in just check
 just ui-check       # moon check ui (the UI module alone)
-just gateway        # the static gateway binary (tests are not in the release build)
+just gateway        # host/test gateway artifact (dynamic glibc); just gateway-musl for the Alpine one
+just gateway-tls-test # the offline HTTPS smoke against the host gateway (also in just check)
 just moon-console   # build/console/limes-console for local work
 ```
 
@@ -107,7 +110,11 @@ A fresh checkout needs network once for the registry dependencies: the UI's pre-
 packages, and the console's `moonbitlang/moonback@0.9.0` + `moonbitlang/x@0.5.9`. `moon test`
 fetches them on first use, and CI warms the registry with `moon update` before
 `just moon-test`. The kernel module has no third-party dependency and the gateway imports only
-core, so those two stay offline.
+core, so those two stay offline. Building the Alpine image's gateway (`just gateway-musl`)
+needs a musl C toolchain (for example `musl-tools` on Debian/Ubuntu); CI installs it. The
+host gateway (`just gateway`) is dynamically linked against the host glibc, and its TLS
+client dlopens `libssl.so.3`; [gateway/README.md](../gateway/README.md) explains the two
+artifacts and why a static build broke.
 
 Public interfaces are gated: the fifteen first-party `pkg.generated.mbti` files are tracked
 (eight kernel packages, `gateway/src`, `ui/src`, and `console/src`, `console/server`,
@@ -156,9 +163,10 @@ just moon-console-golden             # contract harness against console/tests/go
 - **Tests and the harness.** Package tests live beside each console package and run under
   `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 39
   black-box cases over real loopback with fake runtimes and isolated homes, compared in
-  golden mode with `console/tests/golden/` — 38 normalised transcripts captured from the Rust
-  oracle before it was removed plus `startup/startup_fail_closed` regenerated from the
-  candidate after the single-operator change. `just moon-console-golden` wraps that run; `run.sh`
+  golden mode with `console/tests/golden/` — 35 normalised transcripts captured from the Rust
+  oracle before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
+  after the single-operator change and the three `local_create*` launcher cases after the
+  local-audit/Kiri `--user` change). `just moon-console-golden` wraps that run; `run.sh`
   defaults to golden mode when no oracle binary is present. CI and release run it and
   `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol differences
   are advisory unless `--strict-runtime-protocol` is given. The oracle modes
@@ -206,18 +214,24 @@ crates/audit/                       limes-audit: verify, summarize, export, seal
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
                                   calls, holds the key
+gateway/README.md                 the two gateway artifacts, TLS/dlopen constraints, HTTPS smoke
+gateway/tests/tls_smoke.sh        offline HTTPS loopback smoke (`just gateway-tls-test`, just check)
 build/components/                 the harness components (and their core wasm)
 build/fixtures/                   the kernel component, built but never shipped
-build/gateway/                    the native gateway binary (`just gateway`)
+build/gateway/                    both gateway artifacts: host glibc (`just gateway`) and musl
+                                  (`just gateway-musl`)
 build/console/                    the MoonBit console binary (`just moon-console`)
 build/ui/                         the console's static UI bundle (`just ui`)
 tests/                            offline checks + mock OpenAI endpoint and mock provider
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
-deploy/container/Containerfile    Alpine + static limes + gateway + mcp + audit + components
+deploy/container/Containerfile    Alpine + static limes + dynamic-musl gateway + libssl3 +
+                                  mcp + audit + components
 deploy/container/Containerfile.console
                                   runtime image: static MoonBit console + build/ui + kubectl
 deploy/container/Containerfile.console-image
                                   builds the static MoonBit console in a builder stage
+deploy/container/Containerfile.code-moonbit
+                                  Debian bookworm + MoonBit; copies the host glibc gateway artifact
 deploy/container/Containerfile.toolbox  the shipped image + jj, deliberately no git:
                                         manual only, never in a release (ADR 0007)
 deploy/container/entry.sh         waits for the gateway when keyless, then execs limes

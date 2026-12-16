@@ -23,6 +23,14 @@ pub async fn append_launch(String, LaunchRecord) -> Result[Unit, String]
 
 pub fn ascii_lower(String) -> String
 
+pub fn audit_dir_allowed(String, String, String) -> Bool
+
+pub let audit_file_var : String
+
+pub fn audit_mount(String, String) -> Result[AuditMount, String]
+
+pub let audit_root_in_container : String
+
 pub let backend_k8s : String
 
 pub let backend_local : String
@@ -46,6 +54,8 @@ pub fn contains_control(String) -> Bool
 pub fn contains_whitespace(String) -> Bool
 
 pub fn debug_quote(String) -> String
+
+pub fn default_audit_file(String) -> String
 
 pub let default_cpu_limit : String
 
@@ -93,6 +103,8 @@ pub fn format_cost(Double) -> String
 
 pub let gateway_container : String
 
+pub let gateway_default_user : String
+
 pub let gateway_entrypoint : String
 
 pub fn gateway_environment(LauncherSettings, SessionSpec, EnvValue) -> Array[Env]
@@ -125,9 +137,13 @@ pub fn inspect_arguments(String) -> Array[String]
 
 pub fn inspect_exit_code_arguments(String) -> Array[String]
 
+pub fn is_absolute_path(String, String) -> Bool
+
 pub fn is_control_char(Char) -> Bool
 
 pub fn is_not_found(String) -> Bool
+
+pub fn is_root_path(String, String) -> Bool
 
 pub fn is_valid_session_id(String) -> Bool
 
@@ -215,7 +231,7 @@ pub let ledger_owner_var : String
 
 pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
 
-pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String) -> Array[String]
+pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String, AuditMount, Bool) -> Array[String]
 
 pub fn local_label_arguments(String) -> Array[String]
 
@@ -243,7 +259,13 @@ pub fn parse_launch_record(String) -> LaunchRecord?
 
 pub fn parse_pod_events(@json.Json, String) -> Array[PodEventDiagnostic]
 
+pub fn path_basename(String, String) -> String
+
 pub async fn path_exists(String) -> Bool
+
+pub fn path_is_same_or_ancestor(String, String, String) -> Bool
+
+pub fn path_parent(String, String) -> String?
 
 pub fn pod_event_time(@json.Json) -> String?
 
@@ -284,6 +306,10 @@ pub async fn read_owner_file(String) -> String?
 pub async fn record_stop(String, LaunchRecord) -> Result[Unit, String]
 
 pub fn remove_arguments(Array[String]) -> Array[String]
+
+pub fn resolve_local_audit_file(String, String?) -> String
+
+pub fn resolve_local_audit_path(String, String?, String) -> Result[String, String]
 
 pub fn resolve_local_profile(String) -> RuntimeProfile
 
@@ -334,6 +360,13 @@ pub async fn write_owner_if_absent(String, String) -> Result[Unit, String]
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AuditMount {
+  host_file : String
+  host_dir : String
+  container_file : String
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CommandOutput {
   exit_code : Int32
@@ -456,9 +489,11 @@ pub impl Default for LauncherSettings
 pub(all) struct LocalLauncher {
   settings : LauncherSettings
   home : String
+  audit_file : String
 }
 pub async fn LocalLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
 pub fn LocalLauncher::new(LauncherSettings, String) -> Self
+pub fn LocalLauncher::new_with_audit_file(LauncherSettings, String, String) -> Self
 pub async fn LocalLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
 pub async fn LocalLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
 pub async fn LocalLauncher::stop(Self, SessionHandle) -> Result[Unit, String]

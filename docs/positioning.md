@@ -67,9 +67,10 @@ is loaded:
    the gateway runs no command.
 4. **A verifiable ledger.** Every model call and every command is a hash-chained line, verified
    by an independent binary, with the spend record outside the sandbox's reach.
-5. **Self-hosted by default.** Static binaries, a Compose file and a Kubernetes Pod; no
-   service, no per-seat dependency and no hosted control plane to run a session. The optional
-   console is a MoonBit service you run yourself (or skip: the terminal door needs no daemon).
+5. **Self-hosted by default.** Binaries built from source (the gateway dynamically linked to
+   OpenSSL for TLS), a Compose file and a Kubernetes Pod; no service, no per-seat dependency
+   and no hosted control plane to run a session. The optional console is a MoonBit service you
+   run yourself (or skip: the terminal door needs no daemon).
 
 Why that is the defensible position: layer-1 and layer-2 tools tend to inherit the trust model
 of whichever harness they compose (its sandbox, its key handling, its record), and layer-4

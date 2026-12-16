@@ -9,7 +9,7 @@ async test "local start: runs agent then gateway, key only in gateway env, mount
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
   settings.selinux = SelinuxMode::On
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.owner = Some("alice")
   let handle = match launcher.start(spec) {
@@ -162,7 +162,7 @@ async test "local start: existing container names are refused before any run or 
     "containers/\{existing_name}.json",
     "[{\"Id\":\"external-1\",\"State\":{\"Running\":true},\"Config\":{\"Labels\":{\"app\":\"somebody-else\"}}}]",
   )
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some(session)
   let error = match launcher.start(spec) {
@@ -199,7 +199,7 @@ async test "local rollback: gateway failure removes only this run's captured age
   let home = new_home(fake, "home")
   write_state(fake, "fail-gateway", "")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("rollback-gw")
   let error = match launcher.start(spec) {
@@ -241,7 +241,7 @@ async test "local rollback: record failure removes both captured container IDs" 
   // A directory where launches.jsonl must be makes the append fail.
   @fs.mkdir(join_path(home, launches_file), recursive=true, allow_existing=true)
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("rollback-rec")
   let error = match launcher.start(spec) {
@@ -283,7 +283,7 @@ async test "local stop: validates labels, deletes by captured ID, and is idempot
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("stop-1")
   let handle = match launcher.start(spec) {
@@ -328,7 +328,7 @@ async test "local stop: external or old same-name containers are refused and nev
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   // 1. Old container: no labels at all.
   let handle = match handle_for_session("oldie-1") {
     Ok(value) => value
@@ -377,7 +377,7 @@ async test "local stop: runtime failures in inspect/rm are errors, not silent su
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("stop-err")
   let handle = match launcher.start(spec) {
@@ -418,7 +418,7 @@ async test "local status: running, exited with code, and unknown on every failur
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let handle = match handle_for_session("status-1") {
     Ok(value) => value
     Err(error) => fail(error)
@@ -460,7 +460,7 @@ async test "local status: running, exited with code, and unknown on every failur
   // A runtime that cannot be executed is Unknown, not an error.
   let missing_settings = local_settings(fake, RuntimeProfile::Podman)
   missing_settings.command = "/nonexistent/container-runtime"
-  let missing = LocalLauncher::new(missing_settings, home)
+  let missing = local_launcher(missing_settings, home)
   match missing.status(handle) {
     Ok(SessionStatus::Unknown) => ()
     Ok(_) => fail("missing runtime must be Unknown")
@@ -476,7 +476,7 @@ async test "local diagnose: only non-zero exits are failure evidence" {
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let handle = match handle_for_session("diag-1") {
     Ok(value) => value
     Err(error) => fail(error)
@@ -521,7 +521,7 @@ async test "local image policy: pull only when missing, never/always honoured" {
   // Missing image: inspect fails, one pull happens, then start proceeds.
   write_state(fake, "image-missing", "")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("image-1")
   match launcher.start(spec) {
@@ -567,7 +567,7 @@ async test "local image policy: pull only when missing, never/always honoured" {
   }
   let never = local_settings(fake, RuntimeProfile::Podman)
   never.pull = PullPolicy::Never
-  let never_launcher = LocalLauncher::new(never, home)
+  let never_launcher = local_launcher(never, home)
   let before_image = calls_with(fake, "image").length()
   let before_pull = calls_with(fake, "pull").length()
   let spec4 = SessionSpec::new("tidy the build")
@@ -581,7 +581,7 @@ async test "local image policy: pull only when missing, never/always honoured" {
   // Always: pull even when present.
   let always = local_settings(fake, RuntimeProfile::Podman)
   always.pull = PullPolicy::Always
-  let always_launcher = LocalLauncher::new(always, home)
+  let always_launcher = local_launcher(always, home)
   let spec5 = SessionSpec::new("tidy the build")
   spec5.session = Some("image-5")
   match always_launcher.start(spec5) {
@@ -599,7 +599,7 @@ async test "local start: invalid ids, blank task and missing key refuse before r
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let bad_id = SessionSpec::new("tidy")
   bad_id.session = Some("../escape")
   match launcher.start(bad_id) {
@@ -614,7 +614,7 @@ async test "local start: invalid ids, blank task and missing key refuse before r
   }
   let no_key = local_settings(fake, RuntimeProfile::Podman)
   no_key.provider_key_file = None
-  let no_key_launcher = LocalLauncher::new(no_key, home)
+  let no_key_launcher = local_launcher(no_key, home)
   let spec = SessionSpec::new("tidy the build")
   spec.session = Some("no-key-1")
   match no_key_launcher.start(spec) {
@@ -636,7 +636,7 @@ async test "local launcher: docker and kiri profiles send their argv shape" {
     let _ = write_key(fake)
     let home = new_home(fake, "home")
     let settings = local_settings(fake, profile)
-    let launcher = LocalLauncher::new(settings, home)
+    let launcher = local_launcher(settings, home)
     let spec = SessionSpec::new("tidy the build")
     match launcher.start(spec) {
       Ok(handle) => @debug.assert_eq(handle.runtime, Some(profile.as_str()))
@@ -645,18 +645,321 @@ async test "local launcher: docker and kiri profiles send their argv shape" {
     let runs = runs(fake)
     @debug.assert_eq(runs.length(), 2)
     let agent = runs[0]
+    let gateway = runs[1]
     check(!has_arg(agent, "--userns=keep-id"), "\{command_name} no keep-id")
     check(
       has_arg(agent, "no-new-privileges:true"),
       "\{command_name} colon security option",
     )
-    if profile is RuntimeProfile::Docker {
-      check(has_arg(agent, "--user"), "docker gets --user")
-    } else {
-      check(!has_arg(agent, "--user"), "kiri omits --user")
-    }
+    check(has_arg(agent, "--user"), "\{command_name} gets --user")
+    check(has_arg(agent, "1000:1000"), "\{command_name} uses the default user")
+    check(
+      !has_arg(gateway, "--user"),
+      "\{command_name} gateway keeps image user",
+    )
+    check(
+      has_arg(gateway, "LIMES_AUDIT_FILE=/audit/usage.jsonl"),
+      "\{command_name} gateway writes the audit ledger",
+    )
     cleanup(fake.root)
   }
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn stat_owner(path : String) -> String? {
+  match run_program("stat", ["-c", "%u:%g", path], filtered_env(), None, None) {
+    Ok(output) if output.exit_code == 0 => Some(output.stdout.trim().to_owned())
+    _ => None
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: the audit ledger is mounted at /audit in the gateway only" {
+  let fake = install_local("limes-launcher-audit", "kiri")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = local_settings(fake, RuntimeProfile::Kiri)
+  settings.selinux = SelinuxMode::On
+  let launcher = local_launcher(settings, home)
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("audit-default")
+  match launcher.start(spec) {
+    Ok(_) => ()
+    Err(error) => fail("start failed: \{error}")
+  }
+  let runs = runs(fake)
+  @debug.assert_eq(runs.length(), 2)
+  let agent = runs[0]
+  let gateway = runs[1]
+  let real_home = @fs.realpath(home) catch { _ => home }
+  let audit_dir = join_path(real_home, "audit")
+  check(@fs.exists(audit_dir), "host audit directory created")
+  check(
+    has_arg(gateway, "\{audit_dir}:/audit:z"),
+    "gateway mounts the audit directory rw at /audit with SELinux label",
+  )
+  check(
+    has_arg(gateway, "LIMES_AUDIT_FILE=/audit/usage.jsonl"),
+    "gateway ledger path matches the console audit file",
+  )
+  check(
+    !has_arg(agent, "\{audit_dir}:/audit:z"),
+    "agent never gets the audit mount",
+  )
+  check(
+    !contains(agent.args.join(" "), "LIMES_AUDIT_FILE"),
+    "agent never sees the audit path",
+  )
+  check(has_arg(agent, "--user"), "kiri agent gets --user")
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: a custom audit file maps its directory to /audit and keeps its basename" {
+  let fake = install_local("limes-launcher-audit-custom", "podman")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let custom_dir = join_path(fake.root, "ledger")
+  let custom_file = join_path(custom_dir, "spend.jsonl")
+  let settings = local_settings(fake, RuntimeProfile::Podman)
+  let launcher = LocalLauncher::new_with_audit_file(settings, home, custom_file)
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("audit-custom")
+  match launcher.start(spec) {
+    Ok(_) => ()
+    Err(error) => fail("start failed: \{error}")
+  }
+  let runs = runs(fake)
+  @debug.assert_eq(runs.length(), 2)
+  let agent = runs[0]
+  let gateway = runs[1]
+  let real_dir = @fs.realpath(custom_dir) catch { _ => custom_dir }
+  check(
+    has_arg(gateway, "\{real_dir}:/audit"),
+    "custom audit directory mounted rw at /audit",
+  )
+  check(
+    has_arg(gateway, "LIMES_AUDIT_FILE=/audit/spend.jsonl"),
+    "gateway ledger uses the custom basename",
+  )
+  check(
+    !contains(agent.args.join(" "), "spend.jsonl"),
+    "agent sees neither the audit path nor its basename",
+  )
+  check(@fs.exists(custom_dir), "custom audit directory created")
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: an audit directory that exposes LIMES_HOME is refused before running" {
+  let fake = install_local("limes-launcher-audit-ancestor", "podman")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = local_settings(fake, RuntimeProfile::Podman)
+  // Its parent is the temp root that contains LIMES_HOME: mounting it rw would expose
+  // the whole console home (session records included) to the gateway.
+  let launcher = LocalLauncher::new_with_audit_file(
+    settings,
+    home,
+    join_path(fake.root, "usage.jsonl"),
+  )
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("audit-ancestor")
+  let error = match launcher.start(spec) {
+    Ok(_) => fail("an audit mount exposing LIMES_HOME must be refused")
+    Err(error) => error
+  }
+  check(error.contains("LIMES_HOME"), "refusal names LIMES_HOME: \{error}")
+  check(
+    error.contains("dedicated directory"),
+    "refusal tells the operator where to put the ledger: \{error}",
+  )
+  check(error.contains("/audit"), "refusal names the mount: \{error}")
+  @debug.assert_eq(runs(fake).length(), 0)
+  @debug.assert_eq(calls_with(fake, "pull").length(), 0)
+  check(
+    !@fs.exists(join_path(home, launches_file)),
+    "no launch record for the refusal",
+  )
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: audit ledgers inside LIMES_HOME are allowed only under audit/" {
+  let fake = install_local("limes-launcher-audit-inside", "podman")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = local_settings(fake, RuntimeProfile::Podman)
+  // Mounting any other home subdirectory at /audit would hand the gateway session
+  // records, ephemeral workspaces or the human channel read-write.
+  for sub in ["sessions", "ephemeral", "human", "workspaces"] {
+    let launcher = LocalLauncher::new_with_audit_file(
+      settings,
+      home,
+      join_path(join_path(home, sub), "usage.jsonl"),
+    )
+    let spec = SessionSpec::new("tidy the build")
+    spec.session = Some("audit-guard-\{sub}")
+    let error = match launcher.start(spec) {
+      Ok(_) => fail("an audit directory under home/\{sub} must be refused")
+      Err(error) => error
+    }
+    check(error.contains("LIMES_HOME"), "refusal names LIMES_HOME: \{error}")
+    check(
+      error.contains("not under"),
+      "refusal explains the only allowed in-home location: \{error}",
+    )
+    check(error.contains("/audit"), "refusal names the audit mount: \{error}")
+  }
+  @debug.assert_eq(runs(fake).length(), 0)
+  check(
+    !@fs.exists(join_path(home, launches_file)),
+    "no launch record for the refused in-home locations",
+  )
+  // <home>/audit/sub is a subdirectory of the allowed audit root and may be mounted.
+  let sub_dir = join_path(join_path(home, "audit"), "sub")
+  let allowed = LocalLauncher::new_with_audit_file(
+    settings,
+    home,
+    join_path(sub_dir, "usage.jsonl"),
+  )
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("audit-sub")
+  match allowed.start(spec) {
+    Ok(_) => ()
+    Err(error) => fail("audit under home/audit/sub must be allowed: \{error}")
+  }
+  let runs = runs(fake)
+  @debug.assert_eq(runs.length(), 2)
+  let gateway = runs[1]
+  let real_sub = @fs.realpath(sub_dir) catch { _ => sub_dir }
+  check(
+    has_arg(gateway, "\{real_sub}:/audit"),
+    "audit subdirectory mounted at /audit",
+  )
+  check(
+    has_arg(gateway, "LIMES_AUDIT_FILE=/audit/usage.jsonl"),
+    "ledger path keeps the basename under /audit",
+  )
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: a blocked audit directory fails before any container runs" {
+  let fake = install_local("limes-launcher-audit-fail", "podman")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let blocker = join_path(fake.root, "blocker")
+  @fs.write_text(blocker, "not a directory")
+  let settings = local_settings(fake, RuntimeProfile::Podman)
+  let launcher = LocalLauncher::new_with_audit_file(
+    settings,
+    home,
+    join_path(blocker, "usage.jsonl"),
+  )
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("audit-fail")
+  let error = match launcher.start(spec) {
+    Ok(_) => fail("a blocked audit directory must fail the start")
+    Err(error) => error
+  }
+  check(
+    error.contains("blocker"),
+    "error names the blocked audit directory: \{error}",
+  )
+  @debug.assert_eq(runs(fake).length(), 0)
+  check(
+    !@fs.exists(join_path(home, launches_file)),
+    "no launch record for the failed start",
+  )
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: a root console hands writable dirs to the container users" {
+  let fake = install_local("limes-launcher-root", "kiri")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = local_settings(fake, RuntimeProfile::Kiri)
+  // The agent and gateway run as different users: the agent follows
+  // LIMES_LAUNCHER_USER, the gateway keeps the image's default user (1000:1000).
+  settings.user = "2000:2000"
+  let launcher = local_launcher(settings, home)
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("root-owner")
+  match launcher.start(spec) {
+    Ok(_) => ()
+    Err(error) => fail("start failed: \{error}")
+  }
+  let real_home = @fs.realpath(home) catch { _ => home }
+  let session_dir = join_path(join_path(real_home, "sessions"), "root-owner")
+  let ephemeral = join_path(join_path(real_home, "ephemeral"), "root-owner")
+  let audit = join_path(real_home, "audit")
+  let root = host_is_root()
+  if root {
+    // The root-run console provisioned the same ownership a non-root operator would:
+    // the agent's directories belong to 2000:2000, the audit directory (gateway only)
+    // belongs to the image's default user 1000:1000.
+    @debug.assert_eq(stat_owner(session_dir), Some("2000:2000"))
+    @debug.assert_eq(stat_owner(ephemeral), Some("2000:2000"))
+    @debug.assert_eq(stat_owner(audit), Some("1000:1000"))
+  } else {
+    // A non-root console does not need to change ownership; its uid already owns the
+    // directories, so the start must not try to chown them to another user.
+    check(@fs.exists(session_dir), "session dir exists")
+    check(@fs.exists(ephemeral), "ephemeral dir exists")
+    check(@fs.exists(audit), "audit dir exists")
+  }
+  // In both cases the gateway's audit directory exists and was not handed to the agent.
+  cleanup(fake.root)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "local start: a root console reports a failed ownership handoff cleanly" {
+  if !host_is_root() {
+    // The ownership handoff only runs for a root console; the mapping itself is covered
+    // by the pure root_ownership test.
+    return
+  }
+  let fake = install_local("limes-launcher-root-fail", "kiri")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = local_settings(fake, RuntimeProfile::Kiri)
+  settings.user = "no-such-user-limes-xyz"
+  let launcher = local_launcher(settings, home)
+  let spec = SessionSpec::new("tidy the build")
+  spec.session = Some("root-fail")
+  let error = match launcher.start(spec) {
+    Ok(_) => fail("an unknown owner must fail the root handoff")
+    Err(error) => error
+  }
+  check(
+    error.contains("could not give") || error.contains("could not run chown"),
+    "error names the failed handoff: \{error}",
+  )
+  check(
+    error.contains("LIMES_LAUNCHER_USER"),
+    "error tells the operator how to fix it: \{error}",
+  )
+  check(
+    error.contains("Use a LIMES_LAUNCHER_USER") ||
+    error.contains("LIMES_LAUNCHER_USER=\""),
+    "error points at the user setting: \{error}",
+  )
+  @debug.assert_eq(runs(fake).length(), 0)
+  check(
+    !@fs.exists(join_path(home, launches_file)),
+    "failed handoff leaves no launch record",
+  )
+  cleanup(fake.root)
 }
 
 ///|
@@ -666,7 +969,7 @@ async test "runtime: a binary being written (ETXTBSY) is waited out, not reporte
   let _ = write_key(fake)
   let home = new_home(fake, "home")
   let settings = local_settings(fake, RuntimeProfile::Podman)
-  let launcher = LocalLauncher::new(settings, home)
+  let launcher = local_launcher(settings, home)
   let handle = match handle_for_session("busy-check") {
     Ok(value) => value
     Err(error) => fail(error)

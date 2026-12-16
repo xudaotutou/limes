@@ -116,6 +116,29 @@ totals are not evidence, and reads the file anyway (the JSON output carries
 `"chain": "broken"` instead of `"ok"`). Use it when you are investigating, not when you are
 reporting.
 
+## Where the ledger lives
+
+The gateway writes the file named by `LIMES_AUDIT_FILE`; the console's spend quota reads the
+same variable (or `<home>/audit/usage.jsonl` when it is unset). For a local launch the
+console's launcher resolves that path, creates the host directory and mounts the directory
+read-write at `/audit` in the **gateway container only**, then sets the gateway's
+`LIMES_AUDIT_FILE=/audit/<basename>`. With the default that is
+`-v <home>/audit:/audit` and `LIMES_AUDIT_FILE=/audit/usage.jsonl`, so the ledger the gateway
+appends to is the file the console's quota reads; a custom path such as
+`/var/lib/limes-audit/spend.jsonl` mounts `/var/lib/limes-audit` at `/audit` and writes
+`/audit/spend.jsonl`. A relative `LIMES_AUDIT_FILE` is resolved against the console's working
+directory. The path is refused when empty, when it names a directory or ends in a slash, or
+when its directory is the filesystem root. Inside `LIMES_HOME`, only `<home>/audit` and its
+subdirectories are allowed; the home itself, its ancestors and every other in-home location
+(`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused, because mounting
+them read-write at `/audit` would hand the gateway session records or other console state. A
+directory outside `LIMES_HOME` is allowed. The agent container gets neither the mount nor the
+variable. Kubernetes is unchanged: each session Pod mounts its own
+`/audit` volume and sets `LIMES_AUDIT_FILE=/audit/usage.jsonl`; the console reads its own
+`LIMES_AUDIT_FILE` (or the state-volume default). Every locally launched session from one
+console writes the same audit file, so concurrent local sessions can fork the chain — see
+[limitations](limitations.md).
+
 ## When the ledger cannot be written
 
 By default a gateway that cannot append a line keeps serving and says so on stderr: a full disk
@@ -334,7 +357,11 @@ not the key.
 - **One writer per ledger file.** The chain head is process-local precisely so an append is
   deterministic. Two gateways appending to the same path would fork the chain and `verify`
   would (correctly) report a break. Deployments give each session its own `LIMES_AUDIT_FILE`,
-  which is what the shipped manifests do.
+  which is what the shipped manifests do. The local console instead mounts one audit file
+  (`<home>/audit/usage.jsonl` or the configured `LIMES_AUDIT_FILE`) into every session's
+  gateway so the operator-level spend quota can read it; concurrent local sessions are
+  therefore multiple writers to that file, and the Kiri smoke was a single session (see
+  [limitations](limitations.md)).
 - **Owner attribution:** give each gateway/session its own
   `LIMES_LEDGER_OWNER=<label>` (and, as above, its own ledger file). `summary` then shows one
   `by owner` row per label and `spend --owner` totals one of them. This is the ledger's side of

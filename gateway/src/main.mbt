@@ -432,7 +432,7 @@ fn request_model(body : String) -> String {
 
 ///|
 /// SHA-256 (FIPS 180-4), the one cryptographic primitive the ledger chain needs. MoonBit's
-/// core library ships no SHA-256 and the gateway is built as one static file, so the ~120
+/// core library ships no SHA-256 and the gateway is built as one self-contained executable, so the ~120
 /// lines it takes live here rather than in a dependency. A second, independent
 /// implementation in `audit/` recomputes every hash these produce, so a bug in either shows
 /// up as a broken chain rather than as a silently weaker one.

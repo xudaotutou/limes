@@ -365,6 +365,19 @@ fn local_settings(
 }
 
 ///|
+
+///|
+/// A local launcher whose audit ledger is the default under its home, independent of any
+/// LIMES_AUDIT_FILE in the test runner's environment.
+fn local_launcher(settings : LauncherSettings, home : String) -> LocalLauncher {
+  LocalLauncher::new_with_audit_file(
+    settings,
+    home,
+    join_path(join_path(home, "audit"), "usage.jsonl"),
+  )
+}
+
+///|
 fn k8s_settings(fake : FakeRuntime) -> LauncherSettings {
   let settings = LauncherSettings::new()
   settings.backend = LauncherBackend::K8s

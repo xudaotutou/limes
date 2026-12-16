@@ -5,8 +5,10 @@ store keeps the black-box contract alive.  A golden file is the *normalised*
 transcript of one scenario captured from the oracle (the same
 `harness_lib.normalise_transcript` output the oracle-vs-candidate mode diffs),
 so no fixture home paths, ports, pids, generated session ids or timestamps are
-stored.  One exception: `startup/startup_fail_closed` was regenerated from the
-MoonBit candidate after the multi-user removal.
+stored.  Exceptions: `startup/startup_fail_closed` was regenerated from the MoonBit
+candidate after the multi-user removal, and `launcher/local_create`,
+`launcher/local_create_docker` and `launcher/local_create_generated_id` were
+regenerated from the candidate after the local usage-ledger/Kiri `--user` change.
 
 Launcher runtime-protocol calls (the fake podman/docker/kiri/kubectl argv and
 the runtime observations) are kept in the transcript for diagnostics and
