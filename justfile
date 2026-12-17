@@ -222,7 +222,7 @@ image-sandbox:
 
 # the console-owned LLM provider registry and the gateway's keyless provider lease
 provider-test: gateway console-dev
-    CONSOLE=_build/native/debug/build/limes/console/src/src.exe @sh tests/provider_lease_tests.sh
+    @CONSOLE=_build/native/debug/build/limes/console/src/src.exe sh tests/provider_lease_tests.sh
 
 # run every offline suite and the MoonBit checks
 check: kernel gateway audit mcp
