@@ -23,7 +23,7 @@ INTERFACES := \
   "gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti " + \
   "console/src/pkg.generated.mbti console/server/pkg.generated.mbti " + \
   "console/core/pkg.generated.mbti console/launcher/pkg.generated.mbti " + \
-  "console/session/pkg.generated.mbti"
+  "console/session/pkg.generated.mbti edge/src/pkg.generated.mbti"
 DIST := BUILD + "/components"
 FIXTURES := BUILD + "/fixtures"
 CORE := DIST + "/limes-kernel.core.wasm"
@@ -138,12 +138,12 @@ bindings:
     sh scripts/gen-abi-shim.sh
     git checkout -- kernel/async-core/moon.pkg
 
-# The MoonBit side is four modules, each choosing its own backend in `moon.mod` through
-# `preferred_target`: the kernel workspace (wasm component), `ui/` (js), `gateway/` (native)
-# and `console/` (native). A `moon` command therefore takes no `--target` flag; `moon.work`
-# names all four, so every command below runs from the repository root and builds into one
-# `_build/`.
-# The type check runs with `--deny-warn` for all four sets. Two warning classes are silenced
+# The MoonBit side is five modules, each choosing its own backend in `moon.mod` through
+# `preferred_target`: the kernel workspace (wasm component), `ui/` (js), `gateway/` (native),
+# `console/` (native) and the optional `edge/` (native). A `moon` command therefore takes no
+# `--target` flag; `moon.work` names all five, so every command below runs from the repository
+# root and builds into one `_build/`.
+# The type check runs with `--deny-warn` for all five sets. Two warning classes are silenced
 # where they come from code we do not own: the vendored async-core package silences the
 # `deprecated` class in its own moon.pkg (core 1.0 renamed Set::add/@ref.new; the aliases
 # still compile), and the generated FFI packages silence `unused_async` through
@@ -166,13 +166,15 @@ moon-test:
 # format first-party MoonBit sources
 moon-fmt:
     {{MOON}} fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session
+        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        edge/src
 
 # check MoonBit formatting
 moon-fmt-check:
     status=0; \
     {{MOON}} fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session || status=1; \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        edge/src || status=1; \
     exit $status
 
 # The public interface of each module as `pkg.generated.mbti`, on its own backend. The fifteen
@@ -182,7 +184,8 @@ moon-fmt-check:
 # regenerate tracked pkg.generated.mbti interfaces
 moon-info:
     {{MOON}} info kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session
+        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        edge/src
 
 # regenerate and stage the .mbti interfaces
 moon-info-update: moon-info
@@ -532,3 +535,18 @@ image-toolbox: image
     {{PODMAN}} build --build-arg BASE=limes:dev -t limes:toolbox -f deploy/container/Containerfile.toolbox .
 
 # remove build output
+# Build the optional external-protocol edge. This is deliberately separate from `gateway`:
+# the edge may carry MoonBit protocol packages; the credential gateway stays lightweight.
+EDGE := BUILD + "/edge/limes-edge"
+
+edge:
+    # The edge carries the MoonBit protocol stack; the debug build keeps the local loop fast.
+    # A shipping release build can be made with `moon build --release --target native edge/src`.
+    {{MOON}} build --target native edge/src
+    mkdir -p {{BUILD}}/edge
+    cp _build/native/debug/build/limes/edge/src/src.exe {{EDGE}}
+    chmod 755 {{EDGE}}
+    printf 'built %s (%s bytes)\n' "{{EDGE}}" "$(wc -c < {{EDGE}} | tr -d ' ')"
+
+edge-test: edge
+    @sh tests/edge_tests.sh

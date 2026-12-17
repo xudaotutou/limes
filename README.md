@@ -401,6 +401,7 @@ A short list; each line names the document that argues it.
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
 | [The console](console/README.md) | the MoonBit control plane: packages, API, launcher backends, single-operator token authentication, what it refuses |
 | [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
+| [The optional edge](edge/README.md) | MoonBit protocol adapters: OpenAI/Anthropic, ACP, A2A and Agent Skills over the console's existing session API; no loop policy moves outward |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
 | [MCP](docs/mcp.md) | external tools through the gateway: the console owns the registry and credentials, each session gateway leases them, and the client holds no credential; OAuth refresh and a stateful SSE client are still pending |

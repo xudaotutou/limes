@@ -203,6 +203,12 @@ sections below say what each suite covers, not how many lines it prints.
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
   has exactly one owner. These run in CI rather than in `just check`.
 
+The optional edge has its own `just edge-test` suite (OpenAI/Anthropic wire requests, skill
+index + fault checks, an ACP initialize/session-new/prompt turn, and an A2A card + SendMessage,
+all against a mock console). It is run by CI as a separate step and is deliberately not part of
+the `just check` aggregate count: the edge carries the MoonBit protocol ecosystem while the
+credential gateway stays lightweight.
+
 Every shell suite above is wired into `just check`; none is a side script someone has to
 remember. The Rust tests are run by the same target (`host --lib`, `session`, `mcp`, `audit`),
 and so are the MoonBit tests (`just moon-test`, before the shell suites), so a change that

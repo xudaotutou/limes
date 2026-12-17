@@ -1,0 +1,61 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/edge/src"
+
+import {
+  "moonbitstack/moona2a",
+  "moonbitstack/moonasgi/spec",
+  "moonbitstack/moonmuse",
+}
+
+// Values
+pub fn a2a_server(TaskRunner, String) -> @moona2a.Server
+
+pub fn skills_app() -> async (@spec.Scope, async () -> @spec.Event, async (@spec.Event) -> Unit) -> Unit
+
+// Errors
+pub suberror TaskFailed {
+  TaskFailed(String)
+}
+pub fn TaskFailed::message(Self) -> String
+
+// Types and methods
+pub(all) struct LimesA2aExecutor {
+  runner : TaskRunner
+}
+pub fn LimesA2aExecutor::new(TaskRunner) -> Self
+
+pub(all) struct LimesAcpAgent {
+  runner : TaskRunner
+  mut next_session : Int32
+}
+pub fn LimesAcpAgent::new(TaskRunner) -> Self
+
+pub(all) struct LimesProvider {
+  runner : TaskRunner
+}
+pub fn LimesProvider::new(TaskRunner) -> Self
+pub impl @moonmuse.Provider for LimesProvider
+
+pub(all) struct TaskResult {
+  session : String
+  text : String
+  input_tokens : Int32?
+  output_tokens : Int32?
+  cached_tokens : Int32?
+  cost_usd : Double?
+}
+
+pub(all) struct TaskRunner {
+  console_url : String
+  bearer : String
+  model : String?
+  poll_millis : Int32
+  timeout_millis : Int32
+}
+pub fn TaskRunner::new(console_url~ : String, bearer~ : String, model? : String, poll_millis? : Int32, timeout_millis? : Int32) -> Self
+pub async fn TaskRunner::run(Self, String) -> TaskResult raise TaskFailed
+pub fn TaskRunner::with_model(Self, String) -> Self
+
+// Type aliases
+
+// Traits

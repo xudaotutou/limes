@@ -497,3 +497,17 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   URL and service token, and a wrong/missing session token fails closed. The existing live
   Kiri evidence predates this network path; a fresh Kiri run should be recorded before calling
   it proven.
+
+- **The credential gateway is deliberately not an MCP/LLM SDK host.** It performs raw
+  authenticated forwarding, credential leases and ledger writes; protocol state, OAuth flows,
+  tool schemas and provider frameworks belong to `limes-mcp`, the console or the optional edge.
+  See ADR 0015. A future need to parse protocol messages in the gateway is a TCB decision, not a
+  dependency convenience.
+
+- **The optional edge is an adapter, not a conversation store or a second agent runtime.**
+  `limes-edge` maps one external request to one limes session and returns that session's final
+  model message. It keeps no OpenAI conversation history, does not stream the kernel's
+  intermediate turns, and exposes ACP/A2A only as task adapters (no editor file/terminal
+  bridging, no A2A push notifications). It authenticates with the single operator bearer token
+  and depends on young 0.x MoonBit protocol packages; treat it as optional deployment surface,
+  not part of the credential gateway's TCB. See [edge/README.md](../edge/README.md).

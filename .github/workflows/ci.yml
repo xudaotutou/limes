@@ -117,6 +117,11 @@ jobs:
       - name: Run every offline check
         run: just check
 
+      # The optional edge carries the MoonBit protocol ecosystem; its own suite is kept out
+      # of the fast aggregate count so the gateway/console boundary stays the first failure.
+      - name: Run the optional edge protocol suite
+        run: just edge-test
+
       # The browser UI is not in `just check` (it needs the MoonBit toolchain and Network to
       # resolve its pre-1.0 dependencies), but a broken bundle is still a broken product.
       # `moon update` refreshes the registry index: a fresh runner knows the official modules

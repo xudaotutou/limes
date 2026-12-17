@@ -1,0 +1,24 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitstack/moonfetch",
+  "moonbitstack/moonmuse",
+  "moonbitstack/moonmuse/anthropic",
+  "moonbitstack/moonmuse/openai",
+  "moonbitstack/moonmuse/serve",
+  "moonbitstack/moonacp",
+  "moonbitstack/moonacp/asgi" @acp_asgi,
+  "moonbitstack/moona2a",
+  "moonbitstack/moona2a/asgi" @a2a_asgi,
+  "moonbitstack/moonskill",
+  "moonbitstack/moonskill/fs" @skillfs,
+  "moonbitstack/mooncat",
+  "moonbitstack/moonasgi",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
