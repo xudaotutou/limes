@@ -93,6 +93,9 @@ pub async fn K8sLauncher::new(
 async fn gateway_key_source(
   settings : LauncherSettings,
 ) -> Result[GatewayKeySource, String] {
+  if settings.provider_lease {
+    return Ok(GatewayKeySource::Inline(""))
+  }
   match settings.key_secret {
     Some(secret) => return Ok(GatewayKeySource::Secret(secret))
     None => ()

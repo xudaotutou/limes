@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1013 shell checks + 186 Rust tests + 397 MoonBit tests, all offline
+just check   # 1019 shell checks + 186 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI and console MoonBit tests
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)
@@ -150,6 +150,11 @@ sections below say what each suite covers, not how many lines it prints.
   cover the API, token authentication, session reader, launcher and local-first CLI logic
   (below). They run before the shell suites, so a broken workspace fails first. Offline and
   key-free like everything else here.
+- **LLM provider management**: `tests/provider_lease_tests.sh` starts a real console with
+  a provider registry and secret file, a real gateway with no provider key and a mock
+  upstream. It checks that the gateway leases the provider, injects the console-owned key,
+  prints neither key, and fails closed with 503 when the console disappears instead of
+  falling back to an environment key.
 - **MCP**: `limes-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the

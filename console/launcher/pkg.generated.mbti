@@ -221,6 +221,8 @@ pub let launcher_namespace_var : String
 
 pub let launcher_network_var : String
 
+pub let launcher_provider_lease_var : String
+
 pub let launcher_pull_policy_var : String
 
 pub let launcher_pull_var : String
@@ -525,6 +527,7 @@ pub(all) struct LauncherSettings {
   mut host_home : String?
   mut mcp_internal_url : String?
   mut mcp_internal_token : String?
+  mut provider_lease : Bool
   mut network : String?
 }
 pub fn LauncherSettings::default() -> Self

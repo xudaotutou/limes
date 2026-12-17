@@ -62,6 +62,11 @@ pub const LAUNCHER_SOCKET_VAR : String = "LIMES_LAUNCHER_SOCKET"
 pub const LAUNCHER_HOST_HOME_VAR : String = "LIMES_LAUNCHER_HOST_HOME"
 
 ///|
+/// When set, session gateways lease the LLM provider from the console instead of receiving
+/// a provider key at launch. Requires the console-internal URL and service token.
+pub const LAUNCHER_PROVIDER_LEASE_VAR : String = "LIMES_LAUNCHER_PROVIDER_LEASE"
+
+///|
 /// The internal console base URL a session gateway uses for MCP credential leases
 /// (for example http://limes-console:18991).
 pub const LAUNCHER_MCP_INTERNAL_URL_VAR : String = "LIMES_LAUNCHER_MCP_INTERNAL_URL"
@@ -472,8 +477,10 @@ pub(all) struct LauncherSettings {
   mut host_home : String?
   /// Console-internal MCP lease base passed to each session gateway.
   mut mcp_internal_url : String?
-  /// Service token for the console-internal MCP API.
+  /// Service token for the console-internal MCP/provider API.
   mut mcp_internal_token : String?
+  /// Lease the LLM provider from the console instead of injecting a key at launch.
+  mut provider_lease : Bool
   /// Docker network shared by the console and Kiri socket session containers.
   mut network : String?
 }
@@ -507,6 +514,7 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     host_home: None,
     mcp_internal_url: None,
     mcp_internal_token: None,
+    provider_lease: false,
     network: None,
   }
 }
@@ -623,6 +631,15 @@ pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
 pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
 
 ///|
+/// Operator-managed LLM provider registry. Empty = promote the existing single-provider
+/// configuration into one provider named `default`.
+pub const PROVIDER_CONFIG_FILE_VAR : String = "LIMES_PROVIDER_CONFIG_FILE"
+
+///|
+/// Directory of per-provider LLM credential files, readable by the console only.
+pub const PROVIDER_SECRETS_DIR_VAR : String = "LIMES_PROVIDER_SECRETS_DIR"
+
+///|
 pub(all) struct Config {
   /// $LIMES_HOME: sessions live at <home>/sessions/<id>.
   mut home : String
@@ -647,14 +664,18 @@ pub(all) struct Config {
   mut mcp_config_file : String
   /// Directory of per-server credential files; never mounted into an agent.
   mut mcp_secrets_dir : String
-  /// Service token for the gateway -> console internal MCP API; empty = disabled.
+  /// Service token for the gateway -> console internal MCP/provider API; empty = disabled.
   mut mcp_internal_token : String
+  /// Operator-managed LLM provider registry; empty = single-provider fallback.
+  mut provider_config_file : String
+  /// Directory of per-provider LLM credential files; never mounted into an agent.
+  mut provider_secrets_dir : String
 }
 
 ///|
 /// Redacted display: every secret is replaced before printing.
 pub impl Show for Config with fn to_string(self : Config) -> String {
-  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted> }"
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)} }"
 }
 
 ///|
@@ -752,6 +773,12 @@ pub fn Config::from_source(
   let mcp_config_file = non_empty(get(MCP_CONFIG_FILE_VAR)).unwrap_or("")
   let mcp_secrets_dir = non_empty(get(MCP_SECRETS_DIR_VAR)).unwrap_or("")
   let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR)).unwrap_or("")
+  let provider_config_file = non_empty(get(PROVIDER_CONFIG_FILE_VAR)).unwrap_or(
+    "",
+  )
+  let provider_secrets_dir = non_empty(get(PROVIDER_SECRETS_DIR_VAR)).unwrap_or(
+    "",
+  )
   Ok({
     home: resolved_home,
     auth,
@@ -765,6 +792,8 @@ pub fn Config::from_source(
     mcp_config_file,
     mcp_secrets_dir,
     mcp_internal_token,
+    provider_config_file,
+    provider_secrets_dir,
   })
 }
 
@@ -921,6 +950,18 @@ fn read_api_style(get : (String) -> String?) -> Result[String?, String] {
 /// than the local one. Both real backends need a provider key for the gateway sidecar, and a
 /// launcher without one would start a gateway that cannot talk to a provider; that is
 /// refused at startup instead of failing at the first request.
+fn read_bool_flag(get : (String) -> String?, name : String) -> Bool {
+  match non_empty(get(name)) {
+    Some(value) =>
+      match value.to_lower() {
+        "1" | "true" | "yes" | "on" => true
+        _ => false
+      }
+    None => false
+  }
+}
+
+///|
 fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] {
   let raw = match get(LAUNCHER_VAR) {
     Some(raw) => raw
@@ -1048,14 +1089,28 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
   let host_home = non_empty(get(LAUNCHER_HOST_HOME_VAR))
   let mcp_internal_url = non_empty(get(LAUNCHER_MCP_INTERNAL_URL_VAR))
   let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR))
+  // The console-internal channel is also enough to lease providers: the gateway can reach
+  // the console, so it should not receive a long-lived key at launch.
+  let provider_lease = read_bool_flag(get, LAUNCHER_PROVIDER_LEASE_VAR) ||
+    (mcp_internal_url is Some(_) && mcp_internal_token is Some(_))
   let network = non_empty(get(LAUNCHER_NETWORK_VAR))
 
-  if (backend is Local || backend is KiriSocket) && provider_key_file is None {
+  if provider_lease && (mcp_internal_url is None || mcp_internal_token is None) {
     return Err(
-      "\{LAUNCHER_VAR}=local needs \{PROVIDER_KEY_FILE_VAR}.\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
+      "\{LAUNCHER_PROVIDER_LEASE_VAR}=1 needs \{LAUNCHER_MCP_INTERNAL_URL_VAR} and \{MCP_INTERNAL_TOKEN_VAR}: the gateway must reach the console to lease a provider",
     )
   }
-  if backend is K8s && provider_key_file is None && key_secret is None {
+  if (backend is Local || backend is KiriSocket) &&
+    provider_key_file is None &&
+    !provider_lease {
+    return Err(
+      "\{LAUNCHER_VAR}=local needs \{PROVIDER_KEY_FILE_VAR} or console provider leasing (\{LAUNCHER_PROVIDER_LEASE_VAR}=1 with the console internal URL/token).\n\nThe file can be the console-owned provider key for the session's gateway sidecar. Only the gateway container receives it (or a lease from the console); the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is never printed, logged or written into a session record.",
+    )
+  }
+  if backend is K8s &&
+    provider_key_file is None &&
+    key_secret is None &&
+    !provider_lease {
     return Err(
       "\{LAUNCHER_VAR}=k8s needs a provider key for each session's gateway container. Configure one of:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n    # or let the Pod reference a Secret that already holds it:\n    export \{LAUNCHER_KEY_SECRET_VAR}=limes-credentials\n\nWith \{PROVIDER_KEY_FILE_VAR} the console reads the file at launch time and puts its contents into the Pod spec it sends to kubectl on stdin (never on a command line, never in a log). With \{LAUNCHER_KEY_SECRET_VAR} the console never reads the key at all: it writes a secretKeyRef and the kubelet mounts it into the gateway container only. Either way the agent container never receives it.",
     )
@@ -1087,6 +1142,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     host_home,
     mcp_internal_url,
     mcp_internal_token,
+    provider_lease,
     network,
   })
 }

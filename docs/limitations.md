@@ -511,3 +511,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   bridging, no A2A push notifications). It authenticates with the single operator bearer token
   and depends on young 0.x MoonBit protocol packages; treat it as optional deployment surface,
   not part of the credential gateway's TCB. See [edge/README.md](../edge/README.md).
+
+- **Provider leasing is opt-in per launcher path and the gateway caches no lease yet.**
+  With `LIMES_PROVIDER_LEASE=1` (or a console-internal URL and service token configured) the
+  gateway asks the console for one provider on every model call; a console outage therefore
+  fails new calls closed rather than using a stale or environment key. The lease is not
+  cached, and the provider registry is an operator file, not a UI/API mutation surface. The
+  legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains for deployments that have not
+  opted in. See [ADR 0015](adr/0015-lightweight-gateway.md) and the provider section of
+  [architecture](architecture.md).

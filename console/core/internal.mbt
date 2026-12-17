@@ -1,9 +1,8 @@
 // Shared helpers for the console core: Rust-compatible whitespace trimming, Debug-style
 // quoting for error messages, path joining and the strict IP:port parser.
 //
-// Nothing in this package reads a provider credential: the only path a provider key file
-// has is the *path* in LauncherSettings.provider_key_file, which the launcher reads at
-// launch time. This file has no knowledge of it.
+// Provider credentials are read only by `provider.mbt`, the console's provider control plane;
+// this shared helper file has no knowledge of them.
 
 ///|
 /// Current Unix time in whole seconds (0 when the clock says something impossible).

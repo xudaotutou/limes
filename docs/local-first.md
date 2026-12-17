@@ -4,8 +4,10 @@ The Limes console is the MoonBit control plane and browser UI. It reads the sess
 machine, serves the static UI, and starts sessions through a launcher when you ask it to. It
 is **single-operator**: one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every
 `/api/*` request, and the optional `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels
-the operator on owner and audit fields. It holds no provider key itself. The local-first
-commands turn a checkout into a usable console with one runtime and one key:
+the operator on owner and audit fields. With console provider leasing enabled it owns the
+provider registry and reads the credential only to lease it to a session gateway; the key still
+never enters the agent environment, argv or logs. The local-first commands turn a checkout into
+a usable console with one runtime and one key:
 
 ```sh
 limes-console setup    # find a runtime, check the image and UI, write config.json + provider.key

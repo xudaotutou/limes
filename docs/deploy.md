@@ -604,10 +604,13 @@ LIMES_LAUNCHER=none \
 - **`local`** starts the same two containers `deploy/container/run.sh` starts, through the
   Kiri, Docker or Podman profile; a local launch also mounts the console's usage-ledger
   directory read-write at `/audit` in the gateway container only ([local-first](local-first.md)).
-  **`k8s`** creates one Pod per session with `kubectl`. Both need a provider key they
-  can hand to the gateway and nowhere else: `LIMES_LAUNCHER_KEY_SECRET` (preferred) or
-  `LIMES_PROVIDER_KEY_FILE`.
-- **It holds no provider key itself** and decides nothing from model-written content; the
+  **`k8s`** creates one Pod per session with `kubectl`. Both need a provider source: the
+  console-owned provider registry/lease (`LIMES_PROVIDER_CONFIG_FILE` plus
+  `LIMES_PROVIDER_SECRETS_DIR`, with the internal console URL/token) or the legacy
+  `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE` path.
+- **It can own the provider registry and credential files** and leases one provider to each
+  session gateway without putting the key in the agent; it decides nothing from
+  model-written content; the
   security model is [ADR 0006](adr/0006-console-control-plane.md),
   [ADR 0010](adr/0010-moonbit-console.md) and
   [ADR 0011](adr/0011-single-operator-console.md), the options are in

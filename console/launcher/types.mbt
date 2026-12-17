@@ -53,8 +53,12 @@ pub let launcher_image_var : String = "LIMES_LAUNCHER_IMAGE"
 pub let launcher_mcp_internal_url_var : String = "LIMES_LAUNCHER_MCP_INTERNAL_URL"
 
 ///|
-/// Service token for the console-internal MCP API.
+/// Service token for the console-internal MCP/provider API.
 pub let mcp_internal_token_var : String = "LIMES_MCP_INTERNAL_TOKEN"
+
+///|
+/// Lease the LLM provider from the console instead of receiving a key at launch.
+pub let launcher_provider_lease_var : String = "LIMES_LAUNCHER_PROVIDER_LEASE"
 
 ///|
 /// User-defined Docker network shared by the console and session containers.
@@ -540,8 +544,10 @@ pub(all) struct LauncherSettings {
   mut host_home : String?
   /// Console-internal MCP lease base passed to a session gateway.
   mut mcp_internal_url : String?
-  /// Service token for the console-internal MCP API.
+  /// Service token for the console-internal MCP/provider API.
   mut mcp_internal_token : String?
+  /// Lease the LLM provider from the console instead of receiving a key at launch.
+  mut provider_lease : Bool
   /// User-defined Docker network shared by the console and session containers.
   mut network : String?
 }
@@ -576,6 +582,7 @@ pub fn LauncherSettings::default() -> LauncherSettings {
     host_home: None,
     mcp_internal_url: None,
     mcp_internal_token: None,
+    provider_lease: false,
     network: None,
   }
 }

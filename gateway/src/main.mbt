@@ -82,6 +82,10 @@ struct Cfg {
   session_id : String
   /// Opaque per-session capability token required on MCP routes (empty = MCP disabled).
   session_token : String
+  /// Ask the console for the provider on each model call instead of reading a key here.
+  provider_lease : Bool
+  /// Optional provider name sent with a lease request (empty = console session/default policy).
+  provider_name : String
 }
 
 ///|
@@ -128,6 +132,7 @@ let config_env_names : Array[String] = [
   "LIMES_API_TAGS", "LIMES_ANTHROPIC_VERSION", "LIMES_AUDIT_FILE", "LIMES_AUDIT_STRICT",
   "LIMES_LEDGER_OWNER", "LIMES_GATEWAY_REDACT", "LIMES_GATEWAY_REDACT_PII", "LIMES_CONSOLE_INTERNAL_URL",
   "LIMES_CONSOLE_INTERNAL_TOKEN", "LIMES_SESSION_ID", "LIMES_MCP_SESSION_TOKEN",
+  "LIMES_PROVIDER_LEASE", "LIMES_PROVIDER_NAME",
 ]
 
 ///|
@@ -157,17 +162,37 @@ fn config_from_env(
     "auto" => if base.contains("anthropic") { "anthropic" } else { "openai" }
     _ => "openai"
   }
+  let console_url = env_or_map(env, "LIMES_CONSOLE_INTERNAL_URL", "")
+  let console_token = env_or_map(env, "LIMES_CONSOLE_INTERNAL_TOKEN", "")
+  let session_id = env_or_map(env, "LIMES_SESSION_ID", "")
+  let session_token = env_or_map(env, "LIMES_MCP_SESSION_TOKEN", "")
+  let provider_lease = env_flag(env, "LIMES_PROVIDER_LEASE")
+  let provider_name = env_or_map(env, "LIMES_PROVIDER_NAME", "")
+  if provider_lease &&
+    (console_url.trim().length() == 0 || console_token.trim().length() == 0) {
+    return Err(
+      "provider leasing requires LIMES_CONSOLE_INTERNAL_URL and LIMES_CONSOLE_INTERNAL_TOKEN",
+    )
+  }
   let key = match key {
     Some(k) =>
       if k.length() == 0 {
-        return Err("the credential is empty")
+        if provider_lease {
+          ""
+        } else {
+          return Err("the credential is empty")
+        }
       } else {
         k
       }
     None =>
-      return Err(
-        "no credential: set LIMES_API_KEY (or LIMES_GATEWAY_KEY_FILE) for the gateway",
-      )
+      if provider_lease {
+        ""
+      } else {
+        return Err(
+          "no credential: set LIMES_API_KEY (or LIMES_GATEWAY_KEY_FILE) for the gateway",
+        )
+      }
   }
   let tags : Array[String] = []
   match env.get("LIMES_API_TAGS") {
@@ -192,10 +217,6 @@ fn config_from_env(
   let audit_strict = env_flag(env, "LIMES_AUDIT_STRICT")
   let redact = env_flag(env, "LIMES_GATEWAY_REDACT")
   let redact_pii = env_flag(env, "LIMES_GATEWAY_REDACT_PII")
-  let console_url = env_or_map(env, "LIMES_CONSOLE_INTERNAL_URL", "")
-  let console_token = env_or_map(env, "LIMES_CONSOLE_INTERNAL_TOKEN", "")
-  let session_id = env_or_map(env, "LIMES_SESSION_ID", "")
-  let session_token = env_or_map(env, "LIMES_MCP_SESSION_TOKEN", "")
   // Attribution, not authentication: the label is copied from the environment as-is, so
   // whoever configures this process decides what every line says. Empty means omit the field.
   let owner = match env.get("LIMES_LEDGER_OWNER") {
@@ -217,6 +238,8 @@ fn config_from_env(
     console_token,
     session_id,
     session_token,
+    provider_lease,
+    provider_name,
   })
 }
 
@@ -1165,6 +1188,24 @@ async fn forward(
   ledgered : Bool,
   redactor : Redactor?,
 ) -> Unit {
+  let lease = match provider_for_call(cfg) {
+    Ok(lease) => lease
+    Err(reason) => {
+      respond(conn, 503, "application/json", json_error("gateway: \{reason}"))
+      return
+    }
+  }
+  let cfg = {
+    ..cfg,
+    key: lease.key,
+    base: strip_v1(lease.base_url),
+    style: lease.style,
+    tags: lease.tags,
+    version: match lease.version {
+      Some(version) => version
+      None => cfg.version
+    },
+  }
   let url = cfg.base + path
   let headers = auth_headers(cfg, meth == "POST")
   let started = @env.now()

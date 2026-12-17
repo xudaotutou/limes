@@ -32,13 +32,14 @@ else
   ok "source walk found $count production files"
 fi
 
-# 1. Provider-key names belong to the launcher (gateway env) and setup (reading the key file /
-#    LIMES_API_KEY once into provider.key). No other module may name one.
+# 1. Provider-key names belong to the launcher (legacy gateway env), setup (the local key
+#    file), the console provider control plane (registry/lease custody) and the internal lease
+#    handler that returns the one provider a gateway may use. No other module may name one.
 section
 grep -InE 'LIMES_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|api_key|apiKey' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
-        console/launcher/*|console/src/*) ;;
+        console/launcher/*|console/src/*|console/core/provider.mbt|console/server/mcp_internal.mbt) ;;
         *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
       esac
     done > "$tmp/key-hits"

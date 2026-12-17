@@ -1,9 +1,9 @@
-/// The console-internal MCP API used by the per-session gateway.
+/// The console-internal MCP and LLM-provider API used by the per-session gateway.
 ///
 /// This surface is deliberately separate from `/api`: it is authenticated by a dedicated
 /// service token, never by the operator's browser token, and it is not mounted into an
 /// agent container. The gateway can read a session policy and a short-lived credential
-/// lease; it cannot mutate the registry.
+/// lease; it cannot mutate either registry.
 
 ///|
 fn mcp_internal_bearer(req : @moonback.Request) -> String? {
@@ -134,9 +134,61 @@ async fn handle_mcp_policy(
 }
 
 ///|
-/// Dispatch the console-internal MCP surface. This is called before the operator API's
-/// auth middleware: the service token is the only credential accepted here.
-async fn handle_internal_mcp(
+/// POST /internal/provider/lease
+/// Body: {"session_id":"...","provider":"..."} (provider optional)
+/// Reply: the one provider credential a session gateway may use for its next model call.
+async fn handle_provider_lease(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+) -> Unit {
+  let body = match
+    read_json_body(req, "provider lease request body must be JSON") {
+    Ok(body) => body
+    Err(error) => {
+      send_error_json(req, res, error.status, error.message)
+      return
+    }
+  }
+  let obj = match body {
+    @json.Json::Object(obj) => obj
+    _ => {
+      send_error_json(
+        req, res, 400, "provider lease request body must be a JSON object",
+      )
+      return
+    }
+  }
+  let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
+  let requested = mcp_json_string_field(obj, "provider")
+  match state.provider.lease(session_id, requested) {
+    Ok(lease) => {
+      let tags : Array[@json.Json] = []
+      for tag in lease.api_tags {
+        tags.push(@json.Json::string(tag))
+      }
+      let fields : Map[String, @json.Json] = {
+        "name": @json.Json::string(lease.name),
+        "base_url": @json.Json::string(lease.base_url),
+        "style": @json.Json::string(lease.style),
+        "api_key": @json.Json::string(lease.api_key),
+        "api_tags": @json.Json::array(tags),
+      }
+      match lease.anthropic_version {
+        Some(version) =>
+          fields["anthropic_version"] = @json.Json::string(version)
+        None => ()
+      }
+      send_json_value(req, res, 200, @json.Json::object(fields))
+    }
+    Err(error) => send_error_json(req, res, 403, error)
+  }
+}
+
+///|
+/// Dispatch the console-internal MCP/provider surface. This is called before the operator
+/// API's auth middleware: the service token is the only credential accepted here.
+async fn handle_internal_control(
   state : ServerState,
   req : @moonback.Request,
   res : @moonback.Responder,
@@ -162,6 +214,8 @@ async fn handle_internal_mcp(
   match req.path {
     "/internal/mcp/lease" => handle_mcp_lease(state, req, res)
     "/internal/mcp/policy" => handle_mcp_policy(state, req, res)
-    _ => send_error_json(req, res, 404, "no such internal MCP endpoint")
+    "/internal/provider/lease" => handle_provider_lease(state, req, res)
+    _ =>
+      send_error_json(req, res, 404, "no such internal MCP/provider endpoint")
   }
 }

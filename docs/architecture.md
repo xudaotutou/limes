@@ -220,6 +220,16 @@ The context window comes from the endpoint, not from a table compiled into the b
 uses the configured model's own `context_length`. A gateway that reports the cost of a call
 is believed over `LIMES_PRICE_*`.
 
+**LLM provider management is a console responsibility.** The console owns the provider
+registry (`LIMES_PROVIDER_CONFIG_FILE`), its credential files (`LIMES_PROVIDER_SECRETS_DIR`),
+and the per-session provider choice. A session gateway started in lease mode carries no
+provider key: it asks the console-internal `/internal/provider/lease` endpoint with its
+session id, receives one provider's base URL, wire style and credential, injects that into the
+upstream request, and keeps the value only in memory. A missing console or an empty/refused
+lease is a 503, never a fallback to a gateway environment key. The legacy
+`LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains only for deployments that have not
+opted into console leasing.
+
 ### One runtime, and why
 
 There used to be a second driver: a POSIX `sh` script that drove a pure kernel component
@@ -310,7 +320,8 @@ console's own [README](../console/README.md), [local-first](local-first.md) and
 [deploying](deploy.md#the-console-optional). The console itself is the MoonBit module
 `console/` on MoonBack 0.9.0 ([ADR 0010](adr/0010-moonbit-console.md)): `console/server` is
 the only MoonBack contact point, `console/core`, `console/launcher` and `console/session`
-stay framework-free and testable without a socket, and the console holds no provider key.
+stay framework-free and testable without a socket, and the console is the LLM-provider control plane and credential source; the session gateway
+holds only a lease's in-memory copy.
 
 ## The contract
 

@@ -132,7 +132,7 @@ test "config: an unknown style is OpenAI, not anthropic" {
 }
 
 ///|
-test "config: a missing or empty credential is an error" {
+test "config: a missing or empty credential is an error, unless the console leases it" {
   let env : Map[String, String] = Map([])
   match config_from_env(env, None) {
     Ok(_) => fail("expected an error without a credential")
@@ -141,6 +141,27 @@ test "config: a missing or empty credential is an error" {
   match config_from_env(env, Some("")) {
     Ok(_) => fail("expected an error for an empty credential")
     Err(e) => @debug.assert_eq(e, "the credential is empty")
+  }
+  // Console-owned provider management: the gateway starts keyless and asks the console for
+  // one provider lease per model call. No environment key is needed or accepted as fallback.
+  let leased : Map[String, String] = Map([])
+  leased["LIMES_PROVIDER_LEASE"] = "1"
+  leased["LIMES_CONSOLE_INTERNAL_URL"] = "http://console.internal:18991"
+  leased["LIMES_CONSOLE_INTERNAL_TOKEN"] = "service-token"
+  leased["LIMES_SESSION_ID"] = "s-1"
+  let cfg = match config_from_env(leased, None) {
+    Ok(cfg) => cfg
+    Err(e) => fail(e)
+  }
+  @debug.assert_eq(cfg.provider_lease, true)
+  @debug.assert_eq(cfg.key, "")
+  @debug.assert_eq(cfg.session_id, "s-1")
+  // A lease flag without the console endpoint is a startup error, not a silent fallback.
+  let incomplete : Map[String, String] = Map([])
+  incomplete["LIMES_PROVIDER_LEASE"] = "1"
+  match config_from_env(incomplete, None) {
+    Ok(_) => fail("expected a lease configuration error")
+    Err(e) => @debug.assert_eq(e.contains("LIMES_CONSOLE_INTERNAL_URL"), true)
   }
 }
 

@@ -24,25 +24,36 @@ pub fn gateway_environment(
   key : EnvValue,
   session_id : String,
 ) -> Array[Env] {
-  let env : Array[Env] = [
-    Env::{ name: gateway_key_var, value: key, },
-    Env::{
-      name: "LIMES_GATEWAY_LISTEN",
-      value: EnvValue::Literal("127.0.0.1:\{gateway_port}"),
-    },
-  ]
-  match settings.api_base {
-    Some(base) =>
-      env.push(Env::{ name: "LIMES_API_BASE", value: EnvValue::Literal(base), })
-    None => ()
+  let env : Array[Env] = []
+  if !settings.provider_lease {
+    env.push(Env::{ name: gateway_key_var, value: key, })
   }
-  match settings.api_style {
-    Some(style) =>
-      env.push(Env::{
-        name: "LIMES_API_STYLE",
-        value: EnvValue::Literal(style),
-      })
-    None => ()
+  env.push(Env::{
+    name: "LIMES_GATEWAY_LISTEN",
+    value: EnvValue::Literal("127.0.0.1:\{gateway_port}"),
+  })
+  if settings.provider_lease {
+    env.push(Env::{
+      name: "LIMES_PROVIDER_LEASE",
+      value: EnvValue::Literal("1"),
+    })
+  } else {
+    match settings.api_base {
+      Some(base) =>
+        env.push(Env::{
+          name: "LIMES_API_BASE",
+          value: EnvValue::Literal(base),
+        })
+      None => ()
+    }
+    match settings.api_style {
+      Some(style) =>
+        env.push(Env::{
+          name: "LIMES_API_STYLE",
+          value: EnvValue::Literal(style),
+        })
+      None => ()
+    }
   }
   match spec.owner {
     Some(owner) =>

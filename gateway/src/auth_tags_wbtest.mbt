@@ -19,6 +19,8 @@ test "auth: OpenAI POST gets a bearer token and a content-type" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let headers = auth_headers(cfg, true)
   @debug.assert_eq(
@@ -52,6 +54,8 @@ test "auth: OpenAI GET carries the token but no content-type" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let headers = auth_headers(cfg, false)
   @debug.assert_eq(
@@ -81,6 +85,8 @@ test "auth: Anthropic uses x-api-key and anthropic-version, never a bearer token
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let headers = auth_headers(cfg, true)
   @debug.assert_eq(
@@ -114,6 +120,8 @@ test "tags: an OpenAI body gets the configured tags array" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let out = with_tags(cfg, "{\"model\":\"gpt-4o\"}")
   match @json.parse(out) {
@@ -155,6 +163,8 @@ test "tags: a body that already carries tags is forwarded verbatim" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let body = "{\"model\":\"m\",\"tags\":[\"mine\"]}"
   @debug.assert_eq(with_tags(cfg, body), body)
@@ -177,6 +187,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   @debug.assert_eq(
     with_tags(anthropic, "{\"model\":\"m\"}"),
@@ -197,6 +209,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   @debug.assert_eq(
     with_tags(untagged, "{\"model\":\"m\"}"),
@@ -219,6 +233,8 @@ test "tags: Anthropic bodies, untagged configs and non-object bodies are untouch
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   @debug.assert_eq(with_tags(tagged, "[1,2,3]"), "[1,2,3]")
 }

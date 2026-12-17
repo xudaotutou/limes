@@ -190,19 +190,35 @@ pub fn LauncherSettings::from_env(
   let host_home = non_empty(get, launcher_host_home_var)
   let mcp_internal_url = non_empty(get, launcher_mcp_internal_url_var)
   let mcp_internal_token = non_empty(get, mcp_internal_token_var)
+  let provider_lease = (match non_empty(get, launcher_provider_lease_var) {
+      Some(value) =>
+        match value.to_lower() {
+          "1" | "true" | "yes" | "on" => true
+          _ => false
+        }
+      None => false
+    }) ||
+    (mcp_internal_url is Some(_) && mcp_internal_token is Some(_))
   let network = non_empty(get, launcher_network_var)
+  if provider_lease && (mcp_internal_url is None || mcp_internal_token is None) {
+    return Err(
+      "\{launcher_provider_lease_var}=1 needs \{launcher_mcp_internal_url_var} and \{mcp_internal_token_var}: the gateway must reach the console to lease a provider",
+    )
+  }
   if (
       backend is LauncherBackend::Local ||
       backend is LauncherBackend::KiriSocket
     ) &&
-    provider_key_file is None {
+    provider_key_file is None &&
+    !provider_lease {
     return Err(
-      "\{launcher_var}=local needs \{provider_key_file_var}.\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{provider_key_file_var}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
+      "\{launcher_var}=local needs \{provider_key_file_var} or console provider leasing (\{launcher_provider_lease_var}=1 with the console internal URL/token).\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{provider_key_file_var}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
     )
   }
   if backend is LauncherBackend::K8s &&
     provider_key_file is None &&
-    key_secret is None {
+    key_secret is None &&
+    !provider_lease {
     return Err(
       "\{launcher_var}=k8s needs a provider key for each session's gateway container. Configure one of:\n\n    export \{provider_key_file_var}=/run/secrets/limes-provider-key\n    # or let the Pod reference a Secret that already holds it:\n    export \{launcher_key_secret_var}=limes-credentials\n\nWith \{provider_key_file_var} the console reads the file at launch time and puts its contents into the Pod spec it sends to `kubectl` on stdin (never on a command line, never in a log). With \{launcher_key_secret_var} the console never reads the key at all: it writes a `secretKeyRef` and the kubelet mounts it into the gateway container only. Either way the agent container never receives it.",
     )
@@ -239,6 +255,7 @@ pub fn LauncherSettings::from_env(
     host_home,
     mcp_internal_url,
     mcp_internal_token,
+    provider_lease,
     network,
   })
 }

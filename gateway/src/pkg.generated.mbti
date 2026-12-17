@@ -14,6 +14,8 @@ type McpLookup
 
 type McpServer
 
+type ProviderLease
+
 type Redactor
 
 type Route

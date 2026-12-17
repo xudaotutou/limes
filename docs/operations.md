@@ -178,7 +178,7 @@ only the agent's network namespace:
 |---|---|---|
 | runs | `limes` (the loop, commands, sessions) | `limes-llm-gateway` (HTTP forwarding) |
 | holds | processes, disk, budget | the provider key |
-| credentials | none (`LIMES_LLM_PROXY=1`) | `LIMES_API_KEY` or `LIMES_GATEWAY_KEY_FILE` |
+| credentials | none (`LIMES_LLM_PROXY=1`) | a per-session lease from the console, or the legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` fallback |
 | talks to the model | `POST 127.0.0.1:18990/v1/...` | the provider |
 
 The gateway is not in the action path. It adds `Authorization` (or `x-api-key` and
@@ -381,7 +381,7 @@ model runs. The Rust `limes-session` reader serves the CLI and `limes watch`; th
 console reads through `console/session`. The console's
 endpoints and launcher backends are in [console/README.md](../console/README.md); the
 local-first `setup`/`start` flow, its flags, config/key locations and troubleshooting are in
-[local-first](local-first.md). The console holds no provider key and its token is generated at
+[local-first](local-first.md). The console owns provider management and credential leases; its token is generated at
 `start` and never persisted.
 
 `run` takes one task. Several tasks are several processes:
@@ -407,7 +407,8 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_LOCAL_SANDBOX`, `LIMES_LOCAL_SANDBOX_NET`, `LIMES_BWRAP` | the local bubblewrap form (`none`/`auto`/`bwrap`), its network mode (`share`/`isolate`), and the binary to use | `none`, `share`, `bwrap` in `PATH` |
 | `OPENSANDBOX_*` | the provider client's endpoint, image and volume configuration ([deploy](deploy.md#opensandbox-experimental-provider-profile)) | unset |
 | `LIMES_MODEL`, `LIMES_API_BASE`, `LIMES_API_STYLE` | which model and endpoint, and `openai`/`anthropic`/`auto` | endpoint's first model / provider default / `auto` |
-| `LIMES_API_KEY`, `LIMES_LLM_PROXY` | the credential (a development convenience), or "no key: talk to the gateway" | unset |
+| `LIMES_API_KEY`, `LIMES_GATEWAY_KEY_FILE`, `LIMES_PROVIDER_LEASE` | legacy gateway credential, or "lease the provider from the console; no key in this process" | unset |
+| `LIMES_PROVIDER_CONFIG_FILE`, `LIMES_PROVIDER_SECRETS_DIR`, `LIMES_PROVIDER_NAME` | console-owned provider registry, its credential files, and an optional per-session provider name | unset |
 | `LIMES_API_TAGS`, `LIMES_ANTHROPIC_VERSION` | gateway-side request tags, and the Anthropic version header | unset |
 | `LIMES_GATEWAY_REDACT`, `LIMES_GATEWAY_REDACT_PII` | gateway-side request masking: replace secrets (and optionally personal data) in model requests with placeholders, restore them in the reply | off |
 | `LIMES_LLM_RETRIES`, `LIMES_LLM_MIN_INTERVAL_MS` | retries for 429/5xx, and a floor between calls | `3`, unset |
@@ -419,8 +420,9 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 
 The console's variables — `LIMES_CONSOLE_*` (the shared bearer token
 `LIMES_CONSOLE_TOKEN`, the operator label `LIMES_CONSOLE_TOKEN_USER`, listener, quotas,
-retention and audit), `LIMES_LAUNCHER*` and the `LIMES_PROVIDER_KEY_FILE` /
-`LIMES_LAUNCHER_KEY_SECRET` key sources, `LIMES_CONSOLE_CONFIG_DIR` and
+retention and audit), `LIMES_LAUNCHER*`, the console-owned provider registry/secret variables,
+the legacy `LIMES_PROVIDER_KEY_FILE` / `LIMES_LAUNCHER_KEY_SECRET` sources,
+`LIMES_CONSOLE_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_CONSOLE_CONFIG_DIR` and
 `LIMES_NO_BROWSER` — are documented in [the console](../console/README.md) and
 [local-first](local-first.md). They configure the control plane, not a `limes run`.
 Removed authentication-mode variables are ignored by the console; `LIMES_CONSOLE_TOKEN` is

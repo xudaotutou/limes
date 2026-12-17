@@ -234,6 +234,9 @@ async fn apply_root_ownership(
 ///|
 /// Read the provider key for the gateway. Its value never appears in an error.
 async fn gateway_key(settings : LauncherSettings) -> Result[String, String] {
+  if settings.provider_lease {
+    return Ok("")
+  }
   match settings.provider_key_file {
     None =>
       Err(

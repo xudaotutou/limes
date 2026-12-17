@@ -64,6 +64,7 @@ pub fn launcher_settings_from(
     host_home: source.host_home,
     mcp_internal_url: source.mcp_internal_url,
     mcp_internal_token: source.mcp_internal_token,
+    provider_lease: source.provider_lease,
     network: source.network,
   }
 }
@@ -86,7 +87,29 @@ pub async fn build_app_with_config(
     Ok(_) => ()
     Err(error) => eprintln("limes-console: warning: " + error)
   }
-  let state : ServerState = { config, launcher, mcp, legacy_echo: false, }
+  let provider = match
+    @core.ProviderControl::load(
+      config.provider_config_file,
+      config.provider_secrets_dir,
+      config.launcher.provider_key_file,
+      config.launcher.api_base,
+      config.launcher.api_style,
+    ) {
+    Ok(provider) => provider
+    Err(error) => {
+      eprintln(
+        "limes-console: warning: LLM provider control plane disabled: " + error,
+      )
+      @core.ProviderControl::disabled()
+    }
+  }
+  let state : ServerState = {
+    config,
+    launcher,
+    mcp,
+    provider,
+    legacy_echo: false,
+  }
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 
@@ -152,7 +175,29 @@ pub async fn build_app(token : String, ui_dist : String) -> @moonback.App {
     Ok(_) => ()
     Err(error) => eprintln("limes-console: warning: " + error)
   }
-  let state : ServerState = { config, launcher, mcp, legacy_echo: true, }
+  let provider = match
+    @core.ProviderControl::load(
+      config.provider_config_file,
+      config.provider_secrets_dir,
+      config.launcher.provider_key_file,
+      config.launcher.api_base,
+      config.launcher.api_style,
+    ) {
+    Ok(provider) => provider
+    Err(error) => {
+      eprintln(
+        "limes-console: warning: LLM provider control plane disabled: " + error,
+      )
+      @core.ProviderControl::disabled()
+    }
+  }
+  let state : ServerState = {
+    config,
+    launcher,
+    mcp,
+    provider,
+    legacy_echo: true,
+  }
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 

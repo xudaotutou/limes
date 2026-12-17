@@ -1,9 +1,23 @@
 # limes credential gateway
 
-The credential gateway holds the provider key, adds it to model requests, and forwards HTTP
-to the provider. It runs no command and decides nothing; `src/main.mbt` documents the
-contract, the usage ledger and the configuration. This file covers how the native binary is
-built and tested, because that is where TLS is not self-contained.
+The credential gateway injects the provider credential, forwards model requests, and runs no
+command. The provider key can come from the console as a per-call lease
+(`LIMES_PROVIDER_LEASE=1`, the console-owned path) or from the legacy
+`LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` configuration; either way the gateway holds only an
+in-memory copy for the request. It decides nothing; `src/main.mbt` documents the contract,
+the usage ledger and the configuration. This file covers how the native binary is built and
+tested, because that is where TLS is not self-contained.
+
+## Provider lease
+
+With `LIMES_PROVIDER_LEASE=1`, the gateway starts without a provider key. On every model call
+it sends `{"session_id": ...}` to the console-internal `POST /internal/provider/lease`, using
+`LIMES_CONSOLE_INTERNAL_TOKEN`, and receives `{base_url, style, api_key, api_tags,
+anthropic_version?}`. The lease is used for that request only; a missing console, a refused
+session/provider, or an empty credential is a 503 and never falls back to an environment key.
+The console owns the registry (`LIMES_PROVIDER_CONFIG_FILE`), credential files
+(`LIMES_PROVIDER_SECRETS_DIR`), and per-session provider policy. The legacy environment path
+remains for deployments that have not moved to console leasing.
 
 ## Request redaction
 

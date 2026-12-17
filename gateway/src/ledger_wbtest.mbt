@@ -308,6 +308,8 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   let strict : Cfg = {
     key: "k",
@@ -324,6 +326,8 @@ test "strict: only a strict gateway refuses an unrecorded call, with a 500" {
     console_token: "",
     session_id: "",
     session_token: "",
+    provider_lease: false,
+    provider_name: "",
   }
   match unrecorded_status(lenient, false) {
     None => ()

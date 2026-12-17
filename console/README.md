@@ -129,9 +129,11 @@ command contract is the help text in `console/src/cli.mbt`.
   every session under the home is visible to the token holder.
 - `SessionHandle.backend` and `launches.jsonl.backend` stay `local` or `k8s`;
   `LIMES_LAUNCHER=kiri|docker` is a local runtime profile.
-- `scripts/check-console-security.sh` enforces the module boundaries: only
-  `console/launcher` and `console/src` name a provider key or spawn a process; writes are
-  allow-listed per module; MoonBack is imported only by `console/server`.
+- `scripts/check-console-security.sh` enforces the module boundaries: provider key names
+  live only in `console/launcher`, `console/src`, the console provider control plane
+  (`console/core/provider.mbt`) and its internal lease handler; only launcher/setup spawn a
+  process; writes are allow-listed per module; MoonBack is imported only by
+  `console/server`.
 
 ## Decisions
 

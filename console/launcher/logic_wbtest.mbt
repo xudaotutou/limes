@@ -658,6 +658,46 @@ test "env: gateway entries only carry configured overrides and never reach the a
   @debug.assert_eq(unset[1].name, "LIMES_GATEWAY_LISTEN")
   @debug.assert_eq(unset[2].name, "LIMES_SESSION_ID")
 
+  // Console-owned provider management: the gateway gets a lease flag and the console
+  // service endpoint, never the provider key.
+  settings.provider_lease = true
+  settings.mcp_internal_url = Some("http://limes-console:18991")
+  settings.mcp_internal_token = Some("service-token")
+  let leased = gateway_environment(
+    settings,
+    SessionSpec::new("task"),
+    EnvValue::Inherited,
+    "sess",
+  )
+  @debug.assert_eq(
+    leased.any(fn(entry) { entry.name == "LIMES_API_KEY" }),
+    false,
+  )
+  check(
+    leased.contains(Env::{
+      name: "LIMES_PROVIDER_LEASE",
+      value: EnvValue::Literal("1"),
+    }),
+    "provider lease flag",
+  )
+  check(
+    leased.contains(Env::{
+      name: "LIMES_CONSOLE_INTERNAL_URL",
+      value: EnvValue::Literal("http://limes-console:18991"),
+    }),
+    "provider lease console URL",
+  )
+  check(
+    leased.contains(Env::{
+      name: "LIMES_CONSOLE_INTERNAL_TOKEN",
+      value: EnvValue::Literal("service-token"),
+    }),
+    "provider lease service token",
+  )
+  settings.provider_lease = false
+  settings.mcp_internal_url = None
+  settings.mcp_internal_token = None
+
   settings.api_base = Some("http://magpie.edge.svc.cluster.local:8080/v1")
   settings.api_style = Some("anthropic")
   let spec = SessionSpec::new("task")
