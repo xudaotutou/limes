@@ -107,7 +107,9 @@ Containerfile.
   image. The builder needs a C toolchain for the static link and registry access for
   MoonBack/`moonbitlang/x`; the host needs neither Rust nor a cross linker.
 - The runtime stage is the same in both: `alpine:3.20` + kubectl, the static console at
-  `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, no provider key.
+  `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, and no provider key baked
+  into the image. The deployment mounts `provider.key` or configures the console provider
+  registry/secrets; the console then leases a provider to each session gateway.
 - The builder compiles for its own architecture; the console image is amd64-only for now. An
   arm64 target needs its own builder/target setup.
 - The image self-check still proves the binary is the console rather than a stub: it checks

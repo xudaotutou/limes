@@ -66,9 +66,10 @@ without a socket. MoonBit's `core/async` is still experimental, so the pin lives
 The contract is unchanged from [ADR 0006](0006-console-control-plane.md) and the
 Rust console's tests: the same routes, JSON fields, error shapes and status
 codes; the same `LIMES_*` variables; the same session files; the same security
-invariants (no provider key in the console/agent/logs, token generated and printed
-once at start and never persisted, ownership hidden as 404, constant-time token and
-signature comparison, SIGUSR1 soft stop, allow-listed writes).
+invariants (no provider key in the agent or logs; the console may own the provider registry
+and lease it per ADR 0016, token generated and printed once at start and never persisted,
+ownership hidden as 404, constant-time token and signature comparison, SIGUSR1 soft stop,
+allow-listed writes).
 
 Decisions folded into this port:
 

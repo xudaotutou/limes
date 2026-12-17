@@ -1,8 +1,10 @@
 # Deploying Limes
 
 One human task is one **container pair** (two containers): the runtime (`limes`, which runs
-the model loop) and the credential gateway (`limes-llm-gateway`, which holds the key). They
-share a network namespace and nothing else. Several tasks are several pairs — the runtime has
+the model loop) and the credential gateway (`limes-llm-gateway`, which injects the provider
+credential). The credential is a console lease when provider management is enabled, or the
+legacy directly configured key in standalone profiles. They share a network namespace and
+nothing else. Several tasks are several pairs — the runtime has
 no scheduler, so a deployment is a loop over pairs, not a service with a queue.
 
 Two base deployment manifests ship with the repository, plus the provider profiles, the sandbox
@@ -128,7 +130,7 @@ What the profile creates:
 | service / volume | purpose |
 |---|---|
 | `opensandbox-server` | lifecycle API on loopback `127.0.0.1:8090`, Docker socket mounted, SQLite store on `limes-osb-server-state` |
-| `gateway` | the provider key and the usage ledger; not reachable from the sandbox |
+| `gateway` | the provider credential (direct in this standalone profile, or leased from the console) and the usage ledger; not reachable from the sandbox |
 | `volume-init` | one-shot as root: creates `/state/sessions/<id>/memory` and `chown 1000:1000` the named volumes (a fresh volume is root-owned; the agent runs read-only as uid 1000) |
 | `agent` | `LIMES_HOME=/state`, `LIMES_WORKDIR=/work`, `LIMES_TRANSCRIPT=/state/sessions/<id>/memory/transcript.json`; mounts `workdir` at `/work`, `state` at `/state`, `memory` at `/state/sessions/<id>/memory` |
 | `limes-osb-<prefix>-workdir`, `-memory`, `-state` | the volumes the sandbox mounts too; `_WORKDIR_PVC` / `_MEMORY_PVC` name them |
@@ -399,8 +401,9 @@ podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work limes:toolbo
 ```
 
 Do not add a git binary or a credential to either image to make `push` work: the sandbox is a
-trust boundary and the gateway is the only process that holds a secret, so publishing is a
-platform step, not a capability inside the session.
+trust boundary, the console owns long-lived credentials and the gateway receives only a
+per-session lease or legacy key, so publishing is a platform step, not a capability inside
+the session.
 
 ## Compose: one host, one session
 
@@ -423,7 +426,7 @@ What each service is:
 
 | service | holds | network |
 |---|---|---|
-| `gateway` | `LIMES_API_KEY`; listens on `127.0.0.1:18990` | its own address on the compose network |
+| `gateway` | a console provider lease or legacy `LIMES_API_KEY`; listens on `127.0.0.1:18990` | its own address on the compose network |
 | `agent` | the model loop and the model's `bash -lc` commands; no key | joins the gateway's namespace, so loopback only |
 
 Session state is kept apart from the workspace, on two separate mounts:
@@ -502,9 +505,9 @@ kubectl --context <context> logs -f limes-session -c agent
 
 `<context>` is the cluster in your kubeconfig: pass `--context` on every command (or pick it
 once with `kubectl config use-context`) so the Secret and the Pod land in the same cluster.
-The Secret must exist before the Pod is created, with data key `provider-key`; the console
-manifest names the same `limes-credentials` Secret that the launcher references, so one Secret
-serves both the standalone Pod and console-launched sessions.
+The Secret must exist before the Pod is created, with data key `provider-key`. This standalone
+Pod profile uses the legacy direct-secret path; the console manifest can also lease this
+Secret's provider through the console registry (the opt-in provider-lease path, ADR 0016).
 
 The gateway's `LIMES_API_BASE` and `LIMES_API_STYLE` (`openai` or `anthropic`) name the model
 endpoint the gateway itself calls. If that is Magpie, use its in-cluster Service DNS, e.g.

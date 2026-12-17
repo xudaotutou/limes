@@ -30,10 +30,9 @@ Limes turns that into an architecture:
 - the console is a MoonBit module on [MoonBack 0.9.0](https://github.com/moonbitlang/moonback)
   (`console/`, ADR [0010](docs/adr/0010-moonbit-console.md)): it serves the browser UI, reads
   the session files and starts sessions through a launcher, and owns the LLM provider
-  registry and its credential lease. It
-  replaced the earlier Rust console, which served as the behaviour oracle during the port and
-  is no longer in the tree; the Rust host, `crates/session`, `limes-mcp` and `limes-audit`
-  stay.
+  registry and its credential lease. It replaced the earlier Rust console, which served as
+  the behaviour oracle during the port and is no longer in the tree; the Rust host,
+  `crates/session`, `limes-mcp` and `limes-audit` stay.
 
 There is one runtime. A human task is one **agent boundary**: the agent container/Pod, plus an
 optional sandbox (a sibling container, a Pod, or a provider sandbox) when execution is split.
@@ -51,8 +50,9 @@ Approval is not in the loop: the gate for dangerous actions belongs in the envir
 ## Local-first: build and run the console
 
 The console is the local face of the runtime: a MoonBit control plane serving a static browser
-UI, reading the sessions on this machine, and starting sessions through a launcher. It holds
-no provider key. Build it from the checkout — there are no installers or signed host binaries —
+UI, reading the sessions on this machine, and starting sessions through a launcher. It owns
+the provider registry and the credential lease described in ADR 0016. Build it from the
+checkout — there are no installers or signed host binaries —
 and let `limes-console` find a runtime, establish the config/key boundary and start serving:
 
 ```sh
@@ -81,10 +81,10 @@ authenticates every `/api/*` request, and the optional `LIMES_CONSOLE_TOKEN_USER
 (default `operator`) labels the operator on records the console creates. There is no
 per-user identity or role split, and owner fields are attribution only. The token `start`
 prints is that shared credential: generated fresh on every run, printed once, never saved and
-never put in the URL — paste it into the browser form. The provider key
-goes only to the gateway container (for local launches by environment-variable name, never on
-the agent's argv or in its environment), and `setup` refuses a config dir or key inside
-`$LIMES_HOME`. A local launch also creates the usage ledger's directory and mounts it
+never put in the URL — paste it into the browser form. Provider credentials go only to the
+gateway container: as a console lease when provider leasing is enabled, or through the legacy
+launch path where it is passed by environment-variable name and never on the agent's argv or
+in its environment. `setup` refuses a config dir or key inside `$LIMES_HOME`. A local launch also creates the usage ledger's directory and mounts it
 read-write at `/audit` in the **gateway container only**, so the console's spend quota reads
 the gateway's hash-chained `audit/usage.jsonl` (a custom `LIMES_AUDIT_FILE` keeps its basename
 under `/audit`; its directory must be `<home>/audit` or a subdirectory of it, or a directory
@@ -125,7 +125,7 @@ covered — is [Local-first console](docs/local-first.md). The full rationale is
         └── gateway container, sharing only the agent's netns          ← boundary 4: credential
             limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~1.7 MB,
                                dlopens libssl.so.3; host build is dynamic glibc)
-            holds the provider key, forwards model calls, runs no commands
+            injects the leased provider credential, forwards model calls, runs no commands
             local launches mount only its usage-ledger directory at /audit (never the home)
 ```
 
@@ -232,17 +232,18 @@ the effort belongs.
 
 | # | layer | here | if it fails |
 |---|---|---|---|
-| 1 | **credential lifecycle** | the provider key lives in a gateway the sandbox cannot read; nothing else long-lived is meant to be present | a key outlives its purpose, or was too broad |
+| 1 | **credential lifecycle** | the console owns provider/MCP credentials and leases them to a gateway the sandbox cannot read; nothing else long-lived is meant to be present | a key outlives its purpose, or was too broad |
 | 2 | **reachability** | one directory mounted, no `$HOME`, no docker socket; `scripts/workspace-scan.sh` reports secrets in it before a run | a `.env`, an `.npmrc`, a token in `.git/config` |
 | 3 | **container** | rootless, uid 1000, no capabilities, read-only root filesystem | shared kernel: it stops namespace-level damage, not everything |
 | 4 | **availability limits** | `--memory`, `--cpus`, `--pids-limit` | none of these is a leak control; they keep the host up |
 
 Two things follow, and both are in the code: the agent's container is scanned for secrets
 before it starts (`STRICT=1` refuses), and `LIMES_AGENT_SHA256` pins the run's own component,
-so a run refuses bytes that are not the ones you meant. The console never holds the provider
-key: `setup` writes it to `provider.key` in the config directory, outside `$LIMES_HOME`, and
-the launcher hands it only to the gateway; `scripts/check-console-security.sh` enforces that
-only `console/launcher` and `console/src` name a key or spawn a process. The console is
+so a run refuses bytes that are not the ones you meant. For console-managed deployments the
+console owns the provider registry and credential files (`LIMES_PROVIDER_CONFIG_FILE`,
+`LIMES_PROVIDER_SECRETS_DIR`, or the local `provider.key`), and leases one provider to the
+session gateway; the gateway injects it and the agent never receives it. Legacy deployments
+that have not enabled provider leasing still use the per-gateway key path. The console is
 single-operator: its API is protected by one shared bearer token, not per-user accounts or
 roles, so expose it only behind a TLS proxy you trust. **Kiri is
 root-equivalent**: its 0.3.3 profile now passes `--user` (verified with `1000:1000` and `0:0`;
@@ -274,8 +275,8 @@ prevent one ([limitations](docs/limitations.md), [audit](docs/audit.md)). Alread
 image? Skip the first command and set `LIMES_IMAGE=your/tag`.
 
 Two containers, one network namespace: the **agent** runs the model loop and the model's
-`bash -lc` commands with no credential and no capabilities; the **gateway** holds the key
-and forwards model calls on `127.0.0.1`. Both run from the same image and share nothing else.
+`bash -lc` commands with no credential and no capabilities; the **gateway** receives the
+leased credential and forwards model calls on `127.0.0.1`. Both run from the same image and share nothing else.
 
 A session that needs local version control runs the **toolbox** image instead
 (`just image-toolbox`, 63 MB): the shipped runtime plus Jujutsu, deliberately without git and
@@ -434,7 +435,7 @@ A short list; each line names the document that argues it.
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, the console control plane, tools and verification, harness selection, execution sandbox split, the MoonBit console rewrite, single-operator console |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, typed tools (proposed), lightweight gateway, console-owned provider management |
 
 **Historical**
 

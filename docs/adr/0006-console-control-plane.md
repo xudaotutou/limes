@@ -80,7 +80,9 @@ console's launch records.
 - **No policy in the console over what the model does.** The console may decide who may
   spend and how much (platform authority) and may not decide how a run works (that is the
   guest's).
-- **No provider key in the console.** It names a Secret; the gateway mounts it.
+- **Provider key ownership (superseded by ADR 0016).** Originally the console named a Secret
+  and the gateway mounted it; the console now owns the provider registry and credential lease,
+  while the agent still never receives a key.
 - **No exec into the agent.** It would bypass both the audit trail and the boundary.
 
 ## The browser bootstrap

@@ -1,6 +1,7 @@
 # ADR 0005 — The boundary is a stack, and the container is its last line
 
-Status: accepted
+Status: accepted; credential ownership updated by ADR 0016 (console owns the provider
+registry and leases one provider to the gateway)
 Date: 2026-12-10
 
 ## Context

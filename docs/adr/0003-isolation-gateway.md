@@ -1,6 +1,7 @@
 # ADR 0003 — The credential gateway: the key lives outside the sandbox
 
-Status: accepted, implemented (`gateway/`, `container/run.sh`)
+Status: accepted, implemented (`gateway/`, `container/run.sh`); the provider credential's
+**source** moved to the console in ADR 0016, while this ADR's gateway boundary is unchanged
 Date: 2026-12-10
 
 ## Context

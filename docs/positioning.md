@@ -62,9 +62,10 @@ is loaded:
    makes those requests obey the session (workspace, task lifecycle, limits).
 2. **A budget.** Ceilings for turns, context and spend are set by the host (`state`), so a
    different harness does not get a different economic authority.
-3. **The credential outside the sandbox.** The provider key lives in the gateway sidecar, which
-   shares only the network namespace with the agent; the model's commands cannot read it, and
-   the gateway runs no command.
+3. **The credential outside the sandbox.** The console owns the provider registry and
+   credential files and leases one provider to the gateway sidecar, which shares only the
+   network namespace with the agent; the model's commands cannot read it, and the gateway runs
+   no command. Legacy deployments can still configure the gateway key directly.
 4. **A verifiable ledger.** Every model call and every command is a hash-chained line, verified
    by an independent binary, with the spend record outside the sandbox's reach.
 5. **Self-hosted by default.** Binaries built from source (the gateway dynamically linked to

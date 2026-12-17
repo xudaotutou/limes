@@ -178,15 +178,17 @@ The first three are the security stack of [ADR 0005](adr/0005-security-posture.m
 argues for: economic authority at the gateway, credential issuance, then visibility. The
 runtime-side features follow them.
 
-1. **What the gateway may refuse.** It is an unauthenticated loopback server in the agent's
-   network namespace, so a command can spend through it outside the host's tree budget (the
-   ledger still records it). An authenticated channel is hard when both share a uid; a
+1. **What the gateway may refuse.** MCP routes now require the per-session capability token,
+   but the model routes remain an unauthenticated loopback server in the agent's network
+   namespace, so a command can still spend through them outside the host's tree budget (the
+   ledger records it). An authenticated channel is hard when both share a uid; a
    gateway-side spend ceiling is the cheap backstop. Decide before calling the economics done.
 2. **Credential issuance, as a platform capability.** Short-lived, per-repository tokens
    (GitHub App installation tokens, OIDC → STS) are what makes "no long-lived key in the
    workspace" true by construction. The runtime should not grow an issuer: it should accept what
    a platform mints. Model-provider keys cannot be made ephemeral — see ADR 0005 — which is why
-   the gateway stays the answer for that one.
+   the gateway/console lease stays the answer for that one (console management landed in
+   ADR 0016).
 3. **A record that is evidence, not just a record.** `exec.jsonl` exists and is chained, but it
    lives where the model can write, so "who can prove what happened" still ends at the gateway.
    Making the host's record tamper-evident needs a witness outside the sandbox — a signing

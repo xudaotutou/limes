@@ -60,7 +60,7 @@ separate from Cargo's root `target/` and from moon's `_build/`, which are toolch
 
 ## MoonBit modules and tests
 
-The MoonBit side is four modules, each a `moon.mod` that picks its own backend with
+The MoonBit side is five modules, each a `moon.mod` that picks its own backend with
 `preferred_target`, so a per-module `moon` command takes no `--target` flag:
 
 | module | `preferred_target` | what it is |
@@ -68,7 +68,8 @@ The MoonBit side is four modules, each a `moon.mod` that picks its own backend w
 | `kernel/` | `wasm` | the kernel component |
 | `gateway/` | `native` | the credential gateway, two dynamic artifacts (host glibc for tests, musl for the image; needs a C toolchain) |
 | `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
-| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`serve`, HTTP adapter, config/token authentication, launcher, session reader |
+| `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`serve`, HTTP adapter, config/token authentication, provider/MCP credential control plane, launcher, session reader |
+| `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 
 The root `moon.work` names all four, so one command from the repository root covers the
 workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
@@ -81,8 +82,10 @@ The console module is the fourth member of the root `moon.work`; its packages ar
 
 ```bash
 just moon-check     # moon check --deny-warn across the workspace
-just moon-test      # moon test across the workspace (wasm + native + js + native console)
-just moon-info      # pkg.generated.mbti for all four modules
+just moon-test      # moon test across the workspace (wasm + native + js + native console/edge)
+just edge-test      # optional edge protocol suite against a mock console
+just provider-test  # console provider registry and keyless gateway lease
+just moon-info      # pkg.generated.mbti for all five modules
 just moon-info-check # fail if the tracked first-party interfaces drifted (runs in just check)
 just moon-info-update # refresh the tracked interfaces after an intentional API change
 just moon-fmt       # format first-party sources (including the console packages)
@@ -91,23 +94,27 @@ just ui-check       # moon check ui (the UI module alone)
 just gateway        # host/test gateway artifact (dynamic glibc); just gateway-musl for the Alpine one
 just gateway-tls-test # the offline HTTPS smoke against the host gateway (also in just check)
 just moon-console   # build/console/limes-console for local work
+just edge           # build/edge/limes-edge (debug; optional)
 ```
 
 MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
 `*_wbtest.mbt` (whitebox: its private members). The console's packages follow the same split:
 `core` and `session` have blackbox tests; `launcher`, `server` and `src` have whitebox
-tests; the code under test is compiled only for native. The gateway's 41 tests live in
-`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP), split out of `main.mbt`.
+tests; the code under test is compiled only for native. The gateway's tests live in
+`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP, provider lease), split out
+of `main.mbt`.
 `just check` runs `just moon-check` and `just moon-test` before the shell suites, so a
 workspace or toolchain failure is the first thing the loop reports. The type check runs with
-`--deny-warn` for all four modules. Two warning classes are silenced where they come from code
+`--deny-warn` for all five modules. Two warning classes are silenced where they come from code
 we do not own: `kernel/async-core` silences `deprecated` in its own `moon.pkg` (core 1.0
 renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases still compile, and
 the README says not to hand-edit the vendored sources), and the generated FFI packages silence
 `unused_async` through `scripts/gen-abi-shim.sh`. No first-party package warns.
 
 A fresh checkout needs network once for the registry dependencies: the UI's pre-1.0 mooncakes
-packages, and the console's `moonbitlang/moonback@0.9.0` + `moonbitlang/x@0.5.9`. `moon test`
+packages, the console's `moonbitlang/moonback@0.9.0` + `moonbitlang/x@0.5.9`, and the optional
+edge's `moonbitstack` protocol packages (`moonmuse`, `moonacp`, `moona2a`, `moonskill`,
+`mooncat`). `moon test`
 fetches them on first use, and CI warms the registry with `moon update` before
 `just moon-test`. The kernel module has no third-party dependency and the gateway imports only
 core, so those two stay offline. Building the Alpine image's gateway (`just gateway-musl`)
@@ -130,10 +137,11 @@ first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` a
 
 `moon` writes build output to a `_build/` directory, so two runs on the same workspace in one
 checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
-to keep a scratch run out of it. Because the root `moon.work` names all four modules, every
+to keep a scratch run out of it. Because the root `moon.work` names all five modules, every
 artifact lands in the workspace `_build/` at the repository root, under the module's own
-name: `_build/<target>/release/build/limes/{kernel,gateway,ui,console}/...` — those are the
-paths the `just kernel`, `just gateway`, `just ui` and `just moon-console` recipes copy from.
+name: `_build/<target>/release/build/limes/{kernel,gateway,ui,console,edge}/...` — those are
+the paths the `just kernel`, `just gateway`, `just ui`, `just moon-console` and `just edge`
+recipes copy from.
 
 ## Console development
 
@@ -204,16 +212,18 @@ crates/host/tests/concurrency.rs   regression: sessions overlap, one owner per s
 crates/session/                    the Rust session reader (CLI + limes watch)
 console/src/                       executable + local-first setup/start/serve (CLI: cli.mbt)
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies
-console/core/                      config, ids, token authentication, console audit, quota, retention
+console/core/                      config, ids, token authentication, console audit, quota, retention,
+                                   MCP registry and LLM provider registry/lease
 console/launcher/                  Kiri/Docker/Podman profiles, K8s Pods, launch records, probes
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store
+edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills
 ui/                                 the browser UI: MoonBit + luna, one static ES module
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
-                                  calls, holds the key
+                                  calls, injects a console lease or legacy key
 gateway/README.md                 the two gateway artifacts, TLS/dlopen constraints, HTTPS smoke
 gateway/tests/tls_smoke.sh        offline HTTPS loopback smoke (`just gateway-tls-test`, just check)
 build/components/                 the harness components (and their core wasm)
@@ -221,6 +231,7 @@ build/fixtures/                   the kernel component, built but never shipped
 build/gateway/                    both gateway artifacts: host glibc (`just gateway`) and musl
                                   (`just gateway-musl`)
 build/console/                    the MoonBit console binary (`just moon-console`)
+build/edge/                       the optional edge binary (`just edge`)
 build/ui/                         the console's static UI bundle (`just ui`)
 tests/                            offline checks + mock OpenAI endpoint and mock provider
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override

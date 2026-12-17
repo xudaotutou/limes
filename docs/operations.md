@@ -171,13 +171,13 @@ longer inherit the key variables at all (`crates/host/src/agent_host.rs::command
 measured by `tests/capability_tests.sh`), and a same-uid process can still read `/proc` of the
 host — which is why the deployment form, not the runtime, is the boundary.
 
-So it does. `limes-llm-gateway` is a second, small process that holds the key and shares
-only the agent's network namespace:
+So it does. `limes-llm-gateway` is a second, small process that receives a short-lived
+provider lease (or the legacy configured key) and shares only the agent's network namespace:
 
 | | agent container | gateway container |
 |---|---|---|
 | runs | `limes` (the loop, commands, sessions) | `limes-llm-gateway` (HTTP forwarding) |
-| holds | processes, disk, budget | the provider key |
+| holds | processes, disk, budget | the provider credential for one request (a console lease, or legacy config) |
 | credentials | none (`LIMES_LLM_PROXY=1`) | a per-session lease from the console, or the legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` fallback |
 | talks to the model | `POST 127.0.0.1:18990/v1/...` | the provider |
 
@@ -186,8 +186,8 @@ The gateway is not in the action path. It adds `Authorization` (or `x-api-key` a
 request, and returns the provider's status and body unchanged — a 429 stays a 429, because
 retrying is the agent's job and retrying in two places would double the wait. It has no
 allowlist, no rewriting and no approval step; it never runs a command or reads the
-transcript/workspace, writes only its own usage ledger, and may read an operator-supplied
-key file.
+transcript/workspace, and writes only its own usage ledger. In console-leased mode it holds
+no key at rest; the legacy mode may read an operator-supplied key file or environment value.
 
 For HTTPS the MoonBit runtime calls `dlopen("libssl.so.3")` at the first request, so the
 gateway binary must match the target's libc/OpenSSL: `build/gateway/limes-llm-gateway` is the

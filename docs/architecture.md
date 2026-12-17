@@ -33,10 +33,11 @@
         └── gateway container, same network namespace as the agent ← boundary 4: credential
               limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~1.7 MB,
                                  dlopens libssl.so.3; host/test build is dynamic glibc)
-              holds the provider key; answers on 127.0.0.1:18990 and forwards to the provider
+              injects a console provider lease (or the legacy key path); answers on
+              127.0.0.1:18990 and forwards to the provider
               never runs a command or reads the transcript/workspace; where a deployment
               mounts anything it is the usage-ledger directory at /audit (local launches,
-              Compose, K8s) or a read-only key file (the hardened run.sh)
+              Compose, K8s) or a legacy read-only key file (the hardened run.sh)
 ```
 
 Each layer does only what the others cannot:
@@ -46,7 +47,7 @@ Each layer does only what the others cannot:
 | container | keep damage inside | reason, schedule, decide |
 | `limes` | run commands, persist the transcript, make HTTP calls, meter spend, set ceilings | parse model text, choose strategy, choose what to remember, schedule a fleet, hold the credential |
 | MoonBit component | loop, decide, remember, choose deadlines, fan commands out | spawn processes, open sockets, touch the disk |
-| gateway | hold the key, add the auth header, forward one HTTP request, append its usage ledger | run a command, read the transcript/workspace, decide what a command may do, retry |
+| gateway | inject the leased provider/MCP credential, add the auth header, forward one request, append its usage ledger | run a command, read the transcript/workspace, decide what a command may do, retry |
 
 Everything a component cannot do is a typed import; everything the model should decide is
 inside the component. That is the whole design in one sentence.
@@ -322,6 +323,15 @@ console's own [README](../console/README.md), [local-first](local-first.md) and
 the only MoonBack contact point, `console/core`, `console/launcher` and `console/session`
 stay framework-free and testable without a socket, and the console is the LLM-provider control plane and credential source; the session gateway
 holds only a lease's in-memory copy.
+
+### The optional edge
+
+`edge/` is an optional MoonBit ASGI process outside the four boundaries above. It exposes
+OpenAI/Anthropic wire endpoints, ACP, A2A and an Agent Skills index, and maps each external
+request to one limes session through the console's normal `/api/sessions` path. It holds only
+the single-operator console bearer token; it holds no provider key, MCP key or loop policy.
+It is not part of the credential gateway's TCB, and it is not deployed by default. See
+[edge/README.md](../edge/README.md).
 
 ## The contract
 

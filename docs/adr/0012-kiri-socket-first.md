@@ -29,8 +29,9 @@ PID namespace and is not true for sibling containers.
   path. A session workspace outside that root and an unmappable audit directory are refused.
 - The launcher uses a small injectable exchange. Production uses bounded
   `curl --unix-socket` with the JSON body on stdin (so a key never reaches argv or logs);
-  tests inject a fake exchange. The provider key is passed only in the gateway's create body;
-  the agent body has no key and the gateway is the only container with the audit bind.
+  tests inject a fake exchange. With provider leasing enabled the gateway receives a console
+  lease instead of a key; the legacy path passes the key only in the gateway's create body.
+  The agent body has no key and the gateway is the only container with the audit bind.
 - Soft stop is unavailable without a shared PID namespace. The socket backend returns the same
   documented 501 as Kubernetes; `DELETE /api/sessions/{id}` validates labels and captured IDs and
   removes gateway then agent. Launch records and session reading are unchanged.

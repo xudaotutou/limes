@@ -11,8 +11,8 @@ deferred ([ADR 0014](adr/0014-tools-capability.md)).
 
 The design goal is the one from ADR 0003, applied to a second credential class. An MCP server
 needs a token. If that token were in the sandbox's environment, a model command could read it.
-So the token lives in the gateway — the process that already holds the provider key and never
-runs a command — and the sandbox gets a client that knows only a name.
+So the token lives in the gateway — the process that injects leased provider/MCP credentials
+and never runs a command — and the sandbox gets a client that knows only a name.
 
 ```
 agent container (uid 1000, no key)                gateway container (--network=container:agent)
@@ -265,5 +265,7 @@ The Phase 1 relay is superseded by [ADR 0013](adr/0013-mcp-gateway.md). The dura
 - stdio MCP servers, multiuser/RBAC, resources/prompts/sampling and automatic tool selection are
   explicitly out of scope for v1.
 
-Phase 1's environment-key path is a migration aid, not the target deployment. New deployments
-should use the console lease path once Phase 2 lands.
+Phase 1's environment-key path is a migration aid, not the target deployment. The console
+lease path is now implemented for static bearer/API-key servers; OAuth refresh-token custody,
+a stateful SSE client and the typed host tool import remain the next MCP increments. New
+deployments should use the console lease path.

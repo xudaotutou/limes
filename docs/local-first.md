@@ -224,8 +224,10 @@ release version.
 
 ## Provider key selection
 
-The console's config names no key and no key path. `setup` writes `provider.key` beside
-`config.json`; the launcher later reads that file only for the gateway container.
+The console's `config.json` names no key and no key path. `setup` writes `provider.key`
+beside `config.json`; the console's provider control plane treats that file as the
+single-provider credential source, and the launcher either leases it to the gateway or, on
+the legacy local path, passes it to the gateway only.
 
 - **An existing, non-empty `provider.key` is kept** unless `--force` is given; setup prints
   a note saying so and does not read `--key-file` in that case.
@@ -437,19 +439,21 @@ golden harness; see [limitations](limitations.md).
 
 ## Security notes
 
-- **Provider-key boundary.** The console's own config and argv never contain the provider key.
-  `setup` reads the key once (from `--key-file` or `LIMES_API_KEY`) and writes only
-  `provider.key`; the launcher reads that file at launch time and gives the key to the
-  **gateway** container only. For a local launch the key is passed by environment-variable name
-  only (`-e LIMES_API_KEY`) from the console's child environment, so it never appears in the
-  console's or the gateway's argv; the agent container's argv and environment never contain
-  it. For Kubernetes, prefer `LIMES_LAUNCHER_KEY_SECRET` (a `secretKeyRef` the console never
-  reads); `LIMES_PROVIDER_KEY_FILE` inlines the key into the Pod spec's gateway env, which is
-  why the Secret is the preferred form. The console itself holds no key and has no endpoint
-  that returns one. The local audit mount gives the gateway only the ledger's directory at
-  `/audit` and `LIMES_AUDIT_FILE`; the agent gets neither. Inside `LIMES_HOME` only
-  `<home>/audit` and its subdirectories may be mounted; the home itself, its ancestors and
-  every other in-home location are refused, while a directory outside the home is allowed.
+- **Provider-key boundary.** The console's `config.json` and argv never contain the provider
+  key. `setup` reads the key once (from `--key-file` or `LIMES_API_KEY`) and writes only
+  `provider.key`. The console's provider control plane reads that file (or
+  `LIMES_PROVIDER_CONFIG_FILE` + `LIMES_PROVIDER_SECRETS_DIR`) and serves one short-lived
+  provider lease to the session gateway, which injects it and keeps it only in memory; the
+  agent container's argv and environment never contain it. When the console-internal URL/token
+  is not configured, the local launcher falls back to passing the key by environment-variable
+  name (`-e LIMES_API_KEY`) to the gateway only. For Kubernetes, the legacy
+  `LIMES_LAUNCHER_KEY_SECRET` path names a `secretKeyRef` the console does not read, while the
+  console-managed path uses the provider registry and lease (ADR 0016). The console never
+  prints the key or the lease; the local audit mount gives the gateway only the ledger's
+  directory at `/audit` and `LIMES_AUDIT_FILE`; the agent gets neither. Inside `LIMES_HOME`
+  only `<home>/audit` and its subdirectories may be mounted; the home itself, its ancestors
+  and every other in-home location are refused, while a directory outside the home is
+  allowed.
 - **Kiri is root-equivalent.** Kiri wraps a container runtime that runs with root-level
   authority on the machine. A "container" launched by Kiri is not a strong security boundary.
   Its 0.3.3 launcher profile now passes `--user <LIMES_LAUNCHER_USER>` (default `1000:1000`;

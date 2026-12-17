@@ -5,7 +5,9 @@ separately recorded real-runtime evidence is at the end.
 
 ```bash
 just check   # 1019 shell checks + 186 Rust tests + 397 MoonBit tests, all offline
-just moon-test   # the kernel, gateway, UI and console MoonBit tests
+just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
+just provider-test  # console provider registry + keyless gateway lease
+just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)
 ```
