@@ -83,8 +83,9 @@ never executes a built tool, publishes it, or holds provider/MCP credentials.
 
 `limes-toolhost` is a minimal runner. It loads a manifest and Wasm entry, verifies
 the digest, translates requested permissions into a moonrun policy, executes with
-timeout/output limits, and can expose the artifact as one MCP tool. It has no
-compiler, no registry and no long-lived credentials.
+timeout/output limits, and exposes the artifact as one MCP tool over stdio or a
+loopback HTTP JSON-RPC endpoint. It has no compiler, no registry and no
+long-lived credentials.
 
 Builder and runner must not share a process merely because they share the tool
 manifest contract. They may share a small contract crate.
@@ -116,10 +117,13 @@ interface tools {
 ```
 
 This is a sixth import and therefore a contract revision; it needs the full
-harness rebuild and import audit. Until it lands, the Linux/CLI bridge is
-explicitly named "MCP over shell", not "tool-first". Flipping the launcher default
-to `shell: false` before the typed tools path exists is not honest and is not
-allowed.
+harness rebuild and import audit. Until it lands, a tool-first session may use a
+constrained MCP CLI bridge: with `shell: false`, the host permits only a
+`limes-mcp` invocation and rejects shell metacharacters, arbitrary binaries and
+background shell work. This is not a typed tool API and is not a substitute for
+ADR 0014, but it lets the default session exercise the existing catalog without
+granting a general shell. The prompt/settings must eventually be driven by the
+typed capability; the bridge is an explicit transition, not the final design.
 
 The tool interface must remain a capability, not a policy: list/describe do not
 select, call executes only the model-named tool, and the host does not

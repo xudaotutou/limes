@@ -784,9 +784,35 @@ pub(crate) fn shell_allowed() -> bool {
     shell_allowed_value(std::env::var("LIMES_ALLOW_SHELL").ok().as_deref())
 }
 
+/// The tool-first bridge: when arbitrary shell is denied, the only command that may
+/// run is the MCP client itself. This keeps the default session useful before the typed
+/// `tools` import lands, without handing it a general shell. It is deliberately a
+/// narrow, quote-aware prefix check, not a general shell parser.
+pub(crate) fn tool_bridge_command(shell: &str) -> bool {
+    let command = shell.trim();
+    if !(command == "limes-mcp" || command.starts_with("limes-mcp ")) {
+        return false;
+    }
+    let mut single = false;
+    let mut double = false;
+    for c in command.chars() {
+        match c {
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            '\n' | '\r' | ';' | '|' | '&' | '<' | '>' | '`' | '$' => return false,
+            _ => {}
+        }
+    }
+    !single && !double
+}
+
+pub(crate) fn shell_permitted(shell: &str) -> bool {
+    shell_allowed() || tool_bridge_command(shell)
+}
+
 fn shell_denied() -> anyhow::Error {
     anyhow!(
-        "shell is disabled for this session; the operator must grant shell explicitly at launch"
+        "shell is disabled for this session; only limes-mcp tool calls are allowed. The operator must grant shell explicitly at launch for arbitrary commands"
     )
 }
 
@@ -802,7 +828,7 @@ async fn run_shell_watch(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<ShellOutcome> {
-    if !shell_allowed() {
+    if !shell_permitted(shell) {
         return Err(shell_denied());
     }
     let mut command = shell_command(workdir, session, shell)?;
@@ -1047,7 +1073,7 @@ pub async fn run_shell_report(
     log_abs: &Path,
     killed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(u32, String, bool)> {
-    if !shell_allowed() {
+    if !shell_permitted(shell) {
         return Err(shell_denied());
     }
     let out = fs::OpenOptions::new()
@@ -1271,7 +1297,7 @@ async fn run_shell(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<ShellOutcome> {
-    if !shell_allowed() {
+    if !shell_permitted(shell) {
         return Err(shell_denied());
     }
     let timeout_s = clamp_command_timeout(timeout_s);
@@ -3361,6 +3387,11 @@ mod tests {
         assert!(shell_allowed_value(Some("1")));
         assert!(!shell_allowed_value(Some("0")));
         assert!(!shell_allowed_value(Some("false")));
+        assert!(tool_bridge_command("limes-mcp list"));
+        assert!(tool_bridge_command("limes-mcp call github search '{\"q\":\"x\"}'"));
+        assert!(!tool_bridge_command("limes-mcp list; rm -rf /"));
+        assert!(!tool_bridge_command("bash -lc 'limes-mcp list'"));
+        assert!(!tool_bridge_command("limes-mcp call github search '$(id)'"));
     }
 
     use super::*;

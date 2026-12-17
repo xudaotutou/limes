@@ -1173,7 +1173,7 @@ fn shell_disabled() -> SandboxError {
 
 impl Sandbox for OpenSandboxSandbox {
     fn execute(&self, shell: String, timeout_s: u32) -> BoxFuture<'_, SandboxResult<ExecResult>> {
-        if !crate::agent_host::shell_allowed() {
+        if !crate::agent_host::shell_permitted(&shell) {
             return Box::pin(async { Err(shell_disabled()) });
         }
         let inner = self.inner.clone();
@@ -1186,7 +1186,7 @@ impl Sandbox for OpenSandboxSandbox {
         timeout_s: u32,
         stop_on: String,
     ) -> BoxFuture<'_, SandboxResult<ExecResult>> {
-        if !crate::agent_host::shell_allowed() {
+        if !crate::agent_host::shell_permitted(&shell) {
             return Box::pin(async { Err(shell_disabled()) });
         }
         let inner = self.inner.clone();
@@ -1197,7 +1197,10 @@ impl Sandbox for OpenSandboxSandbox {
         &self,
         commands: Vec<Command>,
     ) -> BoxFuture<'_, Vec<SandboxResult<ExecResult>>> {
-        if !crate::agent_host::shell_allowed() {
+        if commands
+            .iter()
+            .any(|command| !crate::agent_host::shell_permitted(&command.shell))
+        {
             return Box::pin(async move {
                 commands
                     .into_iter()
@@ -1230,7 +1233,7 @@ impl Sandbox for OpenSandboxSandbox {
     }
 
     fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, SandboxResult<Task>> {
-        if spec.kind == TaskKind::Shell && !crate::agent_host::shell_allowed() {
+        if spec.kind == TaskKind::Shell && !crate::agent_host::shell_permitted(&spec.spec) {
             return Box::pin(async { Err(shell_disabled()) });
         }
         let inner = self.inner.clone();
