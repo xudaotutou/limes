@@ -1,0 +1,395 @@
+//! `limes-toolhost` — the minimal artifact runner.
+//!
+//! The process has no compiler and no provider/MCP credentials. It verifies the
+//! artifact digest, translates the manifest permissions into a moonrun policy,
+//! and executes one JSON-in/JSON-out tool.
+
+use anyhow::{bail, Context, Result};
+use limes_tool_contract::{moonrun_policy, sha256_file, ToolManifest, MAX_OUTPUT_BYTES};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+const USAGE: &str = "\
+limes-toolhost — run a verified Limes tool artifact
+
+usage:
+  limes-toolhost run <tool.manifest.json> [--timeout-ms N]
+  limes-toolhost mcp <tool.manifest.json>
+  limes-toolhost serve <tool.manifest.json> --listen 127.0.0.1:PORT
+
+environment:
+  LIMES_MOONRUN   moonrun executable (default: moonrun)
+";
+
+#[derive(Debug)]
+struct ToolOutcome {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+}
+
+/// Run one artifact with JSON on stdin. The child receives no inherited environment,
+/// is put in its own process group, and is killed on timeout.
+fn run_tool(
+    manifest_path: &Path,
+    input: &str,
+    timeout: Duration,
+    moonrun: &Path,
+) -> Result<ToolOutcome> {
+    let manifest = ToolManifest::load(manifest_path)?;
+    let entry = manifest.entry_path(manifest_path)?;
+    let canonical_manifest_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .with_context(|| format!("resolving {}", manifest_path.display()))?;
+    let canonical_entry = entry
+        .canonicalize()
+        .with_context(|| format!("resolving tool entry {}", entry.display()))?;
+    if !canonical_entry.starts_with(&canonical_manifest_dir) {
+        bail!("tool entry escaped its artifact directory");
+    }
+    let actual = sha256_file(&canonical_entry)?;
+    if actual != manifest.wasm_sha256 {
+        bail!(
+            "tool digest mismatch: manifest says {}, entry is {}",
+            manifest.wasm_sha256,
+            actual
+        );
+    }
+    let policy = moonrun_policy(&manifest.permissions)?;
+    let policy_path = temp_path("policy.json");
+    fs::write(&policy_path, serde_json::to_vec(&policy)?)
+        .with_context(|| format!("writing {}", policy_path.display()))?;
+
+    let parent_path = std::env::var("PATH").unwrap_or_default();
+    let mut command = Command::new(moonrun);
+    command
+        .arg("--policy")
+        .arg(&policy_path)
+        .arg(&canonical_entry)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .env("PATH", parent_path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("starting {}", moonrun.display()))?;
+    let pid = child.id();
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes())?;
+    }
+    let timeout_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timed = timeout_flag.clone();
+    let done = finished.clone();
+    let deadline = std::time::Instant::now() + timeout;
+    let timer = thread::spawn(move || {
+        while std::time::Instant::now() < deadline {
+            if done.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if done.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        timed.store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    });
+    let output = child.wait_with_output()?;
+    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+    let timed_out = timeout_flag.load(std::sync::atomic::Ordering::SeqCst);
+    let _ = timer.join();
+    let _ = fs::remove_file(&policy_path);
+    if output.stdout.len() > MAX_OUTPUT_BYTES || output.stderr.len() > MAX_OUTPUT_BYTES {
+        bail!("tool output exceeded the {MAX_OUTPUT_BYTES}-byte limit");
+    }
+    Ok(ToolOutcome {
+        exit_code: output.status.code().unwrap_or(1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        timed_out,
+    })
+}
+
+fn temp_path(name: &str) -> PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!("limes-tool-{}-{nonce}-{name}", std::process::id()))
+}
+
+fn main() {
+    if let Err(error) = real_main() {
+        eprintln!("limes-toolhost: {error:#}");
+        std::process::exit(1);
+    }
+}
+
+fn real_main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("run") => run_command(&args[1..]),
+        Some("mcp") => mcp_command(&args[1..]),
+        Some("serve") => serve_command(&args[1..]),
+        Some("--help" | "-h") | None => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        Some(other) => bail!("unknown command {other:?}\n\n{USAGE}"),
+    }
+}
+
+fn moonrun() -> PathBuf {
+    std::env::var_os("LIMES_MOONRUN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("moonrun"))
+}
+
+fn timeout_from(args: &[String]) -> Result<Duration> {
+    let mut timeout = Duration::from_secs(30);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--timeout-ms" => {
+                let value = args
+                    .get(i + 1)
+                    .context("--timeout-ms needs a value")?
+                    .parse::<u64>()
+                    .context("--timeout-ms is not a number")?;
+                if value == 0 {
+                    bail!("--timeout-ms must be positive");
+                }
+                timeout = Duration::from_millis(value);
+                i += 2;
+            }
+            other => bail!("unexpected argument {other:?}"),
+        }
+    }
+    Ok(timeout)
+}
+
+fn run_command(args: &[String]) -> Result<()> {
+    let manifest = args.first().context("run needs a <tool.manifest.json>")?;
+    let rest = &args[1..];
+    let timeout = timeout_from(rest)?;
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    let outcome = run_tool(Path::new(manifest), &input, timeout, &moonrun())?;
+    if outcome.timed_out {
+        bail!("tool timed out after {:?}", timeout);
+    }
+    print!("{}", outcome.stdout);
+    if !outcome.stderr.is_empty() {
+        eprint!("{}", outcome.stderr);
+    }
+    if outcome.exit_code != 0 {
+        std::process::exit(outcome.exit_code.clamp(1, 255));
+    }
+    Ok(())
+}
+
+fn handle_mcp_request(manifest_path: &Path, manifest: &ToolManifest, request: &Value) -> Value {
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": "2026-07-28",
+            "serverInfo": {"name": "limes-toolhost", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": {"tools": {}}
+        })),
+        "tools/list" => Ok(json!({
+            "tools": [{
+                "name": manifest.name,
+                "description": manifest.description,
+                "inputSchema": manifest.input_schema
+            }]
+        })),
+        "tools/call" => {
+            let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if name != manifest.name {
+                Err(anyhow::anyhow!("unknown tool {name:?}"))
+            } else {
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let input = json!({"arguments": arguments}).to_string();
+                match run_tool(manifest_path, &input, Duration::from_secs(30), &moonrun()) {
+                    Ok(outcome) if outcome.exit_code == 0 && !outcome.timed_out => {
+                        let text = outcome.stdout.trim_end().to_string();
+                        Ok(json!({
+                            "content": [{"type": "text", "text": text}],
+                            "isError": false
+                        }))
+                    }
+                    Ok(outcome) => Ok(json!({
+                        "content": [{"type": "text", "text": if outcome.stderr.is_empty() { outcome.stdout } else { outcome.stderr }}],
+                        "isError": true
+                    })),
+                    Err(error) => Err(error),
+                }
+            }
+        }
+        _ => Err(anyhow::anyhow!("method not found: {method}")),
+    };
+    match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": {"code": -32601, "message": error.to_string()}
+        }),
+    }
+}
+
+fn mcp_command(args: &[String]) -> Result<()> {
+    let manifest_path = args.first().context("mcp needs a <tool.manifest.json>")?;
+    let manifest = ToolManifest::load(Path::new(manifest_path))?;
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Value = serde_json::from_str(&line).context("MCP request is not JSON")?;
+        let reply = handle_mcp_request(Path::new(manifest_path), &manifest, &request);
+        writeln!(stdout, "{}", serde_json::to_string(&reply)?)?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn serve_command(args: &[String]) -> Result<()> {
+    let manifest_path = args.first().context("serve needs a <tool.manifest.json>")?;
+    let mut listen = "127.0.0.1:0".to_string();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                listen = args
+                    .get(i + 1)
+                    .context("--listen needs an address")?
+                    .clone();
+                i += 2;
+            }
+            other => bail!("unexpected argument {other:?}"),
+        }
+    }
+    let manifest = ToolManifest::load(Path::new(manifest_path))?;
+    let listener = TcpListener::bind(&listen)
+        .with_context(|| format!("binding toolhost HTTP listener {listen}"))?;
+    let local = listener.local_addr()?;
+    eprintln!("limes-toolhost listening on http://{local}/mcp");
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(error) => {
+                eprintln!("limes-toolhost: accept failed: {error}");
+                continue;
+            }
+        };
+        let manifest_path = PathBuf::from(manifest_path);
+        let manifest = manifest.clone();
+        thread::spawn(move || {
+            if let Err(error) = serve_one(stream, &manifest_path, &manifest) {
+                eprintln!("limes-toolhost: request failed: {error:#}");
+            }
+        });
+    }
+    Ok(())
+}
+
+fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifest) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line)?;
+    if request_line.trim().is_empty() {
+        return Ok(());
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts.next().unwrap_or_default();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some(value) = line
+            .split_once(':')
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .map(|(_, value)| value.trim())
+        {
+            content_length = value.parse().context("invalid Content-Length")?;
+        }
+    }
+    let (status, body) = if method == "POST" && (path == "/mcp" || path == "/") {
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(request) => (
+                "200 OK",
+                serde_json::to_vec(&handle_mcp_request(manifest_path, manifest, &request))?,
+            ),
+            Err(error) => (
+                "400 Bad Request",
+                serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {"code": -32700, "message": format!("parse error: {error}")}
+                }))?,
+            ),
+        }
+    } else if method == "GET" && path == "/health" {
+        ("200 OK", b"{\"ok\":true}".to_vec())
+    } else {
+        ("404 Not Found", b"{\"error\":\"not found\"}".to_vec())
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(&body)?;
+    stream.flush()?;
+    Ok(())
+}

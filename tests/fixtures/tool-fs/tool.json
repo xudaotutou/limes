@@ -1,0 +1,8 @@
+{
+  "name": "fs_probe",
+  "version": "0.1.0",
+  "description": "Attempts to read a file; the default policy must deny it",
+  "entry": "src/main.mbtx",
+  "inputSchema": { "type": "object", "properties": {} },
+  "permissions": { "fs": { "read": [], "write": [] }, "net": { "dns": [], "connect": [], "bind": [] }, "env": { "from_host": [], "required_from_host": [], "set": {} }, "process": { "spawn": false } }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "hello_tool",
+  "version": "0.1.0",
+  "description": "A tiny tool artifact used by the offline tests",
+  "entry": "src/main.mbtx",
+  "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "permissions": {
+    "fs": { "read": [], "write": [] },
+    "net": { "dns": [], "connect": [], "bind": [] },
+    "env": { "from_host": [], "required_from_host": [], "set": {} },
+    "process": { "spawn": false }
+  }
+}

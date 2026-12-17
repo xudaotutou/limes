@@ -102,7 +102,10 @@ file under the root (so a symlink cannot escape), and serves files with
 
 ## Request bodies
 
-`POST /api/sessions` and `POST /api/sessions/{id}/messages` read the body through
+`POST /api/sessions` accepts `task`, optional `session`/`model`, and the explicit
+capability grants `allow_shell`/`allow_forge` (both default false). The grants are passed
+to the launcher and recorded in the child environment; the model cannot change them.
+It and `POST /api/sessions/{id}/messages` read the body through
 `RequestBody::reader(no_buffer=true)` with a **2 MiB raw bound** (axum's default
 `DefaultBodyLimit`), so the JSON envelope around a 64 KiB text/task fits; exceeding it is the
 same 400 extractor refusal Rust gives (`Failed to buffer the request body: length limit

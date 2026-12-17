@@ -1,0 +1,145 @@
+# ADR 0017 — Tool artifacts, the toolhost, and the default capability profile
+
+Status: accepted
+Date: 2026-12-20
+
+## Context
+
+Limes is a lightweight, growable agent runtime. "Growable" must mean that skills,
+tools and connectors accumulate outside the kernel loop, not that the kernel,
+host, console or gateway grow a new policy engine. The existing MCP path is
+useful for composed code work, but it assumes a shell. A business session that
+should not have arbitrary shell needs a structured tool path and a least-privilege
+default.
+
+The market survey also showed the useful split: consumer products expose
+connectors, low-code actions and curated tools; the runtime underneath enforces
+OAuth, allowlists, digests and sandboxing. Limes should supply that runtime
+contract, not a marketplace.
+
+## Decision
+
+### 1. Default capabilities are tool-first
+
+A session carries an operator-granted capability document
+(`schemas/session-capabilities.v1.json`). The default is:
+
+```json
+{
+  "tools": true,
+  "shell": false,
+  "forge": false,
+  "fsRead": true,
+  "fsWrite": false,
+  "network": false,
+  "subagents": false
+}
+```
+
+`shell` is a deliberate privilege escalation. It is selected at launch by the
+operator or user (`--allow-shell` or the console's advanced control), recorded in
+the session, shown to the model in its settings/prompt, and immutable for the
+life of the session. The model cannot request or grant it. If a task needs a
+different capability set, that is a new/resumed session under an explicit
+operator decision, not an in-loop approval.
+
+This is environment policy, not a harness preset. The model still decides what
+to do, which tools to call, in what order, and when to stop.
+
+### 2. Tool artifacts are the unit of growth
+
+A tool is a directory:
+
+```text
+tool-name/
+  tool.json              # source config: name/version/description/schema/permissions
+  src/main.mbtx          # source (or another entry named by tool.json)
+  dist/tool.wasm         # forge output
+  dist/tool.manifest.json
+```
+
+`tool.manifest.json` is versioned (`schemaVersion: 1`) and records at least:
+
+- name, version, description;
+- entry (`tool.wasm`), runtime (`moonrun-v1`);
+- `inputSchema`;
+- requested `fs`/`net`/`env`/`process` permissions;
+- `sourceSha256`, `wasmSha256`;
+- builder versions.
+
+The requested permissions are not a grant. The effective policy is the
+intersection of the manifest request, the operator/console policy, the session
+tool allowlist, and the runtime policy. Omitted domains deny by default.
+
+The first ABI is intentionally small: one JSON object on stdin, one JSON object
+on stdout, diagnostics on stderr, non-zero exit for failure. A tool does not
+implement MCP itself; the toolhost is the single MCP adapter.
+
+### 3. Forge and toolhost are separate trust boundaries
+
+`limes-forge` is a builder. It runs in a builder sandbox with the MoonBit
+toolchain, builds `.mbtx` to Wasm, computes digests and writes the manifest. It
+never executes a built tool, publishes it, or holds provider/MCP credentials.
+
+`limes-toolhost` is a minimal runner. It loads a manifest and Wasm entry, verifies
+the digest, translates requested permissions into a moonrun policy, executes with
+timeout/output limits, and can expose the artifact as one MCP tool. It has no
+compiler, no registry and no long-lived credentials.
+
+Builder and runner must not share a process merely because they share the tool
+manifest contract. They may share a small contract crate.
+
+### 4. Console owns distribution; gateway owns credentials
+
+The console records artifact metadata (name, version, digest, schema, requested
+permissions, visibility) and a per-session tool allowlist. It does not execute
+tools. The gateway continues to hold provider/MCP credentials and proxy calls.
+The toolhost never receives provider/MCP keys.
+
+Cross-session publication is an operator action. A model may create a
+session-local artifact and ask for it to be promoted; it cannot publish to other
+agents by itself. The v1 registration path intentionally reuses the existing
+operator MCP registry: one `limes-toolhost serve` process per artifact is
+registered as one MCP server, so the registry's existing `sessions` map is the
+per-session tool allowlist. No second tool registry or marketplace is created.
+
+### 5. Tool-first model interface
+
+The target is a typed `tools` capability:
+
+```wit
+interface tools {
+  list: func() -> list<tool-descriptor>
+  describe: func(name: string) -> option<tool-schema>
+  call: func(name: string, arguments: string) -> tool-result
+}
+```
+
+This is a sixth import and therefore a contract revision; it needs the full
+harness rebuild and import audit. Until it lands, the Linux/CLI bridge is
+explicitly named "MCP over shell", not "tool-first". Flipping the launcher default
+to `shell: false` before the typed tools path exists is not honest and is not
+allowed.
+
+The tool interface must remain a capability, not a policy: list/describe do not
+select, call executes only the model-named tool, and the host does not
+auto-chain, auto-publish or add an approval step.
+
+## Consequences
+
+- A tool artifact can be rebuilt, tested and audited without changing the
+  kernel loop.
+- The builder image can be large while the runtime image stays small.
+- The console gains artifact metadata/allowlist, not an execution path.
+- The kernel and all harnesses eventually need a sixth import; the old five-import
+  invariant is no longer silent.
+- `moonrun` policy is defense in depth, not a replacement for the container and
+  gateway boundary.
+
+## Out of scope
+
+- A public tool marketplace.
+- Automatic tool generation or publication.
+- Per-command approval inside the loop.
+- A scheduler or durable workflow engine.
+- Replacing the existing shell profile for programming tasks.

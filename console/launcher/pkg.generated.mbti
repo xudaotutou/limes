@@ -612,6 +612,20 @@ pub(all) struct SessionDiagnostics {
 pub fn SessionDiagnostics::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
+pub(all) struct SessionGrants {
+  mut tools : Bool
+  mut shell : Bool
+  mut forge : Bool
+  mut fs_read : Bool
+  mut fs_write : Bool
+  mut network : Bool
+  mut subagents : Bool
+}
+pub fn SessionGrants::new() -> Self
+pub fn SessionGrants::to_json(Self) -> @json.Json
+pub impl Default for SessionGrants
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SessionHandle {
   session : String
   backend : String
@@ -628,6 +642,7 @@ pub(all) struct SessionSpec {
   mut max_cost_usd : Double?
   mut owner : String?
   mut session_token : String
+  mut grants : SessionGrants
 }
 pub fn SessionSpec::new(String) -> Self
 pub impl Default for SessionSpec

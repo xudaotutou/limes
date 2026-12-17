@@ -860,6 +860,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "limes-forge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "limes-tool-contract",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "limes-mcp"
 version = "0.1.0"
 dependencies = [
@@ -874,6 +884,27 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "limes-tool-contract"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "limes-toolhost"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "limes-tool-contract",
+ "serde",
  "serde_json",
 ]
 

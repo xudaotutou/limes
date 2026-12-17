@@ -1,0 +1,17 @@
+[package]
+name = "limes-toolhost"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal Wasm tool runner for Limes tool artifacts"
+license = "Apache-2.0"
+
+[[bin]]
+name = "limes-toolhost"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+limes-tool-contract = { path = "../tool-contract" }
+libc = "0.2"

@@ -608,6 +608,52 @@ pub fn resolve_local_profile(command : String) -> RuntimeProfile {
 // --- spec, handle, status -------------------------------------------------------------
 
 ///|
+/// Operator-granted capabilities for one task boundary. The default is least
+/// privilege: tools on, shell and forge off. The model may choose within this
+/// set but cannot enlarge it; changing it is a launch-time operator decision.
+#derive(Eq, Debug)
+pub(all) struct SessionGrants {
+  mut tools : Bool
+  mut shell : Bool
+  mut forge : Bool
+  mut fs_read : Bool
+  mut fs_write : Bool
+  mut network : Bool
+  mut subagents : Bool
+}
+
+///|
+pub impl Default for SessionGrants with fn default() -> SessionGrants {
+  SessionGrants::new()
+}
+
+///|
+pub fn SessionGrants::new() -> SessionGrants {
+  {
+    tools: true,
+    shell: false,
+    forge: false,
+    fs_read: true,
+    fs_write: false,
+    network: false,
+    subagents: false,
+  }
+}
+
+///|
+pub fn SessionGrants::to_json(self : SessionGrants) -> Json {
+  Json::object({
+    "tools": Json::boolean(self.tools),
+    "shell": Json::boolean(self.shell),
+    "forge": Json::boolean(self.forge),
+    "fsRead": Json::boolean(self.fs_read),
+    "fsWrite": Json::boolean(self.fs_write),
+    "network": Json::boolean(self.network),
+    "subagents": Json::boolean(self.subagents),
+  })
+}
+
+///|
 /// What to start: the task and the few knobs a caller may vary.
 pub(all) struct SessionSpec {
   mut task : String
@@ -619,6 +665,9 @@ pub(all) struct SessionSpec {
   /// Opaque per-session capability token for the gateway's MCP routes. Empty means the
   /// launcher will generate one when the session starts.
   mut session_token : String
+  /// Operator-granted capability set. Defaults to tools-only; shell must be
+  /// explicitly enabled by the operator/user at launch.
+  mut grants : SessionGrants
 }
 
 ///|
@@ -631,6 +680,7 @@ pub impl Default for SessionSpec with fn default() -> SessionSpec {
     max_cost_usd: None,
     owner: None,
     session_token: "",
+    grants: SessionGrants::new(),
   }
 }
 
@@ -644,6 +694,7 @@ pub fn SessionSpec::new(task : String) -> SessionSpec {
     max_cost_usd: None,
     owner: None,
     session_token: "",
+    grants: SessionGrants::new(),
   }
 }
 

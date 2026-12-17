@@ -4,9 +4,10 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1019 shell checks + 186 Rust tests + 397 MoonBit tests, all offline
+just check   # 1030 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
+just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)
@@ -112,6 +113,14 @@ sections below say what each suite covers, not how many lines it prints.
   descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
   never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
   the directory name; the prompt names the index exactly once and contains no skill content.
+- **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
+  `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,
+  translates the manifest's deny-by-default permissions into a moonrun policy,
+  and exposes the artifact over JSON stdin/stdout, stdio MCP and HTTP MCP. The
+  same suite proves a tampered Wasm is refused, a file read is blocked, a
+  runaway tool is killed, output over 1 MiB fails closed, and a caller's
+  `LIMES_API_KEY` never reaches the child environment.
+
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
   writes nothing, `LIMES_AUDIT_FILE=""` disabling the ledger, and ten concurrent requests

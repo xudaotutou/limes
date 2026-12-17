@@ -1164,8 +1164,18 @@ impl Drop for OpenSandboxSandbox {
     }
 }
 
+fn shell_disabled() -> SandboxError {
+    SandboxError::Unavailable(
+        "shell is disabled for this session; the operator must grant shell explicitly at launch"
+            .to_string(),
+    )
+}
+
 impl Sandbox for OpenSandboxSandbox {
     fn execute(&self, shell: String, timeout_s: u32) -> BoxFuture<'_, SandboxResult<ExecResult>> {
+        if !crate::agent_host::shell_allowed() {
+            return Box::pin(async { Err(shell_disabled()) });
+        }
         let inner = self.inner.clone();
         Box::pin(async move { execute_foreground(&inner, shell, timeout_s, None).await })
     }
@@ -1176,6 +1186,9 @@ impl Sandbox for OpenSandboxSandbox {
         timeout_s: u32,
         stop_on: String,
     ) -> BoxFuture<'_, SandboxResult<ExecResult>> {
+        if !crate::agent_host::shell_allowed() {
+            return Box::pin(async { Err(shell_disabled()) });
+        }
         let inner = self.inner.clone();
         Box::pin(async move { execute_foreground(&inner, shell, timeout_s, Some(stop_on)).await })
     }
@@ -1184,6 +1197,14 @@ impl Sandbox for OpenSandboxSandbox {
         &self,
         commands: Vec<Command>,
     ) -> BoxFuture<'_, Vec<SandboxResult<ExecResult>>> {
+        if !crate::agent_host::shell_allowed() {
+            return Box::pin(async move {
+                commands
+                    .into_iter()
+                    .map(|_| Err(shell_disabled()))
+                    .collect()
+            });
+        }
         let inner = self.inner.clone();
         Box::pin(async move {
             // One task per command: the lazy create is serialised by `create_lock`, the
@@ -1209,6 +1230,9 @@ impl Sandbox for OpenSandboxSandbox {
     }
 
     fn spawn(&self, spec: SpawnSpec) -> BoxFuture<'_, SandboxResult<Task>> {
+        if spec.kind == TaskKind::Shell && !crate::agent_host::shell_allowed() {
+            return Box::pin(async { Err(shell_disabled()) });
+        }
         let inner = self.inner.clone();
         Box::pin(async move {
             if let Err(error) = spec.validate() {

@@ -584,6 +584,9 @@ The first MCP integration is the CLI path (`limes-mcp` through the per-session g
 in [ADR 0013](adr/0013-mcp-gateway.md). A typed `tools` import is deliberately deferred and
 evaluated in [ADR 0014](adr/0014-tools-capability.md): adding it changes the five-import
 contract, so it needs its own ADR, import-audit update and separated-sandbox evidence.
+Tool artifacts, the optional builder (`limes-forge`), the minimal runner
+(`limes-toolhost`) and the default tool-first capability profile are recorded in
+[ADR 0017](adr/0017-tool-artifacts-and-toolhost.md).
 
 ## What the toolchain actually allows
 

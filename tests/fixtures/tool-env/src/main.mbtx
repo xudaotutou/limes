@@ -1,0 +1,9 @@
+---
+import {
+  "moonbitlang/core/env",
+}
+---
+
+fn main {
+  println(@env.get_env_var("LIMES_API_KEY").unwrap_or("absent"))
+}

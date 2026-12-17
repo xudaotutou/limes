@@ -288,6 +288,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     max_cost_usd: Some(1.5),
     owner: Some("alice"),
     session_token: "",
+    grants: SessionGrants::new(),
   }
   let agent = local_agent_arguments(
     settings, "1a2b3c-abcdef", "/srv/work", "/srv/home", "/srv/home/sessions/1a2b3c-abcdef",
@@ -749,6 +750,17 @@ test "env: gateway entries only carry configured overrides and never reach the a
     contains(agent_text, "LIMES_API_BASE=http://127.0.0.1:18990/v1"),
     "agent loopback",
   )
+  check(contains(agent_text, "LIMES_ALLOW_SHELL=0"), "shell denied by default")
+  check(contains(agent_text, "LIMES_ALLOW_FORGE=0"), "forge denied by default")
+  let escalated = SessionSpec::new("escalated")
+  escalated.grants.shell = true
+  let escalated_env = agent_environment(escalated)
+  let mut escalated_text = ""
+  for entry in escalated_env {
+    let (name, value) = entry
+    escalated_text = escalated_text + name + "=" + value + ";"
+  }
+  check(contains(escalated_text, "LIMES_ALLOW_SHELL=1"), "shell grant is explicit")
 }
 
 ///|
@@ -1053,6 +1065,7 @@ test "k8s manifest: Pod shape, agent command, key only on the gateway, no env le
     max_cost_usd: None,
     owner: Some("alice"),
     session_token: "",
+    grants: SessionGrants::new(),
   }
   let manifest = match
     pod_manifest(

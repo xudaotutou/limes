@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://limes.dev/schemas/session-capabilities.v1.json",
+  "title": "Limes session capabilities v1",
+  "description": "Operator-granted capabilities for one task boundary. Defaults are least privilege: tools on, shell and forge off. The model may choose within this set but cannot enlarge it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tools", "shell", "forge", "fsRead", "fsWrite", "network", "subagents"],
+  "properties": {
+    "tools": { "type": "boolean", "description": "Allow MCP/typed tool calls from the catalog." },
+    "shell": { "type": "boolean", "description": "Allow arbitrary shell execution through work.execute. Explicit operator grant only." },
+    "forge": { "type": "boolean", "description": "Allow building tool artifacts. Off by default; builder is a separate sandbox." },
+    "fsRead": { "type": "boolean", "description": "Allow the sandbox to read its workspace." },
+    "fsWrite": { "type": "boolean", "description": "Allow the sandbox to write its workspace." },
+    "network": { "type": "boolean", "description": "Allow direct network access from the agent sandbox. Gateway credentials remain separate." },
+    "subagents": { "type": "boolean", "description": "Allow agent tasks through work.spawn with an operator-provided harness." }
+  }
+}

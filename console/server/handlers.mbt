@@ -57,10 +57,33 @@ fn optional_string_field(
 }
 
 ///|
+fn optional_bool_field(
+  fields : Map[String, @json.Json],
+  name : String,
+  prefix : String,
+) -> Result[Bool?, ApiError] {
+  match fields.get(name) {
+    None => Ok(None)
+    Some(@json.Json::Null) => Ok(None)
+    Some(@json.Json::True) => Ok(Some(true))
+    Some(@json.Json::False) => Ok(Some(false))
+    Some(_) =>
+      Err(
+        api_reject(
+          prefix,
+          "Failed to deserialize the JSON body into the target type: " +
+          name +
+          ": invalid type, expected a boolean",
+        ),
+      )
+  }
+}
+
+///|
 fn extract_create_payload(
   json : @json.Json,
   prefix : String,
-) -> Result[(String, String?, String?), ApiError] {
+) -> Result[(String, String?, String?, Bool, Bool), ApiError] {
   match json {
     @json.Json::Object(fields) => {
       let task = match fields.get("task") {
@@ -86,7 +109,15 @@ fn extract_create_payload(
         Ok(value) => value
         Err(error) => return Err(error)
       }
-      Ok((task, session, model))
+      let allow_shell = match optional_bool_field(fields, "allow_shell", prefix) {
+        Ok(value) => value.unwrap_or(false)
+        Err(error) => return Err(error)
+      }
+      let allow_forge = match optional_bool_field(fields, "allow_forge", prefix) {
+        Ok(value) => value.unwrap_or(false)
+        Err(error) => return Err(error)
+      }
+      Ok((task, session, model, allow_shell, allow_forge))
     }
     _ =>
       Err(
@@ -342,7 +373,7 @@ async fn handle_create(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let (task, session, model) = match extract_create_payload(raw, prefix) {
+  let (task, session, model, allow_shell, allow_forge) = match extract_create_payload(raw, prefix) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -396,6 +427,12 @@ async fn handle_create(
     max_cost_usd: None,
     owner: Some(identity.user),
     session_token: "",
+    grants: {
+      let grants = @launcher.SessionGrants::new()
+      grants.shell = allow_shell
+      grants.forge = allow_forge
+      grants
+    },
   }
   let requested = session
   match state.launcher.start(spec) {

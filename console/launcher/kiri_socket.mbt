@@ -1030,6 +1030,7 @@ pub async fn KiriSocketLauncher::continue_session(
     max_cost_usd: None,
     owner,
     session_token: "",
+    grants: SessionGrants::new(),
   }
   self.start(spec)
 }

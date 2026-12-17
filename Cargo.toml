@@ -13,6 +13,9 @@ members = [
   "crates/session",
   "crates/mcp",
   "crates/audit",
+  "crates/tool-contract",
+  "crates/toolhost",
+  "crates/forge",
 ]
 
 # The release profile is the shipping build for every binary the image COPYs. It used to be

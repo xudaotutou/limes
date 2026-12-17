@@ -24,8 +24,8 @@ pub mod bindings {
 }
 
 use bindings::limes::agent::state::{SettingsSnapshot, UsageSnapshot};
-use bindings::limes::agent::work::ExecResult;
 use bindings::limes::agent::work as abi;
+use bindings::limes::agent::work::ExecResult;
 
 /// A boxed host-call future.
 ///
@@ -770,6 +770,26 @@ fn cap_pipe_output(text: String, cap: usize, pipe_capped: bool) -> (String, bool
     (text, truncated)
 }
 
+/// Whether this session granted arbitrary shell execution. The launcher writes
+/// `LIMES_ALLOW_SHELL=0` for a tool-first session; a bare CLI/legacy run without the
+/// variable keeps the historical shell profile.
+fn shell_allowed_value(value: Option<&str>) -> bool {
+    match value {
+        Some(value) => !matches!(value.trim(), "0" | "false" | "no" | "off"),
+        None => true,
+    }
+}
+
+pub(crate) fn shell_allowed() -> bool {
+    shell_allowed_value(std::env::var("LIMES_ALLOW_SHELL").ok().as_deref())
+}
+
+fn shell_denied() -> anyhow::Error {
+    anyhow!(
+        "shell is disabled for this session; the operator must grant shell explicitly at launch"
+    )
+}
+
 /// `bash -lc` while watching its output, stopping the moment it contains `stop_on`.
 ///
 /// A build that fails in the first two seconds should end in the first two seconds, not at
@@ -782,6 +802,9 @@ async fn run_shell_watch(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<ShellOutcome> {
+    if !shell_allowed() {
+        return Err(shell_denied());
+    }
     let mut command = shell_command(workdir, session, shell)?;
     command
         .stdin(std::process::Stdio::null())
@@ -1024,6 +1047,9 @@ pub async fn run_shell_report(
     log_abs: &Path,
     killed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(u32, String, bool)> {
+    if !shell_allowed() {
+        return Err(shell_denied());
+    }
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1245,6 +1271,9 @@ async fn run_shell(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<ShellOutcome> {
+    if !shell_allowed() {
+        return Err(shell_denied());
+    }
     let timeout_s = clamp_command_timeout(timeout_s);
     let mut command = shell_command(workdir, session, shell)?;
     command
@@ -3326,6 +3355,14 @@ impl Runtime {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_shell_grant_is_required_to_disable_the_shell() {
+        assert!(shell_allowed_value(None));
+        assert!(shell_allowed_value(Some("1")));
+        assert!(!shell_allowed_value(Some("0")));
+        assert!(!shell_allowed_value(Some("false")));
+    }
+
     use super::*;
     use crate::sandbox::Sandbox as _;
     use std::io::Write;

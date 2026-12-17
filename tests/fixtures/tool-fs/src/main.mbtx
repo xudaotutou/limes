@@ -1,0 +1,15 @@
+---
+import {
+  "moonbitlang/core/async/fs",
+}
+---
+
+async fn main {
+  let text = @fs.read_text("tool.json") catch {
+    _ => {
+      println("denied")
+      return
+    }
+  }
+  println(text)
+}
