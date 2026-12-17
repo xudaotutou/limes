@@ -15,7 +15,7 @@ import {
 const roots = "/mnt/wsl/kiri/roots/Ubuntu-20.04";
 
 test("Windows drive paths map to /mnt/<letter>", () => {
-  assert.equal(windowsDriveToWslFallback("C:\\work\\limes\\build\\state"), "/mnt/c/work/limes/build/state");
+  assert.equal(windowsDriveToWslFallback("E:\\work\\limes\\build\\state"), "/mnt/e/work/limes/build/state");
   assert.equal(windowsDriveToWslFallback("C:\\"), "/mnt/c");
   assert.equal(windowsDriveToWslFallback("d:/a/b"), "/mnt/d/a/b");
 });
@@ -40,7 +40,7 @@ test("daemon-visible path for a WSL path uses the distro rootfs prefix", () => {
   );
   assert.equal(daemonPathForWslPath("/home/you/.limes/", roots), "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes");
   // A Windows drive and an already host-visible path stay as they are.
-  assert.equal(daemonPathForWslPath("/mnt/c/work/limes/build/state", roots), "/mnt/c/work/limes/build/state");
+  assert.equal(daemonPathForWslPath("/mnt/e/work/limes/build/state", roots), "/mnt/e/work/limes/build/state");
   assert.equal(
     daemonPathForWslPath("/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes", roots),
     "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes",
@@ -60,7 +60,7 @@ test("filesystem roots and shared homes are refused as state/config", () => {
   for (const unsafe of ["/", "/mnt", "/mnt/e", "/home/you", roots, "/root", "/tmp", "/mnt/wsl/kiri/roots", "/mnt/c/Users/you", "/mnt/c/Users"]) {
     assert.equal(isUnsafeRoot(unsafe, roots), true, unsafe + " must be refused");
   }
-  for (const safe of ["/mnt/c/work/limes/build/state", "/home/you/.limes", "/mnt/c/Users/you/.limes", "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes"]) {
+  for (const safe of ["/mnt/e/work/limes/build/state", "/home/you/.limes", "/mnt/c/Users/you/.limes", "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.limes"]) {
     assert.equal(isUnsafeRoot(safe, roots), false, safe + " must be allowed");
   }
   assert.throws(
