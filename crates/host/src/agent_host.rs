@@ -1665,7 +1665,17 @@ impl bindings::limes::agent::memory::Host for HostState {
         let tmp = p.with_extension("json.tmp");
         fs::write(&tmp, transcript).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
-        if let Err(error) = crate::journal::write_checkpoint(&self.session, &self.task) {
+        if let Err(error) = crate::journal::write_checkpoint_with(
+            &self.session,
+            &self.task,
+            serde_json::json!({
+                "turns": self.turns,
+                "costMicros": self.usage.cost_micros,
+                "budgetLimitMicros": self.budget.limit_micros(),
+                "inboxOffset": self.inbox_offset,
+                "workspace": self.workdir.display().to_string(),
+            }),
+        ) {
             eprintln!("limes: could not write checkpoint: {error}");
         }
         Ok(())

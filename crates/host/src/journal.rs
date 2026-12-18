@@ -328,6 +328,12 @@ pub fn verify(path: &Path) -> Result<String, String> {
 /// Write a checkpoint snapshot at a turn boundary. This records the journal position and the
 /// model-owned transcript digest; it never edits either one.
 pub fn write_checkpoint(session: &Path, task: &str) -> Result<(), String> {
+    write_checkpoint_with(session, task, json!({}))
+}
+
+/// Write a checkpoint with additional host facts (turns, cost, budget, inbox offset,
+/// workspace, task-index digest). The extra object is data, never a decision.
+pub fn write_checkpoint_with(session: &Path, task: &str, extra: Value) -> Result<(), String> {
     let events = read(session);
     let journal_seq = events
         .last()
@@ -336,13 +342,22 @@ pub fn write_checkpoint(session: &Path, task: &str) -> Result<(), String> {
         .unwrap_or(0);
     let transcript_path = session.join("memory/transcript.json");
     let transcript = fs::read_to_string(&transcript_path).unwrap_or_default();
-    let checkpoint = json!({
+    let mut checkpoint = json!({
         "journalSeq": journal_seq,
         "transcriptSha256": sha256_hex(&transcript),
         "transcriptBytes": transcript.len(),
         "task": task.chars().take(4096).collect::<String>(),
         "writtenAt": now_secs(),
     });
+    if let Some(extra) = extra.as_object() {
+        for (key, value) in extra {
+            checkpoint[key] = value.clone();
+        }
+    }
+    let task_index = session.join("log/tasks/index.jsonl");
+    if let Ok(bytes) = fs::read(&task_index) {
+        checkpoint["taskIndexSha256"] = Value::String(sha256_hex(&String::from_utf8_lossy(&bytes)));
+    }
     let dir = session.join("checkpoints");
     fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
     let path = dir.join("latest.json");
