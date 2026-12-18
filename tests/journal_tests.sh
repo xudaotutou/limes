@@ -81,4 +81,27 @@ else
   bad "background task terminal fact was duplicated"
 fi
 
+# Sub-agent lifecycle: the child has its own session directory and journal, and the parent
+# records the spawned task.
+cat > "$TMP/agents.mock" <<'MOCK'
+@key=parent {"action":"task","op":"spawn","kind":"agent","spec":"child work","harness":"minimal"}
+@key=parent {"action":"task","op":"wait","id":1,"timeout_s":10}
+@key=parent {"action":"done","summary":"parent done"}
+@key=child work {"action":"done","summary":"child done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/agents.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --allow-subagents --session durable-agents "parent" >/dev/null 2>"$TMP/agents.err" )
+child_journals=$(find "$TMP/home/sessions" -name journal.jsonl -type f | wc -l | tr -d ' ')
+if [ "$child_journals" -ge 2 ]; then
+  ok "sub-agent gets its own journal"
+else
+  bad "sub-agent journal was not created"
+fi
+if grep -Rq '"subagent":true' "$TMP/home/sessions" 2>/dev/null; then
+  ok "sub-agent journal is marked as a sub-agent"
+else
+  bad "sub-agent journal lost its identity"
+fi
+
 if [ "$fails" -eq 0 ]; then echo "all journal checks passed"; else exit 1; fi
