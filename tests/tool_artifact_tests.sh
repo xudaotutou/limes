@@ -8,6 +8,7 @@ TOOLHOST=${TOOLHOST:-$ROOT/target/debug/limes-toolhost}
 FORGE=${FORGE:-$ROOT/target/debug/limes-forge}
 GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 MCP=${MCP:-$ROOT/target/release/limes-mcp}
+CONSOLE=${CONSOLE:-$ROOT/_build/native/debug/build/limes/console/src/src.exe}
 MOON=${LIMES_MOON:-$(command -v moon 2>/dev/null || true)}
 MOONRUN=${LIMES_MOONRUN:-$(command -v moonrun 2>/dev/null || true)}
 [ -x "$TOOLHOST" ] || { echo "toolhost missing: $TOOLHOST" >&2; exit 1; }
@@ -34,6 +35,7 @@ copy_tool() {
 
 # 1. Build and run a hand-authored artifact through the same contract.
 copy_tool tool-hello
+copy_tool tool-world
 out=$("$TOOLHOST" run "$TMP/tool-hello/dist/tool.manifest.json" <<'JSON'
 {"arguments":{}}
 JSON
@@ -50,6 +52,25 @@ case "$mcp" in
   *'"hello_tool"'*'"hello from toolhost"'*) ok "toolhost exposes tools/list and tools/call" ;;
   *) bad "toolhost MCP response missing tool or output" ;;
 esac
+
+# 2a. One toolhost process can serve several verified artifacts.
+multi=$(printf '%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"world_tool","arguments":{}}}' \
+  | "$TOOLHOST" mcp "$TMP/tool-hello/dist/tool.manifest.json" "$TMP/tool-world/dist/tool.manifest.json")
+case "$multi" in
+  *'"hello_tool"'*'"world_tool"'*'"world from toolhost"'*) ok "one toolhost serves multiple artifacts" ;;
+  *) bad "multi-artifact toolhost response incomplete" ;;
+esac
+if "$TOOLHOST" mcp "$TMP/tool-hello/dist/tool.manifest.json" "$TMP/tool-hello/dist/tool.manifest.json" </dev/null >/dev/null 2>"$TMP/duplicate.err"
+then
+  bad "duplicate artifact names were accepted"
+else
+  case "$(cat "$TMP/duplicate.err")" in
+    *duplicate*) ok "duplicate artifact names are refused" ;;
+    *) bad "duplicate refusal did not name the duplicate" ;;
+  esac
+fi
 
 # 2b. HTTP MCP facade, the shape the gateway can proxy.
 if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
@@ -213,6 +234,59 @@ JSON
   trap 'rm -rf "$TMP"' EXIT
 else
   echo "skip MCP bridge check: gateway or limes-mcp unavailable" >&2
+fi
+
+# 10. Console lease path: limes-mcp -> gateway -> console lease -> toolhost.
+# This is the control-plane path, not the gateway's environment fallback.
+if [ -x "$CONSOLE" ] && [ -x "$GATEWAY" ] && [ -x "$MCP" ]; then
+  C_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  C_GW=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  C_TH=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  mkdir -p "$TMP/console-home"
+  "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$C_TH" >"$TMP/console-th.out" 2>"$TMP/console-th.err" &
+  CONSOLE_TH_PID=$!
+  cat > "$TMP/console-mcp.json" <<JSON
+{"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$C_TH/mcp","auth_header":"","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}],"sessions":{"session-a":["limes_tools"]}}
+JSON
+  LIMES_HOME="$TMP/console-home" \
+  LIMES_CONSOLE_TOKEN=operator-token \
+  LIMES_CONSOLE_LISTEN="127.0.0.1:$C_PORT" \
+  LIMES_LAUNCHER=none \
+  LIMES_MCP_CONFIG_FILE="$TMP/console-mcp.json" \
+  LIMES_MCP_INTERNAL_TOKEN=service-token \
+  "$CONSOLE" serve >"$TMP/console.out" 2>"$TMP/console.err" &
+  CONSOLE_PID=$!
+  LIMES_API_KEY=dummy \
+  LIMES_GATEWAY_LISTEN="127.0.0.1:$C_GW" \
+  LIMES_MCP_SESSION_TOKEN=bridge-token \
+  LIMES_CONSOLE_INTERNAL_URL="http://127.0.0.1:$C_PORT" \
+  LIMES_CONSOLE_INTERNAL_TOKEN=service-token \
+  LIMES_SESSION_ID=session-a \
+  LIMES_AUDIT_FILE="$TMP/console-audit.jsonl" \
+  "$GATEWAY" >"$TMP/console-gw.out" 2>"$TMP/console-gw.err" &
+  CONSOLE_GW_PID=$!
+  trap 'kill ${CONSOLE_TH_PID:-0} ${CONSOLE_PID:-0} ${CONSOLE_GW_PID:-0} ${BRIDGE_TH_PID:-0} ${BRIDGE_GW_PID:-0} ${HTTP_PID:-0} 2>/dev/null || true; rm -rf "$TMP"' EXIT
+  i=0
+  while [ $i -lt 50 ]; do
+    if curl -fsS "http://127.0.0.1:$C_GW/" >/dev/null 2>&1; then break; fi
+    i=$((i + 1)); sleep 0.1
+  done
+  cat > "$TMP/console-catalog.json" <<JSON
+{"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$C_GW/mcp/limes_tools","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}]}
+JSON
+  leased=$(LIMES_MCP_CATALOG="$TMP/console-catalog.json" \
+    LIMES_GATEWAY_PORT="$C_GW" \
+    LIMES_MCP_SESSION_TOKEN=bridge-token \
+    "$MCP" call limes_tools hello_tool '{}' 2>"$TMP/console-call.err")
+  case "$leased" in
+    *'"hello from toolhost"'*) ok "console MCP lease -> gateway -> toolhost works" ;;
+    *) bad "console lease bridge failed: $(cat "$TMP/console-call.err")" ;;
+  esac
+  kill "$CONSOLE_TH_PID" "$CONSOLE_PID" "$CONSOLE_GW_PID" 2>/dev/null || true
+  wait "$CONSOLE_TH_PID" "$CONSOLE_PID" "$CONSOLE_GW_PID" 2>/dev/null || true
+  trap 'rm -rf "$TMP"' EXIT
+else
+  echo "skip console lease check: console/gateway/limes-mcp unavailable" >&2
 fi
 
 if [ "$fails" -eq 0 ]; then

@@ -20,12 +20,18 @@ limes-toolhost — run a verified Limes tool artifact
 
 usage:
   limes-toolhost run <tool.manifest.json> [--timeout-ms N]
-  limes-toolhost mcp <tool.manifest.json>
-  limes-toolhost serve <tool.manifest.json> --listen 127.0.0.1:PORT
+  limes-toolhost mcp <manifest...>
+  limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT
 
 environment:
   LIMES_MOONRUN   moonrun executable (default: moonrun)
 ";
+
+#[derive(Clone)]
+struct Artifact {
+    path: PathBuf,
+    manifest: ToolManifest,
+}
 
 #[derive(Debug)]
 struct ToolOutcome {
@@ -215,7 +221,26 @@ fn run_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn handle_mcp_request(manifest_path: &Path, manifest: &ToolManifest, request: &Value) -> Value {
+fn load_artifacts(paths: &[String]) -> Result<Vec<Artifact>> {
+    if paths.is_empty() {
+        bail!("at least one <tool.manifest.json> is required");
+    }
+    let mut artifacts = Vec::with_capacity(paths.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for path in paths {
+        let manifest = ToolManifest::load(Path::new(path))?;
+        if !seen.insert(manifest.name.clone()) {
+            bail!("duplicate tool name {:?} in artifact set", manifest.name);
+        }
+        artifacts.push(Artifact {
+            path: PathBuf::from(path),
+            manifest,
+        });
+    }
+    Ok(artifacts)
+}
+
+fn handle_mcp_request(artifacts: &[Artifact], request: &Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request
         .get("method")
@@ -228,11 +253,11 @@ fn handle_mcp_request(manifest_path: &Path, manifest: &ToolManifest, request: &V
             "capabilities": {"tools": {}}
         })),
         "tools/list" => Ok(json!({
-            "tools": [{
-                "name": manifest.name,
-                "description": manifest.description,
-                "inputSchema": manifest.input_schema
-            }]
+            "tools": artifacts.iter().map(|artifact| json!({
+                "name": artifact.manifest.name,
+                "description": artifact.manifest.description,
+                "inputSchema": artifact.manifest.input_schema
+            })).collect::<Vec<_>>()
         })),
         "tools/call" => {
             let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -240,27 +265,28 @@ fn handle_mcp_request(manifest_path: &Path, manifest: &ToolManifest, request: &V
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            if name != manifest.name {
-                Err(anyhow::anyhow!("unknown tool {name:?}"))
-            } else {
-                let arguments = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                let input = json!({"arguments": arguments}).to_string();
-                match run_tool(manifest_path, &input, Duration::from_secs(30), &moonrun()) {
-                    Ok(outcome) if outcome.exit_code == 0 && !outcome.timed_out => {
-                        let text = outcome.stdout.trim_end().to_string();
-                        Ok(json!({
-                            "content": [{"type": "text", "text": text}],
+            match artifacts
+                .iter()
+                .find(|artifact| artifact.manifest.name == name)
+            {
+                None => Err(anyhow::anyhow!("unknown tool {name:?}")),
+                Some(artifact) => {
+                    let arguments = params
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let input = json!({"arguments": arguments}).to_string();
+                    match run_tool(&artifact.path, &input, Duration::from_secs(30), &moonrun()) {
+                        Ok(outcome) if outcome.exit_code == 0 && !outcome.timed_out => Ok(json!({
+                            "content": [{"type": "text", "text": outcome.stdout.trim_end()}],
                             "isError": false
-                        }))
+                        })),
+                        Ok(outcome) => Ok(json!({
+                            "content": [{"type": "text", "text": if outcome.stderr.is_empty() { outcome.stdout } else { outcome.stderr }}],
+                            "isError": true
+                        })),
+                        Err(error) => Err(error),
                     }
-                    Ok(outcome) => Ok(json!({
-                        "content": [{"type": "text", "text": if outcome.stderr.is_empty() { outcome.stdout } else { outcome.stderr }}],
-                        "isError": true
-                    })),
-                    Err(error) => Err(error),
                 }
             }
         }
@@ -276,8 +302,7 @@ fn handle_mcp_request(manifest_path: &Path, manifest: &ToolManifest, request: &V
 }
 
 fn mcp_command(args: &[String]) -> Result<()> {
-    let manifest_path = args.first().context("mcp needs a <tool.manifest.json>")?;
-    let manifest = ToolManifest::load(Path::new(manifest_path))?;
+    let artifacts = load_artifacts(args)?;
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -286,7 +311,7 @@ fn mcp_command(args: &[String]) -> Result<()> {
             continue;
         }
         let request: Value = serde_json::from_str(&line).context("MCP request is not JSON")?;
-        let reply = handle_mcp_request(Path::new(manifest_path), &manifest, &request);
+        let reply = handle_mcp_request(&artifacts, &request);
         writeln!(stdout, "{}", serde_json::to_string(&reply)?)?;
         stdout.flush()?;
     }
@@ -294,9 +319,12 @@ fn mcp_command(args: &[String]) -> Result<()> {
 }
 
 fn serve_command(args: &[String]) -> Result<()> {
-    let manifest_path = args.first().context("serve needs a <tool.manifest.json>")?;
+    if args.is_empty() {
+        bail!("serve needs at least one <tool.manifest.json>");
+    }
+    let mut manifests = Vec::new();
     let mut listen = "127.0.0.1:0".to_string();
-    let mut i = 1;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--listen" => {
@@ -306,14 +334,22 @@ fn serve_command(args: &[String]) -> Result<()> {
                     .clone();
                 i += 2;
             }
-            other => bail!("unexpected argument {other:?}"),
+            other if other.starts_with("--") => bail!("unexpected argument {other:?}"),
+            manifest => {
+                manifests.push(manifest.to_string());
+                i += 1;
+            }
         }
     }
-    let manifest = ToolManifest::load(Path::new(manifest_path))?;
+    let artifacts = load_artifacts(&manifests)?;
     let listener = TcpListener::bind(&listen)
         .with_context(|| format!("binding toolhost HTTP listener {listen}"))?;
     let local = listener.local_addr()?;
-    eprintln!("limes-toolhost listening on http://{local}/mcp");
+    eprintln!(
+        "limes-toolhost listening on http://{local}/mcp ({} tool(s))",
+        artifacts.len()
+    );
+    let artifacts = std::sync::Arc::new(artifacts);
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -322,10 +358,9 @@ fn serve_command(args: &[String]) -> Result<()> {
                 continue;
             }
         };
-        let manifest_path = PathBuf::from(manifest_path);
-        let manifest = manifest.clone();
+        let artifacts = artifacts.clone();
         thread::spawn(move || {
-            if let Err(error) = serve_one(stream, &manifest_path, &manifest) {
+            if let Err(error) = serve_one(stream, &artifacts) {
                 eprintln!("limes-toolhost: request failed: {error:#}");
             }
         });
@@ -362,7 +397,7 @@ fn read_chunked(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifest) -> Result<()> {
+fn serve_one(mut stream: TcpStream, artifacts: &[Artifact]) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -410,7 +445,7 @@ fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifes
         match serde_json::from_slice::<Value>(&body) {
             Ok(request) => (
                 "200 OK",
-                serde_json::to_vec(&handle_mcp_request(manifest_path, manifest, &request))?,
+                serde_json::to_vec(&handle_mcp_request(artifacts, &request))?,
             ),
             Err(error) => (
                 "400 Bad Request",

@@ -1,0 +1,8 @@
+{
+  "name": "world_tool",
+  "version": "0.1.0",
+  "description": "A second tiny tool artifact used by the multi-artifact tests",
+  "entry": "src/main.mbtx",
+  "inputSchema": { "type": "object", "properties": {} },
+  "permissions": { "fs": { "read": [], "write": [] }, "net": { "dns": [], "connect": [], "bind": [] }, "env": { "from_host": [], "required_from_host": [], "set": {} }, "process": { "spawn": false } }
+}
