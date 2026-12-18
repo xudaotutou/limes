@@ -106,6 +106,7 @@ All are async fs functions; call these instead of hand-writing `launches.jsonl`:
 ```moonbit
 pub async fn append_launch(home, record : LaunchRecord) -> Result[Unit, String]
 pub async fn read_launch(home, session) -> Result[LaunchRecord?, String]
+pub async fn find_by_request_id(home, request_id) -> Result[LaunchRecord?, String]
 pub async fn read_launches(home) -> Result[Map[String, LaunchRecord], String]
 pub async fn record_stop(home, record) -> Result[Unit, String]
 pub async fn read_owner_file(state_dir) -> String?
@@ -117,12 +118,15 @@ pub fn human_dir(home, session) -> String
 
 `LaunchRecord` fields: `ts : Int64`, `session`, `backend`, `task`, `containers`,
 `owner?`, `model_endpoint?` (`api_base?`, `api_style?`), `human_claim?`, `stopped_at?`,
-`runtime?`. On disk this package writes the **Rust serde shape and order**: `ts`,
-`session`, `backend`, `task`, `containers`, then optional fields in the order
+`runtime?`, `request_id?`. On disk this package writes the **Rust serde shape and order**:
+`ts`, `session`, `backend`, `task`, `containers`, then optional fields in the order
 `owner`, `model_endpoint` (`api_base` then `api_style`, nulls preserved), `human_claim`,
-`stopped_at`. `runtime` is parsed if a record carries it but is **not written** by a launch,
-so `launches.jsonl` matches the Rust oracle; the local profile lives in the in-memory
-`SessionHandle.runtime` only. A torn/non-JSON line is skipped, a missing file means no
+`stopped_at`, `request_id`. `runtime` is parsed if a record carries it but is **not written**
+by a launch, so `launches.jsonl` matches the Rust oracle; the local profile lives in the
+in-memory `SessionHandle.runtime` only. `request_id` is the client's intake key, recorded
+verbatim only when it supplied one (ADR 0025); `find_by_request_id` reads
+`launches.jsonl` newest-first for the replay path, and a stop-marked copy keeps the key
+because it copies the record. A torn/non-JSON line is skipped, a missing file means no
 records. `SessionHandle::to_json` emits `{session, backend, containers}` (Rust shape);
 `runtime` stays an in-memory field. `ModelEndpoint::to_json`/`LaunchRecord::to_json` are also
 available for callers that build their own JSON.
@@ -401,19 +405,21 @@ console/tests/run.sh --golden --candidate-bin build/console/limes-console
 ```
 
 - Full golden suite (`console/tests/run.sh --golden --candidate-bin build/console/limes-console`):
-  **41/41 pass, 12 with runtime-protocol advisory, 0 failed** on 2026-12-18 (the 39 cases
-  after the 2026-12-16 golden refresh, plus the two `read/tools_*` cases recorded from the
-  candidate — [ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)). The launcher
-  group is 9/9: `local_create`, `local_create_docker` and
-  `local_create_generated_id` now match their refreshed goldens exactly (the only API delta
-  in those was the new `audit/` home-tree entry; their runtime argv now records the
-  gateway's audit mount + `LIMES_AUDIT_FILE` and the agent's `--user 1000:1000`), while
-  `readonly_501` passes clean and `local_create_validation`, `local_create_conflicts`,
-  `local_start_failures`, `local_delete` and `local_status_view` pass with advisory
-  runtime-protocol differences. `local_delete` is the only advisory case that exercises
-  Kiri, so its runtime diff includes the new Kiri `--user` argument alongside the
-  launcher's preflight differences. `--strict-runtime-protocol` fails exactly those 5
-  (expected while the MoonBit launcher keeps its preflight).
+  **42/42 pass, 12 with runtime-protocol advisory, 0 failed** on 2026-12-18 (the 39 cases
+  after the 2026-12-16 golden refresh, the two `read/tools_*` cases recorded from the
+  candidate, and `launcher/local_create_idempotent` for `request_id` intake deduplication —
+  [ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)). The launcher
+  group is 10/10: `local_create`, `local_create_docker`,
+  `local_create_generated_id` and `local_create_idempotent` match their refreshed goldens
+  exactly (the only API delta in the first three was the new `audit/` home-tree entry; their
+  runtime argv now records the gateway's audit mount + `LIMES_AUDIT_FILE` and the agent's
+  `--user 1000:1000`), while `readonly_501` passes clean and `local_create_validation`,
+  `local_create_conflicts`, `local_start_failures`, `local_delete` and `local_status_view`
+  pass with advisory runtime-protocol differences. `local_delete` is the only advisory case
+  that exercises Kiri, so its runtime diff includes the new Kiri `--user` argument alongside
+  the launcher's preflight differences. `--strict-runtime-protocol` fails exactly those 5
+  (expected while the MoonBit launcher keeps its preflight) and passes
+  `local_create_idempotent`, which shows the replay adds no runtime call at all.
 - @@BT@@k8s@@BT@@ group: **8/8 pass** (k8s_create_and_manage, k8s_human_claim_rules,
   k8s_no_human_inline, k8s_key_secret, k8s_human_subpath_failure, k8s_create_failure,
   k8s_key_file_missing, k8s_diagnostics).

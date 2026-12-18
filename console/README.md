@@ -13,11 +13,12 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 
 Feature-complete: the API, the local-first `setup`/`start` CLI and the golden black-box
 contract are implemented, and `just console*` / the console Containerfiles build this module.
-The 41-case contract runs against a checked-in golden store: 35 transcripts captured from the
-Rust console before it was removed, plus six recorded from the MoonBit candidate —
+The 42-case contract runs against a checked-in golden store: 35 transcripts captured from the
+Rust console before it was removed, plus seven recorded from the MoonBit candidate —
 `startup/startup_fail_closed` after the single-operator change, the three `local_create*`
-launcher cases after the local usage-ledger/Kiri `--user` change, and the two `tools_*` cases
-for the tool-artifact metadata. The manifest records each case's `recordedFrom` provenance and
+launcher cases after the local usage-ledger/Kiri `--user` change, the two `tools_*` cases
+for the tool-artifact metadata, and `launcher/local_create_idempotent` for `request_id` intake
+deduplication. The manifest records each case's `recordedFrom` provenance and
 `--record-golden` (explicit case selection) records new or intentionally changed cases from the
 candidate ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)). Nothing here depends on
 that console.
@@ -29,17 +30,18 @@ that console.
 | `console/core/` | config, ids, token authentication, console audit, quota, retention | complete |
 | `console/launcher/` | runtime profiles (Kiri/Docker/Podman), K8s, launch records, labels, probes, image policy, key passing | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
-| `console/tests/` | black-box 41-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
+| `console/tests/` | black-box 42-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
 
-Contract state measured on 2026-12-18: **41/41 golden harness cases pass**
+Contract state measured on 2026-12-18: **42/42 golden harness cases pass**
 (`just moon-console-golden`), with launcher cases carrying runtime-protocol advisory
 differences: the MoonBit launcher performs the new preflight — inspect both names before
 running, image inspect/pull — which is recorded as runtime protocol and is advisory rather
 than a semantic difference; API, filesystem and semantic checks are strict. The golden store
-holds 41 normalised transcripts: 35 captured from the Rust oracle before it was removed and
-six recorded from the MoonBit candidate (the single-operator and local-audit/Kiri changes plus
-the two tool-artifact metadata cases), with `recordedFrom` provenance per case in the manifest;
-the suite runs in candidate-only golden mode. Package tests: core 48, session 40, launcher 59,
+holds 42 normalised transcripts: 35 captured from the Rust oracle before it was removed and
+seven recorded from the MoonBit candidate (the single-operator and local-audit/Kiri changes,
+the two tool-artifact metadata cases and the `request_id` idempotency case), with
+`recordedFrom` provenance per case in the manifest; the suite runs in candidate-only golden
+mode. Package tests: core 48, session 40, launcher 59,
 server 23, src 48; `just moon-test` runs them (with the rest of the workspace), or `just
 console-test` for the console packages only.
 
@@ -55,7 +57,7 @@ just console-test           # run the console packages' tests only
 just moon-console           # build build/console/limes-console (native); alias: just console
 just moon-console-musl      # static Linux binary via scripts/mooncc; alias: just console-musl
 just moon-console-smoke     # loopback smoke: fail-closed, port 0, auth, static, body, SIGTERM
-just moon-console-golden    # 41-case contract harness against console/tests/golden/
+just moon-console-golden    # 42-case contract harness against console/tests/golden/
 just console-image          # runtime image: static MoonBit console + build/ui + kubectl
 ```
 
@@ -119,6 +121,15 @@ command contract is the help text in `console/src/cli.mbt`.
   shell are public; every other `/api/*` path authenticates before 404; static paths cannot
   escape `LIMES_UI_DIST`. The API surface is `/api/health` (public), `/api/sessions*`,
   `/api/retention*` and `GET /api/tools` (also `HEAD`; operator bearer token required).
+- `POST /api/sessions` accepts an optional opaque `request_id` (1–128 bytes, refused with 400
+  when blank, oversized or not a string). The id is stored verbatim with the launch record in
+  `launches.jsonl`, so repeating the same request returns the first result — `201` with the
+  original `session`/`backend`/`containers` plus `"replayed": true` — without starting
+  anything, writing a second launch record or consulting quotas. A first-time response carries
+  no `replayed` field; a new intent on the same session id is still a `409`. Deduplication
+  covers sequential duplicates only: two simultaneous requests are not serialised (the console
+  is single-operator), and a reused key intentionally returns the first result
+  ([ADR 0025](../docs/adr/0025-durable-facts-from-mainstream-engines.md)).
 - `LIMES_*` variables, defaults and error text; the single shared bearer token
   (`LIMES_CONSOLE_TOKEN`) and operator label (`LIMES_CONSOLE_TOKEN_USER`, default
   `operator`); quotas, retention, audit and launcher variables; removed
@@ -248,7 +259,7 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   and audit directories as described above; a non-root console does not, so the home, session
   state and human mounts must agree with the mapped uid. The AlmaLinux 9 Kiri runs used host
   user 1000; a non-1000 host user and real Docker/Podman remain unverified.
-- **The black-box contract harness runs in golden mode.** 41 cases with fake runtimes compare
+- **The black-box contract harness runs in golden mode.** 42 cases with fake runtimes compare
   the MoonBit binary against `console/tests/golden/`; CI and release run it alongside the
   loopback smoke, but neither is in `just check`. Runtime-protocol differences are advisory
   unless `--strict-runtime-protocol`; Unix-only cases skip on non-POSIX. New or intentionally

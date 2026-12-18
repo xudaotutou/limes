@@ -557,6 +557,18 @@ substrate; the operator (or an external supervisor) invokes `limes run --session
 journal `started` record. `journal.jsonl` marks started-without-finished operations
 `unknown`; inspect external systems before retrying.
 
+Journal events carry a schema version (`v`, currently `1`; an older line without it reads as
+version 1). `session.resumed` records `resume_count`, and the recovery briefing states that
+number as a fact — it is how an operator or the model sees a crash loop; neither the host nor
+the console acts on it. `command.started` records the workdir and `command.finished` the
+duration in milliseconds (the same facts the exec record keeps).
+
+The console's `POST /api/sessions` accepts an optional `request_id` (1–128 bytes). The id is
+stored with the launch record in `launches.jsonl`; a duplicate returns the original session
+with `"replayed": true` and starts nothing. This deduplicates sequential retries of our own
+API — it is not exactly-once for external effects, and two simultaneous requests are not
+serialised (the console is single-operator). A new intent needs a new id.
+
 The toolhost is operator-managed (ADR 0018). Give it a persistent
 `LIMES_TOOLHOST_STATE` path when idempotency keys must survive its restart; the
 toolhost records started/succeeded/failed/unknown facts but never retries a call itself.

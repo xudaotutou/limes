@@ -508,17 +508,18 @@ just moon-check             # type-check the four-module MoonBit workspace
 just moon-test              # kernel, gateway, UI and console package tests
 just console-test           # console packages' tests only
 just moon-console-smoke     # loopback smoke: fail-closed, port 0, auth-before-404, static, body limit, SIGTERM
-just moon-console-golden    # 41-case black-box contract against committed golden transcripts
+just moon-console-golden    # 42-case black-box contract against committed golden transcripts
 ```
 
 The black-box harness lives in [`console/tests/`](../console/tests/) and drives the real
 binary over loopback with fake runtimes. `just moon-console-golden` — run by CI and release
 alongside `just moon-console-smoke`, but not inside `just check` — compares the MoonBit binary
-with the 41-entry golden store in `console/tests/golden/`: 35 transcripts captured from the
-Rust console before it was removed, plus six recorded from the candidate
+with the 42-entry golden store in `console/tests/golden/`: 35 transcripts captured from the
+Rust console before it was removed, plus seven recorded from the candidate
 (`startup/startup_fail_closed` after the single-operator change, the three `local_create*`
-launcher cases after the local-audit/Kiri `--user` change, and the two `tools_*` cases for the
-tool-artifact metadata). The manifest records each case's `recordedFrom` provenance;
+launcher cases after the local-audit/Kiri `--user` change, the two `tools_*` cases for the
+tool-artifact metadata, and `launcher/local_create_idempotent` for the control-plane
+`request_id`). The manifest records each case's `recordedFrom` provenance;
 `console/tests/run.sh` defaults to that golden mode when no oracle binary is present. New or
 intentionally changed cases are recorded from the candidate with `--record-golden --case/--group`
 ([ADR 0024](adr/0024-candidate-recorded-goldens.md)); the oracle modes (`--oracle-bin`,

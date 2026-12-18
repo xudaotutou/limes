@@ -1,0 +1,402 @@
+{
+  "schema": 1,
+  "case": "launcher/local_create_idempotent",
+  "group": "launcher",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "create idempotent session": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "idem-alpha",
+          "backend": "local",
+          "containers": [
+            "limes-idem-alpha",
+            "limes-idem-alpha-gateway"
+          ]
+        }
+      },
+      "replay identical request": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "session": "idem-alpha",
+          "backend": "local",
+          "containers": [
+            "limes-idem-alpha",
+            "limes-idem-alpha-gateway"
+          ],
+          "replayed": true
+        }
+      },
+      "different request id on the same session": {
+        "status": 409,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "session \"idem-alpha\" already exists; a session record is never reused. Choose another id, or omit \"session\" and let the console generate one."
+        }
+      },
+      "blank request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "request_id must not be blank when present"
+        }
+      },
+      "non-string request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"task\" string and optional \"session\" and \"model\" strings (<REJECTION_DETAIL>)"
+        }
+      },
+      "oversized request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "request_id must be at most 128 bytes"
+        }
+      }
+    },
+    "observations": {
+      "runtime after create, replay and refusals": {
+        "runtime": {
+          "local": {
+            "podman": [
+              {
+                "args": [
+                  "image",
+                  "inspect",
+                  "limes:test"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-idem-alpha"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-idem-alpha-gateway"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-idem-alpha",
+                  "--user",
+                  "1000:1000",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=idem-alpha",
+                  "--label",
+                  "limes/managed-by=console",
+                  "-v",
+                  "<HOME>/workspaces/idem-alpha:/work:ro,z",
+                  "-v",
+                  "<HOME>:/state:ro,z",
+                  "-v",
+                  "<HOME>/sessions/idem-alpha:/state/sessions/idem-alpha:z",
+                  "-v",
+                  "<HOME>/ephemeral/idem-alpha:/state/ephemeral/idem-alpha:z",
+                  "-v",
+                  "<HOME>/human/idem-alpha:/human:ro,z",
+                  "-e",
+                  "LIMES_LLM_PROXY=1",
+                  "-e",
+                  "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+                  "-e",
+                  "LIMES_HOME=/state",
+                  "-e",
+                  "LIMES_WORKDIR=/work",
+                  "-e",
+                  "LIMES_EPHEMERAL=1",
+                  "-e",
+                  "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
+                  "limes:test",
+                  "run",
+                  "--session",
+                  "idem-alpha",
+                  "tidy the build"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "run",
+                  "-d",
+                  "--name",
+                  "limes-idem-alpha-gateway",
+                  "--userns=keep-id",
+                  "--cap-drop=ALL",
+                  "--security-opt",
+                  "no-new-privileges",
+                  "--pids-limit=256",
+                  "--memory=1g",
+                  "--cpus=1",
+                  "--read-only",
+                  "--tmpfs",
+                  "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=idem-alpha",
+                  "--label",
+                  "limes/managed-by=console",
+                  "--network=container:limes-idem-alpha",
+                  "-v",
+                  "<HOME>/audit:/audit:z",
+                  "-e",
+                  "LIMES_API_KEY",
+                  "-e",
+                  "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_SESSION_ID=idem-alpha",
+                  "-e",
+                  "LIMES_AUDIT_FILE=/audit/usage.jsonl",
+                  "--entrypoint",
+                  "/usr/local/bin/limes-llm-gateway",
+                  "limes:test"
+                ],
+                "key_in_env": true
+              }
+            ]
+          },
+          "kubectl": []
+        }
+      }
+    },
+    "processes": {},
+    "runtime": {
+      "local": {
+        "podman": [
+          {
+            "args": [
+              "image",
+              "inspect",
+              "limes:test"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-idem-alpha"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-idem-alpha-gateway"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-idem-alpha",
+              "--user",
+              "1000:1000",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=idem-alpha",
+              "--label",
+              "limes/managed-by=console",
+              "-v",
+              "<HOME>/workspaces/idem-alpha:/work:ro,z",
+              "-v",
+              "<HOME>:/state:ro,z",
+              "-v",
+              "<HOME>/sessions/idem-alpha:/state/sessions/idem-alpha:z",
+              "-v",
+              "<HOME>/ephemeral/idem-alpha:/state/ephemeral/idem-alpha:z",
+              "-v",
+              "<HOME>/human/idem-alpha:/human:ro,z",
+              "-e",
+              "LIMES_LLM_PROXY=1",
+              "-e",
+              "LIMES_API_BASE=http://127.0.0.1:<PORT>/v1",
+              "-e",
+              "LIMES_HOME=/state",
+              "-e",
+              "LIMES_WORKDIR=/work",
+              "-e",
+              "LIMES_EPHEMERAL=1",
+              "-e",
+              "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
+              "limes:test",
+              "run",
+              "--session",
+              "idem-alpha",
+              "tidy the build"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "run",
+              "-d",
+              "--name",
+              "limes-idem-alpha-gateway",
+              "--userns=keep-id",
+              "--cap-drop=ALL",
+              "--security-opt",
+              "no-new-privileges",
+              "--pids-limit=256",
+              "--memory=1g",
+              "--cpus=1",
+              "--read-only",
+              "--tmpfs",
+              "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=idem-alpha",
+              "--label",
+              "limes/managed-by=console",
+              "--network=container:limes-idem-alpha",
+              "-v",
+              "<HOME>/audit:/audit:z",
+              "-e",
+              "LIMES_API_KEY",
+              "-e",
+              "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
+              "-e",
+              "LIMES_LEDGER_OWNER=operator",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=idem-alpha",
+              "-e",
+              "LIMES_AUDIT_FILE=/audit/usage.jsonl",
+              "--entrypoint",
+              "/usr/local/bin/limes-llm-gateway",
+              "limes:test"
+            ],
+            "key_in_env": true
+          }
+        ]
+      },
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "launch",
+          "session": "idem-alpha",
+          "ok": true
+        }
+      ],
+      "launches.jsonl": [
+        {
+          "ts": "<TS>",
+          "session": "idem-alpha",
+          "backend": "local",
+          "task": "tidy the build",
+          "containers": [
+            "limes-idem-alpha",
+            "limes-idem-alpha-gateway"
+          ],
+          "owner": "operator",
+          "model_endpoint": {
+            "api_base": null,
+            "api_style": null
+          },
+          "request_id": "req-1"
+        }
+      ],
+      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "sessions/idem-alpha/owner": "operator\n"
+    },
+    "tree": [
+      "audit/",
+      "console-audit.jsonl",
+      "ephemeral/",
+      "ephemeral/idem-alpha/",
+      "human/",
+      "human/idem-alpha/",
+      "launches.jsonl",
+      "provider.key",
+      "sessions/",
+      "sessions/idem-alpha/",
+      "sessions/idem-alpha/owner",
+      "workspaces/",
+      "workspaces/idem-alpha/"
+    ]
+  }
+}

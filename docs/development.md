@@ -28,7 +28,7 @@ just bindings     # regenerate kernel/gen* after editing the WIT
 just moon-console          # build the MoonBit console: build/console/limes-console (native)
 just moon-console-musl     # the same, static Linux via scripts/mooncc (what the image copies)
 just moon-console-smoke    # loopback smoke: fail-closed, port 0, auth, static, body, SIGTERM
-just moon-console-golden   # 41-case contract harness against golden transcripts
+just moon-console-golden   # 42-case contract harness against golden transcripts
 just console-image         # console image: static MoonBit console + build/ui + kubectl
 just console               # aliases: console = moon-console, console-musl = moon-console-musl
 just console-check         # type-check the console packages only
@@ -202,10 +202,11 @@ just moon-console-golden             # contract harness against console/tests/go
   `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 41
   black-box cases over real loopback with fake runtimes and isolated homes, compared in
   golden mode with `console/tests/golden/` — 35 normalised transcripts captured from the Rust
-  oracle before it was removed and six recorded from the candidate (`startup/startup_fail_closed`
+  oracle before it was removed and seven recorded from the candidate (`startup/startup_fail_closed`
   after the single-operator change, the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change, and the two `tools_*` cases for `GET /api/tools`); the
-  manifest records each case's `recordedFrom` provenance. `just moon-console-golden` wraps
+  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`, and
+  `launcher/local_create_idempotent` for the control-plane `request_id`); the manifest records
+  each case's `recordedFrom` provenance. `just moon-console-golden` wraps
   that run; `run.sh` defaults to golden mode when no oracle binary is present. CI and release
   run it and `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol
   differences are advisory unless `--strict-runtime-protocol` is given. New or intentionally

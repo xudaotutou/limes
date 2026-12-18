@@ -337,6 +337,7 @@ pub async fn K8sLauncher::start(
     human_claim: self.settings.human_pvc,
     stopped_at: None,
     runtime: None,
+    request_id: spec.request_id,
   }
   match append_launch(self.home, record) {
     Err(error) => {

@@ -702,6 +702,7 @@ pub async fn LocalLauncher::start(
     // the profile is carried in the in-memory handle returned to the caller.
     stopped_at: None,
     runtime: None,
+    request_id: spec.request_id,
   }
   match append_launch(self.home, record) {
     Err(error) => {

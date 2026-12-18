@@ -2482,6 +2482,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                         "call_id": call_id,
                         "label": shell.chars().take(512).collect::<String>(),
                         "timeout_s": timeout_s,
+                        "workdir": state.workdir.display().to_string(),
                     }),
                 );
             }
@@ -2507,12 +2508,13 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 .await
                 .map_err(|error| error.to_wit_string())?;
             let outcome = apply_human_stop(outcome, backend, stop_base);
+            let duration_ms = started.elapsed().as_millis() as u64;
             exec_log.record(&crate::exec_log::Entry {
                 kind: "exec",
                 shell: shell.clone(),
                 workdir: workdir.display().to_string(),
                 exit: Some(outcome.exit_code as i32),
-                duration_ms: started.elapsed().as_millis() as u64,
+                duration_ms,
                 truncated: outcome.truncated,
                 stopped_early: outcome.stopped_early,
             });
@@ -2523,6 +2525,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                         "call_id": call_id,
                         "status": if outcome.exit_code == 0 { "succeeded" } else { "failed" },
                         "exit_code": outcome.exit_code,
+                        "duration_ms": duration_ms,
                         "stopped_early": outcome.stopped_early,
                         "truncated": outcome.truncated,
                         "output_preview": outcome.output.chars().take(2048).collect::<String>(),
@@ -2562,6 +2565,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                         "label": shell.chars().take(512).collect::<String>(),
                         "timeout_s": timeout_s,
                         "stop_on": stop_on.chars().take(256).collect::<String>(),
+                        "workdir": state.workdir.display().to_string(),
                     }),
                 );
             }
@@ -2587,12 +2591,13 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 .await
                 .map_err(|error| error.to_wit_string())?;
             let outcome = apply_human_stop(outcome, backend, stop_base);
+            let duration_ms = started.elapsed().as_millis() as u64;
             exec_log.record(&crate::exec_log::Entry {
                 kind: "exec",
                 shell: shell.clone(),
                 workdir: workdir.display().to_string(),
                 exit: Some(outcome.exit_code as i32),
-                duration_ms: started.elapsed().as_millis() as u64,
+                duration_ms,
                 truncated: outcome.truncated,
                 stopped_early: outcome.stopped_early,
             });
@@ -2603,6 +2608,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                         "call_id": call_id,
                         "status": if outcome.exit_code == 0 { "succeeded" } else { "failed" },
                         "exit_code": outcome.exit_code,
+                        "duration_ms": duration_ms,
                         "stopped_early": outcome.stopped_early,
                         "truncated": outcome.truncated,
                         "output_preview": outcome.output.chars().take(2048).collect::<String>(),
@@ -2644,6 +2650,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                             "call_id": call_id,
                             "label": command.shell.chars().take(512).collect::<String>(),
                             "timeout_s": command.timeout_s,
+                            "workdir": state.workdir.display().to_string(),
                             "batch": true,
                         }),
                     );
@@ -2706,6 +2713,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                                     "call_id": call_id,
                                     "status": if result.exit_code == 0 { "succeeded" } else { "failed" },
                                     "exit_code": result.exit_code,
+                                    "duration_ms": elapsed_ms,
                                     "stopped_early": result.stopped_early,
                                     "truncated": result.truncated,
                                     "output_preview": result.output.chars().take(2048).collect::<String>(),
@@ -2729,6 +2737,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                                     "call_id": call_id,
                                     "status": "failed",
                                     "error": message,
+                                    "duration_ms": elapsed_ms,
                                     "batch": true,
                                 }),
                             );
@@ -2744,6 +2753,7 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                                 serde_json::json!({
                                     "call_id": call_id,
                                     "status": "unknown",
+                                    "duration_ms": elapsed_ms,
                                     "batch": true,
                                 }),
                             );
@@ -3564,18 +3574,30 @@ impl Runtime {
         // leave the old name as a symlink. Under the lock, so two runs cannot race the move.
         prepare_transcript(&dir)?;
         let journal = crate::journal::Journal::for_session(&dir);
-        let resumed = !crate::journal::read(&dir).is_empty();
+        let prior_events = crate::journal::read(&dir);
+        let resumed = !prior_events.is_empty();
+        let resume_count = prior_events
+            .iter()
+            .filter(|event| {
+                event.get("kind").and_then(|kind| kind.as_str()) == Some("session.resumed")
+            })
+            .count() as u64
+            + 1;
+        let mut start_data = serde_json::json!({
+            "task": task.chars().take(4096).collect::<String>(),
+            "harness": self.default_harness,
+            "component_sha256": self.component_sha256,
+        });
+        if resumed {
+            start_data["resume_count"] = serde_json::json!(resume_count);
+        }
         journal.append(
             if resumed {
                 "session.resumed"
             } else {
                 "session.started"
             },
-            serde_json::json!({
-                "task": task.chars().take(4096).collect::<String>(),
-                "harness": self.default_harness,
-                "component_sha256": self.component_sha256,
-            }),
+            start_data,
         );
 
         // The human's brake is a signal to this process, never a file a command could write.

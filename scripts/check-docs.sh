@@ -29,7 +29,7 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
-EXPECTED_CHECKS=1061
+EXPECTED_CHECKS=1064
 
 # The other number: the MoonBit test total `just moon-test` reports — the kernel workspace,
 # the UI's js-target tests and the standalone gateway's native tests. Bump it with the test

@@ -19,6 +19,7 @@ async test "records: append-only launch records, newest wins, torn lines skipped
     human_claim: None,
     stopped_at: None,
     runtime: None,
+    request_id: None,
   }
   match append_launch(root, record) {
     Ok(_) => ()
@@ -35,6 +36,7 @@ async test "records: append-only launch records, newest wins, torn lines skipped
     human_claim: None,
     stopped_at: None,
     runtime: None,
+    request_id: None,
   }
   match append_launch(root, second) {
     Ok(_) => ()
@@ -102,6 +104,7 @@ async test "records: stop marker appends a copy and the newest line wins" {
     human_claim: Some("limes-human"),
     stopped_at: None,
     runtime: None,
+    request_id: None,
   }
   match append_launch(root, record) {
     Ok(_) => ()

@@ -256,6 +256,15 @@
       "recordedFrom": "oracle"
     },
     {
+      "case": "launcher/local_create_idempotent",
+      "group": "launcher",
+      "description": "a repeated create with the same request_id returns the original handle marked replayed and starts nothing",
+      "file": "launcher/local_create_idempotent.json",
+      "unix_only": true,
+      "expected_divergence": null,
+      "recordedFrom": "candidate"
+    },
+    {
       "case": "launcher/local_start_failures",
       "group": "launcher",
       "description": "missing/empty key and failing runtime runs return 500, clean up and write no launch record",

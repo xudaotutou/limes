@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1061 shell checks + 197 Rust tests + 419 MoonBit tests, all offline
+just check   # 1064 shell checks + 200 Rust tests + 419 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -12,7 +12,7 @@ just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
-just moon-console-golden  # console 41-case golden contract suite (CI and release)
+just moon-console-golden  # console 42-case golden contract suite (CI and release)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -123,10 +123,13 @@ sections below say what each suite covers, not how many lines it prints.
 - **The durable journal**: the host writes a hash-chained journal of session, LLM and
   command facts; `limes run --session <id> --resume` marks started-without-finished
   operations unknown and passes a factual recovery briefing to the model without
-  executing a next action. The suite covers journal creation, explicit resume, the
-  unknown-command fact, background task started/finished facts without duplicate
-  terminal records, sub-agent journals, checkpoint digest verification and torn-tail
-  detection.
+  executing a next action. Events carry a schema version (`v: 1`; an older line without it
+  reads as 1, and the hash chain covers the raw bytes either way), `session.resumed`
+  records `resume_count`, the briefing states that count as a fact, and the command facts
+  include the workdir and the duration in milliseconds. The suite covers journal creation,
+  explicit resume, the unknown-command fact, background task started/finished facts without
+  duplicate terminal records, sub-agent journals, checkpoint digest verification and
+  torn-tail detection.
 
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,
@@ -220,13 +223,17 @@ sections below say what each suite covers, not how many lines it prints.
   64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
   `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
   a process, only allow-listed modules write files, and MoonBack is imported only by
-  `console/server`. The 41-case black-box contract harness in `console/tests/` runs the real
+  `console/server`. The 42-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
   against `console/tests/golden/` — 35 normalised transcripts captured from the Rust console
-  before it was removed and six recorded from the candidate (`startup/startup_fail_closed`
+  before it was removed and seven recorded from the candidate (`startup/startup_fail_closed`
   after the single-operator change, the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change, and the two `tools_*` cases for `GET /api/tools`)
+  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`, and
+  `launcher/local_create_idempotent` for the control-plane `request_id`)
   (`just moon-console-golden` / `console/tests/run.sh --golden`).
+  That launcher case also pins `POST /api/sessions` idempotency: a duplicate `request_id`
+  returns the original session with `replayed: true` and starts nothing, while a different
+  key for an existing session id is still refused as a conflict.
   The manifest records each case's `recordedFrom` provenance (`oracle` or `candidate`), and
   `run.sh --record-golden --case/--group` is the explicit, reviewed way a new or intentionally
   changed case is recorded from the candidate ([ADR 0024](adr/0024-candidate-recorded-goldens.md)).

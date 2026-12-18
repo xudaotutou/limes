@@ -101,6 +101,8 @@ pub fn failure_message(String, String, CommandOutput) -> String
 
 pub fn filtered_env() -> Map[String, String]
 
+pub async fn find_by_request_id(String, String) -> Result[LaunchRecord?, String]
+
 pub fn format_cost(Double) -> String
 
 pub let gateway_container : String
@@ -474,6 +476,7 @@ pub(all) struct LaunchRecord {
   human_claim : String?
   stopped_at : Int64?
   runtime : String?
+  request_id : String?
 }
 pub fn LaunchRecord::to_json(Self) -> @json.Json
 pub fn LaunchRecord::to_json_string(Self) -> String
@@ -643,6 +646,7 @@ pub(all) struct SessionSpec {
   mut owner : String?
   mut session_token : String
   mut grants : SessionGrants
+  mut request_id : String?
 }
 pub fn SessionSpec::new(String) -> Self
 pub impl Default for SessionSpec

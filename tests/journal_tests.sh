@@ -30,6 +30,11 @@ if [ -f "$JOURNAL" ] && grep -q '"kind":"session.started"' "$JOURNAL" && grep -q
 else
   bad "journal missing or incomplete"
 fi
+if grep -q '"v":1' "$JOURNAL"; then
+  ok "journal lines carry the schema version"
+else
+  bad "journal lines lost the schema version"
+fi
 CHECKPOINT="$TMP/home/sessions/durable-one/checkpoints/latest.json"
 if [ -f "$CHECKPOINT" ] && grep -q '"journalSeq"' "$CHECKPOINT" && grep -q '"transcriptSha256"' "$CHECKPOINT"; then
   ok "the host writes a checkpoint"
@@ -59,6 +64,11 @@ if grep -q '"kind":"session.resumed"' "$JOURNAL" && grep -q '"call_id":"cmd-cras
 else
   bad "resume did not record the expected facts"
 fi
+if grep -q '"resume_count":1.*"kind":"session.resumed"' "$JOURNAL"; then
+  ok "resume records the resume count"
+else
+  bad "resume did not record the resume count"
+fi
 journal=$(LIMES_HOME="$TMP/home" "$LIMES_BIN" journal durable-one)
 case "$journal" in
   *cmd-crashed*) ok "journal command exposes host facts" ;;
@@ -85,6 +95,20 @@ if [ "$(grep -c '"kind":"task.finished"' "$BTASK")" = "1" ]; then
   ok "background task terminal fact is written once"
 else
   bad "background task terminal fact was duplicated"
+fi
+cat > "$TMP/exec.mock" <<'MOCK'
+{"action":"exec","shell":"true"}
+{"action":"done","summary":"command done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/exec.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-command "run one command" >/dev/null 2>"$TMP/exec.err" )
+CMDJOURNAL="$TMP/home/sessions/durable-command/journal.jsonl"
+if grep -q '"kind":"command.started"' "$CMDJOURNAL" && grep -q '"workdir":' "$CMDJOURNAL" && \
+   grep -q '"kind":"command.finished"' "$CMDJOURNAL" && grep -q '"duration_ms":' "$CMDJOURNAL"; then
+  ok "command facts carry workdir and duration_ms"
+else
+  bad "command facts are missing workdir or duration_ms"
 fi
 
 # Sub-agent lifecycle: the child has its own session directory and journal, and the parent

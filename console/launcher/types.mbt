@@ -668,6 +668,10 @@ pub(all) struct SessionSpec {
   /// Operator-granted capability set. Defaults to tools-only; shell must be
   /// explicitly enabled by the operator/user at launch.
   mut grants : SessionGrants
+  /// Opaque client-supplied deduplication key for the launch request. `None` means
+  /// no key was supplied; the value is recorded verbatim (never trimmed or judged)
+  /// in the launch record so a repeated request can find its first result.
+  mut request_id : String?
 }
 
 ///|
@@ -681,6 +685,7 @@ pub impl Default for SessionSpec with fn default() -> SessionSpec {
     owner: None,
     session_token: "",
     grants: SessionGrants::new(),
+    request_id: None,
   }
 }
 
@@ -695,6 +700,7 @@ pub fn SessionSpec::new(task : String) -> SessionSpec {
     owner: None,
     session_token: "",
     grants: SessionGrants::new(),
+    request_id: None,
   }
 }
 
@@ -780,6 +786,9 @@ pub(all) struct LaunchRecord {
   human_claim : String?
   stopped_at : Int64?
   runtime : String?
+  /// The client's `request_id` for the launch, verbatim, when it supplied one. It is
+  /// evidence for control-plane deduplication, not a judgment about the session.
+  request_id : String?
 }
 
 ///|
@@ -808,6 +817,10 @@ pub fn LaunchRecord::to_json(self : LaunchRecord) -> Json {
   }
   match self.stopped_at {
     Some(stopped_at) => fields.set("stopped_at", json_int(stopped_at))
+    None => ()
+  }
+  match self.request_id {
+    Some(request_id) => fields.set("request_id", Json::string(request_id))
     None => ()
   }
   Json::object(fields)
@@ -859,6 +872,13 @@ pub fn LaunchRecord::to_json_string(self : LaunchRecord) -> String {
     Some(stopped_at) => {
       buf.write_string(",\"stopped_at\":")
       buf.write_string(stopped_at.to_string())
+    }
+    None => ()
+  }
+  match self.request_id {
+    Some(request_id) => {
+      buf.write_string(",\"request_id\":")
+      buf.write_string(Json::string(request_id).stringify())
     }
     None => ()
   }

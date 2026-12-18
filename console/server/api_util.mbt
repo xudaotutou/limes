@@ -7,6 +7,10 @@
 const MAX_MODEL_BYTES : Int32 = 512
 
 ///|
+/// The intake `request_id` bound (ADR 0025): opaque, 1..=128 bytes.
+const MAX_REQUEST_ID_BYTES : Int32 = 128
+
+///|
 fn not_found_session(id : String) -> ApiError {
   api_error(404, "no session with id " + rust_quote(id))
 }
@@ -290,6 +294,22 @@ fn session_handle_json(handle : @launcher.SessionHandle) -> @json.Json {
 }
 
 ///|
+/// The 201 body for a repeated intake request: the original launch record's handle plus
+/// `"replayed": true`, so a caller can tell a deduplicated request from a fresh start.
+fn replayed_handle_json(record : @launcher.LaunchRecord) -> @json.Json {
+  let containers : Array[@json.Json] = []
+  for name in record.containers {
+    containers.push(Json::string(name))
+  }
+  Json::object({
+    "session": Json::string(record.session),
+    "backend": Json::string(record.backend),
+    "containers": Json::array(containers),
+    "replayed": Json::boolean(true),
+  })
+}
+
+///|
 /// The API view of a session's append-only task ledger.
 fn task_views(session : @session.Session) -> Array[@json.Json] {
   let out : Array[@json.Json] = []
@@ -360,6 +380,26 @@ fn validate_model(model : String) -> Result[Unit, ApiError] {
   }
   if has_control_chars(model) {
     return Err(api_error(400, "model must not contain control characters"))
+  }
+  Ok(())
+}
+
+///|
+/// An intake key is opaque but bounded: a present key must be non-blank and at most 128
+/// bytes. The value itself is stored verbatim (never trimmed or interpreted).
+fn validate_request_id(request_id : String) -> Result[Unit, ApiError] {
+  if is_blank(request_id) {
+    return Err(api_error(400, "request_id must not be blank when present"))
+  }
+  if byte_len(request_id) > MAX_REQUEST_ID_BYTES {
+    return Err(
+      api_error(
+        400,
+        "request_id must be at most " +
+        MAX_REQUEST_ID_BYTES.to_string() +
+        " bytes",
+      ),
+    )
   }
   Ok(())
 }

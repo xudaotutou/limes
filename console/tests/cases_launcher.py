@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 try:
     import fcntl
@@ -40,6 +41,25 @@ def _local_calls(capture, runtime="podman"):
 
 def _runs(capture, runtime="podman"):
     return [call for call in _local_calls(capture, runtime) if call["args"] and call["args"][0] == "run"]
+
+
+# The console mints a fresh 32-byte MCP capability token for every launch, so an argv
+# recorded verbatim would make a golden diverge from itself on the very next run. The
+# token's presence is the launcher evidence; its value is not, so mask it in the fake
+# runtime's log before the transcript reads it. The replacement is what a harness-wide
+# normalization of `LIMES_MCP_SESSION_TOKEN=<hex>` produces.
+MCP_SESSION_TOKEN_RE = re.compile(r"(LIMES_MCP_SESSION_TOKEN=)[0-9a-f]{64}")
+
+
+def _mask_mcp_session_token(ctx, runtime="podman"):
+    log = ctx.path(f".fake-runtime/{runtime}.log")
+    try:
+        text = log.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    masked = MCP_SESSION_TOKEN_RE.sub(r"\1<TOKEN>", text)
+    if masked != text:
+        log.write_text(masked, encoding="utf-8")
 
 
 def _rm_calls(capture, runtime="podman"):
@@ -565,6 +585,100 @@ def local_create_conflicts(ctx):
     ctx.check(lambda: len(_runs(capture)) == 4, "only the two accepted creates ran containers")
     rows = _wait_jsonl_rows(ctx, "launches.jsonl")
     ctx.check(lambda: [r.get("session") for r in rows] == ["empty-dir", "fresh-id"], "only accepted creates recorded")
+
+
+@case(
+    "local_create_idempotent",
+    "launcher",
+    "a repeated create with the same request_id returns the original handle marked replayed and starts nothing",
+    env=local_env(runtime="podman"),
+    unix_only=True,
+)
+def local_create_idempotent(ctx):
+    ctx.write_key()
+    ctx.fake.set_running(True)
+    body = {"task": "tidy the build", "session": "idem-alpha", "request_id": "req-1"}
+    ctx.post_json(
+        "create idempotent session",
+        "/api/sessions",
+        body,
+        token=TOKEN,
+        expect_status=201,
+        expect_json={
+            "session": "idem-alpha",
+            "backend": "local",
+            "containers": ["limes-idem-alpha", "limes-idem-alpha-gateway"],
+        },
+    )
+    replay = ctx.post_json(
+        "replay identical request",
+        "/api/sessions",
+        body,
+        token=TOKEN,
+        expect_status=201,
+        expect_json={
+            "session": "idem-alpha",
+            "backend": "local",
+            "containers": ["limes-idem-alpha", "limes-idem-alpha-gateway"],
+            "replayed": True,
+        },
+    )
+    ctx.check(lambda: replay.json_or({}).get("replayed") is True, "the repeat is marked replayed")
+    # Deduplication must not bypass the existing-session rule: a new intent on the same
+    # session id is a conflict, keyed or not.
+    ctx.post_json(
+        "different request id on the same session",
+        "/api/sessions",
+        {"task": "tidy the build", "session": "idem-alpha", "request_id": "req-2"},
+        token=TOKEN,
+        expect_status=409,
+        expect_error_contains=["already exists", "never reused"],
+    )
+    # The key is opaque but bounded: blank, non-string and oversized are refusals.
+    ctx.post_json(
+        "blank request id",
+        "/api/sessions",
+        {"task": "tidy the build", "session": "idem-blank", "request_id": "   "},
+        token=TOKEN,
+        expect_status=400,
+        expect_error_contains=["request_id must not be blank"],
+    )
+    ctx.post_json(
+        "non-string request id",
+        "/api/sessions",
+        {"task": "tidy the build", "session": "idem-type", "request_id": 7},
+        token=TOKEN,
+        expect_status=400,
+        expect_error_contains=["request_id: invalid type", "expected a string"],
+    )
+    ctx.post_json(
+        "oversized request id",
+        "/api/sessions",
+        {"task": "tidy the build", "session": "idem-long", "request_id": "r" * 129},
+        token=TOKEN,
+        expect_status=400,
+        expect_error_contains=["request_id must be at most 128 bytes"],
+    )
+    _mask_mcp_session_token(ctx)
+    capture = _capture(ctx)
+    ctx.observe_runtime("runtime after create, replay and refusals")
+    runs = _runs(capture)
+    ctx.check(lambda: len(runs) == 2, f"one agent and one gateway run, replay starts nothing: {len(runs)}")
+    if len(runs) < 2:
+        return
+    ctx.check(lambda: _arg_value(runs[0]["args"], "--name") == "limes-idem-alpha", "first run is the agent")
+    ctx.check(lambda: _arg_value(runs[1]["args"], "--name") == "limes-idem-alpha-gateway", "second run is the gateway")
+    rows = _wait_jsonl_rows(ctx, "launches.jsonl")
+    ctx.check(lambda: len(rows) == 1, f"the replay writes no second launch record: {len(rows)}")
+    row = rows[0] if rows else {}
+    ctx.check(lambda: row.get("session") == "idem-alpha", "record session")
+    ctx.check(lambda: row.get("backend") == "local", "record backend")
+    ctx.check(lambda: row.get("task") == "tidy the build", "record task")
+    ctx.check(lambda: row.get("request_id") == "req-1", f"record carries the request id: {row.get('request_id')}")
+    ctx.check(
+        lambda: all(not ctx.path(f"sessions/{name}").exists() for name in ("idem-blank", "idem-type", "idem-long")),
+        "a refused request_id created no session directory",
+    )
 
 
 @case(

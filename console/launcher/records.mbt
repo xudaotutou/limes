@@ -152,6 +152,7 @@ pub async fn record_stop(
     human_claim: record.human_claim,
     stopped_at: Some(now_seconds()),
     runtime: record.runtime,
+    request_id: record.request_id,
   }
   append_launch(home, stopped)
 }
@@ -221,6 +222,10 @@ pub fn parse_launch_record(line : String) -> LaunchRecord? {
     Ok(value) => value
     Err(_) => return None
   }
+  let request_id = match opt_string_field(map, "request_id") {
+    Ok(value) => value
+    Err(_) => return None
+  }
   let model_endpoint = match map.get("model_endpoint") {
     None | Some(Null) => None
     Some(Object(fields)) => {
@@ -255,6 +260,7 @@ pub fn parse_launch_record(line : String) -> LaunchRecord? {
     human_claim,
     stopped_at,
     runtime,
+    request_id,
   })
 }
 
@@ -298,6 +304,33 @@ pub async fn read_launch(
   while index >= 0 {
     match parse_launch_record(lines[index]) {
       Some(record) => if record.session == session { return Ok(Some(record)) }
+      None => ()
+    }
+    index -= 1
+  }
+  Ok(None)
+}
+
+///|
+/// The newest launch record carrying a client request id, if this console ever recorded
+/// one. Newest-first like `read_launch`, so a later stop-marked copy of the same launch
+/// (identical handle fields) is the record a retry sees. Unparseable lines are skipped.
+pub async fn find_by_request_id(
+  home : String,
+  request_id : String,
+) -> Result[LaunchRecord?, String] {
+  let lines = match read_launch_lines(home) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let mut index = lines.length() - 1
+  while index >= 0 {
+    match parse_launch_record(lines[index]) {
+      Some(record) =>
+        match record.request_id {
+          Some(value) => if value == request_id { return Ok(Some(record)) }
+          None => ()
+        }
       None => ()
     }
     index -= 1

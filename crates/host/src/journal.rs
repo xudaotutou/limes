@@ -23,6 +23,11 @@ use crate::exec_log::{sha256_hex, GENESIS};
 /// The durable journal, next to `exec.jsonl` in the session directory.
 pub const JOURNAL_FILE: &str = "journal.jsonl";
 
+/// Schema version carried by every line this host appends. A line without `v` reads as 1, so
+/// journals written before the field existed keep parsing; the hash chain covers the raw
+/// bytes, so old and new lines verify with the same scheme.
+pub const JOURNAL_SCHEMA_VERSION: u64 = 1;
+
 static CALL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A unique call id. Time makes it sortable; the counter makes ids in one process unique.
@@ -95,6 +100,7 @@ impl Journal {
             "seq": next,
             "kind": kind,
             "data": data,
+            "v": JOURNAL_SCHEMA_VERSION,
             "prev": prev.clone(),
         })
         .to_string();
@@ -173,6 +179,11 @@ fn event_kind(event: &Value) -> &str {
     event.get("kind").and_then(Value::as_str).unwrap_or("")
 }
 
+/// The schema version of one event. A line written before the field existed is version 1.
+pub fn event_version(event: &Value) -> u64 {
+    event.get("v").and_then(Value::as_u64).unwrap_or(1)
+}
+
 fn event_call_id(event: &Value) -> Option<&str> {
     event
         .get("data")
@@ -239,6 +250,15 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
             out.push('\n');
         }
         out.push_str("\nInspect before retrying. There is no automatic retry and no automatic next action.\n");
+    }
+    let resumes = events
+        .iter()
+        .filter(|event| event_kind(event) == "session.resumed")
+        .count();
+    if resumes > 0 {
+        out.push_str(&format!(
+            "\nThe host has recorded {resumes} resume(s) of this session.\n"
+        ));
     }
     if let Some(checkpoint) = read_checkpoint(session) {
         out.push_str("\nLatest checkpoint: journalSeq ");
@@ -477,6 +497,71 @@ mod tests {
         .unwrap();
         let error = verify_checkpoint(&session).unwrap_err();
         assert!(error.contains("stale"), "{error}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn appended_lines_carry_the_schema_version() {
+        let session = temp_session("version");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        let text = fs::read_to_string(journal.path()).unwrap();
+        assert!(text.contains("\"v\":1"), "{text}");
+        let events = read(&session);
+        assert_eq!(events.len(), 1);
+        assert_eq!(event_version(&events[0]), JOURNAL_SCHEMA_VERSION);
+        assert!(
+            verify(journal.path()).is_ok(),
+            "{:?}",
+            verify(journal.path())
+        );
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn an_old_line_without_v_still_verifies_and_reads_as_version_1() {
+        let session = temp_session("legacy");
+        let path = Journal::path_for(&session);
+        let body = json!({
+            "ts": 1,
+            "seq": 1,
+            "kind": "session.started",
+            "data": {"task": "legacy"},
+            "prev": GENESIS,
+        })
+        .to_string();
+        let hash = sha256_hex(&body);
+        let line = format!("{},\"hash\":\"{hash}\"}}\n", &body[..body.len() - 1]);
+        fs::write(&path, line).unwrap();
+        let events = read(&session);
+        assert_eq!(events.len(), 1);
+        assert!(events[0].get("v").is_none(), "{:?}", events[0]);
+        assert_eq!(event_version(&events[0]), 1);
+        assert!(verify(&path).is_ok(), "{:?}", verify(&path));
+
+        // Appending to a legacy journal keeps the chain valid across both formats.
+        let journal = Journal::for_session(&session);
+        journal.append("session.resumed", json!({"resume_count": 1}));
+        assert!(verify(&path).is_ok(), "{:?}", verify(&path));
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_briefing_states_the_resume_count_without_advice() {
+        let session = temp_session("resumes");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        journal.append("session.resumed", json!({"resume_count": 1}));
+        journal.append("session.resumed", json!({"resume_count": 2}));
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains("The host has recorded 2 resume(s) of this session."),
+            "{briefing}"
+        );
+        let lower = briefing.to_lowercase();
+        for word in ["should", "recommend", "retry now"] {
+            assert!(!lower.contains(word), "{word} in {briefing}");
+        }
         let _ = fs::remove_dir_all(&session);
     }
 

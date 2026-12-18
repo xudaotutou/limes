@@ -920,6 +920,7 @@ pub async fn KiriSocketLauncher::start(
     human_claim: None,
     stopped_at: None,
     runtime: None,
+    request_id: spec.request_id,
   }
   match append_launch(self.home, record) {
     Err(error) => {
@@ -1031,6 +1032,7 @@ pub async fn KiriSocketLauncher::continue_session(
     owner,
     session_token: "",
     grants: SessionGrants::new(),
+    request_id: None,
   }
   self.start(spec)
 }
