@@ -96,6 +96,26 @@ if [ "$(grep -c '"kind":"task.finished"' "$BTASK")" = "1" ]; then
 else
   bad "background task terminal fact was duplicated"
 fi
+if python3 - "$BTASK" <<'PY'
+import json, sys
+waits = [
+    event["data"]
+    for event in (json.loads(line) for line in open(sys.argv[1]) if line.strip())
+    if event["kind"] == "task.wait"
+]
+assert len(waits) == 1, waits
+wait = waits[0]
+assert wait.get("call_id"), wait
+assert wait["task_id"] == 1, wait
+assert wait["timeout_s"] == 5, wait
+assert isinstance(wait["waited_ms"], int) and wait["waited_ms"] >= 0, wait
+assert wait["state"] in ("running", "done", "cancelled", "failed", "error"), wait
+PY
+then
+  ok "background task wait is journaled with its timeout and outcome"
+else
+  bad "task.wait is missing its call id, task id, timeout, waited_ms or state"
+fi
 cat > "$TMP/exec.mock" <<'MOCK'
 {"action":"exec","shell":"true"}
 {"action":"done","summary":"command done"}
@@ -132,6 +152,34 @@ if grep -Rq '"subagent":true' "$TMP/home/sessions" 2>/dev/null; then
   ok "sub-agent journal is marked as a sub-agent"
 else
   bad "sub-agent journal lost its identity"
+fi
+PARENT_JOURNAL="$TMP/home/sessions/durable-agents/journal.jsonl"
+CHILD_JOURNAL=$(find "$TMP/home/sessions/durable-agents/agents" -name journal.jsonl -type f 2>/dev/null | head -n 1 || true)
+if [ -n "$CHILD_JOURNAL" ] && python3 - "$PARENT_JOURNAL" "$CHILD_JOURNAL" <<'PY'
+import json, sys
+
+def events(path):
+    return [json.loads(line) for line in open(path) if line.strip()]
+
+parent, child = events(sys.argv[1]), events(sys.argv[2])
+spawned = [
+    event["data"]
+    for event in parent
+    if event["kind"] == "task.started" and event["data"].get("kind") == "agent"
+]
+assert len(spawned) == 1, spawned
+call_id = spawned[0]["call_id"]
+started = [event["data"] for event in child if event["kind"] == "session.started"]
+assert started, child
+data = started[0]
+assert data.get("subagent") is True, data
+assert data.get("parent") == "durable-agents", data
+assert data.get("parent_call_id") == call_id, (data, call_id)
+PY
+then
+  ok "sub-agent session.started names its parent session and spawn call"
+else
+  bad "sub-agent session.started is missing parent or parent_call_id"
 fi
 
 if [ "$fails" -eq 0 ]; then echo "all journal checks passed"; else exit 1; fi

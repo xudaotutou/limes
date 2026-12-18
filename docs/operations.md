@@ -561,7 +561,18 @@ Journal events carry a schema version (`v`, currently `1`; an older line without
 version 1). `session.resumed` records `resume_count`, and the recovery briefing states that
 number as a fact — it is how an operator or the model sees a crash loop; neither the host nor
 the console acts on it. `command.started` records the workdir and `command.finished` the
-duration in milliseconds (the same facts the exec record keeps).
+duration in milliseconds (the same facts the exec record keeps). `task.wait` records each
+wait on a background task: the call, the waited task id, `timeout_s`, `waited_ms`, the
+returned `state` (`running`/`done`/`cancelled`/`failed`/`error`) and, when it completed, the
+exit code. A sub-agent's `session.started` records `parent` (the parent session id) and
+`parent_call_id` (the parent's `task.started` call), so the tree is reconstructible from
+facts. Started-without-finished pairing uses the call id and, for tasks, the task id: a
+finished task is not reported as unknown.
+
+`limes journal <id> --summary` prints a deterministic read model over the facts: event count
+and sequence range, resume count, per-kind counts, started-without-finished operations, wait
+states, task counts and the last checkpoint. It is derived, not stored, and adds no decision
+and no advice; `--json` still prints the raw events.
 
 The console's `POST /api/sessions` accepts an optional `request_id` (1–128 bytes). The id is
 stored with the launch record in `launches.jsonl`; a duplicate returns the original session

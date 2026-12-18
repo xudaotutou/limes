@@ -2267,7 +2267,15 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                                 .to_string(),
                         ));
                     };
-                    tasks.spawn_agent(spec, workdir, depth, parent_workdir, session_id, harness)
+                    tasks.spawn_agent(
+                        spec,
+                        workdir,
+                        depth,
+                        parent_workdir,
+                        session_id,
+                        call_id.clone(),
+                        harness,
+                    )
                 }
             })
         });
@@ -2380,6 +2388,8 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         });
         let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
         let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
+        let call_id = crate::journal::new_call_id("wait");
+        let started = Instant::now();
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::NoTable => {
                 Box::pin(async move { Err("this session has no task table".to_string()) })
@@ -2391,6 +2401,42 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         };
         Box::pin(async move {
             let result = future.await;
+            // What the wait observed: which task, how long, how it ended. A timeout leaves the
+            // task running, so the state is the answer, not a recommendation. Both handle
+            // kinds land here, so a remote provider's wait records the same facts.
+            if let Some(journal) = task_journal.as_ref() {
+                let state = match &result {
+                    Ok(abi::TaskState::Running) => "running",
+                    Ok(abi::TaskState::Done(_)) => "done",
+                    Ok(abi::TaskState::Cancelled) => "cancelled",
+                    Ok(abi::TaskState::Failed(_)) => "failed",
+                    Err(_) => "error",
+                };
+                let mut event = serde_json::json!({
+                    "call_id": call_id,
+                    "task_id": id,
+                    "timeout_s": timeout_s,
+                    "waited_ms": started.elapsed().as_millis() as u64,
+                    "state": state,
+                });
+                match &result {
+                    Ok(abi::TaskState::Done(done)) => {
+                        if let Some(exit_code) = done.exit_code {
+                            event["exit_code"] = serde_json::json!(exit_code);
+                        }
+                    }
+                    Ok(abi::TaskState::Failed(detail)) => {
+                        event["detail"] =
+                            serde_json::json!(detail.chars().take(512).collect::<String>());
+                    }
+                    Err(error) => {
+                        event["detail"] =
+                            serde_json::json!(error.chars().take(512).collect::<String>());
+                    }
+                    _ => {}
+                }
+                journal.append("task.wait", event);
+            }
             if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
                 journal_task_terminal(journal, &terminal_seen, id, state);
             }
@@ -3230,6 +3276,8 @@ pub async fn run_subagent(
     depth: u32,
     workdir: Option<PathBuf>,
     harness: String,
+    parent: String,
+    parent_call_id: String,
 ) -> Result<String, String> {
     let component = parts
         .components
@@ -3276,6 +3324,8 @@ pub async fn run_subagent(
                 "task": task.chars().take(4096).collect::<String>(),
                 "harness": harness,
                 "subagent": true,
+                "parent": parent,
+                "parent_call_id": parent_call_id,
             }),
         );
     }

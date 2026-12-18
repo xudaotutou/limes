@@ -40,7 +40,8 @@ pub fn usage() -> &'static str {
                                                    sub-agents are off unless allowed here
   sessions [--json]                                list sessions under $LIMES_HOME
   show <id>                                        a session's record and result
-  journal <id> [--json]                            print the durable journal facts
+  journal <id> [--json] [--summary]                print the durable journal facts;
+                                                   --summary is a derived read model
   watch [<id>] [--json]                            follow a session's timeline here;
                                                     no service, no token, no browser
   say <id> <text>                                  append one line to a session's human channel
@@ -312,11 +313,22 @@ fn models() -> Result<()> {
 }
 
 /// Print the host-owned durable journal facts. This is read-only; it never decides.
+///
+/// `--json` prints the raw events and the default listing is unchanged; `--summary` prints the
+/// derived read model and wins when both flags are given.
 fn journal(args: &[String]) -> Result<()> {
     let id = args
-        .first()
+        .iter()
+        .find(|arg| !arg.starts_with("--"))
         .ok_or_else(|| anyhow!("journal needs a session id"))?;
     let dir = sessions::session_dir_checked(id)?;
+    if args.iter().any(|arg| arg == "--summary") {
+        println!(
+            "{}",
+            crate::journal::summary(&dir).map_err(|error| anyhow!("{error}"))?
+        );
+        return Ok(());
+    }
     let events = crate::journal::read(&dir);
     if args.iter().any(|arg| arg == "--json") {
         println!("{}", serde_json::to_string_pretty(&events)?);

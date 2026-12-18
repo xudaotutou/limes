@@ -107,6 +107,10 @@ struct AgentJob {
     id: u32,
     task: String,
     session: String,
+    /// The parent session's id and the `task` call id its journal recorded for this spawn,
+    /// carried into the child's `session.started` so the child names who asked for it.
+    parent: String,
+    parent_call_id: String,
     harness: String,
     workdir: Option<String>,
     parent_workdir: PathBuf,
@@ -440,6 +444,7 @@ impl Tasks {
         parent_depth: u32,
         parent_workdir: PathBuf,
         session_id: String,
+        call_id: String,
         harness: String,
     ) -> Result<abi::Task, String> {
         if harness.is_empty() {
@@ -513,6 +518,8 @@ impl Tasks {
             id,
             task,
             session,
+            parent: session_id,
+            parent_call_id: call_id,
             harness,
             workdir,
             parent_workdir,
@@ -579,6 +586,8 @@ impl Tasks {
                 job.depth,
                 resolved,
                 job.harness,
+                job.parent,
+                job.parent_call_id,
             )
             .await;
             let state = if killed_for_run.load(Ordering::Relaxed) {

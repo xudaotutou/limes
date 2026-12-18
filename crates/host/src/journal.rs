@@ -191,6 +191,52 @@ fn event_call_id(event: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+fn event_task_id(event: &Value) -> Option<u64> {
+    event
+        .get("data")
+        .and_then(|data| data.get("task_id"))
+        .and_then(Value::as_u64)
+}
+
+/// Every started operation whose call id has no matching finished record, in event order.
+///
+/// An operation is resolved when a `*.finished` event carries its `call_id`, or, for a
+/// `task.*` event, when a `task.finished` event carries its `task_id`: `task.finished` is
+/// keyed by the task, not the spawn call, so task id is the durable link between the two.
+fn unresolved_started(events: &[Value]) -> Vec<(&str, &str, &str)> {
+    let mut finished_calls = std::collections::BTreeSet::new();
+    let mut finished_tasks = std::collections::BTreeSet::new();
+    for event in events {
+        if event_kind(event).ends_with(".finished") {
+            if let Some(call) = event_call_id(event) {
+                finished_calls.insert(call.to_string());
+            }
+        }
+        if event_kind(event) == "task.finished" {
+            if let Some(task) = event_task_id(event) {
+                finished_tasks.insert(task);
+            }
+        }
+    }
+    let mut unknown = Vec::new();
+    for event in events {
+        let kind = event_kind(event);
+        if !kind.ends_with(".started") {
+            continue;
+        }
+        let Some(call) = event_call_id(event) else {
+            continue;
+        };
+        let resolved = finished_calls.contains(call)
+            || (kind.starts_with("task.")
+                && event_task_id(event).is_some_and(|task| finished_tasks.contains(&task)));
+        if !resolved {
+            unknown.push((kind, call, data_str(event, "label")));
+        }
+    }
+    unknown
+}
+
 /// Build a factual recovery briefing from the journal. It is not a plan and does not choose
 /// a next action; it only tells the model what the host recorded.
 pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
@@ -201,29 +247,7 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
         );
     }
 
-    let mut finished = std::collections::BTreeSet::new();
-    for event in &events {
-        if event_kind(event).ends_with(".finished") {
-            if let Some(call) = event_call_id(event) {
-                finished.insert(call.to_string());
-            }
-        }
-    }
-    let mut unknown = Vec::new();
-    for event in &events {
-        let kind = event_kind(event);
-        if kind.ends_with(".started") {
-            if let Some(call) = event_call_id(event) {
-                if !finished.contains(call) {
-                    unknown.push((
-                        kind.to_string(),
-                        call.to_string(),
-                        data_str(event, "label").to_string(),
-                    ));
-                }
-            }
-        }
-    }
+    let unknown = unresolved_started(&events);
 
     let mut out = String::new();
     out.push_str("Durable recovery briefing.\n\n");
@@ -397,6 +421,120 @@ pub fn read_checkpoint(session: &Path) -> Option<Value> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
+/// A deterministic summary of the facts in a session's journal.
+///
+/// This is a read model over `read` and `read_checkpoint`: it counts what the host recorded
+/// and prints it in a fixed order. It is not a plan and does not choose a next action; the
+/// model reads the facts and decides. An empty/missing journal is an error, like the
+/// recovery briefing.
+pub fn summary(session: &Path) -> Result<String, String> {
+    let events = read(session);
+    if events.is_empty() {
+        return Err(
+            "no journal exists for this session; there is nothing to summarize".to_string(),
+        );
+    }
+
+    let first_seq = events
+        .first()
+        .and_then(|event| event.get("seq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let last_seq = events
+        .iter()
+        .rev()
+        .find_map(|event| event.get("seq").and_then(Value::as_u64))
+        .unwrap_or(0);
+
+    let mut kinds: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for event in &events {
+        *kinds.entry(event_kind(event)).or_insert(0) += 1;
+    }
+
+    let unknown = unresolved_started(&events);
+
+    let mut waits = 0usize;
+    let mut wait_states: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for event in &events {
+        if event_kind(event) == "task.wait" {
+            waits += 1;
+            let state = data_str(event, "state");
+            *wait_states.entry(state).or_insert(0) += 1;
+        }
+    }
+
+    let mut resumed = 0usize;
+    let mut task_requested = 0usize;
+    let mut task_started = 0usize;
+    let mut task_finished = 0usize;
+    for event in &events {
+        match event_kind(event) {
+            "session.resumed" => resumed += 1,
+            "task.requested" => task_requested += 1,
+            "task.started" => task_started += 1,
+            "task.finished" => task_finished += 1,
+            _ => {}
+        }
+    }
+
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "journal: {} ({} events, seq {first_seq}..{last_seq})",
+        Journal::path_for(session).display(),
+        events.len()
+    ));
+    lines.push(format!("resumed: {resumed}"));
+    lines.push("kinds:".to_string());
+    for (kind, count) in &kinds {
+        lines.push(format!("  {kind} = {count}"));
+    }
+    lines.push(format!(
+        "unknown started-without-finished ({}):",
+        unknown.len()
+    ));
+    for (kind, call, label) in &unknown {
+        if label.is_empty() {
+            lines.push(format!("  {kind} [{call}]"));
+        } else {
+            lines.push(format!("  {kind} [{call}] {label}"));
+        }
+    }
+    let mut wait_line = format!("waits: {waits} (");
+    for (index, state) in ["running", "done", "cancelled", "failed", "error"]
+        .iter()
+        .enumerate()
+    {
+        if index > 0 {
+            wait_line.push(' ');
+        }
+        let count = wait_states.get(state).copied().unwrap_or(0);
+        wait_line.push_str(&format!("{state}={count}"));
+    }
+    wait_line.push(')');
+    lines.push(wait_line);
+    lines.push(format!(
+        "tasks: requested={task_requested} started={task_started} finished={task_finished}"
+    ));
+    match read_checkpoint(session) {
+        Some(checkpoint) => {
+            let journal_seq = checkpoint
+                .get("journalSeq")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let transcript_sha = checkpoint
+                .get("transcriptSha256")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            lines.push(format!(
+                "last checkpoint: journalSeq {journal_seq}, transcriptSha256 {transcript_sha}"
+            ));
+        }
+        None => lines.push("last checkpoint: none".to_string()),
+    }
+    Ok(lines.join("\n"))
+}
+
 /// Verify that the checkpoint's transcript digest still matches and its journal position is
 /// not ahead of the durable journal. A stale checkpoint is reported, never repaired silently.
 pub fn verify_checkpoint(session: &Path) -> Result<String, String> {
@@ -562,6 +700,165 @@ mod tests {
         for word in ["should", "recommend", "retry now"] {
             assert!(!lower.contains(word), "{word} in {briefing}");
         }
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_summary_counts_facts_and_lists_unknown_calls_without_advice() {
+        let session = temp_session("summary");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        journal.append("session.resumed", json!({"resume_count": 1}));
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-1", "label": "make test"}),
+        );
+        journal.append(
+            "command.finished",
+            json!({"call_id": "cmd-1", "status": "succeeded"}),
+        );
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-2", "label": "make lint"}),
+        );
+        journal.append("llm.started", json!({"call_id": "llm-1"}));
+        journal.append(
+            "task.requested",
+            json!({"call_id": "task-1", "kind": "shell", "label": "sleep"}),
+        );
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-1", "task_id": 7, "kind": "shell", "at": 1}),
+        );
+        journal.append(
+            "task.wait",
+            json!({"call_id": "wait-1", "task_id": 7, "timeout_s": 30, "waited_ms": 5, "state": "done"}),
+        );
+        journal.append(
+            "task.wait",
+            json!({"call_id": "wait-2", "task_id": 7, "timeout_s": 30, "waited_ms": 5, "state": "running"}),
+        );
+        journal.append(
+            "task.finished",
+            json!({"task_id": 7, "status": "succeeded"}),
+        );
+        write_checkpoint(&session, "x").unwrap();
+
+        let expected = format!(
+            "journal: {} (11 events, seq 1..11)
+resumed: 1
+kinds:
+  command.finished = 1
+  command.started = 2
+  llm.started = 1
+  session.resumed = 1
+  session.started = 1
+  task.finished = 1
+  task.requested = 1
+  task.started = 1
+  task.wait = 2
+unknown started-without-finished (2):
+  command.started [cmd-2] make lint
+  llm.started [llm-1]
+waits: 2 (running=1 done=1 cancelled=0 failed=0 error=0)
+tasks: requested=1 started=1 finished=1
+last checkpoint: journalSeq 11, transcriptSha256 {}",
+            Journal::path_for(&session).display(),
+            sha256_hex("[]")
+        );
+        let text = summary(&session).unwrap();
+        assert_eq!(text, expected);
+        let lower = text.to_lowercase();
+        for word in ["should", "recommend", "retry", "next"] {
+            assert!(!lower.contains(word), "{word} in {text}");
+        }
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_summary_reports_no_checkpoint_when_absent() {
+        let session = temp_session("summary-no-checkpoint");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        let text = summary(&session).unwrap();
+        assert!(text.contains("last checkpoint: none"), "{text}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_summary_refuses_an_empty_journal() {
+        let session = temp_session("summary-empty");
+        let error = summary(&session).unwrap_err();
+        assert!(error.contains("no journal exists"), "{error}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn a_finished_task_resolves_its_started_call_in_the_briefing_and_summary() {
+        let session = temp_session("task-pairing");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        journal.append(
+            "task.requested",
+            json!({"call_id": "task-1", "kind": "shell", "label": "done"}),
+        );
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-1", "task_id": 1, "kind": "shell", "at": 1}),
+        );
+        journal.append(
+            "task.finished",
+            json!({"task_id": 1, "status": "succeeded"}),
+        );
+
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains("No started-without-finished operations were found."),
+            "{briefing}"
+        );
+        // Only the unknown section is asserted: the recent-facts tail lists every call.
+        let unknown_section = briefing
+            .split("Recent journal facts")
+            .next()
+            .unwrap_or_default();
+        assert!(!unknown_section.contains("task-1"), "{briefing}");
+        assert!(
+            !unknown_section.contains("Inspect before retrying"),
+            "{briefing}"
+        );
+        // "retry"/"next" are pre-existing briefing prose ("Decide what to do next"); the
+        // journal facts themselves carry no recommendation.
+        let lower = briefing.to_lowercase();
+        for word in ["should", "recommend"] {
+            assert!(!lower.contains(word), "{word} in {briefing}");
+        }
+
+        let text = summary(&session).unwrap();
+        assert!(
+            text.contains("unknown started-without-finished (0):"),
+            "{text}"
+        );
+        assert!(!text.contains("[task-1]"), "{text}");
+        let lower = text.to_lowercase();
+        for word in ["should", "recommend", "retry", "next"] {
+            assert!(!lower.contains(word), "{word} in {text}");
+        }
+
+        // An unfinished task is still reported by its call id.
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-2", "task_id": 2, "kind": "shell", "at": 1}),
+        );
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        let unknown_section = briefing
+            .split("Recent journal facts")
+            .next()
+            .unwrap_or_default();
+        assert!(unknown_section.contains("task-2"), "{briefing}");
+        let text = summary(&session).unwrap();
+        assert!(text.contains("task.started [task-2]"), "{text}");
         let _ = fs::remove_dir_all(&session);
     }
 

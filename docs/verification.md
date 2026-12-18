@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1064 shell checks + 200 Rust tests + 419 MoonBit tests, all offline
+just check   # 1066 shell checks + 204 Rust tests + 419 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -126,9 +126,14 @@ sections below say what each suite covers, not how many lines it prints.
   executing a next action. Events carry a schema version (`v: 1`; an older line without it
   reads as 1, and the hash chain covers the raw bytes either way), `session.resumed`
   records `resume_count`, the briefing states that count as a fact, and the command facts
-  include the workdir and the duration in milliseconds. The suite covers journal creation,
-  explicit resume, the unknown-command fact, background task started/finished facts without
-  duplicate terminal records, sub-agent journals, checkpoint digest verification and
+  include the workdir and the duration in milliseconds. Waits are facts too: `task.wait`
+  records the waited task, `timeout_s`, `waited_ms` and the returned state, and a sub-agent's
+  `session.started` records `parent` and `parent_call_id`. `limes journal <id> --summary`
+  prints a deterministic read model over the same facts (counts, resumes, unknowns, waits,
+  last checkpoint), and both it and the briefing pair started-without-finished operations by
+  call id and, for tasks, by task id. The suite covers journal creation, explicit resume, the
+  unknown-command fact, background task started/finished facts without duplicate terminal
+  records, the wait fact, sub-agent parent facts, checkpoint digest verification and
   torn-tail detection.
 
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into

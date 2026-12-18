@@ -135,3 +135,13 @@ LangGraph [checkpointers](https://docs.langchain.com/oss/python/langgraph/checkp
 Step Functions [callback design](https://aws.amazon.com/blogs/compute/how-to-choose-a-callback-design-for-long-running-aws-step-functions-workflows/);
 Pi Durable [announcement](https://earendil.com/posts/pi-durable/) and
 [README](https://raw.githubusercontent.com/earendil-works/pi/main/packages/durable/README.md).
+
+## Update (2026-12-19)
+
+P1 items 7.1 and 7.2 landed: `task.wait` events (the waited task, `timeout_s`, `waited_ms`,
+the returned state, and the exit code when done), sub-agent `session.started`
+`parent`/`parent_call_id` facts, and `limes journal <id> --summary`, a deterministic read
+model over the same facts. Writing the summary exposed a pre-existing pairing bug —
+`task.finished` carries a task id but no call id — so the briefing and the summary now both
+resolve started-without-finished operations by call id and, for tasks, by task id. No
+executor was added: the briefing and the summary still only state facts.
