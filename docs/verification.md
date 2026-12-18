@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1045 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
+just check   # 1047 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -117,8 +117,9 @@ sections below say what each suite covers, not how many lines it prints.
 - **The durable journal**: the host writes a hash-chained journal of session, LLM and
   command facts; `limes run --session <id> --resume` marks started-without-finished
   operations unknown and passes a factual recovery briefing to the model without
-  executing a next action. The suite covers journal creation, explicit resume and the
-  unknown-command fact.
+  executing a next action. The suite covers journal creation, explicit resume, the
+  unknown-command fact, and background task started/finished facts without duplicate
+  terminal records.
 
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,

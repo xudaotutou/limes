@@ -59,4 +59,26 @@ case "$journal" in
   *) bad "journal command did not expose the crash fact" ;;
 esac
 
+# Background task lifecycle: spawn/wait are recorded, and repeated polls do not duplicate
+# the terminal event because the host owns a per-task once-only set.
+cat > "$TMP/tasks.mock" <<'MOCK'
+{"action":"exec","shell":"true","background":true,"timeout_s":1}
+{"action":"task","op":"wait","id":1,"timeout_s":5}
+{"action":"done","summary":"background done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/tasks.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-tasks "run a background task" >/dev/null 2>"$TMP/tasks.err" )
+BTASK="$TMP/home/sessions/durable-tasks/journal.jsonl"
+if grep -q '"kind":"task.requested"' "$BTASK" && grep -q '"kind":"task.started"' "$BTASK" && grep -q '"kind":"task.finished"' "$BTASK"; then
+  ok "background task lifecycle is journaled"
+else
+  bad "background task lifecycle was not journaled"
+fi
+if [ "$(grep -c '"kind":"task.finished"' "$BTASK")" = "1" ]; then
+  ok "background task terminal fact is written once"
+else
+  bad "background task terminal fact was duplicated"
+fi
+
 if [ "$fails" -eq 0 ]; then echo "all journal checks passed"; else exit 1; fi

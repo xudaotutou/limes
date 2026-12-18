@@ -8,7 +8,7 @@ on MoonBack 0.9.0; `limes-console setup` / `start` is the local-first way to run
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **1045** offline shell checks, **186** Rust tests and **397** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| checks | **1047** offline shell checks, **186** Rust tests and **397** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit and the browser UI build plus its wire test; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
 | licence | Apache-2.0 |
@@ -306,7 +306,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1045 shell checks, 191 Rust tests and 397 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1047 shell checks, 191 Rust tests and 397 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -389,7 +389,7 @@ A short list; each line names the document that argues it.
   dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The console image is the
   static MoonBit console plus the browser UI and `kubectl`; the Consolefiles copy
   `build/console/limes-console` and `build/ui`.
-- **Measured, not asserted** — 1045 offline shell checks, 191 Rust tests and 397 MoonBit tests in `just check`, a
+- **Measured, not asserted** — 1047 offline shell checks, 191 Rust tests and 397 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -418,7 +418,7 @@ A short list; each line names the document that argues it.
 | [Architecture and contract](docs/architecture.md) | the four boundaries, the control plane, all five imports, a turn's flow, the meter |
 | [The session reader](crates/session/README.md) | the Rust reader the CLI uses: layout, timeline, the human channel; the MoonBit console has its own `console/session` |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 1045 checks cover |
+| [Verification](docs/verification.md) | exactly what the 1047 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**

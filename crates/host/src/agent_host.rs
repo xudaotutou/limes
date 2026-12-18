@@ -5,7 +5,7 @@
 //! flight, the host can drive other sessions instead of parking a thread. `memory`
 //! and `state` stay synchronous — they are file and arithmetic work and never wait.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,6 +66,9 @@ pub struct HostState {
     /// Durable facts for resume. The journal is host-owned; the transcript remains the
     /// model's memory. `None` for the prompt/version fixture sessions.
     journal: Option<std::sync::Arc<crate::journal::Journal>>,
+    /// Task ids whose terminal state has already been journaled in this process. It prevents
+    /// repeated polls from appending duplicate terminal facts; a resume starts a fresh set.
+    journaled_tasks: std::sync::Arc<std::sync::Mutex<BTreeSet<u32>>>,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
     /// Where `work.execute*` actually runs: this process (`local`) or a remote provider session
@@ -811,6 +814,41 @@ pub(crate) fn tool_bridge_command(shell: &str) -> bool {
 
 pub(crate) fn shell_permitted(shell: &str) -> bool {
     shell_allowed() || tool_bridge_command(shell)
+}
+
+fn task_status(state: &abi::TaskState) -> Option<(&'static str, String)> {
+    match state {
+        abi::TaskState::Running => None,
+        abi::TaskState::Cancelled => Some(("cancelled", String::new())),
+        abi::TaskState::Failed(message) => Some(("failed", message.clone())),
+        abi::TaskState::Done(result) => Some(("succeeded", result.output.clone())),
+    }
+}
+
+fn journal_task_terminal(
+    journal: &crate::journal::Journal,
+    seen: &std::sync::Mutex<BTreeSet<u32>>,
+    id: u32,
+    state: &abi::TaskState,
+) {
+    let Some((status, detail)) = task_status(state) else {
+        return;
+    };
+    let already = {
+        let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
+        !seen.insert(id)
+    };
+    if already {
+        return;
+    }
+    journal.append(
+        "task.finished",
+        serde_json::json!({
+            "task_id": id,
+            "status": status,
+            "detail": detail.chars().take(2048).collect::<String>(),
+        }),
+    );
 }
 
 fn shell_denied() -> anyhow::Error {
@@ -2135,6 +2173,25 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 timeout_s: u32,
             },
         }
+        let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
+        let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
+        let call_id = crate::journal::new_call_id("task");
+        let kind_label = match kind {
+            abi::TaskKind::Shell => "shell",
+            abi::TaskKind::Agent => "agent",
+        };
+        if let Some(journal) = task_journal.as_ref() {
+            journal.append(
+                "task.requested",
+                serde_json::json!({
+                    "call_id": call_id,
+                    "kind": kind_label,
+                    "label": spec.chars().take(512).collect::<String>(),
+                    "timeout_s": timeout_s,
+                    "harness": harness,
+                }),
+            );
+        }
         // The backend is chosen, and every value the remote path needs is cloned out, before
         // anything awaits: the store cannot be borrowed across a suspension point.
         let plan = accessor.with(|mut access| -> Plan {
@@ -2214,7 +2271,37 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 spawn_remote_shell(sandbox, remote_tasks, exec_log, workdir, spec, timeout_s).await
             }),
         };
-        future
+        Box::pin(async move {
+            let result = future.await;
+            if let Some(journal) = task_journal.as_ref() {
+                match &result {
+                    Ok(task) => {
+                        journal.append(
+                            "task.started",
+                            serde_json::json!({
+                                "call_id": call_id,
+                                "task_id": task.id,
+                                "kind": kind_label,
+                                "at": task.at,
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        journal.append(
+                            "task.finished",
+                            serde_json::json!({
+                                "call_id": call_id,
+                                "status": "failed",
+                                "detail": error,
+                            }),
+                        );
+                        // No task id exists, but mark the call id as terminal for the briefing.
+                        let _ = terminal_seen;
+                    }
+                }
+            }
+            result
+        })
     }
 
     fn poll(
@@ -2240,13 +2327,21 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 Some(tasks) => tasks.state(id),
             })
         });
+        let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
+        let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::Local(outcome) => Box::pin(async move { outcome }),
             Plan::Remote(sandbox, remote_tasks, id) => {
                 Box::pin(async move { remote_poll(sandbox, remote_tasks, id).await })
             }
         };
-        future
+        Box::pin(async move {
+            let result = future.await;
+            if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
+                journal_task_terminal(journal, &terminal_seen, id, state);
+            }
+            result
+        })
     }
 
     fn wait(
@@ -2270,6 +2365,8 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 Some(tasks) => Plan::Local(tasks),
             }
         });
+        let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
+        let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::NoTable => {
                 Box::pin(async move { Err("this session has no task table".to_string()) })
@@ -2279,7 +2376,13 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 Box::pin(async move { remote_wait(sandbox, remote_tasks, id, timeout_s).await })
             }
         };
-        future
+        Box::pin(async move {
+            let result = future.await;
+            if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
+                journal_task_terminal(journal, &terminal_seen, id, state);
+            }
+            result
+        })
     }
 
     fn cancel(
@@ -2305,13 +2408,21 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 Some(tasks) => tasks.cancel(id),
             })
         });
+        let task_journal = accessor.with(|mut access| access.data_mut().journal.clone());
+        let terminal_seen = accessor.with(|mut access| access.data_mut().journaled_tasks.clone());
         let future: HostFuture<Result<abi::TaskState, String>> = match plan {
             Plan::Local(outcome) => Box::pin(async move { outcome }),
             Plan::Remote(sandbox, remote_tasks, id) => {
                 Box::pin(async move { remote_cancel(sandbox, remote_tasks, id).await })
             }
         };
-        future
+        Box::pin(async move {
+            let result = future.await;
+            if let (Some(journal), Ok(state)) = (task_journal.as_ref(), &result) {
+                journal_task_terminal(journal, &terminal_seen, id, state);
+            }
+            result
+        })
     }
 
     fn all(
@@ -3066,6 +3177,7 @@ fn state_for(
         inbox_offset: 0,
         exec_log,
         journal,
+        journaled_tasks: std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new())),
         inflight,
         sandbox,
         remote_tasks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -3134,6 +3246,16 @@ pub async fn run_subagent(
         state.workdir = dir;
     }
     state.depth = depth;
+    if let Some(journal) = state.journal.as_ref() {
+        journal.append(
+            "session.started",
+            serde_json::json!({
+                "task": task.chars().take(4096).collect::<String>(),
+                "harness": harness,
+                "subagent": true,
+            }),
+        );
+    }
     // The child's own tasks table, so its commands and its own sub-agents are accounted for.
     state.tasks = Some(crate::tasks::Tasks::new(
         parts.clone(),
