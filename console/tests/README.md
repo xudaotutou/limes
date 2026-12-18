@@ -35,6 +35,24 @@ and diffs the normalised transcripts. There are **41 cases** across 6 groups.
 Everything here is test code: no production package, Rust crate, `moon.work` or
 `justfile` is modified by this harness.
 
+## Scope: a drift detector, not a specification
+
+The golden store records what the **prototype** console did, not a designed contract: the
+Rust console it was captured from was a working prototype, and the MoonBit port matched it
+case by case. Neither side was specified beyond these transcripts. So:
+
+- the store's job is to catch **accidental drift** in behaviour that already existed — a
+  changed status, header, body, file or runtime invocation shows up as a diff;
+- it is **not a coverage target**. A behaviour with no golden case is not "untested" here and
+  does not need one to be added; new behaviour is tested where its intent can be expressed —
+  package tests (`console/core`, `console/server`), the shell integration suites, the UI wire
+  test, the session-reader corpus;
+- a missing case for an endpoint is not a hole to fill. Add one when a scenario is worth
+  pinning end to end (it touches auth, secrets, files or runtime argv), not to raise a count;
+- the oracle transcripts pin prototype behaviour — compatibility with the deleted Rust
+  console is not a goal in itself. When a behaviour changes on purpose, the case is
+  re-recorded (or added) under ADR 0024 and reviewed as a diff.
+
 ## Authentication contract
 
 The console is **single-operator**: one shared bearer token authenticates every `/api/*`

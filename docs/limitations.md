@@ -295,7 +295,13 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Docker/Podman remain unverified. A mismatch shows up as permission errors on the session
   record or human inbox.
 - **The 41-case contract harness runs against golden transcripts, not a live oracle, and is
-  not a proof.** The Rust console is no longer in the tree; the harness compares the MoonBit
+  not a proof — nor a coverage target.** The Rust console the store was captured from was a
+  working prototype, not a specification, so the oracle transcripts pin prototype behaviour:
+  treat the store as a *drift detector* (a changed status, body, file or runtime invocation
+  shows up as a diff), not as a spec or a checklist to complete. New behaviour is tested where
+  its intent can be expressed — package tests, the shell integration suites, the UI wire test
+  and the session-reader corpus — and a missing golden case for an endpoint is not a hole.
+  The Rust console is no longer in the tree; the harness compares the MoonBit
   binary with the committed golden store in `console/tests/golden/` — 35 transcripts captured
   from the oracle before it was removed and six recorded from the candidate
   (`startup/startup_fail_closed` after the single-operator change, the three `local_create*`

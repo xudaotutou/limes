@@ -92,3 +92,15 @@ Options:
   automatic.
 - The harness gains one mode, one manifest field and one validation: an entry naming a
   `recordedFrom` other than `oracle`/`candidate` is a malformed store.
+
+## Update (2026-12-19): scope — a drift detector, not a specification
+
+The oracle this store was captured from was the Rust console in its prototype form, not a
+specified contract; the MoonBit port matched it case by case. The store therefore pins what
+that prototype did, and its purpose is to catch accidental drift in behaviour that already
+existed — not to serve as a specification or a coverage target. New behaviour is tested where
+its intent can be expressed (package tests, the shell integration suites, the UI wire test,
+the session-reader corpus); a missing golden case for an endpoint is not a hole to fill, and
+compatibility with the deleted Rust console is not a goal in itself. The recording rules
+above are unchanged: a changed behaviour is re-recorded (or a new case added) explicitly,
+with its provenance stamped and its diff reviewed.
