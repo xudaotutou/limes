@@ -986,7 +986,8 @@ fn mcp_idempotency_key(body : String) -> String? {
       match m.get("params") {
         Some(@json.Json::Object(params)) =>
           match params.get("idempotency_key") {
-            Some(@json.Json::String(key)) if key.trim().length() > 0 => Some(key)
+            Some(@json.Json::String(key)) if key.trim().length() > 0 =>
+              Some(key)
             _ => None
           }
         _ => None

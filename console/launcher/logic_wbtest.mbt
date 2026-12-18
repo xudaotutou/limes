@@ -760,7 +760,10 @@ test "env: gateway entries only carry configured overrides and never reach the a
     let (name, value) = entry
     escalated_text = escalated_text + name + "=" + value + ";"
   }
-  check(contains(escalated_text, "LIMES_ALLOW_SHELL=1"), "shell grant is explicit")
+  check(
+    contains(escalated_text, "LIMES_ALLOW_SHELL=1"),
+    "shell grant is explicit",
+  )
 }
 
 ///|

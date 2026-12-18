@@ -119,16 +119,10 @@ pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
   if spec.session_token.length() > 0 {
     env.push(("LIMES_MCP_SESSION_TOKEN", spec.session_token))
   }
-  env.push((
-    "LIMES_TOOL_GRANTS",
-    spec.grants.to_json().stringify(),
-  ))
+  env.push(("LIMES_TOOL_GRANTS", spec.grants.to_json().stringify()))
   env.push(("LIMES_ALLOW_SHELL", if spec.grants.shell { "1" } else { "0" }))
   env.push(("LIMES_ALLOW_FORGE", if spec.grants.forge { "1" } else { "0" }))
-  env.push((
-    "LIMES_ALLOW_NETWORK",
-    if spec.grants.network { "1" } else { "0" },
-  ))
+  env.push(("LIMES_ALLOW_NETWORK", if spec.grants.network { "1" } else { "0" }))
   env
 }
 

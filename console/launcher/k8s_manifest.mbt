@@ -160,10 +160,18 @@ pub fn pod_manifest(
   if spec.session_token.length() > 0 {
     agent_env.push(env_pair("LIMES_MCP_SESSION_TOKEN", spec.session_token))
   }
-  agent_env.push(env_pair("LIMES_TOOL_GRANTS", spec.grants.to_json().stringify()))
-  agent_env.push(env_pair("LIMES_ALLOW_SHELL", if spec.grants.shell { "1" } else { "0" }))
-  agent_env.push(env_pair("LIMES_ALLOW_FORGE", if spec.grants.forge { "1" } else { "0" }))
-  agent_env.push(env_pair("LIMES_ALLOW_NETWORK", if spec.grants.network { "1" } else { "0" }))
+  agent_env.push(
+    env_pair("LIMES_TOOL_GRANTS", spec.grants.to_json().stringify()),
+  )
+  agent_env.push(
+    env_pair("LIMES_ALLOW_SHELL", if spec.grants.shell { "1" } else { "0" }),
+  )
+  agent_env.push(
+    env_pair("LIMES_ALLOW_FORGE", if spec.grants.forge { "1" } else { "0" }),
+  )
+  agent_env.push(
+    env_pair("LIMES_ALLOW_NETWORK", if spec.grants.network { "1" } else { "0" }),
+  )
 
   let human_mount = match settings.human_pvc {
     Some(_) =>

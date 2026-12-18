@@ -109,11 +109,13 @@ fn extract_create_payload(
         Ok(value) => value
         Err(error) => return Err(error)
       }
-      let allow_shell = match optional_bool_field(fields, "allow_shell", prefix) {
+      let allow_shell = match
+        optional_bool_field(fields, "allow_shell", prefix) {
         Ok(value) => value.unwrap_or(false)
         Err(error) => return Err(error)
       }
-      let allow_forge = match optional_bool_field(fields, "allow_forge", prefix) {
+      let allow_forge = match
+        optional_bool_field(fields, "allow_forge", prefix) {
         Ok(value) => value.unwrap_or(false)
         Err(error) => return Err(error)
       }
@@ -373,7 +375,8 @@ async fn handle_create(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let (task, session, model, allow_shell, allow_forge) = match extract_create_payload(raw, prefix) {
+  let (task, session, model, allow_shell, allow_forge) = match
+    extract_create_payload(raw, prefix) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
