@@ -5,7 +5,7 @@
 //! reads, holds or prints a key.
 //!
 //!   limes-mcp list [--json]
-//!   limes-mcp call <server> <tool> ['<json arguments>']
+//!   limes-mcp call <server> <tool> ['<json arguments>'] [--idempotency-key <key>]
 
 use limes_mcp::{catalog, client, config, jsonrpc};
 
@@ -19,7 +19,7 @@ limes-mcp — discover and call the external tools in this machine's MCP catalog
 
 usage:
   limes-mcp list [--json]
-  limes-mcp call <server> <tool> ['<json arguments>']
+  limes-mcp call <server> <tool> ['<json arguments>'] [--idempotency-key <key>]
 
   list            print the servers and tools in $LIMES_MCP_CATALOG
   describe        print one tool's description and input schema
@@ -154,7 +154,10 @@ fn describe(args: &[String]) -> Result<(), Failure> {
     match &found.input_schema {
         Some(schema) => {
             println!("inputSchema:");
-            println!("{}", serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string()));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(schema).unwrap_or_else(|_| schema.to_string())
+            );
         }
         None => println!("inputSchema: unavailable (older catalog)"),
     }
@@ -167,18 +170,22 @@ fn discover(args: &[String]) -> Result<(), Failure> {
         _ => return Err(Failure::usage("discover needs <server>")),
     };
     if !client::is_path_safe(server) {
-        return Err(Failure::usage(format!("server name {server:?} is not URL-safe")));
+        return Err(Failure::usage(format!(
+            "server name {server:?} is not URL-safe"
+        )));
     }
     let path = config::catalog_path(&lookup);
     let catalog = catalog::load(&path).map_err(|error| Failure::runtime(error.to_string()))?;
     if catalog.server(server).is_none() {
-        return Err(Failure::runtime(format!("no MCP server named {server:?} in the catalog")));
+        return Err(Failure::runtime(format!(
+            "no MCP server named {server:?} in the catalog"
+        )));
     }
     let timeout_ms = config::timeout_ms(&lookup).map_err(Failure::runtime)?;
     let addr = config::gateway_addr(&lookup).map_err(Failure::runtime)?;
     let token = config::session_token(&lookup);
-    let body = jsonrpc::request_body(request_id(), "tools/list", json!({}))
-        .map_err(Failure::runtime)?;
+    let body =
+        jsonrpc::request_body(request_id(), "tools/list", json!({})).map_err(Failure::runtime)?;
     let response = client::rpc(&addr, timeout_ms, server, &body, token.as_deref())
         .map_err(Failure::runtime)?;
     println!("{response}");
@@ -187,9 +194,28 @@ fn discover(args: &[String]) -> Result<(), Failure> {
 
 ///|
 fn call(args: &[String]) -> Result<(), Failure> {
-    let (server, tool, raw_arguments) = match args {
-        [server, tool] => (server.as_str(), tool.as_str(), None),
-        [server, tool, arguments] => (server.as_str(), tool.as_str(), Some(arguments.as_str())),
+    let mut positional = Vec::new();
+    let mut idempotency_key = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--idempotency-key" => {
+                idempotency_key = Some(
+                    args.get(i + 1)
+                        .ok_or_else(|| Failure::usage("--idempotency-key needs a value"))?
+                        .as_str(),
+                );
+                i += 2;
+            }
+            _ => {
+                positional.push(args[i].as_str());
+                i += 1;
+            }
+        }
+    }
+    let (server, tool, raw_arguments) = match positional.as_slice() {
+        [server, tool] => (*server, *tool, None),
+        [server, tool, arguments] => (*server, *tool, Some(*arguments)),
         _ => {
             return Err(Failure::usage(
                 "call needs <server> <tool> and optionally one JSON arguments object",
@@ -216,25 +242,17 @@ fn call(args: &[String]) -> Result<(), Failure> {
     // local error instead of a gateway 404 that says less.
     let path = config::catalog_path(&lookup);
     let catalog = catalog::load(&path).map_err(|error| Failure::runtime(error.to_string()))?;
-    catalog
-        .validate(server, tool)
-        .map_err(Failure::runtime)?;
+    catalog.validate(server, tool).map_err(Failure::runtime)?;
     warn_if_credentials_are_here(server);
 
     let timeout_ms = config::timeout_ms(&lookup).map_err(Failure::runtime)?;
     let addr = config::gateway_addr(&lookup).map_err(Failure::runtime)?;
-    let body = jsonrpc::call_body(request_id(), tool, &arguments).map_err(Failure::runtime)?;
+    let body = jsonrpc::call_body_with_key(request_id(), tool, &arguments, idempotency_key)
+        .map_err(Failure::runtime)?;
 
     let token = config::session_token(&lookup);
-    let response = client::call(
-        &addr,
-        timeout_ms,
-        server,
-        tool,
-        &body,
-        token.as_deref(),
-    )
-    .map_err(Failure::runtime)?;
+    let response = client::call(&addr, timeout_ms, server, tool, &body, token.as_deref())
+        .map_err(Failure::runtime)?;
     // The upstream response is the output, byte for byte; a missing trailing newline is
     // added so a terminal does not glue the next prompt to it.
     print!("{response}");

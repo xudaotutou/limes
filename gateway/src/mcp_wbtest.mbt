@@ -63,7 +63,7 @@ test "mcp: the upstream body is one JSON-RPC tools/call" {
     Ok(a) => a
     Err(e) => fail(e)
   }
-  let text = mcp_call_body(42.0, "list_issues", arguments)
+  let text = mcp_call_body_with_key(42.0, "list_issues", arguments, None)
   match @json.parse(text) {
     @json.Json::Object(m) => {
       @debug.assert_eq(json_str(m, "jsonrpc").unwrap_or(""), "2.0")

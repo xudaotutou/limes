@@ -76,6 +76,7 @@ limes-mcp list              # servers and tools, human readable
 limes-mcp list --json       # the catalog document, machine readable
 limes-mcp call github search_code '{"query": "fn main"}'
 limes-mcp call public ping  # arguments default to {}
+limes-mcp call limes_tools hello_tool '{}' --idempotency-key call-1
 ```
 
 - It first checks the catalog: an unknown server or tool is a local error listing what does
@@ -83,6 +84,10 @@ limes-mcp call public ping  # arguments default to {}
 - Then it POSTs to `http://127.0.0.1:$LIMES_GATEWAY_PORT/mcp/<server>/<tool>` (default port
   18990; if the port is not set, the host:port of `$LIMES_API_BASE` is used). No
   `Authorization` header is sent — there is nothing to send.
+- `--idempotency-key <key>` adds `params.idempotency_key` to the JSON-RPC
+  `tools/call`. The gateway preserves it when rebuilding the upstream envelope; the
+  Limes toolhost stores started/succeeded/failed/unknown and never auto-retries an
+  unknown outcome. Other MCP servers may ignore the extension.
 - The response body is printed byte for byte. A JSON-RPC `error` object is reported as an
   error (non-zero exit) instead of being printed as if it were tool output.
 - A failed or slow call is a clear sentence: the gateway's own error message, "cannot reach

@@ -23,6 +23,17 @@ pub struct RemoteError {
 /// `arguments` as an object, and forwarding a bare array would be a protocol error the
 /// upstream would have to reject for us.
 pub fn call_body(id: u64, tool: &str, arguments: &Value) -> Result<String, String> {
+    call_body_with_key(id, tool, arguments, None)
+}
+
+/// Build a `tools/call` body with an optional idempotency key. The key is an MCP extension
+/// consumed by the Limes toolhost; other servers may ignore it.
+pub fn call_body_with_key(
+    id: u64,
+    tool: &str,
+    arguments: &Value,
+    idempotency_key: Option<&str>,
+) -> Result<String, String> {
     if !arguments.is_object() {
         return Err(format!(
             "tool arguments must be a JSON object, got {}",
@@ -32,14 +43,18 @@ pub fn call_body(id: u64, tool: &str, arguments: &Value) -> Result<String, Strin
     if tool.trim().is_empty() {
         return Err("the tool name is empty".to_string());
     }
+    let mut params = json!({
+        "name": tool,
+        "arguments": arguments,
+    });
+    if let Some(key) = idempotency_key.filter(|key| !key.trim().is_empty()) {
+        params["idempotency_key"] = Value::String(key.to_string());
+    }
     let body = json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "tools/call",
-        "params": {
-            "name": tool,
-            "arguments": arguments,
-        },
+        "params": params,
     });
     Ok(body.to_string())
 }
@@ -48,7 +63,10 @@ pub fn call_body(id: u64, tool: &str, arguments: &Value) -> Result<String, Strin
 /// `initialize` and `tools/list` use object params.
 pub fn request_body(id: u64, method: &str, params: Value) -> Result<String, String> {
     if !params.is_object() {
-        return Err(format!("JSON-RPC params must be an object, got {}", json_type(&params)));
+        return Err(format!(
+            "JSON-RPC params must be an object, got {}",
+            json_type(&params)
+        ));
     }
     if method.trim().is_empty() {
         return Err("the JSON-RPC method is empty".to_string());
@@ -119,6 +137,17 @@ mod tests {
     }
 
     #[test]
+    fn idempotency_key_is_carried_in_params() {
+        let arguments = json!({"x": 1});
+        let body = call_body_with_key(9, "hello", &arguments, Some("call-9")).unwrap();
+        let parsed: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(parsed["params"]["idempotency_key"], "call-9");
+        let plain = call_body_with_key(9, "hello", &arguments, None).unwrap();
+        let parsed: Value = serde_json::from_str(&plain).unwrap();
+        assert!(parsed["params"].get("idempotency_key").is_none());
+    }
+
+    #[test]
     fn arguments_must_be_an_object() {
         let error = call_body(1, "search_code", &json!([1, 2, 3])).unwrap_err();
         assert!(error.contains("must be a JSON object"), "{error}");
@@ -140,7 +169,10 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad params"}}"#,
         );
         assert_eq!(rpc.unwrap().code, Some(-32602));
-        assert_eq!(remote_error(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#), None);
+        assert_eq!(
+            remote_error(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
+            None
+        );
         assert_eq!(remote_error("not json at all"), None);
     }
 

@@ -209,7 +209,7 @@ fi
 if [ -x "$GATEWAY" ] && [ -x "$MCP" ] && command -v python3 >/dev/null 2>&1; then
   BRIDGE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   BRIDGE_GW=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-  "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$BRIDGE_PORT" >"$TMP/bridge-th.out" 2>"$TMP/bridge-th.err" &
+  LIMES_TOOLHOST_STATE="$TMP/bridge-state.json" "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$BRIDGE_PORT" >"$TMP/bridge-th.out" 2>"$TMP/bridge-th.err" &
   BRIDGE_TH_PID=$!
   LIMES_API_KEY=dummy \
   LIMES_GATEWAY_LISTEN="127.0.0.1:$BRIDGE_GW" \
@@ -234,6 +234,22 @@ JSON
   case "$bridge" in
     *'"hello from toolhost"'*) ok "limes-mcp -> gateway -> toolhost bridge works" ;;
     *) bad "MCP bridge failed: $(cat "$TMP/bridge.err")" ;;
+  esac
+  idem=$(LIMES_MCP_CATALOG="$TMP/bridge-catalog.json" \
+    LIMES_GATEWAY_PORT="$BRIDGE_GW" \
+    LIMES_MCP_SESSION_TOKEN=bridge-token \
+    "$MCP" call limes_tools hello_tool '{}' --idempotency-key bridge-key 2>"$TMP/idem-bridge.err")
+  idem2=$(LIMES_MCP_CATALOG="$TMP/bridge-catalog.json" \
+    LIMES_GATEWAY_PORT="$BRIDGE_GW" \
+    LIMES_MCP_SESSION_TOKEN=bridge-token \
+    "$MCP" call limes_tools hello_tool '{}' --idempotency-key bridge-key 2>>"$TMP/idem-bridge.err")
+  case "$idem$idem2" in
+    *'"hello from toolhost"'*'"hello from toolhost"'*) ok "idempotency key crosses the MCP bridge" ;;
+    *) bad "idempotency key bridge failed: $(cat "$TMP/idem-bridge.err")" ;;
+  esac
+  case "$(cat "$TMP/bridge-state.json" 2>/dev/null)" in
+    *'bridge-key'*) ok "bridge idempotency state is persisted" ;;
+    *) bad "bridge idempotency state missing" ;;
   esac
   bad_token=$(LIMES_MCP_CATALOG="$TMP/bridge-catalog.json" \
     LIMES_GATEWAY_PORT="$BRIDGE_GW" \

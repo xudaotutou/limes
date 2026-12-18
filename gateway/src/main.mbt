@@ -953,16 +953,46 @@ async fn mcp_configured(server : String) -> McpLookup {
 ///|
 /// The JSON-RPC body for one `tools/call`. The id is generated here: the client does not
 /// need to track request ids across process invocations.
-fn mcp_call_body(id : Double, tool : String, arguments : @json.Json) -> String {
+/// Preserve the optional Limes idempotency extension when rebuilding the upstream JSON-RPC
+/// envelope. Unknown servers may ignore it; the toolhost uses it to avoid duplicate side
+/// effects.
+fn mcp_call_body_with_key(
+  id : Double,
+  tool : String,
+  arguments : @json.Json,
+  idempotency_key : String?,
+) -> String {
   let params : Map[String, @json.Json] = Map([])
   params["name"] = @json.Json::string(tool)
   params["arguments"] = arguments
+  if idempotency_key is Some(key) {
+    params["idempotency_key"] = @json.Json::string(key)
+  }
   let body : Map[String, @json.Json] = Map([])
   body["jsonrpc"] = @json.Json::string("2.0")
   body["id"] = @json.Json::number(id)
   body["method"] = @json.Json::string("tools/call")
   body["params"] = @json.Json::object(params)
   @json.Json::object(body).stringify()
+}
+
+///|
+/// Read the optional idempotency key from a caller's JSON-RPC body without changing the
+/// existing argument parser's compatibility shapes.
+fn mcp_idempotency_key(body : String) -> String? {
+  let parsed = Some(@json.parse(body)) catch { _ => None }
+  match parsed {
+    Some(@json.Json::Object(m)) =>
+      match m.get("params") {
+        Some(@json.Json::Object(params)) =>
+          match params.get("idempotency_key") {
+            Some(@json.Json::String(key)) if key.trim().length() > 0 => Some(key)
+            _ => None
+          }
+        _ => None
+      }
+    _ => None
+  }
 }
 
 ///|
@@ -1104,7 +1134,12 @@ async fn handle_mcp(
       return
     }
   }
-  let payload = mcp_call_body(@env.now().to_double(), tool, arguments)
+  let payload = mcp_call_body_with_key(
+    @env.now().to_double(),
+    tool,
+    arguments,
+    mcp_idempotency_key(body),
+  )
   let started = @env.now()
   let result = Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv))) catch {
     _ => None
