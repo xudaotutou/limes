@@ -1,9 +1,13 @@
 ///| The tool artifact's config and manifest, in MoonBit.
 ///
 /// `schemas/tool-manifest.v1.json` is the cross-language truth (ADR 0022 §3); this
-/// file is the MoonBit side of it — the builder writes a manifest and the
-/// `inspect` command re-validates one. The Rust `tool-contract` keeps its own
-/// parser for the verifier (`limes-toolhost`); neither language owns the format.
+/// file is the MoonBit side of it — the builder writes a manifest, applies the
+/// schema to it before publishing, and the `inspect` command re-validates one.
+/// The schema is compiled into the binary (`schema_generated.mbt`, written by
+/// `just schemas`) so the builder cannot disagree with the format it implements.
+/// The Rust `tool-contract` keeps its own parser for the verifier
+/// (`limes-toolhost`); a shared fixture corpus in `tests/fixtures/schemas/`
+/// pins both sides to the same verdicts.
 
 ///|
 /// The only ABI this first version accepts.
@@ -21,19 +25,26 @@ struct ToolConfig {
 }
 
 ///|
-/// The verifier's name rule: lowercase ASCII letters, digits, '.', '_' or '-'.
+/// The schema's name rule: `^[a-z][a-z0-9_.-]{0,63}$`.
 fn valid_tool_name(name : String) -> Bool {
-  if name.length() == 0 {
+  let characters = name.to_array()
+  if characters.length() == 0 || characters.length() > 64 {
     return false
   }
-  for character in name {
-    let accepted = (character >= 'a' && character <= 'z') ||
-      (character >= '0' && character <= '9') ||
-      character == '_' ||
-      character == '-' ||
-      character == '.'
-    if !accepted {
-      return false
+  for index, character in characters {
+    if index == 0 {
+      if character < 'a' || character > 'z' {
+        return false
+      }
+    } else {
+      let accepted = (character >= 'a' && character <= 'z') ||
+        (character >= '0' && character <= '9') ||
+        character == '_' ||
+        character == '-' ||
+        character == '.'
+      if !accepted {
+        return false
+      }
     }
   }
   true
@@ -80,14 +91,6 @@ fn json_value(obj : Map[String, @json.Json], key : String) -> @json.Json {
   match obj.get(key) {
     Some(value) => value
     None => @json.Json::null()
-  }
-}
-
-///|
-fn json_number(obj : Map[String, @json.Json], key : String) -> Double? {
-  match obj.get(key) {
-    Some(@json.Json::Number(value, ..)) => Some(value)
-    _ => None
   }
 }
 
@@ -142,48 +145,29 @@ fn build_manifest(
 }
 
 ///|
-/// The digest field rule: 64 lowercase hex characters.
-fn valid_digest(digest : String) -> Bool {
-  if digest.length() != 64 {
-    return false
+/// The embedded schema, parsed per process. A malformed embedding is a build
+/// error of the builder, so it fails closed instead of skipping validation.
+fn manifest_schema() -> @moonschema.Schema raise {
+  let document = @json.parse(tool_manifest_schema_json) catch {
+    _ => fail("embedded schemas/tool-manifest.v1.json is not JSON")
   }
-  for character in digest {
-    let accepted = (character >= '0' && character <= '9') ||
-      (character >= 'a' && character <= 'f')
-    if !accepted {
-      return false
-    }
+  @moonschema.Schema::new(document) catch {
+    _ =>
+      fail("embedded schemas/tool-manifest.v1.json is not a usable JSON Schema")
   }
-  true
 }
 
 ///|
-/// Re-check a manifest with the rules the verifier applies, so `inspect` cannot
-/// bless a document `limes-toolhost` would refuse.
+/// Apply `schemas/tool-manifest.v1.json` to a manifest document. This is a format
+/// check on data, not a policy decision: it cannot grant a tool, a session or a
+/// capability — the operator's registry entry and session rules decide that.
 fn validate_manifest(value : @json.Json, path : String) -> Unit raise {
-  let obj = json_object(value, path)
-  match json_number(obj, "schemaVersion") {
-    Some(version) if version == 1.0 => ()
-    _ => fail("\{path}: unsupported schemaVersion (expected 1)")
-  }
-  let runtime = json_string(obj, "runtime", "")
-  if runtime != tool_runtime {
+  let schema = manifest_schema()
+  let faults = schema.faults(value)
+  if faults.length() > 0 {
+    let first = faults[0]
     fail(
-      "\{path}: unsupported runtime \"\{runtime}\" (expected \{tool_runtime})",
+      "\{path}: does not match schemas/tool-manifest.v1.json at \{first.at} (\{first.keyword}): \{first.message}",
     )
-  }
-  if !valid_tool_name(json_string(obj, "name", "")) {
-    fail(
-      "\{path}: tool name must be non-empty lowercase ASCII letters, digits, '.', '_' or '-'",
-    )
-  }
-  if !valid_relative_entry(json_string(obj, "entry", "")) {
-    fail("\{path}: tool entry must be a relative path without '..'")
-  }
-  if !valid_digest(json_string(obj, "sourceSha256", "")) {
-    fail("\{path}: sourceSha256 must be 64 lowercase hex characters")
-  }
-  if !valid_digest(json_string(obj, "wasmSha256", "")) {
-    fail("\{path}: wasmSha256 must be 64 lowercase hex characters")
   }
 }

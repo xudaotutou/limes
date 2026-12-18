@@ -198,6 +198,14 @@ moon-info-check:
     just moon-info
     if ! git diff --quiet HEAD -- {{INTERFACES}}; then echo "MoonBit public interfaces changed; run 'just moon-info-update' and commit:" >&2; git --no-pager diff --stat HEAD -- {{INTERFACES}} >&2; exit 1; fi
 
+# Regenerate the schema constants compiled into the components (edit schemas/, then this)
+schemas:
+    python3 scripts/gen-schema.py schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
+
+# Fail when an embedded schema constant drifts from schemas/ (ADR 0022 §3)
+schemas-check:
+    python3 scripts/gen-schema.py --check schemas/tool-manifest.v1.json forge/src/schema_generated.mbt --name tool_manifest_schema_json
+
 # The fast local loop: build both components and run every offline check. No container,
 # no musl build, no Rust unless the host exists — seconds, not minutes.
 # The suites inside `check` verify each other's files with each other's binaries: the exec
@@ -254,6 +262,7 @@ check: kernel gateway audit mcp
     @just moon-test
     @just moon-fmt-check
     @just moon-info-check
+    @just schemas-check
     @sh tests/run_tests.sh
     @sh tests/host_tests.sh
     @sh tests/m0_regressions.sh

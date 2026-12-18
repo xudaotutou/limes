@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "name": "search-code",
+  "version": "1.2.3",
+  "description": "Search a repository",
+  "entry": "dist/tool.wasm",
+  "runtime": "moonrun-v1",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "q": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "q"
+    ],
+    "additionalProperties": false
+  },
+  "permissions": {
+    "fs": {
+      "read": [],
+      "write": []
+    },
+    "net": {
+      "dns": [],
+      "connect": [],
+      "bind": []
+    },
+    "env": {
+      "from_host": [],
+      "required_from_host": [],
+      "set": {}
+    },
+    "process": {
+      "spawn": false
+    }
+  },
+  "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "builder": {
+    "tool": "limes-forge",
+    "artifactDir": "/tmp/tool/dist"
+  }
+}

@@ -157,3 +157,23 @@ The verifier side stayed Rust under exception (d) — `crates/toolhost` plus
 `crates/tool-contract` — so the builder and the digest checker remain separate languages.
 `schemas/tool-manifest.v1.json` is unchanged; the MoonBit builder writes it, the Rust
 verifier re-reads it.
+
+## Update (2026-12-19): the builder executes the schema it writes
+
+§3 said `schemas/tool-manifest.v1.json` is the cross-language truth and each language keeps
+a small validator. The MoonBit builder now applies the schema itself instead of re-encoding
+its rules by hand: `forge/src/schema_generated.mbt` (written by `just schemas`, checked by
+`just schemas-check` in `just check`) embeds the schema, and `limes-forge` validates every
+manifest against it before publishing — a build whose output the format refuses writes
+nothing. The Rust verifier keeps its own parser on purpose (exception d) and was aligned to
+the same rules; both sides are now pinned to one verdict table,
+`tests/fixtures/schemas/tool-manifest/`, which the MoonBit tests execute against the
+checked-in schema and the Rust tests run through `crates/tool-contract`.
+
+This is the ecosystem survey's first applied finding (`docs/moonbit-ecosystem.md`): a
+community JSON Schema engine (`moonbitstack/moonschema`) replaces our handwritten copy of the
+rules rather than adding a fourth one. It stays a **format check on data**, not a policy
+mechanism: a valid manifest grants no tool, session or capability; the operator's registry
+and the session allowlist still decide that, and the digest check still hashes the Wasm. The
+corpus is the same shape as the two-reader session corpus ([ADR 0023](0023-two-readers-one-contract.md)):
+one table, both implementations, drift fails `just check`.

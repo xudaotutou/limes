@@ -151,6 +151,11 @@ sections below say what each suite covers, not how many lines it prints.
   secret path in the body, 401 without the token and 405 with `Allow: GET,HEAD`
   for POST; the console's unit tests cover the registry validation matrix and the
   `visibility: "session"` rule, which flows through lease and policy.
+  The manifest format itself is checked on both sides of the plane: `limes-forge` validates
+  every manifest against the schema compiled into it (`just schemas-check` keeps that
+  constant honest; [schemas/README.md](../schemas/README.md) describes the gate), while the
+  Rust verifier applies its own parser, and `tests/fixtures/schemas/tool-manifest/` is the
+  shared verdict corpus both sides assert — a widened or narrowed rule fails `just check`.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that

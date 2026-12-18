@@ -10,4 +10,5 @@ preferred_target = "native"
 
 import {
   "moonbitlang/x@0.5.9",
+  "moonbitstack/moonschema@0.3.3",
 }

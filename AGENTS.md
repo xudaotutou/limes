@@ -45,7 +45,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`, shells out to `moonrun`). Neither is in the runtime image; the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md)). |
 | `forge/` | the builder side: `limes-forge` as a MoonBit module (`native`): `build` a `.mbtx` through `moon`, digest the source and the Wasm, write `dist/tool.manifest.json`, and `test` the artifact through toolhost. Not in the runtime image, never holds a credential. ADR 0022 §3. |
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
-| `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). |
+| `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `just schemas-check`) and applies it to what it writes; the Rust verifier keeps its own parser, and both sides are pinned to `tests/fixtures/schemas/tool-manifest/` (see [schemas/README.md](schemas/README.md)). |
 | `tools/limes-launcher/` | node entry for launching the console from Windows through Kiri's WSL Docker socket ([docs/kiri-local.md](docs/kiri-local.md)). |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
@@ -104,6 +104,7 @@ the container entrypoint are the only places that invoke a script directly.
 | `just moon-fmt` / `just moon-fmt-check` | format / check first-party MoonBit sources (including the console packages); the check runs in `just check` (see Tests) | moon |
 | `just moon-info` / `just moon-info-check` | write / verify the seventeen tracked first-party `pkg.generated.mbti` files (eight kernel packages, gateway, UI, the five console packages, the optional edge and forge; the list is `INTERFACES` in the justfile); the check runs in `just check` | moon |
 | `just moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
+| `just schemas` / `just schemas-check` | regenerate / verify the schema constants compiled into `limes-forge`; the check runs in `just check` | python3 |
 | `just moon-console` | builds `build/console/limes-console` (native); alias `just console` | moon, a C toolchain |
 | `just moon-console-musl` | static Linux console binary at `build/console/limes-console`, via `scripts/mooncc`; alias `just console-musl` | moon, static C link (`-static`) |
 | `just console-check`, `console-dev`, `console-test` | console packages only: type-check, debug binary, package tests | moon, a C toolchain |

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "name": "hello_tool",
+  "version": "0.1.0",
+  "description": "A tiny tool artifact used by the fixtures",
+  "entry": "tool.wasm",
+  "runtime": "moonrun-v1",
+  "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+  },
+  "permissions": [],
+  "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

@@ -15,14 +15,6 @@ test "sha256_hex matches the FIPS 180-4 vectors" {
 }
 
 ///|
-test "a digest is 64 lowercase hex characters" {
-  let digest = sha256_hex(b"hello")
-  assert_eq(digest.length(), 64)
-  assert_eq(valid_digest(digest), true)
-  assert_eq(valid_digest("0123456789ABCDEF"), false)
-}
-
-///|
 test "a tool name obeys the verifier's rule, not a wider one" {
   assert_eq(valid_tool_name("hello_tool"), true)
   assert_eq(valid_tool_name("a.b-c"), true)
@@ -46,8 +38,8 @@ test "the manifest carries the schema's fields and the requested permissions" {
     version: "0.1.0",
     description: "a tiny tool",
     entry: "src/main.mbtx",
-    input_schema: @json.Json::null(),
-    permissions: @json.Json::null(),
+    input_schema: @json.Json::object(Map([])),
+    permissions: @json.Json::object(Map([])),
   }
   let manifest = build_manifest(config, "dist", "a".repeat(64), "b".repeat(64))
   match manifest {

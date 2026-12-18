@@ -1,0 +1,24 @@
+{
+  "valid": [
+    "full.json",
+    "minimal.json",
+    "punctuated.json"
+  ],
+  "invalid": [
+    "builder_not_object.json",
+    "digest_short.json",
+    "digest_uppercase.json",
+    "entry_absolute.json",
+    "entry_not_wasm.json",
+    "entry_traversal.json",
+    "missing_digest.json",
+    "name_leading_digit.json",
+    "name_too_long.json",
+    "name_uppercase.json",
+    "permissions_not_object.json",
+    "permissions_unknown_domain.json",
+    "runtime_mismatch.json",
+    "schema_version.json",
+    "unknown_field.json"
+  ]
+}

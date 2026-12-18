@@ -99,6 +99,15 @@ async fn build(args : Array[String]) -> Unit {
   let dir = tool_dir(args, "build")
   let config_path = join_path(dir, "tool.json")
   let config = ToolConfig::parse(read_text(config_path), config_path)
+  // The schema requires objects here; catch it before spending a moon build.
+  match config.input_schema {
+    @json.Json::Object(_) => ()
+    _ => stop("tool.json: inputSchema must be a JSON object")
+  }
+  match config.permissions {
+    @json.Json::Object(_) => ()
+    _ => stop("tool.json: permissions must be a JSON object")
+  }
   let source_rel = config.entry
   if !valid_relative_entry(source_rel) {
     stop("source entry must be a relative path without '..'")
@@ -144,6 +153,9 @@ async fn build(args : Array[String]) -> Unit {
     config, artifact_dir, wasm_sha256, source_sha256,
   )
   let manifest_path = join_path(artifact_dir, "tool.manifest.json")
+  // The builder applies the same schema the verifier reads: a manifest this
+  // binary cannot justify against the format is never published.
+  validate_manifest(manifest, manifest_path)
   write_text(manifest_path, manifest.stringify(indent=2))
   println("built \{manifest_path}")
   println("wasm  \{tool_wasm}")

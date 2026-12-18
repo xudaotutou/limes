@@ -10,7 +10,7 @@ pub const RUNTIME: &str = "moonrun-v1";
 pub const MAX_OUTPUT_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ToolManifest {
     pub schema_version: u32,
     pub name: String,
@@ -51,6 +51,40 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(sha256_bytes(&bytes))
 }
 
+/// The schema's name rule: `^[a-z][a-z0-9_.-]{0,63}$`.
+fn validate_name(name: &str) -> Result<()> {
+    let mut characters = name.chars();
+    match characters.next() {
+        Some(first) if first.is_ascii_lowercase() => {}
+        _ => bail!("tool name must start with a lowercase ASCII letter"),
+    }
+    if name.chars().count() > 64 {
+        bail!("tool name must be at most 64 characters");
+    }
+    for character in characters {
+        if !(character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || matches!(character, '_' | '-' | '.'))
+        {
+            bail!("tool name may only contain lowercase ASCII letters, digits, '.', '_' or '-'");
+        }
+    }
+    Ok(())
+}
+
+/// The schema's entry rule: a relative path ending in `.wasm` with no `..`.
+fn safe_entry(entry: &str) -> bool {
+    !entry.is_empty()
+        && !entry.starts_with('/')
+        && !entry.contains("..")
+        && entry.ends_with(".wasm")
+}
+
+/// The schema's digest rule: exactly 64 lowercase hex characters.
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
 impl ToolManifest {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
@@ -62,11 +96,21 @@ impl ToolManifest {
     }
 
     pub fn validate(&self) -> Result<()> {
+        // These rules mirror `schemas/tool-manifest.v1.json` exactly; the fixture
+        // corpus in `tests/fixtures/schemas/tool-manifest/` pins this parser and
+        // the builder's schema engine to the same verdicts (ADR 0022 §3).
         if self.schema_version != 1 {
             bail!(
                 "unsupported tool manifest schemaVersion {}",
                 self.schema_version
             );
+        }
+        validate_name(&self.name)?;
+        if self.version.is_empty() {
+            bail!("tool manifest version must not be empty");
+        }
+        if !safe_entry(&self.entry) {
+            bail!("tool entry must be a relative path ending in .wasm without '..'");
         }
         if self.runtime != RUNTIME {
             bail!(
@@ -74,18 +118,31 @@ impl ToolManifest {
                 self.runtime
             );
         }
-        if self.name.is_empty()
-            || !self.name.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.')
-            })
-        {
-            bail!("tool name must be lowercase ASCII letters, digits, '.', '_' or '-'");
+        if !self.input_schema.is_object() {
+            bail!("tool inputSchema must be a JSON object");
         }
-        if self.entry.starts_with('/') || self.entry.contains("..") {
-            bail!("tool entry must be a relative path without '..'");
+        if !self.permissions.is_object() {
+            bail!("tool permissions must be a JSON object");
         }
-        if self.wasm_sha256.len() != 64 || self.source_sha256.len() != 64 {
-            bail!("manifest digest fields must be 64 lowercase hex characters");
+        if let Some(permissions) = self.permissions.as_object() {
+            for key in permissions.keys() {
+                if !matches!(key.as_str(), "fs" | "net" | "env" | "process") {
+                    bail!(
+                        "tool permissions may only name fs, net, env and process (got {key:?})"
+                    );
+                }
+            }
+        }
+        if !is_lower_hex_64(&self.source_sha256) {
+            bail!("tool manifest sourceSha256 must be 64 lowercase hex characters");
+        }
+        if !is_lower_hex_64(&self.wasm_sha256) {
+            bail!("tool manifest wasmSha256 must be 64 lowercase hex characters");
+        }
+        if let Some(builder) = &self.builder {
+            if !builder.is_object() {
+                bail!("tool manifest builder must be a JSON object");
+            }
         }
         Ok(())
     }

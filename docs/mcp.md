@@ -125,7 +125,10 @@ survive a toolhost restart.
 
 The toolhost has no compiler and no provider/MCP key. It verifies `wasmSha256`, caps
 output at 1 MiB, kills a runaway process group, and accepts both `Content-Length` and
-chunked request bodies (the MoonBit gateway uses chunked encoding). This is the
+chunked request bodies (the MoonBit gateway uses chunked encoding). The manifest format
+itself is `schemas/tool-manifest.v1.json`: `limes-forge` applies the schema to what it
+publishes, the verifier keeps its own parser, and both assert the shared corpus in
+`tests/fixtures/schemas/tool-manifest/` ([schemas/README.md](../schemas/README.md)). This is the
 `limes-mcp -> gateway -> toolhost` path; it needs no new WIT import and leaves
 `work.execute` as the model's only entry primitive.
 
