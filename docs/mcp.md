@@ -102,6 +102,23 @@ If `LIMES_MCP_<SERVER>_KEY`/`_KEY_FILE` is somehow visible in the client's own e
 prints a warning (the variable's **name** only, never its value): that is a deployment bug the
 gateway design exists to prevent.
 
+## Local Wasm tools (`limes-toolhost`)
+
+A local artifact server is optional and sits behind the same gateway. One
+`limes-toolhost serve <tool.manifest.json> --listen 127.0.0.1:PORT` process serves
+exactly one artifact at `/mcp`; register that URL as one MCP server in the operator
+registry. The existing `sessions` map is then the per-session tool allowlist. The
+artifact's manifest permissions are translated to a deny-by-default moonrun policy
+inside the toolhost; the gateway still owns credentials and the toolhost holds none.
+
+The toolhost has no compiler and no provider/MCP key. It verifies `wasmSha256`, caps
+output at 1 MiB, kills a runaway process group, and accepts both `Content-Length` and
+chunked request bodies (the MoonBit gateway uses chunked encoding). This is the
+`limes-mcp -> gateway -> toolhost` path; it needs no new WIT import and leaves
+`work.execute` as the model's only entry primitive.
+
+To build and register a tool, follow [the create-tool skill](../skills/create-tool/SKILL.md).
+
 ## The gateway route
 
 `POST /mcp/<server>/<tool>`, added to `gateway/src/main.mbt`:

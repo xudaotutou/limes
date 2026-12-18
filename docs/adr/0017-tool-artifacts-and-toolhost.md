@@ -142,6 +142,9 @@ auto-chain, auto-publish or add an approval step.
 
 ## Out of scope
 
+- OCI publication and signing are deferred; v1 distributes an artifact by digest
+  through the operator MCP registry, and a later ADR will decide whether OCI/Sigstore
+  is needed.
 - A public tool marketplace.
 - Automatic tool generation or publication.
 - Per-command approval inside the loop.

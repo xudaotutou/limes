@@ -14,11 +14,12 @@ skills/
     SKILL.md          # local Jujutsu history: jj is present, git is not, no remote
 ```
 
-`jj/` is the only skill shipped with the repository: it tells the model that in the toolbox
-image (the shipped runtime plus jj) `jj` is present, `git` is not, and there is no remote —
-local history only, with publishing left outside the sandbox
-([ADR 0007](../docs/adr/0007-tools-and-verification.md)). The `deploy/` entry above is the
-shape of a skill, not a shipped one.
+`jj/` tells the model that in the toolbox image (the shipped runtime plus jj) `jj` is
+present, `git` is not, and there is no remote — local history only, with publishing left
+outside the sandbox ([ADR 0007](../docs/adr/0007-tools-and-verification.md)).
+`create-tool/` describes the optional builder path: write a `.mbtx` tool, test/build it with
+`limes-forge`, then ask an operator to register the verified artifact. The skill does not
+grant the tool or publish it ([ADR 0017](../docs/adr/0017-tool-artifacts-and-toolhost.md)).
 
 `SKILL.md` frontmatter is plain lines, not full YAML:
 
