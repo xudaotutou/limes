@@ -23,7 +23,8 @@ INTERFACES := \
   "gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti " + \
   "console/src/pkg.generated.mbti console/server/pkg.generated.mbti " + \
   "console/core/pkg.generated.mbti console/launcher/pkg.generated.mbti " + \
-  "console/session/pkg.generated.mbti edge/src/pkg.generated.mbti"
+  "console/session/pkg.generated.mbti edge/src/pkg.generated.mbti " + \
+  "forge/src/pkg.generated.mbti"
 DIST := BUILD + "/components"
 FIXTURES := BUILD + "/fixtures"
 CORE := DIST + "/limes-kernel.core.wasm"
@@ -81,6 +82,7 @@ MOONCC := replace(absolute_path("scripts/mooncc"), "\\", "/")
 MOONCC_HOST := replace(absolute_path("scripts/mooncc-host"), "\\", "/")
 MOONCC_MUSL := replace(absolute_path("scripts/mooncc-musl"), "\\", "/")
 GATEWAY := BUILD + "/gateway/limes-llm-gateway"
+FORGE := BUILD + "/forge/limes-forge"
 GATEWAY_MUSL := BUILD + "/gateway/limes-llm-gateway-musl"
 WORKDIR := replace(absolute_path("."), "\\", "/")
 
@@ -167,14 +169,14 @@ moon-test:
 moon-fmt:
     {{MOON}} fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
         gateway/src ui/src console/src console/server console/core console/launcher console/session \
-        edge/src
+        edge/src forge/src
 
 # check MoonBit formatting
 moon-fmt-check:
     status=0; \
     {{MOON}} fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
         gateway/src ui/src console/src console/server console/core console/launcher console/session \
-        edge/src || status=1; \
+        edge/src forge/src || status=1; \
     exit $status
 
 # The public interface of each module as `pkg.generated.mbti`, on its own backend. The fifteen
@@ -185,7 +187,7 @@ moon-fmt-check:
 moon-info:
     {{MOON}} info kernel/src kernel/loop kernel/agent kernel/harnesses \
         gateway/src ui/src console/src console/server console/core console/launcher console/session \
-        edge/src
+        edge/src forge/src
 
 # regenerate and stage the .mbti interfaces
 moon-info-update: moon-info
@@ -230,10 +232,18 @@ journal-test:
     @LIMES_BIN=target/debug/limes sh tests/journal_tests.sh
 
 # build the tool artifact plane and run its offline negative tests
-tool-test: gateway mcp console-dev
+# build the tool artifact builder (MoonBit; ADR 0022 §3)
+forge:
+    {{MOON}} build --target native forge/src
+    mkdir -p {{BUILD}}/forge
+    cp _build/native/debug/build/limes/forge/src/src.exe {{FORGE}}
+    chmod 755 {{FORGE}}
+    printf 'built %s (%s bytes)\n' "{{FORGE}}" "$(wc -c < {{FORGE}} | tr -d ' ')"
+
+tool-test: gateway mcp console-dev forge
     cargo test -p limes-tool-contract
-    cargo build -p limes-toolhost -p limes-forge
-    @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE=target/debug/limes-forge sh tests/tool_artifact_tests.sh
+    cargo build -p limes-toolhost
+    @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE={{FORGE}} sh tests/tool_artifact_tests.sh
 
 # run every offline suite and the MoonBit checks
 check: kernel gateway audit mcp

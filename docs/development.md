@@ -87,7 +87,7 @@ new component is written in, not about removing the host.
 
 ## MoonBit modules and tests
 
-The MoonBit side is five modules, each a `moon.mod` that picks its own backend with
+The MoonBit side is six modules, each a `moon.mod` that picks its own backend with
 `preferred_target`, so a per-module `moon` command takes no `--target` flag:
 
 | module | `preferred_target` | what it is |
@@ -97,6 +97,7 @@ The MoonBit side is five modules, each a `moon.mod` that picks its own backend w
 | `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
 | `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`serve`, HTTP adapter, config/token authentication, provider/MCP credential control plane, launcher, session reader |
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
+| `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; never in the runtime image, never holds a credential (ADR 0022 §3) |
 
 The root `moon.work` names all four, so one command from the repository root covers the
 workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
@@ -112,7 +113,7 @@ just moon-check     # moon check --deny-warn across the workspace
 just moon-test      # moon test across the workspace (wasm + native + js + native console/edge)
 just edge-test      # optional edge protocol suite against a mock console
 just provider-test  # console provider registry and keyless gateway lease
-just moon-info      # pkg.generated.mbti for all five modules
+just moon-info      # pkg.generated.mbti for all six modules
 just moon-info-check # fail if the tracked first-party interfaces drifted (runs in just check)
 just moon-info-update # refresh the tracked interfaces after an intentional API change
 just moon-fmt       # format first-party sources (including the console packages)
@@ -132,7 +133,7 @@ tests; the code under test is compiled only for native. The gateway's tests live
 of `main.mbt`.
 `just check` runs `just moon-check` and `just moon-test` before the shell suites, so a
 workspace or toolchain failure is the first thing the loop reports. The type check runs with
-`--deny-warn` for all five modules. Two warning classes are silenced where they come from code
+`--deny-warn` for all six modules. Two warning classes are silenced where they come from code
 we do not own: `kernel/async-core` silences `deprecated` in its own `moon.pkg` (core 1.0
 renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases still compile, and
 the README says not to hand-edit the vendored sources), and the generated FFI packages silence
@@ -164,7 +165,7 @@ first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` a
 
 `moon` writes build output to a `_build/` directory, so two runs on the same workspace in one
 checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
-to keep a scratch run out of it. Because the root `moon.work` names all five modules, every
+to keep a scratch run out of it. Because the root `moon.work` names all six modules, every
 artifact lands in the workspace `_build/` at the repository root, under the module's own
 name: `_build/<target>/release/build/limes/{kernel,gateway,ui,console,edge}/...` — those are
 the paths the `just kernel`, `just gateway`, `just ui`, `just moon-console` and `just edge`

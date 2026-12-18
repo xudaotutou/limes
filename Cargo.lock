@@ -860,16 +860,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "limes-forge"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "limes-tool-contract",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "limes-mcp"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,13 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/forge/src"
+
+// Values
+
+// Errors
+
+// Types and methods
+type ToolConfig
+
+// Type aliases
+
+// Traits

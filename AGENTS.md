@@ -35,14 +35,15 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 
 | path | what it is |
 |---|---|
-| `crates/` | the seven Rust crates, one Cargo workspace: root `Cargo.toml`, one `Cargo.lock`, one `target/`. `host/`, `session/`, `mcp/`, `audit/`, `tool-contract/`, `toolhost/` and `forge/` live under it, so every cargo command runs from the repository root. Rust is the exception, not the default — see [Choosing a language](#choosing-a-language). |
+| `crates/` | the six Rust crates, one Cargo workspace: root `Cargo.toml`, one `Cargo.lock`, one `target/`. `host/`, `session/`, `mcp/`, `audit/`, `tool-contract/` and `toolhost/` live under it, so every cargo command runs from the repository root. Rust is the exception, not the default — see [Choosing a language](#choosing-a-language). |
 | `crates/host/` | `limes`: Rust binary embedding wasmtime 48; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`; the executor seam and provider SPI in `crates/host/src/sandbox.rs`, the OpenSandbox client in `crates/host/src/sandbox_opensandbox.rs`, local bubblewrap planning/probes in `crates/host/src/bwrap.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command, optionally masks secrets in model requests and restores them in replies (`LIMES_GATEWAY_REDACT`, `gateway/src/redact.mbt`), and appends only its usage ledger. Built twice: `build/gateway/limes-llm-gateway` (dynamic glibc, for the host and `just check`) and `build/gateway/limes-llm-gateway-musl` (dynamic musl, what the Alpine image copies). Its TLS client dlopens `libssl.so.3`, so the image installs `libssl3` and the two artifacts are not interchangeable. [gateway/README.md](gateway/README.md), [ADR 0003](docs/adr/0003-isolation-gateway.md). |
 | `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`): `src/` executable and local-first `setup`/`start`/`serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit/quota/retention, `launcher/` local Kiri/Docker/Podman profiles + K8s Pods + launch records/probes, `session/` the MoonBit session reader, `tests/` the 39-case black-box contract harness and golden store. `console/server`, `core` and `session` never name a provider key or spawn a process; only `launcher` and `src` do. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md). |
 | `crates/session/` | `limes-session`: the Rust reader of a session directory used by the CLI and `limes watch`. The MoonBit console reads through `console/session`; both are exercised by the golden black-box harness and shared fixtures. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
-| `crates/tool-contract/`, `crates/toolhost/`, `crates/forge/` | the tool plane: the manifest/digest/policy contract, the digest-verifying runner (`limes-toolhost`, shells out to `moonrun`) and the builder (`limes-forge`, `moon build` → manifest). None is in the runtime image; the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md)). |
+| `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`, shells out to `moonrun`). Neither is in the runtime image; the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md)). |
+| `forge/` | the builder side: `limes-forge` as a MoonBit module (`native`): `build` a `.mbtx` through `moon`, digest the source and the Wasm, write `dist/tool.manifest.json`, and `test` the artifact through toolhost. Not in the runtime image, never holds a credential. ADR 0022 §3. |
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
 | `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). |
 | `tools/limes-launcher/` | node entry for launching the console from Windows through Kiri's WSL Docker socket ([docs/kiri-local.md](docs/kiri-local.md)). |
@@ -77,8 +78,8 @@ Existing Rust is **not** ported for its language: a crate moves when it is rewor
 reason. The reason is measured, not stylistic — on 2026-12-18 a one-file `crates/host` change
 cost a **5m12s** release relink and the root `target/` stood at **11 GB**, against ~2 minutes
 and **816 MB** of `_build/` for a MoonBit module on the same machine. The tool plane follows
-the rule: `schemas/tool-manifest.v1.json` is the cross-language truth, `limes-forge` moves to
-MoonBit first, and `limes-toolhost` stays Rust while it is the verifier.
+the rule: `schemas/tool-manifest.v1.json` is the cross-language truth, `limes-forge` is MoonBit
+(`forge/`), and `limes-toolhost` stays Rust while it is the verifier.
 
 ## Build and test
 
@@ -98,10 +99,10 @@ the container entrypoint are the only places that invoke a script directly.
 | `just host` | builds `limes` for local work (builds the kernel first) | cargo; wasmtime is slow on first build |
 | `just kernel` | MoonBit → core wasm → the `minimal` component, the `plan` harness component and the kernel fixture (`build/components/`, `build/fixtures/`) | moon, wasm-tools |
 | `just bindings` | regenerates `kernel/gen*` from the WIT, then re-applies the shim | wit-bindgen |
-| `just moon-check` | `moon check --deny-warn` over the five-member `moon.work` workspace (each module on its own `preferred_target`) | moon |
-| `just moon-test` | `moon test` over the workspace: the kernel's wasm, the gateway's native, the UI's js and the console's and edge's native tests | moon, node, a C toolchain |
+| `just moon-check` | `moon check --deny-warn` over the six-member `moon.work` workspace (each module on its own `preferred_target`) | moon |
+| `just moon-test` | `moon test` over the workspace: the kernel's wasm, the gateway's native, the UI's js and the console's, edge's and forge's native tests | moon, node, a C toolchain |
 | `just moon-fmt` / `just moon-fmt-check` | format / check first-party MoonBit sources (including the console packages); the check runs in `just check` (see Tests) | moon |
-| `just moon-info` / `just moon-info-check` | write / verify the sixteen tracked first-party `pkg.generated.mbti` files (eight kernel packages, gateway, UI, the five console packages and the optional edge; the list is `INTERFACES` in the justfile); the check runs in `just check` | moon |
+| `just moon-info` / `just moon-info-check` | write / verify the seventeen tracked first-party `pkg.generated.mbti` files (eight kernel packages, gateway, UI, the five console packages, the optional edge and forge; the list is `INTERFACES` in the justfile); the check runs in `just check` | moon |
 | `just moon-info-update` | refresh those tracked interfaces after an intentional public-API change | moon + git |
 | `just moon-console` | builds `build/console/limes-console` (native); alias `just console` | moon, a C toolchain |
 | `just moon-console-musl` | static Linux console binary at `build/console/limes-console`, via `scripts/mooncc`; alias `just console-musl` | moon, static C link (`-static`) |
@@ -224,11 +225,11 @@ host.
   `just smoke-model` is the only path that touches a real key — never make a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
   `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The
-  MoonBit side is five modules, each declaring its backend in `moon.mod` with
+  MoonBit side is six modules, each declaring its backend in `moon.mod` with
   `preferred_target`: `kernel/` (wasm), `gateway/` (native), `ui/` (js), `console/`
-  (native; packages `src`, `server`, `core`, `launcher`, `session`) and `edge/` (native,
-  optional). The root `moon.work`
-  names all five, so one `moon test` runs every backend (each module's `preferred_target` picks
+  (native; packages `src`, `server`, `core`, `launcher`, `session`), `edge/` (native,
+  optional) and `forge/` (native, the tool artifact builder). The root `moon.work`
+  names all six, so one `moon test` runs every backend (each module's `preferred_target` picks
   its own) and writes one root `_build/`; `just moon-test` is that one command,
   `just moon-check` is `moon check --deny-warn` for the same workspace, and `just check` runs
   both before the shell suites so a broken module fails first. A fresh checkout needs network
@@ -249,7 +250,7 @@ host.
   first-party sources; generated `kernel/gen*`, vendored `kernel/async-core` and the
   `kernel/interface` / `kernel/world` bindings are excluded. The canonical form was applied
   in one migration commit, so the check is whitespace-only from now on.
-  Public interfaces are gated too: the sixteen first-party `pkg.generated.mbti` files are
+  Public interfaces are gated too: the seventeen first-party `pkg.generated.mbti` files are
   tracked (each console package tracks its own), `just moon-info-check` runs in `just check`
   and fails when they drift from the sources, and `just moon-info-update` refreshes them after
   an intentional API change.

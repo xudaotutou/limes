@@ -144,3 +144,16 @@ owns its shell, its PATH and its quoting; `sh path/to/x.sh` inherits all three f
 - **"Rewrite the host in MoonBit."** No wasmtime binding, and the OS facts are the point.
 - **"Keep the implicit default."** The status quo already produced seven crates with no
   recorded decision; an unwritten default is what this ADR exists to replace.
+
+## Update (2026-12-18): the forge port landed
+
+`limes-forge` is now the MoonBit module `forge/` (`preferred_target = native`): `just forge`
+builds `build/forge/limes-forge`, `crates/forge` is deleted and `crates/` is six crates.
+§3's first migration needed no WIT or host change: `just tool-test` still drives builder →
+manifest → digest → toolhost → MCP, and the "a failed build must not leave a publishable
+artifact" case still passes with the builder removing `dist/` before compiling.
+
+The verifier side stayed Rust under exception (d) — `crates/toolhost` plus
+`crates/tool-contract` — so the builder and the digest checker remain separate languages.
+`schemas/tool-manifest.v1.json` is unchanged; the MoonBit builder writes it, the Rust
+verifier re-reads it.

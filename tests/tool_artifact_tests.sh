@@ -5,7 +5,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TOOLHOST=${TOOLHOST:-$ROOT/target/debug/limes-toolhost}
-FORGE=${FORGE:-$ROOT/target/debug/limes-forge}
+FORGE=${FORGE:-$ROOT/build/forge/limes-forge}
 GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 MCP=${MCP:-$ROOT/target/release/limes-mcp}
 CONSOLE=${CONSOLE:-$ROOT/_build/native/debug/build/limes/console/src/src.exe}
