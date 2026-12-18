@@ -437,7 +437,7 @@ A short list; each line names the document that argues it.
 | [AGENTS.md](AGENTS.md) | the map an agent reads first: layout, build commands, invariants, where tests and docs go |
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens |
 
 **Historical**
 

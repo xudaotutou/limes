@@ -12,7 +12,7 @@ just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
-just moon-console-golden  # console 39-case golden contract suite (CI and release)
+just moon-console-golden  # console 41-case golden contract suite (CI and release)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -220,13 +220,16 @@ sections below say what each suite covers, not how many lines it prints.
   64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
   `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
   a process, only allow-listed modules write files, and MoonBack is imported only by
-  `console/server`. The 39-case black-box contract harness in `console/tests/` runs the real
+  `console/server`. The 41-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
   against `console/tests/golden/` — 35 normalised transcripts captured from the Rust console
-  before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
-  after the single-operator change and the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change) (`just moon-console-golden` /
-  `console/tests/run.sh --golden`).
+  before it was removed and six recorded from the candidate (`startup/startup_fail_closed`
+  after the single-operator change, the three `local_create*` launcher cases after the
+  local-audit/Kiri `--user` change, and the two `tools_*` cases for `GET /api/tools`)
+  (`just moon-console-golden` / `console/tests/run.sh --golden`).
+  The manifest records each case's `recordedFrom` provenance (`oracle` or `candidate`), and
+  `run.sh --record-golden --case/--group` is the explicit, reviewed way a new or intentionally
+  changed case is recorded from the candidate ([ADR 0024](adr/0024-candidate-recorded-goldens.md)).
   `run.sh` defaults to golden mode when no oracle binary is present; the oracle modes
   (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for intentional contract
   changes with an externally supplied Rust console binary. CI and release run the golden

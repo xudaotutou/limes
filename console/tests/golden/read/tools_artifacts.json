@@ -1,0 +1,313 @@
+{
+  "schema": 1,
+  "case": "read/tools_artifacts",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "no token GET /api/tools": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "GET /api/tools": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "tools": [
+            {
+              "name": "hello_tool",
+              "version": "0.1.0",
+              "description": "A tiny tool artifact used by the offline tests",
+              "runtime": "moonrun-v1",
+              "inputSchema": {
+                "properties": {},
+                "type": "object"
+              },
+              "permissions": {
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
+                },
+                "fs": {
+                  "read": [],
+                  "write": []
+                },
+                "net": {
+                  "bind": [],
+                  "connect": [],
+                  "dns": []
+                },
+                "process": {
+                  "spawn": false
+                }
+              },
+              "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "visibility": "shared",
+              "server": "limes_tools",
+              "allowedSessions": [
+                "session-a"
+              ]
+            },
+            {
+              "name": "chat_tool",
+              "version": "0.2.0",
+              "description": "",
+              "runtime": "moonrun-v1",
+              "inputSchema": {},
+              "permissions": {},
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "visibility": "session",
+              "server": "chat_srv",
+              "allowedSessions": []
+            }
+          ]
+        }
+      },
+      "GET /api/tools with query": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "tools": [
+            {
+              "name": "hello_tool",
+              "version": "0.1.0",
+              "description": "A tiny tool artifact used by the offline tests",
+              "runtime": "moonrun-v1",
+              "inputSchema": {
+                "properties": {},
+                "type": "object"
+              },
+              "permissions": {
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
+                },
+                "fs": {
+                  "read": [],
+                  "write": []
+                },
+                "net": {
+                  "bind": [],
+                  "connect": [],
+                  "dns": []
+                },
+                "process": {
+                  "spawn": false
+                }
+              },
+              "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "visibility": "shared",
+              "server": "limes_tools",
+              "allowedSessions": [
+                "session-a"
+              ]
+            },
+            {
+              "name": "chat_tool",
+              "version": "0.2.0",
+              "description": "",
+              "runtime": "moonrun-v1",
+              "inputSchema": {},
+              "permissions": {},
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "visibility": "session",
+              "server": "chat_srv",
+              "allowedSessions": []
+            }
+          ]
+        }
+      },
+      "HEAD /api/tools": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": ""
+      },
+      "POST /api/tools": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "GET /api/tools/nope": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/tools/": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      },
+      "GET /api/sessions with tools registry": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": []
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "mcp-registry.json": {
+        "servers": [
+          {
+            "artifact": {
+              "description": "A tiny tool artifact used by the offline tests",
+              "inputSchema": {
+                "properties": {},
+                "type": "object"
+              },
+              "name": "hello_tool",
+              "permissions": {
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
+                },
+                "fs": {
+                  "read": [],
+                  "write": []
+                },
+                "net": {
+                  "bind": [],
+                  "connect": [],
+                  "dns": []
+                },
+                "process": {
+                  "spawn": false
+                }
+              },
+              "runtime": "moonrun-v1",
+              "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "version": "0.1.0",
+              "visibility": "shared",
+              "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "auth_header": "Authorization",
+            "credential": "limes_tools_token",
+            "name": "limes_tools",
+            "tools": [
+              {
+                "description": "hello",
+                "inputSchema": {
+                  "properties": {},
+                  "type": "object"
+                },
+                "name": "hello_tool"
+              }
+            ],
+            "url": "http://127.0.0.1:<PORT>/mcp"
+          },
+          {
+            "artifact": {
+              "description": "",
+              "name": "chat_tool",
+              "runtime": "moonrun-v1",
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "version": "0.2.0",
+              "visibility": "session",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            },
+            "auth_header": "",
+            "name": "chat_srv",
+            "tools": [
+              {
+                "description": "chat",
+                "inputSchema": {},
+                "name": "chat"
+              }
+            ],
+            "url": "http://127.0.0.1:<PORT>/mcp"
+          },
+          {
+            "auth_header": "",
+            "name": "legacy",
+            "tools": [
+              {
+                "description": "legacy",
+                "inputSchema": {},
+                "name": "legacy_tool"
+              }
+            ],
+            "url": "http://127.0.0.1:<PORT>/mcp"
+          }
+        ],
+        "sessions": {
+          "session-a": [
+            "limes_tools"
+          ]
+        }
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": [
+          {
+            "name": "limes_tools",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "tools": [
+              {
+                "name": "hello_tool",
+                "description": "hello",
+                "inputSchema": {
+                  "properties": {},
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          {
+            "name": "legacy",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "tools": [
+              {
+                "name": "legacy_tool",
+                "description": "legacy",
+                "inputSchema": {}
+              }
+            ]
+          }
+        ]
+      },
+      "mcp-secrets/limes_tools_token": "sentinel-mcp-credential\n"
+    },
+    "tree": [
+      "mcp-registry.json",
+      "mcp-secrets/",
+      "mcp-secrets/limes_tools_token",
+      "mcp/",
+      "mcp/catalog.json"
+    ]
+  }
+}

@@ -1172,3 +1172,196 @@ def retention_enabled(ctx):
     ctx.check(lambda: second.json_or({}).get("candidates") == [], "nothing eligible after prune")
     again = ctx.post_json("retention prune again", "/api/retention/prune", "{}", token=TOKEN, expect_status=200)
     ctx.check(lambda: again.json_or({}).get("removed") == [], "prune is idempotent")
+
+
+# --- tool artifacts -----------------------------------------------------------------------
+
+@case(
+    "tools_artifacts",
+    "read",
+    "GET /api/tools lists registry artifact metadata, omits legacy servers, and keeps auth/405/404 rules",
+    env=token_env(
+        LIMES_MCP_CONFIG_FILE="{HOME}/mcp-registry.json",
+        LIMES_MCP_SECRETS_DIR="{HOME}/mcp-secrets",
+    ),
+)
+def tools_artifacts(ctx):
+    ctx.write("mcp-secrets/limes_tools_token", "sentinel-mcp-credential\n")
+    registry = {
+        "servers": [
+            {
+                "name": "limes_tools",
+                "url": "http://127.0.0.1:19999/mcp",
+                "auth_header": "Authorization",
+                "credential": "limes_tools_token",
+                "tools": [
+                    {
+                        "name": "hello_tool",
+                        "description": "hello",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    }
+                ],
+                "artifact": {
+                    "name": "hello_tool",
+                    "version": "0.1.0",
+                    "description": "A tiny tool artifact used by the offline tests",
+                    "runtime": "moonrun-v1",
+                    "inputSchema": {"type": "object", "properties": {}},
+                    "permissions": {
+                        "fs": {"read": [], "write": []},
+                        "net": {"dns": [], "connect": [], "bind": []},
+                        "env": {"from_host": [], "required_from_host": [], "set": {}},
+                        "process": {"spawn": False},
+                    },
+                    "sourceSha256": "a" * 64,
+                    "wasmSha256": "b" * 64,
+                    "visibility": "shared",
+                },
+            },
+            {
+                "name": "chat_srv",
+                "url": "http://127.0.0.1:19998/mcp",
+                "auth_header": "",
+                "tools": [{"name": "chat", "description": "chat", "inputSchema": {}}],
+                "artifact": {
+                    "name": "chat_tool",
+                    "version": "0.2.0",
+                    "description": "",
+                    "runtime": "moonrun-v1",
+                    "sourceSha256": "c" * 64,
+                    "wasmSha256": "d" * 64,
+                    "visibility": "session",
+                },
+            },
+            {
+                "name": "legacy",
+                "url": "http://127.0.0.1:19997/mcp",
+                "auth_header": "",
+                "tools": [{"name": "legacy_tool", "description": "legacy", "inputSchema": {}}],
+            },
+        ],
+        "sessions": {"session-a": ["limes_tools"]},
+    }
+    ctx.write("mcp-registry.json", json.dumps(registry, indent=2, sort_keys=True) + "\n")
+
+    expected = {
+        "tools": [
+            {
+                "name": "hello_tool",
+                "version": "0.1.0",
+                "description": "A tiny tool artifact used by the offline tests",
+                "runtime": "moonrun-v1",
+                "inputSchema": {"type": "object", "properties": {}},
+                "permissions": {
+                    "fs": {"read": [], "write": []},
+                    "net": {"dns": [], "connect": [], "bind": []},
+                    "env": {"from_host": [], "required_from_host": [], "set": {}},
+                    "process": {"spawn": False},
+                },
+                "sourceSha256": "a" * 64,
+                "wasmSha256": "b" * 64,
+                "visibility": "shared",
+                "server": "limes_tools",
+                "allowedSessions": ["session-a"],
+            },
+            {
+                "name": "chat_tool",
+                "version": "0.2.0",
+                "description": "",
+                "runtime": "moonrun-v1",
+                "inputSchema": {},
+                "permissions": {},
+                "sourceSha256": "c" * 64,
+                "wasmSha256": "d" * 64,
+                "visibility": "session",
+                "server": "chat_srv",
+                "allowedSessions": [],
+            },
+        ]
+    }
+    ctx.get(
+        "no token GET /api/tools",
+        "/api/tools",
+        expect_status=401,
+        expect_json={"error": "missing or invalid bearer token"},
+        expect_headers={"content-type": "application/json", "www-authenticate": "Bearer"},
+    )
+    ctx.get(
+        "GET /api/tools",
+        "/api/tools",
+        token=TOKEN,
+        expect_status=200,
+        expect_json=expected,
+        expect_headers={"content-type": "application/json"},
+    )
+    ctx.get(
+        "GET /api/tools with query",
+        "/api/tools?x=1",
+        token=TOKEN,
+        expect_status=200,
+        expect_json=expected,
+    )
+    ctx.request("HEAD /api/tools", "HEAD", "/api/tools", token=TOKEN, expect_status=200)
+    ctx.post(
+        "POST /api/tools",
+        "/api/tools",
+        token=TOKEN,
+        expect_status=405,
+        expect_headers={"allow": "GET,HEAD"},
+    )
+    ctx.get(
+        "GET /api/tools/nope",
+        "/api/tools/nope",
+        token=TOKEN,
+        expect_status=404,
+        expect_json={"error": "no such endpoint"},
+        expect_headers={"content-type": "application/json"},
+    )
+    ctx.get(
+        "GET /api/tools/",
+        "/api/tools/",
+        token=TOKEN,
+        expect_status=404,
+        expect_json={"error": "no such endpoint"},
+        expect_headers={"content-type": "application/json"},
+    )
+    ctx.get("GET /api/sessions with tools registry", "/api/sessions", token=TOKEN, expect_status=200, expect_json=[])
+
+
+@case(
+    "tools_empty",
+    "read",
+    "GET /api/tools with no MCP registry is an empty list behind auth and method rules",
+    env=token_env(),
+)
+def tools_empty(ctx):
+    ctx.get(
+        "no token GET /api/tools",
+        "/api/tools",
+        expect_status=401,
+        expect_json={"error": "missing or invalid bearer token"},
+        expect_headers={"content-type": "application/json", "www-authenticate": "Bearer"},
+    )
+    ctx.get(
+        "GET /api/tools",
+        "/api/tools",
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"tools": []},
+        expect_headers={"content-type": "application/json"},
+    )
+    ctx.post(
+        "POST /api/tools",
+        "/api/tools",
+        token=TOKEN,
+        expect_status=405,
+        expect_headers={"allow": "GET,HEAD"},
+    )
+    ctx.get(
+        "GET /api/tools/",
+        "/api/tools/",
+        token=TOKEN,
+        expect_status=404,
+        expect_json={"error": "no such endpoint"},
+        expect_headers={"content-type": "application/json"},
+    )

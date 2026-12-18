@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "case": "read/tools_empty",
+  "group": "read",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "no token GET /api/tools": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json",
+          "www-authenticate": "Bearer"
+        },
+        "body": {
+          "error": "missing or invalid bearer token"
+        }
+      },
+      "GET /api/tools": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "tools": []
+        }
+      },
+      "POST /api/tools": {
+        "status": 405,
+        "headers": {
+          "allow": "GET,HEAD"
+        },
+        "body": ""
+      },
+      "GET /api/tools/": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "no such endpoint"
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {},
+    "tree": []
+  }
+}

@@ -294,15 +294,19 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   the default `1000:1000` and with `0:0`); rootless Podman `keep-id`, a non-1000 host user and
   Docker/Podman remain unverified. A mismatch shows up as permission errors on the session
   record or human inbox.
-- **The 39-case contract harness runs against golden transcripts, not a live oracle, and is
+- **The 41-case contract harness runs against golden transcripts, not a live oracle, and is
   not a proof.** The Rust console is no longer in the tree; the harness compares the MoonBit
   binary with the committed golden store in `console/tests/golden/` — 35 transcripts captured
-  before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
-  after the single-operator change and the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change) (`just moon-console-golden` /
-  `console/tests/run.sh --golden`). The oracle modes (`--oracle-bin`, `--oracle-only`,
-  `--write-golden`) remain for intentional contract changes when a Rust console binary is
-  supplied externally. Runtime-protocol differences are advisory
+  from the oracle before it was removed and six recorded from the candidate
+  (`startup/startup_fail_closed` after the single-operator change, the three `local_create*`
+  launcher cases after the local-audit/Kiri `--user` change, and the two `tools_*` cases for
+  the artifact-metadata endpoint) (`just moon-console-golden` /
+  `console/tests/run.sh --golden`). A candidate-recorded golden is a contract snapshot, not
+  parity evidence: the manifest records `recordedFrom` per case, recording is explicit
+  (`--record-golden --case/--group`) and its diff is reviewed
+  ([ADR 0024](adr/0024-candidate-recorded-goldens.md)). The oracle modes (`--oracle-bin`,
+  `--oracle-only`, `--write-golden`) remain for intentional contract changes when a Rust
+  console binary is supplied externally. Runtime-protocol differences are advisory
   by default because the MoonBit launcher does the inspect/pull preflight;
   `--strict-runtime-protocol` makes them fail. The harness runs real binaries over loopback
   but uses fake runtime scripts and Unix-only cases are skipped on non-POSIX; CI and release

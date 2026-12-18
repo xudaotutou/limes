@@ -9,6 +9,10 @@ stored.  Exceptions: `startup/startup_fail_closed` was regenerated from the Moon
 candidate after the multi-user removal, and `launcher/local_create`,
 `launcher/local_create_docker` and `launcher/local_create_generated_id` were
 regenerated from the candidate after the local usage-ledger/Kiri `--user` change.
+New cases may be recorded from the candidate with `--record-golden`; each
+manifest entry carries `recordedFrom: "oracle" | "candidate"` so the store says
+which lineage a transcript has (ADR 0024).  The provenance lives only in the
+manifest, never in the golden transcript file.
 
 Launcher runtime-protocol calls (the fake podman/docker/kiri/kubectl argv and
 the runtime observations) are kept in the transcript for diagnostics and
@@ -40,6 +44,7 @@ GOLDEN_DIR = TESTS_DIR / "golden"
 SCHEMA = 1
 MANIFEST_NAME = "manifest.json"
 TRANSCRIPT_KEYS = ("steps", "observations", "processes", "runtime", "files", "tree")
+PROVENANCE_VALUES = {"oracle", "candidate"}
 MANIFEST_DESCRIPTION = (
     "Normalized reference transcripts for the Limes console black-box contract. "
     "Compare with console/tests/run.sh --golden; launcher runtime-protocol calls "
@@ -61,8 +66,8 @@ def manifest_path(golden_dir: Path | None = None) -> Path:
     return (golden_dir or GOLDEN_DIR) / MANIFEST_NAME
 
 
-def manifest_case_entry(case) -> dict:
-    return {
+def manifest_case_entry(case, recorded_from=None) -> dict:
+    entry = {
         "case": case.full_name,
         "group": case.group,
         "description": case.description,
@@ -70,14 +75,20 @@ def manifest_case_entry(case) -> dict:
         "unix_only": bool(case.unix_only),
         "expected_divergence": case.expected_divergence,
     }
+    if recorded_from is not None:
+        entry["recordedFrom"] = recorded_from
+    return entry
 
 
-def manifest_document(cases) -> dict:
+def manifest_document(cases, provenance=None) -> dict:
+    provenance = provenance or {}
     return {
         "schema": SCHEMA,
         "description": MANIFEST_DESCRIPTION,
         "runtime_protocol": "advisory",
-        "cases": [manifest_case_entry(case) for case in cases],
+        "cases": [
+            manifest_case_entry(case, provenance.get(case.full_name)) for case in cases
+        ],
     }
 
 
@@ -150,9 +161,38 @@ def _write_json(path: Path, document: dict) -> None:
         raise
 
 
-def write_manifest(cases, golden_dir: Path | None = None) -> Path:
+def existing_provenance(golden_dir: Path | None = None) -> dict[str, str]:
+    """Return the manifest's `recordedFrom` map, or {} when it is unreadable/invalid."""
     path = manifest_path(golden_dir)
-    _write_json(path, manifest_document(cases))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
+        return {}
+    if not isinstance(raw.get("cases"), list):
+        return {}
+    provenance: dict[str, str] = {}
+    for entry in raw["cases"]:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("case")
+        recorded_from = entry.get("recordedFrom")
+        if isinstance(name, str) and recorded_from in PROVENANCE_VALUES:
+            provenance[name] = recorded_from
+    return provenance
+
+
+def write_manifest(cases, provenance=None, golden_dir: Path | None = None) -> Path:
+    """Write the manifest, preserving existing provenance for untouched cases.
+
+    With `provenance=None` the existing manifest's `recordedFrom` map is carried
+    over; otherwise the passed map is merged over the existing one.
+    """
+    path = manifest_path(golden_dir)
+    existing = existing_provenance(golden_dir)
+    merged = existing if provenance is None else {**existing, **provenance}
+    _write_json(path, manifest_document(cases, merged))
     return path
 
 
@@ -187,6 +227,11 @@ def load_manifest(golden_dir: Path | None = None) -> dict:
         if entry["case"] in seen:
             raise GoldenError(f"golden manifest {path}: duplicate case {entry['case']!r}")
         seen.add(entry["case"])
+        if "recordedFrom" in entry and entry["recordedFrom"] not in PROVENANCE_VALUES:
+            raise GoldenError(
+                f"golden manifest {path}: case {entry['case']!r} has invalid recordedFrom "
+                f"{entry['recordedFrom']!r} (expected 'oracle' or 'candidate')"
+            )
     return raw
 
 
@@ -262,8 +307,19 @@ def load_golden(case, manifest: dict, golden_dir: Path | None = None) -> tuple[d
     return canonicalize_transcript_runtime(transcript), path
 
 
-def write_golden(case, transcript: dict, golden_dir: Path | None = None) -> Path:
-    """Write one normalised reference transcript to the golden store."""
+def write_golden(
+    case,
+    transcript: dict,
+    recorded_from: str | None = None,
+    golden_dir: Path | None = None,
+) -> Path:
+    """Write one normalised reference transcript to the golden store.
+
+    The golden transcript document is schema 1 and carries no provenance; the
+    manifest is the source of `recordedFrom`.  `recorded_from` is accepted so a
+    recording caller can state the lineage alongside the write; the caller is
+    responsible for stamping the case in the manifest (see `write_manifest`).
+    """
     root = golden_dir or GOLDEN_DIR
     if set(transcript) != set(TRANSCRIPT_KEYS):
         raise GoldenError(

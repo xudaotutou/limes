@@ -6,11 +6,14 @@ console/tests/ -- MoonBit console candidate vs the checked-in golden store
 ```
 
 The **golden store** under `golden/` is the contract reference: the normalised transcripts
-of 39 scenarios. 35 were captured from the Rust console before it was removed;
+of 41 scenarios. 35 were captured from the Rust console before it was removed;
 `startup/startup_fail_closed` was regenerated from the MoonBit candidate after the
-multi-user removal, and `launcher/local_create`, `launcher/local_create_docker` and
+multi-user removal, `launcher/local_create`, `launcher/local_create_docker` and
 `launcher/local_create_generated_id` were regenerated from the candidate when the local
-launcher gained the `/audit` usage-ledger mount/env and began passing `--user` to Kiri
+launcher gained the `/audit` usage-ledger mount/env and began passing `--user` to Kiri,
+and `read/tools_artifacts` and `read/tools_empty` were recorded from the candidate under
+[ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md). The store is therefore 35
+oracle + 6 candidate; each case's lineage is recorded in the manifest's `recordedFrom`
 (documented under *Golden mode and the golden store*). This directory drives the **MoonBit
 console
 binary** over real loopback sockets, under isolated throwaway `$LIMES_HOME` fixtures and
@@ -27,7 +30,7 @@ fake container runtimes, and diffs everything a caller can observe:
 One scenario is written once. In the default **golden mode** only the candidate runs, and its
 normalised transcript is diffed against the golden file; when a Rust console binary is
 supplied explicitly (`--oracle-bin`), **parity mode** runs the same scenario on both sides
-and diffs the normalised transcripts. There are **39 cases** across 6 groups.
+and diffs the normalised transcripts. There are **41 cases** across 6 groups.
 
 Everything here is test code: no production package, Rust crate, `moon.work` or
 `justfile` is modified by this harness.
@@ -66,10 +69,17 @@ console/tests/run.sh --oracle-bin /path/to/limes-console
 console/tests/run.sh --write-golden --oracle-bin /path/to/limes-console
 console/tests/run.sh --golden
 
+# 5. Record selected scenarios from the candidate (ADR 0024). Explicit selection
+#    (--case or --group) is required; recording never diffs and never runs an oracle.
+#    Review the golden diff before committing: it is a contract snapshot.
+console/tests/run.sh --record-golden --case read/session_my_feature
+console/tests/run.sh --record-golden --group read
+console/tests/run.sh --golden
+
 # Useful invocations
 python3 -m py_compile console/tests/*.py          # harness self-check
-console/tests/run.sh --list                       # 39 cases
-console/tests/run.sh --oracle-only --oracle-bin /path/to/limes-console   # 39/39 sanity
+console/tests/run.sh --list                       # 41 cases
+console/tests/run.sh --oracle-only --oracle-bin /path/to/limes-console   # 41/41 sanity
 console/tests/run.sh --group read                 # one group
 console/tests/run.sh --case write/messages_write  # one case
 console/tests/run.sh --golden --group launcher
@@ -77,18 +87,20 @@ console/tests/run.sh --strict-runtime-protocol    # make runtime-command diffs f
 console/tests/run.sh --candidate-bin _build/native/debug/build/limes/console/src/src.exe
 console/tests/run.sh --keep --report /tmp/parity.txt
 console/tests/run.sh --write-golden --oracle-bin /path/to/limes-console --case read/health_public
+console/tests/run.sh --record-golden --case read/health_public   # candidate-recorded snapshot
 ```
 
 Launcher runtime-command differences are advisory by default in both parity and golden
 mode (still shown); API/filesystem/semantic differences fail.
 
-Exit codes: `0` all assessed cases passed (or the selected goldens were written);
-`1` at least one API/golden failure (or a strict runtime-protocol failure); `2`
+Exit codes: `0` all assessed cases passed (or the selected goldens were written or
+recorded); `1` at least one API/golden failure (or a strict runtime-protocol failure); `2`
 harness/oracle/golden error (candidate or oracle binary missing, oracle sanity check
 failed, oracle scenario crashed, golden file/manifest missing or malformed, golden write
-failed). An oracle named by `--oracle-bin` or `LIMES_CONTRACT_ORACLE_BIN` that is missing
-is an error, not a fallback. The harness keeps going after failures and prints a summary;
-the full diff report is written to
+failed, or a `--record-golden` scenario that failed its own checks or crashed — nothing is
+written for that case). An oracle named by `--oracle-bin` or `LIMES_CONTRACT_ORACLE_BIN`
+that is missing is an error, not a fallback. The harness keeps going after failures and
+prints a summary; the full diff report is written to
 `/tmp/limes-console-contract-<timestamp>-<pid>.txt` unless `--report` is given.
 
 ## Files
@@ -96,11 +108,11 @@ the full diff report is written to
 | file | role |
 |---|---|
 | `run.sh` | entry point; resolves the repo root and execs `python3 contract_harness.py` |
-| `contract_harness.py` | CLI, mode/binary resolution, per-case oracle-or-golden run, normalised diff, diff classification, report |
+| `contract_harness.py` | CLI, mode/binary resolution, per-case oracle/golden/candidate-record run, normalised diff, diff classification, report |
 | `harness_lib.py` | raw HTTP/1.1 client, process/server management, fixture helpers, fake runtimes, normalisation, transcript snapshot, registry |
-| `golden_lib.py` | golden store format: manifest/case load+write, validation, runtime-invocation canonicalisation |
-| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; captured from the pre-cutover Rust console, except `startup/startup_fail_closed` and the three local-create goldens regenerated from the MoonBit candidate (see below) |
-| `cases_read.py` | read-only, shared-token auth, static/traversal, messages, soft stop, retention |
+| `golden_lib.py` | golden store format: manifest/case load+write, `recordedFrom` provenance, validation, runtime-invocation canonicalisation |
+| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; 35 oracle-captured cases, four historical candidate-regenerated cases (`startup/startup_fail_closed` and the three local-create goldens) and two candidate-recorded `read/tools_*` cases; each manifest entry's `recordedFrom` says which (see below) |
+| `cases_read.py` | read-only, shared-token auth, static/traversal, messages, soft stop, retention, tool artifacts (`GET /api/tools`) |
 | `cases_launcher.py` | read-only 501, local launcher (podman/docker/kiri), status/capabilities, K8s launcher |
 | `cases_startup.py` | fail-closed single-operator configuration, stdout announcement |
 | `.gitignore` | ignores `__pycache__` / `*.pyc` and interrupted atomic golden writes (`golden/**/*.tmp.*`) |
@@ -122,9 +134,11 @@ missing is an error (exit 2), never a fallback.
 
 *Default mode selection.* **Golden mode is the default.** With no mode flag the harness
 runs the candidate against the checked-in golden store and resolves no oracle. `--golden`
-selects the same mode explicitly and ignores any oracle. Supplying `--oracle-bin` or
-`LIMES_CONTRACT_ORACLE_BIN` without `--golden` selects oracle-vs-candidate parity;
-`--write-golden` and `--oracle-only` require a supplied oracle binary.
+selects the same mode explicitly and ignores any oracle. `--record-golden` selects
+candidate recording (ADR 0024) and never resolves or runs an oracle. Supplying
+`--oracle-bin` or `LIMES_CONTRACT_ORACLE_BIN` without a mode flag selects
+oracle-vs-candidate parity; `--write-golden` and `--oracle-only` require a supplied oracle
+binary.
 
 **Candidate** — `--candidate-bin PATH`, `LIMES_CONTRACT_CANDIDATE_BIN`, else in this
 preference order:
@@ -146,7 +160,8 @@ If another candidate artifact is newer than the chosen one the harness prints a
 | `--group GROUP` | run a group: `read write retention launcher k8s startup` (repeatable) |
 | `--filter TEXT` | run cases whose name or description contains TEXT |
 | `--golden` | candidate-only golden mode (the default): run the candidate and diff it against `golden/`; no oracle needed |
-| `--write-golden` | run the selected cases against a supplied oracle binary (`--oracle-bin`; the in-tree oracle was removed) and write normalised goldens + manifest; no candidate run |
+| `--write-golden` | run the selected cases against a supplied oracle binary (`--oracle-bin`; the in-tree oracle was removed) and record normalised goldens + manifest (records from the oracle); no candidate run |
+| `--record-golden` | candidate-only recording (ADR 0024): run the selected scenarios against the candidate and write their normalised transcripts + manifest provenance; requires `--case` or `--group`; never diffs and never runs an oracle |
 | `--oracle-only` | execute only the supplied oracle binary and its sanity checks |
 | `--oracle-bin PATH` | supplied Rust oracle binary for parity, `--oracle-only` or `--write-golden` (the in-tree oracle was removed) |
 | `--candidate-bin PATH` | explicit MoonBit candidate binary (relative paths are made absolute) |
@@ -156,10 +171,14 @@ If another candidate artifact is newer than the chosen one the harness prints a
 | `--keep` | keep the per-side temp homes and print their paths |
 | `--report PATH` | full report path (default `/tmp/limes-console-contract-<ts>-<pid>.txt`); written in every mode |
 
-`--golden`, `--write-golden` and `--oracle-only` are mutually exclusive; `--group`,
-`--case` and `--filter` work with all of them (and with `--write-golden`, regenerate only
-the selected cases). Supplying `--oracle-bin` (or `LIMES_CONTRACT_ORACLE_BIN`) without a
-mode flag selects oracle-vs-candidate parity; `--golden` always wins over an oracle.
+`--golden`, `--write-golden`, `--record-golden` and `--oracle-only` are mutually exclusive.
+`--record-golden` cannot be combined with `--oracle-bin` or `--build-oracle` (it records
+from the candidate; use `--write-golden --oracle-bin` for an oracle run), and it requires
+explicit selection: `--record-golden` without `--case` and without `--group` is a parser
+error (`--filter` alone is not enough). `--group`, `--case` and `--filter` work with all
+the modes that run cases (with `--write-golden`/`--record-golden`, only the selected cases
+are written). Supplying `--oracle-bin` (or `LIMES_CONTRACT_ORACLE_BIN`) without a mode
+flag selects oracle-vs-candidate parity; `--golden` always wins over an oracle.
 
 `--ignore-runtime-protocol` is accepted as a hidden no-op for old command lines;
 advisory is the default.
@@ -169,8 +188,8 @@ advisory is the default.
 Each case is a plain Python function taking a per-side context (`ctx`). It runs once
 with `ctx.side == "oracle"` and once with `ctx.side == "candidate"`, in fresh
 `TMPDIR` work directories with separate homes, user homes and fake-runtime state.
-In golden mode only the candidate side runs: the oracle-side sanity checks
-(`expect_*`, `ctx.check`) were verified when the golden was written, and are not
+In golden and record-golden modes only the candidate side runs: the oracle-side sanity
+checks (`expect_*`, `ctx.check`) were verified when the golden was written, and are not
 re-run; candidate-only checks (`ctx.check_candidate`) still run.
 
 ```python
@@ -279,19 +298,23 @@ preflights both container names with full JSON `inspect`, honours
 verifying labels before an ID-based `rm -f`), which is why local-launcher runtime-protocol
 differences are advisory. The three local-create goldens (`launcher/local_create`,
 `launcher/local_create_docker`, `launcher/local_create_generated_id`) were regenerated
-from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), so
-those cases now match exactly; the remaining local-launcher cases stay runtime-advisory.
-K8s launch invocations and Pod manifests are compared exactly and matched the oracle when
-the goldens were captured.
+from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), and
+the candidate's later tool-plane/MCP env additions show up as advisory runtime diffs there
+too; the remaining local-launcher cases stay runtime-advisory. K8s launch invocations and
+Pod manifests are compared exactly and matched the oracle when the goldens were captured;
+the candidate's later MCP/tool env additions are advisory runtime diffs in four K8s cases
+(see *Current results*).
 
 ## Golden mode and the golden store
 
 The Rust console is gone; the checked-in golden store under `console/tests/golden/` is
-the contract reference. It holds 39 case files plus `manifest.json`.
+the contract reference. It holds 41 case files plus `manifest.json`: 35 cases captured
+from the Rust oracle and 6 candidate-recorded cases (four historical, plus the two
+`read/tools_*` cases added under ADR 0024).
 
 ```text
 golden/
-  manifest.json                 schema, runtime-protocol note, and every case entry
+  manifest.json                 schema, runtime-protocol note, provenance and every case entry
   read/<name>.json              one normalised reference transcript per case
   write/…  retention/…  launcher/…  k8s/…  startup/…
 ```
@@ -310,15 +333,27 @@ golden/
 > parent directory, at `/audit` in the gateway, with `LIMES_AUDIT_FILE=/audit/<file>` in
 > the gateway env) and the Kiri profile began passing `--user`. The reviewed API delta is
 > exactly the new `audit/` home-tree entry: `steps`, `files`, `processes` and
-> non-runtime observations are unchanged from the previous goldens. The runtime calls now
-> also record the candidate's `--user` and audit mount/env argv, so these three cases are
-> no longer runtime-advisory (`local_delete` still shows the Kiri `--user` diff as
-> advisory). Do not use the old Rust oracle to regenerate these cases: it predates this
-> contract. The other 36 goldens were not touched; 35 are still Rust-console captures and
-> `startup/startup_fail_closed` is the earlier candidate-derived exception.
+> non-runtime observations are unchanged from the previous goldens. The runtime calls
+> record the candidate's `--user` and audit mount/env argv, so these three cases were no
+> longer runtime-advisory at that point (`local_delete` still showed the Kiri `--user` diff
+> as advisory; later candidate tool-env additions made the three advisory again — see
+> *Current results*). Do not use the old Rust oracle to regenerate these cases: it predates
+> this contract. The other 36 goldens were not touched then; 35 were still Rust-console
+> captures and `startup/startup_fail_closed` the earlier candidate-derived exception.
+>
+> **Provenance note (tools goldens, ADR 0024):** `golden/read/tools_artifacts.json` and
+> `golden/read/tools_empty.json` were recorded from the MoonBit candidate with
+> `console/tests/run.sh --record-golden --case …` when `GET /api/tools` landed. They are
+> candidate contract snapshots, not oracle-parity evidence; the same behaviour is covered
+> by the console unit/whitebox tests, the shell integration suite and the browser wire
+> test. With these two cases the store is 41 cases: 35 `oracle` + 6 `candidate`
+> (`startup/startup_fail_closed`, the three local-create goldens, and the two
+> `read/tools_*` cases). The manifest is the source of truth for that lineage.
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
-`description`, `file`, `unix_only` and `expected_divergence`. A case file is:
+`description`, `file`, `unix_only`, `expected_divergence` and, where recorded, the
+optional `recordedFrom` (`"oracle"` or `"candidate"`; a missing field on an old entry
+means the historical provenance above, not a default the harness invents). A case file is:
 
 ```json
 {
@@ -337,15 +372,36 @@ golden/
 }
 ```
 
-- **Generate/update:** `console/tests/run.sh --write-golden --oracle-bin PATH` runs a
-  supplied Rust console binary for the selected cases, verifies its sanity checks, and
-  writes normalised transcripts; it then rewrites `manifest.json` from the case registry.
-  Add `--case`, `--group` or `--filter` to regenerate a subset (other golden files are
-  untouched). `--write-golden` never runs the candidate and never blesses candidate
-  output: only the supplied oracle binary is the source, except for the documented
-  candidate-regenerated `startup/startup_fail_closed` and local-create goldens above. It
-  exits `2` on an oracle sanity/crash error, a missing oracle binary, or a write failure.
-  Run `console/tests/run.sh --golden` afterwards to check the candidate.
+The golden file itself carries no `recordedFrom`; provenance lives only in
+`manifest.json`.
+
+- **Record from the candidate (ADR 0024):** `console/tests/run.sh --record-golden
+  --case NAME` (or `--group GROUP`) runs the selected scenarios against the candidate,
+  keeps their own candidate-side checks, and writes their normalised transcripts plus a
+  manifest that preserves every untouched case's `recordedFrom` and stamps the written
+  cases `"candidate"`. Selection is explicit: `--record-golden` without `--case` and
+  without `--group` is a parser error, and `--record-golden` refuses `--oracle-bin` /
+  `--build-oracle` and is mutually exclusive with `--golden`, `--write-golden` and
+  `--oracle-only`. It never diffs and never marks a case passed; a scenario that fails
+  its own checks or crashes is an error (exit `2`) and writes nothing for that case. The
+  printed lines are `RECORDED <case> (<file>)` and `summary: N golden file(s) written, …`.
+  Run `console/tests/run.sh --golden` afterwards to check the candidate against the new
+  transcripts.
+- **Generate/update from an oracle:** `console/tests/run.sh --write-golden --oracle-bin
+  PATH` runs a supplied Rust console binary for the selected cases, verifies its sanity
+  checks, and records normalised transcripts; it then rewrites `manifest.json` from the
+  case registry, preserving untouched cases' `recordedFrom` and stamping written cases
+  `"oracle"`. Add `--case`, `--group` or `--filter` to regenerate a subset (other golden
+  files are untouched). `--write-golden` never runs the candidate: only the supplied
+  oracle binary is the source. It exits `2` on an oracle sanity/crash error, a missing
+  oracle binary, or a write failure. Run `console/tests/run.sh --golden` afterwards to
+  check the candidate.
+- **Provenance is preserved and validated.** `manifest.json` entries may carry
+  `recordedFrom: "oracle" | "candidate"`; the golden transcript files stay unchanged (the
+  field is not written into them). Both recording modes carry over untouched cases'
+  provenance, and `load_manifest` rejects any other value as a malformed store naming the
+  case and the bad value. A malformed manifest fails `--record-golden` with exit `2`
+  before anything is written; fix the store first.
 - **Check:** `console/tests/run.sh --golden` (or `just moon-console-golden`, which
   builds the candidate and passes `--candidate-bin build/console/limes-console`)
   runs only the candidate, normalises it, and diffs against each golden file. Diffs are
@@ -370,13 +426,17 @@ golden/
   `comparison: candidate-only golden mode …` and the store path. With `--golden` no oracle
   is resolved at all (the justfile recipe `moon-console-golden` also builds the candidate
   first). CI and release run `just moon-console-golden`.
-- Do not hand-edit goldens to make a candidate pass. If a candidate mismatch is a real
-  bug, fix the candidate (or report it); if the contract intentionally changed, update
-  the scenario and regenerate from a supplied Rust console binary
-  (`--write-golden --oracle-bin PATH`), or make a deliberate, reviewed golden update
-  when no oracle binary is available. The multi-user-removal update to
+- **A red `--golden` run is never resolved by recording.** ADR 0024's review rule: read
+  the diff first; if the mismatch is a real bug, fix the candidate (or report it).
+  Recording is for a new scenario or a decided, intentional change to the contract, and
+  the commit that records says whether the case is new or the change is intentional. Do
+  not hand-edit goldens to make a candidate pass. If the contract intentionally changed,
+  update the scenario and regenerate from a supplied Rust console binary
+  (`--write-golden --oracle-bin PATH`), or record the reviewed candidate snapshot with
+  `--record-golden` when no oracle binary is available. The multi-user-removal update to
   `startup/startup_fail_closed` and the local usage-ledger/Kiri `--user` update to the
-  three local-create goldens are such reviewed candidate-derived updates.
+  three local-create goldens are such reviewed candidate-derived updates; the two
+  `read/tools_*` goldens are the first cases recorded under ADR 0024.
 
 ## Fake runtimes
 
@@ -418,16 +478,16 @@ presence bit, so the cases verify the key is in the gateway child's environment 
 never in argv and never in the agent invocation. The test provider key is
 `sk-contract-test-do-not-leak-4f2b`.
 
-## Coverage (39 cases)
+## Coverage (41 cases)
 
 Run `console/tests/run.sh --list` for descriptions. Group summary:
 
-- **read (15)** — `health_public`, `auth_token_required`, `unknown_api_404`,
+- **read (17)** — `health_public`, `auth_token_required`, `unknown_api_404`,
   `api_methods_and_edges`, `sessions_list`, `session_detail`,
   `session_detail_live_lock`, `session_detail_harness_subtasks`,
   `sessions_events`, `events_rich_timeline`, `sessions_launch_only_list`,
   `static_ui_built`, `static_traversal`, `static_ui_missing`,
-  `session_ids_traversal`.
+  `session_ids_traversal`, `tools_artifacts`, `tools_empty`.
 - **write (3)** — `messages_write`, `messages_limits`, `stop_soft`.
 - **retention (2)** — `retention_disabled`, `retention_enabled`.
 - **launcher (9)** — `readonly_501`, `local_create`, `local_create_docker`,
@@ -449,43 +509,49 @@ Fixture coverage explicitly exercises: `meta.json` defaults/tolerance, legacy an
 `memory/transcript.json`, content blocks, `exec.jsonl` (root + sub-agent), task-ledger
 merges/harnesses/torn lines, human inbox channels, `launches.jsonl` launch/stop records,
 owner fields and labels, `console-audit.jsonl`, UI dists with MIME types and escape
-sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink) and
-`host.pid`/`.lock` liveness.
+sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink),
+`host.pid`/`.lock` liveness, and the MCP registry with tool-artifact metadata
+(`GET /api/tools` populated and empty/disabled).
 
-## Current results and known differences (snapshot 2026-12-16)
+## Current results and known differences (snapshot 2026-12-18)
 
-Candidate: `build/console/limes-console`, sha256 `2cc5abc5155cfb78` (3212816 bytes,
-release build, `just moon-console`; rebuilt 2026-12-16 11:34 UTC with the local launcher
-audit-ledger mount/env, Kiri `--user` and setup runtime summary). The in-tree oracle is
-gone; the golden store holds 39 reference cases: 35 captured from the pre-cutover Rust
-console, `startup/startup_fail_closed` regenerated from the candidate after the
-multi-user removal, and `launcher/local_create`, `launcher/local_create_docker` and
-`launcher/local_create_generated_id` regenerated from the candidate after the local
-usage-ledger/Kiri `--user` contract change.
+Candidate: `build/console/limes-console`, sha256 `6d0bdc784a8f7eac` (3458512 bytes,
+release build, `just moon-console`; rebuilt 2026-12-18 UTC with the tool-artifact
+metadata / `GET /api/tools` work). The in-tree oracle is gone; the golden store holds 41
+reference cases: 35 captured from the pre-cutover Rust console, 4 candidate-recorded
+historical cases (`startup/startup_fail_closed` after the multi-user removal; the three
+local-create goldens after the local usage-ledger/Kiri `--user` change), and the 2
+candidate-recorded `read/tools_*` cases added under ADR 0024.
 
 | run | result |
 |---|---|
-| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **39 passed (5 with runtime-protocol advisory), 0 failed, 0 errors** |
+| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **41 passed (12 with runtime-protocol advisory), 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
-| golden mode, `--strict-runtime-protocol` | 34 passed, 5 failed, 0 errors — all 5 failures runtime-only |
+| golden mode, `--strict-runtime-protocol` | 29 passed, 12 failed, 0 errors — all 12 failures runtime-only |
 
-All 39 cases pass against the current candidate in golden mode. The three local-create
-goldens were regenerated from the candidate: their only API delta is the new `audit/`
-home-tree entry, and their runtime calls (the gateway's audit mount and
-`LIMES_AUDIT_FILE=/audit/usage.jsonl`, and the agent's `--user 1000:1000`) now match the
-candidate exactly. The only remaining differences from the captured reference are the
-intentional local-launcher runtime preflight protocol in these 5 advisory cases:
+All 41 cases pass against the current candidate in golden mode. The 35 oracle-captured
+and 4 historical candidate-recorded cases still match the candidate's API/files surface
+exactly; the only differences from the committed reference are runtime-protocol
+invocations in 12 advisory cases:
 
-- `launcher/local_create_validation`, `launcher/local_create_conflicts`,
-  `launcher/local_start_failures`, `launcher/local_delete`,
-  `launcher/local_status_view`.
+- **local launcher (8):** `launcher/local_create`, `launcher/local_create_docker`,
+  `launcher/local_create_generated_id`, `launcher/local_create_validation`,
+  `launcher/local_create_conflicts`, `launcher/local_start_failures`,
+  `launcher/local_delete`, `launcher/local_status_view`.
+- **K8s launcher (4):** `k8s/k8s_create_and_manage`, `k8s/k8s_no_human_inline`,
+  `k8s/k8s_key_secret`, `k8s/k8s_create_failure`.
 
-K8s invocations and Pod manifests matched the oracle exactly when the goldens were
-captured. `--strict-runtime-protocol` fails only those 5 (each otherwise passes); that is
-the expected strict outcome while the MoonBit launcher keeps its required preflight.
-`local_delete` is the only advisory case that also exercises the Kiri profile, so its
-runtime diff includes the new Kiri `--user` argument alongside the preflight differences.
+Those diffs are the candidate's deliberate launcher hardening and tool-plane contract
+changes since the reference captures: the local launcher's preflight inspect/pull/`--user`
+label argv and audit-ledger mount/env, and the MCP/tool environment the launcher now
+injects (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`, `LIMES_TOOL_GRANTS`,
+`LIMES_ALLOW_*`) into the agent/gateway containers and K8s Pod manifests. They are advisory
+(not API differences); `--strict-runtime-protocol` fails exactly those 12 and nothing else,
+which is the expected strict baseline while the reference transcripts predate those
+changes. `read/tools_artifacts` and `read/tools_empty` were recorded from this candidate
+and have no advisory differences; they are candidate snapshots (manifest
+`recordedFrom: "candidate"`), not oracle-parity evidence.
 
 Local usage-ledger and Kiri `--user` contract (2026-12-16): a local launch now creates
 `$LIMES_HOME/audit/` (the default host ledger is `$LIMES_HOME/audit/usage.jsonl`; a custom
@@ -506,7 +572,10 @@ to the earlier candidate capture). The store went from 50 to 39 cases. The 2026-
 local usage-ledger/Kiri `--user` change regenerated the three local-create goldens from
 the candidate; the reviewed API delta was the single `audit/` tree entry, leaving steps,
 files, processes and non-runtime observations unchanged, and the runtime-protocol advisory
-count dropped from 8 to 5.
+count dropped from 8 to 5 at that point (later candidate tool-env changes brought it to
+12; see above). The two `read/tools_*` cases (ADR 0024) then took the store from **39 to
+41 cases**: 35 `oracle` + 6 `candidate`, with `recordedFrom` recorded per manifest entry
+and the two new transcripts candidate-recorded rather than oracle-captured.
 
 ## Adding a case
 
@@ -534,11 +603,21 @@ console/tests/run.sh --write-golden --oracle-bin /path/to/limes-console \
   --case read/session_my_feature
 ```
 
-The in-tree oracle is gone, so without a supplied binary a new golden must be a deliberate,
-reviewed update (validate the candidate's transcript and copy the same normalised shape).
-A registered case with no golden file (or no manifest entry) fails in golden mode with
-`ERROR` and exit 2 until captured, so the gate cannot silently skip it.
-Regenerating `--write-golden` also refreshes the manifest's descriptions and
+Without a supplied oracle binary, record the reviewed candidate snapshot under ADR 0024:
+
+```sh
+console/tests/run.sh --record-golden --case read/session_my_feature
+console/tests/run.sh --golden --case read/session_my_feature
+```
+
+Recording needs `--case` or `--group` (there is no record-everything shortcut), runs the
+scenario's own candidate-side checks, and stamps the manifest entry
+`"recordedFrom": "candidate"` while preserving the other entries' provenance. Read the
+golden diff and commit message: a commit that records a golden says whether the case is
+new or the contract change intentional (ADR 0024's review rule). A registered case with
+no golden file (or no manifest entry) fails in golden mode with `ERROR` and exit 2 until
+captured, so the gate cannot silently skip it. Regenerating with `--write-golden` or
+`--record-golden` also refreshes the manifest's descriptions and
 `unix_only`/`expected_divergence` flags from the registry.
 
 ## Caveats / gaps
@@ -561,16 +640,22 @@ Regenerating `--write-golden` also refreshes the manifest's descriptions and
   the golden store is not a substitute for the full suite either. This harness compares
   observable behaviour across binaries. `--oracle-only` and `--write-golden` run the
   oracle-side sanity checks; `--golden` trusts the sanity checks that passed when the
-  golden was written. The candidate-regenerated `startup/startup_fail_closed` golden was
+  golden was written; `--record-golden` runs the scenario's candidate-side checks but no
+  oracle sanity checks. The candidate-regenerated `startup/startup_fail_closed` golden was
   validated with the same process assertions (non-zero exit, no listener, expected stderr
   markers) when it was captured, and the three local-create goldens were validated against
   the previous goldens: only the new `audit/` tree entry changed in the API surface, while
   steps, files, processes and non-runtime observations stayed identical (their runtime argv
-  records the candidate's audit mount/env and `--user` flags).
+  records the candidate's audit mount/env and `--user` flags). The two `read/tools_*`
+  candidate-recorded goldens are contract snapshots of `GET /api/tools`; their behaviour is
+  independently covered by console unit/whitebox tests, the shell integration suite and the
+  browser wire test (ADR 0024).
 - Golden mode only exercises the MoonBit candidate; it cannot detect a contract bug
-  that was already present in the reference snapshot. When the contract intentionally
-  changes, change the scenario and regenerate from a supplied Rust console binary
-  (`--write-golden --oracle-bin PATH`), or make a deliberate, reviewed golden update
-  when no oracle binary is available (as done for `startup/startup_fail_closed` after
-  the multi-user removal and the three local-create goldens after the local
-  usage-ledger/Kiri `--user` change).
+  that was already present in the reference snapshot, and a candidate-recorded golden can
+  encode a candidate bug as "expected" if its diff is not reviewed. When the contract
+  intentionally changes, change the scenario and regenerate from a supplied Rust console
+  binary (`--write-golden --oracle-bin PATH`), or record a deliberate, reviewed candidate
+  snapshot with `--record-golden` when no oracle binary is available (as done for
+  `startup/startup_fail_closed` after the multi-user removal, the three local-create
+  goldens after the local usage-ledger/Kiri `--user` change, and the two `read/tools_*`
+  cases under ADR 0024).

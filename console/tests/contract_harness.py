@@ -6,18 +6,23 @@ reference.  Candidate-only golden mode runs the MoonBit console, captures its
 normalised transcript and diffs it against the golden store.  When a Rust
 console binary is supplied explicitly with --oracle-bin (the in-tree Rust
 oracle was removed), oracle-vs-candidate parity and --write-golden are also
-available.
+available.  --record-golden records explicitly selected scenarios from the
+MoonBit candidate into the store and manifest (ADR 0024); it never diffs and
+never runs an oracle.
 
 Usage (or run through console/tests/run.sh):
 
     python3 console/tests/contract_harness.py [--list]
     python3 console/tests/contract_harness.py [--golden] [--case NAME]
     python3 console/tests/contract_harness.py [--oracle-bin PATH] [--case NAME]
+    python3 console/tests/contract_harness.py --record-golden --case NAME
+    python3 console/tests/contract_harness.py --record-golden --group GROUP
     python3 console/tests/contract_harness.py [--group GROUP] [--filter TEXT]
 
-Exit codes: 0 all selected cases passed (or selected goldens were written
-with --write-golden), 1 at least one API/golden failure, 2 harness/oracle
-error.
+Exit codes: 0 all selected cases passed (or selected goldens were written with
+--write-golden, or recorded with --record-golden), 1 at least one API/golden
+failure, 2 harness/oracle error (including a recording scenario that failed
+its own checks or crashed).
 """
 
 from __future__ import annotations
@@ -321,7 +326,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--write-golden",
         action="store_true",
-        help="run a supplied Rust oracle binary (--oracle-bin) for the selected cases and write normalized golden transcripts under console/tests/golden/",
+        help="run a supplied Rust oracle binary (--oracle-bin) for the selected cases and record normalized golden transcripts under console/tests/golden/ (records from a supplied oracle)",
+    )
+    parser.add_argument(
+        "--record-golden",
+        action="store_true",
+        help="candidate-only: record the selected scenarios' normalised transcripts into the golden store and manifest (requires --case or --group; never diffs)",
     )
     parser.add_argument("--oracle-bin", metavar="PATH", help="supplied Rust oracle binary (the in-tree oracle was removed; --write-golden/--oracle-only/parity require it)")
     parser.add_argument("--candidate-bin", metavar="PATH", help="MoonBit candidate binary")
@@ -338,8 +348,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", metavar="PATH", help="write the full report here (default: /tmp/limes-console-contract-<ts>.txt)")
     args = parser.parse_args(argv)
 
-    if sum((args.oracle_only, args.golden, args.write_golden)) > 1:
-        parser.error("--oracle-only, --golden and --write-golden are mutually exclusive")
+    if sum((args.oracle_only, args.golden, args.write_golden, args.record_golden)) > 1:
+        parser.error(
+            "--oracle-only, --golden, --write-golden and --record-golden are mutually exclusive"
+        )
+
+    if args.record_golden and (args.oracle_bin or args.build_oracle):
+        parser.error(
+            "--record-golden records from the candidate; use --write-golden --oracle-bin for an oracle run"
+        )
+
+    if args.record_golden and not args.case and not args.group:
+        parser.error(
+            "--record-golden requires explicit selection: --case NAME or --group GROUP"
+        )
 
     if args.build_oracle and args.golden:
         print("contract harness: --golden does not use the oracle; skipping --build-oracle", file=sys.stderr)
@@ -367,7 +389,9 @@ def main(argv: list[str] | None = None) -> int:
 
     _oracle_path, oracle_explicit = configured_oracle(args)
     fallback_reason = None
-    if args.write_golden:
+    if args.record_golden:
+        mode = "record-golden"
+    elif args.write_golden:
         mode = "write-golden"
     elif args.oracle_only:
         mode = "oracle-only"
@@ -385,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
     candidate = None
     manifest = None
 
-    if mode == "golden":
+    if mode in ("golden", "record-golden"):
         candidate = resolve_candidate(args.candidate_bin)
         if candidate is None:
             print(
@@ -395,12 +419,25 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        try:
-            manifest = G.load_manifest(golden_dir)
-        except G.GoldenError as error:
-            prefix = f"{fallback_reason}, and there is no usable golden store" if fallback_reason else "no usable golden store"
-            print(f"contract harness: {prefix}: {error}", file=sys.stderr)
-            return 2
+        if mode == "golden":
+            try:
+                manifest = G.load_manifest(golden_dir)
+            except G.GoldenError as error:
+                prefix = f"{fallback_reason}, and there is no usable golden store" if fallback_reason else "no usable golden store"
+                print(f"contract harness: {prefix}: {error}", file=sys.stderr)
+                return 2
+        elif G.manifest_path(golden_dir).is_file():
+            # A broken store must be fixed before recording: loading validates
+            # recordedFrom and the entry shape, and we must preserve the
+            # untouched cases' provenance when the manifest is rewritten.
+            try:
+                manifest = G.load_manifest(golden_dir)
+            except G.GoldenError as error:
+                print(
+                    f"contract harness: no usable golden store to record into: {error}",
+                    file=sys.stderr,
+                )
+                return 2
     else:
         try:
             oracle = resolve_oracle(args)
@@ -424,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         "golden": "candidate-only golden mode (checked-in normalized reference transcripts)",
         "oracle-only": "oracle-only sanity",
         "write-golden": "write-golden (regenerate the golden store from a supplied Rust oracle binary)",
+        "record-golden": "record-golden (candidate-recorded golden store)",
     }[mode]
 
     report_path = Path(
@@ -439,8 +477,11 @@ def main(argv: list[str] | None = None) -> int:
     report("Limes console black-box contract report")
     report(f"started: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(started))}")
     report(f"comparison: {comparison}")
-    if mode == "golden":
-        report("oracle: (not used; golden mode)")
+    if mode in ("golden", "record-golden"):
+        report(
+            "oracle: (not used; "
+            + ("golden mode)" if mode == "golden" else "recording goldens from the candidate)")
+        )
         report(f"golden store: {golden_dir}")
     else:
         report(describe_binary("oracle", oracle))
@@ -466,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         report(fallback_reason)
     report("")
 
-    if mode == "golden":
+    if mode in ("golden", "record-golden"):
         if fallback_reason:
             print(fallback_reason)
         print(f"candidate: {candidate}")
@@ -487,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
         "golden": " (golden)",
         "oracle-only": " (oracle-only)",
         "write-golden": " (writing goldens from oracle)",
+        "record-golden": " (recording goldens from the candidate)",
     }[mode]
     print(f"running {len(selected)} case(s){run_note}...", flush=True)
 
@@ -496,13 +538,60 @@ def main(argv: list[str] | None = None) -> int:
     skipped: list[str] = []
     written: list[str] = []
     advisory_cases = 0
-    oracle_label = "golden" if mode == "golden" else "oracle"
+    oracle_label = "golden" if mode in ("golden", "record-golden") else "oracle"
 
     for case in selected:
         if case.unix_only and os.name != "posix":
             skipped.append(case.full_name)
             print(f"SKIP  {case.full_name} (requires Unix)")
             report(f"SKIP {case.full_name}: requires Unix")
+            continue
+        if mode == "record-golden":
+            # Candidate-only recording (ADR 0024): never diff, never run an
+            # oracle.  A scenario that fails its own candidate-side checks or
+            # crashes is an error and writes nothing for that case.
+            candidate_result = run_side(case, "candidate", candidate, args.keep)
+            if args.keep:
+                report(f"  candidate home: {candidate_result['work']}")
+            if candidate_result["error_kind"] is not None:
+                errored.append(case.full_name)
+                kind = candidate_result["error_kind"]
+                message = candidate_result["error_message"] or "candidate scenario failed"
+                if kind == "candidate":
+                    headline = "candidate check failed"
+                elif kind == "crash":
+                    headline = "candidate scenario crashed"
+                else:
+                    headline = f"candidate scenario check failed ({kind})"
+                print(f"ERROR {case.full_name}: {headline}: {message}")
+                report(f"ERROR {case.full_name}: {headline}: {message}")
+                if candidate_result["error_traceback"]:
+                    report(candidate_result["error_traceback"].rstrip())
+                for line in _server_details(candidate_result):
+                    report(line)
+                report("")
+                if not args.keep:
+                    shutil.rmtree(candidate_result["work"], ignore_errors=True)
+                continue
+            try:
+                written_path = G.write_golden(
+                    case,
+                    G.canonicalize_transcript_runtime(candidate_result["norm"]),
+                    recorded_from="candidate",
+                    golden_dir=golden_dir,
+                )
+            except (G.GoldenError, OSError) as error:
+                errored.append(case.full_name)
+                print(f"ERROR {case.full_name}: could not write golden: {error}")
+                report(f"ERROR {case.full_name}: could not write golden: {error}")
+                report("")
+            else:
+                written.append(case.full_name)
+                relative = written_path.relative_to(golden_dir)
+                print(f"RECORDED {case.full_name} ({relative})")
+                report(f"RECORDED {case.full_name}: {relative}")
+            if not args.keep:
+                shutil.rmtree(candidate_result["work"], ignore_errors=True)
             continue
         golden_path = None
         if mode == "golden":
@@ -569,7 +658,12 @@ def main(argv: list[str] | None = None) -> int:
 
             if mode == "write-golden":
                 try:
-                    written_path = G.write_golden(case, oracle_result["norm"], golden_dir)
+                    written_path = G.write_golden(
+                        case,
+                        oracle_result["norm"],
+                        recorded_from="oracle",
+                        golden_dir=golden_dir,
+                    )
                 except (G.GoldenError, OSError) as error:
                     errored.append(case.full_name)
                     print(f"ERROR {case.full_name}: could not write golden: {error}")
@@ -709,9 +803,13 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.rmtree(oracle_result["work"], ignore_errors=True)
             shutil.rmtree(candidate_result["work"], ignore_errors=True)
 
-    if mode == "write-golden":
+    if mode in ("write-golden", "record-golden"):
+        provenance = G.existing_provenance(golden_dir)
+        stamp = "candidate" if mode == "record-golden" else "oracle"
+        for name in written:
+            provenance[name] = stamp
         try:
-            manifest_written = G.write_manifest(H.CASES, golden_dir)
+            manifest_written = G.write_manifest(H.CASES, provenance, golden_dir)
         except (G.GoldenError, OSError) as error:
             errored.append("golden/manifest.json")
             print(f"ERROR golden manifest: could not write {G.manifest_path(golden_dir)}: {error}")
@@ -721,7 +819,7 @@ def main(argv: list[str] | None = None) -> int:
 
     elapsed = time.time() - started
     advisory_note = f" ({advisory_cases} with runtime-protocol advisory)" if advisory_cases else ""
-    if mode == "write-golden":
+    if mode in ("write-golden", "record-golden"):
         summary = (
             f"summary: {len(written)} golden file(s) written, {len(failed)} failed, "
             f"{len(errored)} errors, {len(skipped)} skipped in {elapsed:.1f}s"

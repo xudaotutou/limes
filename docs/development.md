@@ -28,7 +28,7 @@ just bindings     # regenerate kernel/gen* after editing the WIT
 just moon-console          # build the MoonBit console: build/console/limes-console (native)
 just moon-console-musl     # the same, static Linux via scripts/mooncc (what the image copies)
 just moon-console-smoke    # loopback smoke: fail-closed, port 0, auth, static, body, SIGTERM
-just moon-console-golden   # 39-case contract harness against golden transcripts
+just moon-console-golden   # 41-case contract harness against golden transcripts
 just console-image         # console image: static MoonBit console + build/ui + kubectl
 just console               # aliases: console = moon-console, console-musl = moon-console-musl
 just console-check         # type-check the console packages only
@@ -194,21 +194,25 @@ just moon-console-golden             # contract harness against console/tests/go
   module outside `launcher`/`src` names a provider key or spawns a process, or if a file write
   appears outside the allow-listed modules.
 - **Two session readers.** Rust `crates/session` serves the CLI and `limes watch`; MoonBit
-  `console/session` serves the console. Keep their observable semantics in step; the golden
-  black-box harness and shared fixtures are the conformance gate, and unifying the two is
-  future work.
+  `console/session` serves the console. Keep their observable semantics in step: the shared
+  parity corpus (`tests/fixtures/sessions/`) pins both readers to the same golden records in
+  `just check`, and the golden black-box harness covers the console end to end
+  ([ADR 0023](../docs/adr/0023-two-readers-one-contract.md)).
 - **Tests and the harness.** Package tests live beside each console package and run under
-  `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 39
+  `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 41
   black-box cases over real loopback with fake runtimes and isolated homes, compared in
   golden mode with `console/tests/golden/` — 35 normalised transcripts captured from the Rust
-  oracle before it was removed plus four regenerated from the candidate (`startup/startup_fail_closed`
-  after the single-operator change and the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change). `just moon-console-golden` wraps that run; `run.sh`
-  defaults to golden mode when no oracle binary is present. CI and release run it and
-  `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol differences
-  are advisory unless `--strict-runtime-protocol` is given. The oracle modes
-  (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for intentional contract
-  changes when a Rust console binary is supplied externally.
+  oracle before it was removed and six recorded from the candidate (`startup/startup_fail_closed`
+  after the single-operator change, the three `local_create*` launcher cases after the
+  local-audit/Kiri `--user` change, and the two `tools_*` cases for `GET /api/tools`); the
+  manifest records each case's `recordedFrom` provenance. `just moon-console-golden` wraps
+  that run; `run.sh` defaults to golden mode when no oracle binary is present. CI and release
+  run it and `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol
+  differences are advisory unless `--strict-runtime-protocol` is given. New or intentionally
+  changed cases are recorded from the candidate with `run.sh --record-golden --case/--group`
+  ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)); the oracle modes
+  (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for an externally supplied Rust
+  console binary.
   [console/tests/README.md](../console/tests/README.md) has the options.
 - **The goldens are regenerated only deliberately.** `console/tests/run.sh --write-golden`
   needs an externally supplied Rust oracle binary (`--oracle-bin`) and rewrites
