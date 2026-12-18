@@ -1,0 +1,93 @@
+{
+  "id": "subagents",
+  "meta": {
+    "cached_tokens": 0,
+    "component_sha256": null,
+    "cost_usd": 0.0,
+    "finished": null,
+    "harness": null,
+    "in_tokens": 0,
+    "out_tokens": 0,
+    "session": "subagents",
+    "started": "epoch:1765000000",
+    "status": "running",
+    "summary": null,
+    "task": "fan out",
+    "turns": 0
+  },
+  "running": false,
+  "tasks": [
+    {
+      "at": "agents/agent-2",
+      "harness": "plan",
+      "id": 1,
+      "kind": "agent",
+      "output": "ok",
+      "state": "done"
+    },
+    {
+      "at": "agents/agent-10",
+      "harness": "code",
+      "id": 2,
+      "kind": "agent",
+      "output": null,
+      "state": "running"
+    }
+  ],
+  "timeline": [
+    {
+      "at": null,
+      "detail": "you are an agent",
+      "kind": "system",
+      "seq": 0
+    },
+    {
+      "at": null,
+      "detail": "fan out and wait",
+      "kind": "tool",
+      "seq": 1
+    },
+    {
+      "at": "epoch:1765000000",
+      "detail": "$ echo start → exit 0, 1 ms",
+      "kind": "tool",
+      "seq": 2
+    },
+    {
+      "at": "epoch:1765000010",
+      "detail": "[agent-10] $ pwd → exit 0, 2 ms",
+      "kind": "tool",
+      "seq": 3
+    },
+    {
+      "at": "epoch:1765000010",
+      "detail": "[agent-2] $ ls → exit 0, 2 ms",
+      "kind": "tool",
+      "seq": 4
+    },
+    {
+      "at": "epoch:1765000030",
+      "detail": "$ echo end → exit 0, 1 ms",
+      "kind": "tool",
+      "seq": 5
+    },
+    {
+      "at": null,
+      "detail": "agent task 1 started",
+      "kind": "task",
+      "seq": 6
+    },
+    {
+      "at": null,
+      "detail": "agent task 2 started",
+      "kind": "task",
+      "seq": 7
+    },
+    {
+      "at": null,
+      "detail": "agent task 1 done (exit 0)",
+      "kind": "done",
+      "seq": 8
+    }
+  ]
+}

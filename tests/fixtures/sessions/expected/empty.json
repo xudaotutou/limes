@@ -1,0 +1,21 @@
+{
+  "id": "empty",
+  "meta": {
+    "cached_tokens": 0,
+    "component_sha256": null,
+    "cost_usd": 0.0,
+    "finished": null,
+    "harness": null,
+    "in_tokens": 0,
+    "out_tokens": 0,
+    "session": "",
+    "started": "",
+    "status": "unknown",
+    "summary": null,
+    "task": "",
+    "turns": 0
+  },
+  "running": false,
+  "tasks": [],
+  "timeline": []
+}

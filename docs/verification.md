@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1050 shell checks + 196 Rust tests + 402 MoonBit tests, all offline
+just check   # 1050 shell checks + 197 Rust tests + 403 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -46,6 +46,11 @@ sections below say what each suite covers, not how many lines it prints.
   when the pattern never appears. The human channel is covered here too: a command no longer
   sees `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
+- **The session reader parity corpus.** `tests/fixtures/sessions/` holds five session
+  directories (`basic`, `legacy`, `malformed`, `subagents`, `empty`) and one golden record per
+  case; `crates/session/tests/parity.rs` and `console/session/parity_test.mbt` both assert they
+  reproduce every golden, so the terminal's reader and the console's reader cannot drift apart
+  silently ([ADR 0023](adr/0023-two-readers-one-contract.md)).
 - **The harness set.** The host suite loads a second component
   (`LIMES_HARNESSES`), proves both loops run in one session with the same five imports,
   proves each child's prompt describes the loop it actually runs, that the task ledger records

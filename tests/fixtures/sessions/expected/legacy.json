@@ -1,0 +1,40 @@
+{
+  "id": "legacy",
+  "meta": {
+    "cached_tokens": 0,
+    "component_sha256": null,
+    "cost_usd": 0.0,
+    "finished": null,
+    "harness": null,
+    "in_tokens": 0,
+    "out_tokens": 0,
+    "session": "legacy",
+    "started": "epoch:1700000000",
+    "status": "done",
+    "summary": null,
+    "task": "old task",
+    "turns": 0
+  },
+  "running": false,
+  "tasks": [],
+  "timeline": [
+    {
+      "at": null,
+      "detail": "legacy prompt",
+      "kind": "system",
+      "seq": 0
+    },
+    {
+      "at": null,
+      "detail": "old task",
+      "kind": "tool",
+      "seq": 1
+    },
+    {
+      "at": null,
+      "detail": "{\"action\":\"done\",\"summary\":\"ok\"}",
+      "kind": "model",
+      "seq": 2
+    }
+  ]
+}

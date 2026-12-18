@@ -1,0 +1,3 @@
+{"id":1,"event":"start","kind":"agent","at":"agents/agent-2","harness":"plan"}
+{"id":2,"event":"start","kind":"agent","at":"agents/agent-10","harness":"code"}
+{"id":1,"event":"end","kind":"agent","at":"agents/agent-2","state":"done","exit":0,"output":"ok"}

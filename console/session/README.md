@@ -1,9 +1,11 @@
 # limes/console/session
 
-The MoonBit port of the Rust `limes-session` crate: the shared reader for a Limes session
-directory, used by the console API, the launcher, and the terminal commands `limes watch` /
-`limes say`. The Rust crate under `crates/session` remains the behaviour oracle until
-cutover; this package matches its observable semantics (see "Rust parity" below).
+The MoonBit reader for a Limes session directory: used by the console API, the launcher and
+the browser timeline. The Rust `limes-session` crate stays the terminal door's reader
+(`limes sessions` / `show` / `watch` / `say`); both are **display readers** of one record and
+are pinned to the same golden corpus (`tests/fixtures/sessions/`), so a change in one that the
+other does not share fails `just check` ([ADR 0023](../docs/adr/0023-two-readers-one-contract.md)).
+The "Rust parity" section below is the mapping of each function to its Rust counterpart.
 
 A session is a plain directory under `$LIMES_HOME/sessions/<id>`:
 

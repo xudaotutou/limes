@@ -1,0 +1,2 @@
+{"ts":1765000000,"shell":"echo start","exit":0,"duration_ms":1}
+{"ts":1765000030,"shell":"echo end","exit":0,"duration_ms":1}

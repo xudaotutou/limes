@@ -221,6 +221,11 @@ host.
 - Offline and deterministic: no model API, no network, no container. Scripted model via
   `LIMES_MOCK`; local mock servers (`tests/mock_llm.py`, `tests/mock_mcp.py`,
   `tests/mock_upstream.py`); fixtures built by `just kernel`.
+- **A session record has two readers** (Rust `crates/session` for the terminal, MoonBit
+  `console/session` for the console). `tests/fixtures/sessions/` is the shared corpus: one
+  session directory per semantic case plus a golden record, and both readers assert it, so a
+  drift fails `just check`. Regenerate goldens only after deciding which reader is right
+  ([ADR 0023](docs/adr/0023-two-readers-one-contract.md)).
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/`. The UI wire
   test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `just check`;
   `just smoke-model` is the only path that touches a real key — never make a test require one.

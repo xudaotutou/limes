@@ -1,0 +1,10 @@
+[
+  {"role": "system", "content": "you are an agent"},
+  {"role": "user", "content": "tidy the build"},
+  {"role": "assistant", "content": "{\"action\":\"exec\",\"shell\":\"make -j4\"}"},
+  {"role": "user", "content": "\n[exit 0]\nbuild ok"},
+  {"role": "assistant", "content": "{\"action\":\"done\",\"summary\":\"tidied\"}"},
+  {"role": "user", "content": "[human] please use make -j4"},
+  {"role": "user", "content": "[turn 1 | 5 msgs | 3s]"},
+  {"role": "critic", "content": "a role the reader does not know"}
+]

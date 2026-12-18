@@ -1,0 +1,123 @@
+{
+  "id": "basic",
+  "meta": {
+    "cached_tokens": 8,
+    "component_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "cost_usd": 0.5,
+    "finished": "epoch:1765000060",
+    "harness": "minimal",
+    "in_tokens": 120,
+    "out_tokens": 40,
+    "session": "basic",
+    "started": "epoch:1765000000",
+    "status": "done",
+    "summary": "tidy build finished",
+    "task": "tidy the build",
+    "turns": 2
+  },
+  "running": false,
+  "tasks": [
+    {
+      "at": "log/tasks/1.log",
+      "harness": null,
+      "id": 1,
+      "kind": "shell",
+      "output": "ok",
+      "state": "done"
+    },
+    {
+      "at": "agents/agent-2",
+      "harness": "plan",
+      "id": 2,
+      "kind": "agent",
+      "output": null,
+      "state": "cancelled"
+    }
+  ],
+  "timeline": [
+    {
+      "at": null,
+      "detail": "you are an agent",
+      "kind": "system",
+      "seq": 0
+    },
+    {
+      "at": null,
+      "detail": "tidy the build",
+      "kind": "tool",
+      "seq": 1
+    },
+    {
+      "at": null,
+      "detail": "{\"action\":\"exec\",\"shell\":\"make -j4\"}",
+      "kind": "model",
+      "seq": 2
+    },
+    {
+      "at": null,
+      "detail": "\n[exit 0]\nbuild ok",
+      "kind": "tool",
+      "seq": 3
+    },
+    {
+      "at": null,
+      "detail": "{\"action\":\"done\",\"summary\":\"tidied\"}",
+      "kind": "model",
+      "seq": 4
+    },
+    {
+      "at": null,
+      "detail": "please use make -j4",
+      "kind": "human",
+      "seq": 5
+    },
+    {
+      "at": null,
+      "detail": "[turn 1 | 5 msgs | 3s]",
+      "kind": "status",
+      "seq": 6
+    },
+    {
+      "at": null,
+      "detail": "a role the reader does not know",
+      "kind": "unknown",
+      "seq": 7
+    },
+    {
+      "at": "epoch:1765000001",
+      "detail": "$ make -j4 → exit 0, 1200 ms",
+      "kind": "tool",
+      "seq": 8
+    },
+    {
+      "at": "epoch:1765000002",
+      "detail": "$ make test → started in the background, stopped early",
+      "kind": "tool",
+      "seq": 9
+    },
+    {
+      "at": null,
+      "detail": "shell task 1 started",
+      "kind": "task",
+      "seq": 10
+    },
+    {
+      "at": null,
+      "detail": "shell task 1 done (exit 0)",
+      "kind": "done",
+      "seq": 11
+    },
+    {
+      "at": null,
+      "detail": "agent task 2 started",
+      "kind": "task",
+      "seq": 12
+    },
+    {
+      "at": null,
+      "detail": "agent task 2 cancelled",
+      "kind": "done",
+      "seq": 13
+    }
+  ]
+}

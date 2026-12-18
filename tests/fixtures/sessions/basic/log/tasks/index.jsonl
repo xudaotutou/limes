@@ -1,0 +1,4 @@
+{"id":1,"event":"start","kind":"shell","at":"log/tasks/1.log"}
+{"id":1,"event":"end","kind":"shell","at":"log/tasks/1.log","state":"done","exit":0,"output":"ok"}
+{"id":2,"event":"start","kind":"agent","at":"agents/agent-2","harness":"plan"}
+{"id":2,"event":"end","kind":"agent","at":"agents/agent-2","state":"cancelled"}

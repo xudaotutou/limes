@@ -1,0 +1,4 @@
+[
+  {"role": "system", "content": "you are an agent"},
+  {"role": "user", "content": "fan out and wait"}
+]

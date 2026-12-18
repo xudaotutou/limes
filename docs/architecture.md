@@ -283,10 +283,12 @@ owns it at a time (`flock`). Two readers *display* it: Rust `limes-session` serv
 terminal door and `limes watch`; MoonBit `console/session` serves the console API and browser
 timeline. Both parse the same small layout, so a change to the displayed format is a change
 in two readers plus the host's writer-side parser (`crates/host/src/sessions.rs`), which
-takes the lock and writes `meta.json`. They must be kept in step — a known cost of the split,
-and the golden black-box harness and shared fixtures are the conformance gate — rather than a
-fiction of a single parser. [ADR 0010](adr/0010-moonbit-console.md) records the split;
-unifying the readers is future work. A session the console starts is still that directory
+takes the lock and writes `meta.json`. They are kept in step by one shared corpus: `tests/fixtures/sessions/` holds one session
+directory per semantic case and one golden record per case, and both readers assert they
+reproduce every golden (`crates/session/tests/parity.rs`, `console/session/parity_test.mbt`),
+so a drift is a test failure in `just check`, not a reviewer's memory. [ADR 0010](adr/0010-moonbit-console.md)
+records the split; [ADR 0023](adr/0023-two-readers-one-contract.md) records the decision to
+keep two display readers on one contract instead of bridging them. A session the console starts is still that directory
 plus a launch record carrying the operator label (`owner`; null for sessions started outside
 this console) — the launcher does not invent a second kind of session. The model's memory is
 one level down, in `memory/transcript.json`, so a deployment can mount that directory into

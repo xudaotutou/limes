@@ -1,0 +1,5 @@
+[
+  {"role": "system", "content": "legacy prompt"},
+  {"role": "user", "content": "old task"},
+  {"role": "assistant", "content": "{\"action\":\"done\",\"summary\":\"ok\"}"}
+]

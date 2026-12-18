@@ -1,0 +1,15 @@
+{
+  "session": "basic",
+  "task": "tidy the build",
+  "turns": 2,
+  "in_tokens": 120,
+  "out_tokens": 40,
+  "cached_tokens": 8,
+  "cost_usd": 0.5,
+  "status": "done",
+  "started": "epoch:1765000000",
+  "finished": "epoch:1765000060",
+  "summary": "tidy build finished",
+  "harness": "minimal",
+  "component_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
