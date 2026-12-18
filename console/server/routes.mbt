@@ -6,7 +6,7 @@
 /// itself, in raw (still percent-encoded) form, and only percent-decodes route parameters
 /// afterwards. The rules mirror axum 0.8:
 ///
-/// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, and the three
+/// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, and the three
 ///   `/sessions/{id}/{events,messages,stop}` routes match exactly;
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
 /// - a session id segment may be empty only on the suffixed routes
@@ -21,6 +21,7 @@ priv enum RouteKind {
   SessionStop
   Retention
   RetentionPrune
+  Tools
   Echo
   Static
 }
@@ -54,6 +55,9 @@ fn match_route(raw_path : String) -> RouteMatch {
   }
   if raw_path == "/api/retention/prune" {
     return { kind: RetentionPrune, raw_id: "", raw_tail: "", allow: "POST", }
+  }
+  if raw_path == "/api/tools" {
+    return { kind: Tools, raw_id: "", raw_tail: "", allow: "GET,HEAD", }
   }
   if raw_path.has_prefix("/api/sessions/") {
     let rest = raw_path[14:].to_owned()

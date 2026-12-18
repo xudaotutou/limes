@@ -588,7 +588,9 @@ evaluated in [ADR 0014](adr/0014-tools-capability.md): adding it changes the fiv
 contract, so it needs its own ADR, import-audit update and separated-sandbox evidence.
 Tool artifacts, the optional builder (`limes-forge`), the minimal runner
 (`limes-toolhost`) and the default tool-first capability profile are recorded in
-[ADR 0017](adr/0017-tool-artifacts-and-toolhost.md).
+[ADR 0017](adr/0017-tool-artifacts-and-toolhost.md). The console records the optional
+artifact metadata on each MCP server entry and serves it read-only, secret-free, at
+`GET /api/tools` ([docs/mcp.md](mcp.md)).
 
 ## What the toolchain actually allows
 

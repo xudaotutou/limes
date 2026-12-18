@@ -150,3 +150,21 @@ auto-chain, auto-publish or add an approval step.
 - Per-command approval inside the loop.
 - A scheduler or durable workflow engine.
 - Replacing the existing shell profile for programming tasks.
+
+## Update (2026-12-18): artifact metadata lives on the MCP server entry
+
+§4's "console records artifact metadata" is now implemented in the console without a
+second registry: the metadata is operator-supplied from the artifact's
+`tool.manifest.json` and attached as an optional `artifact` object on an MCP server entry
+in the same registry. Its fields mirror the manifest identity — name, version,
+description, runtime, `inputSchema`, permissions, `sourceSha256`, `wasmSha256` and
+`visibility` — and the existing `sessions` map remains the per-session tool allowlist. A
+malformed `artifact` fails the registry load like any other malformed entry; a server
+without one stays a plain MCP server.
+
+`visibility: "shared"` keeps the default rule that no `sessions` entry means every
+session, while `visibility: "session"` makes an entry required (no entry means nobody).
+The effective artifact list and allowlist are served read-only at `GET /api/tools` behind
+the operator bearer token; the response never contains credentials, server URLs or secret
+paths. The console still does not execute tools or spawn `limes-toolhost`: that remains
+operator-managed per [ADR 0018](0018-toolhost-lifecycle.md).

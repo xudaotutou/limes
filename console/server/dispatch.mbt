@@ -150,6 +150,7 @@ async fn dispatch(
         SessionStop => handle_stop(state, who, decoded_id)
         Retention => handle_retention(state)
         RetentionPrune => handle_retention_prune(state)
+        Tools => handle_tools(state)
         _ => Ok(reply(404, error_json("no such endpoint")))
       }
       match outcome {

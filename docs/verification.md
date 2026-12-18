@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1050 shell checks + 197 Rust tests + 403 MoonBit tests, all offline
+just check   # 1061 shell checks + 197 Rust tests + 414 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -135,7 +135,13 @@ sections below say what each suite covers, not how many lines it prints.
   runaway tool is killed, output over 1 MiB fails closed, and a caller's
   `LIMES_API_KEY` never reaches the child environment. A final bridge check runs
   `limes-mcp -> gateway -> toolhost` with the gateway's environment fallback and
-  proves a wrong session token is rejected.
+  proves a wrong session token is rejected. The console section also registers
+  the built artifact's metadata on its MCP registry entry and checks
+  `GET /api/tools` returns it (name, version, both digests, owning server and the
+  session allowlist) behind the operator token, with no URL, credential or
+  secret path in the body, 401 without the token and 405 with `Allow: GET,HEAD`
+  for POST; the console's unit tests cover the registry validation matrix and the
+  `visibility: "session"` rule, which flows through lease and policy.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that

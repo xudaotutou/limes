@@ -213,6 +213,18 @@ pub fn validate_user_name(String, String) -> Result[Unit, String]
 // Errors
 
 // Types and methods
+pub(all) struct ArtifactMeta {
+  name : String
+  version : String
+  description : String
+  runtime : String
+  input_schema : @json.Json
+  permissions : @json.Json
+  source_sha256 : String
+  wasm_sha256 : String
+  visibility : String
+}
+
 pub(all) struct AuthSettings {
   mut token : String
   mut token_user : String
@@ -334,6 +346,7 @@ pub(all) struct McpControl {
   secrets_dir : String
   sessions : Map[String, Array[String]]
 }
+pub fn McpControl::artifacts(Self) -> Array[(String, ArtifactMeta)]
 pub fn McpControl::catalog_json(Self, String) -> @json.Json
 pub fn McpControl::disabled() -> Self
 pub fn McpControl::lease(Self, String, String) -> Result[McpLease, String]
@@ -341,6 +354,7 @@ pub fn McpControl::load(String, String) -> Result[Self, String]
 pub fn McpControl::policy_json(Self, String) -> @json.Json
 pub fn McpControl::server(Self, String) -> McpServer?
 pub fn McpControl::session_allows(Self, String, String) -> Bool
+pub fn McpControl::tools_json(Self) -> @json.Json
 pub fn McpControl::write_catalog(Self, String) -> Result[Unit, String]
 
 pub(all) struct McpLease {
@@ -356,6 +370,7 @@ pub(all) struct McpServer {
   auth_header : String
   credential : String
   tools : Array[McpTool]
+  artifact : ArtifactMeta?
 }
 
 pub(all) struct McpTool {

@@ -21,6 +21,9 @@ pub(all) struct McpServer {
   auth_header : String
   credential : String
   tools : Array[McpTool]
+  /// Optional tool-artifact metadata (ADR 0017 §4). Absent means a legacy MCP server: it
+  /// keeps the old allowlist behaviour and is not listed by `GET /api/tools`.
+  artifact : ArtifactMeta?
 }
 
 ///|
@@ -110,7 +113,15 @@ fn mcp_parse_server(value : @json.Json) -> Result[McpServer, String] {
       None => ()
     }
   }
-  Ok(McpServer::{ name, url, auth_header, credential, tools, })
+  let artifact = match obj.get("artifact") {
+    Some(value) =>
+      match mcp_parse_artifact(name, value) {
+        Ok(artifact) => Some(artifact)
+        Err(error) => return Err(error)
+      }
+    None => None
+  }
+  Ok(McpServer::{ name, url, auth_header, credential, tools, artifact, })
 }
 
 ///|
@@ -166,9 +177,23 @@ pub fn McpControl::load(
     None => return Err("MCP registry \{config_file} must be a JSON object")
   }
   let servers : Array[McpServer] = []
+  let artifact_names : Map[String, String] = Map([])
   for value in mcp_json_array(obj, "servers") {
     match mcp_parse_server(value) {
-      Ok(server) => servers.push(server)
+      Ok(server) => {
+        match server.artifact {
+          Some(artifact) =>
+            match artifact_names.get(artifact.name) {
+              Some(previous) =>
+                return Err(
+                  "duplicate artifact name '\{artifact.name}' in MCP registry (servers '\{previous}' and '\{server.name}')",
+                )
+              None => artifact_names[artifact.name] = server.name
+            }
+          None => ()
+        }
+        servers.push(server)
+      }
       Err(error) => return Err(error)
     }
   }
@@ -186,8 +211,11 @@ pub fn McpControl::server(self : McpControl, name : String) -> McpServer? {
 }
 
 ///|
-/// Whether this session may use the named server. No session entry means the single
-/// operator's default: every configured server. An explicit empty array means none.
+/// Whether this session may use the named server. An explicit session entry decides by
+/// membership alone (an empty array means none). With no entry for the session, a legacy
+/// server (no artifact) and a `visibility: "shared"` artifact are allowed, while a
+/// `visibility: "session"` artifact is denied. The same rule reaches `lease`, `policy_json`,
+/// `catalog_json` and `/internal/mcp/policy` because they all call this.
 pub fn McpControl::session_allows(
   self : McpControl,
   session_id : String,
@@ -203,7 +231,15 @@ pub fn McpControl::session_allows(
       }
       allowed
     }
-    None => self.server(server) is Some(_)
+    None =>
+      match self.server(server) {
+        Some(found) =>
+          match found.artifact {
+            Some(artifact) => artifact.visibility == "shared"
+            None => true
+          }
+        None => false
+      }
   }
 }
 

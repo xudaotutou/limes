@@ -112,7 +112,8 @@ gateway design exists to prevent.
 A local artifact server is optional and sits behind the same gateway. One
 `limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT` process serves one or
 more artifacts at `/mcp`; register that URL as one MCP server in the operator
-registry. The simple deployment starts with one artifact per process. The existing `sessions` map is then the per-session tool allowlist. The
+registry. The simple deployment starts with one artifact per process. The existing `sessions` map is then the per-session tool allowlist; the
+entry may also carry the optional `artifact` metadata described below. The
 artifact's manifest permissions are translated to a deny-by-default moonrun policy
 inside the toolhost; the gateway still owns credentials and the toolhost holds none.
 
@@ -129,6 +130,74 @@ chunked request bodies (the MoonBit gateway uses chunked encoding). This is the
 `work.execute` as the model's only entry primitive.
 
 To build and register a tool, follow [the create-tool skill](../skills/create-tool/SKILL.md).
+
+## Artifact metadata and `GET /api/tools`
+
+The registry entry for a local Wasm tool may carry an optional `artifact` object, so the
+console records the metadata ADR 0017 §4 asks for in the same registry as the MCP server
+(no second registry). The operator copies the values from the artifact's
+`dist/tool.manifest.json`:
+
+```json
+{
+  "name": "limes_tools",
+  "url": "http://127.0.0.1:PORT/mcp",
+  "auth_header": "",
+  "tools": [{"name": "hello_tool", "description": "hello", "inputSchema": {"type": "object"}}],
+  "artifact": {
+    "name": "hello_tool",
+    "version": "0.1.0",
+    "description": "A tiny tool artifact used by the offline tests",
+    "runtime": "moonrun-v1",
+    "inputSchema": {"type": "object", "properties": {}},
+    "permissions": {"fs": {"read": [], "write": []}},
+    "sourceSha256": "<64 lowercase hex>",
+    "wasmSha256": "<64 lowercase hex>",
+    "visibility": "shared"
+  }
+}
+```
+
+Required fields are `name`, `version`, `description`, `runtime`, `sourceSha256` and
+`wasmSha256`; `inputSchema` defaults to `{}`, `permissions` to `{}` and `visibility` to
+`"shared"`. When present, `artifact` must be a JSON object with the manifest's identity:
+`runtime` is exactly `moonrun-v1`, both digests are exactly 64 lowercase hex characters,
+`name` starts with a lowercase ASCII letter and continues with lowercase ASCII letters,
+digits, `_`, `-` or `.` (at most 64 characters), `version` is non-empty, `description` is
+a string (it may be empty), `visibility` is exactly `shared` or `session`, and the
+artifact `name` is unique across the registry. Any violation fails the whole registry
+load — the console logs a warning and disables MCP control, as for any malformed entry —
+and unknown extra fields are ignored. A server without `artifact` is a legacy MCP server:
+unchanged behaviour, not listed by `GET /api/tools`, still governed by `sessions`.
+
+Visibility is enforced by the same allowlist check that feeds `lease`, the policy/catalog
+JSON and `/internal/mcp/policy`:
+
+- `shared` (or no `artifact`): no `sessions` entry means every session may use the
+  server; an explicit entry limits it to the listed sessions.
+- `session`: an entry is required; no entry means no session may use it, and an explicit
+  entry lists the allowed sessions.
+
+`GET /api/tools` (and `HEAD`; `POST`/`DELETE` are 405 with `Allow: GET,HEAD`) requires the
+operator bearer token and is read-only. It lists servers with an `artifact` in registry
+order; a disabled control or no artifacts returns `{"tools":[]}`.
+
+```json
+{"tools": [
+  {"name": "hello_tool", "version": "0.1.0",
+   "description": "A tiny tool artifact used by the offline tests",
+   "runtime": "moonrun-v1", "inputSchema": {"type": "object", "properties": {}},
+   "permissions": {"fs": {"read": [], "write": []}},
+   "sourceSha256": "…", "wasmSha256": "…", "visibility": "shared",
+   "server": "limes_tools", "allowedSessions": null}
+]}
+```
+
+`server` is the registry entry's name. `allowedSessions` is the explicit `sessions` array
+when the server has one, `null` when visibility is `shared` and there is no entry, and
+`[]` when visibility is `session` and there is no entry. The response never includes the
+server `url`, `auth_header`, `credential`, the secrets directory, file paths or the
+console token.
 
 ## The gateway route
 

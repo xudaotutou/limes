@@ -281,17 +281,58 @@ if [ -x "$CONSOLE" ] && [ -x "$GATEWAY" ] && [ -x "$MCP" ]; then
   C_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   C_GW=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   C_TH=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-  mkdir -p "$TMP/console-home"
+  mkdir -p "$TMP/console-home" "$TMP/console-secrets"
+  printf 'sentinel-mcp-credential\n' > "$TMP/console-secrets/limes_tools_token"
   "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$C_TH" >"$TMP/console-th.out" 2>"$TMP/console-th.err" &
   CONSOLE_TH_PID=$!
-  cat > "$TMP/console-mcp.json" <<JSON
-{"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$C_TH/mcp","auth_header":"","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}],"sessions":{"session-a":["limes_tools"]}}
-JSON
+  # The registry's artifact metadata comes from the built manifest, so the API is
+  # checked against the same digest the toolhost verifies (ADR 0017 §4).
+  python3 - "$TMP/tool-hello/dist/tool.manifest.json" "$C_TH" > "$TMP/console-mcp.json" <<'PY'
+import json
+import sys
+
+manifest_path, toolhost_port = sys.argv[1], sys.argv[2]
+with open(manifest_path, encoding="utf-8") as handle:
+    manifest = json.load(handle)
+artifact = {
+    "name": manifest["name"],
+    "version": manifest["version"],
+    "description": manifest["description"],
+    "runtime": manifest["runtime"],
+    "inputSchema": manifest.get("inputSchema", {}),
+    "permissions": manifest.get("permissions", {}),
+    "sourceSha256": manifest["sourceSha256"],
+    "wasmSha256": manifest["wasmSha256"],
+    "visibility": "shared",
+}
+registry = {
+    "servers": [
+        {
+            "name": "limes_tools",
+            "url": "http://127.0.0.1:%s/mcp" % toolhost_port,
+            "auth_header": "",
+            "credential": "limes_tools_token",
+            "tools": [
+                {
+                    "name": manifest["name"],
+                    "description": manifest["description"],
+                    "inputSchema": manifest.get("inputSchema", {}),
+                }
+            ],
+            "artifact": artifact,
+        }
+    ],
+    "sessions": {"session-a": ["limes_tools"]},
+}
+json.dump(registry, sys.stdout, indent=2)
+sys.stdout.write("\n")
+PY
   LIMES_HOME="$TMP/console-home" \
   LIMES_CONSOLE_TOKEN=operator-token \
   LIMES_CONSOLE_LISTEN="127.0.0.1:$C_PORT" \
   LIMES_LAUNCHER=none \
   LIMES_MCP_CONFIG_FILE="$TMP/console-mcp.json" \
+  LIMES_MCP_SECRETS_DIR="$TMP/console-secrets" \
   LIMES_MCP_INTERNAL_TOKEN=service-token \
   "$CONSOLE" serve >"$TMP/console.out" 2>"$TMP/console.err" &
   CONSOLE_PID=$!
@@ -310,6 +351,12 @@ JSON
     if curl -fsS "http://127.0.0.1:$C_GW/" >/dev/null 2>&1; then break; fi
     i=$((i + 1)); sleep 0.1
   done
+  CONSOLE_API="http://127.0.0.1:$C_PORT"
+  i=0
+  while [ $i -lt 50 ]; do
+    if curl -fsS "$CONSOLE_API/api/health" >/dev/null 2>&1; then break; fi
+    i=$((i + 1)); sleep 0.1
+  done
   cat > "$TMP/console-catalog.json" <<JSON
 {"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$C_GW/mcp/limes_tools","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}]}
 JSON
@@ -321,6 +368,42 @@ JSON
     *'"hello from toolhost"'*) ok "console MCP lease -> gateway -> toolhost works" ;;
     *) bad "console lease bridge failed: $(cat "$TMP/console-call.err")" ;;
   esac
+  # 10a. Tool artifact metadata API: GET /api/tools is the registry's artifact view
+  # (ADR 0017 §4), read-only and secret-free.
+  TOOLS_BODY="$TMP/tools.json"
+  TOOLS_CODE=$(curl -sS -o "$TOOLS_BODY" -D "$TMP/tools.headers" -w '%{http_code}' \
+    -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools" || true)
+  check "GET /api/tools returns 200 with the operator token" "200" "$TOOLS_CODE"
+  tools_name=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(t[0].get("name",""))' "$TOOLS_BODY" 2>/dev/null || true)
+  check "GET /api/tools lists hello_tool" "hello_tool" "$tools_name"
+  manifest_wasm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["wasmSha256"])' "$TMP/tool-hello/dist/tool.manifest.json")
+  tools_wasm=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(t[0].get("wasmSha256",""))' "$TOOLS_BODY" 2>/dev/null || true)
+  check "GET /api/tools carries the manifest wasmSha256" "$manifest_wasm" "$tools_wasm"
+  tools_server=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(t[0].get("server",""))' "$TOOLS_BODY" 2>/dev/null || true)
+  check "GET /api/tools names the owning registry server" "limes_tools" "$tools_server"
+  tools_sessions=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(json.dumps(t[0].get("allowedSessions")))' "$TOOLS_BODY" 2>/dev/null || true)
+  check "GET /api/tools reports the session allowlist" '["session-a"]' "$tools_sessions"
+  case "$(cat "$TOOLS_BODY")" in
+    *auth_header*|*credential*|*secrets_dir*|*"$TMP/console-secrets"*|*limes_tools_token*|*sentinel-mcp-credential*)
+      bad "GET /api/tools leaked registry credentials or a secret path" ;;
+    *) ok "GET /api/tools omits auth_header, credential and secret paths" ;;
+  esac
+  case "$(cat "$TOOLS_BODY")" in
+    *'"url"'*|*"127.0.0.1:$C_TH"*|*"http://127.0.0.1"*)
+      bad "GET /api/tools leaked the MCP server URL" ;;
+    *) ok "GET /api/tools omits the MCP server URL and toolhost address" ;;
+  esac
+  tools_unauth=$(curl -sS -o /dev/null -w '%{http_code}' "$CONSOLE_API/api/tools" || true)
+  check "GET /api/tools without a token is 401" "401" "$tools_unauth"
+  tools_missing=$(curl -sS -o /dev/null -w '%{http_code}' \
+    -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools/nope" || true)
+  check "GET /api/tools/nope is 404" "404" "$tools_missing"
+  tools_post=$(curl -sS -o /dev/null -D "$TMP/tools-post.headers" -w '%{http_code}' \
+    -X POST -H 'Authorization: Bearer operator-token' \
+    -H 'content-type: application/json' --data '{}' "$CONSOLE_API/api/tools" || true)
+  check "POST /api/tools is 405" "405" "$tools_post"
+  tools_allow=$(tr -d '\r' < "$TMP/tools-post.headers" | awk -F': ' 'tolower($1) == "allow" { print $2; exit }')
+  check "POST /api/tools advertises Allow: GET,HEAD" "GET,HEAD" "$tools_allow"
   kill "$CONSOLE_TH_PID" "$CONSOLE_PID" "$CONSOLE_GW_PID" 2>/dev/null || true
   wait "$CONSOLE_TH_PID" "$CONSOLE_PID" "$CONSOLE_GW_PID" 2>/dev/null || true
   trap 'rm -rf "$TMP"' EXIT

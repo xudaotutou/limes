@@ -1,7 +1,8 @@
 ///|
-/// The console's /api handlers: sessions list/detail/events/messages/stop/create/delete
-/// and the retention endpoints. Each returns an ApiReply or a JSON ApiError; the dispatcher
-/// in dispatch.mbt renders it. Behaviour and messages follow crates/console/src/api.rs.
+/// The console's /api handlers: sessions list/detail/events/messages/stop/create/delete,
+/// the retention endpoints and the read-only tool-artifact metadata. Each returns an ApiReply
+/// or a JSON ApiError; the dispatcher in dispatch.mbt renders it. Behaviour and messages
+/// follow crates/console/src/api.rs.
 
 ///|
 fn extract_text_payload(
@@ -857,6 +858,15 @@ async fn handle_stop(
     Ok(_) => ()
   }
   Ok(reply(200, Json::object({ "ok": Json::boolean(true) })))
+}
+
+///|
+/// `GET /api/tools` — the read-only tool-artifact metadata the operator registry declares:
+/// name, version, description, runtime, schemas, digests, visibility and per-session
+/// allowlist. Never a server URL, credential or secret path; the console does not execute or
+/// spawn a tool. Auth, 404 and 405 come from the generic dispatch.
+fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
+  Ok(reply(200, state.mcp.tools_json()))
 }
 
 ///|

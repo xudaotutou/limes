@@ -113,7 +113,8 @@ command contract is the help text in `console/src/cli.mbt`.
 
 - HTTP routes, JSON field names, error shapes, status codes; `/api/health` and the static page
   shell are public; every other `/api/*` path authenticates before 404; static paths cannot
-  escape `LIMES_UI_DIST`.
+  escape `LIMES_UI_DIST`. The API surface is `/api/health` (public), `/api/sessions*`,
+  `/api/retention*` and `GET /api/tools` (also `HEAD`; operator bearer token required).
 - `LIMES_*` variables, defaults and error text; the single shared bearer token
   (`LIMES_CONSOLE_TOKEN`) and operator label (`LIMES_CONSOLE_TOKEN_USER`, default
   `operator`); quotas, retention, audit and launcher variables; removed
@@ -134,6 +135,20 @@ command contract is the help text in `console/src/cli.mbt`.
   (`console/core/provider.mbt`) and its internal lease handler; only launcher/setup spawn a
   process; writes are allow-listed per module; MoonBack is imported only by
   `console/server`.
+
+### Tool artifact metadata
+
+An MCP server entry in the operator registry may carry an optional `artifact` object,
+operator-supplied from the artifact's `tool.manifest.json`. The console records that
+metadata (name, version, description, runtime, `inputSchema`, permissions, `sourceSha256`,
+`wasmSha256`, `visibility`) in the same registry as the server — no second registry — and
+serves it read-only at `GET /api/tools`, which reports each artifact's `server` and
+effective `allowedSessions`. `visibility: "shared"` keeps the rule that no `sessions` entry
+means every session; `visibility: "session"` requires an entry, so no entry means nobody.
+The response is secret-free: it never includes server URLs, auth headers, credentials,
+secret directories, file paths or the console token. The console records metadata only; it
+does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#artifact-metadata-and-get-apitools),
+[ADR 0017](../docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](../docs/adr/0018-toolhost-lifecycle.md)).
 
 ## Decisions
 
