@@ -304,7 +304,7 @@ kubectl kustomize k8s/overlays/magpie-external   >/dev/null
 kustomize build --load-restrictor=LoadRestrictionsRootOnly k8s/overlays/magpie-in-cluster >/dev/null
 ```
 
-`sh tests/deploy_tests.sh` keeps this tree wired to the manifests offline (images, endpoint
+`just deploy-test` keeps this tree wired to the manifests offline (images, endpoint
 env, base references, the storage PV/PVC names and console env/mounts, single-node caveats,
 no Secret objects), and renders both overlays with `kubectl kustomize` or `kustomize build`
 when one is installed to assert the PV/PVC objects and the merged console Deployment (all

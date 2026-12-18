@@ -255,7 +255,7 @@ check: kernel gateway audit mcp
     @sh tests/skills_tests.sh
     @sh tests/gateway_tests.sh
     @sh gateway/tests/tls_smoke.sh {{GATEWAY}}
-    @sh tests/deploy_tests.sh
+    @just deploy-test
     @sh tests/local_sandbox_tests.sh
     @sh tests/hygiene_tests.sh
     # The host's own unit tests (exec record, workspace, sessions). They were reachable only
@@ -568,3 +568,15 @@ edge:
 
 edge-test: edge
     @sh tests/edge_tests.sh
+
+# check the deploy manifests against this tree (offline; renders the overlays when kustomize is on PATH)
+deploy-test:
+    @sh tests/deploy_tests.sh
+
+# report the secrets a sandbox would be able to read in a workspace (exit 1 when it finds any)
+workspace-scan dir:
+    @sh scripts/workspace-scan.sh "{{dir}}"
+
+# target-machine OpenSandbox PoC: lifecycle, volume, execd, file round-trip; needs a container runtime, never in `just check`
+opensandbox-poc:
+    @sh scripts/opensandbox-poc.sh

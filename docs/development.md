@@ -8,6 +8,13 @@ Keep the loop local and cheap; CI is a gate, not a build farm. The console is a 
 a Cargo LTO relink. The earlier Rust console served as the behaviour oracle during the port;
 it has been removed and is no longer part of the tree or the build.
 
+Every entry point here is a `just` recipe
+([ADR 0022](adr/0022-moonbit-first-language-policy.md) §4): run `just <recipe>`, never
+`sh path/to/script.sh`. The justfile owns the shell, the PATH and the quoting; `scripts/` and
+`tests/` are what a recipe calls, and `just --list` is the surface. The one remaining
+requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate that runs
+*inside* an image has no `just` and calls its script directly, which the doc for that gate says.
+
 ```bash
 just check        # build the components + every offline check (~1 min, no key, no network)
 just kernel       # MoonBit -> core wasm -> the harness components + the kernel fixture
@@ -57,6 +64,26 @@ components (and the core wasm they are made from), `build/fixtures/` holds the p
 component, `build/gateway/` holds both native gateway artifacts (host glibc and musl), `build/ui/` holds the console's
 static UI bundle and `build/console/limes-console` is the MoonBit console binary. That is
 separate from Cargo's root `target/` and from moon's `_build/`, which are toolchain output.
+
+## Language policy
+
+**MoonBit is the default for a new process, library, adapter or component.** Rust needs one of
+the four exceptions in [ADR 0022](adr/0022-moonbit-first-language-policy.md) — the agent host
+(wasmtime plus the OS layer), a deliberately independent second implementation
+(`limes-audit`), an existing sandbox CLI (`limes-mcp`), or the digest-verifying tool runner
+(`limes-toolhost`) — and the commit says which one. Existing Rust is not ported for its own
+sake: a crate moves when it is being reworked for another reason.
+
+The reason is the feedback loop and the disk, not a claim that Rust is slow in general. Measured
+on one Linux AMD64 machine on 2026-12-18: a one-file `crates/host` change costs a **5m12s**
+release relink (LTO over wasmtime) and the root `target/` stands at **11 GB**; a one-file
+MoonBit change costs **2m41s** for the native console or **1m42s** for the seven kernel
+components, and `_build/` stands at **816 MB**. Since `just check` needs `target/release/limes`
+before any suite runs, the host relink is the common path. New work in MoonBit keeps that
+number from growing; it does not shrink the host.
+
+`just host` and the Rust test targets stay in the loop unchanged — the policy is about what a
+new component is written in, not about removing the host.
 
 ## MoonBit modules and tests
 

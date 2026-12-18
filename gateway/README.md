@@ -90,7 +90,8 @@ HTTP and never opens a TLS connection. Do not use it for the gateway.
   on mismatched libc. `just check` and `just gateway-test` run it against the host artifact;
   `just gateway-tls-test` runs it alone.
 - To check the image artifact, run `sh gateway/tests/tls_smoke.sh` inside the Alpine image
-  (mount the repo and the musl binary; the image needs `python3`, `openssl` and `curl`).
+  (mount the repo and the musl binary; the image needs `python3`, `openssl` and `curl`). The
+  image has no `just`, which is why this one call is not a recipe.
 
 ## If you only have a binary built elsewhere
 

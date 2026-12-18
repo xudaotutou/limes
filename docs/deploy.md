@@ -284,7 +284,8 @@ Docker, Podman, K3s and a real OpenSandbox server have not been run for this pro
 the following are written down rather than measured (the separate local Kiri 0.3.3 console
 smoke is recorded in [verification](verification.md)):
 
-- run [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh) in both volume modes
+- run `just opensandbox-poc` (the script behind it is
+  [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh)) in both volume modes
   (`OSB_VOLUME=pvc` and `OSB_VOLUME=host`) on Docker, rootless podman and Kiri; it asserts
   lifecycle, a mounted-volume write/read, execd SSE, the file round-trip, delete, and that the
   named volume outlives the sandbox, then prints the image digests to pin;
@@ -311,7 +312,7 @@ The workspace is bind-mounted, so every file in it is readable by every command 
 runs. `deploy/container/run.sh` scans it first with `scripts/workspace-scan.sh`:
 
 ```bash
-scripts/workspace-scan.sh /srv/project     # exit 1 if it finds something
+just workspace-scan /srv/project     # exit 1 if it finds something
 STRICT=1 WORKDIR=/srv/project ./deploy/container/run.sh "..."   # refuse to start instead
 ```
 
