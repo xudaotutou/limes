@@ -4,11 +4,12 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1061 shell checks + 197 Rust tests + 414 MoonBit tests, all offline
+just check   # 1061 shell checks + 197 Rust tests + 419 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
+just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 39-case golden contract suite (CI and release)
@@ -233,9 +234,13 @@ sections below say what each suite covers, not how many lines it prints.
   unless `--strict-runtime-protocol`; Unix-only cases skip on non-POSIX (the harness itself
   has only been exercised on Linux). See
   [console/tests/README.md](../console/tests/README.md).
-- **The UI wire test** (`node ui/test/wire.test.mjs`, jsdom): the token form, the
-  `Authorization` header, `sessionStorage` instead of the URL, the incremental `?since=`
-  poll, and a 401 returning to the token form.
+- **The UI wire test** (`just ui-test`: `just ui` then `node ui/test/wire.test.mjs`, jsdom): the
+  token form, the `Authorization` header, `sessionStorage` instead of the URL, the incremental
+  `?since=` poll, a 401 returning to the token form, and the read-only **Tool artifacts**
+  panel — the toggle, one authenticated `GET /api/tools`, the artifact cards (name, version,
+  visibility, digests, requested permissions, allowlist, input schema), refresh, the empty,
+  `500`, `404` and `401` states, no URL/credential text in the rendered panel, no refetch when
+  the view is reopened, and selecting a session closing it.
 - Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
@@ -254,9 +259,9 @@ breaks one fails the loop. The console's source gate
 (`scripts/check-console-security.sh`) is inside `just check`. Two gates are deliberately
 outside it: the console's loopback smoke and black-box contract harness
 (`just moon-console-smoke`, `just moon-console-golden` / `console/tests/run.sh`), which CI
-and release run as separate steps, and the browser wire test (`node ui/test/wire.test.mjs`),
-which needs node/jsdom, so CI runs `just ui-check` and `just ui` then the wire test; the
-MoonBit UI tests run in `just moon-test`.
+and release run as separate steps, and the browser wire test (`just ui-test`), which needs
+node/jsdom, so CI runs `just ui-check` and `just ui` then `just ui-test`; the MoonBit UI tests
+run in `just moon-test`.
 
 The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.

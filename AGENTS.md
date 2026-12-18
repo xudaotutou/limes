@@ -111,7 +111,7 @@ the container entrypoint are the only places that invoke a script directly.
 | `just moon-console-golden` | the 39-case black-box contract harness in candidate-only golden mode against `console/tests/golden/` (CI and release run it; not in `just check`) | moon, a C toolchain, python3 ≥ 3.10 |
 | `just session-test`, `just mcp-test`, `just audit-test` | one Rust crate's tests | cargo (+ moon for the gateway) |
 | `just forge` | `build/forge/limes-forge`, the tool artifact builder (MoonBit); `just tool-test` drives it | moon, a C toolchain |
-| `just ui` / `just ui-check` | builds / type-checks the browser bundle | moon (JS target) |
+| `just ui` / `just ui-check` / `just ui-test` | builds / type-checks the browser bundle, then runs its jsdom wire test | moon (JS target), node + jsdom |
 | `just gateway` | `build/gateway/limes-llm-gateway`, the dynamic-glibc gateway for the host and `just check` | moon (native) + host C toolchain (gcc/ar) |
 | `just gateway-musl` | `build/gateway/limes-llm-gateway-musl`, the dynamic-musl gateway the Alpine image copies; `just image` depends on it | moon (native) + a musl C toolchain (`musl-gcc` / `x86_64-linux-musl-gcc`) |
 | `just gateway-tls-test`, `gateway-test` | the offline HTTPS loopback smoke for the host gateway (`gateway/tests/tls_smoke.sh`); also run by `just check` | gateway binary, python3, openssl, curl |
@@ -227,7 +227,7 @@ host.
   drift fails `just check`. Regenerate goldens only after deciding which reader is right
   ([ADR 0023](docs/adr/0023-two-readers-one-contract.md)).
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/`. The UI wire
-  test (`node ui/test/wire.test.mjs`, node + jsdom) runs in CI, not `just check`;
+  test (`just ui-test`, node + jsdom) runs in CI, not `just check`;
   `just smoke-model` is the only path that touches a real key — never make a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
   `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The

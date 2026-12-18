@@ -16,6 +16,8 @@ type Subtask
 
 type TimelineEvent
 
+type ToolArtifact
+
 // Type aliases
 
 // Traits

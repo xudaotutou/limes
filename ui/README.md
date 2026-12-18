@@ -1,7 +1,8 @@
 # Limes console UI
 
 The browser front end of the console control plane: a session list (with start and stop
-session), a live timeline, a message box and a stop-command button, compiled from MoonBit with
+session), a live timeline, a message box and a stop-command button, a read-only Tool artifacts
+panel, compiled from MoonBit with
 [luna.mbt](https://github.com/mizchi/luna) to **one self-contained ES module**. No Node, no
 bundler, no npm in production; the console service serves two static files:
 
@@ -21,6 +22,7 @@ The page talks to the JSON API in [`crates/console/`](../crates/console/README.m
 | `DELETE /api/sessions/{id}` | the **Stop session** button (stop/remove a console-started session) |
 | `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into `human/inbox.jsonl`, read by the agent on its next turn) |
 | `POST /api/sessions/{id}/stop` | the **Stop command** button (soft stop of the running command) |
+| `GET /api/tools` | the read-only **Tool artifacts** view toggled from the sidebar: the console's registered tool artifact metadata (name, version, runtime, schemas, digests, visibility, MCP server, allowed sessions) |
 
 Every request carries `Authorization: Bearer <token>`. A `401` clears the token and returns
 to the token form with *"invalid or expired token"* instead of retrying or white-screening.
@@ -68,6 +70,20 @@ second click within 3 s sends the request (a repaint, not `window.confirm`).
   status (for example the `stopped` badge). Only when the refreshed list no longer contains it
   are the selection and polling cleared. The detail also knows the `backend` and
   `capabilities` the API sent, which is what gates the three actions.
+- **Tool artifacts.** The sidebar's **Tools** button (after the session list, before the token
+  link) swaps the right pane, keeping the session list and the connection/notice lines, for a
+  read-only view of `GET /api/tools`: one card per registered artifact in registry order, with
+  name, `v`-prefixed version, a `shared`/`session` visibility badge, the description when
+  present, the owning MCP server, shortened wasm/source digests (the full SHA-256 in each
+  span's title), requested permissions and the input schema as compact JSON in a collapsible
+  `<details>`. `allowedSessions: null` reads as *every session*, `[]` as *none*, and a list as
+  the joined session ids. Every field is rendered as a text node, never as HTML, and the API
+  carries no URLs or credentials. The fetch is lazy on first open and a loaded view does not
+  refetch when reopened; **Refresh** always asks again. An empty registry says so, a `404` is
+  shown as an older console that does not expose tool artifacts (and resets the button label
+  to `Tools`), any other failure shows the console's error sentence, and a `401` follows the
+  same token-form rule as every other request. Selecting a session closes the view; the
+  previous selection and any cached artifact list stay.
 
 ## Token bootstrap
 
@@ -132,7 +148,15 @@ scroll preservation, background list/facts refresh, capability-gated Send/Stop c
 session (including Kubernetes and CLI/foreign capabilities and explanations), the create flow
 (with and without `model`) and stop-session flow (confirmation, retained record row with
 `stopped` status, disappearance), the connection banner, vanished-session 404s, the status
-badge, and every refusal the API can return.
+badge, and every refusal the API can return. It also drives the Tool artifacts panel: the
+lazy first load and bearer header, the card DOM (fields, digests, permissions JSON, allowlist
+shapes, schema `<details>`), the no-URL/no-secret render, close/reopen without refetch,
+Refresh against the populated/empty/500/404/401 answers, reconnect reset, and selecting a
+session closing the view.
+
+The panel's pure helpers (`parse_tools`, `short_digest`, `allowlist_text`, `tools_label`) have
+whitebox tests in `src/tools_wbtest.mbt`; they run offline with the rest of the UI's MoonBit
+tests in `just moon-test` (and `moon test -p limes/ui/src`).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -182,14 +206,24 @@ dev container here lacks `libglib`/`nss`).
   machine in the rendering code. Both paths end in the global `fetch`, which is exactly what
   the test stubs.
 - **One root effect.** Rendering is a single effect over a few signals (`token`, `phase`,
-  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`, `connection`), so a shape change (a
-  new session appears, events are appended) needs no separate `render_to` container machinery.
+  `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`, `connection`,
+  `show_tools`, `tools`, `tools_loaded`, `tools_loading`, `tools_error`, `tools_unsupported`),
+  so a shape change (a new session appears, events are appended, the tools view opens) needs no
+  separate `render_to` container machinery.
   The panes are small enough that a re-render is cheaper than the plumbing. The focused element
   and the draft message survive a repaint (the input's value comes from a `Ref`, and focus is
   restored by id) so a poll does not interrupt typing. A repaint replaces the subtree, so the
   timeline is only carried to its newest event when it was already showing it (within
   `scroll_slack` = 40 px of the end, or on the first render): a person reading older turns keeps
-  their place while the poll appends rows below.
+  their place while the poll appends rows below. The sidebar, the detail pane and the Tool
+  artifacts view keep their own scroll positions the same way across repaints.
+- **Lazy tool metadata.** `connect()` never calls `/api/tools`; the first opening of the Tools
+  view does, and only `Refresh` asks again once the list is cached. `tools_loaded` (a 200 or a
+  404) is what stops a reopen from refetching, while a failed load leaves it as it was so the
+  next open retries. The response is read with the same hand-rolled JSON helpers as the session
+  rows (no serialization dependency); the `inputSchema`/`permissions` objects are kept as
+  `Json` and shown with `stringify()`, and the digests/allowlist are pure formatting helpers
+  (`short_digest`, `allowlist_text`, `tools_label`) covered by whitebox tests.
 - **Polling.** `since` is the absolute `seq` of the last event shown, so paging composes; a
   poll returns only new rows and an empty answer changes no signal, which means no repaint.
   A failed poll is retried on the next tick; a non-401 poll failure raises the separate

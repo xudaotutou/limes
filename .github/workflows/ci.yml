@@ -134,9 +134,9 @@ jobs:
       - name: The console UI's logic holds
         run: |
           npm install --prefix /tmp/domtest jsdom
-          # `just ui` (the previous step) writes build/ui; the wire test reads that
-          # directory directly — there is no second staging copy.
-          node ui/test/wire.test.mjs
+          # `just ui-test` builds build/ui — the same bundle the image copies — and runs the
+          # jsdom wire test against it; there is no second staging copy.
+          just ui-test
 
       - name: Audit the components' imports
         run: just check-imports

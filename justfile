@@ -338,6 +338,10 @@ ui:
 ui-check:
     {{MOON}} check ui/src
 
+# build the browser bundle and run its jsdom wire test (needs node + jsdom)
+ui-test: ui
+    node ui/test/wire.test.mjs
+
 # The shared session reader, with no UI dependency: the console API and `limes watch` parse
 # a session's meta, transcript and task ledger through the same crate.
 # run the session reader crate tests

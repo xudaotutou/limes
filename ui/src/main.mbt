@@ -11,7 +11,10 @@
 /// - `POST /api/sessions`                       start a session from the New form;
 /// - `DELETE /api/sessions/{id}`                stop and forget the selected session;
 /// - `POST /api/sessions/{id}/messages`         one line to the agent's inbox;
-/// - `POST /api/sessions/{id}/stop`             ask the host to stop the running command.
+/// - `POST /api/sessions/{id}/stop`             ask the host to stop the running command;
+/// - `GET  /api/tools`                          the read-only Tool artifacts panel, fetched lazily
+///                                              on first open (a 404 from an older console is
+///                                              reported as unsupported, not as a failure).
 ///
 /// Two actions can fail in ways the page must not disguise: a deployment with no launcher
 /// answers `501` to both starting and deleting a session (that is the read-only default, not
@@ -41,6 +44,9 @@ using @element {
   button,
   input,
   textarea,
+  details,
+  summary,
+  pre,
   text,
   render_to,
   events,
@@ -132,6 +138,27 @@ struct TimelineEvent {
 }
 
 ///|
+/// One row of `GET /api/tools`: the metadata of a tool artifact in the console's MCP registry.
+/// It carries no URL, credential or path; the panel renders only these fields, and the JSON
+/// blocks (`input_schema`, `permissions`) as compact text, never as HTML.
+struct ToolArtifact {
+  name : String
+  version : String
+  description : String
+  runtime : String
+  input_schema : Json
+  permissions : Json
+  source_sha256 : String
+  wasm_sha256 : String
+  /// `"shared"` or `"session"`; the badge's class suffix follows the API's word.
+  visibility : String
+  server : String
+  /// `None` = the API sent `null` (every session), `Some([])` = nobody, `Some(ids)` = those
+  /// session ids only. A missing or mistyped field is `None`, the same as `null`.
+  allowed_sessions : Array[String]?
+}
+
+///|
 /// The page's state. Signals drive one root effect that re-renders the screen whenever any
 /// of them changes; the `Ref`s are things that must not trigger a render (the draft text,
 /// the polling handle, the last `seq` the timeline has seen).
@@ -155,6 +182,18 @@ struct App {
   /// "console unreachable — retrying" while a silent list/facts/events poll fails, cleared by
   /// the next successful poll response. The current data stays on screen meanwhile.
   connection : @resource.Signal[String]
+  /// The Tool artifacts panel. `show_tools` swaps the right pane from the selected session's
+  /// detail/composer to the read-only registry view. The fetch is lazy on first open, and
+  /// `tools_loaded` (a successful or 404 load completed) is what stops a reopen from
+  /// refetching; `tools_loading` is true only while a request is in flight. `tools_error`
+  /// carries any non-401 failure text, and `tools_unsupported` records a 404 from an older
+  /// console that has no `/api/tools`.
+  show_tools : @resource.Signal[Bool]
+  tools : @resource.Signal[Array[ToolArtifact]]
+  tools_loaded : @resource.Signal[Bool]
+  tools_loading : @resource.Signal[Bool]
+  tools_error : @resource.Signal[String]
+  tools_unsupported : @resource.Signal[Bool]
   /// The inline New-session form is open, and its task/model drafts (a `Ref`: typing does not
   /// repaint). `creating` is a signal because the Create/Cancel buttons must render disabled
   /// while the request is in flight.
@@ -269,6 +308,74 @@ fn parse_sessions(body : String) -> Array[SessionInfo] {
           task: json_string(row, "task"),
           cost_usd: json_double(row, "cost_usd"),
         })
+      }
+    _ => ()
+  }
+  out
+}
+
+///|
+/// An object-valued field, defaulting to `{}` when it is missing or not an object. The tool
+/// metadata's `inputSchema` and `permissions` are rendered as compact JSON, so a bad or absent
+/// value still shows `{}` instead of an empty block.
+fn json_object_or_empty(data : Json, key : String) -> Json {
+  let value = json_field(data, key)
+  match value {
+    Object(_) => value
+    _ => Json::object(Map::Map([]))
+  }
+}
+
+///|
+/// `allowedSessions` as the API sends it: `None` for `null` (or a missing or mistyped field,
+/// which means every session), `Some([])` for an explicit empty list (nobody), `Some(ids)`
+/// otherwise. Non-string entries are skipped so one malformed id does not blank the card.
+fn parse_allowed_sessions(data : Json, key : String) -> Array[String]? {
+  match json_field(data, key) {
+    Array(items) => {
+      let out : Array[String] = []
+      for item in items {
+        match item {
+          String(id) => out.push(id)
+          _ => ()
+        }
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+///|
+/// `GET /api/tools`: the metadata of the console's registered tool artifacts.
+///
+/// Reading is tolerant like the rest of the page: a missing or mistyped string field is `""`,
+/// a missing or mistyped `inputSchema`/`permissions` is `{}`, `allowedSessions` that is absent
+/// or not an array is `None` (every session), and a missing `tools` array is an empty list.
+/// The API carries no URLs, tokens or paths; the panel renders only what is here, as text.
+fn parse_tools(body : String) -> Array[ToolArtifact] {
+  let out : Array[ToolArtifact] = []
+  let data = parse_json(body)
+  match data {
+    Object(_) =>
+      match json_field(data, "tools") {
+        Array(items) =>
+          for row in items {
+            out.push({
+              name: json_string(row, "name"),
+              version: json_string(row, "version"),
+              description: json_string(row, "description"),
+              runtime: json_string(row, "runtime"),
+              input_schema: json_object_or_empty(row, "inputSchema"),
+              permissions: json_object_or_empty(row, "permissions"),
+              source_sha256: json_string(row, "sourceSha256"),
+              wasm_sha256: json_string(row, "wasmSha256"),
+              visibility: json_string(row, "visibility"),
+              server: json_string(row, "server"),
+              allowed_sessions: parse_allowed_sessions(row, "allowedSessions"),
+            })
+          }
+        _ => ()
       }
     _ => ()
   }
@@ -818,6 +925,12 @@ fn App::disconnect(self : App) -> Unit {
   self.events.set([])
   self.detail.set("idle")
   self.meta.set(None)
+  self.show_tools.set(false)
+  self.tools.set([])
+  self.tools_loaded.set(false)
+  self.tools_loading.set(false)
+  self.tools_error.set("")
+  self.tools_unsupported.set(false)
   self.set_connection(false)
   self.clear_notice()
 }
@@ -837,6 +950,12 @@ fn App::reject_token(self : App) -> Unit {
   self.events.set([])
   self.detail.set("idle")
   self.meta.set(None)
+  self.show_tools.set(false)
+  self.tools.set([])
+  self.tools_loaded.set(false)
+  self.tools_loading.set(false)
+  self.tools_error.set("")
+  self.tools_unsupported.set(false)
   self.set_connection(false)
   self.notice.set("invalid or expired token — connect again")
 }
@@ -986,6 +1105,9 @@ fn App::select(self : App, id : String) -> Unit {
   self.stop_polling()
   // A pending "Confirm delete?" belongs to the session that was selected before.
   self.reset_delete()
+  // Picking a session leaves the Tool artifacts panel for that session's detail; the tools
+  // state (and any in-flight load) is kept, so reopening the panel does not refetch.
+  self.show_tools.set(false)
   self.selected.set(id)
   self.events.set([])
   self.detail.set("loading")
@@ -1646,6 +1768,99 @@ fn App::refresh_after_stop(self : App, id : String) -> Unit {
   )
 }
 
+// --- tool artifacts -----------------------------------------------------------------------
+//
+// The read-only Tool artifacts panel is fetched lazily on first open, so a page that never opens
+// it makes no `/api/tools` request. The panel renders the console's registry metadata and offers
+// no write action; a 404 from an older console is "unsupported", not an error.
+
+///|
+/// The sidebar's Tool artifacts button: close the panel when it is open, otherwise open it and
+/// fetch the registry if this page has not loaded it yet. An already-loaded panel never
+/// refetches on reopen; Refresh is the explicit refetch.
+fn App::toggle_tools(self : App) -> Unit {
+  if self.show_tools.get() {
+    self.show_tools.set(false)
+    return
+  }
+  self.show_tools.set(true)
+  if !self.tools_loaded.get() {
+    self.load_tools()
+  }
+}
+
+///|
+/// `GET /api/tools`: the tool registry's metadata. `404` means an older console without the
+/// endpoint, which the panel reports as unsupported rather than as an error; any other non-200
+/// is shown as a failure and leaves `tools_loaded` where it was, so closing and reopening (or
+/// Refresh) tries again. `tools_loading` is true only while the request is in flight, which is
+/// what disables Refresh.
+fn App::load_tools(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.tools_loading.get() {
+    return
+  }
+  self.tools_loading.set(true)
+  self.tools_error.set("")
+  request(
+    "GET",
+    "/api/tools",
+    token,
+    None,
+    fn(status, body) {
+      self.tools_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if self.token.get() != token {
+        // The page was disconnected or its token replaced while the request was in flight: an
+        // answer to the old session must not resurrect the panel's state.
+        return
+      }
+      if status == 404 {
+        self.tools.set([])
+        self.tools_loaded.set(true)
+        self.tools_unsupported.set(true)
+        self.tools_error.set("")
+        return
+      }
+      if status == 200 {
+        self.tools.set(parse_tools(body))
+        self.tools_loaded.set(true)
+        self.tools_unsupported.set(false)
+        self.tools_error.set("")
+        return
+      }
+      self.tools_error.set(
+        "could not load tool artifacts (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      self.tools_loading.set(false)
+      if self.token.get() != token {
+        return
+      }
+      self.tools_error.set("could not reach the console: " + message)
+    },
+  )
+}
+
+///|
+/// The Refresh button: always refetch, clearing a previous error or 404's unsupported state so
+/// the panel can show loading and then the new answer.
+fn App::refresh_tools(self : App) -> Unit {
+  if self.token.get() == "" || self.tools_loading.get() {
+    return
+  }
+  self.tools_error.set("")
+  self.tools_unsupported.set(false)
+  self.load_tools()
+}
+
 ///|
 /// Repaint the whole page from the current signals.
 ///
@@ -1668,6 +1883,10 @@ fn App::render(self : App) -> Unit {
   // replaces the whole subtree.
   let detail_pane = doc.getElementById("detail-body")
   let list_pane = doc.getElementById("session-list")
+  // The Tool artifacts view is its own scroll container (`#tools-view`), and a refresh repaint
+  // replaces it too: read its position here and put it back below, clamped by the browser when
+  // the list changed. A switch into the view starts at the top (there was no pane before).
+  let tools_pane = doc.getElementById("tools-view")
   let selected = self.selected.get()
   let selection_changed = self.shown_selected.val != selected
   let follow_tail = !selection_changed && should_follow_tail(detail_pane)
@@ -1676,6 +1895,10 @@ fn App::render(self : App) -> Unit {
     None => 0
   }
   let list_scroll = match list_pane {
+    Some(element) => element.scrollTop()
+    None => 0
+  }
+  let tools_scroll = match tools_pane {
     Some(element) => element.scrollTop()
     None => 0
   }
@@ -1722,6 +1945,12 @@ fn App::render(self : App) -> Unit {
       } else {
         element.setScrollTop(detail_scroll)
       }
+    None => ()
+  }
+  // Keep the Tool artifacts panel where the person left it when Refresh (or any other repaint)
+  // rebuilds it; a brand-new view had no pane and therefore starts at the top.
+  match doc.getElementById("tools-view") {
+    Some(element) => element.setScrollTop(tools_scroll)
     None => ()
   }
 }
@@ -2421,6 +2650,192 @@ fn detail_view(app : App) -> DomNode {
 }
 
 ///|
+/// A SHA-256 digest shortened for display: the first 12 characters plus `…` when it is longer,
+/// otherwise the digest unchanged (so an empty or short value is not padded or cut).
+fn short_digest(digest : String) -> String {
+  if digest.length() > 12 {
+    digest[:12].to_owned() + "…"
+  } else {
+    digest
+  }
+}
+
+///|
+/// The `allowedSessions` line: `null`/absent means every session, `[]` means nobody, and a list
+/// names the sessions. This is display text only — the API already made the policy decision.
+fn allowlist_text(allowed : Array[String]?) -> String {
+  match allowed {
+    None => "allowed sessions: every session"
+    Some(ids) =>
+      if ids.length() == 0 {
+        "allowed sessions: none"
+      } else {
+        "allowed sessions: " + ids.join(", ")
+      }
+  }
+}
+
+///|
+/// The `#tools-toggle` label: just `Tools` until a successful load tells us how many there are,
+/// and still `Tools` when the console answered 404 (unsupported, so there is no count to show).
+fn tools_label(loaded : Bool, unsupported : Bool, count : Int32) -> String {
+  if loaded && !unsupported {
+    "Tools (" + count.to_string() + ")"
+  } else {
+    "Tools"
+  }
+}
+
+///|
+/// One tool artifact card, in the registry's order. Every field goes in as text; the JSON blocks
+/// (`permissions`, `inputSchema`) are stringified, never interpreted as HTML.
+fn tool_card(tool : ToolArtifact) -> DomNode {
+  let parts : Array[DomNode] = []
+  parts.push(
+    div(class="tool-head") <| [
+      span(class="tool-name") <| [
+        text(tool.name),
+      ],
+      span(class="tool-version") <| [
+        text("v" + tool.version),
+      ],
+      span(class="tool-visibility tool-visibility-" + tool.visibility) <| [
+        text(tool.visibility),
+      ],
+    ],
+  )
+  if tool.description != "" {
+    parts.push(
+      p(class="tool-description") <| [
+        text(tool.description),
+      ],
+    )
+  }
+  parts.push(
+    p(class="tool-server") <| [
+      text("via MCP server " + tool.server),
+    ],
+  )
+  parts.push(
+    p(class="tool-digests") <| [
+      span(
+        class="tool-digest",
+        dyn_attrs=[("title", attr_static(tool.wasm_sha256))],
+      ) <| [
+        text("wasm " + short_digest(tool.wasm_sha256)),
+      ],
+      span(
+        class="tool-digest",
+        dyn_attrs=[("title", attr_static(tool.source_sha256))],
+      ) <| [
+        text("source " + short_digest(tool.source_sha256)),
+      ],
+    ],
+  )
+  parts.push(
+    p(class="tool-permissions") <| [
+      text("requested permissions: " + tool.permissions.stringify()),
+    ],
+  )
+  parts.push(
+    p(class="tool-allowlist") <| [
+      text(allowlist_text(tool.allowed_sessions)),
+    ],
+  )
+  parts.push(
+    details(class="tool-schema") <| [
+      summary() <| [
+        text("input schema"),
+      ],
+      pre(class="tool-schema-json") <| [
+        text(tool.input_schema.stringify()),
+      ],
+    ],
+  )
+  li(
+    class="tool",
+    // `data-tool` is what a test or a person greps for; `data-runtime` carries the artifact's
+    // runtime (e.g. `moonrun-v1`) without adding a line the card contract does not ask for.
+    dyn_attrs=[
+      ("data-tool", attr_static(tool.name)),
+      ("data-runtime", attr_static(tool.runtime)),
+    ],
+  ) <| parts
+}
+
+///|
+/// The right pane's Tool artifacts view (read-only): the registry's metadata, fetched lazily
+/// from `GET /api/tools`. Exactly one body is rendered, in priority order: error, unsupported
+/// (a 404 from an older console), loading, empty, or the cards.
+fn tools_view(app : App) -> DomNode {
+  let artifacts = app.tools.get()
+  let loaded = app.tools_loaded.get()
+  let loading = app.tools_loading.get()
+  let error = app.tools_error.get()
+  let unsupported = app.tools_unsupported.get()
+  let children : Array[DomNode] = [
+    div(class="tools-head") <| [
+      h2() <| [
+        text("Tool artifacts"),
+      ],
+      span(id="tools-count", class="count") <| [
+        text(artifacts.length().to_string()),
+      ],
+      button(
+        id="tools-refresh",
+        class="cancel",
+        disabled=loading,
+        on=events().click(fn(_) { app.refresh_tools() }),
+      ) <| [
+        text("Refresh"),
+      ],
+    ],
+  ]
+  if error != "" {
+    children.push(
+      p(id="tools-error", class="notice") <| [
+        text(error),
+      ],
+    )
+  } else if unsupported {
+    children.push(
+      p(id="tools-empty", class="hint") <| [
+        text(
+          "This console does not expose tool artifacts (GET /api/tools returned 404).",
+        ),
+      ],
+    )
+  } else if loading {
+    children.push(
+      p(id="tools-loading", class="hint") <| [
+        text("Loading tool artifacts…"),
+      ],
+    )
+  } else if loaded && artifacts.length() == 0 {
+    children.push(
+      p(id="tools-empty", class="hint") <| [
+        text("No tool artifacts are registered in this console's MCP registry."),
+      ],
+    )
+  } else if loaded {
+    let rows : Array[DomNode] = []
+    for artifact in artifacts {
+      rows.push(tool_card(artifact))
+    }
+    children.push(ul(id="tools", class="tools") <| rows)
+  } else {
+    // `toggle_tools` opens the view and `load_tools` sets `tools_loading` in the same tick;
+    // this arm only covers a repaint before that batch lands, and still says loading.
+    children.push(
+      p(id="tools-loading", class="hint") <| [
+        text("Loading tool artifacts…"),
+      ],
+    )
+  }
+  section(id="tools-view", class="tools-view") <| children
+}
+
+///|
 /// The non-blocking connection-health banner. Always rendered so an empty signal simply
 /// hides it through CSS; `aria-live` announces an outage without stealing focus.
 fn connection_banner(app : App) -> DomNode {
@@ -2531,6 +2946,32 @@ fn action_hints(app : App) -> DomNode {
 ///|
 fn main_view(app : App) -> DomNode {
   let sessions = app.sessions.get()
+  // The right pane: the connection banner and the action notice are always above whichever
+  // view is showing; the Tool artifacts panel replaces the session detail, composer and action
+  // hints while it is open, and the session list stays visible and selectable beside it.
+  let right : Array[DomNode] = [
+    // Background-poll health is its own non-blocking line, separate from the action notice
+    // below: a failed poll never hides what an action just reported.
+    connection_banner(app),
+  ]
+  // While the New form is open its notice lives in the form; otherwise this is the one notice
+  // for the main screen, above the scrolling pane so an action's result is visible without
+  // scrolling.
+  if !(app.new_open.get() && app.notice.get() != "") {
+    right.push(notice_node(app))
+  }
+  if app.show_tools.get() {
+    right.push(tools_view(app))
+  } else {
+    right.push(detail_view(app))
+    right.push(say_bar(app))
+    right.push(action_hints(app))
+  }
+  let label = tools_label(
+    app.tools_loaded.get(),
+    app.tools_unsupported.get(),
+    app.tools.get().length(),
+  )
   div(class="app") <| [
     section(id="session-list", class="list") <| [
       div(class="list-head") <| [
@@ -2545,6 +2986,21 @@ fn main_view(app : App) -> DomNode {
       ul(id="sessions", dyn_attrs=[("aria-label", attr_static("Sessions"))]) <| session_rows(
         app,
       ),
+      // After the session list and before the token link: opening the tools view keeps the
+      // list visible, so the toggle sits with the list it belongs beside.
+      button(
+        id="tools-toggle",
+        class="tools-toggle",
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_tools.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_tools() }),
+      ) <| [
+        text(label),
+      ],
       button(
         id="disconnect",
         class="link",
@@ -2553,22 +3009,7 @@ fn main_view(app : App) -> DomNode {
         text("Use a different token"),
       ],
     ],
-    section(class="detail-host") <| [
-      // Background-poll health is its own non-blocking line, separate from the action notice
-      // below: a failed poll never hides what an action just reported.
-      connection_banner(app),
-      // While the New form is open its notice lives in the form; otherwise this is the one
-      // notice for the main screen, above the scrolling pane so an action's result is
-      // visible without scrolling.
-      if !(app.new_open.get() && app.notice.get() != "") {
-        notice_node(app)
-      } else {
-        text("")
-      },
-      detail_view(app),
-      say_bar(app),
-      action_hints(app),
-    ],
+    section(class="detail-host") <| right,
   ]
 }
 
@@ -2590,6 +3031,12 @@ fn main {
         notice: signal(""),
         notice_ok: signal(false),
         connection: signal(""),
+        show_tools: signal(false),
+        tools: signal([]),
+        tools_loaded: signal(false),
+        tools_loading: signal(false),
+        tools_error: signal(""),
+        tools_unsupported: signal(false),
         new_open: signal(false),
         new_task: Ref(""),
         new_model: Ref(""),

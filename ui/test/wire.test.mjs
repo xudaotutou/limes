@@ -155,6 +155,63 @@ let releaseCreate = null;
 // the default detail object is built, so a facts refresh has something new to show.
 let detailOverrides = {};
 
+// Tool artifacts for the fake `GET /api/tools` (`docs/mcp.md`, "Artifact metadata and
+// `GET /api/tools`"). `toolsList`, `toolsStatus` and `toolsError` are mutable so the tools
+// section can drive the loaded, empty, 500 and 404 states; `unauthorized` above already
+// answers 401 for every request. Three artifacts cover the three `allowedSessions` shapes:
+// a list of session ids, `null` (every session) and `[]` (nobody). None of these values is a
+// URL, a credential or a path — the API is secret-free and the page only renders fields.
+const originalToolsList = [
+  {
+    name: "hello_tool",
+    version: "0.1.0",
+    description: "A tiny tool artifact used by the offline tests",
+    runtime: "moonrun-v1",
+    inputSchema: { type: "object", properties: {} },
+    permissions: {
+      fs: { read: ["."], write: [] },
+      net: { connect: ["example.com:443"] },
+      process: { spawn: false },
+    },
+    sourceSha256: "a".repeat(64),
+    wasmSha256: "b".repeat(64),
+    visibility: "shared",
+    server: "limes_tools",
+    allowedSessions: ["session-a"],
+  },
+  {
+    name: "chat_tool",
+    version: "0.2.0",
+    description: "",
+    runtime: "moonrun-v1",
+    inputSchema: {},
+    permissions: {},
+    sourceSha256: "c".repeat(64),
+    wasmSha256: "d".repeat(64),
+    visibility: "session",
+    server: "chat_srv",
+    allowedSessions: null,
+  },
+  {
+    name: "draft_tool",
+    version: "0.3.0",
+    description: "not registered for anyone yet",
+    runtime: "moonrun-v1",
+    inputSchema: {},
+    permissions: {},
+    sourceSha256: "e".repeat(64),
+    wasmSha256: "f".repeat(64),
+    visibility: "session",
+    server: "draft_srv",
+    allowedSessions: [],
+  },
+];
+// A fresh copy so the section can point the fake at an emptied list and restore the fixture.
+const freshToolsList = () => JSON.parse(JSON.stringify(originalToolsList));
+let toolsList = freshToolsList();
+let toolsStatus = 200;
+let toolsError = { error: "tools registry unavailable" };
+
 const calls = [];
 let unauthorized = false;
 
@@ -344,6 +401,14 @@ globalThis.fetch = async (url, init = {}) => {
     if (endpoint === "stop" && method === "POST") {
       return respond(200, { ok: true });
     }
+  }
+  // Tool artifact metadata: `{tools: [...]}` on 200, otherwise the configured status/body.
+  // `unauthorized` above already intercepted the request with the API's 401.
+  if (u === "/api/tools" && method === "GET") {
+    if (toolsStatus === 200) {
+      return respond(200, { tools: toolsList });
+    }
+    return respond(toolsStatus, toolsError);
   }
   return respond(404, { error: "no such endpoint" });
 };
@@ -1763,6 +1828,443 @@ assert(
   Object.keys(modelBody || {}).sort().join(",") === "model,task",
   "new model: the non-empty model adds only the model key",
   JSON.stringify(modelBody),
+);
+
+// ---------------------------------------------------------------------------------------
+// Tool artifacts panel (`GET /api/tools`): lazy load, the DOM contract, the empty/500/404/401
+// states, and closing the view by selecting a session. The live page is `dom2` (connected,
+// tools view closed); the fake's mutable `toolsList`/`toolsStatus`/`toolsError` and
+// `unauthorized` drive the states, and the fixture/token/connection are restored before the
+// final selection check.
+// ---------------------------------------------------------------------------------------
+const toolsGets = () =>
+  calls.filter((call) => call.url === "/api/tools" && call.method === "GET");
+const toolCards = () => qa2("#tools [data-tool]");
+const hello = originalToolsList[0];
+const chat = originalToolsList[1];
+const draft = originalToolsList[2];
+const shortDigest = (digest) => digest.slice(0, 12) + "…";
+
+assert(q2("#tools-toggle") !== null, "tools: the sidebar has a Tools toggle");
+assert(
+  q2("#tools-toggle")?.classList.contains("tools-toggle"),
+  "tools: the toggle carries the tools-toggle class",
+  q2("#tools-toggle")?.className,
+);
+assert(
+  q2("#tools-toggle")?.textContent === "Tools",
+  "tools: the toggle is labelled Tools before the first load",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  q2("#tools-toggle")?.getAttribute("aria-pressed") !== "true",
+  "tools: the toggle is not pressed while the panel is closed",
+  q2("#tools-toggle")?.getAttribute("aria-pressed"),
+);
+assert(
+  q2("#sessions #tools-toggle") === null &&
+    q2("#session-list")?.contains(q2("#tools-toggle")) === true &&
+    ((q2("#sessions")?.compareDocumentPosition(q2("#tools-toggle")) ?? 0) &
+      dom2.window.Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0 &&
+    ((q2("#tools-toggle")?.compareDocumentPosition(q2("#disconnect")) ?? 0) &
+      dom2.window.Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0,
+  "tools: the toggle sits after the #sessions list and before #disconnect",
+);
+assert(q2("#tools-view") === null, "tools: the view is closed before the toggle is clicked");
+// Work on a known session so closing the panel has a deterministic detail pane to return to.
+click2(row2("bench"));
+await wait(120);
+assert(
+  toolsGets().length === 0,
+  "tools: connect and selecting a session do not fetch /api/tools (the load is lazy on first open)",
+  "calls=" + toolsGets().length,
+);
+
+// 1. Open the panel: one authenticated GET /api/tools, the view with three cards, Tools (3).
+const toolsOpenMark = calls.length;
+click2(q2("#tools-toggle"));
+await wait(120);
+const firstToolsGets = calls.slice(toolsOpenMark).filter((call) => call.url === "/api/tools");
+assert(
+  firstToolsGets.length === 1 && firstToolsGets[0]?.method === "GET",
+  "tools: opening the panel sends exactly one GET /api/tools",
+  "calls=" + firstToolsGets.length,
+);
+assert(
+  firstToolsGets[0]?.init?.headers?.Authorization === "Bearer devtoken",
+  "tools: the /api/tools request carries the bearer token",
+  JSON.stringify(firstToolsGets[0]?.init?.headers ?? null),
+);
+assert(q2("#tools-view") !== null, "tools: clicking the toggle opens #tools-view");
+assert(
+  q2(".detail-host #tools-view") !== null && q2("#session-list #tools-view") === null,
+  "tools: the view lives in the right pane, not the sidebar",
+);
+assert(
+  q2("#tools-view")?.classList.contains("tools-view"),
+  "tools: the view carries the tools-view class",
+  q2("#tools-view")?.className,
+);
+assert(
+  q2("#tools-view .tools-head h2")?.textContent === "Tool artifacts",
+  "tools: the view is headed Tool artifacts",
+  q2("#tools-view .tools-head h2")?.textContent,
+);
+assert(
+  q2("#tools-count")?.textContent === "3",
+  "tools: #tools-count shows the artifact count",
+  q2("#tools-count")?.textContent,
+);
+assert(
+  q2("#tools-refresh") !== null && q2("#tools-refresh")?.disabled === false,
+  "tools: the view has an enabled Refresh button",
+);
+assert(
+  q2("#tools-toggle")?.textContent === "Tools (3)",
+  "tools: the toggle label becomes Tools (3) once loaded",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  q2("#tools-toggle")?.getAttribute("aria-pressed") === "true",
+  "tools: the toggle is pressed while the tools view is open",
+  q2("#tools-toggle")?.getAttribute("aria-pressed"),
+);
+assert(
+  q2(".pane h2") === null && q2("#say-input") === null,
+  "tools: the session detail and composer are replaced by the tools view",
+);
+assert(
+  qa2("#sessions li.session").length >= 2,
+  "tools: the session list stays visible while the tools view is open",
+  "rows=" + qa2("#sessions li.session").length,
+);
+
+// 2. One card per artifact, in registry order, with the name and v-prefixed version.
+const cards = toolCards();
+assert(
+  cards.length === 3 && cards.every((card) => card.tagName === "LI" && card.classList.contains("tool")),
+  "tools: three li.tool cards are rendered",
+  "cards=" + cards.length,
+);
+assert(
+  cards.map((card) => card.getAttribute("data-tool")).join(",") === "hello_tool,chat_tool,draft_tool",
+  "tools: [data-tool] names each artifact and cards keep registry order",
+  cards.map((card) => card.getAttribute("data-tool")).join(","),
+);
+assert(
+  cards.map((card) => card.querySelector(".tool-name")?.textContent).join(",") ===
+    "hello_tool,chat_tool,draft_tool",
+  "tools: each card shows the artifact name",
+  cards.map((card) => card.querySelector(".tool-name")?.textContent).join(","),
+);
+assert(
+  cards.map((card) => card.querySelector(".tool-version")?.textContent).join(",") ===
+    "v0.1.0,v0.2.0,v0.3.0",
+  "tools: each version is shown with a v prefix",
+  cards.map((card) => card.querySelector(".tool-version")?.textContent).join(","),
+);
+
+// 3. Visibility text and class suffix.
+assert(
+  cards.map((card) => card.querySelector(".tool-visibility")?.textContent).join(",") ===
+    "shared,session,session",
+  "tools: the visibility text is shared or session, per artifact",
+  cards.map((card) => card.querySelector(".tool-visibility")?.textContent).join(","),
+);
+assert(
+  cards[0]?.querySelector(".tool-visibility")?.classList.contains("tool-visibility-shared") &&
+    cards[1]?.querySelector(".tool-visibility")?.classList.contains("tool-visibility-session") &&
+    cards[2]?.querySelector(".tool-visibility")?.classList.contains("tool-visibility-session"),
+  "tools: the visibility class suffix names the visibility",
+  cards.map((card) => card.querySelector(".tool-visibility")?.className).join(" | "),
+);
+
+// 4. Digests: full digest in title, first 12 characters + ellipsis in the text.
+const digestRows = [hello, chat, draft].map((tool, index) => {
+  const spans = [...(cards[index]?.querySelectorAll(".tool-digest") ?? [])];
+  return {
+    ok:
+      spans.length === 2 &&
+      spans[0]?.getAttribute("title") === tool.wasmSha256 &&
+      spans[0]?.textContent === "wasm " + shortDigest(tool.wasmSha256) &&
+      spans[1]?.getAttribute("title") === tool.sourceSha256 &&
+      spans[1]?.textContent === "source " + shortDigest(tool.sourceSha256),
+    seen: spans.map((span) => [span.getAttribute("title"), span.textContent]),
+  };
+});
+assert(
+  digestRows.every((row) => row.ok),
+  "tools: each card shows wasm/source digests as first 12 chars + … with the full digest in title",
+  JSON.stringify(digestRows),
+);
+
+// 5. Permissions are the compact JSON of the artifact's permissions object, as text.
+assert(
+  cards[0]?.querySelector(".tool-permissions")?.textContent ===
+    "requested permissions: " + JSON.stringify(hello.permissions),
+  "tools: requested permissions show the full compact JSON of hello_tool",
+  cards[0]?.querySelector(".tool-permissions")?.textContent,
+);
+assert(
+  cards[1]?.querySelector(".tool-permissions")?.textContent === "requested permissions: {}" &&
+    cards[2]?.querySelector(".tool-permissions")?.textContent === "requested permissions: {}",
+  "tools: empty permissions render as {}",
+  cards[1]?.querySelector(".tool-permissions")?.textContent,
+);
+
+// 6. The three allowlist shapes: a list, null (every session), [] (nobody).
+assert(
+  cards[0]?.querySelector(".tool-allowlist")?.textContent === "allowed sessions: session-a",
+  "tools: an allowedSessions list is joined for display",
+  cards[0]?.querySelector(".tool-allowlist")?.textContent,
+);
+assert(
+  cards[1]?.querySelector(".tool-allowlist")?.textContent === "allowed sessions: every session",
+  "tools: allowedSessions null reads as every session",
+  cards[1]?.querySelector(".tool-allowlist")?.textContent,
+);
+assert(
+  cards[2]?.querySelector(".tool-allowlist")?.textContent === "allowed sessions: none",
+  "tools: allowedSessions [] reads as none",
+  cards[2]?.querySelector(".tool-allowlist")?.textContent,
+);
+
+// 7. Server, description (omitted when empty), and the input-schema <details>/<pre>.
+assert(
+  cards.map((card) => card.querySelector(".tool-server")?.textContent).join(" | ") ===
+    "via MCP server limes_tools | via MCP server chat_srv | via MCP server draft_srv",
+  "tools: each card names the owning MCP server",
+  cards.map((card) => card.querySelector(".tool-server")?.textContent).join(" | "),
+);
+assert(
+  cards[0]?.querySelector(".tool-description")?.textContent === hello.description &&
+    cards[1]?.querySelector(".tool-description") === null &&
+    cards[2]?.querySelector(".tool-description")?.textContent === draft.description,
+  "tools: descriptions are shown, and an empty description omits the paragraph",
+  cards.map((card) => card.querySelector(".tool-description")?.textContent ?? "<omitted>").join(" | "),
+);
+assert(
+  cards.every(
+    (card) =>
+      card.querySelector("details.tool-schema") !== null &&
+      card.querySelector("details.tool-schema summary")?.textContent === "input schema",
+  ),
+  "tools: each card has a <details class=tool-schema> with an input schema summary",
+);
+assert(
+  cards[0]?.querySelector(".tool-schema-json")?.textContent === JSON.stringify(hello.inputSchema) &&
+    cards[1]?.querySelector(".tool-schema-json")?.textContent === "{}" &&
+    cards[2]?.querySelector(".tool-schema-json")?.textContent === "{}",
+  "tools: the schema <pre> holds the compact JSON of inputSchema",
+  cards.map((card) => card.querySelector(".tool-schema-json")?.textContent).join(" | "),
+);
+
+// 8. The panel renders only API fields: no URL, token, Authorization or secret-like text.
+{
+  const viewText = q2("#tools-view")?.textContent ?? "";
+  const viewHtml = q2("#tools-view")?.innerHTML ?? "";
+  assert(
+    !/https?:\/\//.test(viewText) && !/https?:\/\//.test(viewHtml),
+    "tools: the rendered view contains no http:// or https:// URL",
+  );
+  assert(
+    !viewText.includes("Authorization") &&
+      !/auth_header/i.test(viewText) &&
+      !/credential/i.test(viewText) &&
+      !viewText.includes("Bearer ") &&
+      !viewText.includes("devtoken"),
+    "tools: the rendered view carries no Authorization, auth_header, credential or token text",
+    viewText.slice(0, 400),
+  );
+}
+
+// 9. Closing and reopening does not refetch: a loaded panel keeps its list.
+const closeMark = calls.length;
+click2(q2("#tools-toggle"));
+await wait(120);
+assert(q2("#tools-view") === null, "tools: clicking the toggle again closes the view");
+assert(
+  q2(".pane h2")?.textContent === "benchmark it" && q2("#say-input") !== null,
+  "tools: closing returns to the previously selected session's detail pane",
+  q2(".pane h2")?.textContent,
+);
+assert(
+  q2("#tools-toggle")?.textContent === "Tools (3)",
+  "tools: closing keeps the loaded label",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  q2("#tools-toggle")?.getAttribute("aria-pressed") !== "true",
+  "tools: the toggle is no longer pressed after closing",
+  q2("#tools-toggle")?.getAttribute("aria-pressed"),
+);
+click2(q2("#tools-toggle"));
+await wait(120);
+assert(
+  q2("#tools-view") !== null && toolCards().length === 3,
+  "tools: reopening the loaded view shows the three cards again",
+);
+assert(
+  calls.slice(closeMark).filter((call) => call.url === "/api/tools").length === 0 &&
+    toolsGets().length === 1,
+  "tools: reopening does not refetch when already loaded",
+  "calls=" + toolsGets().length,
+);
+
+// 10. Refresh always refetches; an empty registry shows the empty state and Tools (0).
+toolsList = [];
+const refreshMark = calls.length;
+click2(q2("#tools-refresh"));
+await wait(120);
+const refreshGets = calls.slice(refreshMark).filter((call) => call.url === "/api/tools");
+assert(
+  refreshGets.length === 1 && refreshGets[0]?.method === "GET",
+  "tools: Refresh sends a second GET /api/tools",
+  "calls=" + refreshGets.length,
+);
+assert(
+  toolsGets().length === 2,
+  "tools: GET /api/tools was requested twice in total (open + refresh)",
+  "calls=" + toolsGets().length,
+);
+assert(
+  q2("#tools-empty")?.textContent ===
+    "No tool artifacts are registered in this console's MCP registry.",
+  "tools: an empty registry shows the empty-state sentence",
+  q2("#tools-empty")?.textContent,
+);
+assert(
+  q2("#tools-count")?.textContent === "0" && toolCards().length === 0,
+  "tools: the empty list shows count 0 and no cards",
+  "count=" + q2("#tools-count")?.textContent + " cards=" + toolCards().length,
+);
+assert(
+  q2("#tools-toggle")?.textContent === "Tools (0)",
+  "tools: the toggle label becomes Tools (0) for an empty list",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  q2("#tools-error") === null && q2("#tools-loading") === null,
+  "tools: the empty state is shown alone (no error or loading line)",
+);
+
+// 11. A 500 shows the server's error sentence; the panel stays usable and can retry.
+toolsStatus = 500;
+toolsError = { error: "registry exploded" };
+const errorMark = calls.length;
+click2(q2("#tools-refresh"));
+await wait(120);
+assert(
+  calls.slice(errorMark).filter((call) => call.url === "/api/tools").length === 1,
+  "tools 500: Refresh retried GET /api/tools once",
+);
+assert(
+  q2("#tools-error")?.textContent === "could not load tool artifacts (HTTP 500): registry exploded",
+  "tools 500: #tools-error names HTTP 500 and the server's error verbatim",
+  q2("#tools-error")?.textContent,
+);
+assert(
+  q2("#tools-empty") === null && q2("#tools-loading") === null && toolCards().length === 0,
+  "tools 500: the error line replaces the empty/list state",
+);
+assert(
+  q2("#tools-view") !== null && q2("#tools-refresh")?.disabled === false,
+  "tools 500: the panel and its Refresh button stay usable",
+);
+
+// 12. A 404 means an older console: the unsupported sentence and the plain Tools label.
+toolsStatus = 404;
+toolsError = { error: "no such endpoint" };
+const unsupportedMark = calls.length;
+click2(q2("#tools-refresh"));
+await wait(120);
+assert(
+  calls.slice(unsupportedMark).filter((call) => call.url === "/api/tools").length === 1,
+  "tools 404: Refresh retried GET /api/tools once",
+);
+assert(
+  q2("#tools-empty")?.textContent ===
+    "This console does not expose tool artifacts (GET /api/tools returned 404).",
+  "tools 404: the unsupported-console sentence is shown",
+  q2("#tools-empty")?.textContent,
+);
+assert(
+  q2("#tools-error") === null && toolCards().length === 0,
+  "tools 404: no error line and no cards are shown",
+);
+assert(
+  q2("#tools-toggle")?.textContent === "Tools",
+  "tools 404: the toggle label drops the count when the endpoint is unsupported",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  q2("#tools-count")?.textContent === "0",
+  "tools 404: the count is 0",
+  q2("#tools-count")?.textContent,
+);
+
+// 13. A 401 on Refresh follows the same rule as every other request: back to the token form.
+toolsStatus = 200;
+toolsList = freshToolsList();
+unauthorized = true;
+const unauthorizedMark = calls.length;
+click2(q2("#tools-refresh"));
+await wait(120);
+assert(
+  calls.slice(unauthorizedMark).some((call) => call.url === "/api/tools"),
+  "tools 401: Refresh issued GET /api/tools",
+);
+assert(q2("#token-input") !== null, "tools 401: the token form is shown again");
+assert(
+  q2("#auth-notice")?.textContent.includes("invalid or expired token"),
+  "tools 401: the page explains the token is invalid or expired",
+  q2("#auth-notice")?.textContent,
+);
+assert(q2(".app") === null, "tools 401: the session panes and tools view are gone");
+assert(
+  dom2.window.sessionStorage.getItem("limesToken") === null,
+  "tools 401: the stale token was removed",
+);
+
+// 14. Reconnect and reopen the tools view, then select a session: the detail pane returns.
+unauthorized = false;
+await connect2();
+assert(
+  q2("#tools-view") === null &&
+    q2("#tools-toggle")?.textContent === "Tools" &&
+    q2("#tools-toggle")?.getAttribute("aria-pressed") !== "true",
+  "tools: reconnecting resets the panel to closed and unloaded",
+  q2("#tools-toggle")?.textContent,
+);
+const reopenMark = calls.length;
+click2(q2("#tools-toggle"));
+await wait(120);
+assert(
+  calls.slice(reopenMark).filter((call) => call.url === "/api/tools").length === 1 &&
+    toolCards().length === 3,
+  "tools: reopening after reconnecting refetches the artifact list",
+);
+const selectMark = calls.length;
+click2(row2("probe"));
+await wait(120);
+assert(q2("#tools-view") === null, "select: selecting a session closes the tools view");
+assert(
+  row2("probe")?.classList.contains("selected") && q2(".pane h2")?.textContent === "tidy the build",
+  "select: the selected session's detail pane replaces the tools view",
+  q2(".pane h2")?.textContent,
+);
+assert(
+  q2("#say-input") !== null &&
+    q2("#tools-toggle")?.getAttribute("aria-pressed") !== "true" &&
+    q2("#tools-toggle")?.textContent === "Tools (3)",
+  "select: the composer is back and the toggle is unpressed with its cache kept",
+  q2("#tools-toggle")?.textContent,
+);
+assert(
+  calls.slice(selectMark).filter((call) => call.url === "/api/tools").length === 0,
+  "select: selecting a session does not refetch /api/tools",
 );
 
 out("");
