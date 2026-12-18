@@ -37,6 +37,7 @@ just console-dev           # debug console binary for running by hand
 just ui           # build the browser UI into build/ui (MoonBit -> one ES module)
 just ui-check     # type-check the UI without building it
 just mcp          # limes-mcp: the client the model runs for external tools
+just forge        # limes-forge (MoonBit): build a MoonBit .mbtx into a signed-off tool artifact
 just audit        # limes-audit: verify, summarize, seal a chained ledger
 
 just image        # Alpine image: limes + gateway + mcp + audit + harness components

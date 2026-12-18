@@ -28,25 +28,6 @@ pub struct ToolManifest {
     pub builder: Option<Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolConfig {
-    pub name: String,
-    pub version: String,
-    pub description: String,
-    /// Source path inside the tool directory (`src/main.mbtx` by default).
-    #[serde(default = "default_source")]
-    pub entry: String,
-    #[serde(default)]
-    pub input_schema: Value,
-    #[serde(default)]
-    pub permissions: Value,
-}
-
-fn default_source() -> String {
-    "src/main.mbtx".to_string()
-}
-
 #[derive(Debug)]
 pub struct ToolOutcome {
     pub exit_code: i32,
@@ -132,33 +113,6 @@ pub fn moonrun_policy(permissions: &Value) -> Result<Value> {
     policy.insert("env".to_string(), env);
     policy.insert("process".to_string(), process);
     Ok(Value::Object(policy))
-}
-
-/// Build a manifest from `tool.json` and a compiled Wasm file.
-pub fn manifest_from_config(
-    config: &ToolConfig,
-    artifact_dir: &Path,
-    wasm_path: &Path,
-    source_path: &Path,
-) -> Result<ToolManifest> {
-    let wasm_sha256 = sha256_file(wasm_path)?;
-    let source_sha256 = sha256_file(source_path)?;
-    Ok(ToolManifest {
-        schema_version: 1,
-        name: config.name.clone(),
-        version: config.version.clone(),
-        description: config.description.clone(),
-        entry: "tool.wasm".to_string(),
-        runtime: RUNTIME.to_string(),
-        input_schema: config.input_schema.clone(),
-        permissions: config.permissions.clone(),
-        source_sha256,
-        wasm_sha256,
-        builder: Some(json!({
-            "tool": "limes-forge",
-            "artifactDir": artifact_dir.display().to_string(),
-        })),
-    })
 }
 
 #[cfg(test)]

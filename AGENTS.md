@@ -110,6 +110,7 @@ the container entrypoint are the only places that invoke a script directly.
 | `just moon-console-smoke` | loopback smoke of the built console: fail-closed startup, port 0, auth-before-404, static/traversal, 64 KiB body, SIGTERM drain | moon, curl, sh |
 | `just moon-console-golden` | the 39-case black-box contract harness in candidate-only golden mode against `console/tests/golden/` (CI and release run it; not in `just check`) | moon, a C toolchain, python3 ≥ 3.10 |
 | `just session-test`, `just mcp-test`, `just audit-test` | one Rust crate's tests | cargo (+ moon for the gateway) |
+| `just forge` | `build/forge/limes-forge`, the tool artifact builder (MoonBit); `just tool-test` drives it | moon, a C toolchain |
 | `just ui` / `just ui-check` | builds / type-checks the browser bundle | moon (JS target) |
 | `just gateway` | `build/gateway/limes-llm-gateway`, the dynamic-glibc gateway for the host and `just check` | moon (native) + host C toolchain (gcc/ar) |
 | `just gateway-musl` | `build/gateway/limes-llm-gateway-musl`, the dynamic-musl gateway the Alpine image copies; `just image` depends on it | moon (native) + a musl C toolchain (`musl-gcc` / `x86_64-linux-musl-gcc`) |
