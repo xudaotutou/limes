@@ -30,6 +30,12 @@ if [ -f "$JOURNAL" ] && grep -q '"kind":"session.started"' "$JOURNAL" && grep -q
 else
   bad "journal missing or incomplete"
 fi
+CHECKPOINT="$TMP/home/sessions/durable-one/checkpoints/latest.json"
+if [ -f "$CHECKPOINT" ] && grep -q '"journalSeq"' "$CHECKPOINT" && grep -q '"transcriptSha256"' "$CHECKPOINT"; then
+  ok "the host writes a checkpoint"
+else
+  bad "checkpoint missing or incomplete"
+fi
 
 # Simulate a process that started a command and died before recording its finish.
 python3 - "$JOURNAL" <<'PY'

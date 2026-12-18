@@ -154,6 +154,13 @@ fn last_line(path: &Path) -> Option<(String, u64)> {
     last
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn data_str<'a>(event: &'a Value, key: &str) -> &'a str {
     event
         .get("data")
@@ -233,6 +240,24 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
         }
         out.push_str("\nInspect before retrying. There is no automatic retry and no automatic next action.\n");
     }
+    if let Some(checkpoint) = read_checkpoint(session) {
+        out.push_str("\nLatest checkpoint: journalSeq ");
+        out.push_str(
+            &checkpoint
+                .get("journalSeq")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .to_string(),
+        );
+        out.push_str(", transcriptSha256 ");
+        out.push_str(
+            checkpoint
+                .get("transcriptSha256")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        );
+        out.push('\n');
+    }
     out.push_str("\nRecent journal facts (oldest first):\n");
     let start = events.len().saturating_sub(20);
     for event in &events[start..] {
@@ -300,6 +325,73 @@ pub fn verify(path: &Path) -> Result<String, String> {
     Ok(format!("journal chain ok ({expected_seq} records)"))
 }
 
+/// Write a checkpoint snapshot at a turn boundary. This records the journal position and the
+/// model-owned transcript digest; it never edits either one.
+pub fn write_checkpoint(session: &Path, task: &str) -> Result<(), String> {
+    let events = read(session);
+    let journal_seq = events
+        .last()
+        .and_then(|event| event.get("seq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let transcript_path = session.join("memory/transcript.json");
+    let transcript = fs::read_to_string(&transcript_path).unwrap_or_default();
+    let checkpoint = json!({
+        "journalSeq": journal_seq,
+        "transcriptSha256": sha256_hex(&transcript),
+        "transcriptBytes": transcript.len(),
+        "task": task.chars().take(4096).collect::<String>(),
+        "writtenAt": now_secs(),
+    });
+    let dir = session.join("checkpoints");
+    fs::create_dir_all(&dir).map_err(|error| format!("creating {}: {error}", dir.display()))?;
+    let path = dir.join("latest.json");
+    let tmp = dir.join("latest.tmp");
+    let bytes = serde_json::to_vec_pretty(&checkpoint)
+        .map_err(|error| format!("encoding checkpoint: {error}"))?;
+    fs::write(&tmp, bytes).map_err(|error| format!("writing {}: {error}", tmp.display()))?;
+    fs::rename(&tmp, &path).map_err(|error| format!("installing {}: {error}", path.display()))?;
+    Ok(())
+}
+
+/// Read the latest checkpoint, if present.
+pub fn read_checkpoint(session: &Path) -> Option<Value> {
+    let path = session.join("checkpoints/latest.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+}
+
+/// Verify that the checkpoint's transcript digest still matches and its journal position is
+/// not ahead of the durable journal. A stale checkpoint is reported, never repaired silently.
+pub fn verify_checkpoint(session: &Path) -> Result<String, String> {
+    let checkpoint = read_checkpoint(session).ok_or_else(|| "no checkpoint exists".to_string())?;
+    let expected = checkpoint
+        .get("transcriptSha256")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "checkpoint has no transcriptSha256".to_string())?;
+    let transcript = fs::read_to_string(session.join("memory/transcript.json")).unwrap_or_default();
+    let actual = sha256_hex(&transcript);
+    if actual != expected {
+        return Err("checkpoint transcript digest is stale".to_string());
+    }
+    let checkpoint_seq = checkpoint
+        .get("journalSeq")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let journal_seq = read(session)
+        .last()
+        .and_then(|event| event.get("seq"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if checkpoint_seq > journal_seq {
+        return Err("checkpoint points past the durable journal".to_string());
+    }
+    Ok(format!(
+        "checkpoint ok (journalSeq {checkpoint_seq}, transcript {actual})"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -338,6 +430,38 @@ mod tests {
         assert!(briefing.contains("llm-1"), "{briefing}");
         assert!(briefing.contains("outcome unknown"), "{briefing}");
         assert!(briefing.contains("Decide what to do next"), "{briefing}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn a_torn_tail_is_ignored_for_reads_but_breaks_verification() {
+        let session = temp_session("torn");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        let mut text = fs::read_to_string(journal.path()).unwrap();
+        text.push_str("{\"broken\":");
+        fs::write(journal.path(), text).unwrap();
+        assert_eq!(read(&session).len(), 1);
+        assert!(verify(journal.path()).is_err());
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn checkpoint_captures_the_transcript_and_detects_staleness() {
+        let session = temp_session("checkpoint");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        write_checkpoint(&session, "x").unwrap();
+        assert!(verify_checkpoint(&session).is_ok());
+        fs::write(
+            session.join("memory/transcript.json"),
+            "[{\"role\":\"user\"}]",
+        )
+        .unwrap();
+        let error = verify_checkpoint(&session).unwrap_err();
+        assert!(error.contains("stale"), "{error}");
         let _ = fs::remove_dir_all(&session);
     }
 

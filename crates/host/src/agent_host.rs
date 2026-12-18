@@ -1665,6 +1665,9 @@ impl bindings::limes::agent::memory::Host for HostState {
         let tmp = p.with_extension("json.tmp");
         fs::write(&tmp, transcript).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+        if let Err(error) = crate::journal::write_checkpoint(&self.session, &self.task) {
+            eprintln!("limes: could not write checkpoint: {error}");
+        }
         Ok(())
     }
 }
