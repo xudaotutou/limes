@@ -7,6 +7,7 @@ pub mod budget;
 pub mod bwrap;
 pub mod cli;
 pub mod exec_log;
+pub mod journal;
 pub mod kernel_host;
 pub mod llm;
 pub mod reaper;

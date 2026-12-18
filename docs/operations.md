@@ -528,3 +528,35 @@ is in [deploy](deploy.md#a-session-that-needs-version-control). The model's inst
 [skills/jj/SKILL.md](../skills/jj/SKILL.md) — indexed like any other skill, with no part of it
 in the prompt unless the model opens it.
 
+
+## Durable sessions and external supervisors
+
+A durable session is a session directory plus a workspace and a gateway ledger. The
+container runtime may restart a process; it does not decide what the agent does next.
+Keep these paths on persistent storage:
+
+```text
+/state/sessions/<id>/   meta.json, memory/, journal.jsonl, checkpoints/, human/
+/work/                  workspace
+/audit/                 gateway usage ledger
+```
+
+With Docker/Podman, use a named volume or bind mount and a restart policy, then invoke
+the explicit resume path after the process is restarted:
+
+```sh
+docker run --restart=on-failure \
+  -v limes-state:/state -v limes-work:/work -v limes-audit:/audit \
+  ghcr.io/xudaotutou/limes:edge \
+  limes run --session <id> --resume
+```
+
+With Kubernetes, a StatefulSet or Job with a PVC and `restartPolicy: OnFailure` is the
+substrate; the operator (or an external supervisor) invokes `limes run --session <id>
+--resume`. The console does not auto-resume a session and the host does not auto-retry a
+journal `started` record. `journal.jsonl` marks started-without-finished operations
+`unknown`; inspect external systems before retrying.
+
+The toolhost is operator-managed (ADR 0018). Give it a persistent
+`LIMES_TOOLHOST_STATE` path when idempotency keys must survive its restart; the
+toolhost records started/succeeded/failed/unknown facts but never retries a call itself.

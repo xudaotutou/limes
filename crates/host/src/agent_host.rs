@@ -63,6 +63,9 @@ pub struct HostState {
     /// Written by the host, not the model; see `crate::exec_log` for what that does and does
     /// not prove.
     exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
+    /// Durable facts for resume. The journal is host-owned; the transcript remains the
+    /// model's memory. `None` for the prompt/version fixture sessions.
+    journal: Option<std::sync::Arc<crate::journal::Journal>>,
     /// Groups with a command in flight, so an interrupt can stop them too.
     inflight: Inflight,
     /// Where `work.execute*` actually runs: this process (`local`) or a remote provider session
@@ -2345,13 +2348,25 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
         // The backend Arc is cloned out before the await: the store cannot be borrowed across a
         // suspension point, and the backend may outlive this host call.
-        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
+        let call_id = crate::journal::new_call_id("command");
+        let (sandbox, workdir, session, exec_log, journal) = accessor.with(|mut access| {
             let state = access.data_mut();
+            if let Some(journal) = state.journal.as_ref() {
+                journal.append(
+                    "command.started",
+                    serde_json::json!({
+                        "call_id": call_id,
+                        "label": shell.chars().take(512).collect::<String>(),
+                        "timeout_s": timeout_s,
+                    }),
+                );
+            }
             (
                 state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
                 state.exec_log.clone(),
+                state.journal.clone(),
             )
         });
         async move {
@@ -2377,6 +2392,19 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 truncated: outcome.truncated,
                 stopped_early: outcome.stopped_early,
             });
+            if let Some(journal) = journal.as_ref() {
+                journal.append(
+                    "command.finished",
+                    serde_json::json!({
+                        "call_id": call_id,
+                        "status": if outcome.exit_code == 0 { "succeeded" } else { "failed" },
+                        "exit_code": outcome.exit_code,
+                        "stopped_early": outcome.stopped_early,
+                        "truncated": outcome.truncated,
+                        "output_preview": outcome.output.chars().take(2048).collect::<String>(),
+                    }),
+                );
+            }
             // A command can leave a `setsid` escapee behind; it has no owner, so take it.
             let known = accessor.with(|mut access| known_pids(access.data_mut()));
             sweep_with(known).await;
@@ -2399,13 +2427,26 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         timeout_s: u32,
         stop_on: String,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
-        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
+        let call_id = crate::journal::new_call_id("command");
+        let (sandbox, workdir, session, exec_log, journal) = accessor.with(|mut access| {
             let state = access.data_mut();
+            if let Some(journal) = state.journal.as_ref() {
+                journal.append(
+                    "command.started",
+                    serde_json::json!({
+                        "call_id": call_id,
+                        "label": shell.chars().take(512).collect::<String>(),
+                        "timeout_s": timeout_s,
+                        "stop_on": stop_on.chars().take(256).collect::<String>(),
+                    }),
+                );
+            }
             (
                 state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
                 state.exec_log.clone(),
+                state.journal.clone(),
             )
         });
         async move {
@@ -2431,6 +2472,19 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 truncated: outcome.truncated,
                 stopped_early: outcome.stopped_early,
             });
+            if let Some(journal) = journal.as_ref() {
+                journal.append(
+                    "command.finished",
+                    serde_json::json!({
+                        "call_id": call_id,
+                        "status": if outcome.exit_code == 0 { "succeeded" } else { "failed" },
+                        "exit_code": outcome.exit_code,
+                        "stopped_early": outcome.stopped_early,
+                        "truncated": outcome.truncated,
+                        "output_preview": outcome.output.chars().take(2048).collect::<String>(),
+                    }),
+                );
+            }
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
@@ -2452,13 +2506,31 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         accessor: &Accessor<HostState, Self>,
         commands: Vec<bindings::limes::agent::work::Command>,
     ) -> impl std::future::Future<Output = Vec<Result<ExecResult, String>>> + Send {
-        let (sandbox, workdir, session, exec_log) = accessor.with(|mut access| {
+        let call_ids: Vec<String> = commands
+            .iter()
+            .map(|_| crate::journal::new_call_id("command"))
+            .collect();
+        let (sandbox, workdir, session, exec_log, journal) = accessor.with(|mut access| {
             let state = access.data_mut();
+            if let Some(journal) = state.journal.as_ref() {
+                for (command, call_id) in commands.iter().zip(call_ids.iter()) {
+                    journal.append(
+                        "command.started",
+                        serde_json::json!({
+                            "call_id": call_id,
+                            "label": command.shell.chars().take(512).collect::<String>(),
+                            "timeout_s": command.timeout_s,
+                            "batch": true,
+                        }),
+                    );
+                }
+            }
             (
                 state.sandbox.clone(),
                 state.workdir.clone(),
                 state.session.clone(),
                 state.exec_log.clone(),
+                state.journal.clone(),
             )
         });
         async move {
@@ -2488,7 +2560,8 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let mut slots: Vec<Result<ExecResult, String>> = Vec::with_capacity(n);
             let mut log = String::new();
-            for shell in &shells {
+            for (index, shell) in shells.iter().enumerate() {
+                let call_id = &call_ids[index];
                 match results.next() {
                     Some(Ok(result)) => {
                         exec_log.record(&crate::exec_log::Entry {
@@ -2502,6 +2575,20 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                             truncated: result.truncated,
                             stopped_early: result.stopped_early,
                         });
+                        if let Some(journal) = journal.as_ref() {
+                            journal.append(
+                                "command.finished",
+                                serde_json::json!({
+                                    "call_id": call_id,
+                                    "status": if result.exit_code == 0 { "succeeded" } else { "failed" },
+                                    "exit_code": result.exit_code,
+                                    "stopped_early": result.stopped_early,
+                                    "truncated": result.truncated,
+                                    "output_preview": result.output.chars().take(2048).collect::<String>(),
+                                    "batch": true,
+                                }),
+                            );
+                        }
                         log.push_str(&format!("$ {shell}\n{}\n", result.output));
                         slots.push(Ok(ExecResult {
                             exit_code: result.exit_code,
@@ -2511,11 +2598,32 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                     }
                     Some(Err(error)) => {
                         let message = error.to_wit_string();
+                        if let Some(journal) = journal.as_ref() {
+                            journal.append(
+                                "command.finished",
+                                serde_json::json!({
+                                    "call_id": call_id,
+                                    "status": "failed",
+                                    "error": message,
+                                    "batch": true,
+                                }),
+                            );
+                        }
                         log.push_str(&format!("[harness] a command failed: {message}\n"));
                         slots.push(Err(message));
                     }
                     None => {
                         log.push_str("[harness] a command task failed\n");
+                        if let Some(journal) = journal.as_ref() {
+                            journal.append(
+                                "command.finished",
+                                serde_json::json!({
+                                    "call_id": call_id,
+                                    "status": "unknown",
+                                    "batch": true,
+                                }),
+                            );
+                        }
                         slots.push(Err("the command task failed".to_string()));
                     }
                 }
@@ -2539,14 +2647,30 @@ impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState
         messages: String,
     ) -> impl std::future::Future<Output = Result<String, String>> + Send {
         // Take what this call needs, and advance the mock script before awaiting.
-        let (mock_line, mock_usage, budget) = accessor.with(|mut access| {
+        let call_id = crate::journal::new_call_id("llm");
+        let (mock_line, mock_usage, budget, journal) = accessor.with(|mut access| {
             let state = access.data_mut();
+            if let Some(journal) = state.journal.as_ref() {
+                journal.append(
+                    "llm.started",
+                    serde_json::json!({
+                        "call_id": call_id,
+                        "messages_sha256": crate::exec_log::sha256_hex(&messages),
+                        "messages_chars": messages.chars().count(),
+                    }),
+                );
+            }
             let task = state.task.clone();
             let line = match &mut state.mock {
                 Some(script) => script.next_for(&task),
                 None => None,
             };
-            (line, state.mock_usage, state.budget.clone())
+            (
+                line,
+                state.mock_usage,
+                state.budget.clone(),
+                state.journal.clone(),
+            )
         });
         async move {
             // The host enforces the ceiling, and it is the tree's ceiling: a sub-agent that
@@ -2580,6 +2704,20 @@ impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState
                         ),
                     }
                     state.budget.charge(state.usage.cost_micros - before);
+                    if let Some(journal) = journal.as_ref() {
+                        journal.append(
+                            "llm.finished",
+                            serde_json::json!({
+                                "call_id": call_id,
+                                "status": "succeeded",
+                                "text_sha256": crate::exec_log::sha256_hex(&reply),
+                                "text_preview": reply.chars().take(1024).collect::<String>(),
+                                "input_tokens": state.usage.input_tokens,
+                                "output_tokens": state.usage.output_tokens,
+                                "cost_micros": state.usage.cost_micros,
+                            }),
+                        );
+                    }
                     persist_meta(state, "running", None);
                     progress(&format!(
                         "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
@@ -2632,6 +2770,20 @@ impl bindings::limes::agent::llm::HostWithStore<HostState> for HasSelf<HostState
                 }
                 // The billed cost, added to the tree's counter, not just this agent's.
                 state.budget.charge(state.usage.cost_micros - before);
+                if let Some(journal) = journal.as_ref() {
+                    journal.append(
+                        "llm.finished",
+                        serde_json::json!({
+                            "call_id": call_id,
+                            "status": if matches!(completion.finish, crate::llm::Finish::Finished) { "succeeded" } else { "failed" },
+                            "text_sha256": crate::exec_log::sha256_hex(&completion.text),
+                            "text_preview": completion.text.chars().take(1024).collect::<String>(),
+                            "input_tokens": state.usage.input_tokens,
+                            "output_tokens": state.usage.output_tokens,
+                            "cost_micros": state.usage.cost_micros,
+                        }),
+                    );
+                }
                 persist_meta(state, "running", None);
                 progress(&format!(
                     "turn {} · ctx {}/{} · {} in / {} out · ${:.4}",
@@ -2866,6 +3018,13 @@ fn state_for(
 ) -> Result<HostState> {
     let inbox = session_inbox(&session);
     let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
+    let journal = if session.as_os_str().is_empty() {
+        None
+    } else {
+        Some(std::sync::Arc::new(crate::journal::Journal::for_session(
+            &session,
+        )))
+    };
     let workdir = PathBuf::from(std::env::var("LIMES_WORKDIR").unwrap_or_else(|_| ".".to_string()));
     let inflight = Inflight::default();
     // An explicit `LIMES_LOCAL_SANDBOX=bwrap` that cannot run must stop the run before a
@@ -2906,6 +3065,7 @@ fn state_for(
         inbox,
         inbox_offset: 0,
         exec_log,
+        journal,
         inflight,
         sandbox,
         remote_tasks: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -3268,6 +3428,20 @@ impl Runtime {
         // The transcript lives in `<session>/memory/`; adopt a session written before that and
         // leave the old name as a symlink. Under the lock, so two runs cannot race the move.
         prepare_transcript(&dir)?;
+        let journal = crate::journal::Journal::for_session(&dir);
+        let resumed = !crate::journal::read(&dir).is_empty();
+        journal.append(
+            if resumed {
+                "session.resumed"
+            } else {
+                "session.started"
+            },
+            serde_json::json!({
+                "task": task.chars().take(4096).collect::<String>(),
+                "harness": self.default_harness,
+                "component_sha256": self.component_sha256,
+            }),
+        );
 
         // The human's brake is a signal to this process, never a file a command could write.
         // Install the handler *before* publishing the pid: a run that advertised a pid while
@@ -3388,7 +3562,9 @@ mod tests {
         assert!(!shell_allowed_value(Some("0")));
         assert!(!shell_allowed_value(Some("false")));
         assert!(tool_bridge_command("limes-mcp list"));
-        assert!(tool_bridge_command("limes-mcp call github search '{\"q\":\"x\"}'"));
+        assert!(tool_bridge_command(
+            "limes-mcp call github search '{\"q\":\"x\"}'"
+        ));
         assert!(!tool_bridge_command("limes-mcp list; rm -rf /"));
         assert!(!tool_bridge_command("bash -lc 'limes-mcp list'"));
         assert!(!tool_bridge_command("limes-mcp call github search '$(id)'"));

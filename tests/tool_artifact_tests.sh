@@ -42,6 +42,29 @@ JSON
 )
 check "forge builds a tool artifact" "hello from toolhost" "$out"
 
+# 2a. Idempotency: the same key replays the stored result; a started/unknown
+# record is never silently retried.
+STATE="$TMP/idempotency.json"
+idem=$(printf '%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello_tool","arguments":{},"idempotency_key":"key-one"}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"hello_tool","arguments":{},"idempotency_key":"key-one"}}' \
+  | LIMES_TOOLHOST_STATE="$STATE" "$TOOLHOST" mcp "$TMP/tool-hello/dist/tool.manifest.json")
+case "$idem" in
+  *'"hello from toolhost"'*'"hello from toolhost"'*) ok "idempotency key replays the stored result" ;;
+  *) bad "idempotency key did not replay both calls" ;;
+esac
+case "$(cat "$STATE")" in
+  *'"status": "succeeded"'*|*'"status":"succeeded"'*) ok "idempotency result is persisted" ;;
+  *) bad "idempotency state was not persisted" ;;
+esac
+printf '%s\n' '{"key-two":{"status":"started"}}' > "$STATE"
+unknown=$(printf '%s\n'   '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello_tool","arguments":{},"idempotency_key":"key-two"}}' \
+  | LIMES_TOOLHOST_STATE="$STATE" "$TOOLHOST" mcp "$TMP/tool-hello/dist/tool.manifest.json")
+case "$unknown" in
+  *"unknown outcome"*|*"already started"*) ok "unknown idempotency outcome is not auto-retried" ;;
+  *) bad "unknown idempotency outcome was retried: $unknown" ;;
+esac
+
 # 2. Toolhost MCP facade: list and call the same artifact.
 mcp=$(printf '%s\n%s\n%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \

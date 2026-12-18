@@ -4,9 +4,10 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1036 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
+just check   # 1043 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
+just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
@@ -113,6 +114,12 @@ sections below say what each suite covers, not how many lines it prints.
   descriptions and absolute paths; a missing or unreadable catalog is a soft failure that
   never stops a run; a directory without a `SKILL.md` or a broken frontmatter falls back to
   the directory name; the prompt names the index exactly once and contains no skill content.
+- **The durable journal**: the host writes a hash-chained journal of session, LLM and
+  command facts; `limes run --session <id> --resume` marks started-without-finished
+  operations unknown and passes a factual recovery briefing to the model without
+  executing a next action. The suite covers journal creation, explicit resume and the
+  unknown-command fact.
+
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,
   translates the manifest's deny-by-default permissions into a moonrun policy,

@@ -1,0 +1,362 @@
+//! Host-owned durable facts for a session.
+//!
+//! The transcript is the model's memory: it may rewrite it. The journal is the host's
+//! record of what the runtime actually started and finished. It is deliberately append-only
+//! and hash-chained, so accidental edits and after-the-fact changes are visible. A hostile
+//! model with the same uid can still forge bytes; as with `exec.jsonl`, accountability needs
+//! the execution boundary, not a stronger local file.
+//!
+//! This module records facts. It does not choose a next action, retry a tool or compact a
+//! transcript. A resumed model reads the facts and decides.
+
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+use crate::exec_log::{sha256_hex, GENESIS};
+
+/// The durable journal, next to `exec.jsonl` in the session directory.
+pub const JOURNAL_FILE: &str = "journal.jsonl";
+
+static CALL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A unique call id. Time makes it sortable; the counter makes ids in one process unique.
+pub fn new_call_id(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{nanos:x}-{n:x}")
+}
+
+/// The append-only journal for one session.
+#[derive(Debug)]
+pub struct Journal {
+    path: PathBuf,
+    prev: Mutex<String>,
+    seq: Mutex<u64>,
+}
+
+impl Journal {
+    pub fn path_for(session: &Path) -> PathBuf {
+        match std::env::var_os("LIMES_JOURNAL") {
+            Some(path) if !path.is_empty() => {
+                let path = PathBuf::from(path);
+                if path.is_absolute() {
+                    path
+                } else {
+                    session.join(path)
+                }
+            }
+            _ => session.join(JOURNAL_FILE),
+        }
+    }
+
+    /// Open (or continue) the journal for a session.
+    pub fn for_session(session: &Path) -> Self {
+        let path = Self::path_for(session);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let (prev, seq) = last_line(&path)
+            .map(|(prev, seq)| (prev, seq))
+            .unwrap_or_else(|| (GENESIS.to_string(), 0));
+        Self {
+            path,
+            prev: Mutex::new(prev),
+            seq: Mutex::new(seq),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Append one event. Returns the line hash when written.
+    ///
+    /// A failed append is loud but does not stop the agent; a session that cannot record its
+    /// facts should still be able to finish, and the operator sees the gap.
+    pub fn append(&self, kind: &str, data: Value) -> Option<String> {
+        let mut prev = self.prev.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
+        let next = *seq + 1;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let body = json!({
+            "ts": ts,
+            "seq": next,
+            "kind": kind,
+            "data": data,
+            "prev": prev.clone(),
+        })
+        .to_string();
+        let hash = sha256_hex(&body);
+        let line = format!("{},\"hash\":\"{hash}\"}}\n", &body[..body.len() - 1]);
+        match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut file| {
+                file.write_all(line.as_bytes())?;
+                file.sync_data()
+            }) {
+            Ok(()) => {
+                *seq = next;
+                *prev = hash.clone();
+                Some(hash)
+            }
+            Err(error) => {
+                eprintln!(
+                    "limes: could not append to the journal {}: {error}",
+                    self.path.display()
+                );
+                None
+            }
+        }
+    }
+}
+
+/// Read all well-formed journal records. Malformed/truncated lines are skipped: a crashed
+/// process may leave a torn tail, and the reader must not turn that into a session failure.
+pub fn read(session: &Path) -> Vec<Value> {
+    let path = Journal::path_for(session);
+    let Ok(file) = fs::File::open(&path) else {
+        return Vec::new();
+    };
+    BufReader::new(file)
+        .lines()
+        .filter_map(|line| line.ok())
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .collect()
+}
+
+fn last_line(path: &Path) -> Option<(String, u64)> {
+    let file = fs::File::open(path).ok()?;
+    let mut last = None;
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            if let (Some(hash), Some(seq)) = (
+                value.get("hash").and_then(Value::as_str),
+                value.get("seq").and_then(Value::as_u64),
+            ) {
+                last = Some((hash.to_string(), seq));
+            }
+        }
+    }
+    last
+}
+
+fn data_str<'a>(event: &'a Value, key: &str) -> &'a str {
+    event
+        .get("data")
+        .and_then(|data| data.get(key))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn event_kind(event: &Value) -> &str {
+    event.get("kind").and_then(Value::as_str).unwrap_or("")
+}
+
+fn event_call_id(event: &Value) -> Option<&str> {
+    event
+        .get("data")
+        .and_then(|data| data.get("call_id"))
+        .and_then(Value::as_str)
+}
+
+/// Build a factual recovery briefing from the journal. It is not a plan and does not choose
+/// a next action; it only tells the model what the host recorded.
+pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
+    let events = read(session);
+    if events.is_empty() {
+        return Err(
+            "no journal exists for this session; there is nothing durable to resume".to_string(),
+        );
+    }
+
+    let mut finished = std::collections::BTreeSet::new();
+    for event in &events {
+        if event_kind(event).ends_with(".finished") {
+            if let Some(call) = event_call_id(event) {
+                finished.insert(call.to_string());
+            }
+        }
+    }
+    let mut unknown = Vec::new();
+    for event in &events {
+        let kind = event_kind(event);
+        if kind.ends_with(".started") {
+            if let Some(call) = event_call_id(event) {
+                if !finished.contains(call) {
+                    unknown.push((
+                        kind.to_string(),
+                        call.to_string(),
+                        data_str(event, "label").to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str("Durable recovery briefing.\n\n");
+    out.push_str("Original task: ");
+    out.push_str(task);
+    out.push_str(
+        "\n\nThe host journal is the source of facts. It is append-only and hash-chained; ",
+    );
+    out.push_str("it is not a plan. The transcript and workspace are still yours to inspect; nothing here decides what to do next.\n\n");
+    if unknown.is_empty() {
+        out.push_str("No started-without-finished operations were found.\n");
+    } else {
+        out.push_str("Started-without-finished operations (outcome unknown; do not assume failure or success):\n");
+        for (kind, call, label) in &unknown {
+            out.push_str("- ");
+            out.push_str(kind);
+            out.push_str(" [");
+            out.push_str(call);
+            out.push(']');
+            if !label.is_empty() {
+                out.push_str(": ");
+                out.push_str(label);
+            }
+            out.push('\n');
+        }
+        out.push_str("\nInspect before retrying. There is no automatic retry and no automatic next action.\n");
+    }
+    out.push_str("\nRecent journal facts (oldest first):\n");
+    let start = events.len().saturating_sub(20);
+    for event in &events[start..] {
+        let kind = event_kind(event);
+        out.push_str("- ");
+        out.push_str(kind);
+        if let Some(call) = event_call_id(event) {
+            out.push_str(" [");
+            out.push_str(call);
+            out.push(']');
+        }
+        if let Some(status) = event
+            .get("data")
+            .and_then(|data| data.get("status"))
+            .and_then(Value::as_str)
+        {
+            out.push_str(" status=");
+            out.push_str(status);
+        }
+        out.push('\n');
+    }
+    out.push_str("\nEnd of briefing. Decide what to do next.");
+    Ok(out)
+}
+
+/// Verify the journal's hash chain and sequence. Read-only; never repairs or rewrites.
+pub fn verify(path: &Path) -> Result<String, String> {
+    let file =
+        fs::File::open(path).map_err(|error| format!("opening {}: {error}", path.display()))?;
+    let mut previous = GENESIS.to_string();
+    let mut expected_seq = 1u64;
+    for (index, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(|error| format!("line {}: {error}", index + 1))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let marker = line
+            .rfind(",\"hash\":\"")
+            .ok_or_else(|| format!("line {} has no hash field", index + 1))?;
+        let body = format!("{}{}", &line[..marker], "}");
+        let hash_start = marker + ",\"hash\":\"".len();
+        let hash_end = line[hash_start..]
+            .find('"')
+            .map(|offset| hash_start + offset)
+            .ok_or_else(|| format!("line {} has a malformed hash field", index + 1))?;
+        let hash = &line[hash_start..hash_end];
+        let expected = sha256_hex(&body);
+        if hash != expected {
+            return Err(format!("line {}: hash mismatch", index + 1));
+        }
+        let parsed: Value =
+            serde_json::from_str(&line).map_err(|error| format!("line {}: {error}", index + 1))?;
+        if parsed.get("prev").and_then(Value::as_str) != Some(previous.as_str()) {
+            return Err(format!(
+                "line {}: prev does not match the previous hash",
+                index + 1
+            ));
+        }
+        if parsed.get("seq").and_then(Value::as_u64) != Some(expected_seq) {
+            return Err(format!("line {}: unexpected sequence number", index + 1));
+        }
+        previous = hash.to_string();
+        expected_seq += 1;
+    }
+    Ok(format!("journal chain ok ({expected_seq} records)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_session(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "limes-journal-{name}-{}-{}",
+            std::process::id(),
+            CALL_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn journal_is_chained_and_resume_briefing_marks_unknown() {
+        let session = temp_session("briefing");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "do the thing"}));
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-1", "label": "make test"}),
+        );
+        journal.append(
+            "command.finished",
+            json!({"call_id": "cmd-1", "status": "succeeded"}),
+        );
+        journal.append("llm.started", json!({"call_id": "llm-1"}));
+        assert!(
+            verify(journal.path()).is_ok(),
+            "{:?}",
+            verify(journal.path())
+        );
+        let briefing = recovery_briefing(&session, "do the thing").unwrap();
+        assert!(briefing.contains("llm-1"), "{briefing}");
+        assert!(briefing.contains("outcome unknown"), "{briefing}");
+        assert!(briefing.contains("Decide what to do next"), "{briefing}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn changing_a_byte_breaks_the_chain() {
+        let session = temp_session("tamper");
+        let journal = Journal::for_session(&session);
+        journal.append(
+            "command.started",
+            json!({"call_id": "a", "label": "echo a"}),
+        );
+        journal.append(
+            "command.finished",
+            json!({"call_id": "a", "status": "succeeded"}),
+        );
+        let text = fs::read_to_string(journal.path()).unwrap();
+        fs::write(journal.path(), text.replace("echo a", "echo b")).unwrap();
+        let error = verify(journal.path()).unwrap_err();
+        assert!(error.contains("hash mismatch"), "{error}");
+        let _ = fs::remove_dir_all(&session);
+    }
+}

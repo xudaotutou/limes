@@ -111,6 +111,12 @@ registry. The simple deployment starts with one artifact per process. The existi
 artifact's manifest permissions are translated to a deny-by-default moonrun policy
 inside the toolhost; the gateway still owns credentials and the toolhost holds none.
 
+The toolhost accepts an optional MCP extension field
+`params.idempotency_key`. A key that is already `succeeded` or `failed` replays the
+stored result; a key still `started` is returned as an unknown outcome and is never
+auto-retried. Set `LIMES_TOOLHOST_STATE` to a persistent file when that record must
+survive a toolhost restart.
+
 The toolhost has no compiler and no provider/MCP key. It verifies `wasmSha256`, caps
 output at 1 MiB, kills a runaway process group, and accepts both `Content-Length` and
 chunked request bodies (the MoonBit gateway uses chunked encoding). This is the

@@ -7,11 +7,13 @@
 use anyhow::{bail, Context, Result};
 use limes_tool_contract::{moonrun_policy, sha256_file, ToolManifest, MAX_OUTPUT_BYTES};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -31,6 +33,92 @@ environment:
 struct Artifact {
     path: PathBuf,
     manifest: ToolManifest,
+}
+
+/// Per-toolhost durable idempotency records. `LIMES_TOOLHOST_STATE` names a persistent
+/// file; without it a per-process temp file is used. The store records started/finished
+/// facts but never retries a call itself.
+struct IdempotencyStore {
+    path: PathBuf,
+    entries: Mutex<BTreeMap<String, Value>>,
+}
+
+impl IdempotencyStore {
+    fn from_env() -> Self {
+        let path = match std::env::var_os("LIMES_TOOLHOST_STATE") {
+            Some(path) if !path.is_empty() => PathBuf::from(path),
+            _ => match std::env::var_os("LIMES_TOOLHOST_STATE_DIR") {
+                Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("idempotency.json"),
+                _ => std::env::temp_dir().join(format!(
+                    "limes-toolhost-idempotency-{}.json",
+                    std::process::id()
+                )),
+            },
+        };
+        let entries = fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<BTreeMap<String, Value>>(&text).ok())
+            .unwrap_or_default();
+        Self {
+            path,
+            entries: Mutex::new(entries),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<Value> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn save(&self) -> Result<()> {
+        let entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let bytes = serde_json::to_vec_pretty(&entries)?;
+        let tmp = self.path.with_extension("tmp");
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    fn begin(&self, key: &str) -> Result<Option<Value>> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = entries.get(key) {
+            return Ok(Some(existing.clone()));
+        }
+        entries.insert(
+            key.to_string(),
+            json!({"status": "started", "started_at": now_secs()}),
+        );
+        drop(entries);
+        self.save()?;
+        Ok(None)
+    }
+
+    fn finish(&self, key: &str, status: &str, result: Value) -> Result<()> {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.insert(
+            key.to_string(),
+            json!({"status": status, "finished_at": now_secs(), "result": result}),
+        );
+        drop(entries);
+        self.save()
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[derive(Debug)]
@@ -240,7 +328,7 @@ fn load_artifacts(paths: &[String]) -> Result<Vec<Artifact>> {
     Ok(artifacts)
 }
 
-fn handle_mcp_request(artifacts: &[Artifact], request: &Value) -> Value {
+fn handle_mcp_request(artifacts: &[Artifact], store: &IdempotencyStore, request: &Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request
         .get("method")
@@ -265,7 +353,37 @@ fn handle_mcp_request(artifacts: &[Artifact], request: &Value) -> Value {
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            match artifacts
+            let idempotency_key = params
+                .get("idempotency_key")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty());
+            if let Some(key) = idempotency_key {
+                if let Some(existing) = store.get(key) {
+                    return match existing.get("status").and_then(Value::as_str) {
+                        Some("succeeded") | Some("failed") => {
+                            let result = existing.get("result").cloned().unwrap_or_else(|| json!({
+                                "content": [{"type": "text", "text": "idempotent replay has no stored result"}],
+                                "isError": true
+                            }));
+                            json!({"jsonrpc": "2.0", "id": id, "result": result})
+                        }
+                        _ => json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": "idempotency key is already started with an unknown outcome; inspect before retrying"}],
+                                "isError": true
+                            }
+                        }),
+                    };
+                }
+                if let Err(error) = store.begin(key) {
+                    return json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32603, "message": format!("cannot record idempotency key: {error:#}")}
+                    });
+                }
+            }
+            let result = match artifacts
                 .iter()
                 .find(|artifact| artifact.manifest.name == name)
             {
@@ -288,7 +406,31 @@ fn handle_mcp_request(artifacts: &[Artifact], request: &Value) -> Value {
                         Err(error) => Err(error),
                     }
                 }
+            };
+            if let Some(key) = idempotency_key {
+                match &result {
+                    Ok(value) => {
+                        let status = if value.get("isError").and_then(Value::as_bool) == Some(true)
+                        {
+                            "failed"
+                        } else {
+                            "succeeded"
+                        };
+                        let _ = store.finish(key, status, value.clone());
+                    }
+                    Err(error) => {
+                        let _ = store.finish(
+                            key,
+                            "failed",
+                            json!({
+                                "content": [{"type": "text", "text": format!("{error:#}")}],
+                                "isError": true
+                            }),
+                        );
+                    }
+                }
             }
+            result
         }
         _ => Err(anyhow::anyhow!("method not found: {method}")),
     };
@@ -303,6 +445,7 @@ fn handle_mcp_request(artifacts: &[Artifact], request: &Value) -> Value {
 
 fn mcp_command(args: &[String]) -> Result<()> {
     let artifacts = load_artifacts(args)?;
+    let store = IdempotencyStore::from_env();
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -311,7 +454,7 @@ fn mcp_command(args: &[String]) -> Result<()> {
             continue;
         }
         let request: Value = serde_json::from_str(&line).context("MCP request is not JSON")?;
-        let reply = handle_mcp_request(&artifacts, &request);
+        let reply = handle_mcp_request(&artifacts, &store, &request);
         writeln!(stdout, "{}", serde_json::to_string(&reply)?)?;
         stdout.flush()?;
     }
@@ -350,6 +493,7 @@ fn serve_command(args: &[String]) -> Result<()> {
         artifacts.len()
     );
     let artifacts = std::sync::Arc::new(artifacts);
+    let store = std::sync::Arc::new(IdempotencyStore::from_env());
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -359,8 +503,9 @@ fn serve_command(args: &[String]) -> Result<()> {
             }
         };
         let artifacts = artifacts.clone();
+        let store = store.clone();
         thread::spawn(move || {
-            if let Err(error) = serve_one(stream, &artifacts) {
+            if let Err(error) = serve_one(stream, &artifacts, &store) {
                 eprintln!("limes-toolhost: request failed: {error:#}");
             }
         });
@@ -397,7 +542,11 @@ fn read_chunked(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-fn serve_one(mut stream: TcpStream, artifacts: &[Artifact]) -> Result<()> {
+fn serve_one(
+    mut stream: TcpStream,
+    artifacts: &[Artifact],
+    store: &IdempotencyStore,
+) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -445,7 +594,7 @@ fn serve_one(mut stream: TcpStream, artifacts: &[Artifact]) -> Result<()> {
         match serde_json::from_slice::<Value>(&body) {
             Ok(request) => (
                 "200 OK",
-                serde_json::to_vec(&handle_mcp_request(artifacts, &request))?,
+                serde_json::to_vec(&handle_mcp_request(artifacts, store, &request))?,
             ),
             Err(error) => (
                 "400 Bad Request",

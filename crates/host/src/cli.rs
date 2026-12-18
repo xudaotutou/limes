@@ -33,11 +33,14 @@ fn runtime(allow_subagents: bool) -> Result<Runtime> {
 pub fn usage() -> &'static str {
     "usage: limes <command> [args]
 
-  run [--session <id>] [--task-file <f>] [--allow-subagents] <task>
+  run [--session <id>] [--task-file <f>] [--allow-subagents] [--resume] <task>
                                                    run one session (one task);
+                                                   --resume with no task builds a factual
+                                                   recovery briefing from the journal;
                                                    sub-agents are off unless allowed here
   sessions [--json]                                list sessions under $LIMES_HOME
   show <id>                                        a session's record and result
+  journal <id> [--json]                            print the durable journal facts
   watch [<id>] [--json]                            follow a session's timeline here;
                                                     no service, no token, no browser
   say <id> <text>                                  append one line to a session's human channel
@@ -82,6 +85,7 @@ pub async fn dispatch(args: Vec<String>) -> Result<()> {
         "run" => run(&rest).await,
         "sessions" => list_sessions(&rest),
         "show" => show(&rest),
+        "journal" => journal(&rest),
         "watch" => watch(&rest),
         "say" => say(&rest),
         "stop" => stop(&rest),
@@ -114,6 +118,7 @@ async fn run(args: &[String]) -> Result<()> {
     let mut session = None;
     let mut task_file = None;
     let mut allow_subagents = false;
+    let mut resume = false;
     let mut ephemeral = false;
     let mut apply = false;
     let mut task_parts: Vec<String> = Vec::new();
@@ -133,6 +138,10 @@ async fn run(args: &[String]) -> Result<()> {
             }
             "--allow-subagents" => {
                 allow_subagents = true;
+                i += 1;
+            }
+            "--resume" => {
+                resume = true;
                 i += 1;
             }
             // The workspace is copied first and the copy is thrown away: the one part of
@@ -176,19 +185,35 @@ async fn run(args: &[String]) -> Result<()> {
             task_parts.len()
         ));
     }
+    if resume && session.is_none() {
+        return Err(anyhow!("--resume needs --session <id>"));
+    }
+    let id = session.unwrap_or_else(sessions::new_session_id);
     let task = match task_file {
         Some(path) => {
             fs::read_to_string(&path).with_context(|| format!("reading the task file {path}"))?
         }
         None => task_parts.join(" "),
     };
+    let task = if resume && task.trim().is_empty() {
+        let original = sessions::read_meta(&id)
+            .ok()
+            .and_then(|meta| {
+                meta.get("task")
+                    .and_then(|task| task.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        crate::journal::recovery_briefing(&sessions::session_dir(&id), &original)
+            .map_err(|error| anyhow!("{error}"))?
+    } else {
+        task
+    };
     if task.trim().is_empty() {
         return Err(anyhow!(
             "run needs a task.\n\nOne process runs one session; for several tasks start several\nprocesses, e.g. `limes run \"a\" & limes run \"b\" &`."
         ));
     }
-
-    let id = session.unwrap_or_else(sessions::new_session_id);
     // Skills are read once, before the loop starts. The index is data the model may read —
     // it is never put into the prompt — and no failure here may stop the session.
     match skills::generate_index(&sessions::session_dir(&id)) {
@@ -282,6 +307,46 @@ fn models() -> Result<()> {
             "\nwarning: LIMES_MODEL={} is not listed by this endpoint",
             client.model
         );
+    }
+    Ok(())
+}
+
+/// Print the host-owned durable journal facts. This is read-only; it never decides.
+fn journal(args: &[String]) -> Result<()> {
+    let id = args
+        .first()
+        .ok_or_else(|| anyhow!("journal needs a session id"))?;
+    let dir = sessions::session_dir_checked(id)?;
+    let events = crate::journal::read(&dir);
+    if args.iter().any(|arg| arg == "--json") {
+        println!("{}", serde_json::to_string_pretty(&events)?);
+    } else if events.is_empty() {
+        println!("no journal events for {id}");
+    } else {
+        for event in events {
+            let kind = event
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("event");
+            let seq = event.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            let call = event
+                .get("data")
+                .and_then(|data| data.get("call_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let status = event
+                .get("data")
+                .and_then(|data| data.get("status"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if call.is_empty() && status.is_empty() {
+                println!("{seq:>6}  {kind}");
+            } else if status.is_empty() {
+                println!("{seq:>6}  {kind}  {call}");
+            } else {
+                println!("{seq:>6}  {kind}  {call}  {status}");
+            }
+        }
     }
     Ok(())
 }

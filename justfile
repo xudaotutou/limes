@@ -224,6 +224,11 @@ image-sandbox:
 provider-test: gateway console-dev
     @CONSOLE=_build/native/debug/build/limes/console/src/src.exe sh tests/provider_lease_tests.sh
 
+# durable journal and explicit resume
+journal-test:
+    cargo build -p limes
+    @LIMES_BIN=target/debug/limes sh tests/journal_tests.sh
+
 # build the tool artifact plane and run its offline negative tests
 tool-test: gateway mcp console-dev
     cargo test -p limes-tool-contract
@@ -264,6 +269,7 @@ check: kernel gateway audit mcp
     @sh tests/exec_log_tests.sh
     @just mcp-test
     @just provider-test
+    @just journal-test
     @just tool-test
     @just audit-test
     @sh scripts/check_imports.sh
