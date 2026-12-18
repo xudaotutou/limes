@@ -41,12 +41,15 @@ console core.
 A per-session toolhost sidecar would give stronger per-session isolation and could
 mount only that session's artifacts. It also adds a third container/Pod per session
 and a lifecycle path in every launcher. Defer until multi-tenant artifact isolation
-requires it; one artifact per process is already a clean boundary.
+requires it; one artifact per process is already a clean boundary, while the
+toolhost also supports a multi-artifact process with unique tool names.
 
 ## Decision
 
 - v1: operator-managed toolhost process/container, registered as one MCP server.
-- One artifact = one toolhost process and one MCP server entry.
+- One artifact remains one manifest identity; a toolhost process may serve one
+  or more artifacts and registers as one MCP server entry. Duplicate tool names
+  are refused at startup.
 - The console records/leases the URL; it does not spawn or stop the process.
 - The gateway is the only caller of the toolhost HTTP MCP endpoint.
 - The toolhost listens on loopback only. No provider/MCP keys and no compiler are

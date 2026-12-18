@@ -105,9 +105,9 @@ gateway design exists to prevent.
 ## Local Wasm tools (`limes-toolhost`)
 
 A local artifact server is optional and sits behind the same gateway. One
-`limes-toolhost serve <tool.manifest.json> --listen 127.0.0.1:PORT` process serves
-exactly one artifact at `/mcp`; register that URL as one MCP server in the operator
-registry. The existing `sessions` map is then the per-session tool allowlist. The
+`limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT` process serves one or
+more artifacts at `/mcp`; register that URL as one MCP server in the operator
+registry. The simple deployment starts with one artifact per process. The existing `sessions` map is then the per-session tool allowlist. The
 artifact's manifest permissions are translated to a deny-by-default moonrun policy
 inside the toolhost; the gateway still owns credentials and the toolhost holds none.
 

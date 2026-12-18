@@ -78,8 +78,9 @@ A built artifact is session-local until an operator registers it. Give the opera
 - the requested permissions;
 - the toolhost URL, if a toolhost process is already serving it.
 
-The v1 registration reuses the operator MCP registry: one artifact is served by one
-`limes-toolhost serve` process and registered as one MCP server. The existing per-session
+The v1 registration reuses the operator MCP registry: one artifact is served by a
+`limes-toolhost serve` process and registered as one MCP server. A process may serve
+several artifacts, but start with one and keep tool names unique. The existing per-session
 `sessions` map is the tool allowlist.
 
 Example operator config (not something the model edits itself):
