@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1030 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
+just check   # 1033 shell checks + 191 Rust tests + 397 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
@@ -119,7 +119,9 @@ sections below say what each suite covers, not how many lines it prints.
   and exposes the artifact over JSON stdin/stdout, stdio MCP and HTTP MCP. The
   same suite proves a tampered Wasm is refused, a file read is blocked, a
   runaway tool is killed, output over 1 MiB fails closed, and a caller's
-  `LIMES_API_KEY` never reaches the child environment.
+  `LIMES_API_KEY` never reaches the child environment. A final bridge check runs
+  `limes-mcp -> gateway -> toolhost` with the gateway's environment fallback and
+  proves a wrong session token is rejected.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that

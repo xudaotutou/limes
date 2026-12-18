@@ -333,6 +333,35 @@ fn serve_command(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn read_chunked(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        reader.read_line(&mut size_line)?;
+        let size_text = size_line.trim().split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16)
+            .with_context(|| format!("invalid chunk size {size_text:?}"))?;
+        if size == 0 {
+            loop {
+                let mut trailer = String::new();
+                if reader.read_line(&mut trailer)? == 0 || trailer == "\r\n" || trailer == "\n" {
+                    break;
+                }
+            }
+            break;
+        }
+        let mut chunk = vec![0u8; size];
+        reader.read_exact(&mut chunk)?;
+        body.extend_from_slice(&chunk);
+        let mut crlf = [0u8; 2];
+        reader.read_exact(&mut crlf)?;
+        if &crlf != b"\r\n" {
+            bail!("malformed chunked body: missing CRLF");
+        }
+    }
+    Ok(body)
+}
+
 fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifest) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -346,6 +375,7 @@ fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifes
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
     let mut content_length = 0usize;
+    let mut chunked = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 {
@@ -361,10 +391,22 @@ fn serve_one(mut stream: TcpStream, manifest_path: &Path, manifest: &ToolManifes
         {
             content_length = value.parse().context("invalid Content-Length")?;
         }
+        if let Some(value) = line
+            .split_once(':')
+            .filter(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding"))
+            .map(|(_, value)| value.trim())
+        {
+            chunked = value.eq_ignore_ascii_case("chunked");
+        }
     }
     let (status, body) = if method == "POST" && (path == "/mcp" || path == "/") {
-        let mut body = vec![0u8; content_length];
-        reader.read_exact(&mut body)?;
+        let body = if chunked {
+            read_chunked(&mut reader)?
+        } else {
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body)?;
+            body
+        };
         match serde_json::from_slice::<Value>(&body) {
             Ok(request) => (
                 "200 OK",

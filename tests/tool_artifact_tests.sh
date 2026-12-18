@@ -6,6 +6,8 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TOOLHOST=${TOOLHOST:-$ROOT/target/debug/limes-toolhost}
 FORGE=${FORGE:-$ROOT/target/debug/limes-forge}
+GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
+MCP=${MCP:-$ROOT/target/release/limes-mcp}
 MOON=${LIMES_MOON:-$(command -v moon 2>/dev/null || true)}
 MOONRUN=${LIMES_MOONRUN:-$(command -v moonrun 2>/dev/null || true)}
 [ -x "$TOOLHOST" ] || { echo "toolhost missing: $TOOLHOST" >&2; exit 1; }
@@ -155,6 +157,62 @@ else
   else
     ok "failed build removes the publishable artifact"
   fi
+fi
+
+# 9. Full bridge: limes-mcp -> gateway -> toolhost HTTP MCP. The gateway is
+# configured with the same environment fallback a console-less deployment uses;
+# the console path uses the existing MCP registry/session allowlist.
+if [ -x "$GATEWAY" ] && [ -x "$MCP" ] && command -v python3 >/dev/null 2>&1; then
+  BRIDGE_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  BRIDGE_GW=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+  "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$BRIDGE_PORT" >"$TMP/bridge-th.out" 2>"$TMP/bridge-th.err" &
+  BRIDGE_TH_PID=$!
+  LIMES_API_KEY=dummy \
+  LIMES_GATEWAY_LISTEN="127.0.0.1:$BRIDGE_GW" \
+  LIMES_MCP_SESSION_TOKEN=bridge-token \
+  LIMES_MCP_LIMES_TOOLS_URL="http://127.0.0.1:$BRIDGE_PORT/mcp" \
+  LIMES_AUDIT_FILE="$TMP/bridge-audit.jsonl" \
+  "$GATEWAY" >"$TMP/bridge-gw.out" 2>"$TMP/bridge-gw.err" &
+  BRIDGE_GW_PID=$!
+  trap 'kill ${BRIDGE_TH_PID:-0} ${BRIDGE_GW_PID:-0} ${HTTP_PID:-0} 2>/dev/null || true; rm -rf "$TMP"' EXIT
+  i=0
+  while [ $i -lt 50 ]; do
+    if curl -fsS "http://127.0.0.1:$BRIDGE_GW/" >/dev/null 2>&1; then break; fi
+    i=$((i + 1)); sleep 0.1
+  done
+  cat > "$TMP/bridge-catalog.json" <<JSON
+{"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$BRIDGE_GW/mcp/limes_tools","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}]}
+JSON
+  bridge=$(LIMES_MCP_CATALOG="$TMP/bridge-catalog.json" \
+    LIMES_GATEWAY_PORT="$BRIDGE_GW" \
+    LIMES_MCP_SESSION_TOKEN=bridge-token \
+    "$MCP" call limes_tools hello_tool '{}' 2>"$TMP/bridge.err")
+  case "$bridge" in
+    *'"hello from toolhost"'*) ok "limes-mcp -> gateway -> toolhost bridge works" ;;
+    *) bad "MCP bridge failed: $(cat "$TMP/bridge.err")" ;;
+  esac
+  bad_token=$(LIMES_MCP_CATALOG="$TMP/bridge-catalog.json" \
+    LIMES_GATEWAY_PORT="$BRIDGE_GW" \
+    LIMES_MCP_SESSION_TOKEN=wrong-token \
+    "$MCP" call limes_tools hello_tool '{}' 2>&1 || true)
+  case "$bad_token" in
+    *401*|*unauthorized*|*session*) ok "bridge rejects an unauthorized session token" ;;
+    *) bad "bridge did not reject a wrong session token: $bad_token" ;;
+  esac
+  printf '{"servers":[]}' > "$TMP/empty-catalog.json"
+  unlisted=$(LIMES_MCP_CATALOG="$TMP/empty-catalog.json" \
+    LIMES_GATEWAY_PORT="$BRIDGE_GW" \
+    LIMES_MCP_SESSION_TOKEN=bridge-token \
+    "$MCP" call limes_tools hello_tool '{}' 2>&1 || true)
+  case "$unlisted" in
+    *"no MCP server"*|*"not in the catalog"*) ok "an unlisted server is refused locally" ;;
+    *) bad "unlisted server was not refused: $unlisted" ;;
+  esac
+  kill "$BRIDGE_TH_PID" "$BRIDGE_GW_PID" 2>/dev/null || true
+  wait "$BRIDGE_TH_PID" "$BRIDGE_GW_PID" 2>/dev/null || true
+  trap 'rm -rf "$TMP"' EXIT
+else
+  echo "skip MCP bridge check: gateway or limes-mcp unavailable" >&2
 fi
 
 if [ "$fails" -eq 0 ]; then

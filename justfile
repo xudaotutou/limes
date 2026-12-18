@@ -225,10 +225,10 @@ provider-test: gateway console-dev
     @CONSOLE=_build/native/debug/build/limes/console/src/src.exe sh tests/provider_lease_tests.sh
 
 # build the tool artifact plane and run its offline negative tests
-tool-test:
+tool-test: gateway mcp
     cargo test -p limes-tool-contract
     cargo build -p limes-toolhost -p limes-forge
-    @TOOLHOST=target/debug/limes-toolhost FORGE=target/debug/limes-forge sh tests/tool_artifact_tests.sh
+    @GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE=target/debug/limes-forge sh tests/tool_artifact_tests.sh
 
 # run every offline suite and the MoonBit checks
 check: kernel gateway audit mcp
