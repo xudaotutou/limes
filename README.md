@@ -8,7 +8,7 @@ on MoonBack 0.9.0; `limes-console setup` / `start` is the local-first way to run
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **1089** offline shell checks, **215** Rust tests and **422** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| checks | **1140** offline shell checks, **230** Rust tests and **438** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the launcher suite, and both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
 | licence | Apache-2.0 |
@@ -170,8 +170,9 @@ export LIMES_HARNESSES="plan=$PWD/build/components/limes-harness-plan.component.
   component. With sub-agents enabled and another loop offered, the model may hand the whole
   task to that loop — a spawn, not a switch — so the root's record still says `minimal`.
 - **The contract has a version, and the harness set follows it.** The five imports are `work`,
-  `control`, `memory`, `llm` and `state` (`limes:agent@0.2.0`); a harness component built for
-  the previous seven-import world (`0.1.0`) must be rebuilt before this host can load it.
+  `control`, `memory`, `llm` and `state` (`limes:agent@0.3.0`, which adds the streaming and
+  stop/hang shapes inside `work`); a harness component built for `0.2.0` (or the earlier
+  seven-import `0.1.0`) must be rebuilt before this host can load it.
 
 It is not a plugin market and not a hot swap: the set is files the operator names at launch, a
 running session never changes loop, and a second harness is not yet pinned by its own digest —
@@ -306,7 +307,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1089 shell checks, 215 Rust tests and 422 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1140 shell checks, 230 Rust tests and 438 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -338,10 +339,17 @@ A short list; each line names the document that argues it.
   a capability ([ADR 0008](docs/adr/0008-harness-selection.md)).
 - **A spend ceiling per tree** — every agent under a session charges one counter, so a
   sub-agent cannot spend what its parent already used, and the meter reports the tree's spend.
-- **Async WIT + owned processes** — `execute`, `spawn`, `complete` and `recv` are `async func` on one tokio
-  runtime; every command gets a process group, a deadline that kills the group, a subreaper
-  sweep for escapees, and (where the host allows it) its own user+PID namespace
+- **Async WIT + owned processes** — `execute`, `execute-until`, `execute-stream`, `spawn`,
+  `complete` and `recv` are `async func` on one tokio runtime; every command gets a process
+  group, a deadline that kills the group, a subreaper sweep for escapees, and (where the host
+  allows it) its own user+PID namespace
   ([ADR 0002](docs/adr/0002-rust-host.md), [ADR 0004](docs/adr/0004-execution-boundary.md)).
+- **Streaming commands and early stops** — WIT 0.3.0's `execute-stream` delivers raw chunks to
+  the guest loop and ends with one `finished`/`failed` event; the guest can drop the stream to
+  stop the command's process group. `stop_on` accepts a string or a list of patterns and
+  `hang_s` stops a silent command, and a live `<session>/log/live-command.txt` lets `limes watch`
+  tail output while a command runs. What the model sees is unchanged — it still gets the
+  result at the end of the turn ([ADR 0027](docs/adr/0027-streaming-observations-implemented.md)).
 - **One task lifecycle** — background commands and sub-agents share spawn/poll/wait/cancel; the
   outcome is on disk and survives a restart.
 - **A provider layer, not a framework** — OpenAI and Anthropic shapes, retries honouring
@@ -372,7 +380,8 @@ A short list; each line names the document that argues it.
   ([local-first](docs/local-first.md)).
 - **Two other doors** — a browser page that can start and stop sessions and shows the console's
   registered tool artifacts (name, version, digests, permissions, visibility, allowlist), and
-  `limes watch`/`say`/`stop` for a terminal with no service at all.
+  `limes watch`/`say`/`stop` for a terminal with no service at all; `watch` follows the
+  timeline and tails a running command's live output.
 - **A single-operator console** — one shared bearer token (`LIMES_CONSOLE_TOKEN`)
   authenticates every `/api/*` request; `LIMES_CONSOLE_TOKEN_USER` (default `operator`)
   labels the operator. Owner fields on launches, audit rows, quotas and the gateway ledger are
@@ -393,7 +402,7 @@ A short list; each line names the document that argues it.
   dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The console image is the
   static MoonBit console plus the browser UI and `kubectl`; the Consolefiles copy
   `build/console/limes-console` and `build/ui`.
-- **Measured, not asserted** — 1089 offline shell checks, 215 Rust tests and 422 MoonBit tests in `just check`, a
+- **Measured, not asserted** — 1140 offline shell checks, 230 Rust tests and 438 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -423,7 +432,7 @@ A short list; each line names the document that argues it.
 | [Schemas](schemas/README.md) | the cross-language JSON Schemas, the shared manifest corpus, and why validating a manifest is a format check, not a permission |
 | [The session reader](crates/session/README.md) | the Rust reader the CLI uses: layout, timeline, the human channel; the MoonBit console has its own `console/session` |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 1089 checks cover |
+| [Verification](docs/verification.md) | exactly what the 1140 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**
@@ -442,7 +451,7 @@ A short list; each line names the document that argues it.
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [MoonBit ecosystem](docs/moonbit-ecosystem.md) | survey snapshot 2026-12-19: what the ecosystem offers, what Limes already takes from it, which components a community package could replace, and which are boundaries |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented) |
 
 **Historical**
 

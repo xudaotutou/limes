@@ -687,6 +687,72 @@ async fn pump_output(
     }
 }
 
+// ---------------------------------------------------------------------------
+// The live command log `limes watch` tails
+// ---------------------------------------------------------------------------
+
+/// Where the host publishes a running command's raw output for `limes watch`.
+fn live_log_path(session: &Path) -> PathBuf {
+    session.join("log").join("live-command.txt")
+}
+
+/// Create/truncate the live log for one command with its `$ <shell>` header.
+///
+/// Best effort: a live log is display state, never evidence, so a write failure is ignored
+/// and never fails the command.
+fn live_log_start(path: &Path, shell: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = fs::File::create(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "$ {shell}");
+        let _ = file.flush();
+    }
+}
+
+/// Append raw output bytes and flush, so a tail sees each chunk as it arrives. Best effort.
+fn live_log_append_bytes(path: &Path, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().append(true).open(path) {
+        use std::io::Write;
+        let _ = file.write_all(bytes);
+        let _ = file.flush();
+    }
+}
+
+/// Append text to the live log. Best effort.
+fn live_log_append(path: &Path, text: &str) {
+    live_log_append_bytes(path, text.as_bytes());
+}
+
+fn live_log_remove(path: &Path) {
+    let _ = fs::remove_file(path);
+}
+
+/// Keeps `<session>/log/live-command.txt` for exactly as long as the command runs.
+///
+/// Creation truncates any previous command's file; dropping removes it on every exit path
+/// (completion, stop, hang, reader drop, or an error after the command started).
+struct LiveLogGuard {
+    path: PathBuf,
+}
+
+impl LiveLogGuard {
+    fn start(path: PathBuf, shell: &str) -> Self {
+        live_log_start(&path, shell);
+        Self { path }
+    }
+}
+
+impl Drop for LiveLogGuard {
+    fn drop(&mut self) {
+        live_log_remove(&self.path);
+    }
+}
+
 /// Default cap on the text one command hands back to the model, in bytes.
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -711,6 +777,7 @@ fn truncation_marker(cap: usize) -> String {
 }
 
 /// What one command produced, and what the host had to do to it.
+#[derive(Debug)]
 struct ShellOutcome {
     code: u32,
     output: String,
@@ -857,18 +924,23 @@ fn shell_denied() -> anyhow::Error {
     )
 }
 
-/// `bash -lc` while watching its output, stopping the moment it contains `stop_on`.
-///
-/// A build that fails in the first two seconds should end in the first two seconds, not at
-/// its deadline. The command is still a process group, so stopping it stops its whole tree.
-async fn run_shell_watch(
+/// A command that has started, registered with the in-flight registry and ready to watch.
+struct SpawnedCommand {
+    child: tokio::process::Child,
+    pgid: Option<i32>,
+    _registered: Option<InflightGuard>,
+    /// The human-stop counter value when the command started (see [`HUMAN_STOP`]).
+    stop_base: u64,
+}
+
+/// Start `bash -lc` for a watched or streaming command: piped, in its own process group,
+/// registered before the spawn so a stop that arrives while it starts is still aimed at it.
+fn spawn_watched_command(
     workdir: &Path,
     shell: &str,
-    timeout_s: u32,
-    stop_on: &str,
     inflight: &Inflight,
     session: &Path,
-) -> Result<ShellOutcome> {
+) -> Result<SpawnedCommand> {
     if !shell_permitted(shell) {
         return Err(shell_denied());
     }
@@ -884,11 +956,74 @@ async fn run_shell_watch(
     // Recorded before the spawn so a stop that arrives while the process starts is still
     // aimed at this command, not at the next one.
     let stop_base = human_stop_base();
-    let mut child = command
+    // Hold the spawn/sweep lock until the group is registered, so a concurrent sweep cannot
+    // mistake the new child for a stray (see `reaper::SPAWN_LOCK`).
+    let _spawn_guard = crate::reaper::SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
-    let _registered = pgid.map(|pgid| inflight.add(pgid));
+    let registered = pgid.map(|pgid| inflight.add(pgid));
+    drop(_spawn_guard);
+    Ok(SpawnedCommand {
+        child,
+        pgid,
+        _registered: registered,
+        stop_base,
+    })
+}
+
+/// Stop a watched command's whole process group and wait for it, bounded.
+async fn kill_watched_group(child: &mut tokio::process::Child, pgid: Option<i32>) {
+    if let Some(pgid) = pgid {
+        signal_group(pgid, libc::SIGTERM);
+        signal_group(pgid, libc::SIGKILL);
+    }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+}
+
+/// Why a watched command ended, before it is turned into the guest-visible marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WatchEnd {
+    /// The process exited on its own.
+    Completed,
+    /// The model's deadline fired; not `stopped_early`.
+    Timeout(u32),
+    /// No output arrived for `hang_s` seconds; `stopped_early`, exit 124.
+    Hang(u32),
+    /// Output matched this pattern (the first in list order present); `stopped_early`, exit 124.
+    Pattern(String),
+    /// The person's SIGUSR1 stopped it; `stopped_early`, exit 130.
+    Human,
+    /// A streaming reader stopped reading; the host killed the group; `stopped_early`, exit 124.
+    ReaderDropped,
+}
+
+/// Watch one spawned command's output and turn how it ended into a [`ShellOutcome`].
+///
+/// Shared by `execute_until` (`run_shell_watch`) and `execute_stream` (`run_shell_stream`):
+/// both enforce the same process-group kill, human-stop, deadline, hang window, output cap and
+/// stop markers. `on_chunk` returns `false` when the streaming reader is gone; `live` is the
+/// live log to append raw output to (best effort); `cancel` is a streaming reader's cancel
+/// signal. The watcher task never outlives this function.
+#[allow(clippy::too_many_arguments, unused_assignments)]
+async fn watch_spawned_command(
+    spawned: SpawnedCommand,
+    timeout_s: u32,
+    stop_on: &[String],
+    hang_s: Option<u32>,
+    live: Option<&Path>,
+    mut on_chunk: impl FnMut(&str) -> bool,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> ShellOutcome {
+    let SpawnedCommand {
+        mut child,
+        pgid,
+        _registered,
+        stop_base,
+    } = spawned;
     let mut stop_flag = None;
     let mut stop_task = None;
     if let Some(pgid) = pgid {
@@ -910,53 +1045,114 @@ async fn run_shell_watch(
     drop(tx);
 
     let timeout_s = clamp_command_timeout(timeout_s);
-    let deadline = Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_s.max(1) as u64);
+    let hang_s = hang_s.filter(|seconds| *seconds > 0);
+    let mut hang_deadline = hang_s.map(|seconds| {
+        tokio::time::Instant::now() + std::time::Duration::from_secs(u64::from(seconds))
+    });
     let cap = max_output_bytes();
     let mut text = String::new();
     let mut truncated = false;
-    let mut matched = false;
-    let mut timed_out = false;
-    let status = loop {
+    let mut end = WatchEnd::Completed;
+    let mut status: Option<std::process::ExitStatus> = None;
+    let mut rx_open = true;
+
+    loop {
+        let cancel_event = async {
+            match cancel.as_mut() {
+                Some(receiver) => {
+                    let changed = receiver.changed().await;
+                    changed.is_err() || *receiver.borrow()
+                }
+                None => std::future::pending::<bool>().await,
+            }
+        };
+        let hang_event = async {
+            match hang_deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
-            status = child.wait() => break status.ok(),
-            chunk = rx.recv() => {
-                if let Some(bytes) = chunk {
-                    text.push_str(&String::from_utf8_lossy(&bytes));
-                    truncated |= trim_tail(&mut text, cap);
-                    if !stop_on.is_empty() && text.contains(stop_on) {
-                        matched = true;
-                        if let Some(pgid) = pgid {
-                            signal_group(pgid, libc::SIGTERM);
-                            signal_group(pgid, libc::SIGKILL);
+            result = child.wait() => {
+                status = result.ok();
+                end = WatchEnd::Completed;
+                break;
+            }
+            bytes = rx.recv(), if rx_open => {
+                match bytes {
+                    Some(bytes) => {
+                        let chunk = String::from_utf8_lossy(&bytes).into_owned();
+                        text.push_str(&chunk);
+                        truncated |= trim_tail(&mut text, cap);
+                        if let Some(path) = live {
+                            live_log_append(path, &chunk);
                         }
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            child.wait(),
-                        )
-                        .await;
-                        break None;
+                        if !on_chunk(&chunk) {
+                            end = WatchEnd::ReaderDropped;
+                            kill_watched_group(&mut child, pgid).await;
+                            break;
+                        }
+                        if let Some(seconds) = hang_s {
+                            hang_deadline = Some(
+                                tokio::time::Instant::now()
+                                    + std::time::Duration::from_secs(u64::from(seconds)),
+                            );
+                        }
+                        if let Some(pattern) = stop_on
+                            .iter()
+                            .find(|pattern| !pattern.is_empty() && text.contains(pattern.as_str()))
+                        {
+                            end = WatchEnd::Pattern(pattern.clone());
+                            kill_watched_group(&mut child, pgid).await;
+                            break;
+                        }
+                    }
+                    None => {
+                        // Both pipes are closed; keep waiting for the child to exit (or for
+                        // the deadline/hang/cancel branches) instead of spinning on `None`.
+                        rx_open = false;
                     }
                 }
             }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                timed_out = true;
-                if let Some(pgid) = pgid {
-                    signal_group(pgid, libc::SIGTERM);
-                    signal_group(pgid, libc::SIGKILL);
-                }
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
-                break None;
+            _ = hang_event => {
+                end = WatchEnd::Hang(hang_s.unwrap_or(0));
+                kill_watched_group(&mut child, pgid).await;
+                break;
+            }
+            _ = cancel_event => {
+                end = WatchEnd::ReaderDropped;
+                kill_watched_group(&mut child, pgid).await;
+                break;
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                end = WatchEnd::Timeout(timeout_s);
+                kill_watched_group(&mut child, pgid).await;
+                break;
             }
         }
-    };
+    }
 
-    // Collect whatever the pipes still hold, briefly.
+    // Collect whatever the pipes still hold, briefly. For a streaming command the drained
+    // bytes are still events the guest has not seen, so forward them unless the reader is
+    // already gone.
     let drain_until = Instant::now() + std::time::Duration::from_millis(200);
     while Instant::now() < drain_until {
         match tokio::time::timeout(std::time::Duration::from_millis(50), rx.recv()).await {
             Ok(Some(bytes)) => {
-                text.push_str(&String::from_utf8_lossy(&bytes));
+                let chunk = String::from_utf8_lossy(&bytes).into_owned();
+                text.push_str(&chunk);
                 truncated |= trim_tail(&mut text, cap);
+                if end != WatchEnd::ReaderDropped {
+                    let forwarded = on_chunk(&chunk);
+                    if let Some(path) = live {
+                        live_log_append(path, &chunk);
+                    }
+                    if !forwarded {
+                        end = WatchEnd::ReaderDropped;
+                    }
+                }
             }
             _ => break,
         }
@@ -970,30 +1166,122 @@ async fn run_shell_watch(
     if let Some(task) = stop_task.take() {
         task.abort();
     }
-    let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
     if stopped
         .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
         .unwrap_or(false)
     {
-        text.push_str("\n[stopped by the human]");
-        return Ok(ShellOutcome {
-            code: 130,
-            output: text,
-            truncated,
-            stopped_early: true,
-        });
+        end = WatchEnd::Human;
     }
-    if matched {
-        text.push_str(&format!("\n[stopped early: output matched {stop_on:?}]"));
-    } else if timed_out {
-        text.push_str(&format!("\n[killed after {timeout_s}s timeout]"));
-    }
-    Ok(ShellOutcome {
+    let code = status.and_then(|s| s.code()).unwrap_or(124) as u32;
+    let mut outcome = ShellOutcome {
         code,
         output: text,
         truncated,
-        stopped_early: matched,
-    })
+        stopped_early: false,
+    };
+    match end {
+        WatchEnd::Completed => outcome.code = code,
+        WatchEnd::Timeout(seconds) => {
+            outcome.code = 124;
+            outcome
+                .output
+                .push_str(&format!("\n[killed after {seconds}s timeout]"));
+        }
+        WatchEnd::Hang(seconds) => {
+            outcome.code = 124;
+            outcome
+                .output
+                .push_str(&format!("\n[stopped early: no output for {seconds}s]"));
+            outcome.stopped_early = true;
+        }
+        WatchEnd::Pattern(pattern) => {
+            outcome.code = 124;
+            outcome
+                .output
+                .push_str(&format!("\n[stopped early: output matched {pattern:?}]"));
+            outcome.stopped_early = true;
+        }
+        WatchEnd::Human => {
+            outcome.code = 130;
+            outcome.output.push_str("\n[stopped by the human]");
+            outcome.stopped_early = true;
+        }
+        WatchEnd::ReaderDropped => {
+            outcome.code = 124;
+            outcome
+                .output
+                .push_str("\n[stopped early: the reader stopped reading]");
+            outcome.stopped_early = true;
+        }
+    }
+    outcome
+}
+
+/// `bash -lc` while watching its output, stopping the moment it contains any pattern in
+/// `stop_on` (first in list order present) or produces no output for `hang_s` seconds.
+///
+/// A build that fails in the first two seconds should end in the first two seconds, not at
+/// its deadline. The command is still a process group, so stopping it stops its whole tree.
+/// The live command log is kept for `limes watch` for as long as the command runs.
+async fn run_shell_watch(
+    workdir: &Path,
+    shell: &str,
+    timeout_s: u32,
+    stop_on: &[String],
+    hang_s: Option<u32>,
+    inflight: &Inflight,
+    session: &Path,
+) -> Result<ShellOutcome> {
+    let spawned = spawn_watched_command(workdir, shell, inflight, session)?;
+    let live_path = live_log_path(session);
+    let _live = LiveLogGuard::start(live_path.clone(), shell);
+    Ok(watch_spawned_command(
+        spawned,
+        timeout_s,
+        stop_on,
+        hang_s,
+        Some(&live_path),
+        |_| true,
+        None,
+    )
+    .await)
+}
+
+/// `bash -lc` whose output is streamed to a [`CommandStream`] as it arrives.
+///
+/// The command is spawned before the handle is returned, so a spawn failure is the outer
+/// `Err`. The pump task owns the process group and the stop watcher; dropping or cancelling
+/// the handle kills the group and finishes the stream with the reader-stopped marker.
+async fn run_shell_stream(
+    workdir: &Path,
+    shell: &str,
+    timeout_s: u32,
+    hang_s: Option<u32>,
+    inflight: &Inflight,
+    session: &Path,
+) -> Result<crate::sandbox::CommandStream> {
+    let spawned = spawn_watched_command(workdir, shell, inflight, session)?;
+    let (cancel, cancel_rx) = crate::sandbox::StreamCancel::new();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<crate::sandbox::StreamMsg>();
+    tokio::spawn(async move {
+        let outcome = watch_spawned_command(
+            spawned,
+            timeout_s,
+            &[],
+            hang_s,
+            None,
+            |chunk| {
+                tx.send(crate::sandbox::StreamMsg::Chunk(chunk.to_string()))
+                    .is_ok()
+            },
+            Some(cancel_rx),
+        )
+        .await;
+        let _ = tx.send(crate::sandbox::StreamMsg::Finished(sandbox_exec_result(
+            outcome,
+        )));
+    });
+    Ok(crate::sandbox::CommandStream::new(rx, cancel))
 }
 
 /// A person's stop requests for this process, counted.
@@ -1137,11 +1425,15 @@ pub async fn run_shell_report(
     // Recorded before the spawn so a stop that arrives while the process starts is still
     // aimed at this command, not at the next one.
     let stop_base = human_stop_base();
+    let spawn_guard = crate::reaper::SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     let _registered = pgid.map(|pgid| inflight.add(pgid));
+    drop(spawn_guard);
 
     let mut stop_flag = None;
     let mut stop_task = None;
@@ -1220,9 +1512,20 @@ async fn drain<T: Default>(mut task: tokio::task::JoinHandle<T>) -> T {
 /// says what the command was doing. Everything in between is dropped, so a command printing a
 /// gigabyte cannot grow the host's memory (and then the transcript) without bound. Returns the
 /// bytes and whether anything was dropped.
+#[cfg(test)]
 async fn read_pipe_capped(
+    reader: impl tokio::io::AsyncRead + Unpin,
+    cap: usize,
+) -> (Vec<u8>, bool) {
+    read_pipe_capped_live(reader, cap, None).await
+}
+
+/// [`read_pipe_capped`], optionally mirroring each chunk to the live command log for
+/// `limes watch`. The live write is best effort and never affects the capped reader's result.
+async fn read_pipe_capped_live(
     mut reader: impl tokio::io::AsyncRead + Unpin,
     cap: usize,
+    live: Option<PathBuf>,
 ) -> (Vec<u8>, bool) {
     use tokio::io::AsyncReadExt;
     let half = (cap / 2).max(1);
@@ -1236,6 +1539,9 @@ async fn read_pipe_capped(
             Ok(read) => read,
             Err(_) => break,
         };
+        if let Some(path) = live.as_deref() {
+            live_log_append_bytes(path, &buf[..read]);
+        }
         total += read;
         if head.len() < half {
             let take = (half - head.len()).min(read);
@@ -1331,12 +1637,18 @@ pub(crate) fn clamp_command_timeout(timeout_s: u32) -> u32 {
     }
 }
 
+/// `bash -lc` with a deadline.
+///
+/// `live` mirrors each pipe chunk to `<session>/log/live-command.txt` for `limes watch`
+/// (the single foreground command does; concurrent batch commands do not, so they cannot
+/// interleave in one tail).
 async fn run_shell(
     workdir: &Path,
     shell: &str,
     timeout_s: u32,
     inflight: &Inflight,
     session: &Path,
+    live: bool,
 ) -> Result<ShellOutcome> {
     if !shell_permitted(shell) {
         return Err(shell_denied());
@@ -1353,12 +1665,16 @@ async fn run_shell(
     // Recorded before the spawn so a stop that arrives while the process starts is still
     // aimed at this command, not at the next one.
     let stop_base = human_stop_base();
+    let spawn_guard = crate::reaper::SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut child = command
         .spawn()
         .map_err(|e| anyhow!("spawning the command: {e}"))?;
     let pgid = child.id().map(|id| id as i32);
     // Hold the registration until this function returns, so an interrupt can find it.
     let _registered = pgid.map(|pgid| inflight.add(pgid));
+    drop(spawn_guard);
     let mut stop_flag = None;
     let mut stop_task = None;
     if let Some(pgid) = pgid {
@@ -1369,10 +1685,16 @@ async fn run_shell(
     let stopped = stop_flag;
 
     let cap = max_output_bytes();
+    let live_path = live.then(|| live_log_path(session));
+    // Created after a successful spawn so a refused/failed start leaves no live file, and
+    // dropped on every exit path so `limes watch` never tails a finished command.
+    let _live = live_path
+        .as_ref()
+        .map(|path| LiveLogGuard::start(path.clone(), shell));
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
-    let out_task = tokio::spawn(read_pipe_capped(stdout, cap));
-    let err_task = tokio::spawn(read_pipe_capped(stderr, cap));
+    let out_task = tokio::spawn(read_pipe_capped_live(stdout, cap, live_path.clone()));
+    let err_task = tokio::spawn(read_pipe_capped_live(stderr, cap, live_path.clone()));
 
     let deadline = Duration::from_secs(timeout_s.max(1) as u64);
     let mut killed = false;
@@ -1491,7 +1813,7 @@ impl crate::sandbox::Sandbox for crate::sandbox::LocalSandbox {
         let session = self.session().to_path_buf();
         let inflight = self.inflight().clone();
         Box::pin(async move {
-            let outcome = run_shell(&workdir, &shell, timeout_s, &inflight, &session)
+            let outcome = run_shell(&workdir, &shell, timeout_s, &inflight, &session, true)
                 .await
                 .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))?;
             Ok(sandbox_exec_result(outcome))
@@ -1502,18 +1824,37 @@ impl crate::sandbox::Sandbox for crate::sandbox::LocalSandbox {
         &self,
         shell: String,
         timeout_s: u32,
-        stop_on: String,
+        stop_on: Vec<String>,
+        hang_s: Option<u32>,
     ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
     {
         let workdir = self.workdir().to_path_buf();
         let session = self.session().to_path_buf();
         let inflight = self.inflight().clone();
         Box::pin(async move {
-            let outcome =
-                run_shell_watch(&workdir, &shell, timeout_s, &stop_on, &inflight, &session)
-                    .await
-                    .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))?;
+            let outcome = run_shell_watch(
+                &workdir, &shell, timeout_s, &stop_on, hang_s, &inflight, &session,
+            )
+            .await
+            .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))?;
             Ok(sandbox_exec_result(outcome))
+        })
+    }
+
+    fn execute_stream(
+        &self,
+        shell: String,
+        timeout_s: u32,
+        hang_s: Option<u32>,
+    ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::CommandStream>>
+    {
+        let workdir = self.workdir().to_path_buf();
+        let session = self.session().to_path_buf();
+        let inflight = self.inflight().clone();
+        Box::pin(async move {
+            run_shell_stream(&workdir, &shell, timeout_s, hang_s, &inflight, &session)
+                .await
+                .map_err(|error| crate::sandbox::SandboxError::Local(error.to_string()))
         })
     }
 
@@ -1541,6 +1882,7 @@ impl crate::sandbox::Sandbox for crate::sandbox::LocalSandbox {
                         command.timeout_s,
                         &inflight,
                         &session,
+                        false,
                     )
                     .await
                     .map(sandbox_exec_result)
@@ -1874,28 +2216,23 @@ impl Drop for RemoteStopWatch {
     }
 }
 
-fn known_pids(state: &HostState) -> std::collections::HashSet<i32> {
-    // Every group in the tree registers as tasks start, so a sibling's command is owned too.
-    let mut known: std::collections::HashSet<i32> =
-        state.inflight.known_tree().into_iter().collect();
-    known.remove(&0);
-    known
-}
-
 /// Kill and reap anything that calls itself our child but belongs to no command.
-async fn sweep_with(known: std::collections::HashSet<i32>) {
+///
+/// The known set is read fresh in each round under `reaper::SPAWN_LOCK`, so a command that
+/// is being spawned concurrently is never mistaken for a stray.
+async fn sweep_with(inflight: &Inflight) {
     if std::env::var_os("LIMES_SWEEP_DEBUG").is_some() {
         eprintln!(
             "limes: sweep debug mode={} children={} known={:?}",
             crate::reaper::mode(),
             crate::reaper::child_count(),
-            known
+            known_groups(inflight)
         );
         for line in crate::reaper::describe_children() {
             eprintln!("limes:   child {line}");
         }
     }
-    let swept = crate::reaper::sweep(&known).await;
+    let swept = crate::reaper::sweep_dynamic(|| known_groups(inflight)).await;
     // Reaping a zombie is bookkeeping; killing something is news.
     if swept.killed > 0 {
         eprintln!(
@@ -2179,6 +2516,283 @@ async fn remote_all(
 }
 
 impl bindings::limes::agent::work::Host for HostState {}
+
+// ---------------------------------------------------------------------------
+// Streaming commands: the pump task and the host stream producer
+// ---------------------------------------------------------------------------
+
+/// Everything the streaming pump needs to record one command's outcome after the host call
+/// that started it has returned.
+struct StreamPumpContext {
+    call_id: String,
+    shell: String,
+    workdir: PathBuf,
+    session: PathBuf,
+    exec_log: std::sync::Arc<crate::exec_log::ExecLog>,
+    journal: Option<std::sync::Arc<crate::journal::Journal>>,
+    /// The backend label, so a remote kill can be relabelled as the human's stop.
+    backend: &'static str,
+    /// The human-stop counter value when the command started.
+    stop_base: u64,
+    started: Instant,
+    /// The session's in-flight registry, so the pump can sweep `setsid` escapees after the
+    /// command ends. `None` only in unit tests, where several sessions share one process and
+    /// a sweep would kill another test's command.
+    inflight: Option<Inflight>,
+    live: Option<LiveLogGuard>,
+}
+
+/// How a streaming command ended, as the pump sees it.
+enum StreamTerminal {
+    Finished(crate::sandbox::ExecResult),
+    Failed(String),
+    /// The backend's event channel closed without a terminal event and the reader did not
+    /// drop; the host lost the command after starting it.
+    Closed,
+    /// The reader dropped and the backend closed without a terminal event; the pump
+    /// synthesises the reader-stopped result from the chunks it saw.
+    Stopped,
+}
+
+/// The group ids deliberately running in this process's tree, for the escapee sweep.
+fn known_groups(inflight: &Inflight) -> std::collections::HashSet<i32> {
+    let mut known: std::collections::HashSet<i32> = inflight.known_tree().into_iter().collect();
+    known.remove(&0);
+    known
+}
+
+/// Consume a backend [`CommandStream`], forward events to the guest, and record the outcome.
+///
+/// Runs as its own task so it can outlive the host future that handed the stream to the guest:
+/// a dropped reader cancels the backend through [`CommandStream::cancel`] and the pump still
+/// waits for the terminal result, records `exec.jsonl`, the journal fact and
+/// `last-command.txt`, removes the live log and sweeps escapees. The terminal event is sent
+/// only after all of that is written, so a guest that has seen the result can rely on the
+/// host's record already being on disk.
+async fn pump_command_stream(
+    mut stream: crate::sandbox::CommandStream,
+    events_tx: tokio::sync::mpsc::UnboundedSender<abi::ExecEvent>,
+    mut cancel_rx: tokio::sync::watch::Receiver<bool>,
+    mut ctx: StreamPumpContext,
+) {
+    let cap = max_output_bytes();
+    let mut text = String::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let terminal = loop {
+        if cancelled {
+            // Stop forwarding chunks; keep reading for the terminal event so the backend's
+            // kill is recorded with its real exit code and output.
+            match stream.recv().await {
+                Some(crate::sandbox::StreamMsg::Finished(result)) => {
+                    break StreamTerminal::Finished(result)
+                }
+                Some(crate::sandbox::StreamMsg::Failed(message)) => {
+                    break StreamTerminal::Failed(message)
+                }
+                Some(crate::sandbox::StreamMsg::Chunk(_)) => continue,
+                None => break StreamTerminal::Stopped,
+            }
+        } else {
+            tokio::select! {
+                message = stream.recv() => match message {
+                    Some(crate::sandbox::StreamMsg::Chunk(chunk)) => {
+                        if !chunk.is_empty() {
+                            text.push_str(&chunk);
+                            truncated |= trim_tail(&mut text, cap);
+                            if let Some(live) = ctx.live.as_ref() {
+                                live_log_append(&live.path, &chunk);
+                            }
+                        }
+                        if events_tx.send(abi::ExecEvent::Chunk(chunk)).is_err() {
+                            // The guest dropped the stream (or its reader): stop the command.
+                            cancelled = true;
+                            stream.cancel();
+                        }
+                    }
+                    Some(crate::sandbox::StreamMsg::Finished(result)) => {
+                        break StreamTerminal::Finished(result)
+                    }
+                    Some(crate::sandbox::StreamMsg::Failed(message)) => {
+                        break StreamTerminal::Failed(message)
+                    }
+                    None => break StreamTerminal::Closed,
+                },
+                changed = cancel_rx.changed() => {
+                    if changed.is_err() || *cancel_rx.borrow() {
+                        cancelled = true;
+                        stream.cancel();
+                    }
+                }
+            }
+        }
+    };
+
+    let duration_ms = ctx.started.elapsed().as_millis() as u64;
+    let (exit, output, stopped_early, truncated_result, failure): (
+        Option<u32>,
+        String,
+        bool,
+        bool,
+        Option<String>,
+    ) = match terminal {
+        StreamTerminal::Finished(result) => {
+            let result = apply_human_stop(result, ctx.backend, ctx.stop_base);
+            (
+                Some(result.exit_code),
+                result.output,
+                result.stopped_early,
+                result.truncated,
+                None,
+            )
+        }
+        StreamTerminal::Failed(message) => {
+            let mut shown = std::mem::take(&mut text);
+            if truncated {
+                shown.push_str(&truncation_marker(cap));
+            }
+            (None, shown, false, truncated, Some(message))
+        }
+        StreamTerminal::Closed => {
+            let mut shown = std::mem::take(&mut text);
+            if truncated {
+                shown.push_str(&truncation_marker(cap));
+            }
+            (
+                None,
+                shown,
+                false,
+                truncated,
+                Some("the command stream ended without a result".to_string()),
+            )
+        }
+        StreamTerminal::Stopped => {
+            let mut shown = std::mem::take(&mut text);
+            if truncated {
+                shown.push_str(&truncation_marker(cap));
+            }
+            shown.push_str("\n[stopped early: the reader stopped reading]");
+            (Some(124), shown, true, truncated, None)
+        }
+    };
+
+    ctx.exec_log.record(&crate::exec_log::Entry {
+        kind: "exec",
+        shell: ctx.shell.clone(),
+        workdir: ctx.workdir.display().to_string(),
+        exit: exit.map(|code| code as i32),
+        duration_ms,
+        truncated: truncated_result,
+        stopped_early,
+    });
+    if let Some(journal) = ctx.journal.as_ref() {
+        let mut event = serde_json::json!({
+            "call_id": ctx.call_id,
+            "status": if failure.is_some() {
+                "failed"
+            } else if exit == Some(0) {
+                "succeeded"
+            } else {
+                "failed"
+            },
+            "duration_ms": duration_ms,
+            "stopped_early": stopped_early,
+            "truncated": truncated_result,
+            "output_preview": output.chars().take(2048).collect::<String>(),
+            "stream": true,
+        });
+        if let Some(message) = &failure {
+            event["error"] = serde_json::json!(message);
+        } else {
+            event["exit_code"] = serde_json::json!(exit.unwrap_or(124));
+        }
+        journal.append("command.finished", event);
+    }
+    let _ = fs::create_dir_all(ctx.session.join("log"));
+    if let Ok(mut f) = fs::File::create(ctx.session.join("log").join("last-command.txt")) {
+        use std::io::Write;
+        let _ = writeln!(f, "$ {}\n{}", ctx.shell, output);
+        if let Some(message) = &failure {
+            let _ = writeln!(f, "[harness] the command failed: {message}");
+        }
+    }
+    // Remove the live log before the terminal event, so a tail sees the command as ended.
+    ctx.live.take();
+    if let Some(inflight) = ctx.inflight.as_ref() {
+        sweep_with(inflight).await;
+    }
+
+    let event = match failure {
+        Some(message) => abi::ExecEvent::Failed(message),
+        None => abi::ExecEvent::Finished(abi::ExecResult {
+            exit_code: exit.unwrap_or(124),
+            output,
+            stopped_early,
+        }),
+    };
+    let _ = events_tx.send(event);
+}
+
+/// The host-owned producer behind `work.execute-stream`.
+///
+/// One event per `poll_produce`: chunks return `Completed`, the terminal `finished`/`failed`
+/// event returns `Dropped` (it is delivered with that same read, then the stream ends).
+/// `finish=true` (the guest cancelled a pending read) cancels the pump and answers
+/// `Cancelled`; dropping the producer on a guest `stream.drop()` cancels the pump too.
+struct ExecStreamProducer {
+    rx: tokio::sync::mpsc::UnboundedReceiver<abi::ExecEvent>,
+    cancel: tokio::sync::watch::Sender<bool>,
+    /// A terminal event was delivered (or the channel closed); the stream is over.
+    done: bool,
+}
+
+impl Drop for ExecStreamProducer {
+    fn drop(&mut self) {
+        let _ = self.cancel.send(true);
+    }
+}
+
+impl wasmtime::component::StreamProducer<HostState> for ExecStreamProducer {
+    type Item = abi::ExecEvent;
+    type Buffer = wasmtime::component::VecBuffer<abi::ExecEvent>;
+
+    fn poll_produce<'a>(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        _store: wasmtime::StoreContextMut<'a, HostState>,
+        mut destination: wasmtime::component::Destination<'a, Self::Item, Self::Buffer>,
+        finish: bool,
+    ) -> std::task::Poll<wasmtime::Result<wasmtime::component::StreamResult>> {
+        let this = self.get_mut();
+        if finish {
+            let _ = this.cancel.send(true);
+            return std::task::Poll::Ready(Ok(wasmtime::component::StreamResult::Cancelled));
+        }
+        if this.done {
+            return std::task::Poll::Ready(Ok(wasmtime::component::StreamResult::Dropped));
+        }
+        match this.rx.poll_recv(cx) {
+            std::task::Poll::Pending => std::task::Poll::Pending,
+            std::task::Poll::Ready(None) => {
+                this.done = true;
+                std::task::Poll::Ready(Ok(wasmtime::component::StreamResult::Dropped))
+            }
+            std::task::Poll::Ready(Some(event)) => {
+                let terminal = matches!(
+                    event,
+                    abi::ExecEvent::Finished(_) | abi::ExecEvent::Failed(_)
+                );
+                destination.set_buffer(wasmtime::component::VecBuffer::from(vec![event]));
+                if terminal {
+                    this.done = true;
+                    std::task::Poll::Ready(Ok(wasmtime::component::StreamResult::Dropped))
+                } else {
+                    std::task::Poll::Ready(Ok(wasmtime::component::StreamResult::Completed))
+                }
+            }
+        }
+    }
+}
 
 impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostState> {
     fn spawn(
@@ -2595,8 +3209,8 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 );
             }
             // A command can leave a `setsid` escapee behind; it has no owner, so take it.
-            let known = accessor.with(|mut access| known_pids(access.data_mut()));
-            sweep_with(known).await;
+            let inflight = accessor.with(|mut access| access.data_mut().inflight.clone());
+            sweep_with(&inflight).await;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-command.txt")) {
                 use std::io::Write;
                 let _ = writeln!(f, "$ {shell}\n{}", outcome.output);
@@ -2609,27 +3223,36 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
         }
     }
 
-    /// Run a command and stop it as soon as its output contains `stop_on`.
+    /// Run a command and stop it as soon as its output contains a pattern in `stop_on`
+    /// (the first in list order present) or it produces no output for `hang_s` seconds.
     fn execute_until(
         accessor: &Accessor<HostState, Self>,
         shell: String,
         timeout_s: u32,
-        stop_on: String,
+        stop_on: Vec<String>,
+        hang_s: Option<u32>,
     ) -> impl std::future::Future<Output = Result<ExecResult, String>> + Send {
         let call_id = crate::journal::new_call_id("command");
         let (sandbox, workdir, session, exec_log, journal) = accessor.with(|mut access| {
             let state = access.data_mut();
             if let Some(journal) = state.journal.as_ref() {
-                journal.append(
-                    "command.started",
-                    serde_json::json!({
-                        "call_id": call_id,
-                        "label": shell.chars().take(512).collect::<String>(),
-                        "timeout_s": timeout_s,
-                        "stop_on": stop_on.chars().take(256).collect::<String>(),
-                        "workdir": state.workdir.display().to_string(),
-                    }),
-                );
+                let patterns: Vec<String> = stop_on
+                    .iter()
+                    .map(|pattern| pattern.chars().take(256).collect::<String>())
+                    .collect();
+                let mut started = serde_json::json!({
+                    "call_id": call_id,
+                    "label": shell.chars().take(512).collect::<String>(),
+                    "timeout_s": timeout_s,
+                    "workdir": state.workdir.display().to_string(),
+                });
+                if !patterns.is_empty() {
+                    started["stop_on"] = serde_json::json!(patterns);
+                }
+                if let Some(hang) = hang_s {
+                    started["hang_s"] = serde_json::json!(hang);
+                }
+                journal.append("command.started", started);
             }
             (
                 state.sandbox.clone(),
@@ -2640,16 +3263,32 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             )
         });
         async move {
-            progress(&format!(
-                "$ {}   (stop when the output contains {:?})",
-                command_preview(&shell),
-                stop_on
-            ));
+            let mut notes: Vec<String> = Vec::new();
+            if !stop_on.is_empty() {
+                notes.push(format!("stop when the output contains {stop_on:?}"));
+            }
+            if let Some(hang) = hang_s {
+                notes.push(format!("stop after {hang}s without output"));
+            }
+            let note = if notes.is_empty() {
+                String::new()
+            } else {
+                format!("   ({})", notes.join("; "))
+            };
+            progress(&format!("$ {}{note}", command_preview(&shell)));
             let started = std::time::Instant::now();
             let stop_base = human_stop_base();
             let backend = sandbox.label();
+            // Local `run_shell_watch` publishes chunks itself; a remote blocking backend has
+            // no chunk channel, so the host still marks "a command is running" for
+            // `limes watch` with the header and removes it when the command ends.
+            let _remote_live = if backend == "local" {
+                None
+            } else {
+                Some(LiveLogGuard::start(live_log_path(&session), &shell))
+            };
             let outcome = sandbox
-                .execute_until(shell.clone(), timeout_s, stop_on.clone())
+                .execute_until(shell.clone(), timeout_s, stop_on.clone(), hang_s)
                 .await
                 .map_err(|error| error.to_wit_string())?;
             let outcome = apply_human_stop(outcome, backend, stop_base);
@@ -2683,13 +3322,101 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
                 use std::io::Write;
                 let _ = writeln!(f, "$ {shell}\n{}", outcome.output);
             }
-            let known = accessor.with(|mut access| known_pids(access.data_mut()));
-            sweep_with(known).await;
+            let inflight = accessor.with(|mut access| access.data_mut().inflight.clone());
+            sweep_with(&inflight).await;
             Ok(ExecResult {
                 exit_code: outcome.exit_code,
                 output: outcome.output,
                 stopped_early: outcome.stopped_early,
             })
+        }
+    }
+
+    /// Run a command and stream its output to the guest as it arrives.
+    ///
+    /// The outer `Err` is a failure to start (the same cases as `execute`). Once a stream
+    /// exists, chunks and one terminal `finished`/`failed` event come from the pump task;
+    /// the guest dropping the stream cancels the command's process group, and the host still
+    /// records the exec row, the journal fact and `last-command.txt` for the killed command.
+    fn execute_stream(
+        accessor: &Accessor<HostState, Self>,
+        shell: String,
+        timeout_s: u32,
+        hang_s: Option<u32>,
+    ) -> impl std::future::Future<
+        Output = Result<wasmtime::component::StreamReader<abi::ExecEvent>, String>,
+    > + Send {
+        let call_id = crate::journal::new_call_id("command");
+        let (sandbox, workdir, session, exec_log, journal, inflight) =
+            accessor.with(|mut access| {
+                let state = access.data_mut();
+                if let Some(journal) = state.journal.as_ref() {
+                    let mut started = serde_json::json!({
+                        "call_id": call_id,
+                        "label": shell.chars().take(512).collect::<String>(),
+                        "timeout_s": timeout_s,
+                        "stream": true,
+                        "workdir": state.workdir.display().to_string(),
+                    });
+                    if let Some(hang) = hang_s {
+                        started["hang_s"] = serde_json::json!(hang);
+                    }
+                    journal.append("command.started", started);
+                }
+                (
+                    state.sandbox.clone(),
+                    state.workdir.clone(),
+                    state.session.clone(),
+                    state.exec_log.clone(),
+                    state.journal.clone(),
+                    state.inflight.clone(),
+                )
+            });
+        async move {
+            progress(&format!(
+                "$ {}   (streaming{})",
+                command_preview(&shell),
+                hang_s
+                    .map(|hang| format!(", stop after {hang}s without output"))
+                    .unwrap_or_default()
+            ));
+            let started = std::time::Instant::now();
+            // A `limes stop` while the command runs is a session cancel on a remote backend;
+            // the counter lets the pump relabel an interrupted result as the human's stop.
+            let stop_base = human_stop_base();
+            let backend = sandbox.label();
+            let stream = sandbox
+                .execute_stream(shell.clone(), timeout_s, hang_s)
+                .await
+                .map_err(|error| error.to_wit_string())?;
+
+            // The command is running: arm the live log and the pump that records the outcome
+            // and forwards events to the guest's stream.
+            let live = LiveLogGuard::start(live_log_path(&session), &shell);
+            let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<abi::ExecEvent>();
+            let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let pump = StreamPumpContext {
+                call_id,
+                shell: shell.clone(),
+                workdir,
+                session,
+                exec_log,
+                journal,
+                backend,
+                stop_base,
+                started,
+                inflight: Some(inflight),
+                live: Some(live),
+            };
+            tokio::spawn(pump_command_stream(stream, events_tx, cancel_rx, pump));
+            let producer = ExecStreamProducer {
+                rx: events_rx,
+                cancel: cancel_tx,
+                done: false,
+            };
+            accessor
+                .with(|mut access| wasmtime::component::StreamReader::new(&mut access, producer))
+                .map_err(|error| format!("could not start the command stream: {error}"))
         }
     }
 
@@ -2826,8 +3553,8 @@ impl bindings::limes::agent::work::HostWithStore<HostState> for HasSelf<HostStat
             }
             let log_dir = session.join("log");
             let _ = fs::create_dir_all(&log_dir);
-            let known = accessor.with(|mut access| known_pids(access.data_mut()));
-            sweep_with(known).await;
+            let inflight = accessor.with(|mut access| access.data_mut().inflight.clone());
+            sweep_with(&inflight).await;
             if let Ok(mut f) = fs::File::create(log_dir.join("last-batch.txt")) {
                 use std::io::Write;
                 let _ = f.write_all(log.as_bytes());
@@ -3756,7 +4483,8 @@ impl Runtime {
                 }
                 store.data().inflight.kill_own();
                 stop_sandbox_session(store.data().sandbox.clone()).await;
-                sweep_with(known_pids(store.data())).await;
+                let inflight = store.data().inflight.clone();
+                sweep_with(&inflight).await;
                 persist_meta(store.data(), "interrupted", None);
                 return Err(anyhow!("interrupted by a signal"));
             }
@@ -3768,7 +4496,8 @@ impl Runtime {
         }
         store.data().inflight.kill_own();
         stop_sandbox_session(store.data().sandbox.clone()).await;
-        sweep_with(known_pids(store.data())).await;
+        let inflight = store.data().inflight.clone();
+        sweep_with(&inflight).await;
         match result {
             Ok(summary) => {
                 persist_meta(store.data(), "done", Some(&summary));
@@ -4175,7 +4904,8 @@ mod tests {
             .execute_until(
                 "for i in 1 2 3 4 5; do echo line $i; sleep 0.2; done".to_string(),
                 30,
-                "line 2".to_string(),
+                vec!["NEVER".to_string(), "line 2".to_string()],
+                None,
             )
             .await
             .unwrap();
@@ -4335,10 +5065,27 @@ mod tests {
             &self,
             _shell: String,
             _timeout_s: u32,
-            _stop_on: String,
+            _stop_on: Vec<String>,
+            _hang_s: Option<u32>,
         ) -> crate::sandbox::BoxFuture<'_, crate::sandbox::SandboxResult<crate::sandbox::ExecResult>>
         {
             self.execute(String::new(), 0)
+        }
+
+        fn execute_stream(
+            &self,
+            _shell: String,
+            _timeout_s: u32,
+            _hang_s: Option<u32>,
+        ) -> crate::sandbox::BoxFuture<
+            '_,
+            crate::sandbox::SandboxResult<crate::sandbox::CommandStream>,
+        > {
+            Box::pin(async {
+                Err(crate::sandbox::SandboxError::Unsupported(
+                    "not used by this test".to_string(),
+                ))
+            })
         }
 
         fn execute_many(
@@ -4628,5 +5375,572 @@ mod tests {
             apply_human_stop(untouched.clone(), "opensandbox", human_stop_base()),
             untouched
         );
+    }
+
+    // ---- richer stops, streaming and the live command log (WIT 0.3.0) -------------
+
+    /// Poll `path` until it contains `needle`, or the bounded wait expires.
+    async fn wait_for_contents(path: &Path, needle: &str, timeout: Duration) -> Option<String> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(text) = fs::read_to_string(path) {
+                if text.contains(needle) {
+                    return Some(text);
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Poll `path` until it exists and holds a parseable pid.
+    async fn wait_for_pid(path: &Path, timeout: Duration) -> Option<i32> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(text) = fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<i32>() {
+                    return Some(pid);
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn process_gone(pid: i32, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !Path::new(&format!("/proc/{pid}")).exists() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_until_hang_stops_a_silent_command() {
+        let (dir, session) = sandbox_dirs("watch-hang");
+        let inflight = Inflight::new();
+        let started = Instant::now();
+        let outcome = run_shell_watch(
+            &dir,
+            "echo first; sleep 10",
+            20,
+            &[],
+            Some(1),
+            &inflight,
+            &session,
+        )
+        .await
+        .expect("the command starts");
+        assert!(
+            outcome.stopped_early,
+            "a hang is stopped early: {outcome:?}"
+        );
+        assert_eq!(outcome.code, 124);
+        assert!(outcome.output.contains("first"), "{:?}", outcome.output);
+        assert!(
+            outcome.output.contains("[stopped early: no output for 1s]"),
+            "the hang marker is appended: {:?}",
+            outcome.output
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "the hang watchdog did not fire promptly: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !live_log_path(&session).exists(),
+            "the live log must be removed when the command ends"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_until_deadline_timeout_is_not_stopped_early() {
+        let (dir, session) = sandbox_dirs("watch-timeout");
+        let inflight = Inflight::new();
+        let outcome = run_shell_watch(
+            &dir,
+            "echo before; sleep 10",
+            1,
+            &[],
+            None,
+            &inflight,
+            &session,
+        )
+        .await
+        .expect("the command starts");
+        assert!(
+            !outcome.stopped_early,
+            "the model's own deadline is not an early stop: {outcome:?}"
+        );
+        assert_eq!(outcome.code, 124);
+        assert!(outcome.output.contains("before"), "{:?}", outcome.output);
+        assert!(
+            outcome.output.contains("[killed after 1s timeout]"),
+            "the deadline marker is the existing one: {:?}",
+            outcome.output
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_until_pattern_list_picks_the_first_listed_match() {
+        let (dir, session) = sandbox_dirs("watch-pattern-order");
+        let inflight = Inflight::new();
+        // Both patterns are in the same chunk; the earlier one in the list wins even though
+        // the other appears first in the text.
+        let outcome = run_shell_watch(
+            &dir,
+            "printf 'beta alpha\\n'; sleep 10",
+            20,
+            &["alpha".to_string(), "beta".to_string()],
+            None,
+            &inflight,
+            &session,
+        )
+        .await
+        .expect("the command starts");
+        assert!(outcome.stopped_early);
+        assert_eq!(outcome.code, 124);
+        assert!(
+            outcome
+                .output
+                .contains("[stopped early: output matched \"alpha\"]"),
+            "the first pattern in list order wins: {:?}",
+            outcome.output
+        );
+        assert!(
+            !outcome
+                .output
+                .contains("[stopped early: output matched \"beta\"]"),
+            "{:?}",
+            outcome.output
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_until_keeps_the_live_log_while_the_command_runs() {
+        let (dir, session) = sandbox_dirs("watch-live");
+        let inflight = Inflight::new();
+        let gate = dir.join("gate");
+        let live = live_log_path(&session);
+        let command = "printf 'watch-one\\n'; while [ ! -e gate ]; do sleep 0.05; done; printf 'watch-two\\n'";
+        let workdir = dir.clone();
+        let session_for_task = session.clone();
+        let task = tokio::spawn(async move {
+            run_shell_watch(
+                &workdir,
+                command,
+                20,
+                &[],
+                None,
+                &inflight,
+                &session_for_task,
+            )
+            .await
+        });
+        let text = wait_for_contents(&live, "watch-one", Duration::from_secs(5))
+            .await
+            .expect("the live log holds the first chunk while the command still runs");
+        assert!(text.starts_with("$ printf 'watch-one"), "header: {text:?}");
+        assert!(!gate.exists(), "the command cannot have finished yet");
+        fs::write(&gate, "").unwrap();
+        let outcome = task.await.expect("task join").expect("command outcome");
+        assert!(outcome.output.contains("watch-one") && outcome.output.contains("watch-two"));
+        assert!(
+            !live.exists(),
+            "the live log is removed when the command ends"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn plain_execute_publishes_the_live_log_and_removes_it() {
+        let (dir, session) = sandbox_dirs("live-exec");
+        let inflight = Inflight::new();
+        let gate = dir.join("gate");
+        let live = live_log_path(&session);
+        let command =
+            "printf 'live-one\\n'; while [ ! -e gate ]; do sleep 0.05; done; printf 'live-two\\n'";
+        let workdir = dir.clone();
+        let session_for_task = session.clone();
+        let task = tokio::spawn(async move {
+            run_shell(&workdir, command, 20, &inflight, &session_for_task, true).await
+        });
+        let text = wait_for_contents(&live, "live-one", Duration::from_secs(5))
+            .await
+            .expect("plain execute publishes live output while it runs");
+        assert!(text.starts_with("$ printf 'live-one"), "header: {text:?}");
+        assert!(!gate.exists());
+        fs::write(&gate, "").unwrap();
+        let outcome = task.await.expect("task join").expect("command outcome");
+        assert!(outcome.output.contains("live-one") && outcome.output.contains("live-two"));
+        assert!(
+            !live.exists(),
+            "the live log is removed when the command ends"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_stream_delivers_chunks_before_the_command_ends() {
+        let (dir, session) = sandbox_dirs("stream-chunks");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let mut stream = sandbox
+            .execute_stream(
+                "printf 'chunk-one\\n'; while [ ! -e gate ]; do sleep 0.05; done; printf 'chunk-two\\n'"
+                    .to_string(),
+                20,
+                None,
+            )
+            .await
+            .expect("the stream starts");
+        let first = tokio::time::timeout(Duration::from_secs(5), stream.recv())
+            .await
+            .expect("a first chunk in time")
+            .expect("a first message");
+        assert!(
+            matches!(&first, crate::sandbox::StreamMsg::Chunk(text) if text.contains("chunk-one")),
+            "the first chunk arrives before the end: {first:?}"
+        );
+        assert!(
+            !dir.join("gate").exists(),
+            "the command must still be running when the first chunk is read"
+        );
+        fs::write(dir.join("gate"), "").unwrap();
+        let mut chunks = vec![match first {
+            crate::sandbox::StreamMsg::Chunk(text) => text,
+            other => panic!("unexpected first message {other:?}"),
+        }];
+        let mut finished = None;
+        while let Some(message) = tokio::time::timeout(Duration::from_secs(10), stream.recv())
+            .await
+            .expect("the stream ends in time")
+        {
+            match message {
+                crate::sandbox::StreamMsg::Chunk(text) => chunks.push(text),
+                crate::sandbox::StreamMsg::Finished(result) => {
+                    finished = Some(result);
+                    break;
+                }
+                crate::sandbox::StreamMsg::Failed(message) => {
+                    panic!("unexpected failure: {message}")
+                }
+            }
+        }
+        let joined: String = chunks.concat();
+        assert!(
+            joined.contains("chunk-one") && joined.contains("chunk-two"),
+            "{joined:?}"
+        );
+        let finished = finished.expect("a terminal finished event");
+        assert_eq!(finished.exit_code, 0);
+        assert_eq!(finished.output, "chunk-one\nchunk-two\n");
+        assert!(!finished.stopped_early);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_stream_hang_reports_the_marker_and_exit_124() {
+        let (dir, session) = sandbox_dirs("stream-hang");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let started = Instant::now();
+        let mut stream = sandbox
+            .execute_stream("echo s1; sleep 10".to_string(), 20, Some(1))
+            .await
+            .expect("the stream starts");
+        let mut chunks = Vec::new();
+        let mut finished = None;
+        while let Some(message) = stream.recv().await {
+            match message {
+                crate::sandbox::StreamMsg::Chunk(text) => chunks.push(text),
+                crate::sandbox::StreamMsg::Finished(result) => {
+                    finished = Some(result);
+                    break;
+                }
+                crate::sandbox::StreamMsg::Failed(message) => {
+                    panic!("unexpected failure: {message}")
+                }
+            }
+        }
+        let finished = finished.expect("a terminal finished event");
+        let joined = chunks.concat();
+        assert!(
+            joined.contains("s1"),
+            "chunk before the hang is delivered: {joined:?}"
+        );
+        assert_eq!(finished.exit_code, 124);
+        assert!(finished.stopped_early);
+        assert!(finished.output.contains("s1"), "{:?}", finished.output);
+        assert!(
+            finished
+                .output
+                .contains("[stopped early: no output for 1s]"),
+            "the hang marker is in the finished output: {:?}",
+            finished.output
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "the hang watchdog did not fire promptly: {:?}",
+            started.elapsed()
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_stream_outer_error_when_the_command_cannot_start() {
+        let (dir, session) = sandbox_dirs("stream-start-fail");
+        let missing = dir.join("no-such-workdir");
+        let sandbox = crate::sandbox::LocalSandbox::new(&missing, &session);
+        let error = sandbox
+            .execute_stream("echo hi".to_string(), 5, None)
+            .await
+            .expect_err("a spawn failure is the outer Err");
+        assert!(
+            matches!(error, crate::sandbox::SandboxError::Local(_)),
+            "a start failure must be the outer Err, not a stream event: {error:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn execute_stream_reader_drop_kills_the_process_group() {
+        let (dir, session) = sandbox_dirs("stream-drop-backend");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let mut stream = sandbox
+            .execute_stream(
+                "echo $$ > child.pid; echo partial; sleep 30".to_string(),
+                30,
+                None,
+            )
+            .await
+            .expect("the stream starts");
+        let pid = wait_for_pid(&dir.join("child.pid"), Duration::from_secs(5))
+            .await
+            .expect("the child published its pid");
+        let mut seen = String::new();
+        while !seen.contains("partial") {
+            let message = tokio::time::timeout(Duration::from_secs(5), stream.recv())
+                .await
+                .expect("a chunk in time")
+                .expect("a message");
+            match message {
+                crate::sandbox::StreamMsg::Chunk(text) => seen.push_str(&text),
+                crate::sandbox::StreamMsg::Finished(result) => {
+                    panic!("the command ended before the reader dropped: {result:?}")
+                }
+                crate::sandbox::StreamMsg::Failed(message) => {
+                    panic!("unexpected failure: {message}")
+                }
+            }
+        }
+        // What the guest's stream.drop() does through the host producer.
+        stream.cancel();
+        let mut finished = None;
+        while let Some(message) = tokio::time::timeout(Duration::from_secs(5), stream.recv())
+            .await
+            .expect("the dropped stream finishes in time")
+        {
+            match message {
+                crate::sandbox::StreamMsg::Chunk(_) => continue,
+                crate::sandbox::StreamMsg::Finished(result) => {
+                    finished = Some(result);
+                    break;
+                }
+                crate::sandbox::StreamMsg::Failed(message) => {
+                    panic!("unexpected failure: {message}")
+                }
+            }
+        }
+        let finished = finished.expect("a terminal finished event");
+        assert_eq!(finished.exit_code, 124);
+        assert!(finished.stopped_early);
+        assert!(finished.output.contains("partial"), "{:?}", finished.output);
+        assert!(
+            finished
+                .output
+                .contains("[stopped early: the reader stopped reading]"),
+            "{:?}",
+            finished.output
+        );
+        assert!(
+            process_gone(pid, Duration::from_secs(5)).await,
+            "the dropped stream must kill the command's process group (pid {pid})"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stream_pump_forwards_events_and_records_the_command() {
+        let dir = tmp("pump-ok");
+        let session = dir.join("session");
+        fs::create_dir_all(&session).unwrap();
+        let shell = "echo hi".to_string();
+        let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
+        let journal = std::sync::Arc::new(crate::journal::Journal::for_session(&session));
+        let live = LiveLogGuard::start(live_log_path(&session), &shell);
+        let ctx = StreamPumpContext {
+            call_id: "cmd-pump-ok".to_string(),
+            shell: shell.clone(),
+            workdir: dir.clone(),
+            session: session.clone(),
+            exec_log: exec_log.clone(),
+            journal: Some(journal.clone()),
+            backend: "local",
+            stop_base: human_stop_base(),
+            started: Instant::now(),
+            inflight: None,
+            live: Some(live),
+        };
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cancel, _cancel_rx) = crate::sandbox::StreamCancel::new();
+        let stream = crate::sandbox::CommandStream::new(rx, cancel);
+        let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel::<abi::ExecEvent>();
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let pump = tokio::spawn(pump_command_stream(stream, events_tx, cancel_rx, ctx));
+
+        tx.send(crate::sandbox::StreamMsg::Chunk("one\n".to_string()))
+            .unwrap();
+        let first = events_rx.recv().await.expect("first event");
+        assert!(matches!(&first, abi::ExecEvent::Chunk(text) if text == "one\n"));
+        let live_text = fs::read_to_string(live_log_path(&session)).unwrap();
+        assert!(live_text.contains("$ echo hi"), "{live_text:?}");
+        assert!(live_text.contains("one\n"), "{live_text:?}");
+
+        tx.send(crate::sandbox::StreamMsg::Chunk("two\n".to_string()))
+            .unwrap();
+        tx.send(crate::sandbox::StreamMsg::Finished(
+            crate::sandbox::ExecResult {
+                exit_code: 0,
+                output: "one\ntwo\n".to_string(),
+                stopped_early: false,
+                truncated: false,
+            },
+        ))
+        .unwrap();
+        drop(tx);
+        let second = events_rx.recv().await.expect("second event");
+        assert!(matches!(&second, abi::ExecEvent::Chunk(text) if text == "two\n"));
+        let third = events_rx.recv().await.expect("terminal event");
+        match third {
+            abi::ExecEvent::Finished(result) => {
+                assert_eq!(result.exit_code, 0);
+                assert_eq!(result.output, "one\ntwo\n");
+                assert!(!result.stopped_early);
+            }
+            other => panic!("expected a finished event, got {other:?}"),
+        }
+        tokio::time::timeout(Duration::from_secs(5), pump)
+            .await
+            .expect("the pump ends after the terminal event")
+            .expect("pump join");
+
+        assert!(
+            !live_log_path(&session).exists(),
+            "live log removed after the pump"
+        );
+        let exec_text = fs::read_to_string(crate::exec_log::path_for(&session)).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(exec_text.trim()).unwrap();
+        assert_eq!(entry["kind"], "exec");
+        assert_eq!(entry["shell"], "echo hi");
+        assert_eq!(entry["exit"], 0);
+        assert_eq!(entry["stopped_early"], false);
+        assert_eq!(entry["truncated"], false);
+        let last = fs::read_to_string(session.join("log").join("last-command.txt")).unwrap();
+        assert!(last.contains("$ echo hi"), "{last:?}");
+        assert!(last.contains("one\ntwo\n"), "{last:?}");
+        let events = crate::journal::read(&session);
+        let finished = events
+            .iter()
+            .find(|event| event["kind"] == "command.finished")
+            .expect("a command.finished journal fact");
+        assert_eq!(finished["data"]["stream"], true);
+        assert_eq!(finished["data"]["exit_code"], 0);
+        assert_eq!(finished["data"]["stopped_early"], false);
+        assert!(finished["data"]["duration_ms"].as_u64().is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stream_pump_records_reader_drop_and_kills_the_group() {
+        let (dir, session) = sandbox_dirs("pump-drop");
+        let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
+        let shell = "echo $$ > child.pid; echo partial; sleep 30".to_string();
+        let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
+        let journal = std::sync::Arc::new(crate::journal::Journal::for_session(&session));
+        let live = LiveLogGuard::start(live_log_path(&session), &shell);
+        let ctx = StreamPumpContext {
+            call_id: "cmd-pump-drop".to_string(),
+            shell: shell.clone(),
+            workdir: dir.clone(),
+            session: session.clone(),
+            exec_log: exec_log.clone(),
+            journal: Some(journal.clone()),
+            backend: "local",
+            stop_base: human_stop_base(),
+            started: Instant::now(),
+            inflight: None,
+            live: Some(live),
+        };
+        let stream = sandbox
+            .execute_stream(shell.clone(), 30, None)
+            .await
+            .expect("the stream starts");
+        let (events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel::<abi::ExecEvent>();
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let pump = tokio::spawn(pump_command_stream(stream, events_tx, cancel_rx, ctx));
+        // The producer is what the guest holds; dropping it is the guest's stream.drop().
+        let producer = ExecStreamProducer {
+            rx: events_rx,
+            cancel: cancel_tx,
+            done: false,
+        };
+        let pid = wait_for_pid(&dir.join("child.pid"), Duration::from_secs(5))
+            .await
+            .expect("the child published its pid");
+        wait_for_contents(&live_log_path(&session), "partial", Duration::from_secs(5))
+            .await
+            .expect("the pump saw the first chunk before the reader dropped");
+        drop(producer);
+        tokio::time::timeout(Duration::from_secs(5), pump)
+            .await
+            .expect("the pump ends after the reader dropped")
+            .expect("pump join");
+        assert!(
+            process_gone(pid, Duration::from_secs(5)).await,
+            "the dropped reader must kill the command's process group (pid {pid})"
+        );
+        assert!(!live_log_path(&session).exists());
+
+        let exec_text = fs::read_to_string(crate::exec_log::path_for(&session)).unwrap();
+        let entry: serde_json::Value = serde_json::from_str(exec_text.trim()).unwrap();
+        assert_eq!(entry["kind"], "exec");
+        assert_eq!(entry["exit"], 124);
+        assert_eq!(entry["stopped_early"], true);
+        let last = fs::read_to_string(session.join("log").join("last-command.txt")).unwrap();
+        assert!(last.contains("partial"), "{last:?}");
+        assert!(
+            last.contains("[stopped early: the reader stopped reading]"),
+            "the reader-stopped marker is recorded: {last:?}"
+        );
+        let events = crate::journal::read(&session);
+        let finished = events
+            .iter()
+            .find(|event| event["kind"] == "command.finished")
+            .expect("a command.finished journal fact");
+        assert_eq!(finished["data"]["stream"], true);
+        assert_eq!(finished["data"]["exit_code"], 124);
+        assert_eq!(finished["data"]["stopped_early"], true);
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -29,6 +29,7 @@ skip() { printf 'skip %s\n' "$1"; }
 work=$TMP/work && mkdir -p "$work"
 cat > "$TMP/mock.txt" <<'MOCK'
 {"action":"exec","shell":"printf ran > out.txt","timeout_s":5}
+{"action":"exec","shell":"echo chunk-1; echo chunk-2; sleep 5","stop_on":["chunk-2"],"stream":true,"timeout_s":10}
 {"action":"done","summary":"conformance task finished"}
 MOCK
 
@@ -53,6 +54,13 @@ conform() { # component, label
   case $notes in
     *'[human] say hello from the human'*) ok "$label: drains the human channel" ;;
     *) bad "$label: the human message never reached the model" ;;
+  esac
+  # One streaming command per harness: the guest loop reads the chunks and drops the stream
+  # on the first matching stop_on pattern; the observation reports the pattern and exit 124.
+  case $notes in
+    *'[stopped early: output matched "chunk-2"]'*'[exit 124]'*)
+      ok "$label: a stream:true stop_on pattern ends the command early" ;;
+    *) bad "$label: streaming stop_on did not end the command with the pattern marker and exit 124" ;;
   esac
   case $notes in
     *'[turn 3 |'*' msgs | ctx '*)

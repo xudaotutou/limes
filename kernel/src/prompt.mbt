@@ -19,9 +19,17 @@ pub fn system_prompt(
   s = s +
     "{\"action\":\"exec\",\"commands\":[{\"shell\":\"<cmd>\",\"timeout_s\":<1-86400>}, ...]}\n\n"
   s = s +
-    "To end a command early when its output shows the failure you are waiting for, add a pattern:\n"
+    "To stop a command early when its output shows the failure you are waiting for, add stop_on: a string or a list of up to 16 patterns (each up to 256 characters). The command is killed the moment its output contains any of them; if several are present when it stops, the first one in your list is the one reported.\n"
   s = s +
-    "{\"action\":\"exec\",\"shell\":\"<cmd>\",\"stop_on\":\"<text>\",\"timeout_s\":<1-86400>}   (the command is killed the moment its output contains that text)\n\n"
+    "{\"action\":\"exec\",\"shell\":\"<cmd>\",\"stop_on\":[\"<text>\", ...],\"timeout_s\":<1-86400>}\n\n"
+  s = s +
+    "To stop a command that goes silent, add hang_s (1-86400 seconds): if it produces no output for that long, the runtime kills it and says how long it waited. The two can be combined:\n"
+  s = s +
+    "{\"action\":\"exec\",\"shell\":\"<cmd>\",\"stop_on\":\"<text>\",\"hang_s\":<1-86400>,\"timeout_s\":<1-86400>}\n\n"
+  s = s +
+    "Add \"stream\":true to watch a command while it runs: the runtime reads its output chunks as they arrive and stops the command as soon as a stop_on pattern matches, instead of waiting for it to finish. You still receive the result as one observation at the end of the turn; you do not see output while the command is running.\n"
+  s = s +
+    "{\"action\":\"exec\",\"shell\":\"<cmd>\",\"stop_on\":[\"<text>\"],\"hang_s\":<1-86400>,\"stream\":true,\"timeout_s\":<1-86400>}\n\n"
   s = s +
     "Anything that should keep running after this turn becomes a task, and you get a handle at once:\n"
   s = s +
@@ -71,7 +79,7 @@ pub fn system_prompt(
   s = s +
     "External tools, when this machine has any, are discovered with `limes-mcp list`, described with `limes-mcp describe <server> <tool>`, and called with `limes-mcp call <server> <tool> '<json args>'`; the catalog is at $LIMES_MCP_CATALOG. A live server can be asked for its current tool list with `limes-mcp discover <server>`.\n\n"
   s = s +
-    "A person may talk to you while you work: their messages arrive as \"[human] ...\" entries in your context, and you cannot write them back. If a command stops early it returns exit code 130 and says so; that is a person asking you to change course, not a failure of your command.\n\n"
+    "A person may talk to you while you work: their messages arrive as \"[human] ...\" entries in your context, and you cannot write them back. If a person stops a command it returns exit code 130 and says so; that is someone asking you to change course, not a failure of your command. A command stopped by stop_on or hang_s returns exit code 124 and says which pattern matched or how long it was silent.\n\n"
   s = s +
     "Work until the task is done, then reply with done and a short summary."
   s

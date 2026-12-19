@@ -377,13 +377,35 @@ pub async fn run(
           Some(t) => t
           None => 120
         }
-        let stop_on = match @protocol.string_field(action, "stop_on") {
-          Some(pattern) => pattern
-          None => ""
+        let stop_on : Array[String] = match @protocol.field(action, "stop_on") {
+          Some(Array(list)) => {
+            let patterns : Array[String] = []
+            for item in list {
+              if item is String(s) {
+                patterns.push(s)
+              }
+            }
+            patterns
+          }
+          _ => []
         }
-        note = if stop_on.length() > 0 {
+        let hang_s = match @protocol.int_field(action, "hang_s") {
+          Some(seconds) => Some(seconds.reinterpret_as_uint())
+          None => None
+        }
+        let stream = @protocol.bool_field(action, "stream") == Some(true)
+        note = if stream {
+          // The guest reads the chunks as they arrive and drops the stream itself on the
+          // first matching pattern; the host kills the command group when the reader lets go.
+          run_stream(shell, timeout_s.reinterpret_as_uint(), stop_on, hang_s)
+        } else if stop_on.length() > 0 || hang_s is Some(_) {
           match
-            @work.execute_until(shell, timeout_s.reinterpret_as_uint(), stop_on) {
+            @work.execute_until(
+              shell,
+              timeout_s.reinterpret_as_uint(),
+              stop_on,
+              hang_s,
+            ) {
             Ok(res) => res.output + "\n[exit " + res.exit_code.to_string() + "]"
             Err(e) => "[harness] the command could not run: " + e
           }
@@ -428,6 +450,77 @@ pub async fn run(
     }
   }
   Err("stopped after " + max_turns.to_string() + " turns without finishing")
+}
+
+///|
+/// Run one streaming command and build the observation text for the model.
+///
+/// The guest is the reader: it accumulates chunks as they arrive and drops the stream the
+/// moment `stop_on` matches (the host then kills the command's process group), so policy
+/// lives here and the model still receives the whole result at the end of the turn.
+async fn run_stream(
+  shell : String,
+  timeout_s : UInt32,
+  stop_on : Array[String],
+  hang_s : UInt32?,
+) -> String {
+  let stream = match @work.execute_stream(shell, timeout_s, hang_s) {
+    Ok(s) => s
+    Err(e) => return "[harness] the command could not run: " + e
+  }
+  let mut out = ""
+  let mut note = ""
+  let mut done = false
+  let mut dropped = false
+  while !done {
+    match stream.read(1) {
+      // `Some([])` is no progress yet, not the end: keep waiting for the next event.
+      Some([]) => ()
+      Some(events) =>
+        for i in 0..<events.length() {
+          if !done {
+            let event = events[i]
+            match event {
+              Chunk(text) => {
+                out = out + text
+                match @protocol.first_matching_pattern(out, stop_on) {
+                  Some(pattern) => {
+                    done = true
+                    // Dropping the reader is the signal the host turns into a kill of the
+                    // command's process group.
+                    stream.drop()
+                    dropped = true
+                    note = out +
+                      "\n[stopped early: output matched \"" +
+                      pattern +
+                      "\"]\n[exit 124]"
+                  }
+                  None => ()
+                }
+              }
+              Finished(res) => {
+                done = true
+                note = res.output + "\n[exit " + res.exit_code.to_string() + "]"
+              }
+              Failed(msg) => {
+                done = true
+                note = "[harness] the command could not run: " + msg
+              }
+            }
+          }
+        }
+      None => {
+        done = true
+        note = out + "\n[harness] the command stream ended without a result"
+      }
+    }
+  }
+  // Every path that did not already drop (normal terminal event, early close) releases the
+  // stream too; the generated close is idempotent, so this is safe on the early-stop path.
+  if !dropped {
+    stream.drop()
+  }
+  note
 }
 
 ///|

@@ -171,10 +171,12 @@ moves it):
 {"ts":1796998992,"seq":1,"kind":"exec","shell":"printf hi > a.txt && cat a.txt","workdir":"/work","exit":0,"duration_ms":14,"truncated":false,"stopped_early":false,"prev":"0000…","hash":"3f63…"}
 ```
 
-- `kind` is `exec` (one command), `batch` (execute-many) or `background` (a task's spawn; the
-  task's own log has the outcome).
-- `stopped_early` marks a command that `stop_on` cut short, so it is not mistaken for a
-  failure, and `truncated` marks one whose output was capped.
+- `kind` is `exec` (one command, including a streaming or pattern/hang-watched one), `batch`
+  (execute-many) or `background` (a task's spawn; the task's own log has the outcome).
+- `stopped_early` marks a command the host cut short — a `stop_on` pattern match, a `hang_s`
+  silent window, a human stop, or a streaming command whose reader dropped — so it is not
+  mistaken for a failure; `truncated` marks one whose output was capped. The live tail
+  (`log/live-command.txt`) is display state, not part of this record.
 - Sub-agents write their own `<session>/agents/<name>/exec.jsonl`; the timeline a person reads
   merges them (prefixed `[agent-N]`), sorted by the record's own timestamp.
 - The format is the ledger's: `prev`/`hash` at the end of each line, SHA-256 over the line's

@@ -240,6 +240,7 @@ Two writers, one surface each — this is the point, not a detail:
 | the model | `memory/transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
 | a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the console's stop action signal it, the host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
+| the host | `<session>/log/live-command.txt` | a transient tail for `limes watch`: created at command start with `$ <shell>`, appended as output arrives, removed when the command ends; best-effort display state, not evidence |
 
 The console's message endpoint and `limes say` append to the inbox; both accept an optional
 `request_id` (`limes say <id> <text> --request-id KEY`,
@@ -269,16 +270,25 @@ The console needs a browser and a token. For a run over SSH, in a script, or on 
 where only files and `limes` exist, the same three things are small commands:
 
 ```bash
-limes watch <id>          # the timeline, printed and followed; exits when the session ends
-limes watch <id> --json   # one JSON object per row, for a pipe
+limes watch <id>          # the timeline plus live command output; exits when the session ends
+limes watch <id> --json   # one JSON object per row or live read, for a pipe
 limes say <id> "use make -j4"    # append one line to the person's side
 limes stop <id>           # ask the host to stop the command in flight
 ```
 
 `watch` prints what the host saw — the model's steps, the commands and their exit codes from
-`exec.jsonl`, the turn status — and then polls every 300 ms. It returns when the session is no
-longer running and two consecutive polls bring nothing, so `limes watch "$id" | grep '^\$ '`
-is a command log and `limes watch "$id"` is a tail. `say` writes through
+`exec.jsonl`, the turn status — and then polls every 300 ms. While a single foreground command
+is running, the host keeps the raw output in `<session>/log/live-command.txt` (created with
+`$ <shell>` at the start, removed when the command ends; background tasks write their own
+`log/tasks/<id>.out`, and concurrent batch commands do not share one live tail); `watch` tails
+that file with an offset that resets when the file is truncated or removed. In text mode it
+prints the new bytes raw; with `--json` it prints one JSON object per read of new output,
+`{"kind":"live","detail":"<text>"}`, in which `detail` may hold more than one chunk if several
+arrived between polls. The timeline rows still print as before, so the final command row
+repeats the output the live tail already showed — expected for a tail, not a duplicate
+command. `watch` returns when the session is no longer running and two
+consecutive polls bring nothing, so `limes watch "$id" | grep '^\$ '` is a command log and
+`limes watch "$id"` is a tail. `say` writes through
 `limes_session::send_human` and `stop` calls `limes_session::Session::request_stop`; the
 MoonBit console API applies the same resolution and stop rules in `console/session`. A message
 to a session the console started lands in `<home>/human/<id>/`, where that session's host
@@ -302,7 +312,8 @@ $LIMES_HOME/sessions/<id>/transcript.json        compatibility symlink to the ab
                                              the model may rewrite it — edits stick)
 $LIMES_HOME/sessions/<id>/meta.json         turns, tokens, cost, status, summary,
                                             started, finished
-$LIMES_HOME/sessions/<id>/log/              tool output, last command, tasks/<id>.out,
+$LIMES_HOME/sessions/<id>/log/              tool output, last command, live-command.txt while
+                                            a command runs, tasks/<id>.out,
                                             tasks/index.jsonl (what each task did)
 $LIMES_HOME/sessions/<id>/.lock             flock: one owner at a time
 ```
@@ -367,7 +378,7 @@ limes show <id>                                        a session's record and re
 limes ship <id> [file]                                 bundle a session for another node
 limes adopt <file>                                     unpack and verify a bundle
 limes models                                           what the endpoint offers (context, price)
-limes watch [<id>] [--json]                            follow a session's timeline
+limes watch [<id>] [--json]                            follow a session's timeline and live command output
 limes say <id> <text>                                  append a line to the human channel
 limes stop <id>                                        stop the command in flight
 limes prompt                                           the model-facing prompt
@@ -442,9 +453,15 @@ still required.
 the credential variables from their environment before it runs them.
 
 `LIMES_EXEC_LOG` (default `<session>/exec.jsonl`) is the host's record of every command it
-started: one chained line per command with the shell, its working directory, exit code and
-duration. It is what the console (and `limes watch`) show as the commands of a turn, and
-`limes-audit verify` checks it with the same code it uses for the usage ledger.
+started: one chained line per command with the shell, its working directory, exit code,
+duration, `truncated` and `stopped_early`. A streaming command (`execute-stream`), a
+pattern-matched or hang-stopped command (`execute-until`), a human stop and a plain `execute`
+all write one `kind: "exec"` row; `stopped_early` is true when a `stop_on` pattern matched, the
+command hung, the human stopped it, or the guest stopped reading the stream. It is what the
+console (and `limes watch`) show as the commands of a turn, and `limes-audit verify` checks it
+with the same code it uses for the usage ledger. The raw live output of a running foreground
+command is in `<session>/log/live-command.txt` while it runs, and is removed when it ends; that
+file is a best-effort display tail, not evidence.
 
 `LIMES_HUMAN_DIR` (default `<session>/human`) is where the host reads the human side of a
 conversation from. It is **not** passed to the model's commands: the human channel is a write
@@ -575,8 +592,10 @@ briefing when any exist, and on `--resume` restores the checkpoint's `inboxOffse
 a verified checkpoint — so a message already covered by the last verified checkpoint is not
 delivered again, while a stale or absent checkpoint falls back to byte 0 (at-least-once: a
 message delivered after the last checkpoint may repeat, never be lost; see
-`docs/limitations.md`). `command.started` records the workdir and `command.finished` the
-duration in milliseconds (the same facts the exec record keeps). `task.wait` records each
+`docs/limitations.md`). `command.started` records the workdir; `execute-until` adds its
+`stop_on` list and `hang_s` when given, and `execute-stream` adds `"stream": true` and
+`hang_s`. `command.finished` records the status, exit code, duration in milliseconds,
+`stopped_early` and `truncated` (the same facts the exec record keeps). `task.wait` records each
 wait on a background task: the call, the waited task id, `timeout_s`, `waited_ms`, the
 returned `state` (`running`/`done`/`cancelled`/`failed`/`error`) and, when it completed, the
 exit code. A sub-agent's `session.started` records `parent` (the parent session id) and

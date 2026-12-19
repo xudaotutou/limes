@@ -266,6 +266,72 @@ stdout_json=$(LIMES_HOME="$WATCH_HOME" timeout 20 "$LIMES_BIN" watch term --json
 check "watch --json emits one object per row" "yes" \
   "$(printf '%s' "$stdout_json" | jq -e 'has("seq") and has("kind") and has("detail")' >/dev/null 2>&1 && echo yes || echo no)"
 
+# ---- watch tails the command in flight ------------------------------------------------
+# The host keeps `<session>/log/live-command.txt` only while a command runs. The command
+# prints one chunk and then waits on a gate file, so the test can prove `watch` showed that
+# chunk while the command was still running: the timeline row for it does not exist yet.
+# The second chunk follows once the gate is opened, and the finished timeline rows repeat
+# the output — expected for a tail.
+LIVE_HOME="$TMP/live-home"
+mkdir -p "$LIVE_HOME"
+livework=$TMP/live-work
+mkdir -p "$livework"
+cat > "$TMP/live-mock.txt" <<'MOCK'
+{"action":"exec","shell":"printf 'chunk-%s\n' one; while [ ! -e gate ]; do sleep 0.1; done; printf 'chunk-%s\n' two","timeout_s":30}
+{"action":"done","summary":"live tail done"}
+MOCK
+(cd "$livework" && LIMES_MOCK="$TMP/live-mock.txt" LIMES_HOME="$LIVE_HOME" \
+    LIMES_AGENT_COMPONENT="$AGENT" LIMES_WORKDIR="$livework" \
+    "$LIMES_BIN" run --session live "watch the command" > "$TMP/live-run.out" 2> "$TMP/live-run.err") &
+live_run=$!
+live_file="$LIVE_HOME/sessions/live/log/live-command.txt"
+i=0
+while [ ! -e "$live_file" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+check "the host publishes the live command file while a command runs" "yes" \
+  "$([ -e "$live_file" ] && echo yes || echo no)"
+( LIMES_HOME="$LIVE_HOME" timeout 40 "$LIMES_BIN" watch live > "$TMP/live-watch.out" 2> "$TMP/live-watch.err" ) &
+live_watch=$!
+( LIMES_HOME="$LIVE_HOME" timeout 40 "$LIMES_BIN" watch live --json > "$TMP/live-watch.json" 2> "$TMP/live-watch-json.err" ) &
+live_json=$!
+
+# The command cannot finish until the gate exists, so seeing the chunk now proves the tail
+# showed live output rather than the finished command's timeline row.
+live_text=no
+i=0
+while [ $i -lt 80 ]; do
+  if grep -q 'chunk-one' "$TMP/live-watch.out" 2>/dev/null; then live_text=yes; break; fi
+  sleep 0.1; i=$((i + 1))
+done
+live_json_seen=no
+i=0
+while [ $i -lt 80 ]; do
+  if jq -e 'select(.kind == "live") | .detail | contains("chunk-one")' \
+      "$TMP/live-watch.json" >/dev/null 2>&1; then live_json_seen=yes; break; fi
+  sleep 0.1; i=$((i + 1))
+done
+check "watch prints the live chunk before the command ends" "yes" "$live_text"
+check "watch --json prints the live chunk as a JSON object before the command ends" "yes" "$live_json_seen"
+
+touch "$livework/gate"
+wait "$live_run" || true
+wait "$live_watch" || true
+wait "$live_json" || true
+
+live_rows=$(grep -c 'chunk-one' "$TMP/live-watch.out" 2>/dev/null || true)
+if [ "${live_rows:-0}" -ge 2 ]; then
+  ok "watch repeats the live output in the finished timeline rows"
+else
+  bad "watch printed chunk-one ${live_rows:-0} time(s); the finished timeline rows are missing"
+fi
+check "watch prints the turn status line after the live tail" "yes" \
+  "$(grep -q '\[turn 1 |' "$TMP/live-watch.out" && echo yes || echo no)"
+check "every watch --json line is one JSON object" "yes" \
+  "$(jq -e -s 'length > 0 and all(.[]; type == "object" and has("kind") and has("detail"))' \
+      "$TMP/live-watch.json" >/dev/null 2>&1 && echo yes || echo no)"
+check "watch --json still prints the finished command row beside the live objects" "yes" \
+  "$(jq -e -s 'any(.[]; .kind != "live" and ((.detail // "") | contains("chunk-one")))' \
+      "$TMP/live-watch.json" >/dev/null 2>&1 && echo yes || echo no)"
+
 # say: the default shape (a session started by hand)
 LIMES_HOME="$WATCH_HOME" "$LIMES_BIN" say term "use make -j4" > /dev/null 2>&1
 check "say appends one line to the session's inbox" "use make -j4" \

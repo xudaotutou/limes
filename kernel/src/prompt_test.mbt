@@ -11,13 +11,36 @@ test "prompt: the JSON-only reply contract is stated" {
 }
 
 ///|
-test "prompt: the three exec shapes are documented" {
+test "prompt: the exec shapes and stop fields are documented" {
   let p = @protocol.system_prompt(false, [])
   assert_true(p.contains("{\"action\":\"exec\",\"shell\":\"<a bash command>\""))
   assert_true(
     p.contains("{\"action\":\"exec\",\"commands\":[{\"shell\":\"<cmd>\""),
   )
+  assert_true(p.contains("\"stop_on\":[\"<text>\", ...]"))
   assert_true(p.contains("\"stop_on\":\"<text>\""))
+  assert_true(p.contains("\"hang_s\":<1-86400>"))
+  assert_true(p.contains("\"stream\":true"))
+  assert_true(p.contains("up to 16 patterns"))
+  assert_true(p.contains("each up to 256 characters"))
+  assert_true(p.contains("if it produces no output for that long"))
+  assert_true(p.contains("exit code 124"))
+}
+
+///|
+test "prompt: streaming is honest about when the model sees output" {
+  let p = @protocol.system_prompt(false, [])
+  assert_true(p.contains("reads its output chunks as they arrive"))
+  assert_true(
+    p.contains("stops the command as soon as a stop_on pattern matches"),
+  )
+  assert_true(
+    p.contains(
+      "You still receive the result as one observation at the end of the turn; you do not see output while the command is running.",
+    ),
+  )
+  assert_true(!p.contains("live output"))
+  assert_true(!p.contains("see output as it arrives"))
 }
 
 ///|

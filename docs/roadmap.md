@@ -153,7 +153,9 @@ links, page indexing, ADR headers and the published check counts cannot rot sile
 Seven imports became five by pure regrouping: `work` (`executor` + `tasks`), `control`,
 `memory`, `llm`, and `state` (`config` + `meter`). The package is `limes:agent@0.2.0`, so a
 harness built for `0.1.0` must be rebuilt; the Freehand invariants are unchanged. See the
-2026-12-14 update of [ADR 0002](adr/0002-rust-host.md).
+2026-12-14 update of [ADR 0002](adr/0002-rust-host.md). (The current package is `0.3.0`,
+which keeps the five imports and adds the streaming and stop/hang shapes — see #5 below and
+[ADR 0027](adr/0027-streaming-observations-implemented.md).)
 
 ## Reopened: the command runs in the agent's container, until a deployment opts in
 
@@ -207,19 +209,20 @@ runtime-side features follow them.
    service. `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
    applies — but enforcement is the CNI's (`kind`'s default does not enforce one) and it is
    untested on a cluster that enforces one.
-5. **Streaming: feasible now, deferred on cost/benefit — take the cheaper steps first.**
-   Upstream no longer blocks it: wasmtime 51.0.2 lists `component-model-async` as Tier 1 (fuzzed;
-   a default cargo feature since 48), has `StreamReader`/`StreamProducer` with backpressure and
-   cancellation, and a spiked MoonBit guest consumed live `sh -c` output and stopped early
-   ([ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)). What the capability
+5. **Streaming, richer stops and a live tail — implemented (WIT 0.3.0).**
+   Stage C shipped on 2026-12-20: `limes:agent@0.3.0` adds `execute-stream` over an
+   `exec-event` stream (`chunk` / `finished` / `failed`), gives `execute-until` a pattern list
+   and a `hang_s` silent-command window, and the guest loop reads chunks and can drop the
+   stream to stop the command. The host streams across the local, mock and OpenSandbox
+   backends; a streaming command's `exec.jsonl`/journal rows and `last-command.txt` are the
+   same as before ([ADR 0027](adr/0027-streaming-observations-implemented.md)). The two cheap
+   wins that did not need their own WIT bump landed with it: multiple host-side patterns plus
+   hang detection, and a live `<session>/log/live-command.txt` that `limes watch` tails while
+   the command runs (the final timeline row still repeats the output). What the capability
    changes is *who decides* mid-command (guest/harness stateful policy vs one host substring):
-   the model still runs only at turn boundaries, and `stop_on` already reacts while a command
-   runs (measured: 0.6 s for an otherwise-10 s command). Before a WIT stream, do the cheaper
-   things it makes possible without a WIT bump: richer host-side matching in
-   `execute_until`/`run_shell_watch` (multiple patterns, hang detection) and live chunk logging
-   for `limes watch`/the console. When Stage C is built: WIT 0.3.0 with
-   `result<stream<exec-event>, string>` (not bare `stream<string>`), host `execute_stream` across
-   the sandbox implementations and the guest loop consuming chunks — ~3–5 focused dev-days.
+   the model still runs only at turn boundaries, so it receives output at the end of the turn.
+   Still open: a console live view, OpenSandbox streaming against a real server (mock-tested
+   only today), and `error-context`, which the MoonBit generator still cannot handle.
 6. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
    not prove rendering, layout or focus. A Playwright job is the missing half, and it belongs in
    CI because the development container has no `libglib`/`nss`.

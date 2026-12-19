@@ -21,7 +21,7 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 
 | layer | state |
 |---|---|
-| agent loop as Wasm | shipped: MoonBit component, WIT 0.2.0, wasmtime 51, WASI preview2 |
+| agent loop as Wasm | shipped: MoonBit component, WIT 0.3.0, wasmtime 51, WASI preview2 |
 | provider SPI / OCI | shipped: local + OpenSandbox + mock; lifecycle, execd, volumes, network policy |
 | Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent** |
 | Wasm workload | **absent**: no artifact model, `run_module`, WASI policy, fuel/epoch, module cache |

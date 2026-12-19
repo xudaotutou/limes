@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1089 shell checks + 215 Rust tests + 422 MoonBit tests, all offline
+just check   # 1140 shell checks + 230 Rust tests + 438 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -22,10 +22,13 @@ split is visible in the output instead of being repeated in prose where it would
 sections below say what each suite covers, not how many lines it prints.
 
 - **Protocol and loop checks**: the kernel fixture's ABI and zero imports, action
-  validation and clamping, batch validation (empty, oversized, missing shell, timeout
-  clamping), background flags and the `job` action (ops, ids, timeout clamping), typed
-  rejections, UTF-8 and quotes across the ABI, the full loop against a scripted model,
-  budget stops, session resume, `ship`/`adopt` between two nodes.
+  validation and clamping, the `exec` stop/hang/stream fields (`stop_on` as a string or a
+  list, the per-pattern and per-list limits, `hang_s` range, `stream` type and typed
+  rejections), batch validation (empty, oversized, missing shell, timeout clamping),
+  background flags and the `job` action (ops, ids, timeout clamping), typed rejections,
+  UTF-8 and quotes across the ABI, the full loop against a scripted model (including a
+  streaming command's chunks and an early pattern match), budget stops, session resume,
+  `ship`/`adopt` between two nodes.
 - **The host suite**, including the cancellation checks: the guest loop really runs commands,
   its output reaches the transcript the guest keeps, a prose reply is rejected inside the loop
   and the loop continues, the meter charges reported usage, a turn-budget stop is a typed
@@ -44,7 +47,12 @@ sections below say what each suite covers, not how many lines it prints.
   the session, and a sub-agent gets its own session directory, can be waited on or cancelled,
   cannot nest past the cap, and is stopped when its parent ends. A command with `stop_on`
   stops on the pattern (0.6 s for a 10 s loop), leaves nothing behind, and runs to completion
-  when the pattern never appears. The human channel is covered here too: a command no longer
+  when the pattern never appears. The richer stop and streaming paths are covered too: a
+  pattern list stops on the first entry (in list order) that matches, `hang_s` stops a
+  silent command with its marker, `stream:true` delivers chunks before the command ends and
+  the guest's early drop kills the command's process group, a human `SIGUSR1` stop keeps exit
+  130, and the `exec.jsonl`/journal rows carry `stopped_early` and the stream/hang facts. The
+  human channel is covered here too: a command no longer
   sees `$LIMES_INBOX`, writing through it fails, a decoy path exported by the deployment is
   not inherited, and a message written to the isolated inbox still reaches the model.
 - **The session reader parity corpus.** `tests/fixtures/sessions/` holds five session
@@ -61,8 +69,9 @@ sections below say what each suite covers, not how many lines it prints.
 
 - **Harness-conformance checks**: the same script runs against both shipped loops and
   asserts the runtime's promises hold on either — the status footer the prompt promises, the
-  human channel, the terminal `done`, the record naming the loop, the ceiling stopping it, and
-  a prompt that describes the policy it actually runs (plus the plan checkpoint landing on its
+  human channel, the terminal `done`, the record naming the loop, the ceiling stopping it, a
+  streaming `stop_on` command that ends early with the pattern marker and exit 124, and a
+  prompt that describes the policy it actually runs (plus the plan checkpoint landing on its
   cadence and not on the minimal loop).
 
 - **Capability checks**: the boundary is measured, not assumed — a command under a
@@ -82,7 +91,9 @@ sections below say what each suite covers, not how many lines it prints.
   coming from the component, `sessions --json` being parseable, `doctor` naming where the credential
   lives (and warning when the model can read it), and the component pin: a wrong
   `LIMES_AGENT_SHA256` refuses to start (naming the pin), the right one runs, and `doctor`
-  prints the hash.
+  prints the hash. `watch` follows a running command's live output: a chunk written before
+  the command ends shows up in text mode while the session is still running, `--json` stays
+  parseable line by line, and the final command row is still printed afterwards.
 - **The HTTP surface**, against a local mock endpoint: request shape, usage decoding, errors.
 - **The model layer**: a 429 is retried and `Retry-After` honoured, a 400 is not
   retried and is classified, a truncated reply becomes a correction instead of a dead run, a
@@ -183,20 +194,25 @@ sections below say what each suite covers, not how many lines it prints.
   `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
   falling back (`auto`) or failing clearly (`bwrap`). The provider conformance suite
   (`crates/host/tests/provider_conformance.rs`, run by `just host-test` and CI) drives an
-  in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on` ->
-  interrupt, `execute-many`, background commands with cancel, and cleanup. The removed
+  in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on`
+  patterns and `hang_s` -> interrupt, `execute-stream` forwarding chunks over SSE and
+  interrupting on a reader drop, `execute-many`, background commands with cancel, and
+  cleanup. The removed
   `sandboxd`/UDS suites and their smoke script are gone with that backend; `LIMES_SANDBOX=uds`
   and `tcp` are startup errors.
 - **The exec record** (`tests/exec_log_tests.sh`): every command the host starts appends
   one hash-chained line to `<session>/exec.jsonl` (one line per command, the exit code, the
-  workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); the
+  workdir, `stopped_early`, sequence numbers from one, genesis as the first `prev`); a
+  command stopped by a `stop_on` pattern or a `hang_s` window records `stopped_early: true`
+  and the killed exit code. The
   independent `limes-audit` verifier accepts the chain and reports a rewritten command at the
   line it happened; a resumed run appends instead of truncating; `LIMES_EXEC_LOG` moves the
   record; an unwritable record does not fail the session; and the timeline shows the command
   with its exit code and duration.
 - **The MoonBit tests** (`just moon-test`): the kernel's `moon test` on the default wasm
-  target covers typed action compilation and clamping, the prompt the model sees, and the
-  wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
+  target covers typed action compilation and clamping (including the `stop_on`, `hang_s` and
+  `stream` fields, their canonical shape and their typed errors), the prompt the model sees, and
+  the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
   native target: request/response shapes, routes, the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`)

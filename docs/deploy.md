@@ -303,7 +303,8 @@ smoke is recorded in [verification](verification.md)):
   namespace with the overlay, RWX (or single-node RWO), `subPath` directories, label
   propagation from the Sandbox CR template to the Pods for the NetworkPolicies, and
   `[secure_runtime]` gVisor/Kata on the node (the M3a go/no-go in ADR 0009);
-- background tasks, cancellation and `stop_on` against execd's real SSE/log-cursor behaviour.
+- background tasks, cancellation, `stop_on` patterns, `hang_s` and streaming foreground
+  commands (`execute-stream`) against execd's real SSE/log-cursor behaviour.
 
 The `deploy/opensandbox/` files were **not** run on a real runtime in this environment: YAML
 and TOML are validated, every assumption above is written in the files, and the PoC script is

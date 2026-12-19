@@ -1,4 +1,4 @@
-package limes:agent@0.2.0;
+package limes:agent@0.3.0;
 
 /// The five capabilities a component cannot give itself, injected as typed imports.
 /// The guest decides when and how to use them; the host only makes them possible.
@@ -12,9 +12,12 @@ package limes:agent@0.2.0;
 /// accessors are the deliberate rename
 /// (`config.current` -> `state.settings`, `meter.current` -> `state.usage`), and the two
 /// state records take a `-snapshot` suffix, because one interface cannot hold two names.
-/// The package version is 0.2.0 because the
-/// interface names a component links against changed: a component built for 0.1.0 cannot be
-/// loaded by a 0.2.0 host, and every prebuilt harness must be rebuilt against this world.
+/// The package version is 0.3.0 because `work` gained two shapes (a pattern list + hang
+/// window on `execute-until`, and the streaming `execute-stream`); the five imports, the
+/// other interfaces and the shape of `exec-result` are unchanged. A component built for
+/// 0.2.0 cannot be loaded by a 0.3.0 host, so every prebuilt harness is rebuilt against this
+/// world. (0.2.0 was the regrouping of the former seven imports; 0.1.0 cannot be loaded by a
+/// 0.2.0 host either.)
 
 /// Work the host does for the guest: a command in the foreground of a turn, or background
 /// work the guest starts and then follows up on. Merged from the former `executor` and
@@ -25,8 +28,20 @@ interface work {
     record exec-result {
         exit-code: u32,
         output: string,
-        /// True when the output matched the caller's stop pattern and the host killed it.
+        /// True when the output matched the caller's stop pattern, the command hung, or the
+        /// reader dropped a streaming command, and the host killed it.
         stopped-early: bool,
+    }
+
+    /// One item of a streaming command: output as it arrives, then one terminal event.
+    variant exec-event {
+        /// Incremental output (stdout/stderr as the command writes it).
+        chunk(string),
+        /// The command ended normally, by deadline, by a hang, or because the reader stopped
+        /// reading; carries the same result `execute` returns.
+        finished(exec-result),
+        /// The command could not start, or the host lost it after the stream opened.
+        failed(string),
     }
 
     record command {
@@ -71,10 +86,19 @@ interface work {
     /// how long a command deserves instead of polling against a fixed cutoff.
     execute: async func(shell: string, timeout-s: u32) -> result<exec-result, string>;
 
-    /// Run a command and stop it the moment its output contains `stop-on`. A build that
+    /// Run a command and stop it the moment any pattern in `stop-on` appears in its output,
+    /// or when it has produced no output for `hang-s` seconds (when given). A build that
     /// fails in the first seconds then ends in the first seconds instead of running to its
-    /// deadline; the partial output says what matched.
-    execute-until: async func(shell: string, timeout-s: u32, stop-on: string) -> result<exec-result, string>;
+    /// deadline; the partial output says which pattern matched or that it hung. An empty
+    /// `stop-on` with no `hang-s` is `execute`.
+    execute-until: async func(shell: string, timeout-s: u32, stop-on: list<string>, hang-s: option<u32>) -> result<exec-result, string>;
+
+    /// Run a command and stream its output to the guest as it arrives. The stream yields
+    /// `chunk` events and ends with exactly one `finished` or `failed` event. Dropping the
+    /// stream early stops the command's process group: the guest decides when it has seen
+    /// enough. `hang-s` gives the host the same silent-command watchdog as `execute-until`.
+    /// The outer `result` reports a failure to start before any stream exists.
+    execute-stream: async func(shell: string, timeout-s: u32, hang-s: option<u32>) -> result<stream<exec-event>, string>;
 
     /// Run several commands at once and return their results in input order. This is what
     /// the async import buys the model: build and test together, several searches at once.

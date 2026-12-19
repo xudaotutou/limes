@@ -512,3 +512,13 @@ For the MoonBit backend 0.64.1 output differs from 0.64.0 only by the generated-
 committed `kernel/gen*` is kept as-is per "do not chase reorder churn"; rebuilding the
 components with the 0.64.1 toolchain reproduces them byte-for-byte. The streaming feasibility
 check on this stack is [ADR 0026](0026-streaming-observations-upstream-ready-deferred.md).
+
+## Update (2026-12-20, later): WIT 0.3.0 and streaming
+
+The `limes:agent@0.2.0` statements in the two updates above describe the pin/toolchain state
+before Stage C landed. Later on 2026-12-20 the contract moved to **`limes:agent@0.3.0`**:
+`execute-until` gained a pattern list and a hang window, and `work` gained `execute-stream` over
+`exec-event`; the five imports, zero WASI, `exec-result` and the sandbox split are unchanged,
+and every harness component was rebuilt against the new world.
+[ADR 0027](0027-streaming-observations-implemented.md) records the streaming change and its
+verification; the local and OpenSandbox backends are still the same two implementations.

@@ -127,17 +127,57 @@ test "step: an exec timeout defaults to 120" {
 }
 
 ///|
-test "step: an exec stop_on pattern is carried unless it is empty" {
+/// The stop_on patterns of a compiled exec action, as strings.
+fn patterns_of(out : String) -> Array[String] {
+  match @protocol.field(parsed(out), "stop_on") {
+    Some(Json::Array(list)) => {
+      let patterns : Array[String] = []
+      for item in list {
+        match item {
+          String(s) => patterns.push(s)
+          _ => abort("stop_on must be an array of strings")
+        }
+      }
+      patterns
+    }
+    _ => abort("a stop_on pattern list is missing")
+  }
+}
+
+///|
+test "step: a single stop_on string canonicalises to a one-element list" {
   assert_eq(
     @protocol.step(
       1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":\"error\"}",
     ),
-    "{\"v\":1,\"action\":\"exec\",\"shell\":\"make\",\"timeout_s\":120,\"stop_on\":\"error\"}",
+    "{\"v\":1,\"action\":\"exec\",\"shell\":\"make\",\"timeout_s\":120,\"stop_on\":[\"error\"]}",
   )
   let dropped = @protocol.step(
     1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":\"\"}",
   )
   assert_eq(str_of(dropped, "stop_on"), None)
+  assert_eq(
+    dropped, "{\"v\":1,\"action\":\"exec\",\"shell\":\"make\",\"timeout_s\":120}",
+  )
+}
+
+///|
+test "step: a stop_on list keeps order and drops blank entries" {
+  let out = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":[\"NEVER\",\"\",\"line 5\",\"  \"]}",
+  )
+  assert_eq(patterns_of(out), ["NEVER", "line 5"])
+  assert_eq(
+    out, "{\"v\":1,\"action\":\"exec\",\"shell\":\"make\",\"timeout_s\":120,\"stop_on\":[\"NEVER\",\"line 5\"]}",
+  )
+  let all_blank = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":[\"\",\"  \"]}",
+  )
+  assert_eq(str_of(all_blank, "stop_on"), None)
+  let empty_list = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":[]}",
+  )
+  assert_eq(str_of(empty_list, "stop_on"), None)
 }
 
 ///|
@@ -148,7 +188,14 @@ test "step: a stop_on pattern at the limit passes" {
     "\"}"
   let out = @protocol.step(1, 0, 0, reply)
   assert_eq(action_of(out), Some("exec"))
-  assert_eq(str_of(out, "stop_on"), Some(pattern))
+  assert_eq(patterns_of(out), [pattern])
+  let listed = @protocol.step(
+    1,
+    0,
+    0,
+    "{\"action\":\"exec\",\"shell\":\"x\",\"stop_on\":[\"" + pattern + "\"]}",
+  )
+  assert_eq(patterns_of(listed), [pattern])
 }
 
 ///|
@@ -160,6 +207,175 @@ test "step: a stop_on pattern over the limit is rejected" {
   assert_eq(
     reason_of(out),
     Some("stop-on-too-long: stop_on is longer than 256 characters"),
+  )
+  let listed = @protocol.step(
+    1,
+    0,
+    0,
+    "{\"action\":\"exec\",\"shell\":\"x\",\"stop_on\":[\"ok\",\"" +
+    repeated("p", 257) +
+    "\"]}",
+  )
+  assert_eq(
+    reason_of(listed),
+    Some("stop-on-too-long: stop_on is longer than 256 characters"),
+  )
+}
+
+///|
+test "step: a stop_on list of sixteen patterns passes and seventeen is rejected" {
+  let mut items = ""
+  for i in 0..<16 {
+    if i > 0 {
+      items = items + ","
+    }
+    items = items + "\"p" + i.to_string() + "\""
+  }
+  let out = @protocol.step(
+    1,
+    0,
+    0,
+    "{\"action\":\"exec\",\"shell\":\"x\",\"stop_on\":[" + items + "]}",
+  )
+  assert_eq(action_of(out), Some("exec"))
+  assert_eq(patterns_of(out).length(), 16)
+  let over = @protocol.step(
+    1,
+    0,
+    0,
+    "{\"action\":\"exec\",\"shell\":\"x\",\"stop_on\":[" + items + ",\"p16\"]}",
+  )
+  assert_eq(
+    reason_of(over),
+    Some("stop-on-too-many: at most 16 stop_on patterns, got 17"),
+  )
+}
+
+///|
+test "step: a wrongly typed stop_on is rejected" {
+  for field in ["5", "true", "{\"a\":1}", "null", "[\"ok\",2]", "[\"ok\",null]"] {
+    let reply = "{\"action\":\"exec\",\"shell\":\"x\",\"stop_on\":" +
+      field +
+      "}"
+    let out = @protocol.step(1, 0, 0, reply)
+    assert_eq(
+      reason_of(out),
+      Some(
+        "bad-stop-on: stop_on must be a string or a list of non-empty strings",
+      ),
+    )
+  }
+}
+
+///|
+test "step: a hang_s inside 1..86400 is carried" {
+  let low = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"hang_s\":1}",
+  )
+  assert_eq(int_of(low, "hang_s"), Some(1))
+  let high = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"hang_s\":86400}",
+  )
+  assert_eq(int_of(high, "hang_s"), Some(86400))
+  let absent = @protocol.step(1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\"}")
+  assert_eq(int_of(absent, "hang_s"), None)
+}
+
+///|
+test "step: a hang_s outside 1..86400 or of another type is rejected" {
+  for value in ["0", "-1", "86401", "1.5", "\"10\"", "true", "null", "{}"] {
+    let reply = "{\"action\":\"exec\",\"shell\":\"x\",\"hang_s\":" + value + "}"
+    let out = @protocol.step(1, 0, 0, reply)
+    assert_eq(
+      reason_of(out),
+      Some("bad-hang: hang_s must be an integer between 1 and 86400 seconds"),
+    )
+  }
+}
+
+///|
+test "step: stream true is carried and false or absent is omitted" {
+  let on = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"stream\":true}",
+  )
+  assert_eq(bool_of(on, "stream"), Some(true))
+  let off = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\",\"stream\":false}",
+  )
+  assert_eq(bool_of(off, "stream"), None)
+  let absent = @protocol.step(1, 0, 0, "{\"action\":\"exec\",\"shell\":\"x\"}")
+  assert_eq(bool_of(absent, "stream"), None)
+}
+
+///|
+test "step: a non-boolean stream is rejected" {
+  for value in ["1", "\"true\"", "null", "{}"] {
+    let reply = "{\"action\":\"exec\",\"shell\":\"x\",\"stream\":" + value + "}"
+    let out = @protocol.step(1, 0, 0, reply)
+    assert_eq(reason_of(out), Some("bad-stream: stream must be true or false"))
+  }
+}
+
+///|
+test "step: stop_on, hang_s and stream combine in canonical order" {
+  assert_eq(
+    @protocol.step(
+      1, 0, 0, "{\"action\":\"exec\",\"shell\":\"make\",\"stop_on\":[\"error\",\"warning\"],\"hang_s\":30,\"stream\":true,\"timeout_s\":10}",
+    ),
+    "{\"v\":1,\"action\":\"exec\",\"shell\":\"make\",\"timeout_s\":10,\"stop_on\":[\"error\",\"warning\"],\"hang_s\":30,\"stream\":true}",
+  )
+}
+
+///|
+test "step: background true is a shell task and ignores stop_on, hang_s and stream" {
+  assert_eq(
+    @protocol.step(
+      1, 0, 0, "{\"action\":\"exec\",\"shell\":\"sleep 1\",\"background\":true,\"stop_on\":[\"done\"],\"hang_s\":5,\"stream\":true,\"timeout_s\":5}",
+    ),
+    "{\"v\":1,\"action\":\"task\",\"op\":\"spawn\",\"kind\":\"shell\",\"spec\":\"sleep 1\",\"timeout_s\":5}",
+  )
+  // A field the model got wrong is still rejected on the task path rather than silently
+  // dropped: the reply is the model's to fix.
+  let bad = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"shell\":\"sleep 1\",\"background\":true,\"hang_s\":0}",
+  )
+  assert_eq(
+    reason_of(bad),
+    Some("bad-hang: hang_s must be an integer between 1 and 86400 seconds"),
+  )
+}
+
+///|
+test "step: a batch ignores exec-level stop_on, hang_s and stream" {
+  let out = @protocol.step(
+    1, 0, 0, "{\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"stop_on\":\"x\",\"hang_s\":5,\"stream\":true}],\"stop_on\":\"y\",\"hang_s\":9,\"stream\":true}",
+  )
+  assert_eq(
+    out, "{\"v\":1,\"action\":\"exec\",\"commands\":[{\"shell\":\"a\",\"timeout_s\":120}]}",
+  )
+}
+
+///|
+test "first_matching_pattern returns the first listed pattern that appears" {
+  assert_eq(
+    @protocol.first_matching_pattern("chunk-1\nchunk-2\nchunk-4\n", [
+      "chunk-4", "chunk-2",
+    ]),
+    Some("chunk-4"),
+  )
+  assert_eq(
+    @protocol.first_matching_pattern("chunk-1\nchunk-2\n", ["NEVER", "chunk-2"]),
+    Some("chunk-2"),
+  )
+  assert_eq(
+    @protocol.first_matching_pattern("chunk-1\n", ["NEVER", "chunk-9"]),
+    None,
+  )
+  assert_eq(@protocol.first_matching_pattern("anything", []), None)
+  // A pattern that spans two chunks is found once the accumulated text contains it.
+  assert_eq(
+    @protocol.first_matching_pattern("chunk-" + "2\n", ["chunk-2"]),
+    Some("chunk-2"),
   )
 }
 

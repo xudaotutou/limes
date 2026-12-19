@@ -42,7 +42,7 @@ pub fn usage() -> &'static str {
   show <id>                                        a session's record and result
   journal <id> [--json] [--summary]                print the durable journal facts;
                                                    --summary is a derived read model
-  watch [<id>] [--json]                            follow a session's timeline here;
+  watch [<id>] [--json]                            follow a session's timeline and live command output;
                                                     no service, no token, no browser
   say <id> <text> [--request-id KEY]               append one line to a session's human channel;
                                                    KEY makes a retry of the same message a no-op
@@ -416,6 +416,11 @@ fn show(args: &[String]) -> Result<()> {
 /// over SSH on a machine where only files and `limes` exist. It prints the existing timeline,
 /// then polls for new rows and stops when the session has finished and there is nothing left
 /// to print — so it also composes: `limes watch x | grep '^\$ '`.
+///
+/// While a command runs, the host appends its raw output to `<session>/log/live-command.txt`;
+/// `watch` tails that file too, so a person sees output before the command ends. Text mode
+/// prints the new bytes raw; `--json` prints one object per read, `{"kind":"live","detail":…}`,
+/// beside the timeline rows. The finished command's timeline row still repeats the output.
 fn watch(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let id = args.iter().find(|a| !a.starts_with('-')).cloned();
@@ -431,7 +436,9 @@ fn watch(args: &[String]) -> Result<()> {
             .map(|s| s.id)
             .ok_or_else(|| anyhow!("no sessions under {}", sessions::sessions_root().display()))?,
     };
-    let session = limes_session::Session::open(&sessions::session_dir(&id))?;
+    let dir = sessions::session_dir(&id);
+    let session = limes_session::Session::open(&dir)?;
+    let mut live = LiveTail::new(dir.join("log/live-command.txt"));
     let mut seen = 0usize;
     // Printable rows first, so a person who attaches late still sees the story.
     let mut quiet_since_finish = 0usize;
@@ -453,6 +460,22 @@ fn watch(args: &[String]) -> Result<()> {
                 println!("{}", event.detail);
             }
         }
+        // New bytes from the command in flight, if the host is publishing a live log. Text
+        // mode prints them raw; --json tags them `kind: "live"` so a consumer can tell live
+        // output from a timeline row.
+        if let Some(bytes) = live.read_new() {
+            if json {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                println!(
+                    "{}",
+                    serde_json::json!({ "kind": "live", "detail": text })
+                );
+            } else {
+                let mut stdout = std::io::stdout().lock();
+                let _ = stdout.write_all(&bytes);
+                let _ = stdout.flush();
+            }
+        }
         let _ = std::io::stdout().flush();
         // Done means: the session is not running and two consecutive polls brought nothing.
         // One quiet poll is not enough — the host writes meta before its last event, or the
@@ -466,6 +489,81 @@ fn watch(args: &[String]) -> Result<()> {
             quiet_since_finish = 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+/// Follows `<session>/log/live-command.txt` for `limes watch`.
+///
+/// The host keeps that file only while a watched command runs: it is truncated at command
+/// start with `$ <shell>` and the raw output as it arrives, and removed when the command ends.
+/// The tail remembers how far it has read. A missing file resets the offset (the command ended
+/// or has not started); a file shorter than the offset was truncated for a new command, so it
+/// resets too. On Unix a replaced file (a new inode, e.g. the host removed and recreated it
+/// between two polls) also resets, so a tail can never skip the start of a longer new command.
+/// Reads are best effort: a file that cannot be read is simply skipped.
+struct LiveTail {
+    path: PathBuf,
+    offset: u64,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
+}
+
+impl LiveTail {
+    fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            offset: 0,
+            #[cfg(unix)]
+            identity: None,
+        }
+    }
+
+    /// Bytes appended since the last call, or `None` when there is nothing new.
+    fn read_new(&mut self) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let meta = match fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                // Missing: the command ended (the host removes the file) or has not started.
+                self.offset = 0;
+                #[cfg(unix)]
+                {
+                    self.identity = None;
+                }
+                return None;
+            }
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let identity = (meta.dev(), meta.ino());
+            if let Some(seen) = self.identity {
+                if seen != identity {
+                    // A new file at the same path: a new command started, read it from the top.
+                    self.offset = 0;
+                }
+            }
+            self.identity = Some(identity);
+        }
+        let len = meta.len();
+        if len < self.offset {
+            // Truncated in place: a new command started. Begin again at the top.
+            self.offset = 0;
+        }
+        if len == self.offset {
+            return None;
+        }
+        let mut file = fs::File::open(&self.path).ok()?;
+        if self.offset > 0 {
+            file.seek(SeekFrom::Start(self.offset)).ok()?;
+        }
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).ok()?;
+        if buf.is_empty() {
+            return None;
+        }
+        self.offset += buf.len() as u64;
+        Some(buf)
     }
 }
 

@@ -112,12 +112,36 @@ pub struct Swept {
 /// reparented to us, or a zombie left by one. Rounds repeat because killing a stray hands
 /// its own children to us, so the tree collapses one level at a time.
 pub async fn sweep(known: &HashSet<i32>) -> Swept {
+    sweep_dynamic(|| known.clone()).await
+}
+
+/// Serialises spawning a command with the snapshot a sweep uses to tell a command from a
+/// stray.
+///
+/// A just-spawned child is a direct child of this process before its process group is added
+/// to the session's in-flight registry. A sweep that ran in that window would kill a command
+/// the host just started — which happens when a streaming reader drops and the guest starts
+/// its next command while the previous pump is sweeping. Every spawn site holds this lock
+/// from before `spawn` until the group is registered; [`sweep_dynamic`] holds it while it
+/// snapshots `known` and reads `/proc`.
+pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Like [`sweep`], but asks for the live `known` set in each round and holds
+/// [`SPAWN_LOCK`] while taking the snapshot and reading the process table, so a concurrently
+/// spawning command is never mistaken for a stray.
+pub async fn sweep_dynamic(known: impl Fn() -> HashSet<i32>) -> Swept {
     let mut swept = Swept::default();
     for _ in 0..5 {
-        let strays: Vec<Child> = children()
-            .into_iter()
-            .filter(|child| !known.contains(&child.pid))
-            .collect();
+        let strays: Vec<Child> = {
+            let _guard = SPAWN_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let known = known();
+            children()
+                .into_iter()
+                .filter(|child| !known.contains(&child.pid))
+                .collect()
+        };
         if strays.is_empty() {
             break;
         }

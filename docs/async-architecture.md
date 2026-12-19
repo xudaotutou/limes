@@ -4,9 +4,10 @@ Async does not make a single agent turn faster. It changes two things the synchr
 design structurally cannot do: **the guest can keep several operations in flight**, and
 **one host can drive many sessions without a process each**. Both were measured on this
 machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see the ABI notes below.
-The gates and ABI notes were re-validated on wasmtime 51.0.2 (2026-12-20) with no WIT or
-guest-ABI change; the numbers below remain the 48.0.11 measurements. Current pins: wasmtime
-51.0.2, wit-bindgen 0.64.1, wasm-tools 1.264.0.
+The gates and ABI notes were re-validated on wasmtime 51.0.2 (2026-12-20), before the WIT
+0.3.0 streaming change ([ADR 0027](adr/0027-streaming-observations-implemented.md)); the
+numbers below remain the 48.0.11 measurements. Current pins: wasmtime 51.0.2, wit-bindgen
+0.64.1, wasm-tools 1.264.0; the contract is `limes:agent@0.3.0`.
 
 ## What was measured
 
@@ -39,9 +40,9 @@ Only the first two are capability changes. The third is an operations change.
 
 ### 1. Guest-side concurrency (capability)
 
-Today `executor.execute` blocks the guest, so the model can only do one thing at a time and
-must write a shell script to batch. With async, the guest can issue N commands and await
-them together:
+In the synchronous design `executor.execute` blocked the guest, so the model could only do one
+thing at a time and had to write a shell script to batch. With async, the guest can issue N
+commands and await them together:
 
 ```wit
 interface executor {
@@ -65,22 +66,31 @@ harness records both results in one turn instead of two.
 
 ### 2. Streaming observations (capability)
 
-With the async ABI's `stream` types, output can reach the guest while a command runs:
+With the async ABI's `stream` types, output reaches the guest while a command runs. The shape
+that shipped (WIT 0.3.0, [ADR 0027](adr/0027-streaming-observations-implemented.md)) is an
+event stream carrying the terminal result, not bare `stream<string>`:
 
 ```wit
-execute-stream: async func(shell: string, timeout-s: u32) -> stream<string>;
+variant exec-event { chunk(string), finished(exec-result), failed(string) }
+execute-stream: async func(shell: string, timeout-s: u32, hang-s: option<u32>)
+  -> result<stream<exec-event>, string>;
 ```
 
-The guest could then notice a build failing 40 s into a 5-minute job instead of at the
-barrier — the difference between "wait and hope" and "react". Upstream is no longer the
-blocker: wasmtime 51.0.2 lists `component-model-async` as **Tier 1** (fuzzed; a default cargo
-feature since 48) with `StreamReader`/`StreamProducer`, backpressure and cancellation, and wit-bindgen
-0.64.x's MoonBit backend generates the read/write bindings. A throwaway spike on 51.0.2 (a
-MoonBit guest plus a host producer fed by a live `sh -c`) delivered chunks as they arrived, let
-the guest stop early (1–5 ms from decision to child-group kill) and cancelled an in-flight read
-cleanly. Limes still defers it: the model only runs at turn boundaries, `stop_on` already
-reacts while a command runs, and the WIT/host/guest work costs 3–5 focused days — see
-[ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md).
+The guest can notice a build failing 40 s into a 5-minute job instead of at the barrier — the
+difference between "wait and hope" and "react" — and drop the stream when it has seen enough
+(the host kills the command's process group). Upstream was never the blocker: wasmtime 51.0.2
+lists `component-model-async` as **Tier 1** (fuzzed; a default cargo feature since 48) with
+`StreamReader`/`StreamProducer`, backpressure and cancellation, and wit-bindgen 0.64.x's
+MoonBit backend generates the read/write bindings. A throwaway spike on 51.0.2 (a MoonBit guest
+plus a host producer fed by a live `sh -c`) delivered chunks as they arrived, let the guest
+stop early (1–5 ms from decision to child-group kill) and cancelled an in-flight read cleanly;
+[ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md) records that spike.
+
+What this changes is *who decides* mid-command (guest/harness stateful policy vs one host
+substring), not what the model sees: the model still runs at turn boundaries and receives the
+result at the end of the turn. `stop_on` already reacted host-side while a command ran; the
+guest loop now also reads chunks, stops on a pattern list in list order, and the host keeps a
+live log for `limes watch`.
 
 ### 3. Many parked instances on one thread pool (the real reason)
 
@@ -105,8 +115,9 @@ Two consequences worth being precise about:
   inside its own task, exactly as `execute-many` does for commands. The harness supplies the
   mechanism, never the number.
 
-So today async is a substrate paid for ahead of use; the test above is what keeps it honest,
-and it is also the acceptance criterion for sub-agents.
+So async is a substrate with two users today: guest-side policy over a live command stream
+(Stage C) and parked sub-agents. The test above is what keeps the parked-instance claim
+honest, and it is also the acceptance criterion for sub-agents.
 
 ### Sub-agents: implemented (v0.12)
 
@@ -184,8 +195,10 @@ agent component                  : 145 KB at the time of this measurement (was 9
 Stage B (`execute-many`) is implemented too: a reply may carry
 `{"action":"exec","commands":[...]}`, the host spawns them with a tokio `JoinSet`, and the
 results come back in input order inside one turn. Measured through the real host: two 1 s
-commands finish in ~1.15 s together, versus ~2 s serial. Stage C (streams) is the remaining
-proposal.
+commands finish in ~1.15 s together, versus ~2 s serial. Stage C (streams) shipped with WIT
+0.3.0: `execute-stream` carries chunks and a terminal result, the guest loop reads them and
+can drop the stream to stop the command, and `execute-until` gained a pattern list and a hang
+window ([ADR 0027](adr/0027-streaming-observations-implemented.md)).
 
 Stage A (as designed, now implemented) — async plumbing:
 
@@ -211,18 +224,27 @@ interface executor {
 }
 ```
 
-Stage C — streaming: feasible now on wasmtime 51.0.2, deferred on cost/benefit
-([ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)). The shape to ship is
-an event stream carrying the terminal result, not bare `stream<string>`:
+Stage C — **implemented in WIT 0.3.0** ([ADR 0027](adr/0027-streaming-observations-implemented.md)).
+The shape that shipped is an event stream carrying the terminal result, not bare
+`stream<string>`:
 
 ```wit
 record exec-result { exit-code: u32, output: string, stopped-early: bool }
 variant exec-event { chunk(string), finished(exec-result), failed(string) }
-execute-stream: async func(shell: string, timeout-s: u32) -> result<stream<exec-event>, string>;
+execute-stream: async func(shell: string, timeout-s: u32, hang-s: option<u32>)
+  -> result<stream<exec-event>, string>;
+execute-until: async func(shell: string, timeout-s: u32,
+                          stop-on: list<string>, hang-s: option<u32>)
+  -> result<exec-result, string>;
 ```
 
-The agent loop itself barely changes: `run`, `execute` and `complete` gain `async`; the
-memory, meter and protocol modules are untouched because they are pure functions.
+The outer `result` covers a failure to start; `chunk` events are raw output as it arrives;
+exactly one `finished` or `failed` event ends the stream. Dropping the stream early stops the
+command's process group (the host records `stopped_early`); the guest loop builds its
+early-stop note from the chunks it saw, and a stream that closes without a terminal event
+becomes a `[harness]` message. The rest of the agent loop still changes little: `run`,
+`execute` and `complete` are `async`; the memory, meter and protocol modules are pure
+functions.
 
 ## Cost, measured where possible
 
@@ -268,13 +290,14 @@ transitive dependency that could change.
 **Migrated.** The synchronous design was the right default while one process served one
 session and the guest had nothing to do while waiting; that stopped being true when the guest
 needed to fan work out and the host needed to keep several sessions alive without a thread
-each. Stages A and B are in the tree (`execute`, `execute-many`, `complete`, `run`, `prompt`
-and `version` are `async func`; the host serves them with `component-model-async` and tokio).
-Stage C (streams) is now feasible — upstream is Tier 1 and a spike on 51.0.2 worked
-end-to-end — but remains unimplemented: mid-command chunks can influence guest/harness policy,
-not what the model sees (it still runs at turn boundaries), and the WIT bump plus host/guest
-work is 3–5 focused days; see
-[ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md).
+each. Stages A, B and C are in the tree (`execute`, `execute-until`, `execute-stream`,
+`execute-many`, `complete`, `run`, `prompt` and `version` are `async func`; the host serves
+them with `component-model-async` and tokio). Stage C (streams) shipped with WIT 0.3.0:
+`execute-stream` returns `result<stream<exec-event>, string>`, the guest loop reads chunks and
+can drop the stream to stop the command, and `execute-until` gained a pattern list and a hang
+window ([ADR 0027](adr/0027-streaming-observations-implemented.md)). What streaming changes is
+who decides mid-command — guest/harness policy can now be stateful — not what the model sees:
+it still runs at turn boundaries.
 
 The cost accepted is explicit: a wasmtime feature that 51.0.2 lists as Tier 1 but was labelled
 "very incomplete" when this design was chosen (a default cargo feature since wasmtime 48; this
@@ -320,5 +343,11 @@ here.
 - Streams: host `StreamReader`/`StreamProducer`, backpressure (`Destination`) and cancellation
   (`finish=true` → `Cancelled`) exist and were exercised end-to-end on 51.0.2 (a MoonBit guest
   consuming live `sh -c` output; see [ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)).
-  Limes does not use them yet; `error-context` is the one WIT feature the MoonBit generator
-  cannot handle (`todo!()`).
+  Limes now uses them for `execute-stream` (WIT 0.3.0,
+  [ADR 0027](adr/0027-streaming-observations-implemented.md)): the host serves the import
+  through `HostWithStore` with a `StreamReader::new` over a `StreamProducer<HostState>` fed by
+  `VecBuffer<ExecEvent>`; a guest drop or `finish=true` cancels the pump, which kills the
+  command's process group. Stage C added no engine feature. Still open: `error-context` is the
+  one WIT feature the MoonBit generator cannot handle (`todo!()`), the host stream/future API
+  gaps above, and the default per-store fiber cap (`max_fibers` 64), which bounds how many
+  streams can be parked at once.

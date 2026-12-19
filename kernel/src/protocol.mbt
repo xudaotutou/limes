@@ -12,7 +12,17 @@ const MAX_SHELL : Int32 = 8192
 const MAX_COMMANDS : Int32 = 8
 
 ///|
+/// Longest single `stop_on` pattern; the host matches patterns against output, so a
+/// pattern longer than an output line only wastes the model's tokens.
 const MAX_STOP_ON : Int32 = 256
+
+///|
+/// Most `stop_on` patterns in one action; patterns are tried in list order.
+const MAX_STOP_ON_PATTERNS : Int32 = 16
+
+///|
+/// Longest silence, in seconds, that `hang_s` may allow before the host kills a command.
+const MAX_HANG_S : Int32 = 86400
 
 ///|
 const MAX_SUMMARY : Int32 = 4096
@@ -128,22 +138,33 @@ fn emit_exec_many(
 }
 
 ///|
+/// Single-command exec in canonical form. `stop_on` is always a list when present (one
+/// model string canonicalises to a one-element list), `hang_s` only when given, and
+/// `stream` only when true; background work takes the task path instead.
 fn emit_exec(
   shell : String,
   timeout_s : Int32,
-  background : Bool,
-  stop_on : String?,
+  stop_on : Array[String],
+  hang_s : Int32?,
+  stream : Bool,
 ) -> String {
   let m : Map[String, Json] = Map::Map([])
   m.set("v", Json::number(1.0))
   m.set("action", Json::string("exec"))
   m.set("shell", Json::string(shell))
   m.set("timeout_s", Json::number(timeout_s.to_double()))
-  if background {
-    m.set("background", Json::boolean(true))
+  if stop_on.length() > 0 {
+    let patterns : Array[Json] = []
+    for pattern in stop_on {
+      patterns.push(Json::string(pattern))
+    }
+    m.set("stop_on", Json::array(patterns))
   }
-  if stop_on is Some(pattern) {
-    m.set("stop_on", Json::string(pattern))
+  if hang_s is Some(seconds) {
+    m.set("hang_s", Json::number(seconds.to_double()))
+  }
+  if stream {
+    m.set("stream", Json::boolean(true))
   }
   emit(m)
 }
@@ -197,6 +218,132 @@ fn clamp_timeout(raw : Int32?) -> Int32 {
       }
     None => TIMEOUT_DEFAULT
   }
+}
+
+///|
+/// Read `stop_on` as one pattern or a bounded list of patterns. Blank patterns are
+/// dropped, so an empty string, an empty list and a list of blanks all mean "absent".
+fn parse_stop_on(env : Json) -> Result[Array[String], String] {
+  match obj_field(env, "stop_on") {
+    None => Ok([])
+    Some(v) =>
+      match v {
+        String(s) =>
+          if s.trim().length() == 0 {
+            Ok([])
+          } else if s.length() > MAX_STOP_ON {
+            Err(
+              emit_error(
+                "stop-on-too-long",
+                "stop_on is longer than \{MAX_STOP_ON} characters",
+              ),
+            )
+          } else {
+            Ok([s])
+          }
+        Array(list) => {
+          let patterns : Array[String] = []
+          for item in list {
+            match item {
+              String(s) =>
+                if s.trim().length() > 0 {
+                  if s.length() > MAX_STOP_ON {
+                    return Err(
+                      emit_error(
+                        "stop-on-too-long",
+                        "stop_on is longer than \{MAX_STOP_ON} characters",
+                      ),
+                    )
+                  }
+                  patterns.push(s)
+                }
+              _ =>
+                return Err(
+                  emit_error(
+                    "bad-stop-on", "stop_on must be a string or a list of non-empty strings",
+                  ),
+                )
+            }
+          }
+          if patterns.length() > MAX_STOP_ON_PATTERNS {
+            Err(
+              emit_error(
+                "stop-on-too-many",
+                "at most \{MAX_STOP_ON_PATTERNS} stop_on patterns, got \{patterns.length()}",
+              ),
+            )
+          } else {
+            Ok(patterns)
+          }
+        }
+        _ =>
+          Err(
+            emit_error(
+              "bad-stop-on", "stop_on must be a string or a list of non-empty strings",
+            ),
+          )
+      }
+  }
+}
+
+///|
+/// Read `hang_s`: an integer number of seconds in 1..=86400, or absent. Unlike the
+/// timeout, it has no silent default or clamp: a value the model got wrong is a typed
+/// rejection it can correct.
+fn parse_hang_s(env : Json) -> Result[Int32?, String] {
+  let bad = fn() {
+    emit_error(
+      "bad-hang", "hang_s must be an integer between 1 and 86400 seconds",
+    )
+  }
+  match obj_field(env, "hang_s") {
+    None => Ok(None)
+    Some(v) =>
+      match v {
+        Number(n, ..) => {
+          let seconds = n.to_int()
+          if n != seconds.to_double() || seconds < 1 || seconds > MAX_HANG_S {
+            Err(bad())
+          } else {
+            Ok(Some(seconds))
+          }
+        }
+        _ => Err(bad())
+      }
+  }
+}
+
+///|
+/// Read `stream`: a boolean, default false. A non-boolean is rejected rather than read
+/// as false, because the model meant something the loop cannot honour.
+fn parse_stream(env : Json) -> Result[Bool, String] {
+  match obj_field(env, "stream") {
+    None => Ok(false)
+    Some(v) =>
+      if v is True {
+        Ok(true)
+      } else if v is False {
+        Ok(false)
+      } else {
+        Err(emit_error("bad-stream", "stream must be true or false"))
+      }
+  }
+}
+
+///|
+/// The first `stop_on` pattern, in list order, that is a literal substring of the text
+/// seen so far. This is the guest-side rule for a streaming command: the pattern the
+/// model listed first wins even when several appear.
+pub fn first_matching_pattern(
+  text : String,
+  patterns : Array[String],
+) -> String? {
+  for pattern in patterns {
+    if pattern.length() > 0 && text.contains(pattern) {
+      return Some(pattern)
+    }
+  }
+  None
 }
 
 ///|
@@ -421,22 +568,22 @@ pub fn step(
       "the shell command is longer than \{MAX_SHELL} characters",
     )
   }
-  let stop_on = match field_str(env, "stop_on") {
-    Some(pattern) =>
-      if pattern.length() > MAX_STOP_ON {
-        return emit_error(
-          "stop-on-too-long",
-          "stop_on is longer than \{MAX_STOP_ON} characters",
-        )
-      } else if pattern.length() == 0 {
-        None
-      } else {
-        Some(pattern)
-      }
-    None => None
+  // stop_on/hang_s/stream are typed even when `background` is true: a field the model got
+  // wrong is rejected so it can fix its reply, rather than silently ignored.
+  let stop_on = match parse_stop_on(env) {
+    Ok(patterns) => patterns
+    Err(error) => return error
+  }
+  let hang_s = match parse_hang_s(env) {
+    Ok(seconds) => seconds
+    Err(error) => return error
+  }
+  let stream = match parse_stream(env) {
+    Ok(flag) => flag
+    Err(error) => return error
   }
   // `background: true` on a single exec is sugar for a shell task; the guest only ever sees
-  // the one canonical action.
+  // the one canonical action, and stop_on/hang_s/stream do not apply to a task.
   if field_bool(env, "background") == Some(true) {
     return emit_task(
       "spawn",
@@ -448,7 +595,13 @@ pub fn step(
       None,
     )
   }
-  emit_exec(shell, clamp_timeout(field_int(env, "timeout_s")), false, stop_on)
+  emit_exec(
+    shell,
+    clamp_timeout(field_int(env, "timeout_s")),
+    stop_on,
+    hang_s,
+    stream,
+  )
 }
 
 ///|

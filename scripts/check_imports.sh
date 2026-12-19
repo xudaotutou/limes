@@ -31,7 +31,7 @@ fi
 # ---- the shipped component: exactly the five capabilities, no WASI -------------------
 [ -f "$AGENT" ] || { echo "agent component not found: $AGENT" >&2; exit 1; }
 agent_imports=$(wasm-tools component wit "$AGENT" | sed -n 's/^  import \(.*\);$/\1/p')
-expected="limes:agent/work@0.2.0 limes:agent/control@0.2.0 limes:agent/memory@0.2.0 limes:agent/llm@0.2.0 limes:agent/state@0.2.0"
+expected="limes:agent/work@0.3.0 limes:agent/control@0.3.0 limes:agent/memory@0.3.0 limes:agent/llm@0.3.0 limes:agent/state@0.3.0"
 if [ "$(printf '%s' "$agent_imports" | tr '\n' ' ' | sed 's/ *$//')" != "$expected" ]; then
   echo "the agent component's imports drifted from its capabilities:" >&2
   printf '%s\n' "$agent_imports" >&2

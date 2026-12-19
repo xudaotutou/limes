@@ -17,12 +17,13 @@ container (`LIMES_SANDBOX=local`, Tier 0) with `LIMES_LOCAL_SANDBOX=none`. Items
 split would close say so, because a plan (and a mock-tested client) is not a property.
 
 - **We pay for async ahead of the capability that needs it.** The shipped CLI runs one root
-  session per process, so the async ABI's only real benefit — many instances on one bounded
+  session per process, so the async ABI's headline benefit — many instances on one bounded
   thread pool — is not used for concurrent root sessions. The instances that park on that
   pool are sub-agents, which is what it is there for: each sub-agent is another instance of
-  the component in the same session tree. Meanwhile it costs ~41 KB of component, ~0.8 MB of
-  host and a dependency on a feature whose support was labelled incomplete when it was adopted
-  (it is Tier 1 in wasmtime 51; see the next bullet).
+  the component in the same session tree; the other user is streaming guest-side policy over
+  `execute-stream` (below). Meanwhile it costs ~41 KB of component, ~0.8 MB of host and a
+  dependency on a feature whose support was labelled incomplete when it was adopted (it is
+  Tier 1 in wasmtime 51; see the next bullet).
 - **The async ABI is wasmtime's, and its support is Tier 1 but still moving.** Since
   wasmtime 48, `component-model-async` is a **default cargo feature**, so it no longer has to
   be named to get the bindings; the embedder still has to switch it on for the engine
@@ -34,13 +35,21 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   gaps remain (no `close()` on producer/consumer traits, no cancel of a host-initiated future
   read, no graceful value for a cancelled host async call), and the default per-store fiber cap
   is 64 (`Store::set_max_fibers`).
-- **Streaming command output is feasible but not implemented.** A `stream<T>` WIT import runs
-  on wasmtime 51.0.2 and was spiked end-to-end on 2026-12-20 (MoonBit guest consuming live
-  command output; early stop and cancellation clean), but Stage C is deferred on cost/benefit:
-  the model still sees output only at turn boundaries and `stop_on` already reacts while a
-  command runs ([ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)). The
-  MoonBit generator cannot handle `error-context` yet (`todo!()`), and streams cannot combine
-  with fixed-length lists.
+- **Streaming command output is implemented, with limits.** `limes:agent@0.3.0` adds
+  `execute-stream` (chunks plus one terminal result), and `limes watch` tails
+  `<session>/log/live-command.txt` while a foreground command runs
+  ([ADR 0027](adr/0027-streaming-observations-implemented.md)). What it does **not** change:
+  the model still sees output only at the end of the turn — the guest loop and harness react
+  mid-command, not the model; an early-stop note built in the guest is assembled from the
+  chunks it saw; the live log is best-effort display state (write errors are ignored, it can
+  lag, and it is removed when the command ends), and `limes watch` repeats the final command
+  row after tailing the output. `stop_on` patterns are literal substrings (at most 16, each at
+  most 256 characters, first match in list order); `hang_s` is a no-output window, not a total
+  runtime bound. OpenSandbox streaming, patterns and hang are mock-tested only — no real
+  server has run them — and the provider's pre-registration stop race below still applies.
+  The MoonBit generator still cannot handle `error-context` (`todo!()`), streams cannot
+  combine with fixed-length lists, and each concurrent stream consumes fibers against the
+  per-store default cap (`max_fibers`, 64). There is no console live view yet.
 - **One container, one human task — until a deployment opts into a sandbox.** `limes` runs one
   root session; a session tree (sub-agents) lives in that process; several tasks are several
   deployments, never a built-in scheduler. The spend ceiling is the tree's; what stays per
@@ -183,10 +192,11 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
 - **The OpenSandbox provider is a client, and only a mock has ever answered it.**
   `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is
   set and otherwise stays `local`) creates one sandbox per session tree through an OpenSandbox
-  lifecycle server, executes through the injected `execd` (foreground SSE, `stop_on` via
-  `interrupt`, `execute-many`, background commands with a log cursor), and deletes the sandbox
-  on session end; a configured but unreachable provider fails the run instead of silently
-  falling back. What is still missing or unproven:
+  lifecycle server, executes through the injected `execd` (foreground SSE, `stop_on` patterns,
+  `hang_s` and `execute-stream` via `interrupt` and chunk forwarding, `execute-many`,
+  background commands with a log cursor), and deletes the sandbox on session end; a configured
+  but unreachable provider fails the run instead of silently falling back. What is still
+  missing or unproven:
   - **A stop can miss a foreground command before it is registered.** The client registers a
     foreground execution id only after it parses the command's `init` event; a
     `cancel_session` that lands between sending `POST /command` and that moment finds nothing

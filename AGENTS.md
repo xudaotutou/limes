@@ -16,7 +16,9 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
   and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
 - **The agent loop lives in a MoonBit WebAssembly component**
-  (`limes-agent.component.wasm`): the loop, its memory policy and its time budget are guest code.
+  (`limes-agent.component.wasm`): the loop, its memory policy, its time budget and its
+  mid-command policy over a streaming command (pattern list, hang window, early drop) are
+  guest code. The host streams chunks and records facts; it decides nothing about the task.
 - **The Rust host supplies only capabilities** a component cannot have — processes, disk,
   sockets — plus persistence and metering, and decides nothing about the task.
 - **The provider key lives in a gateway sidecar** sharing only the agent's network namespace,
@@ -150,15 +152,18 @@ fixture). Change it in this order:
    changed, add an ADR update rather than rewriting an old ADR.
 
 `just check-imports` is the gate: the shipped agent component
-must import **exactly the five typed capabilities** — `work` (execution and background tasks),
-`control`, `memory`, `llm`, `state` (operator bounds and the meter) — and **zero WASI**. The
-expected list lives in that script. Adding an import is a security decision, not plumbing: the
-list and the docs change together, deliberately.
+must import **exactly the five typed capabilities** — `work` (execution, including pattern/hang
+stops and streaming commands, and background tasks), `control`, `memory`, `llm`, `state`
+(operator bounds and the meter) — and **zero WASI**. The expected list lives in that script.
+Adding an import is a security decision, not plumbing: the list and the docs change together,
+deliberately. Streaming was added inside `work` (`execute-stream`) without a sixth import.
 
-The contract is versioned: `kernel/wit-agent/world.wit` is `package limes:agent@0.2.0`. A change
+The contract is versioned: `kernel/wit-agent/world.wit` is `package limes:agent@0.3.0`. A change
 that moves or removes a method is a version bump, and every prebuilt harness component must be
-rebuilt against the new world — a component built for `0.1.0` cannot be loaded by a `0.2.0`
-host.
+rebuilt against the new world. `0.3.0` added `execute-until`'s pattern list + hang window and
+`execute-stream` with `exec-event` (five imports, `exec-result` unchanged); a component built
+for `0.2.0` cannot be loaded by a `0.3.0` host, and `0.1.0` was already refused by `0.2.0`.
+The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemented.md).
 
 ## Hard invariants — never break these
 

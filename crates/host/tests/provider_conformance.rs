@@ -109,7 +109,12 @@ async fn mock_exec_until_early_stop_is_observable() {
     let sandbox = MockSandbox::new().script_until(early);
 
     let out = sandbox
-        .execute_until("loop; echo READY".to_string(), 60, "READY".to_string())
+        .execute_until(
+            "loop; echo READY".to_string(),
+            60,
+            vec!["NEVER".to_string(), "READY".to_string()],
+            Some(3),
+        )
         .await
         .expect("execute_until must answer");
     assert!(out.stopped_early, "early stop must survive the mapping");
@@ -120,6 +125,60 @@ async fn mock_exec_until_early_stop_is_observable() {
         format!("{calls:?}").contains("READY"),
         "the stop pattern must reach the backend: {calls:?}"
     );
+    assert!(
+        matches!(
+            &calls[0],
+            limes::sandbox::MockCall::ExecuteUntil { stop_on, hang_s, .. }
+                if stop_on == &["NEVER".to_string(), "READY".to_string()]
+                    && *hang_s == Some(3)
+        ),
+        "both patterns and the hang window must reach the backend: {calls:?}"
+    );
+}
+
+/// `execute_stream` delivers scripted chunks in order and one terminal event; the mock
+/// records the call with its hang window. A scripted start failure is the outer `Err`.
+#[tokio::test]
+async fn mock_exec_stream_delivers_chunks_then_terminal_event() {
+    use limes::sandbox::StreamMsg;
+
+    let sandbox = MockSandbox::new()
+        .script_stream(vec![
+            StreamMsg::Chunk("one\n".to_string()),
+            StreamMsg::Chunk("two\n".to_string()),
+            StreamMsg::Finished(result(0, "one\ntwo\n")),
+        ])
+        .script_stream_error(SandboxError::Unavailable("sandbox is gone".to_string()));
+
+    let mut stream = sandbox
+        .execute_stream("echo one; echo two".to_string(), 30, Some(2))
+        .await
+        .expect("a scripted stream starts");
+    let mut seen = Vec::new();
+    while let Some(message) = stream.recv().await {
+        seen.push(message);
+    }
+    assert_eq!(seen.len(), 3, "two chunks and one terminal event: {seen:?}");
+    assert!(matches!(&seen[0], StreamMsg::Chunk(text) if text == "one\n"));
+    assert!(matches!(&seen[1], StreamMsg::Chunk(text) if text == "two\n"));
+    assert!(
+        matches!(&seen[2], StreamMsg::Finished(done) if done.exit_code == 0 && done.output == "one\ntwo\n")
+    );
+
+    let error = sandbox
+        .execute_stream("bad".to_string(), 30, None)
+        .await
+        .err()
+        .expect("a scripted start failure is the outer Err");
+    assert!(matches!(error, SandboxError::Unavailable(_)), "{error:?}");
+
+    let calls = sandbox.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(matches!(
+        &calls[0],
+        limes::sandbox::MockCall::ExecuteStream { shell, timeout_s, hang_s }
+            if shell == "echo one; echo two" && *timeout_s == 30 && *hang_s == Some(2)
+    ));
 }
 
 /// `execute_many` returns one slot per command in **input order**, and one command's failure
@@ -142,7 +201,10 @@ async fn mock_exec_many_preserves_input_order_and_per_item_errors() {
     assert_eq!(out[0].as_ref().unwrap().output, "first\n");
     assert_eq!(out[1].as_ref().unwrap().output, "second\n");
     assert_eq!(out[1].as_ref().unwrap().exit_code, 7);
-    assert!(out[2].is_err(), "the third command's error stays local to it");
+    assert!(
+        out[2].is_err(),
+        "the third command's error stays local to it"
+    );
 }
 
 /// Background work: `spawn` returns a handle at once, `poll` observes scripted states,
@@ -173,7 +235,10 @@ async fn mock_tasks_lifecycle() {
         .expect("wait must answer Running on its own timeout");
     assert_eq!(timed_out, TaskState::Running);
 
-    let cancelled = sandbox.cancel(spawned.id).await.expect("cancel must answer");
+    let cancelled = sandbox
+        .cancel(spawned.id)
+        .await
+        .expect("cancel must answer");
     assert_eq!(cancelled, TaskState::Cancelled);
 
     let all = sandbox.all().await.expect("all must answer");
@@ -186,10 +251,19 @@ async fn mock_tasks_lifecycle() {
 #[tokio::test]
 async fn mock_session_cancel_stops_running_tasks() {
     let sandbox = MockSandbox::new();
-    let a = sandbox.spawn(SpawnSpec::shell("sleep 30", 60)).await.unwrap();
-    let b = sandbox.spawn(SpawnSpec::shell("sleep 30", 60)).await.unwrap();
+    let a = sandbox
+        .spawn(SpawnSpec::shell("sleep 30", 60))
+        .await
+        .unwrap();
+    let b = sandbox
+        .spawn(SpawnSpec::shell("sleep 30", 60))
+        .await
+        .unwrap();
 
-    let cancelled = sandbox.cancel_session().await.expect("session cancel must answer");
+    let cancelled = sandbox
+        .cancel_session()
+        .await
+        .expect("session cancel must answer");
     assert_eq!(cancelled, 2, "both running tasks are stopped");
     assert_eq!(sandbox.cancelled_sessions(), 1, "the call is recorded once");
 
@@ -206,7 +280,10 @@ async fn mock_session_cancel_stops_running_tasks() {
 async fn mock_ping_and_label() {
     let sandbox = MockSandbox::new();
     let info = sandbox.ping().await.expect("ping must answer");
-    assert!(!info.transport.is_empty(), "a backend must name its transport");
+    assert!(
+        !info.transport.is_empty(),
+        "a backend must name its transport"
+    );
     assert!(info.version > 0, "a backend must name its protocol version");
     assert_eq!(sandbox.label(), "mock");
     assert!(!sandbox.describe().is_empty());
@@ -323,7 +400,9 @@ async fn unsupported_is_a_declared_error_not_a_hang() {
     // is a conformance failure.
     let error = SandboxError::Unsupported("no background tasks".to_string());
     assert!(is_unsupported(&error));
-    assert!(!is_unsupported(&SandboxError::Unavailable("gone".to_string())));
+    assert!(!is_unsupported(&SandboxError::Unavailable(
+        "gone".to_string()
+    )));
 }
 
 // ---------------------------------------------------------------------------
@@ -525,8 +604,17 @@ fn route_lifecycle(
                 .unwrap_or_else(|| "sbx-test-1".to_string());
             // The first poll is deliberately not Running: the client must poll until the
             // sandbox is ready instead of assuming create == ready.
-            let status = if state.status_polls >= 2 { "Running" } else { "Pending" };
-            respond_json(stream, 200, &json!({"id": id, "status": {"state": status}}), &[]);
+            let status = if state.status_polls >= 2 {
+                "Running"
+            } else {
+                "Pending"
+            };
+            respond_json(
+                stream,
+                200,
+                &json!({"id": id, "status": {"state": status}}),
+                &[],
+            );
         }
         ("DELETE", _) if path.starts_with("/v1/sandboxes/") => {
             let id = path.rsplit('/').next().unwrap_or("").to_string();
@@ -571,7 +659,10 @@ fn route_execd(
                 };
                 sse_begin(stream);
                 sse_event(stream, &json!({"type": "init", "text": id}));
-                sse_event(stream, &json!({"type": "execution_complete", "exit_code": 0}));
+                sse_event(
+                    stream,
+                    &json!({"type": "execution_complete", "exit_code": 0}),
+                );
             } else {
                 let id = {
                     let mut state = state.lock().unwrap();
@@ -634,10 +725,16 @@ fn run_foreground(stream: &TcpStream, command: &str, id: &str) {
         // by position rather than by completion.
         std::thread::sleep(Duration::from_millis(250));
         sse_event(stream, &json!({"type": "stdout", "text": "SLOW-OK\n"}));
-        sse_event(stream, &json!({"type": "execution_complete", "exit_code": 0}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
     } else if command.contains("FAST") {
         sse_event(stream, &json!({"type": "stdout", "text": "FAST-OK\n"}));
-        sse_event(stream, &json!({"type": "execution_complete", "exit_code": 0}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
     } else if command.contains("exit 3") {
         sse_event(stream, &json!({"type": "stdout", "text": "boom\n"}));
         sse_event(
@@ -653,11 +750,52 @@ fn run_foreground(stream: &TcpStream, command: &str, id: &str) {
         sse_event(stream, &json!({"type": "stdout", "text": "waiting\n"}));
         sse_event(stream, &json!({"type": "stdout", "text": "READY\n"}));
         std::thread::sleep(Duration::from_millis(400));
-        sse_event(stream, &json!({"type": "execution_complete", "exit_code": 0}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
+    } else if command.contains("STREAMDROP") {
+        // Streaming scenario: one chunk, then a pause so the reader can drop the stream and
+        // interrupt; the completion follows either way so the stream always ends.
+        sse_event(stream, &json!({"type": "stdout", "text": "chunk-one\n"}));
+        std::thread::sleep(Duration::from_millis(350));
+        sse_event(stream, &json!({"type": "stdout", "text": "chunk-two\n"}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
+    } else if command.contains("STREAMHANG") {
+        // Hang watchdog scenario: one chunk, then silence longer than the client's `hang_s`.
+        sse_event(stream, &json!({"type": "stdout", "text": "s1\n"}));
+        std::thread::sleep(Duration::from_millis(3000));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
+    } else if command.contains("SILENT") {
+        // Blocking execute-until hang scenario.
+        sse_event(stream, &json!({"type": "stdout", "text": "first\n"}));
+        std::thread::sleep(Duration::from_millis(3000));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
+    } else if command.contains("STREAMOK") {
+        // Streaming scenario: two chunks with a short gap, then a normal completion.
+        sse_event(stream, &json!({"type": "stdout", "text": "s1\n"}));
+        std::thread::sleep(Duration::from_millis(150));
+        sse_event(stream, &json!({"type": "stdout", "text": "s2\n"}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
     } else {
         sse_event(stream, &json!({"type": "stdout", "text": "hello\n"}));
         sse_event(stream, &json!({"type": "stderr", "text": "warn\n"}));
-        sse_event(stream, &json!({"type": "execution_complete", "exit_code": 0}));
+        sse_event(
+            stream,
+            &json!({"type": "execution_complete", "exit_code": 0}),
+        );
     }
 }
 
@@ -828,7 +966,10 @@ async fn opensandbox_lifecycle_exec_and_cleanup() {
         .await
         .expect("execute must reach the mock execd");
     assert_eq!(out.exit_code, 0);
-    assert!(out.output.contains("hello"), "stdout is in the result: {out:?}");
+    assert!(
+        out.output.contains("hello"),
+        "stdout is in the result: {out:?}"
+    );
     assert!(
         out.output.contains("warn"),
         "stderr is merged into output, as the guest renders it: {out:?}"
@@ -872,7 +1013,10 @@ async fn opensandbox_exec_failure_is_a_result() {
         .await
         .expect("a command that ran and failed is a result, not an error");
     assert_eq!(out.exit_code, 3);
-    assert!(out.output.contains("boom"), "partial output is kept: {out:?}");
+    assert!(
+        out.output.contains("boom"),
+        "partial output is kept: {out:?}"
+    );
     assert!(!out.stopped_early);
 }
 
@@ -888,7 +1032,8 @@ async fn opensandbox_exec_until_interrupts_on_match() {
         .execute_until(
             "loop; echo READY".to_string(),
             30,
-            "READY".to_string(),
+            vec!["NEVER".to_string(), "READY".to_string()],
+            None,
         )
         .await
         .expect("execute_until must answer");
@@ -911,6 +1056,205 @@ async fn opensandbox_exec_until_interrupts_on_match() {
     assert!(
         interrupts[0].contains("id=cmd-fg-"),
         "the interrupt names the running execution: {interrupts:?}"
+    );
+}
+
+/// `execute_until` with `hang_s`: a command that prints once and then goes silent is stopped
+/// by the client's watchdog, with the hang marker and an interrupt on execd.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opensandbox_exec_until_hang_interrupts_on_silence() {
+    let (lifecycle, execd) = MockServer::pair();
+    let sandbox = sandbox_at(&lifecycle);
+    let started = Instant::now();
+
+    let out = sandbox
+        .execute_until("SILENT".to_string(), 20, Vec::new(), Some(1))
+        .await
+        .expect("execute_until must answer");
+    assert!(out.stopped_early, "the hang must be reported: {out:?}");
+    assert_eq!(out.exit_code, 124);
+    assert!(
+        out.output.contains("first"),
+        "output before the hang is kept: {out:?}"
+    );
+    assert!(
+        out.output.contains("[stopped early: no output for 1s]"),
+        "the guest-visible hang marker is appended: {out:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "the hang watchdog did not fire promptly: {:?}",
+        started.elapsed()
+    );
+    let interrupts: Vec<String> = execd
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "DELETE" && request.path() == "/command")
+        .map(|request| request.target)
+        .collect();
+    assert_eq!(interrupts.len(), 1, "exactly one interrupt: {interrupts:?}");
+    assert!(interrupts[0].contains("id=cmd-fg-"), "{interrupts:?}");
+}
+
+/// `execute_stream`: chunks arrive as SSE events, then one `Finished` carries the capped
+/// output and exit code; a normal completion sends no interrupt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opensandbox_exec_stream_chunks_then_finished() {
+    use limes::sandbox::StreamMsg;
+
+    let (lifecycle, execd) = MockServer::pair();
+    let sandbox = sandbox_at(&lifecycle);
+
+    let mut stream = sandbox
+        .execute_stream("STREAMOK".to_string(), 20, None)
+        .await
+        .expect("execute_stream must start");
+    let mut chunks = Vec::new();
+    let mut finished = None;
+    while let Some(message) = stream.recv().await {
+        match message {
+            StreamMsg::Chunk(text) => chunks.push(text),
+            StreamMsg::Finished(result) => {
+                finished = Some(result);
+                break;
+            }
+            StreamMsg::Failed(message) => panic!("unexpected failed event: {message}"),
+        }
+    }
+    assert_eq!(chunks, vec!["s1\n".to_string(), "s2\n".to_string()]);
+    let finished = finished.expect("a terminal finished event");
+    assert_eq!(finished.exit_code, 0);
+    assert_eq!(finished.output, "s1\ns2\n");
+    assert!(!finished.stopped_early);
+    assert_eq!(
+        execd.count("execd", "DELETE", "/command"),
+        0,
+        "a normal stream completion must not interrupt: {:?}",
+        execd.requests()
+    );
+}
+
+/// Dropping a stream's reader interrupts the remote execution and yields the reader-stopped
+/// result (exit 124, `stopped_early`, the marker) rather than letting the command run on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opensandbox_exec_stream_cancel_interrupts() {
+    use limes::sandbox::StreamMsg;
+
+    let (lifecycle, execd) = MockServer::pair();
+    let sandbox = sandbox_at(&lifecycle);
+
+    let mut stream = sandbox
+        .execute_stream("STREAMDROP".to_string(), 20, None)
+        .await
+        .expect("execute_stream must start");
+    let first = stream.recv().await.expect("a first event");
+    assert!(
+        matches!(&first, StreamMsg::Chunk(text) if text == "chunk-one\n"),
+        "the first chunk arrives before the drop: {first:?}"
+    );
+    // What the host pump does when the guest drops the stream.
+    stream.cancel();
+
+    let mut finished = None;
+    while let Some(message) = stream.recv().await {
+        match message {
+            StreamMsg::Chunk(_) => continue,
+            StreamMsg::Finished(result) => {
+                finished = Some(result);
+                break;
+            }
+            StreamMsg::Failed(message) => panic!("unexpected failed event: {message}"),
+        }
+    }
+    let finished = finished.expect("a terminal finished event after the reader dropped");
+    assert_eq!(finished.exit_code, 124);
+    assert!(
+        finished.stopped_early,
+        "a reader drop is stopped_early: {finished:?}"
+    );
+    assert!(finished.output.contains("chunk-one"), "{finished:?}");
+    assert!(
+        finished
+            .output
+            .contains("[stopped early: the reader stopped reading]"),
+        "the reader-stopped marker is appended: {finished:?}"
+    );
+
+    let interrupted = wait_for(
+        || {
+            execd.requests().iter().any(|request| {
+                request.method == "DELETE"
+                    && request.path() == "/command"
+                    && request.target.contains("id=cmd-fg-")
+            })
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(
+        interrupted,
+        "a reader drop must interrupt execd: {:?}",
+        execd.requests()
+    );
+}
+
+/// `execute_stream` with `hang_s`: silence after one chunk is the host watchdog, emitted as a
+/// `Finished` result with the hang marker, and execd is interrupted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opensandbox_exec_stream_hang_finishes_with_marker() {
+    use limes::sandbox::StreamMsg;
+
+    let (lifecycle, execd) = MockServer::pair();
+    let sandbox = sandbox_at(&lifecycle);
+    let started = Instant::now();
+
+    let mut stream = sandbox
+        .execute_stream("STREAMHANG".to_string(), 20, Some(1))
+        .await
+        .expect("execute_stream must start");
+    let mut chunks = Vec::new();
+    let mut finished = None;
+    while let Some(message) = stream.recv().await {
+        match message {
+            StreamMsg::Chunk(text) => chunks.push(text),
+            StreamMsg::Finished(result) => {
+                finished = Some(result);
+                break;
+            }
+            StreamMsg::Failed(message) => panic!("unexpected failed event: {message}"),
+        }
+    }
+    assert_eq!(chunks, vec!["s1\n".to_string()]);
+    let finished = finished.expect("a terminal finished event on hang");
+    assert_eq!(finished.exit_code, 124);
+    assert!(finished.stopped_early);
+    assert!(finished.output.contains("s1"), "{finished:?}");
+    assert!(
+        finished
+            .output
+            .contains("[stopped early: no output for 1s]"),
+        "the hang marker is in the finished output: {finished:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "the hang watchdog did not fire promptly: {:?}",
+        started.elapsed()
+    );
+    let interrupted = wait_for(
+        || {
+            execd.requests().iter().any(|request| {
+                request.method == "DELETE"
+                    && request.path() == "/command"
+                    && request.target.contains("id=cmd-fg-")
+            })
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(
+        interrupted,
+        "a hang must interrupt execd: {:?}",
+        execd.requests()
     );
 }
 
@@ -982,10 +1326,7 @@ async fn opensandbox_background_tasks() {
         spawn_request.body
     );
 
-    let waited = sandbox
-        .wait(first.id, 10)
-        .await
-        .expect("wait must answer");
+    let waited = sandbox.wait(first.id, 10).await.expect("wait must answer");
     match waited {
         TaskState::Done { exit_code, .. } => assert_eq!(exit_code, Some(0)),
         other => panic!("wait must observe the terminal state, got {other:?}"),
@@ -995,10 +1336,7 @@ async fn opensandbox_background_tasks() {
         .spawn(SpawnSpec::shell("sleep 300", 60))
         .await
         .expect("second spawn must answer");
-    let cancelled = sandbox
-        .cancel(second.id)
-        .await
-        .expect("cancel must answer");
+    let cancelled = sandbox.cancel(second.id).await.expect("cancel must answer");
     assert_eq!(cancelled, TaskState::Cancelled);
     let interrupts: Vec<String> = execd
         .requests()
@@ -1034,9 +1372,12 @@ async fn opensandbox_background_tasks() {
     assert_eq!(cancelled, 1, "the one running background task is stopped");
     assert_eq!(sandbox.poll(third.id).await.unwrap(), TaskState::Cancelled);
     assert!(
-        execd.requests().iter().any(|request| request.method == "DELETE"
-            && request.path() == "/command"
-            && request.target.contains("cmd-bg-3")),
+        execd
+            .requests()
+            .iter()
+            .any(|request| request.method == "DELETE"
+                && request.path() == "/command"
+                && request.target.contains("cmd-bg-3")),
         "cancel_session interrupts the running execution: {:?}",
         execd.requests()
     );
@@ -1105,12 +1446,10 @@ async fn opensandbox_ping_without_creating() {
         "ping must not create a sandbox: {:?}",
         lifecycle.requests()
     );
-    assert!(
-        lifecycle
-            .requests()
-            .iter()
-            .any(|request| request.path() == "/v1/sandboxes")
-    );
+    assert!(lifecycle
+        .requests()
+        .iter()
+        .any(|request| request.path() == "/v1/sandboxes"));
 }
 
 /// A missing lifecycle server is a clear `Unavailable`, not a hang: the client's HTTP calls
@@ -1204,12 +1543,22 @@ async fn opensandbox_provider_opens_without_creating() {
     assert!(provider.describe().contains("opensandbox"));
 
     let caps = provider.capabilities();
-    assert!(caps.supports_streaming, "stop_on matches the live SSE stream");
+    assert!(
+        caps.supports_streaming,
+        "stop_on matches the live SSE stream"
+    );
     assert!(caps.supports_background_tasks, "execd background commands");
     assert!(caps.supports_kill_group, "execd interrupt kills the group");
-    assert!(caps.supports_persistent_fs, "one sandbox serves the session");
+    assert!(
+        caps.supports_persistent_fs,
+        "one sandbox serves the session"
+    );
     assert!(!caps.supports_warm_pool, "this client has no pool path");
-    assert_eq!(caps.isolation, Isolation::Container, "no secure runtime named");
+    assert_eq!(
+        caps.isolation,
+        Isolation::Container,
+        "no secure runtime named"
+    );
     assert!(caps.max_output_bytes.is_some(), "the client caps replies");
 
     let session = provider.open().await.expect("open must answer");
@@ -1254,7 +1603,10 @@ fn opensandbox_capabilities_follow_configuration() {
         image: Some("limes-sandbox:test".to_string()),
         ..OpenSandboxConfig::default()
     });
-    assert!(!plain.supports_volume, "no mount configured, no volume claimed");
+    assert!(
+        !plain.supports_volume,
+        "no mount configured, no volume claimed"
+    );
     assert_eq!(plain.isolation, Isolation::Container);
 
     let mounted = capabilities_for(&OpenSandboxConfig {

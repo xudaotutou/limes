@@ -3,6 +3,15 @@
 Status: accepted
 Date: 2026-12-20
 
+Update (2026-12-20): **superseded by [ADR 0027](0027-streaming-observations-implemented.md).**
+The deferral below is history. Stage C was implemented as WIT `limes:agent@0.3.0`
+(`execute-until` with a pattern list + hang window, `execute-stream` over `exec-event` with the
+event/result shape recommended here), together with the two cheaper steps named in §4: the
+live chunk log for `limes watch` and multi-pattern/hang matching in the host. The upstream
+analysis, the spike measurements and the cleanup lesson in this ADR still stand; the
+"deferred on cost/benefit" decision and the `0.2.0` statements describe what was true when
+this ADR was written.
+
 ## Context
 
 [async-architecture.md](../async-architecture.md) proposed "Stage C": an

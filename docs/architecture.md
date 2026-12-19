@@ -21,7 +21,7 @@
         │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
         │     ├── limes-harness-code/verify/research/code-moonbit.component.wasm
         │           the `plan` harness: the same loop with a different policy
-        │           import  work      (execute, execute-many, execute-until: async;
+        │           import  work      (execute, execute-until, execute-many, execute-stream: async;
         │                              spawn, poll, wait, cancel, all: async)
         │                   control   (recv: async, the human's channel)
         │                   memory    (read, write: sync)
@@ -312,6 +312,7 @@ person).
 | `human/inbox.jsonl` | a person: the console API or `limes say` | the host, read-only mounted into the agent | yes — the model cannot write it |
 | `host.pid` | the host (publishes its pid) | the console and `limes stop`, which check it and send `SIGUSR1` | yes — a signal path, not a writable stop file |
 | `meta.json`, `log/` | the host | the console, `limes show` | display only |
+| `log/live-command.txt` (only while a single foreground command runs) | the host | `limes watch` | no — best-effort display tail, removed when the command ends |
 | `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
 | `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
 | `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped and the operator label recorded |
@@ -341,13 +342,16 @@ It is not part of the credential gateway's TCB, and it is not deployed by defaul
 
 ## The contract
 
-`kernel/wit-agent/world.wit` (`package limes:agent@0.2.0`) is the only contract that matters:
+`kernel/wit-agent/world.wit` (`package limes:agent@0.3.0`) is the only contract that matters:
 
 ```wit
 world limes-agent {
     import work;      // execute(shell, timeout-s) -> result<exec-result, string>
-                      // execute-until(shell, timeout-s, stop-on)  stops on an output pattern
+                      // execute-until(shell, timeout-s, stop-on: list<string>, hang-s)  stops on
+                      //   the first matching pattern, or when no output arrives for hang-s
                       // execute-many(list<command>) -> list<result<exec-result, string>>
+                      // execute-stream(shell, timeout-s, hang-s) -> result<stream<exec-event>, string>
+                      //   exec-event = chunk(string) | finished(exec-result) | failed(string)
                       // spawn/poll/wait/cancel/all over background work:
                       //   kind=shell  -> a command, output to a log file
                       //   kind=agent  -> another instance, on the harness it names
@@ -362,16 +366,20 @@ world limes-agent {
 }
 ```
 
-Five imports, not seven: the same capabilities grouped by what they bound. `work` is the
-model's hand on the machine and on background work (`executor` + `tasks`); `state` is what
-the host sets and reports (`config` + `meter`); `control`, `memory` and `llm` are unchanged.
-The regrouping is pure: `work` is `executor` + `tasks`, `state` is `config` + `meter`;
-`control`, `memory` and `llm` are unchanged. Every `work`/`memory`/`control`/`llm` method
-keeps its name; the two state accessors are renamed (`config.current` -> `state.settings`,
-`meter.current` -> `state.usage`) and their records become `settings-snapshot` /
-`usage-snapshot`, because one WIT interface cannot hold two names. Behaviour is unchanged.
-`0.2.0` is breaking: a component built for `0.1.0` is refused and must be rebuilt. The
-mapping is in the 2026-12-14 update of [ADR 0002](adr/0002-rust-host.md).
+Five imports, not seven: the five are the `0.2.0` regrouping of the former seven by what
+they bound. `work` is the model's hand on the machine and on background work (`executor` +
+`tasks`); `state` is what the host sets and reports (`config` + `meter`); `control`, `memory`
+and `llm` are unchanged from the seven-import world. The regrouping was pure: every
+`work`/`memory`/`control`/`llm` method kept its name, and the two state accessors were
+renamed (`config.current` -> `state.settings`, `meter.current` -> `state.usage`) with their
+records becoming `settings-snapshot` / `usage-snapshot`, because one WIT interface cannot hold
+two names; the mapping is in the 2026-12-14 update of [ADR 0002](adr/0002-rust-host.md).
+
+`0.3.0` is the current breaking bump: `execute-until` gained a pattern list and a hang window,
+and `work` gained `execute-stream` with `exec-event`; the five imports, the other interfaces
+and the shape of `exec-result` are unchanged. A component built for `0.2.0` is refused and must
+be rebuilt; so must one built for `0.1.0` (which a `0.2.0` host already refused).
+[ADR 0027](adr/0027-streaming-observations-implemented.md) records the streaming change.
 
 Every one of those signatures is a deliberate choice, not a convenience:
 
@@ -385,11 +393,23 @@ Every one of those signatures is a deliberate choice, not a convenience:
   which ones are independent. A reply may carry
   `{"action":"exec","commands":[...]}`; results come back in input order. Measured: two 1 s
   commands in one batch take ~1.15 s.
-- **`execute-until` stops on an output pattern.** The model names the text it is waiting
-  for — `error:`, `tests passed`, a URL — and the host watches the output while the command
-  runs, killing the process group the moment it appears. A build that fails in the first two
-  seconds then ends in the first two seconds instead of running to its deadline. Measured:
-  a 10 s loop stopped at 0.6 s.
+- **`execute-until` stops on an output pattern, or on silence.** The model names the text it
+  is waiting for — `error:`, `tests passed`, a URL — as a string or a list, and the host
+  watches the output while the command runs, killing the process group the moment the first
+  matching pattern (in list order) appears; a `hang_s` window does the same when the command
+  stops producing output altogether. A build that fails in the first two seconds then ends in
+  the first two seconds instead of running to its deadline. Measured: a 10 s loop stopped at
+  0.6 s. Patterns are literal substrings, at most 16 of them, each at most 256 characters.
+- **`execute-stream` lets the guest react mid-command, and nothing more.** The model asks for
+  `stream: true`; the host returns `result<stream<exec-event>, string>` whose `chunk` events
+  are raw output as it arrives and whose single terminal `finished` / `failed` event carries
+  the result. The guest loop reads the chunks and can drop the stream on a pattern it
+  matched, which kills the command's process group; the host records the same `exec` row and
+  journal facts. What the model sees is unchanged — it still gets the result at the end of the
+  turn — so the stream is guest/harness policy, not live model observation
+  ([ADR 0027](adr/0027-streaming-observations-implemented.md)). While a single foreground
+  command runs (plain `execute` included; batch commands do not share one tail), the host
+  also keeps a best-effort `<session>/log/live-command.txt` for `limes watch`.
 - **`work.spawn` gives the model a handle, not a scheduler.** Background work is started, polled,
   waited on and cancelled — the model decides when. The host owns the process: `cancel` and a
   task's own deadline kill its whole process group, and a session never ends with a live task
@@ -529,12 +549,18 @@ limes run "task"                      ← one process, one root session, one Sto
                  over the ceiling? → Err, the run ends
               protocol.step(turn, ctx_tokens, ctx_limit, reply)
                  compile the reply into one canonical action:
-                   exec(shell, timeout_s) | exec(commands[]) | done | retry
-                 validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400
+                   exec(shell, timeout_s[, stop_on][, hang_s][, stream][, background])
+                     | exec(commands[]) | done | retry
+                 validate: action whitelist, shell sizes, count ≤ 8, timeouts 1..86400,
+                           stop_on (string/list, ≤ 16 patterns ≤ 256 chars),
+                           hang_s 1..86400, boolean stream
               exec, one command  → work.execute(shell, timeout_s)            (async)
               exec, a batch      → work.execute-many(commands)               (async)
-              exec, stop_on      → work.execute-until(shell, timeout, pat)   (async)
-                                     host watches output; the match kills the group
+              exec, stop_on/hang → work.execute-until(shell, timeout, patterns, hang_s)
+                                     host watches output; first match or silence kills the group
+              exec, stream:true  → work.execute-stream(shell, timeout, hang_s)   (async)
+                                     guest loop reads chunks; a match or finish drops the
+                                     stream, and the host kills the group
               exec, background   → work.spawn("shell", shell, timeout)       (async)
                                      handle returned; output to log/tasks/<id>.out
               a sub-agent        → work.spawn("agent", task, timeout)        (async)
@@ -555,11 +581,12 @@ The host has no `for turn in …` loop. It calls `run` once; the loop is
 
 ### Why the ABI is async, and what it costs
 
-The async ABI buys exactly one thing: **many component instances can be parked at once on one
-bounded thread pool**. Nothing else in the runtime needs it — every import would behave the
-same as a synchronous call, because the guest has nothing else to do while it waits.
+The async ABI's headline purchase is that **many component instances can be parked at once on
+one bounded thread pool**; the other is the stream in `execute-stream`, which lets the guest
+read chunks while a command runs. A synchronous call would otherwise behave the same, because
+the guest has nothing else to do while it waits.
 
-That one thing matters because a model can spawn sub-agents. Each
+The first matters because a model can spawn sub-agents. Each
 sub-agent is another instance with its own store; a thread per sub-agent would cap parallelism
 at the thread count and cost a stack each. On the async ABI they are fibers — measured in
 `crates/host/tests/concurrency.rs`, six sessions parked on a command finish in ~1.4 s with the
@@ -570,8 +597,9 @@ is one root session per process by design, because how many independent tasks ru
 belongs to the operator (more containers), not the runtime. The instances that do use it are
 sub-agents: before M0 a session tree's children were fibers parked on one driver thread; M0
 gives each agent job its own worker thread, so a sub-agent costs a store, a fiber and one
-thread (bounded by LIMES_MAX_SUBAGENTS). For a root session that never delegates, the async ABI
-is a cost paid ahead of the capability:
+thread (bounded by LIMES_MAX_SUBAGENTS); a streaming command parks a fiber on the read loop.
+For a root session that never delegates and never streams, the async ABI is a cost paid ahead
+of those capabilities:
 
 | | sync ABI | async ABI (now) |
 |---|---|---|
@@ -611,8 +639,8 @@ Full reasoning in [ADR 0001](adr/0001-kernel-boundary.md) and
 | Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `limes` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
-| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (this host enables it on the engine: `Config::wasm_component_model_async(true)`), and wasmtime 51.0.2 lists the async proposal as **Tier 1** (fuzzed). The *"very incomplete"* caveat now covers only off-by-default extensions (`error-context`, more async options, async-stackful, threading, memory64, fixed-length lists). See [async-architecture.md](async-architecture.md#abi-notes-measured). |
-| `stream` / `future` from MoonBit? | **Bindings and runtime both exist** (wit-bindgen 0.64.x generates `@async-core.Stream[T]` / `Future[T]`; wasmtime 51.0.2 has `StreamReader`/`StreamProducer` with backpressure and cancellation; an end-to-end command-output stream was spiked on 51.0.2). `error-context` is the exception: wasmtime leaves it off by default and the MoonBit generator panics on it. Not used in Limes yet — deferred on cost/benefit, see [ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md) and the roadmap. |
+| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All twelve imported/exported functions that can wait are `async func`: the nine `work` methods (`execute`, `execute-until`, `execute-stream`, `execute-many`, `spawn`, `poll`, `wait`, `cancel`, `all`), `control.recv`, `llm.complete` and the `run` export (`prompt` and `version` are declared async too but return immediately). The host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (this host enables it on the engine: `Config::wasm_component_model_async(true)`), and wasmtime 51.0.2 lists the async proposal as **Tier 1** (fuzzed). The *"very incomplete"* caveat now covers only off-by-default extensions (`error-context`, more async options, async-stackful, threading, memory64, fixed-length lists). See [async-architecture.md](async-architecture.md#abi-notes-measured). |
+| `stream` / `future` from MoonBit? | **Yes, and Limes uses streams now.** wit-bindgen 0.64.x generates `@async-core.Stream[T]` / `Future[T]`; wasmtime 51.0.2 has `StreamReader`/`StreamProducer` with backpressure and cancellation. WIT 0.3.0's `execute-stream` returns `result<stream<exec-event>, string>`; the host feeds it from a `StreamProducer<HostState>` and the guest loop reads chunks and drops the stream to stop the command ([ADR 0027](adr/0027-streaming-observations-implemented.md)). `error-context` remains the exception: wasmtime leaves it off by default and the MoonBit generator panics on it; streams cannot combine with fixed-length lists, the host producer/consumer traits have no `close()` hook, and the per-store default fiber cap (`max_fibers`, 64) bounds concurrent streams. `future<T>` is still unused. |
 
 So `llm`, `work`, `control`'s parked `recv` and the exports are **async**, and `memory` and
 `state` stay synchronous because they never wait. Measured: two sessions that each sleep

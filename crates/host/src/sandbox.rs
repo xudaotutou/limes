@@ -81,7 +81,8 @@
 //! | `SandboxProvider::capabilities` | conservative, overridden by what the deployment configured (`secure_runtime` gVisor/Kata ⇒ [`Isolation::Gvisor`]/[`Isolation::Kata`], network policy, warm pool) |
 //! | session end (`Drop`/`destroy`) | interrupt in-flight work, then `DELETE /v1/sandboxes/{id}` |
 //! | `Sandbox::execute` | execd foreground `POST /command` (SSE), collect stdout/stderr and `execution_complete.exit_code` |
-//! | `Sandbox::execute_until` | same stream, match `stop_on` client-side, then `interrupt` |
+//! | `Sandbox::execute_until` | same stream, match any of `stop_on` (first listed match) or a `hang_s` silent window client-side, then `interrupt` |
+//! | `Sandbox::execute_stream` | same stream, forward each SSE `stdout`/`stderr` text as a chunk, interrupt on reader drop/hang, end with one terminal event |
 //! | `Sandbox::execute_many` | concurrent `/command` calls, collected in input order |
 //! | `Sandbox::spawn`/`poll`/`wait`/`cancel`/`all` | execd background command + status/log cursor; task handles live host-side |
 //! | `Sandbox::ping` | lifecycle/execd health |
@@ -155,6 +156,112 @@ pub struct ExecResult {
     pub stopped_early: bool,
     /// Host-only: output hit the cap and was cut; the WIT record cannot carry it.
     pub truncated: bool,
+}
+
+/// One item of a streaming command, field-for-field the WIT `exec-event` variant.
+///
+/// A [`CommandStream`] carries zero or more [`StreamMsg::Chunk`] values (output as it arrives,
+/// raw UTF-8 lossy, not capped mid-stream) followed by exactly one terminal event:
+/// [`StreamMsg::Finished`] when the backend has an [`ExecResult`], or [`StreamMsg::Failed`]
+/// when the host lost the command after starting it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamMsg {
+    Chunk(String),
+    Finished(ExecResult),
+    Failed(String),
+}
+
+/// The cancel side of a [`CommandStream`].
+///
+/// Cheap to clone and safe to signal from anywhere. Backends watch it to kill the command's
+/// process group (or interrupt its remote execution); the host signals it when the guest drops
+/// the stream or cancels a pending read. A `watch` channel rather than a bare flag so a pump
+/// blocked in `select!` wakes up immediately.
+#[derive(Debug, Clone)]
+pub struct StreamCancel {
+    tx: Arc<tokio::sync::watch::Sender<bool>>,
+}
+
+impl StreamCancel {
+    /// Create a cancel signal and one receiver watching it.
+    pub fn new() -> (Self, tokio::sync::watch::Receiver<bool>) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (Self { tx: Arc::new(tx) }, rx)
+    }
+
+    /// Signal that the reader stopped reading; idempotent.
+    pub fn signal(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    /// Has the reader already stopped reading?
+    pub fn is_signalled(&self) -> bool {
+        *self.tx.borrow()
+    }
+
+    /// A fresh receiver that wakes when this signal is raised (or the sender is dropped).
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.tx.subscribe()
+    }
+}
+
+impl Default for StreamCancel {
+    fn default() -> Self {
+        Self::new().0
+    }
+}
+
+/// The host-owned read end of one streaming command.
+///
+/// `rx` yields the backend's [`StreamMsg`]s in order; `cancel` is the signal the reader sends
+/// when it stops reading. Dropping the handle cancels the pump, so a guest that drops the
+/// stream (or a `finish=true` read) stops the command's process group without any further
+/// call. The host's pump may also call [`CommandStream::cancel`] explicitly while it keeps
+/// the handle alive to receive the terminal event.
+pub struct CommandStream {
+    rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>,
+    cancel: StreamCancel,
+}
+
+impl CommandStream {
+    /// Build a handle from the backend's receiver and cancel signal.
+    pub fn new(rx: tokio::sync::mpsc::UnboundedReceiver<StreamMsg>, cancel: StreamCancel) -> Self {
+        Self { rx, cancel }
+    }
+
+    /// The next message from the backend, or `None` once its sender is gone.
+    pub async fn recv(&mut self) -> Option<StreamMsg> {
+        self.rx.recv().await
+    }
+
+    /// Ask the backend to stop the command and finish the stream.
+    pub fn cancel(&self) {
+        self.cancel.signal();
+    }
+
+    /// Has the reader stopped reading?
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_signalled()
+    }
+
+    /// A fresh receiver for the cancel signal, for a backend pump that wants to select on it.
+    pub fn subscribe_cancel(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.cancel.subscribe()
+    }
+}
+
+impl Drop for CommandStream {
+    fn drop(&mut self) {
+        self.cancel.signal();
+    }
+}
+
+impl fmt::Debug for CommandStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CommandStream")
+            .field("cancelled", &self.is_cancelled())
+            .finish()
+    }
 }
 
 /// Mirrors WIT `work.command`: one element of `execute-many`.
@@ -416,7 +523,8 @@ impl Isolation {
 /// unable rather than assumed capable.
 ///
 /// * `supports_streaming` — `execute_until` can match `stop_on` against output as it arrives
-///   (rather than only after the command exits).
+///   (rather than only after the command exits) and `execute_stream` can deliver output
+///   chunks before the command ends.
 /// * `supports_kill_group` — `cancel`/a deadline kills the whole process tree, not just the
 ///   top process.
 /// * `supports_persistent_fs` — files written by one command are visible to the next.
@@ -526,14 +634,33 @@ pub trait Sandbox: Send + Sync {
     /// WIT `work.execute`: `bash -lc` in the session workdir.
     fn execute(&self, shell: String, timeout_s: u32) -> BoxFuture<'_, SandboxResult<ExecResult>>;
 
-    /// WIT `work.execute-until`: stop the command the moment its output contains
-    /// `stop_on`, and return the partial output with `stopped_early = true`.
+    /// WIT `work.execute-until`: stop the command the moment its output contains any pattern
+    /// in `stop_on` (the first pattern in list order that appears wins), or when it has
+    /// produced no output for `hang_s` seconds, and return the partial output with
+    /// `stopped_early = true` and exit code 124. An empty `stop_on` with no `hang_s` is
+    /// [`Sandbox::execute`].
     fn execute_until(
         &self,
         shell: String,
         timeout_s: u32,
-        stop_on: String,
+        stop_on: Vec<String>,
+        hang_s: Option<u32>,
     ) -> BoxFuture<'_, SandboxResult<ExecResult>>;
+
+    /// WIT `work.execute-stream`: start the command and return its event stream.
+    ///
+    /// `Err` means the command could not start at all (shell denied, spawn failure, sandbox
+    /// unavailable). Once `Ok` is returned, output arrives as [`StreamMsg::Chunk`] values and
+    /// exactly one terminal [`StreamMsg::Finished`] or [`StreamMsg::Failed`] follows.
+    /// Dropping the returned [`CommandStream`] — or calling [`CommandStream::cancel`] — stops
+    /// the command's process group, and the backend reports that as a `Finished` result with
+    /// `stopped_early = true`, exit code 124, and the reader-stopped marker.
+    fn execute_stream(
+        &self,
+        shell: String,
+        timeout_s: u32,
+        hang_s: Option<u32>,
+    ) -> BoxFuture<'_, SandboxResult<CommandStream>>;
 
     /// WIT `work.execute-many`: run concurrently, return in input order; each item is
     /// independently `Ok`/`Err`.
@@ -658,7 +785,13 @@ pub enum MockCall {
     ExecuteUntil {
         shell: String,
         timeout_s: u32,
-        stop_on: String,
+        stop_on: Vec<String>,
+        hang_s: Option<u32>,
+    },
+    ExecuteStream {
+        shell: String,
+        timeout_s: u32,
+        hang_s: Option<u32>,
     },
     ExecuteMany {
         commands: Vec<Command>,
@@ -690,12 +823,13 @@ pub enum MockCall {
 ///
 /// Scripting consumes results in FIFO order per operation: `execute` pops the `script_exec`
 /// queue, `execute_until` the `script_until` queue, each `execute_many` call one entry of the
-/// `script_many` queue (the scripted vector must have one item per command), and `poll`/`wait`
-/// each pop one entry of the `script_task_state` queue. An exhausted queue falls back to the
-/// deterministic default; it never panics.
+/// `script_many` queue (the scripted vector must have one item per command), `execute_stream`
+/// the `script_stream` queue, and `poll`/`wait` each pop one entry of the `script_task_state`
+/// queue. An exhausted queue falls back to the deterministic default; it never panics.
 ///
 /// Fallbacks: `execute`/`execute_until`/`execute_many` answer exit `0` with
-/// `"mock: <shell>\n"`; `spawn` allocates ids from `1`, state `Running`, `at =
+/// `"mock: <shell>\n"`; `execute_stream` yields one `Finished` with that result;
+/// `spawn` allocates ids from `1`, state `Running`, `at =
 /// "mock:tasks/<id>.out"`; `poll`/`wait` answer the task's current state (so a freshly
 /// spawned task stays `Running` unless a state is scripted); `cancel` answers `Cancelled`;
 /// unknown ids are a `not-found` coded error ([`protocol::WireError`]); `cancel_session`
@@ -712,6 +846,7 @@ pub struct MockSandbox {
 struct MockState {
     exec: VecDeque<ExecResult>,
     until: VecDeque<ExecResult>,
+    streams: VecDeque<SandboxResult<Vec<StreamMsg>>>,
     many: VecDeque<Vec<SandboxResult<ExecResult>>>,
     task_states: VecDeque<TaskState>,
     tasks: Vec<Task>,
@@ -754,6 +889,22 @@ impl MockSandbox {
     /// Script the next `execute_until` result.
     pub fn script_until(self, result: ExecResult) -> Self {
         self.lock().until.push_back(result);
+        self
+    }
+
+    /// Script the next `execute_stream` sequence: the messages the returned
+    /// [`CommandStream`] yields, in order. A sequence normally ends with one
+    /// [`StreamMsg::Finished`] or [`StreamMsg::Failed`]; a sequence that ends without a
+    /// terminal event is still delivered (the host records the stream as failed unless the
+    /// reader dropped it first).
+    pub fn script_stream(self, messages: Vec<StreamMsg>) -> Self {
+        self.lock().streams.push_back(Ok(messages));
+        self
+    }
+
+    /// Script the next `execute_stream` to fail before any stream exists (the outer `Err`).
+    pub fn script_stream_error(self, error: SandboxError) -> Self {
+        self.lock().streams.push_back(Err(error));
         self
     }
 
@@ -827,7 +978,8 @@ impl Sandbox for MockSandbox {
         &self,
         shell: String,
         timeout_s: u32,
-        stop_on: String,
+        stop_on: Vec<String>,
+        hang_s: Option<u32>,
     ) -> BoxFuture<'_, SandboxResult<ExecResult>> {
         let result = {
             let mut state = self.lock();
@@ -835,6 +987,7 @@ impl Sandbox for MockSandbox {
                 shell: shell.clone(),
                 timeout_s,
                 stop_on,
+                hang_s,
             });
             state
                 .until
@@ -842,6 +995,38 @@ impl Sandbox for MockSandbox {
                 .unwrap_or_else(|| mock_exec_fallback(&shell))
         };
         Box::pin(async move { Ok(result) })
+    }
+
+    fn execute_stream(
+        &self,
+        shell: String,
+        timeout_s: u32,
+        hang_s: Option<u32>,
+    ) -> BoxFuture<'_, SandboxResult<CommandStream>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (cancel, _cancel_rx) = StreamCancel::new();
+        let scripted = {
+            let mut state = self.lock();
+            state.calls.push(MockCall::ExecuteStream {
+                shell: shell.clone(),
+                timeout_s,
+                hang_s,
+            });
+            state
+                .streams
+                .pop_front()
+                .unwrap_or_else(|| Ok(vec![StreamMsg::Finished(mock_exec_fallback(&shell))]))
+        };
+        let outcome = match scripted {
+            Ok(messages) => {
+                for message in messages {
+                    let _ = tx.send(message);
+                }
+                Ok(CommandStream::new(rx, cancel))
+            }
+            Err(error) => Err(error),
+        };
+        Box::pin(async move { outcome })
     }
 
     fn execute_many(
@@ -1230,8 +1415,8 @@ mod tests {
     use super::protocol;
     use super::{
         Command, ExecResult, Isolation, LocalSandbox, MockCall, MockProvider, MockSandbox, Sandbox,
-        SandboxCapabilities, SandboxError, SandboxProvider, SandboxSession, SpawnSpec, TaskKind,
-        TaskState, MAX_OUTPUT_BYTES,
+        SandboxCapabilities, SandboxError, SandboxProvider, SandboxSession, SpawnSpec, StreamMsg,
+        TaskKind, TaskState, MAX_OUTPUT_BYTES,
     };
     use std::sync::Arc;
 
@@ -1348,7 +1533,12 @@ mod tests {
         assert!(!fallback.stopped_early);
 
         let until = mock
-            .execute_until("wait".to_string(), 5, "READY".to_string())
+            .execute_until(
+                "wait".to_string(),
+                5,
+                vec!["NEVER".to_string(), "READY".to_string()],
+                Some(2),
+            )
             .await
             .expect("scripted until");
         assert_eq!(until.output, "READY");
@@ -1359,8 +1549,66 @@ mod tests {
         assert!(matches!(calls[0], MockCall::Execute { .. }));
         assert!(matches!(
             &calls[2],
-            MockCall::ExecuteUntil { stop_on, .. } if stop_on == "READY"
+            MockCall::ExecuteUntil { stop_on, hang_s, .. }
+                if stop_on == &["NEVER".to_string(), "READY".to_string()]
+                    && *hang_s == Some(2)
         ));
+    }
+
+    #[tokio::test]
+    async fn mock_stream_is_scripted_in_order_then_deterministic() {
+        let mock = MockSandbox::new()
+            .script_stream(vec![
+                StreamMsg::Chunk("one\n".to_string()),
+                StreamMsg::Chunk("two\n".to_string()),
+                StreamMsg::Finished(exec_result(0, "one\ntwo\n", false)),
+            ])
+            .script_stream_error(SandboxError::Unavailable("gone".to_string()));
+
+        let mut stream = mock
+            .execute_stream("echo hi".to_string(), 5, Some(3))
+            .await
+            .expect("scripted stream");
+        let mut seen = Vec::new();
+        while let Some(message) = stream.recv().await {
+            seen.push(message);
+        }
+        assert_eq!(seen.len(), 3);
+        assert!(matches!(&seen[0], StreamMsg::Chunk(text) if text == "one\n"));
+        assert!(matches!(&seen[1], StreamMsg::Chunk(text) if text == "two\n"));
+        assert!(matches!(&seen[2], StreamMsg::Finished(result) if result.output == "one\ntwo\n"));
+
+        let error = mock
+            .execute_stream("bad".to_string(), 5, None)
+            .await
+            .err()
+            .expect("scripted start failure");
+        assert!(matches!(error, SandboxError::Unavailable(_)));
+
+        // An exhausted script still yields a deterministic finished result.
+        let fallback = MockSandbox::new();
+        let mut stream = fallback
+            .execute_stream("echo fallback".to_string(), 5, None)
+            .await
+            .expect("fallback stream");
+        let mut messages = Vec::new();
+        while let Some(message) = stream.recv().await {
+            messages.push(message);
+        }
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(
+            &messages[0],
+            StreamMsg::Finished(result) if result.output == "mock: echo fallback\n"
+        ));
+
+        let calls = mock.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(matches!(
+            &calls[0],
+            MockCall::ExecuteStream { shell, timeout_s, hang_s }
+                if shell == "echo hi" && *timeout_s == 5 && *hang_s == Some(3)
+        ));
+        assert!(matches!(&calls[1], MockCall::ExecuteStream { shell, .. } if shell == "bad"));
     }
 
     #[tokio::test]

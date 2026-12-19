@@ -225,16 +225,19 @@ just moon-console-golden             # contract harness against console/tests/go
 ```
 kernel/wit-agent/world.wit        the agent contract (imports + run/prompt/version)
 kernel/wit/world.wit              the pure kernel contract, for the test fixture
-kernel/loop/loop.mbt              the agent loop, in the guest (async), parameterised by a Profile
+kernel/loop/loop.mbt              the agent loop, in the guest (async), parameterised by a Profile;
+                                  reads the `execute-stream` chunks and drops early on a pattern
 kernel/agent/agent.mbt             the `minimal` harness: an entry package over the loop
 kernel/harnesses/plan/plan.mbt     the `plan` harness: the same loop, a different policy
-kernel/src/protocol.mbt           typed action compilation and validation
+kernel/src/protocol.mbt           typed action compilation and validation (exec stop_on/hang_s/stream)
 kernel/src/prompt.mbt             everything the model sees, ~450 words
 kernel/gen-agent/, kernel/gen-agent-plan/, kernel/gen/
                                   wit-bindgen output (committed; just bindings re-applies)
 crates/host/src/main.rs            the CLI entry point
-crates/host/src/cli.rs             run / sessions / show / watch / say / stop / ship / adopt / doctor
-crates/host/src/agent_host.rs      the imports: process, batch, stop_on, disk, HTTP, meter
+crates/host/src/cli.rs             run / sessions / show / watch (timeline + live command tail)
+                                   / say / stop / ship / adopt / doctor
+crates/host/src/agent_host.rs      the imports: process, batch, stop-on/hang, streaming, live
+                                   command log, disk, HTTP, meter
 crates/host/src/tasks.rs           background tasks and sub-agents, one driver thread per tree
 crates/host/src/llm.rs             provider shapes, retries, error codes, context discovery
 crates/host/src/exec_log.rs        the chained record of every command the host started

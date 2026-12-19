@@ -46,12 +46,12 @@ if command -v wasm-tools >/dev/null 2>&1; then
   wit=$(wasm-tools component wit "$AGENT")
   for iface in work control memory llm state; do
     case $wit in
-      *"import limes:agent/$iface@0.2.0;"*) ok "the component imports $iface" ;;
+      *"import limes:agent/$iface@0.3.0;"*) ok "the component imports $iface" ;;
       *) bad "the component does not import $iface" ;;
     esac
   done
   case $wit in
-    *'export limes:agent/agent@0.2.0;'*) ok "the component exports the agent loop" ;;
+    *'export limes:agent/agent@0.3.0;'*) ok "the component exports the agent loop" ;;
     *) bad "the component does not export the agent loop" ;;
   esac
 fi
@@ -177,9 +177,13 @@ check "the root's stop names the budget or its turn ceiling" "yes" \
   "$(case $rootstop in *'reached the budget'*|*'stopped after 2 turns'*) echo yes ;; *) echo no ;; esac)"
 
 # ---- a batch of commands runs concurrently and returns in input order ----------------
+# The proof of concurrency is the intervals themselves, not a wall-clock total: each command
+# appends its own start and end nanoseconds to a shared file around its `sleep 1`. Commands
+# that ran one after another cannot overlap; commands that ran together must. A loaded machine
+# can stretch the wall clock, so the only time check left is a generous sanity bound.
 workbatch=$TMP/workbatch && mkdir -p "$workbatch"
 cat > "$TMP/mockbatch.txt" <<'MOCK'
-{"action":"exec","commands":[{"shell":"sleep 1; echo ALPHA","timeout_s":10},{"shell":"sleep 1; echo BETA","timeout_s":10}]}
+{"action":"exec","commands":[{"shell":"printf 'A start %s\\n' \"$(date +%s%N)\" >> overlap.log; sleep 1; printf 'A end %s\\n' \"$(date +%s%N)\" >> overlap.log; echo ALPHA","timeout_s":10},{"shell":"printf 'B start %s\\n' \"$(date +%s%N)\" >> overlap.log; sleep 1; printf 'B end %s\\n' \"$(date +%s%N)\" >> overlap.log; echo BETA","timeout_s":10}]}
 {"action":"done","summary":"batch done"}
 MOCK
 started=$(date +%s%N)
@@ -192,10 +196,24 @@ check "the batch's summary is reported" "batch done" "$(cat "$TMP/batch.out")"
 batch_hits=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
   "$workbatch/.limes/sessions/batch/transcript.json" | grep -cE '^(ALPHA|BETA)$' | tr -d ' ')
 check "both batch results reached the transcript" "2" "$batch_hits"
-if [ "$batch_ms" -lt 1900 ]; then
-  ok "the two 1s batch commands ran together (${batch_ms} ms, serial would be >2000 ms)"
+a_start=$(awk '$1 == "A" && $2 == "start" { print $3 }' "$workbatch/overlap.log" 2>/dev/null | head -1)
+a_end=$(awk '$1 == "A" && $2 == "end" { print $3 }' "$workbatch/overlap.log" 2>/dev/null | head -1)
+b_start=$(awk '$1 == "B" && $2 == "start" { print $3 }' "$workbatch/overlap.log" 2>/dev/null | head -1)
+b_end=$(awk '$1 == "B" && $2 == "end" { print $3 }' "$workbatch/overlap.log" 2>/dev/null | head -1)
+overlap=no
+if [ -n "$a_start" ] && [ -n "$a_end" ] && [ -n "$b_start" ] && [ -n "$b_end" ] \
+  && [ "$b_start" -lt "$a_end" ] && [ "$a_start" -lt "$b_end" ]; then
+  overlap=yes
+fi
+if [ "$overlap" = yes ]; then
+  ok "the two batch commands overlapped in time"
 else
-  bad "the batch did not run concurrently: ${batch_ms} ms for two 1s commands"
+  bad "the batch commands did not overlap: A [$a_start..$a_end] B [$b_start..$b_end]"
+fi
+if [ "$batch_ms" -lt 15000 ]; then
+  ok "the batch finished without hanging (${batch_ms} ms, sanity bound 15 s)"
+else
+  bad "the batch took ${batch_ms} ms, past the 15 s sanity bound"
 fi
 
 # ---- the status footer the prompt promises is really there --------------------------
@@ -932,6 +950,162 @@ MOCK
 sleep 0.3
 check "an early stop kills the command's process tree" "0" \
   "$(ps -eo cmd --no-headers | awk '($1=="sleep" && ($2=="30888" || $2=="30999"))' | wc -l | tr -d ' ')"
+
+# ---- richer stops and streaming: stop_on list, hang_s, stream (WIT 0.3.0) ----------
+# The model can ask for a list of stop patterns, a silence watchdog (`hang_s`), or a stream
+# whose chunks the harness reads as they arrive. The end-to-end proof is what the guest puts
+# in the transcript plus a generous upper bound where a missing stop would be obvious.
+
+# a stop_on list: any pattern may match; the earliest one in the list wins
+worklist=$TMP/worklist && mkdir -p "$worklist"
+cat > "$TMP/mocklist.txt" <<'MOCK'
+{"action":"exec","shell":"for i in 1 2 3 4 5; do echo line $i; sleep 0.2; done","stop_on":["NEVER","line 5"],"timeout_s":10}
+{"action":"done","summary":"list stopped"}
+MOCK
+started=$(date +%s%N)
+(cd "$worklist" && LIMES_MOCK="$TMP/mocklist.txt" LIMES_HOME="$worklist/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session list "stop on a list" > /dev/null 2>&1)
+finished=$(date +%s%N)
+list_ms=$(( (finished - started) / 1000000 ))
+list_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$worklist/.limes/sessions/list/transcript.json")
+case $list_notes in
+  *'[stopped early: output matched "line 5"]'*) ok "a stop_on list stops the command on its first matching pattern" ;;
+  *) bad "no stop_on list marker in: $list_notes" ;;
+esac
+case $list_notes in
+  *'[exit 124]'*) ok "a stop_on list early stop exits 124" ;;
+  *) bad "a stop_on list early stop did not report exit 124: $list_notes" ;;
+esac
+case $list_notes in
+  *'line 6'*) bad "a stop_on list stop let output past the matched line: $list_notes" ;;
+  *) ok "a stop_on list stop produced no output past the match" ;;
+esac
+if [ "$list_ms" -lt 5000 ]; then
+  ok "the stop_on list stop was prompt (${list_ms} ms)"
+else
+  bad "the stop_on list stop took ${list_ms} ms"
+fi
+
+# hang_s: no output for the given seconds stops the command
+workhang=$TMP/workhang && mkdir -p "$workhang"
+cat > "$TMP/mockhang.txt" <<'MOCK'
+{"action":"exec","shell":"echo first; sleep 10","hang_s":1,"timeout_s":20}
+{"action":"done","summary":"hang stopped"}
+MOCK
+started=$(date +%s%N)
+(cd "$workhang" && LIMES_MOCK="$TMP/mockhang.txt" LIMES_HOME="$workhang/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session hang "stop on silence" > /dev/null 2>&1)
+finished=$(date +%s%N)
+hang_ms=$(( (finished - started) / 1000000 ))
+hang_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workhang/.limes/sessions/hang/transcript.json")
+case $hang_notes in
+  *'first'*) ok "output before a hang is kept" ;;
+  *) bad "the command's output before the hang is missing: $hang_notes" ;;
+esac
+case $hang_notes in
+  *'[stopped early: no output for 1s]'*) ok "hang_s stops a silent command" ;;
+  *) bad "no hang marker in: $hang_notes" ;;
+esac
+case $hang_notes in
+  *'[exit 124]'*) ok "a hang stop exits 124" ;;
+  *) bad "a hang stop did not report exit 124: $hang_notes" ;;
+esac
+if [ "$hang_ms" -lt 8000 ]; then
+  ok "the hang stop was prompt (${hang_ms} ms), not the command's 10 s"
+else
+  bad "the hang stop took ${hang_ms} ms; hang_s did not stop the command"
+fi
+
+# stream without stop_on: chunks are read as they arrive and the result is reported
+workstream=$TMP/workstream && mkdir -p "$workstream"
+cat > "$TMP/mockstream.txt" <<'MOCK'
+{"action":"exec","shell":"echo s1; sleep 0.2; echo s2","stream":true,"timeout_s":10}
+{"action":"done","summary":"stream done"}
+MOCK
+(cd "$workstream" && LIMES_MOCK="$TMP/mockstream.txt" LIMES_HOME="$workstream/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session stream "stream a command" > /dev/null 2>&1)
+stream_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstream/.limes/sessions/stream/transcript.json")
+case $stream_notes in
+  *'s1'*'s2'*) ok "a streamed command returns all its output" ;;
+  *) bad "the stream lost output: $stream_notes" ;;
+esac
+case $stream_notes in
+  *'[exit 0]'*) ok "a streamed command that finishes reports exit 0" ;;
+  *) bad "a finished stream did not report exit 0: $stream_notes" ;;
+esac
+case $stream_notes in
+  *'[stopped early'*) bad "a finished stream was marked stopped early: $stream_notes" ;;
+  *) ok "a finished stream is not marked stopped early" ;;
+esac
+
+# stream with a stop_on list: the harness reads chunks and drops the stream on the match
+workstreamstop=$TMP/workstreamstop && mkdir -p "$workstreamstop"
+cat > "$TMP/mockstreamstop.txt" <<'MOCK'
+{"action":"exec","shell":"for i in 1 2 3 4 5; do echo chunk-$i; sleep 0.3; done","stream":true,"stop_on":["chunk-2","chunk-4"],"timeout_s":10}
+{"action":"done","summary":"stream stopped"}
+MOCK
+started=$(date +%s%N)
+(cd "$workstreamstop" && LIMES_MOCK="$TMP/mockstreamstop.txt" LIMES_HOME="$workstreamstop/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session streamstop "stream and stop" > /dev/null 2>&1)
+finished=$(date +%s%N)
+streamstop_ms=$(( (finished - started) / 1000000 ))
+streamstop_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstreamstop/.limes/sessions/streamstop/transcript.json")
+case $streamstop_notes in
+  *'chunk-1'*'chunk-2'*) ok "a streamed stop_on list stops on the earliest matching pattern" ;;
+  *) bad "the streamed stop lost the chunks before the match: $streamstop_notes" ;;
+esac
+case $streamstop_notes in
+  *'[stopped early: output matched "chunk-2"]'*) ok "a streamed stop_on list reports the matched pattern" ;;
+  *) bad "no streamed stop_on marker in: $streamstop_notes" ;;
+esac
+case $streamstop_notes in
+  *'[exit 124]'*) ok "a streamed stop_on list early stop exits 124" ;;
+  *) bad "a streamed stop_on list early stop did not report exit 124: $streamstop_notes" ;;
+esac
+case $streamstop_notes in
+  *'chunk-5'*) bad "a streamed stop_on list stop ran past the match: $streamstop_notes" ;;
+  *) ok "a streamed stop_on list stop does not run past the match" ;;
+esac
+if [ "$streamstop_ms" -lt 5000 ]; then
+  ok "the streamed stop_on list stop was prompt (${streamstop_ms} ms)"
+else
+  bad "the streamed stop_on list stop took ${streamstop_ms} ms"
+fi
+
+# stream with hang_s: the same watchdog, reported as a finished result
+workstreamhang=$TMP/workstreamhang && mkdir -p "$workstreamhang"
+cat > "$TMP/mockstreamhang.txt" <<'MOCK'
+{"action":"exec","shell":"echo s1; sleep 10","stream":true,"hang_s":1,"timeout_s":20}
+{"action":"done","summary":"stream hang stopped"}
+MOCK
+started=$(date +%s%N)
+(cd "$workstreamhang" && LIMES_MOCK="$TMP/mockstreamhang.txt" LIMES_HOME="$workstreamhang/.limes" \
+  LIMES_AGENT_COMPONENT="$AGENT" "$LIMES_BIN" run --session streamhang "stream and hang" > /dev/null 2>&1)
+finished=$(date +%s%N)
+streamhang_ms=$(( (finished - started) / 1000000 ))
+streamhang_notes=$(jq -r '[.[] | select(.role == "user") | .content] | join("\n")' \
+  "$workstreamhang/.limes/sessions/streamhang/transcript.json")
+case $streamhang_notes in
+  *'s1'*) ok "a streamed command with hang_s keeps its output before the hang" ;;
+  *) bad "the streamed output before the hang is missing: $streamhang_notes" ;;
+esac
+case $streamhang_notes in
+  *'[stopped early: no output for 1s]'*) ok "a streamed hang_s reports the hang marker" ;;
+  *) bad "no streamed hang marker in: $streamhang_notes" ;;
+esac
+case $streamhang_notes in
+  *'[exit 124]'*) ok "a streamed hang stop exits 124" ;;
+  *) bad "a streamed hang stop did not report exit 124: $streamhang_notes" ;;
+esac
+if [ "$streamhang_ms" -lt 8000 ]; then
+  ok "the streamed hang stop was prompt (${streamhang_ms} ms), not the command's 10 s"
+else
+  bad "the streamed hang stop took ${streamhang_ms} ms; hang_s did not stop the command"
+fi
 
 # ---- the host owns its whole descendant tree (subreaper + sweep) --------------------
 # A command that calls `setsid` leaves its process group, so the deadline's group kill
