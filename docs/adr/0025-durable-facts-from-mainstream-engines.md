@@ -145,3 +145,12 @@ model over the same facts. Writing the summary exposed a pre-existing pairing bu
 `task.finished` carries a task id but no call id — so the briefing and the summary now both
 resolve started-without-finished operations by call id and, for tasks, by task id. No
 executor was added: the briefing and the summary still only state facts.
+
+P2 item 7.3 also landed: a checkpoint carries the recovery-start facts as of the turn that
+wrote it — `resumeCount`, `pendingCalls` (kind, call id, task id, label capped at 200 chars)
+and `waitingTasks` (sorted ids a `task.wait` observed running with no terminal fact). The
+briefing and the summary state those counts when present; old checkpoints render unchanged.
+The journal stays the source of truth; the checkpoint is a snapshot, not a plan. Separately,
+the console test harness now normalises the launcher's per-launch `LIMES_MCP_SESSION_TOKEN`
+to `<TOKEN>` so a recorded argv stays reproducible. The OpenSandbox client's narrow
+cancel-before-init window is recorded in `docs/limitations.md`.

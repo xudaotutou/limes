@@ -1005,6 +1005,10 @@ EPOCH_TS_RE = re.compile(r"\bepoch:(\d{10,})\b")
 # Stop errors name the pid published in host.pid, which is a different process per side.
 PID_RE = re.compile(r"\bpid \d+\b")
 ADDR_RE = re.compile(r"\b(127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\]):\d{1,5}\b")
+# The console mints a fresh 32-byte (64 lower-case hex) MCP session token per launch
+# and passes it in the agent/gateway argv. Its presence is the launcher evidence; its
+# value is not.
+MCP_SESSION_TOKEN_RE = re.compile(r"(LIMES_MCP_SESSION_TOKEN=)[0-9a-f]{64}")
 TIMESTAMP_KEYS = {"ts", "stopped_at"}
 VOLATILE_KEYS = {"cutoff": "<CUTOFF>", "age_days": "<AGE_DAYS>"}
 
@@ -1040,6 +1044,7 @@ def normalize_string(value: str, home: Path) -> str:
     value = GENERATED_ID_RE.sub("<SESSION_ID>", value)
     value = EPOCH_TS_RE.sub("epoch:<TS>", value)
     value = PID_RE.sub("pid <PID>", value)
+    value = MCP_SESSION_TOKEN_RE.sub(r"\1<TOKEN>", value)
     value = _normalize_rejection_detail(value)
     return value
 

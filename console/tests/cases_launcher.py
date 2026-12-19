@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 try:
     import fcntl
@@ -41,25 +40,6 @@ def _local_calls(capture, runtime="podman"):
 
 def _runs(capture, runtime="podman"):
     return [call for call in _local_calls(capture, runtime) if call["args"] and call["args"][0] == "run"]
-
-
-# The console mints a fresh 32-byte MCP capability token for every launch, so an argv
-# recorded verbatim would make a golden diverge from itself on the very next run. The
-# token's presence is the launcher evidence; its value is not, so mask it in the fake
-# runtime's log before the transcript reads it. The replacement is what a harness-wide
-# normalization of `LIMES_MCP_SESSION_TOKEN=<hex>` produces.
-MCP_SESSION_TOKEN_RE = re.compile(r"(LIMES_MCP_SESSION_TOKEN=)[0-9a-f]{64}")
-
-
-def _mask_mcp_session_token(ctx, runtime="podman"):
-    log = ctx.path(f".fake-runtime/{runtime}.log")
-    try:
-        text = log.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return
-    masked = MCP_SESSION_TOKEN_RE.sub(r"\1<TOKEN>", text)
-    if masked != text:
-        log.write_text(masked, encoding="utf-8")
 
 
 def _rm_calls(capture, runtime="podman"):
@@ -659,7 +639,6 @@ def local_create_idempotent(ctx):
         expect_status=400,
         expect_error_contains=["request_id must be at most 128 bytes"],
     )
-    _mask_mcp_session_token(ctx)
     capture = _capture(ctx)
     ctx.observe_runtime("runtime after create, replay and refusals")
     runs = _runs(capture)

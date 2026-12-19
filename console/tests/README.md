@@ -272,6 +272,7 @@ are replaced before diffing; everything else is compared as-is:
 | JSON `ts` / `stopped_at` numbers, `epoch:<10+ digits>` strings | `<TS>` / `epoch:<TS>` |
 | retention report `cutoff` / `age_days` | `<CUTOFF>` / `<AGE_DAYS>` (fixture `last_modified` is a fixed epoch, so exact) |
 | stop error text `pid <n>` | `pid <PID>` |
+| per-launch MCP capability token `LIMES_MCP_SESSION_TOKEN=<64 hex>` | `LIMES_MCP_SESSION_TOKEN=<TOKEN>` |
 | parenthesised serde/JSON parser detail after the handler's fixed rejection prefix (`body must be a JSON object with a "text" string (…)"` / the create variant) | `(<REJECTION_DETAIL>)` |
 
 Notes:

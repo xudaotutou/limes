@@ -3446,19 +3446,19 @@ mod tests {
                 sandbox.execute("READY".to_string(), 30).await
             })
         };
-        // Wait for the foreground command to be running, then stop the session.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline
-            && !mock
-                .rec
-                .methods
-                .lock()
-                .expect("methods")
-                .iter()
-                .any(|(method, path)| method == "POST" && path == "/command")
-        {
+        // Wait for the client to register the foreground command: the mock's `POST /command`
+        // log is not enough, because the client registers the execution id only after parsing
+        // the stream's `init` event, and `cancel_session` can only interrupt what
+        // `inner.inflight` reports.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && sandbox.inner.inflight.running().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        assert!(
+            !sandbox.inner.inflight.running().is_empty(),
+            "the foreground command was not registered in inner.inflight within 5s; \
+             cancel_session would have nothing to interrupt"
+        );
         let started = Instant::now();
         let cancelled = sandbox.cancel_session().await.expect("cancel_session");
         assert!(cancelled >= 1, "the foreground command must be interrupted");

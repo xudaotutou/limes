@@ -574,6 +574,16 @@ and sequence range, resume count, per-kind counts, started-without-finished oper
 states, task counts and the last checkpoint. It is derived, not stored, and adds no decision
 and no advice; `--json` still prints the raw events.
 
+A checkpoint (`checkpoints/latest.json`, written at a turn boundary from `memory.write`) also
+carries the recovery-start facts as of that moment, derived from the journal: `resumeCount`,
+`pendingCalls` (unresolved `*.started` operations: `kind`, `call_id`, `task_id` when present,
+and `label` capped at 200 chars, with the same call-id/task-id pairing the briefing uses) and
+`waitingTasks` (sorted task ids a `task.wait` observed running with no `task.finished`). The
+briefing's `Latest checkpoint:` line and the summary's `last checkpoint:` line state those
+counts when the checkpoint has them (`(when written: P pending call(s), W waiting task(s))`
+and `, pendingCalls P, waitingTasks W`); an older checkpoint without the keys renders exactly
+as before. They are a snapshot of facts, not a plan: the journal remains the source of truth.
+
 The console's `POST /api/sessions` accepts an optional `request_id` (1–128 bytes). The id is
 stored with the launch record in `launches.jsonl`; a duplicate returns the original session
 with `"replayed": true` and starts nothing. This deduplicates sequential retries of our own

@@ -131,6 +131,113 @@ else
   bad "command facts are missing workdir or duration_ms"
 fi
 
+# Recovery-start facts: the checkpoint records the unresolved calls, the tasks a `task.wait`
+# saw running, and the resume count, all derived from the journal when it was written.
+if python3 - "$CHECKPOINT" <<'PY'
+import json, sys
+checkpoint = json.load(open(sys.argv[1]))
+assert checkpoint["resumeCount"] == 1, checkpoint
+assert checkpoint["pendingCalls"] == [
+    {"kind": "command.started", "call_id": "cmd-crashed", "label": "make deploy"}
+], checkpoint["pendingCalls"]
+assert checkpoint["waitingTasks"] == [], checkpoint["waitingTasks"]
+PY
+then
+  ok "checkpoint carries the resume count and the unresolved command"
+else
+  bad "checkpoint lost the resume count or the unresolved command"
+fi
+
+cat > "$TMP/waiting.mock" <<'MOCK'
+{"action":"exec","shell":"sleep 5","background":true,"timeout_s":5}
+{"action":"task","op":"wait","id":1,"timeout_s":1}
+{"action":"done","summary":"waited once"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/waiting.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-waiting "wait on a running task" >/dev/null 2>"$TMP/waiting.err" )
+WAITCHECKPOINT="$TMP/home/sessions/durable-waiting/checkpoints/latest.json"
+if python3 - "$WAITCHECKPOINT" <<'PY'
+import json, sys
+checkpoint = json.load(open(sys.argv[1]))
+assert checkpoint["resumeCount"] == 0, checkpoint
+assert checkpoint["waitingTasks"] == [1], checkpoint["waitingTasks"]
+started = [call for call in checkpoint["pendingCalls"] if call["kind"] == "task.started"]
+assert started and all(call.get("task_id") == 1 for call in started), started
+PY
+then
+  ok "checkpoint records a task that was waited on while running"
+else
+  bad "checkpoint lost the wait-on-running task fact"
+fi
+
+if python3 - "$TMP/home/sessions" <<'PY'
+import json, os, sys
+
+def expected(path):
+    events = [json.loads(line) for line in open(path) if line.strip()]
+    finished_calls = {
+        event["data"]["call_id"]
+        for event in events
+        if event["kind"].endswith(".finished") and event["data"].get("call_id")
+    }
+    finished_tasks = {
+        event["data"]["task_id"]
+        for event in events
+        if event["kind"] == "task.finished" and isinstance(event["data"].get("task_id"), int)
+    }
+    pending = []
+    for event in events:
+        kind = event["kind"]
+        data = event["data"]
+        if not kind.endswith(".started") or not data.get("call_id"):
+            continue
+        resolved = data["call_id"] in finished_calls or (
+            kind.startswith("task.") and data.get("task_id") in finished_tasks
+        )
+        if resolved:
+            continue
+        call = {"kind": kind, "call_id": data["call_id"]}
+        if isinstance(data.get("task_id"), int):
+            call["task_id"] = data["task_id"]
+        if isinstance(data.get("label"), str):
+            call["label"] = data["label"][:200]
+        pending.append(call)
+    waiting = sorted({
+        event["data"]["task_id"]
+        for event in events
+        if event["kind"] == "task.wait"
+        and event["data"].get("state") == "running"
+        and isinstance(event["data"].get("task_id"), int)
+        and event["data"]["task_id"] not in finished_tasks
+    })
+    resume = sum(1 for event in events if event["kind"] == "session.resumed")
+    return {"resumeCount": resume, "pendingCalls": pending, "waitingTasks": waiting}
+
+sessions = sys.argv[1]
+checked = 0
+saw_waiting = False
+for name in sorted(os.listdir(sessions)):
+    directory = os.path.join(sessions, name)
+    journal = os.path.join(directory, "journal.jsonl")
+    checkpoint = os.path.join(directory, "checkpoints", "latest.json")
+    if not (os.path.isfile(journal) and os.path.isfile(checkpoint)):
+        continue
+    got = json.load(open(checkpoint))
+    want = expected(journal)
+    for key, value in want.items():
+        assert got.get(key) == value, (name, key, got.get(key), value)
+    checked += 1
+    saw_waiting = saw_waiting or bool(want["waitingTasks"])
+assert checked >= 4, checked
+assert saw_waiting, "no checkpoint contained a waiting task"
+PY
+then
+  ok "checkpoint recovery facts match the journal for every session"
+else
+  bad "checkpoint recovery facts drifted from the journal"
+fi
+
 # Sub-agent lifecycle: the child has its own session directory and journal, and the parent
 # records the spawned task.
 cat > "$TMP/agents.mock" <<'MOCK'

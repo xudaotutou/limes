@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1066 shell checks + 207 Rust tests + 422 MoonBit tests, all offline
+just check   # 1069 shell checks + 209 Rust tests + 422 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -131,10 +131,13 @@ sections below say what each suite covers, not how many lines it prints.
   `session.started` records `parent` and `parent_call_id`. `limes journal <id> --summary`
   prints a deterministic read model over the same facts (counts, resumes, unknowns, waits,
   last checkpoint), and both it and the briefing pair started-without-finished operations by
-  call id and, for tasks, by task id. The suite covers journal creation, explicit resume, the
-  unknown-command fact, background task started/finished facts without duplicate terminal
-  records, the wait fact, sub-agent parent facts, checkpoint digest verification and
-  torn-tail detection.
+  call id and, for tasks, by task id. A checkpoint also carries the recovery-start facts as
+  of the turn that wrote it — `resumeCount`, `pendingCalls`, `waitingTasks` — which the
+  briefing and summary lines report when present; an older checkpoint without them renders
+  unchanged. The suite covers journal creation, explicit resume, the unknown-command fact,
+  background task started/finished facts without duplicate terminal records, the wait fact,
+  sub-agent parent facts, checkpoint recovery facts re-derived independently from the
+  journal, checkpoint digest verification and torn-tail detection.
 
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,
@@ -243,7 +246,9 @@ sections below say what each suite covers, not how many lines it prints.
   (`just moon-console-golden` / `console/tests/run.sh --golden`).
   That launcher case also pins `POST /api/sessions` idempotency: a duplicate `request_id`
   returns the original session with `replayed: true` and starts nothing, while a different
-  key for an existing session id is still refused as a conflict.
+  key for an existing session id is still refused as a conflict. The harness normalises the
+  launcher's per-launch `LIMES_MCP_SESSION_TOKEN` to `<TOKEN>` so a recorded argv stays
+  reproducible.
   The manifest records each case's `recordedFrom` provenance (`oracle` or `candidate`), and
   `run.sh --record-golden --case/--group` is the explicit, reviewed way a new or intentionally
   changed case is recorded from the candidate ([ADR 0024](adr/0024-candidate-recorded-goldens.md)).

@@ -9,6 +9,7 @@
 //! This module records facts. It does not choose a next action, retry a tool or compact a
 //! transcript. A resumed model reads the facts and decides.
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -198,14 +199,29 @@ fn event_task_id(event: &Value) -> Option<u64> {
         .and_then(Value::as_u64)
 }
 
+fn event_label(event: &Value) -> Option<&str> {
+    event
+        .get("data")
+        .and_then(|data| data.get("label"))
+        .and_then(Value::as_str)
+}
+
+/// One started operation whose call id has no matching finished record.
+struct UnresolvedStart<'a> {
+    kind: &'a str,
+    call_id: &'a str,
+    task_id: Option<u64>,
+    label: Option<&'a str>,
+}
+
 /// Every started operation whose call id has no matching finished record, in event order.
 ///
 /// An operation is resolved when a `*.finished` event carries its `call_id`, or, for a
 /// `task.*` event, when a `task.finished` event carries its `task_id`: `task.finished` is
 /// keyed by the task, not the spawn call, so task id is the durable link between the two.
-fn unresolved_started(events: &[Value]) -> Vec<(&str, &str, &str)> {
-    let mut finished_calls = std::collections::BTreeSet::new();
-    let mut finished_tasks = std::collections::BTreeSet::new();
+fn unresolved_started(events: &[Value]) -> Vec<UnresolvedStart<'_>> {
+    let mut finished_calls = BTreeSet::new();
+    let mut finished_tasks = BTreeSet::new();
     for event in events {
         if event_kind(event).ends_with(".finished") {
             if let Some(call) = event_call_id(event) {
@@ -231,10 +247,70 @@ fn unresolved_started(events: &[Value]) -> Vec<(&str, &str, &str)> {
             || (kind.starts_with("task.")
                 && event_task_id(event).is_some_and(|task| finished_tasks.contains(&task)));
         if !resolved {
-            unknown.push((kind, call, data_str(event, "label")));
+            unknown.push(UnresolvedStart {
+                kind,
+                call_id: call,
+                task_id: event_task_id(event),
+                label: event_label(event),
+            });
         }
     }
     unknown
+}
+
+/// The recovery-start facts a checkpoint carries: what was unresolved or still waited on at
+/// the moment the snapshot was written. A pure derivation over the journal; it states facts
+/// and decides nothing.
+struct CheckpointFacts {
+    resume_count: usize,
+    pending_calls: Vec<Value>,
+    waiting_tasks: Vec<u64>,
+}
+
+fn checkpoint_facts(events: &[Value]) -> CheckpointFacts {
+    let resume_count = events
+        .iter()
+        .filter(|event| event_kind(event) == "session.resumed")
+        .count();
+    let pending_calls = unresolved_started(events)
+        .into_iter()
+        .map(|start| {
+            let mut call = json!({"kind": start.kind, "call_id": start.call_id});
+            if let Some(task_id) = start.task_id {
+                call["task_id"] = json!(task_id);
+            }
+            if let Some(label) = start.label {
+                call["label"] = Value::String(label.chars().take(200).collect());
+            }
+            call
+        })
+        .collect();
+    let finished_tasks: BTreeSet<u64> = events
+        .iter()
+        .filter(|event| event_kind(event) == "task.finished")
+        .filter_map(event_task_id)
+        .collect();
+    let waiting_tasks: Vec<u64> = events
+        .iter()
+        .filter(|event| event_kind(event) == "task.wait" && data_str(event, "state") == "running")
+        .filter_map(event_task_id)
+        .filter(|task| !finished_tasks.contains(task))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    CheckpointFacts {
+        resume_count,
+        pending_calls,
+        waiting_tasks,
+    }
+}
+
+/// The pending/waiting counts carried by a checkpoint, or `None` for an older checkpoint
+/// written before those facts existed. Both keys are written together, so both are required.
+fn checkpoint_counts(checkpoint: &Value) -> Option<(usize, usize)> {
+    let pending = checkpoint.get("pendingCalls")?.as_array()?.len();
+    let waiting = checkpoint.get("waitingTasks")?.as_array()?.len();
+    Some((pending, waiting))
 }
 
 /// Build a factual recovery briefing from the journal. It is not a plan and does not choose
@@ -261,13 +337,13 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
         out.push_str("No started-without-finished operations were found.\n");
     } else {
         out.push_str("Started-without-finished operations (outcome unknown; do not assume failure or success):\n");
-        for (kind, call, label) in &unknown {
+        for start in &unknown {
             out.push_str("- ");
-            out.push_str(kind);
+            out.push_str(start.kind);
             out.push_str(" [");
-            out.push_str(call);
+            out.push_str(start.call_id);
             out.push(']');
-            if !label.is_empty() {
+            if let Some(label) = start.label.filter(|label| !label.is_empty()) {
                 out.push_str(": ");
                 out.push_str(label);
             }
@@ -300,6 +376,11 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
                 .and_then(Value::as_str)
                 .unwrap_or(""),
         );
+        if let Some((pending, waiting)) = checkpoint_counts(&checkpoint) {
+            out.push_str(&format!(
+                " (when written: {pending} pending call(s), {waiting} waiting task(s))"
+            ));
+        }
         out.push('\n');
     }
     out.push_str("\nRecent journal facts (oldest first):\n");
@@ -376,7 +457,9 @@ pub fn write_checkpoint(session: &Path, task: &str) -> Result<(), String> {
 }
 
 /// Write a checkpoint with additional host facts (turns, cost, budget, inbox offset,
-/// workspace, task-index digest). The extra object is data, never a decision.
+/// workspace, task-index digest). The extra object is data, never a decision. Every
+/// checkpoint also carries the recovery-start facts derived from the journal (`resumeCount`,
+/// `pendingCalls`, `waitingTasks`); `extra` is applied after them.
 pub fn write_checkpoint_with(session: &Path, task: &str, extra: Value) -> Result<(), String> {
     let events = read(session);
     let journal_seq = events
@@ -386,12 +469,16 @@ pub fn write_checkpoint_with(session: &Path, task: &str, extra: Value) -> Result
         .unwrap_or(0);
     let transcript_path = session.join("memory/transcript.json");
     let transcript = fs::read_to_string(&transcript_path).unwrap_or_default();
+    let facts = checkpoint_facts(&events);
     let mut checkpoint = json!({
         "journalSeq": journal_seq,
         "transcriptSha256": sha256_hex(&transcript),
         "transcriptBytes": transcript.len(),
         "task": task.chars().take(4096).collect::<String>(),
         "writtenAt": now_secs(),
+        "resumeCount": facts.resume_count,
+        "pendingCalls": facts.pending_calls,
+        "waitingTasks": facts.waiting_tasks,
     });
     if let Some(extra) = extra.as_object() {
         for (key, value) in extra {
@@ -493,11 +580,10 @@ pub fn summary(session: &Path) -> Result<String, String> {
         "unknown started-without-finished ({}):",
         unknown.len()
     ));
-    for (kind, call, label) in &unknown {
-        if label.is_empty() {
-            lines.push(format!("  {kind} [{call}]"));
-        } else {
-            lines.push(format!("  {kind} [{call}] {label}"));
+    for start in &unknown {
+        match start.label.filter(|label| !label.is_empty()) {
+            Some(label) => lines.push(format!("  {} [{}] {label}", start.kind, start.call_id)),
+            None => lines.push(format!("  {} [{}]", start.kind, start.call_id)),
         }
     }
     let mut wait_line = format!("waits: {waits} (");
@@ -526,9 +612,13 @@ pub fn summary(session: &Path) -> Result<String, String> {
                 .get("transcriptSha256")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            lines.push(format!(
+            let mut line = format!(
                 "last checkpoint: journalSeq {journal_seq}, transcriptSha256 {transcript_sha}"
-            ));
+            );
+            if let Some((pending, waiting)) = checkpoint_counts(&checkpoint) {
+                line.push_str(&format!(", pendingCalls {pending}, waitingTasks {waiting}"));
+            }
+            lines.push(line);
         }
         None => lines.push("last checkpoint: none".to_string()),
     }
@@ -764,7 +854,7 @@ unknown started-without-finished (2):
   llm.started [llm-1]
 waits: 2 (running=1 done=1 cancelled=0 failed=0 error=0)
 tasks: requested=1 started=1 finished=1
-last checkpoint: journalSeq 11, transcriptSha256 {}",
+last checkpoint: journalSeq 11, transcriptSha256 {}, pendingCalls 2, waitingTasks 0",
             Journal::path_for(&session).display(),
             sha256_hex("[]")
         );
@@ -859,6 +949,134 @@ last checkpoint: journalSeq 11, transcriptSha256 {}",
         assert!(unknown_section.contains("task-2"), "{briefing}");
         let text = summary(&session).unwrap();
         assert!(text.contains("task.started [task-2]"), "{text}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn checkpoint_carries_recovery_start_facts_from_the_journal() {
+        let session = temp_session("checkpoint-facts");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.resumed", json!({"resume_count": 1}));
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-1", "label": "make test"}),
+        );
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-1", "task_id": 1, "kind": "shell", "at": 1}),
+        );
+        journal.append(
+            "task.wait",
+            json!({"call_id": "wait-1", "task_id": 1, "timeout_s": 1, "waited_ms": 5, "state": "running"}),
+        );
+        journal.append(
+            "task.finished",
+            json!({"task_id": 1, "status": "succeeded"}),
+        );
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-2", "task_id": 2, "kind": "shell", "at": 2}),
+        );
+        journal.append(
+            "task.wait",
+            json!({"call_id": "wait-2", "task_id": 2, "timeout_s": 1, "waited_ms": 5, "state": "running"}),
+        );
+        let long_label = "x".repeat(250);
+        journal.append(
+            "command.started",
+            json!({"call_id": "cmd-long", "label": long_label}),
+        );
+        journal.append(
+            "task.started",
+            json!({"call_id": "task-3", "task_id": 3, "kind": "shell", "at": 3}),
+        );
+
+        write_checkpoint_with(&session, "x", json!({"turns": 3})).unwrap();
+        let checkpoint = read_checkpoint(&session).unwrap();
+        assert_eq!(checkpoint["resumeCount"], json!(1));
+        assert_eq!(
+            checkpoint["pendingCalls"],
+            json!([
+                {"kind": "command.started", "call_id": "cmd-1", "label": "make test"},
+                {"kind": "task.started", "call_id": "task-2", "task_id": 2},
+                {"kind": "command.started", "call_id": "cmd-long", "label": "x".repeat(200)},
+                {"kind": "task.started", "call_id": "task-3", "task_id": 3},
+            ])
+        );
+        // Task 1 was waited on while running, then finished: it is neither pending nor waiting.
+        // Task 2 was waited on while running and never finished; task 3 was never waited on.
+        assert_eq!(checkpoint["waitingTasks"], json!([2]));
+        assert_eq!(checkpoint["turns"], json!(3));
+        assert_eq!(checkpoint["journalSeq"], json!(9));
+
+        // `write_checkpoint` (no extra) records the same facts.
+        write_checkpoint(&session, "x").unwrap();
+        let checkpoint = read_checkpoint(&session).unwrap();
+        assert_eq!(checkpoint["resumeCount"], json!(1));
+        assert_eq!(checkpoint["pendingCalls"].as_array().map(Vec::len), Some(4));
+        assert_eq!(checkpoint["waitingTasks"], json!([2]));
+
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        let expected_briefing_line = format!(
+            "Latest checkpoint: journalSeq 9, transcriptSha256 {} (when written: 4 pending call(s), 1 waiting task(s))",
+            sha256_hex("[]")
+        );
+        assert!(briefing.contains(&expected_briefing_line), "{briefing}");
+        assert!(!briefing.contains("should"), "{briefing}");
+
+        let text = summary(&session).unwrap();
+        let expected_summary_line = format!(
+            "last checkpoint: journalSeq 9, transcriptSha256 {}, pendingCalls 4, waitingTasks 1",
+            sha256_hex("[]")
+        );
+        assert!(text.contains(&expected_summary_line), "{text}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn an_old_checkpoint_without_recovery_facts_renders_without_them() {
+        let session = temp_session("old-checkpoint");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        let sha = sha256_hex("[]");
+        // A checkpoint committed before the recovery-start keys existed.
+        let dir = session.join("checkpoints");
+        fs::create_dir_all(&dir).unwrap();
+        let old = json!({
+            "journalSeq": 1,
+            "transcriptSha256": sha,
+            "transcriptBytes": 2,
+            "task": "x",
+            "writtenAt": 1,
+        });
+        fs::write(
+            dir.join("latest.json"),
+            serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains(&format!(
+                "Latest checkpoint: journalSeq 1, transcriptSha256 {sha}\n"
+            )),
+            "{briefing}"
+        );
+        assert!(!briefing.contains("when written"), "{briefing}");
+
+        let text = summary(&session).unwrap();
+        assert!(
+            text.ends_with(&format!(
+                "last checkpoint: journalSeq 1, transcriptSha256 {sha}"
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("pendingCalls"), "{text}");
+        assert!(!text.contains("waitingTasks"), "{text}");
         let _ = fs::remove_dir_all(&session);
     }
 

@@ -155,6 +155,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   `interrupt`, `execute-many`, background commands with a log cursor), and deletes the sandbox
   on session end; a configured but unreachable provider fails the run instead of silently
   falling back. What is still missing or unproven:
+  - **A stop can miss a foreground command before it is registered.** The client registers a
+    foreground execution id only after it parses the command's `init` event; a
+    `cancel_session` that lands between sending `POST /command` and that moment finds nothing
+    in flight and interrupts nothing (it still returns 0 and the command runs to its timeout).
+    Any stop after the command has produced output is covered. The unit test waits for the
+    client-side registration before cancelling.
   - **No real server has run.** Conformance is against an in-test mock; gates G1 (single host:
     create/exec/files/volumes/network) and G3 (K3s + agent-sandbox + gVisor/Kata + PVC) are
     open. A deployment must pin the server/execd image versions, set `OPENSANDBOX_*`, and run
