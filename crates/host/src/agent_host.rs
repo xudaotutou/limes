@@ -5396,25 +5396,60 @@ mod tests {
     }
 
     /// Poll `path` until it exists and holds a parseable pid.
-    async fn wait_for_pid(path: &Path, timeout: Duration) -> Option<i32> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Ok(text) = fs::read_to_string(path) {
-                if let Ok(pid) = text.trim().parse::<i32>() {
-                    return Some(pid);
+    /// Host pids with their cwd in `dir` that are still alive (not zombies).
+    ///
+    /// The command may run in its own user/PID namespace (`shell_prefix`'s `unshare -U -p`),
+    /// so a pid the command itself reports (`$$`, `$!`) is namespace-local and cannot be
+    /// checked against the host's `/proc`. The workdir is shared, so the processes that
+    /// belong to this test are the ones whose cwd is `dir` on the host.
+    fn live_pids_in_dir(dir: &Path) -> Vec<i32> {
+        let want = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let mut out = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<i32>().ok())
+                else {
+                    continue;
+                };
+                let Ok(cwd) = fs::read_link(entry.path().join("cwd")) else {
+                    continue;
+                };
+                if cwd != want {
+                    continue;
+                }
+                let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.trim_start().chars().next())
+                    .unwrap_or('?');
+                if state != 'Z' {
+                    out.push(pid);
                 }
             }
+        }
+        out
+    }
+
+    async fn wait_for_live_pid_in_dir(dir: &Path, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if !live_pids_in_dir(dir).is_empty() {
+                return true;
+            }
             if Instant::now() >= deadline {
-                return None;
+                return false;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
-    async fn process_gone(pid: i32, timeout: Duration) -> bool {
+    async fn wait_until_no_live_pid_in_dir(dir: &Path, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         loop {
-            if !Path::new(&format!("/proc/{pid}")).exists() {
+            if live_pids_in_dir(dir).is_empty() {
                 return true;
             }
             if Instant::now() >= deadline {
@@ -5719,15 +5754,16 @@ mod tests {
         let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
         let mut stream = sandbox
             .execute_stream(
-                "echo $$ > child.pid; echo partial; sleep 30".to_string(),
+                "echo partial; sleep 30".to_string(),
                 30,
                 None,
             )
             .await
             .expect("the stream starts");
-        let pid = wait_for_pid(&dir.join("child.pid"), Duration::from_secs(5))
-            .await
-            .expect("the child published its pid");
+        assert!(
+            wait_for_live_pid_in_dir(&dir, Duration::from_secs(5)).await,
+            "the command is running in the workdir"
+        );
         let mut seen = String::new();
         while !seen.contains("partial") {
             let message = tokio::time::timeout(Duration::from_secs(5), stream.recv())
@@ -5774,8 +5810,9 @@ mod tests {
             finished.output
         );
         assert!(
-            process_gone(pid, Duration::from_secs(5)).await,
-            "the dropped stream must kill the command's process group (pid {pid})"
+            wait_until_no_live_pid_in_dir(&dir, Duration::from_secs(5)).await,
+            "the dropped stream must kill the command's process group (live: {:?})",
+            live_pids_in_dir(&dir)
         );
         let _ = fs::remove_dir_all(dir);
     }
@@ -5875,7 +5912,7 @@ mod tests {
     async fn stream_pump_records_reader_drop_and_kills_the_group() {
         let (dir, session) = sandbox_dirs("pump-drop");
         let sandbox = crate::sandbox::LocalSandbox::new(&dir, &session);
-        let shell = "echo $$ > child.pid; echo partial; sleep 30".to_string();
+        let shell = "echo partial; sleep 30".to_string();
         let exec_log = std::sync::Arc::new(crate::exec_log::ExecLog::for_session(&session));
         let journal = std::sync::Arc::new(crate::journal::Journal::for_session(&session));
         let live = LiveLogGuard::start(live_log_path(&session), &shell);
@@ -5905,9 +5942,10 @@ mod tests {
             cancel: cancel_tx,
             done: false,
         };
-        let pid = wait_for_pid(&dir.join("child.pid"), Duration::from_secs(5))
-            .await
-            .expect("the child published its pid");
+        assert!(
+            wait_for_live_pid_in_dir(&dir, Duration::from_secs(5)).await,
+            "the command is running in the workdir"
+        );
         wait_for_contents(&live_log_path(&session), "partial", Duration::from_secs(5))
             .await
             .expect("the pump saw the first chunk before the reader dropped");
@@ -5917,8 +5955,9 @@ mod tests {
             .expect("the pump ends after the reader dropped")
             .expect("pump join");
         assert!(
-            process_gone(pid, Duration::from_secs(5)).await,
-            "the dropped reader must kill the command's process group (pid {pid})"
+            wait_until_no_live_pid_in_dir(&dir, Duration::from_secs(5)).await,
+            "the dropped reader must kill the command's process group (live: {:?})",
+            live_pids_in_dir(&dir)
         );
         assert!(!live_log_path(&session).exists());
 
