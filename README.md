@@ -354,8 +354,9 @@ A short list; each line names the document that argues it.
   only; gates open) and bubblewrap is the lightweight local form ([ADR 0009](docs/adr/0009-execution-sandbox-split.md)).
   The consumer path keeps the Kiri/Docker container pair without K3s, narrows the shell with
   `bwrap` inside the agent container, and runs Wasm in a separate `wasmtime` runtime
-  ([design](docs/wasm-provider.md)). Wasm workloads alongside OCI are **planned, not
-  implemented**.
+  container (own network namespace; a standalone host process only as the no-container
+  fallback) ([design](docs/wasm-provider.md)). Wasm workloads alongside OCI are **planned,
+  not implemented**.
 
 **Driving a session**
 

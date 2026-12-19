@@ -82,7 +82,8 @@ the rule: `schemas/tool-manifest.v1.json` is the cross-language truth, `limes-fo
 (`forge/`), and `limes-toolhost` stays Rust while it is the verifier. The Wasm runtime family
 is `wasmtime`, in two instantiations that must stay apart: embedded in the host for the agent
 loop (five imports, async component model — not a sandbox) and separate for tools/Wasm
-workloads (WASI-only, own engine/linker). Wasm is not a kernel boundary; see
+workloads (WASI-only, own engine/linker; on the consumer path its own Kiri/Docker container,
+not inside the agent container). Wasm is not a kernel boundary; see
 [docs/wasm-provider.md](docs/wasm-provider.md).
 
 ## Build and test

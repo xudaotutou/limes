@@ -443,8 +443,16 @@ toolchain). It has two instantiations that stay apart:
   cross-process contract and buys nothing;
 - **tools and Wasm workloads**: a separate runtime instance (`limes-toolhost` + `moonrun`
   today; P2 `WasmSandbox` on the wasmtime CLI/library) with its own `Engine`/`Store`/
-  `Linker`, WASI-only, never the agent's linker; a host process locally, a sidecar/Pod in
-  the cloud, and optionally wrapped in a container/Pod when a module is untrusted.
+  `Linker`, WASI-only, never the agent's linker. On the consumer path it runs in **its own
+  container** managed by Kiri/Docker/Podman — its own network namespace (the gateway's
+  loopback and the session directory are unreachable) plus the runtime's networks/DNS/ports
+  — and the same image is a sidecar/Pod in the cloud. A standalone host wasmtime process is
+  the fallback for a native/CLI deployment without a container runtime (trusted modules
+  only). It is not nested inside the agent container: that would share the agent's network
+  namespace and container. Kiri's shipped Wasm support is its plugin sandbox so far, not a
+  general workload runtime; the artifact is kept portable for when it is. Single-host
+  Kiri/Docker networks are NAT, not an egress firewall — that is the cloud's
+  NetworkPolicy/CNI or a proxy on one host.
 
 WIT does not change: the loop keeps `limes:agent@0.2.0` with five imports; tools stay
 MCP/toolhost artifacts (no import); Wasm workloads need no sixth import (`work` is the

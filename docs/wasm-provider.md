@@ -58,13 +58,38 @@ The runtime has **two instantiations that must stay apart**:
 **Placement for consumer deployments.** The container architecture does not change:
 Kiri/Docker/Podman still run the agent+gateway container pair, and consumer simply drops
 K3s. Shell commands stay inside the agent container, narrowed per command by `bwrap`
-(`LIMES_LOCAL_SANDBOX=auto|bwrap`: a mount/PID view, not a boundary). The Wasm runtime is
-**separate and outside the agent container** — a host process locally, a sidecar/Pod in the
-cloud (P3's RuntimeClass is an optional shell later). Kiri is an OCI container runtime and
-does not execute Wasm; "Wasm on Kiri" would only mean wrapping the runtime in a container
-(P1), which is an optional outer shell, not the execution model. `.wasm` + manifest + WASI
-policy are runtime-agnostic, so the same artifact moves from a local process to a cloud
-sidecar/Pod; that is the cloud-portability path.
+(`LIMES_LOCAL_SANDBOX=auto|bwrap`: a mount/PID view, not a boundary).
+
+The Wasm runtime is **separate from the agent container** and, for the consumer path, runs
+in **its own container managed by the same runtime** (Kiri/Docker/Podman): a small
+`limes-toolhost`/`WasmSandbox` service image carrying the wasmtime runtime, the WASI-only
+linker, digest check, preopens, fuel/epoch and the module cache, on the session network.
+That gives it its own network namespace — it cannot reach the gateway's loopback or the
+session directory — and it inherits the runtime's networking (Kiri's networks, DNS, ports
+and local domains; Compose networks; the cloud's Pod network) and container
+lifecycle/resources. It also makes the consumer path work on Windows and macOS through
+Kiri's Linux VM without a native host wasmtime build, and the same image becomes a
+sidecar/Pod in the cloud. A **standalone host wasmtime process** is the fallback for a
+native/CLI deployment with no container runtime: same artifact and policy, but the host's
+network and no container boundary, so it is for trusted modules; an untrusted module still
+needs a process/container.
+
+Do **not** put the Wasm runtime inside the agent container. It would share the agent's
+network namespace (the gateway on loopback stays reachable), the container that holds
+`limes` and the session state, and the same runtime, and it would give up the network
+separation the separate container buys. Wasm-in-OCI (P1) is an option for a *separate*
+sandbox image, not for nesting the runtime into the agent.
+
+**Kiri today.** Kiri's shipped Wasm integration is its **plugin** system (`kiri-plugin.toml`
+runs a `plugin.wasm` in a Wasmtime sandbox) and its published direction on Wasm components;
+public Kiri releases do not yet expose a general Wasm-workload runtime. The plan therefore
+does not depend on a Kiri Wasm API: the runtime is a portable OCI image/process, and when
+Kiri ships a Wasm workload runtime the same artifact can move under it by swapping the
+shell. Single-host Kiri/Docker networks are ordinary NAT, not a firewall: "Kiri's network
+management" here means the network namespace, DNS, ports and local domains, not an egress
+ACL — egress policy is the cloud's NetworkPolicy/CNI (or a firewall/proxy on one host).
+`.wasm` + manifest + WASI policy are runtime-agnostic, so the same artifact moves from the
+local container to a cloud sidecar/Pod; that is the cloud-portability path.
 
 **Security posture.** Wasm is a language/runtime boundary, not a kernel boundary, and the
 most mature runtime is not infallible: wasmtime disclosed critical sandbox escapes in 2026

@@ -173,8 +173,9 @@ lifecycle and process supervision are a product's job, not this runtime's. `LIME
 path is mock-tested only: gates G1–G3 in ADR 0009 are open, so no Tier claim outruns them.
 The **consumer path** (2026-12-19) keeps the container pair on Kiri/Docker/Podman without
 K3s, narrows the shell with `bwrap` inside the agent container, and runs Wasm in a separate
-`wasmtime` runtime — not inside Kiri, and not the agent's embedded engine; see
-[Wasm workloads](wasm-provider.md).
+`wasmtime` runtime container on the same network — its own container and network namespace,
+not inside the agent container and not the agent's embedded engine; a standalone host
+process is the no-container fallback; see [Wasm workloads](wasm-provider.md).
 
 ## What is next
 
@@ -221,8 +222,9 @@ runtime-side features follow them.
    additive; the agent loop's five-import contract does not change. Design and gates are in
    [Wasm workloads](wasm-provider.md); **nothing is implemented yet**. The runtime is
    `wasmtime` (two instantiations: embedded for the loop, separate for tools/workloads); the
-   consumer route is Kiri/Docker + `bwrap` + that separate runtime, with cloud portability
-   through the same artifact/manifest. The pinned wasmtime (48; upstream 50+) is a standing
+   consumer route is the Kiri/Docker container pair + `bwrap` + that separate runtime in its
+   own container (standalone host process only as the no-container fallback), with cloud
+   portability through the same artifact/manifest. The pinned wasmtime (48; upstream 50+) is a standing
    upgrade/security task — a bump needs component rebuilds and the full gates.
 8. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
