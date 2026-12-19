@@ -290,7 +290,10 @@ outside it: the console's loopback smoke and black-box contract harness
 (`just moon-console-smoke`, `just moon-console-golden` / `console/tests/run.sh`), which CI
 and release run as separate steps, and the browser wire test (`just ui-test`), which needs
 node/jsdom, so CI runs `just ui-check` and `just ui` then `just ui-test`; the MoonBit UI tests
-run in `just moon-test`.
+run in `just moon-test`. CI also runs the Node launcher suite
+(`node --test tools/limes-launcher/test/*.test.mjs`) and builds both console images
+(`just PODMAN=docker console-images`), asserting the Kiri-slim image has no `kubectl`, the
+full image keeps it, and both images' console answers `--help` on Alpine.
 
 The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.

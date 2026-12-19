@@ -570,6 +570,11 @@ console-image: console-musl ui
 console-image-kiri: console-musl ui
     {{PODMAN}} build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
 
+# Both console images from one static console build (CI runs this; full = K8s, kiri = local)
+console-images: console-musl ui
+    {{PODMAN}} build -t limes-console:dev -f deploy/container/Containerfile.console .
+    {{PODMAN}} build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
+
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
 # `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the
 # uid and the hardening. Manual only -- not in `all`, `check` or the release path, because a

@@ -55,7 +55,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, the C-compiler wrappers `mooncc` (static, console only), `mooncc-host` (gateway dynamic glibc) and `mooncc-musl` (gateway dynamic musl), and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (both native gateway artifacts: host glibc and musl), `build/ui/` (the console's static UI bundle) and `build/console/limes-console` (the MoonBit console binary). |
-| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts, runs `just check` and the UI wire test; `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR. |
+| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts and both console images (the Kiri-slim one is checked for no kubectl), runs `just check`, the UI wire test and the Node launcher suite; `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR. |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -123,7 +123,7 @@ the container entrypoint are the only places that invoke a script directly.
 | `just gateway-tls-test`, `gateway-test` | the offline HTTPS loopback smoke for the host gateway (`gateway/tests/tls_smoke.sh`); also run by `just check` | gateway binary, python3, openssl, curl |
 | `just host-musl`, `mcp-musl`, `audit-musl` | static Linux binaries for the runtime image | rustup musl target + musl-gcc |
 | `just image` / `just image-toolbox` | the Alpine image / the shipped image + jj; `just run-hardened` runs it | podman, all musl builds (including `gateway-musl`), network for the base image |
-| `just console-image` / `just console-image-kiri` | the console image: static MoonBit console + `build/ui` + curl; the full `limes-console:dev` adds kubectl (K8s/K3s), the Kiri-slim `limes-console-kiri:dev` does not (local Kiri/Docker) | podman, `just moon-console-musl`, `just ui` |
+| `just console-image` / `just console-image-kiri` / `just console-images` | the console image: static MoonBit console + `build/ui` + curl; the full `limes-console:dev` adds kubectl (K8s/K3s), the Kiri-slim `limes-console-kiri:dev` does not (local Kiri/Docker); `console-images` builds both from one static console build (CI does this) | podman (or `PODMAN=docker`), `just moon-console-musl`, `just ui` |
 | `just host-agent "..." [session] [workdir]` | one real session | a host build; optionally a real key |
 | `just smoke-model` | one task against a real endpoint; skips without a key | `LIMES_API_KEY` + `LIMES_MODEL` |
 

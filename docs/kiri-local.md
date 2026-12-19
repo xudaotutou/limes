@@ -278,6 +278,10 @@ Offline tests (no Kiri, key or container needed):
 node --test tools/limes-launcher/test
 ```
 
+CI runs that suite, builds both console images (`just console-images` with `PODMAN=docker`)
+and asserts the Kiri-slim image carries the console, UI and curl but no `kubectl`, while the
+full image keeps `kubectl`, and that the console runs on Alpine (`--help`).
+
 They cover argument parsing and environment fallbacks, the Windows/WSL/daemon path
 mapping and refusals, the create payload, labels and restart policy, log demuxing/redaction, the curl and
 python3 transports, the health probe (a real loopback HTTP server), and `up`/`down`/
