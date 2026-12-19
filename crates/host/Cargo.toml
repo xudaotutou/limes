@@ -29,4 +29,4 @@ limes-session = { path = "../session" }
 
 # component-model-async is what makes `async func` imports servable and lets one host
 # drive several sessions without a process each.
-wasmtime = { version = "48", features = ["component-model-async"] }
+wasmtime = { version = "51", features = ["component-model-async"] }

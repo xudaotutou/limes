@@ -159,9 +159,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   and the phased gates are in [Wasm workloads](wasm-provider.md); no Wasm provider code exists.
   Wasm is a language/runtime boundary, not a kernel boundary: wasmtime (the chosen runtime;
   embedded for the loop, separate for tools/workloads) disclosed critical sandbox escapes in
-  2026 (CVE-2026-115889 / CVE-2026-115893), the tree pins 48 against an upstream 50+, and a
-  module that is not trusted still needs a separate process/container. On the consumer path
-  the planned Wasm runtime runs in its own Kiri/Docker container (own network namespace,
+  2026 (CVE-2026-115889 / CVE-2026-115893). The tree pinned 48.0.11 until 2026-12-20; it now
+  pins 51.0.2, which carries the 2026 GHSA fixes released in 51.0.1 and 51.0.2 (48.0.12 had
+  backported the last three and was skipped). Upstream 52 is at release-candidate, so the
+  standing upgrade/security task remains — a bump still means component rebuilds and the full
+  gates — and a module that is not trusted still needs a separate process/container. On the
+  consumer path the planned Wasm runtime runs in its own Kiri/Docker container (own network namespace,
   Kiri's networks/DNS/ports), but single-host container networks are NAT, not an egress
   firewall; egress policy is the cloud's NetworkPolicy/CNI or a proxy/firewall on one host.
   Kiri's shipped Wasm support is its plugin sandbox so far, not a general workload runtime.

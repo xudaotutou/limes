@@ -37,7 +37,7 @@ deliberate boundary, not a gap.
 
 | component | today | MoonBit candidate(s) | verdict |
 |---|---|---|---|
-| `crates/host` (wasmtime 48 + OS layer) | Rust, 18k lines | `mizchi/wasmtime` (Wasmtime C API bindings, v0.1.7, 159 dl), `Milky2018/wasmoon` (full runtime, 34★, active) | **do not** — see below; `wasmoon` is the one to watch |
+| `crates/host` (wasmtime 51 + OS layer) | Rust, 18k lines | `mizchi/wasmtime` (Wasmtime C API bindings, v0.1.7, 159 dl), `Milky2018/wasmoon` (full runtime, 34★, active) | **do not** — see below; `wasmoon` is the one to watch |
 | `crates/audit` | Rust, 2.6k lines | `moonbitstack/mooncrypt`, `cc06b/mooncry`, `moonbitlang/x/crypto` | **do not** — ADR 0022 exception (b): a second implementation in another language is the feature |
 | `crates/session` | Rust reader + MoonBit twin | — | **do not** — ADR 0023: two display readers, one shared corpus + golden gate |
 | `crates/mcp` (sandbox MCP client, 1.2k lines) | Rust, static, `ureq` + `serde_json` | stdlib `moonbitlang/core/async/http`, `moonbitstack/moonfetch` (6.6k dl), `gaato/mttp` (1.8k dl); CLI `mizchi/admiral` (18.6k dl) / `Yoorkin/ArgParser` (108k dl) | **if touched** — a generic HTTP client, not an MCP SDK (see below); ADR 0022 exception (c) |
@@ -51,7 +51,7 @@ deliberate boundary, not a gap.
 
 ### Why the host and the audit stay Rust
 
-- **`crates/host`** is the capability provider: wasmtime 48 with `component-model-async` plus
+- **`crates/host`** is the capability provider: wasmtime 51 with `component-model-async` plus
   process groups, signals, `flock`, the subreaper sweep, user+PID namespaces and atomic rename
   (ADR 0002, 0004). `mizchi/wasmtime` is a minimal C-API bridge (`version()` and engine
   lifecycle, 0.1.7) — no component model, no async. `Milky2018/wasmoon` is much further along:

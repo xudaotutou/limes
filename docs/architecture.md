@@ -10,7 +10,7 @@
         ├── agent container ────────────────────────────────────────────────────────
         │     │   image: limes:dev (shipped) or limes:toolbox (jj, ADR 0007)
         │     ├── limes (Rust, static musl, 13.0 MB)          ← boundary 2: system host
-        │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
+        │     │     embeds wasmtime 51; supplies capabilities, makes no decisions
         │     │     one root session per process; a session tree lives in it
         │     │     several tasks are several deployments (agent + optional sandbox)
         │     │     holds: processes, disk, sockets, budget — and no credential
@@ -599,8 +599,10 @@ artifact metadata on each MCP server entry and serves it read-only, secret-free,
 ## What the toolchain actually allows
 
 Each of these was measured, not assumed (wasmtime 48.0.11, MoonBit 0.1.20261126,
-wit-bindgen 0.64.0, wasm-tools 1.264.0). Full reasoning in
-[ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-host.md).
+wit-bindgen 0.64.0, wasm-tools 1.264.0); the answers were re-checked on wasmtime 51.0.2
+(2026-12-20) with no WIT or guest-ABI change (see [ADR 0009](adr/0009-execution-sandbox-split.md)).
+Full reasoning in [ADR 0001](adr/0001-kernel-boundary.md) and
+[ADR 0002](adr/0002-rust-host.md).
 
 | Question | Answer |
 |---|---|

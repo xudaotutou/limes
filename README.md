@@ -111,7 +111,7 @@ covered — is [Local-first console](docs/local-first.md). The full rationale is
         ├── agent container ──────────────────────────────────────────────────────────
         │     │   image: limes:dev, or limes:toolbox for a session that needs jj
         │     ├── limes  (Rust, static musl, 13.0 MB)                 ← boundary 2: system host
-        │     │     embeds wasmtime 48; supplies capabilities, makes no decisions
+        │     │     embeds wasmtime 51; supplies capabilities, makes no decisions
         │     │     one root session per process; a session tree lives in it
         │     │     several tasks are several containers
         │     │     each command runs in its own user+PID namespace (ADR 0004)

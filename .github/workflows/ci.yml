@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  WASMTIME_VERSION: 48.0.11
+  WASMTIME_VERSION: 51.0.2
   WASM_TOOLS_VERSION: 1.264.0
   WIT_BINDGEN_VERSION: 0.64.0
   # Installer version argument is the moonc release (with its commit hash), not the

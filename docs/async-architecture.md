@@ -4,6 +4,8 @@ Async does not make a single agent turn faster. It changes two things the synchr
 design structurally cannot do: **the guest can keep several operations in flight**, and
 **one host can drive many sessions without a process each**. Both were measured on this
 machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see the ABI notes below.
+The gates and ABI notes were re-validated on wasmtime 51.0.2 (2026-12-20) with no WIT or
+guest-ABI change; the numbers below remain the 48.0.11 measurements.
 
 ## What was measured
 
@@ -126,6 +128,12 @@ It can, with one constraint and one happy surprise.
 `runtime/component/concurrent.rs`), so calling it from inside a parent's event loop panics with
 `Recursive StoreContextMut::run_concurrent calls not supported` — regardless of it being a
 different store. The workaround is to drive the child from **another thread**.
+
+> **Update (2026-12-20, wasmtime 51.0.2):** the recursion guard is now per-store
+> (`event_loop_running`, checked by `StoreOpaque::check_event_loop_not_running`) and returns an
+> error instead of panicking; it still refuses recursion, and the worker-thread driver below
+> stays the design (the host calls `run_concurrent` only outside guest entry). 51.0.2 also
+> fixes GHSA-gcf4-4grr-pjg8 (nested Wasm entry on an async fiber aborts the host).
 
 **Surprise: one thread is enough for all of them.** Because the guard is set and reset
 around each poll, a single-threaded executor can multiplex many children's

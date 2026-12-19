@@ -465,3 +465,40 @@ is pinned and tracked, untrusted modules still get a separate process/container,
 container/bwrap layers remain defense in depth. The runtime choice, placement, security
 posture and revisit triggers (wasmtime 48 → 50+; Windows-native consumer; a second runtime
 only for a concrete constraint) are in [Wasm workloads](../wasm-provider.md).
+
+## Update (2026-12-20): wasmtime 48.0.11 → 51.0.2
+
+The runtime moved from wasmtime 48.0.11 to **51.0.2**. 51.0.2 (released 2026-12-17) was the
+latest stable, with 52.0.0 still a release candidate, and its MSRV 1.97 is below the toolchain's
+1.100.1. It carries the late-2026 fixes: 51.0.1 fixed GHSA-6gh3-x826-qmwh (component
+self-instantiation panic), GHSA-wpp4-fx5c-2pjv, GHSA-grwg-pjfq-cww7, GHSA-5465-gf7f-ghgp,
+GHSA-ww46-ggg6-p7m4, GHSA-m52w-cccm-qw7c and GHSA-pv4f-cfmc-gph7 (Cranelift/GC/fuel/async-fiber
+issues); 51.0.2 fixed GHSA-2fwf-9c8x-wc25 (GC heap corruption), GHSA-pjcp-54pf-p75p (Winch stack
+pointer) and GHSA-gcf4-4grr-pjg8 (nested Wasm entry on an async fiber aborts the host). The tree
+was still on 48.0.11 even though 48.0.12 had backported those last three, so this also stops
+carrying an unpatched 48 line.
+
+What stayed: the WIT contract is unchanged — `limes:agent@0.2.0`, exactly five imports, zero
+WASI, and workloads still never use the agent's five-import linker. The guest bindings
+(`kernel/gen-agent*`) and `scripts/gen-abi-shim.sh` did not change; `wit-bindgen 0.64.0` and
+`wasm-tools 1.264.0` remain the pinned toolchain.
+
+What changed: wasmtime 50 moved component-model-async to the latest spec (the `cancellable`
+immediate left the intrinsics, `subtask.cancel` semantics were refined, `task.cancel` traps
+before the cancel event, concurrent work yields periodically) and `Accessor::spawn` now takes an
+async closure. The host source compiled unchanged on 51; the components were rebuilt against
+the pinned toolchain.
+
+Revalidation on 51.0.2 (2026-12-20): the full offline gates (`just check`, including the shell,
+Rust and MoonBit suites), `just host-test` (including the `concurrency` and
+`provider_conformance` tests), the scripted async smokes beyond the suites (work execute plus
+background spawn/wait/cancel, a sub-agent with `--resume`, and the `local`/`bwrap` sandbox forms
+where the environment allows), and an independent ABI/imports check (world `limes:agent@0.2.0`,
+five imports, no WASI, the guest's async intrinsic inventory and bindings reproduction) all
+passed. The rebuilt components are byte-identical to the pre-upgrade snapshot; no WIT,
+guest-binding or ABI-shim change was needed.
+
+Next trigger: wasmtime 52 stable or the next advisory. A bump is not a version bump alone — it
+still means rebuilding every component and harness, re-running the full gates, the async smokes
+and the ABI check. The 2026-12-19 revisit trigger (`wasmtime 48 → 50+`) is therefore satisfied;
+the Windows-native consumer and second-runtime triggers are unchanged.

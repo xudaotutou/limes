@@ -21,7 +21,7 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 
 | layer | state |
 |---|---|
-| agent loop as Wasm | shipped: MoonBit component, WIT 0.2.0, wasmtime 48, WASI preview2 |
+| agent loop as Wasm | shipped: MoonBit component, WIT 0.2.0, wasmtime 51, WASI preview2 |
 | provider SPI / OCI | shipped: local + OpenSandbox + mock; lifecycle, execd, volumes, network policy |
 | Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent** |
 | Wasm workload | **absent**: no artifact model, `run_module`, WASI policy, fuel/epoch, module cache |
@@ -41,7 +41,7 @@ wasmtime build) demands it.
 
 The runtime has **two instantiations that must stay apart**:
 
-1. **The agent loop — embedded in the Rust host.** `crates/host` embeds wasmtime 48 and
+1. **The agent loop — embedded in the Rust host.** `crates/host` embeds wasmtime 51 and
    instantiates the MoonBit component with the five typed imports; the imports are in-process
    host capabilities with an async component model. This is the host's engine, **not** a
    sandbox runtime: externalizing it would turn `work`/`control`/`memory`/`llm`/`state` into
@@ -100,10 +100,12 @@ describe a Wasm workload as kernel-isolated.
 
 **Revisit triggers.**
 
-- **wasmtime upgrade.** The tree pins 48; upstream is at 50+ and WASI 0.3 has been stable
-  since 43. An upgrade means rebuilding every component and harness against the new runtime,
-  re-running `just check`, the harness conformance and `tests/local_sandbox_tests.sh`, and
-  re-checking WIT/ABI behaviour — not a version bump alone. It is the standing security task
+- **wasmtime upgrade.** The tree pins 51.0.2 (2026-12-20;
+  [ADR 0009](adr/0009-execution-sandbox-split.md)); upstream is at 51 stable, with 52 at
+  release-candidate, and WASI 0.3 has been stable since 43. The next bump triggers on 52 stable
+  or the next advisory. An upgrade means rebuilding every component and harness against the new
+  runtime, re-running `just check`, the harness conformance and `tests/local_sandbox_tests.sh`,
+  and re-checking WIT/ABI behaviour — not a version bump alone. It is the standing security task
   for this layer; track advisories.
 - **Windows-native consumer.** The separate runtime needs a Windows build (wasmtime has
   one; `moonrun`/the host's Windows path is untested) or a Kiri container wrapper before a
