@@ -17,6 +17,27 @@ ok()  { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected [$2] got [$3]"; fi; }
 
+# State of any live process whose cwd is this command's work directory, or GONE.
+#
+# A command may run in its own user+PID namespace (`shell_prefix`, i.e. `unshare -U -p`):
+# `$!` inside the command is then namespace-local, so reading host `/proc/$!` names an
+# unrelated process — a kernel thread shows state I, and under hidepid nothing is readable
+# at all. The grandchild inherits the command's cwd, which is the per-test work directory,
+# so find it there instead of trusting the recorded pid.
+grandchild_state() { # workdir
+  want=$(cd "$1" 2>/dev/null && pwd -P) || { echo GONE; return; }
+  found=""
+  for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/cwd" 2>/dev/null || true)" = "$want" ] || continue
+    st=$(awk -F') ' '{print substr($2,1,1)}' "$p/stat" 2>/dev/null || echo GONE)
+    case $st in
+      Z) ;;
+      *) found="$st" ;;
+    esac
+  done
+  echo "${found:-GONE}"
+}
+
 [ -x "$LIMES_BIN" ] || { echo "limes missing: $LIMES_BIN (run just host)" >&2; exit 1; }
 [ -f "$AGENT" ] || { echo "agent component missing: $AGENT (run just kernel)" >&2; exit 1; }
 
@@ -560,10 +581,10 @@ gc=$(cat "$workkill/gc.pid" 2>/dev/null || echo "")
 if [ -z "$gc" ]; then
   bad "the command never recorded its grandchild"
 else
-  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  state=$(grandchild_state "$workkill")
   case $state in
     GONE|Z) ok "the whole process group was killed (grandchild $state)" ;;
-    *) bad "the grandchild survived the deadline (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+    *) bad "the grandchild survived the deadline (state $state)"; pkill -9 -f 'sleep 300' 2>/dev/null || true ;;
   esac
 fi
 if [ "$kill_ms" -lt 6000 ]; then
@@ -620,10 +641,10 @@ gc=$(cat "$workcancel/gc.pid" 2>/dev/null || echo "")
 if [ -z "$gc" ]; then
   bad "the background command never recorded its grandchild"
 else
-  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  state=$(grandchild_state "$workcancel")
   case $state in
     GONE|Z) ok "cancel killed the job's process group (grandchild $state)" ;;
-    *) bad "cancel left the grandchild running (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+    *) bad "cancel left the grandchild running (state $state)"; pkill -9 -f 'sleep 300' 2>/dev/null || true ;;
   esac
 fi
 
@@ -852,10 +873,10 @@ gc=$(cat "$workint/gc.pid" 2>/dev/null || echo "")
 if [ -z "$gc" ]; then
   bad "the interrupted command never recorded its grandchild"
 else
-  state=$(awk -F') ' '{print substr($2,1,1)}' "/proc/$gc/stat" 2>/dev/null || echo GONE)
+  state=$(grandchild_state "$workint")
   case $state in
     GONE|Z) ok "an interrupt stops the in-flight command's group (grandchild $state)" ;;
-    *) bad "an interrupt left the in-flight command's grandchild running (state $state)"; kill -9 "$gc" 2>/dev/null || true ;;
+    *) bad "an interrupt left the in-flight command's grandchild running (state $state)"; pkill -9 -f 'sleep 300' 2>/dev/null || true ;;
   esac
 fi
 
