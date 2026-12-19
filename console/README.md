@@ -13,12 +13,12 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 
 Feature-complete: the API, the local-first `setup`/`start` CLI and the golden black-box
 contract are implemented, and `just console*` / the console Containerfiles build this module.
-The 42-case contract runs against a checked-in golden store: 35 transcripts captured from the
-Rust console before it was removed, plus seven recorded from the MoonBit candidate —
+The 43-case contract runs against a checked-in golden store: 35 transcripts captured from the
+Rust console before it was removed, plus eight recorded from the MoonBit candidate —
 `startup/startup_fail_closed` after the single-operator change, the three `local_create*`
 launcher cases after the local usage-ledger/Kiri `--user` change, the two `tools_*` cases
-for the tool-artifact metadata, and `launcher/local_create_idempotent` for `request_id` intake
-deduplication. The manifest records each case's `recordedFrom` provenance and
+for the tool-artifact metadata, `launcher/local_create_idempotent` for the control-plane
+`request_id` intake, and `write/messages_idempotent` for the human-channel `request_id`. The manifest records each case's `recordedFrom` provenance and
 `--record-golden` (explicit case selection) records new or intentionally changed cases from the
 candidate ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)). Nothing here depends on
 that console.
@@ -30,16 +30,17 @@ that console.
 | `console/core/` | config, ids, token authentication, console audit, quota, retention | complete |
 | `console/launcher/` | runtime profiles (Kiri/Docker/Podman), K8s, launch records, labels, probes, image policy, key passing | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
-| `console/tests/` | black-box 42-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
+| `console/tests/` | black-box 43-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
 
-Contract state measured on 2026-12-18: **42/42 golden harness cases pass**
+Contract state measured on 2026-12-19: **43/43 golden harness cases pass**
 (`just moon-console-golden`), with launcher cases carrying runtime-protocol advisory
 differences: the MoonBit launcher performs the new preflight — inspect both names before
 running, image inspect/pull — which is recorded as runtime protocol and is advisory rather
 than a semantic difference; API, filesystem and semantic checks are strict. The golden store
-holds 42 normalised transcripts: 35 captured from the Rust oracle before it was removed and
-seven recorded from the MoonBit candidate (the single-operator and local-audit/Kiri changes,
-the two tool-artifact metadata cases and the `request_id` idempotency case), with
+holds 43 normalised transcripts: 35 captured from the Rust oracle before it was removed and
+eight recorded from the MoonBit candidate (the single-operator and local-audit/Kiri changes,
+the two tool-artifact metadata cases, the control-plane `request_id` case and the
+human-channel `request_id` case), with
 `recordedFrom` provenance per case in the manifest; the suite runs in candidate-only golden
 mode. Package tests: core 48, session 40, launcher 59,
 server 23, src 48; `just moon-test` runs them (with the rest of the workspace), or `just
@@ -57,7 +58,7 @@ just console-test           # run the console packages' tests only
 just moon-console           # build build/console/limes-console (native); alias: just console
 just moon-console-musl      # static Linux binary via scripts/mooncc; alias: just console-musl
 just moon-console-smoke     # loopback smoke: fail-closed, port 0, auth, static, body, SIGTERM
-just moon-console-golden    # 42-case contract harness against console/tests/golden/
+just moon-console-golden    # 43-case contract harness against console/tests/golden/
 just console-image          # runtime image: static MoonBit console + build/ui + kubectl
 ```
 
@@ -130,12 +131,26 @@ command contract is the help text in `console/src/cli.mbt`.
   covers sequential duplicates only: two simultaneous requests are not serialised (the console
   is single-operator), and a reused key intentionally returns the first result
   ([ADR 0025](../docs/adr/0025-durable-facts-from-mainstream-engines.md)).
+- `POST /api/sessions/{id}/messages` accepts an optional opaque `request_id` with the same
+  rule as create (1–128 bytes; refused with 400 when blank, oversized or not a string). The
+  accepted key is recorded in `requests.jsonl` beside the session's resolved human inbox
+  (`human/inbox.jsonl`), one compact `{"request_id":"…"}` line per message; repeating the
+  same key for that session returns `200` with `{"ok": true, "replayed": true}` and appends
+  nothing — no inbox line, no continuation, no audit row — while a first-time response stays
+  `{"ok": true}`. The message is written (the inbox line, or the Kiri continuation task)
+  before the sidecar line: if the sidecar write fails the response is a `500` saying the
+  message was written but the key was not recorded, so a retry may duplicate it
+  (at-least-once). Keys are per session and cover
+  sequential duplicates only: two simultaneous requests are not serialised (single-operator
+  console), and a reused key intentionally returns the first result
+  ([ADR 0025](../docs/adr/0025-durable-facts-from-mainstream-engines.md)).
 - `LIMES_*` variables, defaults and error text; the single shared bearer token
   (`LIMES_CONSOLE_TOKEN`) and operator label (`LIMES_CONSOLE_TOKEN_USER`, default
   `operator`); quotas, retention, audit and launcher variables; removed
   authentication-mode variables are ignored.
-- Session files: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`,
-  `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`/`.lock`;
+- Session files: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl` (with the
+  sibling `requests.jsonl` intake sidecar), `log/tasks/index.jsonl`, `exec.jsonl`,
+  `host.pid`/`.lock`;
   `launches.jsonl`, `console-audit.jsonl`, `usage.jsonl`.
 - Security: the provider key never enters argv, the agent environment or logs; `serve` never
   prints the environment token, while `start` prints its freshly generated token exactly once
@@ -259,7 +274,7 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   and audit directories as described above; a non-root console does not, so the home, session
   state and human mounts must agree with the mapped uid. The AlmaLinux 9 Kiri runs used host
   user 1000; a non-1000 host user and real Docker/Podman remain unverified.
-- **The black-box contract harness runs in golden mode.** 42 cases with fake runtimes compare
+- **The black-box contract harness runs in golden mode.** 43 cases with fake runtimes compare
   the MoonBit binary against `console/tests/golden/`; CI and release run it alongside the
   loopback smoke, but neither is in `just check`. Runtime-protocol differences are advisory
   unless `--strict-runtime-protocol`; Unix-only cases skip on non-POSIX. New or intentionally

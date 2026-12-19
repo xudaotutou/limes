@@ -6,7 +6,7 @@ console/tests/ -- MoonBit console candidate vs the checked-in golden store
 ```
 
 The **golden store** under `golden/` is the contract reference: the normalised transcripts
-of 42 scenarios. 35 were captured from the Rust console before it was removed;
+of 43 scenarios. 35 were captured from the Rust console before it was removed;
 `startup/startup_fail_closed` was regenerated from the MoonBit candidate after the
 multi-user removal, `launcher/local_create`, `launcher/local_create_docker` and
 `launcher/local_create_generated_id` were regenerated from the candidate when the local
@@ -30,7 +30,7 @@ fake container runtimes, and diffs everything a caller can observe:
 One scenario is written once. In the default **golden mode** only the candidate runs, and its
 normalised transcript is diffed against the golden file; when a Rust console binary is
 supplied explicitly (`--oracle-bin`), **parity mode** runs the same scenario on both sides
-and diffs the normalised transcripts. There are **42 cases** across 6 groups.
+and diffs the normalised transcripts. There are **43 cases** across 6 groups.
 
 Everything here is test code: no production package, Rust crate, `moon.work` or
 `justfile` is modified by this harness.
@@ -96,8 +96,8 @@ console/tests/run.sh --golden
 
 # Useful invocations
 python3 -m py_compile console/tests/*.py          # harness self-check
-console/tests/run.sh --list                       # 42 cases
-console/tests/run.sh --oracle-only --oracle-bin /path/to/limes-console   # 42/42 sanity
+console/tests/run.sh --list                       # 43 cases
+console/tests/run.sh --oracle-only --oracle-bin /path/to/limes-console   # 43/43 sanity
 console/tests/run.sh --group read                 # one group
 console/tests/run.sh --case write/messages_write  # one case
 console/tests/run.sh --golden --group launcher
@@ -327,9 +327,10 @@ the candidate's later MCP/tool env additions are advisory runtime diffs in four 
 ## Golden mode and the golden store
 
 The Rust console is gone; the checked-in golden store under `console/tests/golden/` is
-the contract reference. It holds 42 case files plus `manifest.json`: 35 cases captured
-from the Rust oracle and 7 candidate-recorded cases (four historical, the two `read/tools_*`
-cases, and `launcher/local_create_idempotent`, added under ADR 0024).
+the contract reference. It holds 43 case files plus `manifest.json`: 35 cases captured
+from the Rust oracle and 8 candidate-recorded cases (four historical, the two `read/tools_*`
+cases, `launcher/local_create_idempotent`, and `write/messages_idempotent`, added under
+ADR 0024).
 
 ```text
 golden/
@@ -361,15 +362,16 @@ golden/
 > captures and `startup/startup_fail_closed` the earlier candidate-derived exception.
 >
 > **Provenance note (candidate goldens, ADR 0024):** `golden/read/tools_artifacts.json`,
-> `golden/read/tools_empty.json` and `golden/launcher/local_create_idempotent.json` were
-> recorded from the MoonBit candidate with `console/tests/run.sh --record-golden --case …`
-> when `GET /api/tools` and the `POST /api/sessions` `request_id` intake landed. They are
-> candidate contract snapshots, not oracle-parity evidence; the same behaviour is covered
+> `golden/read/tools_empty.json`, `golden/launcher/local_create_idempotent.json` and
+> `golden/write/messages_idempotent.json` were recorded from the MoonBit candidate with
+> `console/tests/run.sh --record-golden --case …` when `GET /api/tools`, the
+> `POST /api/sessions` `request_id` intake and the messages `request_id` intake landed. They
+> are candidate contract snapshots, not oracle-parity evidence; the same behaviour is covered
 > by the console unit/whitebox tests, the shell integration suite and (for tools) the browser
-> wire test. With these cases the store is 42 cases: 35 `oracle` + 7 `candidate`
+> wire test. With these cases the store is 43 cases: 35 `oracle` + 8 `candidate`
 > (`startup/startup_fail_closed`, the three local-create goldens, the two `read/tools_*`
-> cases, and `launcher/local_create_idempotent`). The manifest is the source of truth for
-> that lineage.
+> cases, `launcher/local_create_idempotent`, and `write/messages_idempotent`). The manifest
+> is the source of truth for that lineage.
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
 `description`, `file`, `unix_only`, `expected_divergence` and, where recorded, the
@@ -499,7 +501,7 @@ presence bit, so the cases verify the key is in the gateway child's environment 
 never in argv and never in the agent invocation. The test provider key is
 `sk-contract-test-do-not-leak-4f2b`.
 
-## Coverage (42 cases)
+## Coverage (43 cases)
 
 Run `console/tests/run.sh --list` for descriptions. Group summary:
 
@@ -509,7 +511,7 @@ Run `console/tests/run.sh --list` for descriptions. Group summary:
   `sessions_events`, `events_rich_timeline`, `sessions_launch_only_list`,
   `static_ui_built`, `static_traversal`, `static_ui_missing`,
   `session_ids_traversal`, `tools_artifacts`, `tools_empty`.
-- **write (3)** — `messages_write`, `messages_limits`, `stop_soft`.
+- **write (4)** — `messages_write`, `messages_limits`, `messages_idempotent`, `stop_soft`.
 - **retention (2)** — `retention_disabled`, `retention_enabled`.
 - **launcher (10)** — `readonly_501`, `local_create`, `local_create_docker`,
   `local_create_generated_id`, `local_create_idempotent`, `local_create_validation`,
@@ -536,22 +538,22 @@ sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink),
 
 ## Current results and known differences (snapshot 2026-12-18)
 
-Candidate: `build/console/limes-console`, sha256 `1633a92e08b7f9e3` (3467528 bytes,
-release build, `just moon-console`; rebuilt 2026-12-18 UTC with the `POST /api/sessions`
-`request_id` intake). The in-tree oracle is gone; the golden store holds 42 reference
-cases: 35 captured from the pre-cutover Rust console, 4 candidate-recorded historical cases
+Candidate: `build/console/limes-console`, sha256 `6e7d2b3424d25a84` (3476264 bytes,
+release build, `just moon-console`; rebuilt 2026-12-19 UTC with the human-channel
+`request_id` intake). The in-tree oracle is gone; the golden store holds 43 reference cases:
+35 captured from the pre-cutover Rust console, 4 candidate-recorded historical cases
 (`startup/startup_fail_closed` after the multi-user removal; the three local-create goldens
 after the local usage-ledger/Kiri `--user` change), the 2 candidate-recorded `read/tools_*`
-cases, and `launcher/local_create_idempotent` (ADR 0024).
+cases, `launcher/local_create_idempotent`, and `write/messages_idempotent` (ADR 0024).
 
 | run | result |
 |---|---|
-| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **42 passed (12 with runtime-protocol advisory), 0 failed, 0 errors** |
+| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **43 passed (12 with runtime-protocol advisory), 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
 | golden mode, `--strict-runtime-protocol` | 29 passed, 12 failed, 0 errors — all 12 failures runtime-only |
 
-All 42 cases pass against the current candidate in golden mode. The 35 oracle-captured
+All 43 cases pass against the current candidate in golden mode. The 35 oracle-captured
 and 4 historical candidate-recorded cases still match the candidate's API/files surface
 exactly; the only differences from the committed reference are runtime-protocol
 invocations in 12 advisory cases:
@@ -595,9 +597,10 @@ the candidate; the reviewed API delta was the single `audit/` tree entry, leavin
 files, processes and non-runtime observations unchanged, and the runtime-protocol advisory
 count dropped from 8 to 5 at that point (later candidate tool-env changes brought it to
 12; see above). The two `read/tools_*` cases (ADR 0024) took the store from **39 to 41**;
-the `launcher/local_create_idempotent` case then took it to **42**: 35 `oracle` + 7
-`candidate`, with `recordedFrom` recorded per manifest entry and the new transcripts
-candidate-recorded rather than oracle-captured.
+the `launcher/local_create_idempotent` case then took it to **42**, and
+`write/messages_idempotent` to **43**: 35 `oracle` + 8 `candidate`, with `recordedFrom`
+recorded per manifest entry and the new transcripts candidate-recorded rather than
+oracle-captured.
 
 ## Adding a case
 

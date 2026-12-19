@@ -17,11 +17,17 @@ pub fn default_home() -> String
 
 pub fn default_home_base() -> String
 
+pub fn find_human_request(String, String, String) -> Bool
+
 pub fn human_inbox_for(String, String) -> String
 
 pub fn human_inbox_path(String) -> String
 
+pub fn human_requests_path(String, String) -> String
+
 pub fn is_running(String) -> Bool
+
+pub fn record_human_request(String, String, String) -> Result[Unit, String]
 
 pub fn send_human(String, String, String) -> Result[Unit, String]
 

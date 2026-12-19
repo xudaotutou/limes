@@ -1,0 +1,244 @@
+{
+  "schema": 1,
+  "case": "write/messages_idempotent",
+  "group": "write",
+  "runtime_protocol": "advisory",
+  "transcript": {
+    "steps": {
+      "message plain": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message keyed one": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message keyed one replay": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true,
+          "replayed": true
+        }
+      },
+      "message keyed two": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      },
+      "message blank request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "request_id must not be blank when present"
+        }
+      },
+      "message non-string request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "body must be a JSON object with a \"text\" string (<REJECTION_DETAIL>)"
+        }
+      },
+      "message oversized request id": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "error": "request_id must be at most 128 bytes"
+        }
+      },
+      "message other session keyed": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "ok": true
+        }
+      }
+    },
+    "observations": {},
+    "processes": {},
+    "runtime": {
+      "local": {},
+      "kubectl": []
+    },
+    "files": {
+      "console-audit.jsonl": [
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "demo",
+          "ok": true
+        },
+        {
+          "ts": "<TS>",
+          "user": "operator",
+          "action": "message",
+          "session": "bare",
+          "ok": true
+        }
+      ],
+      "sessions/bare/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/bare/human/inbox.jsonl": "other session\n",
+      "sessions/bare/human/requests.jsonl": [
+        {
+          "request_id": "msg-1"
+        }
+      ],
+      "sessions/demo/meta.json": {
+        "session": "demo",
+        "task": "tidy the build",
+        "turns": 3,
+        "cost_usd": 0.25,
+        "status": "running",
+        "started": "epoch:200"
+      },
+      "sessions/demo/transcript.json": [
+        {
+          "role": "system",
+          "content": "you are an agent"
+        },
+        {
+          "role": "user",
+          "content": "tidy the build"
+        },
+        {
+          "role": "assistant",
+          "content": "{\"action\":\"exec\",\"shell\":\"make\"}"
+        },
+        {
+          "role": "user",
+          "content": "\n[exit 0]\nbuild ok"
+        },
+        {
+          "role": "user",
+          "content": "[human] use make -j4"
+        },
+        {
+          "role": "user",
+          "content": "[turn 1 | 5 msgs | 3s]"
+        }
+      ],
+      "sessions/demo/human/inbox.jsonl": "first\nkeyed one\nkeyed two\n",
+      "sessions/demo/human/requests.jsonl": [
+        {
+          "request_id": "msg-1"
+        },
+        {
+          "request_id": "msg-2"
+        }
+      ],
+      "sessions/demo/log/tasks/index.jsonl": [
+        {
+          "id": 1,
+          "event": "start",
+          "kind": "shell",
+          "at": "log/tasks/1.log"
+        },
+        {
+          "id": 1,
+          "event": "end",
+          "kind": "shell",
+          "at": "log/tasks/1.log",
+          "state": "done",
+          "exit": 0,
+          "output": ""
+        },
+        {
+          "id": 2,
+          "event": "start",
+          "kind": "agent",
+          "at": "agents/agent-2"
+        },
+        {
+          "id": 2,
+          "event": "end",
+          "kind": "agent",
+          "at": "agents/agent-2",
+          "state": "cancelled"
+        }
+      ]
+    },
+    "tree": [
+      "console-audit.jsonl",
+      "sessions/",
+      "sessions/bare/",
+      "sessions/bare/human/",
+      "sessions/bare/human/inbox.jsonl",
+      "sessions/bare/human/requests.jsonl",
+      "sessions/bare/transcript.json",
+      "sessions/demo/",
+      "sessions/demo/human/",
+      "sessions/demo/human/inbox.jsonl",
+      "sessions/demo/human/requests.jsonl",
+      "sessions/demo/log/",
+      "sessions/demo/log/tasks/",
+      "sessions/demo/log/tasks/index.jsonl",
+      "sessions/demo/meta.json",
+      "sessions/demo/transcript.json"
+    ]
+  }
+}

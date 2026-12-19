@@ -440,6 +440,56 @@ pub fn send_human(home: &Path, session: &str, text: &str) -> std::io::Result<()>
     writeln!(file, "{text}")
 }
 
+/// The idempotency sidecar that sits beside a session's resolved human inbox.
+///
+/// `requests.jsonl` is in the same directory as `inbox.jsonl`; each line is one compact
+/// `{"request_id":"<opaque key>"}`. It is append-only and shared by the two intake doors:
+/// the console's `POST /api/sessions/<id>/messages` and `limes say --request-id`.
+fn human_requests_path(home: &Path, session: &str) -> PathBuf {
+    human_inbox_for(home, session).with_file_name("requests.jsonl")
+}
+
+/// Has `request_id` already been recorded for this session?
+///
+/// Reads `requests.jsonl` beside the resolved human inbox, skips lines that are not valid
+/// JSON, and matches the key exactly. A missing or unreadable sidecar means nothing has been
+/// recorded yet.
+pub fn human_request_recorded(home: &Path, session: &str, request_id: &str) -> bool {
+    let path = human_requests_path(home, session);
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    contents.lines().any(|line| {
+        serde_json::from_str::<serde_json::Value>(line)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("request_id")
+                    .and_then(|id| id.as_str())
+                    .map(|key| key == request_id)
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Append one `request_id` line to the session's sidecar, creating its directory if needed.
+///
+/// The caller writes the message to `inbox.jsonl` **first**: a sidecar failure is reported
+/// loudly because a retry may then deliver the message again (at-least-once). The key is
+/// serialised with `serde_json` so any characters stay on one JSON line.
+pub fn record_human_request(home: &Path, session: &str, request_id: &str) -> std::io::Result<()> {
+    let path = human_requests_path(home, session);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)?;
+    let line = serde_json::json!({ "request_id": request_id });
+    writeln!(file, "{line}")
+}
+
 /// A lock file is held for the length of a run, so asking the kernel about it is what
 /// "live" means. The file itself survives the run; the lock does not.
 #[cfg(unix)]
@@ -486,4 +536,133 @@ fn stamp(path: &Path) -> (u64, u64) {
         .map(|elapsed| elapsed.as_millis() as u64)
         .unwrap_or(0);
     (meta.len(), mtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// `LIMES_HUMAN_DIR` is process-global; the tests that resolve the inbox take turns.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TempHome {
+        root: PathBuf,
+        saved_human_dir: Option<std::ffi::OsString>,
+        _guard: MutexGuard<'static, ()>,
+    }
+
+    impl TempHome {
+        fn new(tag: &str) -> Self {
+            let guard = ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let saved = std::env::var_os("LIMES_HUMAN_DIR");
+            std::env::remove_var("LIMES_HUMAN_DIR");
+            let root = std::env::temp_dir().join(format!(
+                "limes-session-sidecar-{}-{tag}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            Self {
+                root,
+                saved_human_dir: saved,
+                _guard: guard,
+            }
+        }
+
+        fn home(&self) -> &Path {
+            &self.root
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            match &self.saved_human_dir {
+                Some(value) => std::env::set_var("LIMES_HUMAN_DIR", value),
+                None => std::env::remove_var("LIMES_HUMAN_DIR"),
+            }
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn request_keys_are_recorded_once_and_matched_exactly() {
+        let home = TempHome::new("recorded");
+        let h = home.home();
+        assert!(!human_request_recorded(h, "s", "k1"), "no sidecar yet");
+
+        record_human_request(h, "s", "k1").unwrap();
+        assert!(human_request_recorded(h, "s", "k1"));
+        assert!(
+            !human_request_recorded(h, "s", "k1 "),
+            "the match is exact, not trimmed"
+        );
+        assert!(!human_request_recorded(h, "s", "k"));
+        record_human_request(h, "s", "k2").unwrap();
+
+        let sidecar = h
+            .join("sessions")
+            .join("s")
+            .join("human")
+            .join("requests.jsonl");
+        let contents = std::fs::read_to_string(&sidecar).unwrap();
+        assert_eq!(
+            contents, "{\"request_id\":\"k1\"}\n{\"request_id\":\"k2\"}\n",
+            "one compact JSON object per line, append-only"
+        );
+
+        // A torn or hand-edited sidecar: unparseable lines are skipped, a later valid line
+        // still matches, and a non-string request_id is not mistaken for a key.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&sidecar)
+            .unwrap();
+        writeln!(file, "not json").unwrap();
+        writeln!(file, "{{\"request_id\":7}}").unwrap();
+        writeln!(file, "{{\"other\":\"k3\"}}").unwrap();
+        writeln!(file, "{{\"request_id\":\"k3\"}}").unwrap();
+        drop(file);
+        assert!(human_request_recorded(h, "s", "k3"));
+        assert!(human_request_recorded(h, "s", "k2"));
+        assert!(!human_request_recorded(h, "s", "k4"));
+    }
+
+    #[test]
+    fn a_key_is_json_escaped_onto_one_line() {
+        let home = TempHome::new("escaping");
+        let key = "quote\" backslash\\ newline\n";
+        record_human_request(home.home(), "s", key).unwrap();
+        assert!(
+            human_request_recorded(home.home(), "s", key),
+            "the key round-trips through JSON escaping"
+        );
+        let contents = std::fs::read_to_string(human_requests_path(home.home(), "s")).unwrap();
+        assert_eq!(
+            contents.lines().count(),
+            1,
+            "an escaped key stays on one physical line: {contents:?}"
+        );
+        assert!(contents.ends_with('\n'));
+    }
+
+    #[test]
+    fn the_sidecar_sits_beside_the_launched_human_inbox() {
+        let home = TempHome::new("launched");
+        let launched = home.home().join("human").join("launched");
+        std::fs::create_dir_all(&launched).unwrap();
+        assert_eq!(
+            human_inbox_for(home.home(), "launched"),
+            launched.join("inbox.jsonl")
+        );
+
+        record_human_request(home.home(), "launched", "k1").unwrap();
+        assert!(launched.join("requests.jsonl").is_file());
+        assert!(
+            !home.home().join("sessions").join("launched").exists(),
+            "the sidecar follows the resolved inbox, not the default session dir"
+        );
+        assert!(human_request_recorded(home.home(), "launched", "k1"));
+    }
 }

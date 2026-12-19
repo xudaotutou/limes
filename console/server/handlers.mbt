@@ -5,27 +5,34 @@
 /// follow crates/console/src/api.rs.
 
 ///|
-fn extract_text_payload(
+fn extract_message_payload(
   json : @json.Json,
   prefix : String,
-) -> Result[String, ApiError] {
+) -> Result[(String, String?), ApiError] {
   match json {
-    @json.Json::Object(fields) =>
-      match fields.get("text") {
-        Some(@json.Json::String(text)) => Ok(text)
+    @json.Json::Object(fields) => {
+      let text = match fields.get("text") {
+        Some(@json.Json::String(text)) => text
         Some(_) =>
-          Err(
+          return Err(
             api_reject(
               prefix, "Failed to deserialize the JSON body into the target type: text: invalid type, expected a string",
             ),
           )
         None =>
-          Err(
+          return Err(
             api_reject(
               prefix, "Failed to deserialize the JSON body into the target type: missing field `text`",
             ),
           )
       }
+      let request_id = match
+        optional_string_field(fields, "request_id", prefix) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      Ok((text, request_id))
+    }
     _ =>
       Err(
         api_reject(
@@ -640,13 +647,21 @@ async fn handle_messages(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let text = match extract_text_payload(raw, prefix) {
+  let (text, request_id) = match extract_message_payload(raw, prefix) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
   match validate_message(text) {
     Err(error) => return Err(error)
     Ok(_) => ()
+  }
+  match request_id {
+    Some(value) =>
+      match validate_request_id(value) {
+        Err(error) => return Err(error)
+        Ok(_) => ()
+      }
+    None => ()
   }
   match check_id(id) {
     Err(error) => return Err(error)
@@ -738,6 +753,22 @@ async fn handle_messages(
     if !current.is_running() {
       // A finished local Kiri session can continue with its next task on the same session
       // directory. A running session keeps the inbox path below unchanged.
+      // A key already recorded for this session is a replay: no continue, no audit row.
+      match request_id {
+        Some(key) =>
+          if @session.find_human_request(state.config.home, id, key) {
+            return Ok(
+              reply(
+                200,
+                Json::object({
+                  "ok": Json::boolean(true),
+                  "replayed": Json::boolean(true),
+                }),
+              ),
+            )
+          }
+        None => ()
+      }
       let handle = match @launcher.handle_for_backend(id, record.backend) {
         Ok(value) => value
         Err(error) =>
@@ -769,6 +800,23 @@ async fn handle_messages(
           )
         Ok(_) => ()
       }
+      match request_id {
+        Some(key) =>
+          match @session.record_human_request(state.config.home, id, key) {
+            Err(error) =>
+              return Err(
+                api_error(
+                  500,
+                  "session " +
+                  rust_quote(id) +
+                  " was continued, but its request_id was not recorded: " +
+                  error,
+                ),
+              )
+            Ok(_) => ()
+          }
+        None => ()
+      }
       return Ok(
         reply(
           200,
@@ -787,6 +835,23 @@ async fn handle_messages(
         Ok(_) => ()
       }
     Some(_) => ()
+  }
+  // Check the session's intake sidecar before any side effect (the human dir on the
+  // shared-claim path, the inbox append and the audit row). A recorded key is a replay.
+  match request_id {
+    Some(key) =>
+      if @session.find_human_request(state.config.home, id, key) {
+        return Ok(
+          reply(
+            200,
+            Json::object({
+              "ok": Json::boolean(true),
+              "replayed": Json::boolean(true),
+            }),
+          ),
+        )
+      }
+    None => ()
   }
   if is_k8s {
     match @launcher.ensure_human_dir(state.config.home, id) {
@@ -815,6 +880,24 @@ async fn handle_messages(
     Err(error) =>
       return Err(api_error(500, "could not write the human inbox: " + error))
     Ok(_) => ()
+  }
+  // The inbox line is already written (and audited as ok); record the key afterwards.
+  // A sidecar failure is loud and says the message was written: at-least-once, so a
+  // retry may duplicate it.
+  match request_id {
+    Some(key) =>
+      match @session.record_human_request(state.config.home, id, key) {
+        Err(error) =>
+          return Err(
+            api_error(
+              500,
+              "the message was written to the human inbox, but its request_id was not recorded: " +
+              error,
+            ),
+          )
+        Ok(_) => ()
+      }
+    None => ()
   }
   Ok(reply(200, Json::object({ "ok": Json::boolean(true) })))
 }

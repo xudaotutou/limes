@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1069 shell checks + 209 Rust tests + 422 MoonBit tests, all offline
+just check   # 1089 shell checks + 215 Rust tests + 422 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -12,7 +12,7 @@ just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
-just moon-console-golden  # console 42-case golden contract suite (CI and release)
+just moon-console-golden  # console 43-case golden contract suite (CI and release)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -137,7 +137,10 @@ sections below say what each suite covers, not how many lines it prints.
   unchanged. The suite covers journal creation, explicit resume, the unknown-command fact,
   background task started/finished facts without duplicate terminal records, the wait fact,
   sub-agent parent facts, checkpoint recovery facts re-derived independently from the
-  journal, checkpoint digest verification and torn-tail detection.
+  journal, checkpoint verification wired into resume (a stale checkpoint is reported and
+  falls back to inbox offset 0), human delivery facts (`human.message`, and no re-delivery
+  of a message that a verified checkpoint already covers), checkpoint digest verification and
+  torn-tail detection.
 
 - **The tool artifact plane**: `limes-forge` builds a `.mbtx` fixture into
   `tool.wasm + tool.manifest.json`, `limes-toolhost` verifies the Wasm digest,
@@ -236,13 +239,14 @@ sections below say what each suite covers, not how many lines it prints.
   64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
   `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
   a process, only allow-listed modules write files, and MoonBack is imported only by
-  `console/server`. The 42-case black-box contract harness in `console/tests/` runs the real
+  `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
   against `console/tests/golden/` — 35 normalised transcripts captured from the Rust console
-  before it was removed and seven recorded from the candidate (`startup/startup_fail_closed`
+  before it was removed and eight recorded from the candidate (`startup/startup_fail_closed`
   after the single-operator change, the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`, and
-  `launcher/local_create_idempotent` for the control-plane `request_id`)
+  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`,
+  `launcher/local_create_idempotent` for the control-plane `request_id`, and
+  `write/messages_idempotent` for the human-channel `request_id`)
   (`just moon-console-golden` / `console/tests/run.sh --golden`).
   That launcher case also pins `POST /api/sessions` idempotency: a duplicate `request_id`
   returns the original session with `replayed: true` and starts nothing, while a different

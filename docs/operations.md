@@ -241,7 +241,15 @@ Two writers, one surface each — this is the point, not a detail:
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
 | a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the console's stop action signal it, the host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
 
-The console's message endpoint and `limes say` append to the inbox; its stop action and
+The console's message endpoint and `limes say` append to the inbox; both accept an optional
+`request_id` (`limes say <id> <text> --request-id KEY`,
+`POST /api/sessions/{id}/messages {"text": …, "request_id": …}`). The key is recorded in
+`requests.jsonl` beside the inbox (one `{"request_id":"…"}` line per key, per session); a
+repeated key returns the first result without appending (`{"ok": true, "replayed": true}` on
+the API; `already recorded for <id> (request_id KEY); nothing appended` on the CLI). Keys are
+opaque, 1–128 bytes, and cover sequential retries only; a new intent needs a new key. A line
+a person writes by hand into `inbox.jsonl` carries no key and is never deduplicated. The
+host's stop action and
 `limes stop` read the pid published in `<session>/host.pid` and send SIGUSR1. The brake is a
 signal, not a file: a model's command runs with the same uid and can write anywhere in its
 session directory, so a writable `stop` file let it forge the person's brake (exit 130 plus
@@ -560,7 +568,14 @@ journal `started` record. `journal.jsonl` marks started-without-finished operati
 Journal events carry a schema version (`v`, currently `1`; an older line without it reads as
 version 1). `session.resumed` records `resume_count`, and the recovery briefing states that
 number as a fact — it is how an operator or the model sees a crash loop; neither the host nor
-the console acts on it. `command.started` records the workdir and `command.finished` the
+the console acts on it. The host journals each delivered human line as a `human.message`
+fact (`offset` = end byte offset in the inbox, `bytes`/`sha256` of the delivered line,
+`preview` capped at 200 chars), states `Human messages recorded as delivered: N.` in the
+briefing when any exist, and on `--resume` restores the checkpoint's `inboxOffset` only from
+a verified checkpoint — so a message already covered by the last verified checkpoint is not
+delivered again, while a stale or absent checkpoint falls back to byte 0 (at-least-once: a
+message delivered after the last checkpoint may repeat, never be lost; see
+`docs/limitations.md`). `command.started` records the workdir and `command.finished` the
 duration in milliseconds (the same facts the exec record keeps). `task.wait` records each
 wait on a background task: the call, the waited task id, `timeout_s`, `waited_ms`, the
 returned `state` (`running`/`done`/`cancelled`/`failed`/`error`) and, when it completed, the
@@ -581,8 +596,12 @@ and `label` capped at 200 chars, with the same call-id/task-id pairing the brief
 `waitingTasks` (sorted task ids a `task.wait` observed running with no `task.finished`). The
 briefing's `Latest checkpoint:` line and the summary's `last checkpoint:` line state those
 counts when the checkpoint has them (`(when written: P pending call(s), W waiting task(s))`
-and `, pendingCalls P, waitingTasks W`); an older checkpoint without the keys renders exactly
-as before. They are a snapshot of facts, not a plan: the journal remains the source of truth.
+and `, pendingCalls P, waitingTasks W`); an older checkpoint without the keys omits those
+counts (the verification suffix still applies). The `Latest checkpoint:` line also states
+whether the checkpoint verifies: `; verified against the transcript and journal` when
+`verify_checkpoint` passes, `; stale (<reason>)` otherwise (the summary's checkpoint line
+does not verify). They are a snapshot of facts, not a plan: the journal remains the source of
+truth.
 
 The console's `POST /api/sessions` accepts an optional `request_id` (1–128 bytes). The id is
 stored with the launch record in `launches.jsonl`; a duplicate returns the original session

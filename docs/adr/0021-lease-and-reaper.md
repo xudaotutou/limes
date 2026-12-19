@@ -50,6 +50,16 @@ trusted. A torn journal tail is ignored for reads; the chain verifier reports it
 ## Consequences
 
 - Deployment operators choose the lease backend.
+
+## Update (2026-12-19)
+
+The checkpoint verification sentence above is now wired at runtime, not only unit tested.
+`journal::recovery_briefing` calls `verify_checkpoint` and states the result on the
+`Latest checkpoint:` line (`; verified against the transcript and journal` or `; stale
+(<reason>)`), and a resume restores the checkpoint's `inboxOffset` only when it verifies: a
+stale or absent checkpoint falls back to byte 0 and re-reads the human inbox (at-least-once,
+never a lost message). Delivery is journaled as `human.message` facts (ADR 0025 update). The
+verification is still read-only: a stale checkpoint is reported, never repaired.
 - Limes can grow durable execution without growing a planner.
 - Tool idempotency keys remain necessary for side effects that may have started before a
   crash.

@@ -148,6 +148,15 @@
       "recordedFrom": "oracle"
     },
     {
+      "case": "write/messages_idempotent",
+      "group": "write",
+      "description": "a message request_id makes retries replay without a second inbox line; keys are per session",
+      "file": "write/messages_idempotent.json",
+      "unix_only": false,
+      "expected_divergence": null,
+      "recordedFrom": "candidate"
+    },
+    {
       "case": "write/messages_limits",
       "group": "write",
       "description": "message text limit is 64 KiB by bytes; oversized or empty bodies are refused",

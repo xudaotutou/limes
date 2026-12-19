@@ -1728,7 +1728,9 @@ impl bindings::limes::agent::control::HostWithStore<HostState> for HasSelf<HostS
                 // already parked here, and a legacy inbox must stop being read the moment the
                 // new one exists. Offsets belong to a file, so moving resets them.
                 let inbox = session_inbox(&session);
-                let line = accessor.with(|mut access| {
+                // The offset is the end of the line in the inbox file; the journal records the
+                // delivered line itself (its length and digest) before the guest sees it.
+                let delivered = accessor.with(|mut access| {
                     let state = access.data_mut();
                     if state.inbox != inbox {
                         state.inbox = inbox.clone();
@@ -1740,12 +1742,26 @@ impl bindings::limes::agent::control::HostWithStore<HostState> for HasSelf<HostS
                     let mut offset = state.inbox_offset;
                     let line = drain_inbox_line(&inbox, &mut offset);
                     state.inbox_offset = offset;
-                    line
+                    line.map(|line| (line, offset, state.journal.clone()))
                 });
-                if std::env::var_os("LIMES_DEBUG_INBOX").is_some() && line.is_some() {
+                if std::env::var_os("LIMES_DEBUG_INBOX").is_some() && delivered.is_some() {
                     eprintln!("limes: control.recv got 1 line");
                 }
-                if let Some(line) = line {
+                if let Some((line, offset, journal)) = delivered {
+                    // A fact, before the guest can act on the message. A failed append is
+                    // loud (Journal::append reports it) but never drops the message:
+                    // delivery stays at-least-once.
+                    if let Some(journal) = journal.as_ref() {
+                        journal.append(
+                            "human.message",
+                            serde_json::json!({
+                                "offset": offset,
+                                "bytes": line.len() as u64,
+                                "sha256": crate::exec_log::sha256_hex(&line),
+                                "preview": line.chars().take(200).collect::<String>(),
+                            }),
+                        );
+                    }
                     return Some(line);
                 }
                 if Instant::now() >= deadline {
@@ -3688,6 +3704,12 @@ impl Runtime {
                 carried,
             )?,
         );
+        // A resumed session continues from the inbox position recorded in its last verified
+        // checkpoint. A stale or absent checkpoint starts at byte 0: at-least-once delivery
+        // would rather repeat a message than lose one.
+        if resumed {
+            store.data_mut().inbox_offset = crate::journal::resume_inbox_offset(&dir);
+        }
         // A person's SIGUSR1 must reach a remote provider, not just this process's
         // `Inflight`: only a session-wide watcher can cancel remote groups (A5). It is
         // installed before the guest runs and dropped when `run` returns on any path.

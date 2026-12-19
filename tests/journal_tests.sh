@@ -171,6 +171,178 @@ else
   bad "checkpoint lost the wait-on-running task fact"
 fi
 
+# ---- human delivery facts and resume position (inbox offset) --------------------------
+# The inbox is append-only. The host records each delivered line as a `human.message` fact
+# before the guest sees it, and a resume continues from the offset in a verified checkpoint:
+# an already-consumed line is not delivered again, while a new line still arrives once.
+HSESSION="$TMP/home/sessions/durable-human"
+HJOURNAL="$HSESSION/journal.jsonl"
+HTRANSCRIPT="$HSESSION/memory/transcript.json"
+HCHECKPOINT="$HSESSION/checkpoints/latest.json"
+cat > "$TMP/human-one.mock" <<'MOCK'
+{"action":"exec","shell":"sleep 3","timeout_s":30}
+{"action":"done","summary":"first human run done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/human-one.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-human "talk to me" >"$TMP/human-one.out" 2>"$TMP/human-one.err" ) &
+human_pid=$!
+sleep 1.2
+mkdir -p "$HSESSION/human"
+printf 'please keep the old output\n' >> "$HSESSION/human/inbox.jsonl"
+wait "$human_pid" || true
+if python3 - "$HTRANSCRIPT" "$HJOURNAL" "$HCHECKPOINT" <<'PY'
+import hashlib, json, sys
+transcript, journal, checkpoint = sys.argv[1:4]
+messages = json.load(open(transcript))
+humans = [
+    message for message in messages
+    if isinstance(message.get("content"), str) and message["content"].startswith("[human]")
+]
+assert len(humans) == 1, humans
+events = [json.loads(line) for line in open(journal) if line.strip()]
+human_events = [event["data"] for event in events if event["kind"] == "human.message"]
+assert len(human_events) == 1, human_events
+data = human_events[0]
+line = "please keep the old output"
+assert data["offset"] > 0, data
+assert data["bytes"] == len(line.encode()), data
+assert data["sha256"] == hashlib.sha256(line.encode()).hexdigest(), data
+assert data["preview"] == line, data
+assert json.load(open(checkpoint))["inboxOffset"] == data["offset"], (data, checkpoint)
+PY
+then
+  ok "human delivery is journaled and the checkpoint records the inbox offset"
+else
+  bad "human.message fact or the checkpoint inboxOffset is wrong"
+fi
+
+# A resume with a model that does not wait for a human: the consumed line must not be
+# delivered (or journaled) a second time, and the briefing reports the verified checkpoint
+# and the delivered count.
+cat > "$TMP/human-resume.mock" <<'MOCK'
+{"action":"done","summary":"resumed without a human"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/human-resume.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-human --resume >"$TMP/human-resume.out" 2>"$TMP/human-resume.err" )
+if python3 - "$HTRANSCRIPT" "$HJOURNAL" <<'PY'
+import json, sys
+transcript, journal = sys.argv[1:3]
+messages = json.load(open(transcript))
+humans = [
+    message for message in messages
+    if isinstance(message.get("content"), str) and message["content"].startswith("[human]")
+]
+assert len(humans) == 1, humans
+briefings = [
+    message["content"] for message in messages
+    if isinstance(message.get("content"), str) and "Durable recovery briefing." in message["content"]
+]
+assert briefings, "no recovery briefing reached the model"
+briefing = briefings[-1]
+assert "Latest checkpoint:" in briefing, briefing
+assert "; verified against the transcript and journal" in briefing, briefing
+assert "Human messages recorded as delivered: 1." in briefing, briefing
+events = [json.loads(line) for line in open(journal) if line.strip()]
+assert sum(1 for event in events if event["kind"] == "human.message") == 1, events
+assert sum(1 for event in events if event["kind"] == "session.resumed") == 1, events
+PY
+then
+  ok "resume does not re-deliver a consumed human line and the briefing says verified"
+else
+  bad "resume duplicated the human line or lost the verified briefing"
+fi
+
+# A new human line written after the resume is delivered once and journaled with its own
+# offset, length and digest; the earlier line is still delivered only once.
+cat > "$TMP/human-two.mock" <<'MOCK'
+{"action":"exec","shell":"sleep 3","timeout_s":30}
+{"action":"done","summary":"second human run done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/human-two.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-human --resume >"$TMP/human-two.out" 2>"$TMP/human-two.err" ) &
+human2_pid=$!
+sleep 1.2
+printf 'and now keep it short\n' >> "$HSESSION/human/inbox.jsonl"
+wait "$human2_pid" || true
+if python3 - "$HTRANSCRIPT" "$HJOURNAL" <<'PY'
+import hashlib, json, sys
+transcript, journal = sys.argv[1:3]
+messages = json.load(open(transcript))
+humans = [
+    message for message in messages
+    if isinstance(message.get("content"), str) and message["content"].startswith("[human]")
+]
+assert len(humans) == 2, humans
+events = [json.loads(line) for line in open(journal) if line.strip()]
+human_events = [event["data"] for event in events if event["kind"] == "human.message"]
+assert len(human_events) == 2, human_events
+first = "please keep the old output"
+second = "and now keep it short"
+assert human_events[1]["offset"] == len((first + "\n" + second + "\n").encode()), human_events
+assert human_events[1]["bytes"] == len(second.encode()), human_events
+assert human_events[1]["sha256"] == hashlib.sha256(second.encode()).hexdigest(), human_events
+assert human_events[1]["preview"] == second, human_events
+assert sum(1 for event in events if event["kind"] == "session.resumed") == 2, events
+PY
+then
+  ok "a new human line after resume is delivered once and journaled"
+else
+  bad "the new human line after resume was lost, duplicated or mis-journaled"
+fi
+
+# A stale checkpoint (transcript edited after the last checkpoint) is refused: the briefing
+# says `stale` and the inbox is read from byte 0 again, so the old line is delivered a second
+# time (at-least-once: a duplicate, never a loss).
+STALE="$TMP/home/sessions/durable-stale"
+STALEJOURNAL="$STALE/journal.jsonl"
+STALETRANSCRIPT="$STALE/memory/transcript.json"
+mkdir -p "$STALE/human"
+printf 'the first stale message\n' > "$STALE/human/inbox.jsonl"
+cat > "$TMP/stale-one.mock" <<'MOCK'
+{"action":"exec","shell":"sleep 1","timeout_s":30}
+{"action":"done","summary":"stale setup done"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/stale-one.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-stale "stale setup" >"$TMP/stale-one.out" 2>"$TMP/stale-one.err" )
+# An extra trailing newline is still valid JSON but no longer the digest the checkpoint saw.
+printf '\n' >> "$STALETRANSCRIPT"
+cat > "$TMP/stale-resume.mock" <<'MOCK'
+{"action":"exec","shell":"sleep 1","timeout_s":30}
+{"action":"done","summary":"stale resumed"}
+MOCK
+( cd "$TMP/work" && \
+  LIMES_MOCK="$TMP/stale-resume.mock" LIMES_HOME="$TMP/home" LIMES_AGENT_COMPONENT="$AGENT" \
+  "$LIMES_BIN" run --session durable-stale --resume >"$TMP/stale-resume.out" 2>"$TMP/stale-resume.err" )
+if python3 - "$STALETRANSCRIPT" "$STALEJOURNAL" <<'PY'
+import json, sys
+transcript, journal = sys.argv[1:3]
+messages = json.load(open(transcript))
+humans = [
+    message for message in messages
+    if isinstance(message.get("content"), str) and message["content"].startswith("[human]")
+]
+assert len(humans) == 2, humans
+briefings = [
+    message["content"] for message in messages
+    if isinstance(message.get("content"), str) and "Durable recovery briefing." in message["content"]
+]
+assert briefings, "no recovery briefing reached the model"
+briefing = briefings[-1]
+assert "; stale (checkpoint transcript digest is stale)" in briefing, briefing
+assert "; verified against the transcript and journal" not in briefing, briefing
+events = [json.loads(line) for line in open(journal) if line.strip()]
+assert sum(1 for event in events if event["kind"] == "human.message") == 2, events
+PY
+then
+  ok "a stale checkpoint resets the inbox offset and the briefing says stale"
+else
+  bad "a stale checkpoint was trusted or the briefing did not say stale"
+fi
+
 if python3 - "$TMP/home/sessions" <<'PY'
 import json, os, sys
 

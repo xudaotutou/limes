@@ -360,6 +360,15 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
             "\nThe host has recorded {resumes} resume(s) of this session.\n"
         ));
     }
+    let delivered = events
+        .iter()
+        .filter(|event| event_kind(event) == "human.message")
+        .count();
+    if delivered > 0 {
+        out.push_str(&format!(
+            "\nHuman messages recorded as delivered: {delivered}.\n"
+        ));
+    }
     if let Some(checkpoint) = read_checkpoint(session) {
         out.push_str("\nLatest checkpoint: journalSeq ");
         out.push_str(
@@ -380,6 +389,10 @@ pub fn recovery_briefing(session: &Path, task: &str) -> Result<String, String> {
             out.push_str(&format!(
                 " (when written: {pending} pending call(s), {waiting} waiting task(s))"
             ));
+        }
+        match verify_checkpoint(session) {
+            Ok(_) => out.push_str("; verified against the transcript and journal"),
+            Err(reason) => out.push_str(&format!("; stale ({reason})")),
         }
         out.push('\n');
     }
@@ -653,6 +666,20 @@ pub fn verify_checkpoint(session: &Path) -> Result<String, String> {
     Ok(format!(
         "checkpoint ok (journalSeq {checkpoint_seq}, transcript {actual})"
     ))
+}
+
+/// Where a resumed run should continue reading the human inbox.
+///
+/// A checkpoint is only trusted when [`verify_checkpoint`] accepts it. A stale or absent
+/// checkpoint reads the inbox from byte 0: at-least-once delivery would rather repeat a
+/// message than lose one.
+pub fn resume_inbox_offset(session: &Path) -> u64 {
+    if verify_checkpoint(session).is_err() {
+        return 0;
+    }
+    read_checkpoint(session)
+        .and_then(|checkpoint| checkpoint.get("inboxOffset").and_then(Value::as_u64))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1020,7 +1047,7 @@ last checkpoint: journalSeq 11, transcriptSha256 {}, pendingCalls 2, waitingTask
 
         let briefing = recovery_briefing(&session, "x").unwrap();
         let expected_briefing_line = format!(
-            "Latest checkpoint: journalSeq 9, transcriptSha256 {} (when written: 4 pending call(s), 1 waiting task(s))",
+            "Latest checkpoint: journalSeq 9, transcriptSha256 {} (when written: 4 pending call(s), 1 waiting task(s)); verified against the transcript and journal",
             sha256_hex("[]")
         );
         assert!(briefing.contains(&expected_briefing_line), "{briefing}");
@@ -1062,7 +1089,7 @@ last checkpoint: journalSeq 11, transcriptSha256 {}, pendingCalls 2, waitingTask
         let briefing = recovery_briefing(&session, "x").unwrap();
         assert!(
             briefing.contains(&format!(
-                "Latest checkpoint: journalSeq 1, transcriptSha256 {sha}\n"
+                "Latest checkpoint: journalSeq 1, transcriptSha256 {sha}; verified against the transcript and journal\n"
             )),
             "{briefing}"
         );
@@ -1096,6 +1123,106 @@ last checkpoint: journalSeq 11, transcriptSha256 {}, pendingCalls 2, waitingTask
         fs::write(journal.path(), text.replace("echo a", "echo b")).unwrap();
         let error = verify(journal.path()).unwrap_err();
         assert!(error.contains("hash mismatch"), "{error}");
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn resume_inbox_offset_trusts_only_a_verified_checkpoint() {
+        let session = temp_session("resume-offset");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+
+        // No checkpoint: there is no verified position to resume from.
+        assert_eq!(resume_inbox_offset(&session), 0);
+
+        write_checkpoint_with(&session, "x", json!({"inboxOffset": 42})).unwrap();
+        assert!(verify_checkpoint(&session).is_ok());
+        assert_eq!(resume_inbox_offset(&session), 42);
+
+        // A verified checkpoint that predates the inbox offset carries no position.
+        write_checkpoint(&session, "x").unwrap();
+        assert_eq!(resume_inbox_offset(&session), 0);
+
+        // A checkpoint whose transcript digest no longer matches is stale: read from byte 0.
+        write_checkpoint_with(&session, "x", json!({"inboxOffset": 42})).unwrap();
+        fs::write(
+            session.join("memory/transcript.json"),
+            "[{\"role\":\"user\"}]",
+        )
+        .unwrap();
+        assert!(verify_checkpoint(&session).is_err());
+        assert_eq!(resume_inbox_offset(&session), 0);
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_briefing_states_whether_the_checkpoint_verifies() {
+        let session = temp_session("checkpoint-verify");
+        fs::create_dir_all(session.join("memory")).unwrap();
+        fs::write(session.join("memory/transcript.json"), "[]").unwrap();
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        write_checkpoint(&session, "x").unwrap();
+
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains("; verified against the transcript and journal\n"),
+            "{briefing}"
+        );
+
+        fs::write(
+            session.join("memory/transcript.json"),
+            "[{\"role\":\"user\"}]",
+        )
+        .unwrap();
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains("; stale (checkpoint transcript digest is stale)\n"),
+            "{briefing}"
+        );
+        let _ = fs::remove_dir_all(&session);
+    }
+
+    #[test]
+    fn the_briefing_states_the_delivered_human_message_count() {
+        let session = temp_session("human-count");
+        let journal = Journal::for_session(&session);
+        journal.append("session.started", json!({"task": "x"}));
+        let before = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            !before.contains("Human messages recorded as delivered"),
+            "{before}"
+        );
+
+        journal.append(
+            "human.message",
+            json!({
+                "offset": 27,
+                "bytes": 26,
+                "sha256": sha256_hex("please keep the old output"),
+                "preview": "please keep the old output",
+            }),
+        );
+        journal.append(
+            "human.message",
+            json!({
+                "offset": 45,
+                "bytes": 17,
+                "sha256": sha256_hex("and keep it short"),
+                "preview": "and keep it short",
+            }),
+        );
+        let briefing = recovery_briefing(&session, "x").unwrap();
+        assert!(
+            briefing.contains("Human messages recorded as delivered: 2."),
+            "{briefing}"
+        );
+        let lower = briefing.to_lowercase();
+        for word in ["should", "recommend"] {
+            assert!(!lower.contains(word), "{word} in {briefing}");
+        }
         let _ = fs::remove_dir_all(&session);
     }
 }

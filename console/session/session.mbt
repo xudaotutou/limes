@@ -221,6 +221,64 @@ pub fn send_human_at(human_dir : String, text : String) -> Result[Unit, String] 
   append_human_line(join_path(human_dir, "inbox.jsonl"), text)
 }
 
+///|
+/// The intake-idempotency sidecar beside a session's resolved human inbox:
+/// `requests.jsonl` in the same directory as `inbox.jsonl`. It records the opaque
+/// `request_id` keys already accepted by a message writer (the console API and
+/// `limes say`); the file is per session and append-only.
+pub fn human_requests_path(home : String, session : String) -> String {
+  join_path(parent_path(human_inbox_for(home, session)), "requests.jsonl")
+}
+
+///|
+/// Whether a human-intake key is already recorded for this session. Reads tolerate a
+/// missing or unreadable sidecar and skip unparseable lines; only an exact
+/// `request_id` match counts. A reused key means the first accepted message is the
+/// result, so the caller appends nothing.
+pub fn find_human_request(
+  home : String,
+  session : String,
+  request_id : String,
+) -> Bool {
+  let path = human_requests_path(home, session)
+  // Decode lossily so a torn multibyte append only invalidates its own line; earlier
+  // accepted keys still match and a damaged line is skipped by the JSON parse below.
+  let bytes = @fs.read_file(path) catch { _ => return false }
+  let text = @utf8.decode_lossy(bytes)
+  for raw in text.split("\n") {
+    let line = raw.trim(chars=WHITESPACE).to_owned()
+    if line.is_empty() {
+      continue
+    }
+    let value = match parse_json(line) {
+      Some(value) => value
+      None => continue
+    }
+    match json_string_field(value, "request_id") {
+      Some(recorded) => if recorded == request_id { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+/// Record one human-intake key in the session's `requests.jsonl` sidecar as a compact
+/// `{"request_id":"…"}` line, creating the directory if needed. Append-only, never
+/// truncating. The caller writes the message first and reports a loud error if this
+/// fails: the message is already in the inbox, so a retry may duplicate it.
+pub fn record_human_request(
+  home : String,
+  session : String,
+  request_id : String,
+) -> Result[Unit, String] {
+  let path = human_requests_path(home, session)
+  let line = "{\"request_id\":" +
+    @json.Json::string(request_id).stringify() +
+    "}"
+  append_human_line(path, line)
+}
+
 // ---------------------------------------------------------------------------------------
 // Session.
 // ---------------------------------------------------------------------------------------

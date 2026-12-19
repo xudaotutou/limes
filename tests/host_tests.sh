@@ -1115,6 +1115,59 @@ check "LIMES_HUMAN_DIR is where the host reads the human from" "1" \
   "$(jq -r '[.[] | select(.content | startswith("[human]"))] | length' \
      "$workdir2/.limes/sessions/moved/transcript.json" | tr -d ' ')"
 
+# ---- `limes say`: a request key makes a retried send a no-op -----------------------
+# The idempotency key lives in `requests.jsonl` beside the resolved human inbox. A key
+# already recorded means the call appends nothing and exits 0; a new key appends the message
+# first, then the key; blank or oversized keys are refused before anything is written.
+worksay=$TMP/worksay && mkdir -p "$worksay"
+sayhome=$worksay/.limes
+sayinbox=$sayhome/sessions/h1/human/inbox.jsonl
+saykeys=$sayhome/sessions/h1/human/requests.jsonl
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "first" > "$TMP/say1.out" 2> "$TMP/say1.err")
+check "a plain limes say appends one inbox line" "1" "$(wc -l < "$sayinbox" | tr -d ' ')"
+check "a plain limes say reports where it went" "yes" \
+  "$(grep -q "^sent to h1 (.*inbox.jsonl)$" "$TMP/say1.out" && echo yes || echo no)"
+
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "keyed one" --request-id k1 > "$TMP/say2.out" 2> "$TMP/say2.err")
+check "a keyed limes say appends its message" "2" "$(wc -l < "$sayinbox" | tr -d ' ')"
+set +e
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "keyed one" --request-id k1 > "$TMP/say3.out" 2> "$TMP/say3.err")
+say_dup_rc=$?
+set -e
+check "a repeated request key exits 0" "0" "$say_dup_rc"
+check "a repeated request key says nothing was appended" \
+  "already recorded for h1 (request_id k1); nothing appended" "$(cat "$TMP/say3.out")"
+check "a repeated request key leaves the inbox unchanged" "2" "$(wc -l < "$sayinbox" | tr -d ' ')"
+
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say --request-id=k2 h1 "keyed two" > "$TMP/say4.out" 2> "$TMP/say4.err")
+check "a new key with --request-id=KEY before the id appends" "3" \
+  "$(wc -l < "$sayinbox" | tr -d ' ')"
+check "the second key gets its own sidecar line" "2" "$(wc -l < "$saykeys" | tr -d ' ')"
+check "the sidecar holds both keys in order" "k1 k2" \
+  "$(jq -r .request_id "$saykeys" | tr '\n' ' ' | sed 's/ $//')"
+
+longkey=$(printf '%129s' '' | tr ' ' 'k')
+set +e
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "bad blank" --request-id "   " > "$TMP/say5.out" 2> "$TMP/say5.err")
+say_blank_rc=$?
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "bad long" --request-id "$longkey" > "$TMP/say6.out" 2> "$TMP/say6.err")
+say_long_rc=$?
+(cd "$worksay" && LIMES_HOME="$sayhome" "$LIMES_BIN" say h1 "bad empty" --request-id= > "$TMP/say7.out" 2> "$TMP/say7.err")
+say_empty_rc=$?
+set -e
+check "a blank request key is refused" "nonzero" \
+  "$([ "$say_blank_rc" -ne 0 ] && echo nonzero || echo zero)"
+check "a blank request key names the rule" "yes" \
+  "$(grep -q 'request_id must not be blank' "$TMP/say5.err" && echo yes || echo no)"
+check "an oversized request key is refused" "nonzero" \
+  "$([ "$say_long_rc" -ne 0 ] && echo nonzero || echo zero)"
+check "an oversized request key names the limit" "yes" \
+  "$(grep -q 'request_id must be at most 128 bytes' "$TMP/say6.err" && echo yes || echo no)"
+check "an empty --request-id= value is refused" "nonzero" \
+  "$([ "$say_empty_rc" -ne 0 ] && echo nonzero || echo no)"
+check "refused keys append nothing to the inbox" "3" "$(wc -l < "$sayinbox" | tr -d ' ')"
+check "refused keys append nothing to the sidecar" "2" "$(wc -l < "$saykeys" | tr -d ' ')"
+
 # ---- a person can stop the command that is running ---------------------------------
 # Touching <session>/stop kills the running command's group and returns exit 130 as a
 # normal tool result: the run continues, the model sees what happened.

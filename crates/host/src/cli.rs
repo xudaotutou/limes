@@ -44,7 +44,8 @@ pub fn usage() -> &'static str {
                                                    --summary is a derived read model
   watch [<id>] [--json]                            follow a session's timeline here;
                                                     no service, no token, no browser
-  say <id> <text>                                  append one line to a session's human channel
+  say <id> <text> [--request-id KEY]               append one line to a session's human channel;
+                                                   KEY makes a retry of the same message a no-op
   stop <id>                                        ask the running host to stop the command
                                                    in flight (SIGUSR1 to <session>/host.pid)
   ship <id> [file]                                 bundle a session for another node
@@ -468,17 +469,35 @@ fn watch(args: &[String]) -> Result<()> {
     }
 }
 
-/// `limes say <id> <text>` — append one line to a session's human channel.
+/// `limes say <id> <text> [--request-id KEY]` — append one line to a session's human channel.
 ///
 /// The path comes from the same function the console API uses (`limes_session::human_inbox_for`),
 /// so a line written here lands where the running host reads it — including for a session the
 /// console started, whose channel is `<home>/human/<id>/`.
+///
+/// With `--request-id KEY`, a key already recorded in the session's `requests.jsonl` sidecar
+/// makes the call a no-op (exit 0, nothing appended): a retried send is safe. A new key writes
+/// the inbox line first, then records the key; a sidecar write failure is a loud error because
+/// the message was already sent and a retry may duplicate it (at-least-once).
 fn say(args: &[String]) -> Result<()> {
-    let (id, text) = split_id_and_text(args, "say")?;
+    let (id, text, request_id) = split_say_args(args)?;
     sessions::validate_id(&id)?;
     let home = sessions::home();
+    if let Some(key) = &request_id {
+        if limes_session::session::human_request_recorded(&home, &id, key) {
+            println!("already recorded for {id} (request_id {key}); nothing appended");
+            return Ok(());
+        }
+    }
     limes_session::send_human(&home, &id, &text)
         .with_context(|| format!("could not write the human channel of {id}"))?;
+    if let Some(key) = &request_id {
+        limes_session::session::record_human_request(&home, &id, key).map_err(|err| {
+            anyhow!(
+                "the message to {id} was sent, but request_id {key} was not recorded in requests.jsonl: {err}; a retry may deliver it again"
+            )
+        })?;
+    }
     println!(
         "sent to {id} ({})",
         limes_session::human_inbox_for(&home, &id).display()
@@ -584,19 +603,59 @@ fn signal_host(pid: i32) -> Result<()> {
     }
 }
 
-/// Split `<id> <text...>`: the id is one argument, the rest is the message (spaces kept).
-fn split_id_and_text(args: &[String], command: &str) -> Result<(String, String)> {
-    let id = args
+/// Split `say`'s arguments: `<id> <text...>`, with an optional `--request-id KEY` or
+/// `--request-id=KEY` in any position. The key is opaque and stored verbatim; only "blank
+/// after trim" and "more than 128 UTF-8 bytes" are refused, the same rule as the console API.
+fn split_say_args(args: &[String]) -> Result<(String, String, Option<String>)> {
+    let mut positional: Vec<String> = Vec::new();
+    let mut request_id: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--request-id" {
+            let value = args.get(i + 1).ok_or_else(|| {
+                anyhow!("--request-id needs a value: `limes say <id> \"...\" --request-id KEY`")
+            })?;
+            if request_id.is_some() {
+                return Err(anyhow!("--request-id was given more than once"));
+            }
+            request_id = Some(value.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--request-id=") {
+            if request_id.is_some() {
+                return Err(anyhow!("--request-id was given more than once"));
+            }
+            request_id = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        positional.push(arg.clone());
+        i += 1;
+    }
+    let id = positional
         .first()
-        .ok_or_else(|| anyhow!("{command} needs a session id and a message"))?
+        .ok_or_else(|| anyhow!("say needs a session id and a message"))?
         .clone();
-    let text = args[1..].join(" ");
+    let text = positional[1..].join(" ");
     if text.trim().is_empty() {
         return Err(anyhow!(
-            "{command} needs a message after the id: `limes {command} <id> \"...\"`"
+            "say needs a message after the id: `limes say <id> \"...\"`"
         ));
     }
-    Ok((id, text))
+    if let Some(key) = &request_id {
+        if key.trim().is_empty() {
+            return Err(anyhow!("request_id must not be blank when present"));
+        }
+        if key.len() > 128 {
+            return Err(anyhow!(
+                "request_id must be at most 128 bytes (got {})",
+                key.len()
+            ));
+        }
+    }
+    Ok((id, text, request_id))
 }
 
 /// `meta.json` keeps times as `epoch:<seconds>` so the format has no timezone assumptions.

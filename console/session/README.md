@@ -56,6 +56,9 @@ pub fn default_home_base() -> String            // ~/.limes, else ".limes" (igno
 pub fn default_home() -> String                 // $LIMES_HOME, else default_home_base()
 pub fn human_inbox_path(session_dir : String) -> String
 pub fn human_inbox_for(home : String, session : String) -> String
+pub fn human_requests_path(home : String, session : String) -> String
+pub fn find_human_request(home : String, session : String, request_id : String) -> Bool
+pub fn record_human_request(home : String, session : String, request_id : String) -> Result[Unit, String]
 ```
 
 ### `Meta`

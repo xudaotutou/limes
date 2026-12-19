@@ -903,6 +903,110 @@ def messages_write(ctx):
     ctx.check(lambda: ctx.read("sessions/demo/meta.json") is not None, "meta remains")
 
 
+@case(
+    "messages_idempotent",
+    "write",
+    "a message request_id makes retries replay without a second inbox line; keys are per session",
+    env=token_env(),
+)
+def messages_idempotent(ctx):
+    ctx.write_session("demo")
+    ctx.mkdir("sessions/bare")
+    ctx.write("sessions/bare/transcript.json", TRANSCRIPT)
+    # No key: unchanged behaviour.
+    ctx.post_json(
+        "message plain",
+        "/api/sessions/demo/messages",
+        {"text": "first"},
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"ok": True},
+    )
+    # First keyed message: accepted, sidecar records the key.
+    ctx.post_json(
+        "message keyed one",
+        "/api/sessions/demo/messages",
+        {"text": "keyed one", "request_id": "msg-1"},
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"ok": True},
+    )
+    # Identical retry: replay, no append, no continue, no audit row.
+    ctx.post_json(
+        "message keyed one replay",
+        "/api/sessions/demo/messages",
+        {"text": "keyed one", "request_id": "msg-1"},
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"ok": True, "replayed": True},
+    )
+    # A second key is a new intent and appends.
+    ctx.post_json(
+        "message keyed two",
+        "/api/sessions/demo/messages",
+        {"text": "keyed two", "request_id": "msg-2"},
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"ok": True},
+    )
+    # Invalid keys are 400 and change neither the inbox nor the sidecar.
+    invalid = [
+        ("blank request id", {"text": "refused blank", "request_id": "   "}, ["request_id must not be blank"]),
+        ("non-string request id", {"text": "refused type", "request_id": 7}, ["request_id: invalid type", "expected a string"]),
+        ("oversized request id", {"text": "refused long", "request_id": "k" * 129}, ["request_id must be at most 128 bytes"]),
+    ]
+    for label, body, contains in invalid:
+        response = ctx.post_json(
+            f"message {label}",
+            "/api/sessions/demo/messages",
+            body,
+            token=TOKEN,
+            expect_status=400,
+            expect_error_contains=contains,
+        )
+        error = response.json_or({}).get("error") or ""
+        ctx.check(
+            lambda error=error, contains=contains: all(needle in error for needle in contains),
+            f"{label} is refused with the create wording: {error!r}",
+        )
+    # The same key on another session is independent: its own sidecar, its own append.
+    ctx.post_json(
+        "message other session keyed",
+        "/api/sessions/bare/messages",
+        {"text": "other session", "request_id": "msg-1"},
+        token=TOKEN,
+        expect_status=200,
+        expect_json={"ok": True},
+    )
+    demo_inbox = ctx.read("sessions/demo/human/inbox.jsonl")
+    ctx.check(
+        lambda: demo_inbox == "first\nkeyed one\nkeyed two\n",
+        f"demo inbox has exactly the three accepted lines: {demo_inbox!r}",
+    )
+    ctx.check(
+        lambda: len((demo_inbox or "").splitlines()) == 3,
+        f"replay and refused keys appended nothing: {len((demo_inbox or '').splitlines())} lines",
+    )
+    demo_requests = ctx.read("sessions/demo/human/requests.jsonl")
+    ctx.check(
+        lambda: demo_requests == '{"request_id":"msg-1"}\n{"request_id":"msg-2"}\n',
+        f"demo sidecar records exactly the two accepted keys: {demo_requests!r}",
+    )
+    ctx.check(
+        lambda: len((demo_requests or "").splitlines()) == 2,
+        f"sidecar has two lines: {len((demo_requests or '').splitlines())}",
+    )
+    bare_inbox = ctx.read("sessions/bare/human/inbox.jsonl")
+    bare_requests = ctx.read("sessions/bare/human/requests.jsonl")
+    ctx.check(lambda: bare_inbox == "other session\n", f"bare inbox: {bare_inbox!r}")
+    ctx.check(
+        lambda: bare_requests == '{"request_id":"msg-1"}\n',
+        f"bare sidecar is independent: {bare_requests!r}",
+    )
+    ctx.check(lambda: ctx.read("sessions/demo/transcript.json") == TRANSCRIPT, "transcript is never touched")
+    ctx.check(lambda: ctx.read("sessions/demo/meta.json") is not None, "meta remains")
+
+
 @case("messages_limits", "write", "message text limit is 64 KiB by bytes; oversized or empty bodies are refused", env=token_env())
 def messages_limits(ctx):
     ctx.write_session("demo")

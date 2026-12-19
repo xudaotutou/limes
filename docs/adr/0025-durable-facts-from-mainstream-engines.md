@@ -154,3 +154,12 @@ The journal stays the source of truth; the checkpoint is a snapshot, not a plan.
 the console test harness now normalises the launcher's per-launch `LIMES_MCP_SESSION_TOKEN`
 to `<TOKEN>` so a recorded argv stays reproducible. The OpenSandbox client's narrow
 cancel-before-init window is recorded in `docs/limitations.md`.
+
+P2 human-channel idempotency landed in two layers. **Delivery:** a fresh trace showed
+`inboxOffset` was written into the checkpoint but never restored, so `--resume` re-delivered
+every consumed human message; the host now journals each delivery as a `human.message` fact
+(offset, bytes, sha256, preview) and restores the offset only from a verified checkpoint
+(ADR 0021 update), leaving delivery at-least-once. **Intake:** `limes say --request-id` and
+`POST /api/sessions/{id}/messages` `request_id` dedupe sequential retries through
+`requests.jsonl` beside the inbox; hand-written inbox lines carry no key and are not
+deduplicated.

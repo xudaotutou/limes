@@ -109,6 +109,15 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   returned only the first, so the others were consumed and never shown: one person typing
   three lines before a turn could lose two. The M0 fix consumes exactly one line per delivery
   and keeps the rest; the regression seeds three lines and requires all three, in order.
+- **Human messages are delivered at least once across a resume.** The host records each
+  delivery as a `human.message` journal fact and restores the inbox offset only from a
+  verified checkpoint: a message that reached the transcript before the last verified
+  checkpoint is not delivered again, while a message delivered after that checkpoint (or when
+  the checkpoint is stale or absent, which falls back to byte 0) is delivered again on
+  `--resume`. Delivery never drops a message to avoid a duplicate. Intake keys
+  (`limes say --request-id`, `POST /api/sessions/{id}/messages` `request_id`) deduplicate
+  sequential retries only; a line a person writes by hand into `inbox.jsonl` has no key and is
+  never deduplicated.
 - **A `done` on the last turn could discard the message it was answering.** *Fixed in M0; regression: `tests/m0_regressions.sh`.*
   When a human message was waiting at `done`, the loop took one more turn to answer it; with
   the turn budget already spent, that "one more turn" exited the loop and the run ended with
@@ -300,7 +309,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   the default `1000:1000` and with `0:0`); rootless Podman `keep-id`, a non-1000 host user and
   Docker/Podman remain unverified. A mismatch shows up as permission errors on the session
   record or human inbox.
-- **The 42-case contract harness runs against golden transcripts, not a live oracle, and is
+- **The 43-case contract harness runs against golden transcripts, not a live oracle, and is
   not a proof — nor a coverage target.** The Rust console the store was captured from was a
   working prototype, not a specification, so the oracle transcripts pin prototype behaviour:
   treat the store as a *drift detector* (a changed status, body, file or runtime invocation
@@ -309,11 +318,11 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   and the session-reader corpus — and a missing golden case for an endpoint is not a hole.
   The Rust console is no longer in the tree; the harness compares the MoonBit
   binary with the committed golden store in `console/tests/golden/` — 35 transcripts captured
-  from the oracle before it was removed and seven recorded from the candidate
+  from the oracle before it was removed and eight recorded from the candidate
   (`startup/startup_fail_closed` after the single-operator change, the three `local_create*`
   launcher cases after the local-audit/Kiri `--user` change, the two `tools_*` cases for the
-  artifact-metadata endpoint, and `launcher/local_create_idempotent` for the control-plane
-  `request_id`) (`just moon-console-golden` /
+  artifact-metadata endpoint, `launcher/local_create_idempotent` for the control-plane
+  `request_id`, and `write/messages_idempotent` for the human-channel `request_id`) (`just moon-console-golden` /
   `console/tests/run.sh --golden`). A candidate-recorded golden is a contract snapshot, not
   parity evidence: the manifest records `recordedFrom` per case, recording is explicit
   (`--record-golden --case/--group`) and its diff is reviewed

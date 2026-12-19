@@ -405,11 +405,11 @@ console/tests/run.sh --golden --candidate-bin build/console/limes-console
 ```
 
 - Full golden suite (`console/tests/run.sh --golden --candidate-bin build/console/limes-console`):
-  **42/42 pass, 12 with runtime-protocol advisory, 0 failed** on 2026-12-18 (the 39 cases
-  after the 2026-12-16 golden refresh, the two `read/tools_*` cases recorded from the
-  candidate, and `launcher/local_create_idempotent` for `request_id` intake deduplication —
-  [ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)). The launcher
-  group is 10/10: `local_create`, `local_create_docker`,
+  **43/43 pass, 12 with runtime-protocol advisory, 0 failed** on 2026-12-19 (the 39 cases
+  after the 2026-12-16 golden refresh, the two `read/tools_*` cases, the
+  `launcher/local_create_idempotent` control-plane `request_id` case, and
+  `write/messages_idempotent` for the human-channel `request_id` — [ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)).
+  The launcher group is 10/10: `local_create`, `local_create_docker`,
   `local_create_generated_id` and `local_create_idempotent` match their refreshed goldens
   exactly (the only API delta in the first three was the new `audit/` home-tree entry; their
   runtime argv now records the gateway's audit mount + `LIMES_AUDIT_FILE` and the agent's
