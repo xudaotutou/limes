@@ -8,7 +8,10 @@ nothing else. Several tasks are several pairs — the runtime has
 no scheduler, so a deployment is a loop over pairs, not a service with a queue.
 
 Two base deployment manifests ship with the repository, plus the provider profiles, the sandbox
-toolchain image and an optional NetworkPolicy:
+toolchain image and an optional NetworkPolicy. `deploy/compose.yaml` is the single-task
+development/acceptance manifest; the console's own launchers do not apply it — durable
+launches use Kubernetes or the runtime Engine API directly
+([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
 
 | file | runs where | verified how |
 |---|---|---|

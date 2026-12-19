@@ -54,3 +54,38 @@ message on that finished session restarts only the exited sibling containers wit
 session id; the transcript, counters, ephemeral work and recovered model are kept (verified
 by recalling `42` after the first turn). Running sessions still receive messages through the
 inbox; Delete marks the session stopped and is final.
+
+## Update (2026-12-19): why the host entry does not apply Compose
+
+`deploy/compose.yaml` is the single-task development/acceptance manifest; no launcher
+applies it. The console's control plane now carries durable session facts (ADR 0020,
+ADR 0021, ADR 0025), and those need control that the Compose project model does not give:
+
+- **per-object identity**: a launch captures the container/Pod IDs it created and records
+  them; a repeated `request_id` returns the original launch record; rollback and `DELETE`
+  touch only IDs captured for that launch, and only after the three ownership labels still
+  match;
+- **ordered, conditional lifecycle**: gateway first (key or lease, audit bind, network
+  alias), then the agent joining its network namespace; the pair is one-shot
+  (`restart: "no"` in compose, `restartPolicy: Never` in Pods — auto-restarting a task would
+  repeat side effects and must not refresh its budget). Recovery is explicit resume, not a
+  restart;
+- **reconciliation**: status, diagnostics and the lease/reaper ask the runtime "which
+  containers carry this session's labels", not "is this Compose project up";
+- **a deliberately narrow client**: the console image has no Docker client and no compose;
+  the socket backend speaks bounded `curl --unix-socket` with the body on stdin.
+
+A Compose project per session would put the compose CLI and project files into the console
+image, add a second ownership record (project names) to reconcile against launch records and
+labels, and still wrap `up` for token generation, health-gated printing, log redaction,
+foreign-container refusal and rollback. Compose's "self-scheduling" is the daemon's restart
+policy plus start ordering: for the console container that is one `HostConfig.RestartPolicy`
+field (the Kiri entry passes `unless-stopped` by default, `--restart` overrides it); for
+sessions it is deliberately off.
+
+The two launcher backends therefore stay: Kubernetes (`deploy/kubernetes.yaml` and
+`deploy/console.yaml`; the cluster schedules and restarts, the console remains the control
+plane and not the supervisor) and the runtime Engine API (`kiri-socket`; the local CLI
+profiles remain for docker/podman/kiri). A Compose file for a console stack becomes worth
+considering only if the console gains long-lived companion services, or if the Windows/Kiri
+entry gives up its token/health/ownership semantics and becomes a Compose wrapper in WSL.

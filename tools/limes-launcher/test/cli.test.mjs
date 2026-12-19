@@ -51,7 +51,7 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
   const out = collector();
   const err = collector();
   const code = await runCli(
-    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config", "--port", "19010"],
+    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config", "--port", "19010", "--restart", "on-failure:2"],
     {
       env: {},
       homedir: "C:\\Users\\tester",
@@ -81,6 +81,7 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
   assert.deepEqual(body.HostConfig.PortBindings["18991/tcp"], [
     { HostIp: "127.0.0.1", HostPort: "19010" },
   ]);
+  assert.deepEqual(body.HostConfig.RestartPolicy, { Name: "on-failure", MaximumRetryCount: 2 });
   assert.ok(out.lines.includes("URL: http://127.0.0.1:19010/"));
   assert.ok(out.lines.includes("Token: " + TOKEN));
   assert.equal(out.text().split(TOKEN).length - 1, 1);

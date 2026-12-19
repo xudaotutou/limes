@@ -72,6 +72,7 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
     SOCKET + ":/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
+  assert.deepEqual(body.HostConfig.RestartPolicy, { Name: "unless-stopped" });
   assert.equal(body.HostConfig.NetworkMode, "limes-console-net");
   assert.ok(body.Env.includes("LIMES_LAUNCHER_NETWORK=limes-console-net"));
   assert.ok(body.Env.some((line) => line.startsWith("LIMES_MCP_INTERNAL_TOKEN=")));
@@ -86,6 +87,14 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
   assert.equal(opts.out.text().split(TOKEN).length - 1, 1, "the token is printed exactly once");
   assert.ok(opts.out.lines.includes("limes-console: running"));
   assert.ok(opts.out.lines.includes("URL: http://127.0.0.1:18991/"));
+});
+
+test("up: passes an explicit restart policy through to the create body", async () => {
+  const fake = new FakeDocker();
+  const opts = upOptions(fake, { restart: "on-failure:3" });
+  await upCommand(opts);
+  const body = fake.calls.find((c) => c.name === "createContainer").args[1];
+  assert.deepEqual(body.HostConfig.RestartPolicy, { Name: "on-failure", MaximumRetryCount: 3 });
 });
 
 test("up: a fresh random token is generated and printed once when none is injected", async () => {

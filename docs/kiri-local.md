@@ -27,6 +27,10 @@ the launcher and API contract stays in [the console README](../console/README.md
 - **The console's own container is the only thing the host entry starts.** Session
   containers are created by the console through the socket (`LIMES_LAUNCHER=kiri-socket`);
   the host entry never touches them.
+- **Compose is not a launcher backend.** `deploy/compose.yaml` is the single-task
+  development/acceptance manifest; durable launches need per-object IDs, ordered
+  conditional deletes and label reconciliation, so the console's launchers use Kubernetes
+  or the runtime Engine API directly ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
 - **The image must already know `kiri-socket`.** An older `limes-console:dev` image built
   before the socket launcher existed refuses `LIMES_LAUNCHER=kiri-socket`; rebuild/import
   the console image with the socket backend before the first real run.
@@ -111,6 +115,7 @@ Flags override environment variables; see [the launcher README](../tools/limes-l
 | `--api-base URL` | provider API base for launched sessions, including `/v1`; e.g. `http://host.docker.internal:3425/v1` (inside Kiri a Windows-loopback provider is reachable through `host.docker.internal`, not the container's `127.0.0.1`) |
 | `--api-style STYLE` | `openai`, `anthropic` or `auto` for the provider wire style |
 | `--wsl-distro NAME` | use a distro other than the default, or one whose socket you navigated to manually |
+| `--restart POLICY` | restart policy for the console container: `no`, `always`, `unless-stopped` (default) or `on-failure[:N]`; env `LIMES_CONSOLE_RESTART` |
 
 `--api-base`/`--api-style` configure the provider; the model stays a per-session choice. In the
 New-session form enter it in the model field (for example `zai/glm-5.3`); the API equivalent is
@@ -162,6 +167,11 @@ image's `User` (still uid 1000); the root *group* is what the mounted socket req
 The state directory therefore has to be writable by uid 1000. The default
 Windows-profile directory works through Kiri's drvfs mount; a state directory inside the
 WSL distro should be created/owned by the WSL user (uid 1000).
+
+The create body also sets `HostConfig.RestartPolicy` from `--restart` (default
+`unless-stopped`): if the console process exits, the runtime restarts it with the same
+environment — same token, same `/state` — while `down` or an explicit stop does not.
+Session containers never get a restart policy; they are one-shot tasks.
 
 `up` publishes `127.0.0.1:<port>` to the console's `18991/tcp`, polls
 `GET http://127.0.0.1:<port>/api/health` until it returns HTTP 200 with `{"ok":true}`,
@@ -246,7 +256,7 @@ node --test tools/limes-launcher/test
 ```
 
 They cover argument parsing and environment fallbacks, the Windows/WSL/daemon path
-mapping and refusals, the create payload and labels, log demuxing/redaction, the curl and
+mapping and refusals, the create payload, labels and restart policy, log demuxing/redaction, the curl and
 python3 transports, the health probe (a real loopback HTTP server), and `up`/`down`/
 `status` flow (replacement, foreign-container refusal, health failure with rollback and
 redacted logs, token printed once, exit codes).
@@ -328,8 +338,14 @@ created once and left in place by `down`; it carries no credentials.
   the console's launcher, which passes the key to the session's gateway sidecar only. The
   config dir must be outside the state dir (enforced).
 - Session containers created through the socket backend keep running when the console is
-  replaced or taken down; `down` only removes the console container. There is no restart
-  policy or supervisor: after a reboot or `kiri engine restart`, check `status`/`up`.
+  replaced or taken down; `down` only removes the console container. The console container
+  itself is created with a restart policy (`--restart`, default `unless-stopped`), so the
+  runtime restarts it after an exit with the same environment and token; `down`/stop does
+  not restart it. **Kiri 0.3.3's Engine API has not been exercised for restart policies**,
+  and a reboot or `kiri engine restart` is outside any container policy: after either,
+  check `status`/`up`. An unhealthy-but-running console is not restarted by the runtime
+  (there is no health-based supervisor); `up` probes health at start only. Session
+  containers are never auto-restarted.
 - The entry targets Windows and drives `wsl.exe`; it rejects other platforms. It is not
   an installer or signed binary. Only the default distro, the socket/GroupAdd/port paths
   and Kiri 0.3.3 on x86_64 were exercised; other WSL distros, arm64 and other Kiri

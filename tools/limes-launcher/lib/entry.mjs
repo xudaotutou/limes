@@ -7,6 +7,7 @@ import { LauncherError } from "./errors.mjs";
 import {
   buildCreateBody,
   ownedConsoleLabelsProblem,
+  CONSOLE_RESTART_DEFAULT,
   publishedHostPort,
   redactSecret,
   shortId,
@@ -136,6 +137,7 @@ export async function upCommand(opts) {
     socketPath,
     socketGid,
     network = DEFAULT_NETWORK,
+    restart = CONSOLE_RESTART_DEFAULT,
     mcpInternalToken = newToken(),
   } = opts;
   const token = opts.token ?? newToken();
@@ -176,6 +178,7 @@ export async function upCommand(opts) {
       apiStyle,
       hostPort: port,
       network,
+      restart,
       mcpInternalToken,
       consoleName: name,
     });

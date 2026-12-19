@@ -174,6 +174,7 @@ export async function runCli(argv, deps = {}) {
       apiBase: options.apiBase,
       apiStyle: options.apiStyle,
       timeoutMs: options.timeoutMs,
+      restart: options.restart,
       hostState: dirs.state.daemonPath,
       hostConfig: dirs.config.daemonPath,
       socketPath: kiri.socketPath,

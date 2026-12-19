@@ -2,10 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CONSOLE_LABELS,
+  CONSOLE_RESTART_DEFAULT,
   DockerClient,
   buildConsoleEnv,
   buildCreateBody,
   demuxDockerLogs,
+  parseRestartPolicy,
   ownedConsoleLabelsProblem,
   publishedHostPort,
   redactSecret,
@@ -37,6 +39,8 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
+  // The console is the one long-running service in the Kiri stack; sessions stay one-shot.
+  assert.deepEqual(body.HostConfig.RestartPolicy, { Name: "unless-stopped" });
   assert.equal(body.HostConfig.NetworkMode, "limes-console-net");
   assert.deepEqual(body.NetworkingConfig, {
     EndpointsConfig: { "limes-console-net": { Aliases: ["limes-console"] } },
@@ -70,6 +74,24 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_STYLE=openai"));
   assert.equal(withApi.Env.length, 13);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
+});
+
+test("buildCreateBody: restart policy is explicit, validated and defaults to unless-stopped", () => {
+  assert.equal(CONSOLE_RESTART_DEFAULT, "unless-stopped");
+  assert.deepEqual(parseRestartPolicy("unless-stopped"), { Name: "unless-stopped" });
+  assert.deepEqual(parseRestartPolicy("no"), { Name: "no" });
+  assert.deepEqual(parseRestartPolicy("always"), { Name: "always" });
+  assert.deepEqual(parseRestartPolicy("on-failure"), { Name: "on-failure" });
+  assert.deepEqual(parseRestartPolicy("on-failure:3"), { Name: "on-failure", MaximumRetryCount: 3 });
+  for (const bad of ["sometimes", "on-failure:0", "on-failure:-1", "on-failure:abc", "", "no; rm -rf /"]) {
+    assert.throws(() => parseRestartPolicy(bad), /invalid restart policy/);
+  }
+  assert.deepEqual(buildCreateBody({ ...base, restart: "no" }).HostConfig.RestartPolicy, { Name: "no" });
+  assert.deepEqual(buildCreateBody({ ...base, restart: "on-failure:3" }).HostConfig.RestartPolicy, {
+    Name: "on-failure",
+    MaximumRetryCount: 3,
+  });
+  assert.throws(() => buildCreateBody({ ...base, restart: "sometimes" }), /invalid restart policy/);
 });
 
 test("labels: ownership needs all three exact labels", () => {

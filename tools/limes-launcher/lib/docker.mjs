@@ -12,6 +12,28 @@ export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
 export const DEFAULT_PORT = 18991;
 export const DEFAULT_NETWORK = "limes-console-net";
+export const CONSOLE_RESTART_DEFAULT = "unless-stopped";
+
+// Docker's HostConfig.RestartPolicy. Only the console container gets one: the
+// session pair is one-shot (`restart: "no"` / `restartPolicy: Never`), because a
+// restarted task would repeat side effects and must not refresh its budget.
+export function parseRestartPolicy(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  const match = /^(no|always|unless-stopped|on-failure)(?::([1-9][0-9]*))?$/.exec(text);
+  if (!match) {
+    throw new LauncherError(
+      `invalid restart policy ${JSON.stringify(value)}; expected no, always, unless-stopped or on-failure[:N]`,
+    );
+  }
+  if (match[1] === "on-failure" && match[2] !== undefined) {
+    const retries = Number(match[2]);
+    if (!Number.isSafeInteger(retries)) {
+      throw new LauncherError(`invalid restart policy ${JSON.stringify(value)}: retry count is too large`);
+    }
+    return { Name: "on-failure", MaximumRetryCount: retries };
+  }
+  return { Name: match[1] };
+}
 
 export const NETWORK_LABELS = Object.freeze({
   "limes/console-network": "limes-launcher",
@@ -73,6 +95,7 @@ export function buildCreateBody({
   network = DEFAULT_NETWORK,
   mcpInternalToken = null,
   consoleName = CONTAINER_NAME_DEFAULT,
+  restart = CONSOLE_RESTART_DEFAULT,
 }) {
   if (!Number.isInteger(socketGid) || socketGid < 0) {
     throw new LauncherError(`invalid Docker socket group id: ${socketGid}`);
@@ -110,6 +133,10 @@ export function buildCreateBody({
       // root's group so the non-root console can open the socket. GroupAdd was
       // verified to take effect; root group membership does not change the UID.
       GroupAdd: [...new Set([String(socketGid), "0"])],
+      // If the console process dies, the runtime restarts it (`unless-stopped`:
+      // an explicit stop or `down` does not restart it). This is the one
+      // long-running service in the Kiri stack; sessions stay one-shot.
+      RestartPolicy: parseRestartPolicy(restart),
       PortBindings: {
         [portKey]: [{ HostIp: "127.0.0.1", HostPort: String(hostPort) }],
       },

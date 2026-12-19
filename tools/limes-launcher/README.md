@@ -60,6 +60,11 @@ saved, so a restart has to rotate it). An already-running session container is u
 | `--wsl-distro NAME` | auto-detect the default WSL distro | `LIMES_LAUNCHER_WSL_DISTRO` |
 | `--socket PATH` | `/mnt/wsl/kiri/sockets/<distro>/docker.sock` | `LIMES_CONSOLE_SOCKET` |
 | `--timeout SECONDS` | `30` | `LIMES_CONSOLE_TIMEOUT` |
+| `--restart POLICY` | `unless-stopped` | `LIMES_CONSOLE_RESTART` |
+
+A flag wins over its environment fallback. `--restart` takes `no`, `always`,
+`unless-stopped` or `on-failure[:N]` and is applied to the console container only (see
+*What `up` does*).
 
 A flag wins over its environment fallback. Paths may be absolute Windows paths
 (`C:\...`, `E:\...`, or `\wsl.localhost\<distro>\...`) or absolute paths in the
@@ -83,8 +88,13 @@ selected WSL distro (`/home/you/...`); see *Path mapping* below.
 4. If a container named `<name>` exists, verifies all three ownership labels. A foreign
    container is refused and not touched. An owned console is stopped and removed first.
 5. Creates the container through the Docker Engine API (via `curl` in WSL, falling back
-   to `python3`) and starts it. On a start error or an unhealthy start it reads the tail of
-   the container logs (token redacted), prints them, removes the new container and exits 2.
+   to `python3`) and starts it. The create body sets `HostConfig.RestartPolicy` from
+   `--restart` (default `unless-stopped`): if the console process exits, the runtime
+   restarts it with the same environment — same token, same `/state` — while `down` or an
+   explicit stop does not. Session containers never get a restart policy: they are one-shot
+   tasks (see [ADR 0012](../../docs/adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
+   On a start error or an unhealthy start it reads the tail of the container logs (token
+   redacted), prints them, removes the new container and exits 2.
 6. Polls `http://127.0.0.1:<port>/api/health` until it returns HTTP 200 with `{"ok":true}`
    (default 30 s). It meanwhile inspects the container about once a second so a crash is
    reported at once instead of after the timeout.
@@ -94,6 +104,15 @@ The container is created from the image's own entrypoint (`limes-console`); `up`
 override `Cmd` or `User`. It publishes `127.0.0.1:<port>` to the console's `18991/tcp` and
 sets `LIMES_CONSOLE_LISTEN=0.0.0.0:18991` inside the container, because a published port is
 reached through the bridge network rather than the container's loopback.
+
+## Why not Compose?
+
+`deploy/compose.yaml` is the single-task development/acceptance manifest, not a launcher
+backend. Durable launches need per-object IDs, ordered conditional deletes, label
+reconciliation and a narrow runtime client, which the Compose project model does not
+provide; the only thing Compose would add for the console container — auto-restart — is one
+`HostConfig.RestartPolicy` field. See
+[ADR 0012](../../docs/adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose).
 
 ### Environment passed to the console container
 

@@ -5,9 +5,11 @@ import { parseArgs } from "node:util";
 import { UsageError } from "./errors.mjs";
 import {
   CONSOLE_IMAGE_DEFAULT,
+  CONSOLE_RESTART_DEFAULT,
   CONTAINER_NAME_DEFAULT,
   DEFAULT_PORT,
   SESSION_IMAGE_DEFAULT,
+  parseRestartPolicy,
 } from "./docker.mjs";
 
 export const COMMANDS = ["up", "down", "status"];
@@ -47,6 +49,8 @@ const USAGE_LINES = [
   "                         (default: /mnt/wsl/kiri/sockets/<distro>/docker.sock;",
   "                         env LIMES_CONSOLE_SOCKET)",
   "  --timeout SECONDS      how long 'up' waits for /api/health (default: 30; env LIMES_CONSOLE_TIMEOUT)",
+  "  --restart POLICY       restart policy for the console container: no, always, unless-stopped or",
+  "                         on-failure[:N] (default: " + CONSOLE_RESTART_DEFAULT + "; env LIMES_CONSOLE_RESTART)",
   "  -h, --help             show this help",
   "",
   "Paths may be absolute Windows paths (C:\\..., E:\\...), paths in the selected WSL",
@@ -138,6 +142,7 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
         "wsl-distro": { type: "string" },
         socket: { type: "string" },
         timeout: { type: "string" },
+        restart: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -215,6 +220,17 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
     values.socket !== undefined
       ? mustNonEmpty(values.socket, "socket")
       : (nonEmpty(env.LIMES_CONSOLE_SOCKET) ?? null);
+  const restart =
+    values.restart !== undefined
+      ? mustNonEmpty(values.restart, "restart")
+      : (nonEmpty(env.LIMES_CONSOLE_RESTART) ?? CONSOLE_RESTART_DEFAULT);
+  try {
+    parseRestartPolicy(restart);
+  } catch {
+    throw new UsageError(
+      `--restart must be no, always, unless-stopped or on-failure[:N] (N a positive integer), got ${JSON.stringify(restart)}.`,
+    );
+  }
 
   return {
     help: false,
@@ -224,6 +240,7 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
       port,
       timeoutSeconds,
       timeoutMs: Math.round(timeoutSeconds * 1000),
+      restart,
       image,
       sessionImage,
       apiBase,

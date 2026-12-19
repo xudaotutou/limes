@@ -456,6 +456,15 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   is recorded as *unfinished*, not as never having existed — that distinction is the whole
   point, because the model asked for the work and its log file may still hold the output.
   Only the most recent 16 records are replayed.
+- **The console container's restart policy is the runtime's, not a supervisor's.** The Kiri
+  launcher creates the console with `HostConfig.RestartPolicy: unless-stopped` by default
+  (`--restart` overrides it, and Compose is not in this path — [ADR 0012](adr/0012-kiri-socket-first.md)
+  update), so Docker/Podman restart it after an exit with the same environment. Kiri 0.3.3's
+  Engine API has not been exercised for restart policies, and a reboot or `kiri engine
+  restart` is outside a container policy: after either, `status`/`up` remains the recovery
+  path. An unhealthy-but-running console is not restarted by the runtime (no health-based
+  supervisor; `up` probes health at start only). Session containers are one-shot and never
+  auto-restarted.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is
   recorded in `launches.jsonl` and can be stopped from the UI; there is no restart and no health
   reconciliation. Session count and spend have per-operator start-time guardrails

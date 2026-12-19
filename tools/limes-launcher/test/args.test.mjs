@@ -14,6 +14,7 @@ test("parseCli: up defaults on Windows", () => {
     port: 18991,
     timeoutSeconds: 30,
     timeoutMs: 30000,
+    restart: "unless-stopped",
     image: "limes-console:dev",
     sessionImage: "limes:dev",
     apiBase: null,
@@ -34,6 +35,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
     LIMES_CONSOLE_PORT: "19001",
     LIMES_CONSOLE_NAME: "env-name",
     LIMES_CONSOLE_TIMEOUT: "12.5",
+    LIMES_CONSOLE_RESTART: "on-failure:2",
     LIMES_LAUNCHER_WSL_DISTRO: "Ubuntu-24.04",
     LIMES_CONSOLE_SOCKET: "/run/kiri.sock",
     LIMES_LAUNCHER_API_BASE: "http://host.docker.internal:3425/v1",
@@ -51,6 +53,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
   assert.equal(fromEnv.options.name, "env-name");
   assert.equal(fromEnv.options.timeoutSeconds, 12.5);
   assert.equal(fromEnv.options.timeoutMs, 12500);
+  assert.equal(fromEnv.options.restart, "on-failure:2");
   assert.equal(fromEnv.options.wslDistro, "Ubuntu-24.04");
   assert.equal(fromEnv.options.socket, "/run/kiri.sock");
 
@@ -68,6 +71,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
       "--wsl-distro", "Debian",
       "--socket", "/mnt/wsl/kiri/sockets/Debian/docker.sock",
       "--timeout", "2",
+      "--restart", "no",
     ],
     { env, homedir: "C:\\Users\\tester", platform: "win32" },
   );
@@ -82,6 +86,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
   assert.equal(fromFlags.options.wslDistro, "Debian");
   assert.equal(fromFlags.options.socket, "/mnt/wsl/kiri/sockets/Debian/docker.sock");
   assert.equal(fromFlags.options.timeoutMs, 2000);
+  assert.equal(fromFlags.options.restart, "no");
 });
 
 test("parseCli: APPDATA is used for the default config dir", () => {
@@ -109,6 +114,18 @@ test("parseCli: commands, help and usage errors", () => {
   assert.throws(() => parseCli(["up", "--nope"], winDeps), (e) => e instanceof UsageError);
   assert.throws(() => parseCli(["up", "--api-base", "not-a-url"], winDeps), (e) => e instanceof UsageError);
   assert.throws(() => parseCli(["up", "--api-style", "missing"], winDeps), (e) => e instanceof UsageError);
+  assert.throws(
+    () => parseCli(["up", "--restart", "sometimes"], winDeps),
+    (e) => e instanceof UsageError && /--restart/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["up", "--restart", "on-failure:0"], winDeps),
+    (e) => e instanceof UsageError && /--restart/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["up", "--restart", ""], winDeps),
+    (e) => e instanceof UsageError && /--restart/.test(e.message),
+  );
 });
 
 test("parseCli: numeric and name validation", () => {
