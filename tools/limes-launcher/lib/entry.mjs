@@ -149,7 +149,7 @@ export async function upCommand(opts) {
     const imageInfo = await docker.inspectImage(image);
     if (!imageInfo) {
       throw new LauncherError(
-        `image "${image}" is not present in Kiri's image store. Build it first (for example \`just console-image\`) or pass --image; this entry never pulls images.`,
+        `image "${image}" is not present in Kiri's image store. Build it first (for example \`just console-image-kiri\`; the full image with kubectl is \`just console-image\` / \`limes-console:dev\`) or pass --image; this entry never pulls images.`,
       );
     }
 

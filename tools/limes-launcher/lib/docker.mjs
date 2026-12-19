@@ -7,7 +7,9 @@
 import { DockerApiError, LauncherError } from "./errors.mjs";
 
 export const CONTAINER_PORT = 18991;
-export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
+// The Kiri-slim console image: the same console + UI + curl as `limes-console:dev` without
+// kubectl (only the k8s launcher backend needs it; 51.8 MiB installed in Alpine 3.20).
+export const CONSOLE_IMAGE_DEFAULT = "limes-console-kiri:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
 export const DEFAULT_PORT = 18991;

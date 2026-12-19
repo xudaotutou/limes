@@ -49,7 +49,7 @@ saved, so a restart has to rotate it). An already-running session container is u
 
 | flag | default | environment fallback |
 |---|---|---|
-| `--image IMAGE` | `limes-console:dev` | `LIMES_CONSOLE_IMAGE` |
+| `--image IMAGE` | `limes-console-kiri:dev` | `LIMES_CONSOLE_IMAGE` |
 | `--name NAME` | `limes-console` | `LIMES_CONSOLE_NAME` |
 | `--port PORT` | `18991` | `LIMES_CONSOLE_PORT` |
 | `--state-dir DIR` | `%USERPROFILE%\.limes` | `LIMES_HOME` |
@@ -64,7 +64,13 @@ saved, so a restart has to rotate it). An already-running session container is u
 
 A flag wins over its environment fallback. `--restart` takes `no`, `always`,
 `unless-stopped` or `on-failure[:N]` and is applied to the console container only (see
-*What `up` does*).
+*What `up` does*). The default image is the **Kiri-slim** console
+(`limes-console-kiri:dev`, built with `WITH_KUBECTL=0`): the static console + UI + curl
+without `kubectl`, which only the Kubernetes launcher backend uses (51.8 MiB installed in
+Alpine 3.20). Build it with `just console-image-kiri` on a Linux host, or
+`kiri build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`
+from a checkout; `--image limes-console:dev` selects the full image
+(`just console-image`) if you need kubectl.
 
 A flag wins over its environment fallback. Paths may be absolute Windows paths
 (`C:\...`, `E:\...`, or `\wsl.localhost\<distro>\...`) or absolute paths in the

@@ -41,7 +41,10 @@ MoonBit console build. On a Linux machine with the MoonBit toolchain and a stati
    The script prints the bundle's size and sha256, and the probe compares that hash with the
    file the deployed console serves: a passing deploy proves the *new* UI is live, not a
    cached one.
-2. **The image.** `deploy/container/Containerfile.console-image` builds `limes-console:dev`.
+2. **The image.** `deploy/container/Containerfile.console-image` builds `limes-console:dev`
+   — the **full** image (`WITH_KUBECTL=1`), because this in-cluster console calls `kubectl`
+   to create session Pods through its ServiceAccount. Do not substitute the local
+   Kiri-slim `limes-console-kiri:dev` here.
 3. **Into k3s.** two hops, no Pod and no registry: `kiri save` → `kiri cp` →
    `/bin/ctr images import` on the k3s side (see below).
 4. **The Deployment.** backs it up, sets `containers[console].image = limes-console:dev` and

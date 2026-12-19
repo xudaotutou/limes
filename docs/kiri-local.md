@@ -31,9 +31,15 @@ the launcher and API contract stays in [the console README](../console/README.md
   development/acceptance manifest; durable launches need per-object IDs, ordered
   conditional deletes and label reconciliation, so the console's launchers use Kubernetes
   or the runtime Engine API directly ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
-- **The image must already know `kiri-socket`.** An older `limes-console:dev` image built
-  before the socket launcher existed refuses `LIMES_LAUNCHER=kiri-socket`; rebuild/import
-  the console image with the socket backend before the first real run.
+- **The console image is the Kiri-slim build.** The local path uses
+  `limes-console-kiri:dev`, built with `WITH_KUBECTL=0`: the same static console + UI + curl
+  as the full `limes-console:dev`, minus `kubectl` (only the `LIMES_LAUNCHER=k8s` backend
+  uses kubectl; its installed size in Alpine 3.20 is 51.8 MiB). See
+  [The console image](#the-console-image-kiri-slim) for the build commands. The full
+  `limes-console:dev` (`just console-image`, default `WITH_KUBECTL=1`) still works with
+  `--image limes-console:dev`. An older image built before the socket launcher existed
+  refuses `LIMES_LAUNCHER=kiri-socket`; rebuild/import the console image with the socket
+  backend before the first real run.
 
 ## Prerequisites
 
@@ -42,11 +48,28 @@ the launcher and API contract stays in [the console README](../console/README.md
 | Windows with WSL2 and Kiri 0.3.3 running | the Engine API lives on the Kiri WSL socket; `kiri version` shows 0.3.3 and `kiri info` / `kiri engine status` show the engine is up |
 | a WSL2 distro the entry can use | the default distro is tried first; it needs `curl` (preferred) or `python3` to talk to the Unix socket |
 | Windows Node.js | tested with Node 26.13.1; the entry is standard-library only |
-| a console image in Kiri's image store | default `limes-console:dev` (`kiri images`); the entry never pulls, so build/import it first |
+| a console image in Kiri's image store | default `limes-console-kiri:dev` (`kiri images`), the Kiri-slim build; `--image limes-console:dev` selects the full image; the entry never pulls, so build/import it first |
 | a session runtime image in Kiri's image store | default `limes:dev`; override with `--session-image` / `LIMES_LAUNCHER_IMAGE` |
 | the provider key in the config dir | default `%APPDATA%\limes\provider.key`; `--config-dir` points elsewhere |
 
 The host entry must run from a checkout (there are no installers or signed binaries).
+
+### The console image (Kiri-slim)
+
+The default image for this path is `limes-console-kiri:dev`, built from this tree with
+`WITH_KUBECTL=0`: the static MoonBit console + the UI + `curl` (the socket backend speaks
+HTTP over the Kiri Unix socket), without `kubectl`. `kubectl` is only used by the
+`LIMES_LAUNCHER=k8s` backend and costs 51.8 MiB installed in Alpine 3.20, so the local Kiri
+image drops it.
+
+- Linux host with the MoonBit toolchain and a static C link: `just console-image-kiri`.
+- Windows/macOS (no local static link): from the checkout
+  `kiri build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`
+  (the `Containerfile.console-image` builder stage compiles the static console).
+- The full `limes-console:dev` (`just console-image`, or the same `kiri build` without the
+  build arg) still works with `--image limes-console:dev`; the K3s in-cluster console
+  ([Console on Kiri](kiri-console-deploy.md)) needs that full image because it calls
+  `kubectl`.
 
 ### The provider key file
 
@@ -100,7 +123,7 @@ node tools/limes-launcher/limes-launcher.mjs up `
 ```
 
 `--help` lists every flag and environment fallback. The defaults are: state
-`%USERPROFILE%\.limes`, config `%APPDATA%\limes`, image `limes-console:dev`, session
+`%USERPROFILE%\.limes`, config `%APPDATA%\limes`, image `limes-console-kiri:dev`, session
 image `limes:dev`, host port `18991` (published on `127.0.0.1` only), health timeout 30 s.
 Flags override environment variables; see [the launcher README](../tools/limes-launcher/README.md#defaults-and-options).
 
@@ -110,7 +133,7 @@ Flags override environment variables; see [the launcher README](../tools/limes-l
 |---|---|
 | `--state-dir DIR` | state directory (`LIMES_HOME` on the host, not the container); default `%USERPROFILE%\.limes` |
 | `--config-dir DIR` | directory holding `provider.key`; default `%APPDATA%\limes` |
-| `--image IMAGE` | console image; default `limes-console:dev`; never pulled |
+| `--image IMAGE` | console image; default `limes-console-kiri:dev` (Kiri-slim); `limes-console:dev` is the full image with kubectl; never pulled |
 | `--session-image IMAGE` | runtime image for sessions the console launches; default `limes:dev` |
 | `--api-base URL` | provider API base for launched sessions, including `/v1`; e.g. `http://host.docker.internal:3425/v1` (inside Kiri a Windows-loopback provider is reachable through `host.docker.internal`, not the container's `127.0.0.1`) |
 | `--api-style STYLE` | `openai`, `anthropic` or `auto` for the provider wire style |
@@ -281,7 +304,8 @@ Live checks on the authoring machine (Windows, WSL2 Ubuntu-20.04, Node 26.13.1, 
   with the token redacted, removed the container and exited 2; `status` then reported it
   absent. This exercises the create/start/log/rollback path, not a successful console
   start.
-- After rebuilding `limes-console:dev` from this tree (static MoonBit console + curl) and
+- After rebuilding `limes-console:dev` from this tree (static MoonBit console + curl; the
+  local tag is now `limes-console-kiri:dev` with `WITH_KUBECTL=0`, same console) and
   starting it with `up`, `GET /api/health` returned 200 and the console used the mounted
   socket: inside the container `id` showed uid 1000 with groups 0/1000/1001 and
   `stat /var/run/docker.sock` showed `660 0 0`. `POST /api/sessions` returned 201 with

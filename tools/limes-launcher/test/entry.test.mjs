@@ -20,7 +20,7 @@ function upOptions(fake, extra = {}) {
     out,
     err,
     name: "limes-console",
-    image: "limes-console:dev",
+    image: "limes-console-kiri:dev",
     port: 18991,
     sessionImage: "limes:dev",
     timeoutMs: 200,
@@ -60,7 +60,7 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
   const create = fake.calls.find((c) => c.name === "createContainer");
   assert.equal(create.args[0], "limes-console");
   const body = create.args[1];
-  assert.equal(body.Image, "limes-console:dev");
+  assert.equal(body.Image, "limes-console-kiri:dev");
   assert.ok(body.Env.includes("LIMES_CONSOLE_TOKEN=" + TOKEN));
   assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=" + HOST_STATE));
   assert.ok(body.Env.includes("LIMES_LAUNCHER=kiri-socket"));

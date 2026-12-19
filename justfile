@@ -566,6 +566,10 @@ image: kernel host-musl gateway-musl mcp-musl audit-musl
 console-image: console-musl ui
     {{PODMAN}} build -t limes-console:dev -f deploy/container/Containerfile.console .
 
+# Local Kiri/Docker console image: no kubectl (K8s-only, 51.8 MiB installed in Alpine 3.20)
+console-image-kiri: console-musl ui
+    {{PODMAN}} build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console .
+
 # The shipped image plus jj: a variant of the runtime, not a second one. It is built FROM
 # `limes:dev`, so it depends on `image` and inherits the component, the entrypoint, the
 # uid and the hardening. Manual only -- not in `all`, `check` or the release path, because a

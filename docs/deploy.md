@@ -344,7 +344,9 @@ packages are separate, and [the rename](rename.md) has the mapping.
 and `:<version>` / `:latest` on `v*` tags; it also publishes
 `ghcr.io/<repo>-console` with the same tag policy. `deploy/kubernetes.yaml` and
 `deploy/console.yaml` default to those GHCR images; `just image` / `just console-image`
-still build local `limes:dev` / `limes-console:dev` for podman workflows.
+still build local `limes:dev` / `limes-console:dev` (full, with kubectl) for podman
+workflows, and `just console-image-kiri` builds the kubectl-less `limes-console-kiri:dev`
+for local Kiri/Docker use ([Console on Windows and Kiri](kiri-local.md)).
 
 Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
 redistribution — `NOTICE` carries the attribution and the bundled third-party licences (the
