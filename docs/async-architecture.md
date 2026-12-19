@@ -5,7 +5,8 @@ design structurally cannot do: **the guest can keep several operations in flight
 **one host can drive many sessions without a process each**. Both were measured on this
 machine (wasmtime 48.0.11, MoonBit 0.1.20261126, wit-bindgen 0.64.0) — see the ABI notes below.
 The gates and ABI notes were re-validated on wasmtime 51.0.2 (2026-12-20) with no WIT or
-guest-ABI change; the numbers below remain the 48.0.11 measurements.
+guest-ABI change; the numbers below remain the 48.0.11 measurements. Current pins: wasmtime
+51.0.2, wit-bindgen 0.64.1, wasm-tools 1.264.0.
 
 ## What was measured
 
@@ -71,8 +72,15 @@ execute-stream: async func(shell: string, timeout-s: u32) -> stream<string>;
 ```
 
 The guest could then notice a build failing 40 s into a 5-minute job instead of at the
-barrier — the difference between "wait and hope" and "react". This is the riskiest item:
-wasmtime's own docs call stream support "very incomplete", so it stays last.
+barrier — the difference between "wait and hope" and "react". Upstream is no longer the
+blocker: wasmtime 51.0.2 lists `component-model-async` as **Tier 1** (fuzzed; a default cargo
+feature since 48) with `StreamReader`/`StreamProducer`, backpressure and cancellation, and wit-bindgen
+0.64.x's MoonBit backend generates the read/write bindings. A throwaway spike on 51.0.2 (a
+MoonBit guest plus a host producer fed by a live `sh -c`) delivered chunks as they arrived, let
+the guest stop early (1–5 ms from decision to child-group kill) and cancelled an in-flight read
+cleanly. Limes still defers it: the model only runs at turn boundaries, `stop_on` already
+reacts while a command runs, and the WIT/host/guest work costs 3–5 focused days — see
+[ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md).
 
 ### 3. Many parked instances on one thread pool (the real reason)
 
@@ -203,10 +211,14 @@ interface executor {
 }
 ```
 
-Stage C — streaming, only after A and B are stable:
+Stage C — streaming: feasible now on wasmtime 51.0.2, deferred on cost/benefit
+([ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)). The shape to ship is
+an event stream carrying the terminal result, not bare `stream<string>`:
 
 ```wit
-execute-stream: async func(shell: string, timeout-s: u32) -> stream<string>;
+record exec-result { exit-code: u32, output: string, stopped-early: bool }
+variant exec-event { chunk(string), finished(exec-result), failed(string) }
+execute-stream: async func(shell: string, timeout-s: u32) -> result<stream<exec-event>, string>;
 ```
 
 The agent loop itself barely changes: `run`, `execute` and `complete` gain `async`; the
@@ -216,7 +228,7 @@ memory, meter and protocol modules are untouched because they are pure functions
 
 | item | sync today | async (spike) |
 |---|---|---|
-| wasmtime feature | `component-model` | `component-model-async` — docs: support "very incomplete" |
+| wasmtime feature | `component-model` | `component-model-async` — Tier 1 on wasmtime 51 (fuzzed; default cargo feature since 48; labelled "very incomplete" before 50, now only off-by-default extensions carry that caveat) |
 | host runtime | std threads, no runtime | tokio (`rt-multi-thread`, `process`) |
 | host binary | 11.2 MB static musl | 25.7 MB static musl (measured) |
 | guest | no runtime | ships `async-core` (scheduler/task group) in the component |
@@ -258,12 +270,16 @@ session and the guest had nothing to do while waiting; that stopped being true w
 needed to fan work out and the host needed to keep several sessions alive without a thread
 each. Stages A and B are in the tree (`execute`, `execute-many`, `complete`, `run`, `prompt`
 and `version` are `async func`; the host serves them with `component-model-async` and tokio).
-Stage C (streams) remains a proposal, because wasmtime's stream support is the least complete
-part of the ABI and it changes what the model can observe.
+Stage C (streams) is now feasible — upstream is Tier 1 and a spike on 51.0.2 worked
+end-to-end — but remains unimplemented: mid-command chunks can influence guest/harness policy,
+not what the model sees (it still runs at turn boundaries), and the WIT bump plus host/guest
+work is 3–5 focused days; see
+[ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md).
 
-The cost accepted is explicit: a wasmtime feature its own docs call "very incomplete" (a
-default cargo feature since wasmtime 48, but still enabled on the engine explicitly), a tokio
-dependency, ~0.8 MB on the static binary and ~50 KB on the component.
+The cost accepted is explicit: a wasmtime feature that 51.0.2 lists as Tier 1 but was labelled
+"very incomplete" when this design was chosen (a default cargo feature since wasmtime 48; this
+host enables it on the engine), a tokio dependency, ~0.8 MB on the static binary and ~50 KB on
+the component.
 
 What did **not** survive: the parallel shell runtime. There is one runtime, so there is one
 set of semantics for budget, resume and errors.
@@ -287,8 +303,11 @@ here.
 
 - `async func` in WIT parses and generates bindings for both Rust and MoonBit; a MoonBit
   guest can await an async import and a Rust host can serve it without blocking. The ABI
-  depends on `component-model-async`, a default cargo feature since wasmtime 48 (the engine
-  still enables it explicitly); wasmtime's docs call its support *"very incomplete"*.
+  depends on `component-model-async`, a default cargo feature since wasmtime 48 (this host
+  enables it on the engine); wasmtime 51.0.2 lists it as **Tier 1** (fuzzed), and the old
+  *"very incomplete"* caveat now applies to off-by-default extensions
+  (`error-context`, more async options, async-stackful, threading, memory64, fixed-length
+  lists).
 - The naming trap: an async WIT import needs `func_wrap_concurrent`, and an async-lifted
   export is called with `call_concurrent` inside `store.run_concurrent`.
   `func_wrap_async`/`call_async` are for **sync** WIT functions whose host side waits.
@@ -296,4 +315,10 @@ here.
   upstream's musl `wasmtime` CLI is dynamically linked against `libgcc_s`, so an image that
   ships it must install `libgcc`.
 - Still open: wasmtime's pooled-stack/re-entrancy edge cases (some are `should_panic` in
-  debug builds).
+  debug builds), and host stream/future API gaps (no `close()` on producer/consumer traits, no
+  cancel of a host-initiated future read, no graceful value for a cancelled host async call).
+- Streams: host `StreamReader`/`StreamProducer`, backpressure (`Destination`) and cancellation
+  (`finish=true` → `Cancelled`) exist and were exercised end-to-end on 51.0.2 (a MoonBit guest
+  consuming live `sh -c` output; see [ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)).
+  Limes does not use them yet; `error-context` is the one WIT feature the MoonBit generator
+  cannot handle (`todo!()`).

@@ -578,7 +578,7 @@ is a cost paid ahead of the capability:
 | threads for one session | 1 | 9 measured (main + tokio workers = cores) |
 | component | 96 KB | 184 KB (+41.5 KB was the async runtime alone) |
 | static host | 11.2 MB | 12.7 MB |
-| wasmtime feature | `component-model` | `component-model-async`, which its own docs still call *"very incomplete"* |
+| wasmtime feature | `component-model` | `component-model-async` — Tier 1 on wasmtime 51 (fuzzed; a default cargo feature since 48; it was labelled *"very incomplete"* before 50, and that caveat now covers only off-by-default extensions) |
 
 That trade is deliberate and recorded in [ADR 0002](adr/0002-rust-host.md): keep the
 substrate for model-spawned sub-agents, and keep a test that fails if the pooling property
@@ -601,6 +601,7 @@ artifact metadata on each MCP server entry and serves it read-only, secret-free,
 Each of these was measured, not assumed (wasmtime 48.0.11, MoonBit 0.1.20261126,
 wit-bindgen 0.64.0, wasm-tools 1.264.0); the answers were re-checked on wasmtime 51.0.2
 (2026-12-20) with no WIT or guest-ABI change (see [ADR 0009](adr/0009-execution-sandbox-split.md)).
+Current pins: wasmtime 51.0.2, wit-bindgen 0.64.1, wasm-tools 1.264.0.
 Full reasoning in [ADR 0001](adr/0001-kernel-boundary.md) and
 [ADR 0002](adr/0002-rust-host.md).
 
@@ -610,8 +611,8 @@ Full reasoning in [ADR 0001](adr/0001-kernel-boundary.md) and
 | Can stock `wasmtime` serve custom imports? | No. Only WASI; a custom import needs an embedded host — which is why `limes` exists. |
 | Can the guest spawn a process or open a socket? | No. WASI has no `spawn`; preview1 under wasmtime has no usable `sock_open`. |
 | `wasi:http` from the guest? | Reachable from a component in principle, but the outgoing handler is an `async` WIT function. |
-| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (the engine still has to enable it explicitly), and wasmtime's own docs still call its support *"very incomplete"* — both statements are true and the risk is carried deliberately. See [async-architecture.md](async-architecture.md#abi-notes-measured). |
-| `stream` / `future` from MoonBit? | **The bindings exist** (wit-bindgen 0.64 generates `@async-core.Stream[T]` / `Future[T]`, measured), so the blocker is no longer the ABI surface but the runtime semantics streaming needs. Not used yet; see roadmap. |
+| `async func` from MoonBit? | **Yes, and it is what this runtime uses.** All eleven imported/exported functions that can wait are `async func`; the host serves them with concurrent host functions. Since wasmtime 48 `component-model-async` is a **default cargo feature** (this host enables it on the engine: `Config::wasm_component_model_async(true)`), and wasmtime 51.0.2 lists the async proposal as **Tier 1** (fuzzed). The *"very incomplete"* caveat now covers only off-by-default extensions (`error-context`, more async options, async-stackful, threading, memory64, fixed-length lists). See [async-architecture.md](async-architecture.md#abi-notes-measured). |
+| `stream` / `future` from MoonBit? | **Bindings and runtime both exist** (wit-bindgen 0.64.x generates `@async-core.Stream[T]` / `Future[T]`; wasmtime 51.0.2 has `StreamReader`/`StreamProducer` with backpressure and cancellation; an end-to-end command-output stream was spiked on 51.0.2). `error-context` is the exception: wasmtime leaves it off by default and the MoonBit generator panics on it. Not used in Limes yet — deferred on cost/benefit, see [ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md) and the roadmap. |
 
 So `llm`, `work`, `control`'s parked `recv` and the exports are **async**, and `memory` and
 `state` stay synchronous because they never wait. Measured: two sessions that each sleep

@@ -502,3 +502,13 @@ Next trigger: wasmtime 52 stable or the next advisory. A bump is not a version b
 still means rebuilding every component and harness, re-running the full gates, the async smokes
 and the ABI check. The 2026-12-19 revisit trigger (`wasmtime 48 → 50+`) is therefore satisfied;
 the Windows-native consumer and second-runtime triggers are unchanged.
+
+## Update (2026-12-20): toolchain pins
+
+`wit-bindgen` moved 0.64.0 → **0.64.1** (latest, 2026-12-11) in `.github/workflows/ci.yml`;
+`wasm-tools` is already at the latest stable (1.264.0, 2026-12-02; also latest on crates.io).
+For the MoonBit backend 0.64.1 output differs from 0.64.0 only by the generated-by header and
+`ffi.mbt` block reordering (every changed file's non-header line multiset is identical), so the
+committed `kernel/gen*` is kept as-is per "do not chase reorder churn"; rebuilding the
+components with the 0.64.1 toolchain reproduces them byte-for-byte. The streaming feasibility
+check on this stack is [ADR 0026](0026-streaming-observations-upstream-ready-deferred.md).

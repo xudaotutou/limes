@@ -21,14 +21,26 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   thread pool — is not used for concurrent root sessions. The instances that park on that
   pool are sub-agents, which is what it is there for: each sub-agent is another instance of
   the component in the same session tree. Meanwhile it costs ~41 KB of component, ~0.8 MB of
-  host and a dependency on a feature wasmtime calls incomplete.
-- **The async ABI is wasmtime's, and its support is still documented as incomplete.** Since
+  host and a dependency on a feature whose support was labelled incomplete when it was adopted
+  (it is Tier 1 in wasmtime 51; see the next bullet).
+- **The async ABI is wasmtime's, and its support is Tier 1 but still moving.** Since
   wasmtime 48, `component-model-async` is a **default cargo feature**, so it no longer has to
   be named to get the bindings; the embedder still has to switch it on for the engine
-  (`Config::wasm_component_model_async(true)`), which this host does. wasmtime's own docs still
-  call its support *"very incomplete"* and a handful of edge cases are marked `should_panic`
-  in its tests. It is what this runtime is built on now, so that risk is carried: the ABI can
-  change under us.
+  (`Config::wasm_component_model_async(true)`), which this host does. wasmtime 51.0.2 lists the
+  async proposal as **Tier 1** (fuzzed); the old *"very incomplete"*
+  caveat now attaches only to off-by-default extensions (`error-context`, more async options,
+  async-stackful, threading, memory64, fixed-length lists). It is what this runtime is built on
+  now, so that risk is carried: the ABI can still change under us, some host stream/future API
+  gaps remain (no `close()` on producer/consumer traits, no cancel of a host-initiated future
+  read, no graceful value for a cancelled host async call), and the default per-store fiber cap
+  is 64 (`Store::set_max_fibers`).
+- **Streaming command output is feasible but not implemented.** A `stream<T>` WIT import runs
+  on wasmtime 51.0.2 and was spiked end-to-end on 2026-12-20 (MoonBit guest consuming live
+  command output; early stop and cancellation clean), but Stage C is deferred on cost/benefit:
+  the model still sees output only at turn boundaries and `stop_on` already reacts while a
+  command runs ([ADR 0026](adr/0026-streaming-observations-upstream-ready-deferred.md)). The
+  MoonBit generator cannot handle `error-context` yet (`todo!()`), and streams cannot combine
+  with fixed-length lists.
 - **One container, one human task — until a deployment opts into a sandbox.** `limes` runs one
   root session; a session tree (sub-agents) lives in that process; several tasks are several
   deployments, never a built-in scheduler. The spend ceiling is the tree's; what stays per

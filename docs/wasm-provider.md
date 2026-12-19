@@ -30,10 +30,11 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 ## Runtime choice and placement (2026-12-19)
 
 **wasmtime is the runtime family.** It is the reference implementation for the Component
-Model and WASI Preview 2/3 (WASI 0.3, native async, went stable on 2026-06-11 and is
-supported from wasmtime 43), it is the only runtime with the `component-model-async` the
-agent loop uses, it is embeddable and ships a CLI, and it is the toolchain the WIT side
-already assumes (`wit-bindgen`, `wasm-tools`). It is cross-platform (Linux, macOS, Windows).
+Model and WASI Preview 2/3 (WASI 0.3.0 final was released 2026-06-11 and first shipped by
+wasmtime 46; 43–45 shipped only a release candidate; wasmtime 51 bundles 0.3.0), it is the only
+runtime with the `component-model-async` the agent loop uses, it is embeddable and ships a CLI,
+and it is the toolchain the WIT side already assumes (`wit-bindgen`, `wasm-tools`; pinned
+`wit-bindgen` 0.64.1, `wasm-tools` 1.264.0). It is cross-platform (Linux, macOS, Windows).
 Alternatives exist for other axes — WasmEdge for edge/GPU/AOT, WAMR for tiny or embedded,
 wazero for Go hosts, wasmi for fast-start embedding, Wasmer for its registry — and none is
 needed for the two shapes here; add one only when a concrete constraint (size, GPU, no
@@ -102,7 +103,8 @@ describe a Wasm workload as kernel-isolated.
 
 - **wasmtime upgrade.** The tree pins 51.0.2 (2026-12-20;
   [ADR 0009](adr/0009-execution-sandbox-split.md)); upstream is at 51 stable, with 52 at
-  release-candidate, and WASI 0.3 has been stable since 43. The next bump triggers on 52 stable
+  release-candidate, and WASI 0.3.0 has been final since wasmtime 46. The next bump triggers on
+  52 stable
   or the next advisory. An upgrade means rebuilding every component and harness against the new
   runtime, re-running `just check`, the harness conformance and `tests/local_sandbox_tests.sh`,
   and re-checking WIT/ABI behaviour — not a version bump alone. It is the standing security task
