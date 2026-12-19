@@ -423,3 +423,37 @@ The agent contract moved from seven imports to five (`work`, `control`, `memory`
 `state`, package `limes:agent@0.2.0`) by pure regrouping; nothing this ADR decided changed.
 The mapping, the two renamed state accessors and the rebuild requirement are in the
 2026-12-14 update of [ADR 0002](0002-rust-host.md).
+
+## Update (2026-12-19): the consumer path, and where Wasm runs
+
+Consumer deployments keep the container architecture and drop only K3s: Kiri/Docker/Podman
+still run the agent+gateway container pair; shell commands stay inside the agent container,
+narrowed per command by `bwrap` (`LIMES_LOCAL_SANDBOX=auto|bwrap` — a mount/PID view, not a
+boundary). The OCI provider (OpenSandbox/K3s) and gVisor/Kata RuntimeClass remain the
+production / strong-isolation options; they are not the consumer default, and no gVisor OCI
+work is pursued for consumers.
+
+Wasm execution is a **separate runtime**, not something Kiri executes: `wasmtime` is the
+runtime family (reference implementation of the Component Model and WASI Preview 2/3, the
+only runtime with the `component-model-async` the loop uses, cross-platform, same WIT
+toolchain). It has two instantiations that stay apart:
+
+- the **agent loop**: embedded in the Rust host, five imports, async component model — the
+  host's engine, not a sandbox; externalizing it would turn the typed imports into a
+  cross-process contract and buys nothing;
+- **tools and Wasm workloads**: a separate runtime instance (`limes-toolhost` + `moonrun`
+  today; P2 `WasmSandbox` on the wasmtime CLI/library) with its own `Engine`/`Store`/
+  `Linker`, WASI-only, never the agent's linker; a host process locally, a sidecar/Pod in
+  the cloud, and optionally wrapped in a container/Pod when a module is untrusted.
+
+WIT does not change: the loop keeps `limes:agent@0.2.0` with five imports; tools stay
+MCP/toolhost artifacts (no import); Wasm workloads need no sixth import (`work` is the
+execution axis; P2 may add a `workload` variant to `work`, still five imports). The runtime
+sits behind `work`/the provider SPI, never inside the guest.
+
+Wasm is a language/runtime boundary, not a kernel boundary: wasmtime has had critical
+sandbox escapes in 2026 (Cranelift/Winch, CVE-2026-115889 / CVE-2026-115893), so the runtime
+is pinned and tracked, untrusted modules still get a separate process/container, and the
+container/bwrap layers remain defense in depth. The runtime choice, placement, security
+posture and revisit triggers (wasmtime 48 → 50+; Windows-native consumer; a second runtime
+only for a concrete constraint) are in [Wasm workloads](../wasm-provider.md).

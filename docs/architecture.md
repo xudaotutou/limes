@@ -156,7 +156,10 @@ The provider currently executes **OCI images and commands**. Wasm workloads are 
 extension**, not implemented: no Wasm artifact model, `run_module`, WASI policy, fuel/epoch or
 module supply chain exists. The design and gates are in [Wasm workloads](wasm-provider.md); the
 agent-loop component remains a separate layer. A Wasm workload must never reuse the host's
-five-import linker.
+five-import linker. The runtime choice (2026-12-19): `wasmtime` — embedded in the host for the
+loop, a **separate** runtime for tools and Wasm workloads; the consumer path is Kiri/Docker
+containers (no K3s) + `bwrap` inside the agent container + that separate runtime, which moves
+to a cloud sidecar/Pod without changing the artifact.
 The loop and the WIT contract do not change shape: the host keeps serving `work`, and only
 its implementation moves behind the `Sandbox` trait (`LocalSandbox` keeps today's
 behaviour and stays as the Tier 0 fallback). The agent side keeps `limes`, the component, the

@@ -157,6 +157,10 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   no module supply chain. The agent loop itself is a Wasm component and already ships — that is
   a different layer. The design, the security rule (never reuse the agent's five-import linker)
   and the phased gates are in [Wasm workloads](wasm-provider.md); no Wasm provider code exists.
+  Wasm is a language/runtime boundary, not a kernel boundary: wasmtime (the chosen runtime;
+  embedded for the loop, separate for tools/workloads) disclosed critical sandbox escapes in
+  2026 (CVE-2026-115889 / CVE-2026-115893), the tree pins 48 against an upstream 50+, and a
+  module that is not trusted still needs a separate process/container.
 - **The OpenSandbox provider is a client, and only a mock has ever answered it.**
   `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is
   set and otherwise stays `local`) creates one sandbox per session tree through an OpenSandbox

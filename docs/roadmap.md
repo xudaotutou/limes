@@ -171,6 +171,10 @@ lifecycle and process supervision are a product's job, not this runtime's. `LIME
 `local|auto|opensandbox`; the local lightweight form is bubblewrap
 (`LIMES_LOCAL_SANDBOX=none|auto|bwrap`). The default is still `local`/`none`, and the provider
 path is mock-tested only: gates G1–G3 in ADR 0009 are open, so no Tier claim outruns them.
+The **consumer path** (2026-12-19) keeps the container pair on Kiri/Docker/Podman without
+K3s, narrows the shell with `bwrap` inside the agent container, and runs Wasm in a separate
+`wasmtime` runtime — not inside Kiri, and not the agent's embedded engine; see
+[Wasm workloads](wasm-provider.md).
 
 ## What is next
 
@@ -215,7 +219,11 @@ runtime-side features follow them.
    increment is Wasm-in-OCI (the sandbox image runs a Wasm runtime through `work.execute`),
    then a native `WasmSandbox` with WASI-only imports, fuel/epoch and a module digest. This is
    additive; the agent loop's five-import contract does not change. Design and gates are in
-   [Wasm workloads](wasm-provider.md); **nothing is implemented yet**.
+   [Wasm workloads](wasm-provider.md); **nothing is implemented yet**. The runtime is
+   `wasmtime` (two instantiations: embedded for the loop, separate for tools/workloads); the
+   consumer route is Kiri/Docker + `bwrap` + that separate runtime, with cloud portability
+   through the same artifact/manifest. The pinned wasmtime (48; upstream 50+) is a standing
+   upgrade/security task — a bump needs component rebuilds and the full gates.
 8. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the

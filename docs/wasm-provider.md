@@ -1,7 +1,9 @@
 # Wasm workloads in the execution provider
 
 **Status: planned, not implemented.** The shipped provider is OCI/command-only. The agent
-loop is already a Wasm component; that is a different layer, with the same word.
+loop is already a Wasm component; that is a different layer, with the same word. The runtime
+choice and the consumer placement are recorded below (2026-12-19); the workload code (P0–P4)
+is not written yet.
 
 ## Scope
 
@@ -21,8 +23,68 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 |---|---|
 | agent loop as Wasm | shipped: MoonBit component, WIT 0.2.0, wasmtime 48, WASI preview2 |
 | provider SPI / OCI | shipped: local + OpenSandbox + mock; lifecycle, execd, volumes, network policy |
+| Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent** |
 | Wasm workload | **absent**: no artifact model, `run_module`, WASI policy, fuel/epoch, module cache |
 | supply chain / conformance | OCI digest only; no Wasm digest/signature/cache or Wasm provider tests |
+
+## Runtime choice and placement (2026-12-19)
+
+**wasmtime is the runtime family.** It is the reference implementation for the Component
+Model and WASI Preview 2/3 (WASI 0.3, native async, went stable on 2026-06-11 and is
+supported from wasmtime 43), it is the only runtime with the `component-model-async` the
+agent loop uses, it is embeddable and ships a CLI, and it is the toolchain the WIT side
+already assumes (`wit-bindgen`, `wasm-tools`). It is cross-platform (Linux, macOS, Windows).
+Alternatives exist for other axes — WasmEdge for edge/GPU/AOT, WAMR for tiny or embedded,
+wazero for Go hosts, wasmi for fast-start embedding, Wasmer for its registry — and none is
+needed for the two shapes here; add one only when a concrete constraint (size, GPU, no
+wasmtime build) demands it.
+
+The runtime has **two instantiations that must stay apart**:
+
+1. **The agent loop — embedded in the Rust host.** `crates/host` embeds wasmtime 48 and
+   instantiates the MoonBit component with the five typed imports; the imports are in-process
+   host capabilities with an async component model. This is the host's engine, **not** a
+   sandbox runtime: externalizing it would turn `work`/`control`/`memory`/`llm`/`state` into
+   a cross-process contract (a new protocol for streams, cancellation, budget and task
+   handles) and the external process would have to implement the imports anyway, i.e. become
+   the host. It stays embedded.
+2. **Tools and Wasm workloads — a separate runtime instance.** Its own `Engine`/`Store`/
+   `Linker`, WASI-only or narrower, never the agent's five-import linker. Tools already run
+   this way through `limes-toolhost` + `moonrun`; the P2 `WasmSandbox` should use the
+   wasmtime CLI/library of the same version family, behind the `Sandbox` SPI and `work`.
+   The separate instance is what makes the runtime reusable and keeps untrusted modules out
+   of the agent's process.
+
+**Placement for consumer deployments.** The container architecture does not change:
+Kiri/Docker/Podman still run the agent+gateway container pair, and consumer simply drops
+K3s. Shell commands stay inside the agent container, narrowed per command by `bwrap`
+(`LIMES_LOCAL_SANDBOX=auto|bwrap`: a mount/PID view, not a boundary). The Wasm runtime is
+**separate and outside the agent container** — a host process locally, a sidecar/Pod in the
+cloud (P3's RuntimeClass is an optional shell later). Kiri is an OCI container runtime and
+does not execute Wasm; "Wasm on Kiri" would only mean wrapping the runtime in a container
+(P1), which is an optional outer shell, not the execution model. `.wasm` + manifest + WASI
+policy are runtime-agnostic, so the same artifact moves from a local process to a cloud
+sidecar/Pod; that is the cloud-portability path.
+
+**Security posture.** Wasm is a language/runtime boundary, not a kernel boundary, and the
+most mature runtime is not infallible: wasmtime disclosed critical sandbox escapes in 2026
+(Cranelift/Winch backends, CVE-2026-115889 / CVE-2026-115893). So the runtime is pinned, its
+advisories are tracked, and a module that is not trusted still runs in a separate
+process/container; `bwrap` and the session container remain defense in depth. Do not
+describe a Wasm workload as kernel-isolated.
+
+**Revisit triggers.**
+
+- **wasmtime upgrade.** The tree pins 48; upstream is at 50+ and WASI 0.3 has been stable
+  since 43. An upgrade means rebuilding every component and harness against the new runtime,
+  re-running `just check`, the harness conformance and `tests/local_sandbox_tests.sh`, and
+  re-checking WIT/ABI behaviour — not a version bump alone. It is the standing security task
+  for this layer; track advisories.
+- **Windows-native consumer.** The separate runtime needs a Windows build (wasmtime has
+  one; `moonrun`/the host's Windows path is untested) or a Kiri container wrapper before a
+  consumer can run Wasm without WSL.
+- **A second runtime** only with a concrete requirement (edge/GPU, tiny footprint, a host
+  without a wasmtime build); otherwise one runtime family keeps one CVE and upgrade surface.
 
 ## Security rule
 
@@ -40,9 +102,10 @@ Wasm is a language/runtime boundary, not a kernel boundary.
 - **P1 — Wasm-in-OCI.** Sandbox image carries `wasmtime`; a module arrives by volume/URL and
   the model invokes it through `work.execute`. No WIT change; isolation is the container plus
   the runtime. This is the first delivery.
-- **P2 — WasmSandbox.** Separate engine/linker, WASI-only, `run_module(...) -> {stdout,
-  stderr, exit, fuel_used}`, epoch cancellation, preopen allowlist, digest pin, module cache.
-  If the model must invoke it directly, add a `workload` variant to `work`; still five imports.
+- **P2 — WasmSandbox.** Separate engine/linker (wasmtime CLI/library, separate process or
+  host, not the agent's engine), WASI-only, `run_module(...) -> {stdout, stderr, exit,
+  fuel_used}`, epoch cancellation, preopen allowlist, digest pin, module cache. If the model
+  must invoke it directly, add a `workload` variant to `work`; still five imports.
 - **P3 — K8s Wasm runtime.** A Wasm-capable RuntimeClass (containerd-wasm-shims/SpinKube) for
   the sandbox Pod; deployment work, not a guest capability.
 - **P4 — supply chain.** OCI Wasm artifacts, digest/signature, cache, fuel/CPU metering,

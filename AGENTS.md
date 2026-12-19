@@ -79,7 +79,11 @@ reason. The reason is measured, not stylistic — on 2026-12-18 a one-file `crat
 cost a **5m12s** release relink and the root `target/` stood at **11 GB**, against ~2 minutes
 and **816 MB** of `_build/` for a MoonBit module on the same machine. The tool plane follows
 the rule: `schemas/tool-manifest.v1.json` is the cross-language truth, `limes-forge` is MoonBit
-(`forge/`), and `limes-toolhost` stays Rust while it is the verifier.
+(`forge/`), and `limes-toolhost` stays Rust while it is the verifier. The Wasm runtime family
+is `wasmtime`, in two instantiations that must stay apart: embedded in the host for the agent
+loop (five imports, async component model — not a sandbox) and separate for tools/Wasm
+workloads (WASI-only, own engine/linker). Wasm is not a kernel boundary; see
+[docs/wasm-provider.md](docs/wasm-provider.md).
 
 ## Build and test
 
