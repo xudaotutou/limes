@@ -110,10 +110,10 @@ pub let console_ui_target : String = "/ui"
 pub let console_audit_target : String = "/state/audit/usage.jsonl"
 
 ///|
-pub let console_mcp_registry_target : String = "/config/mcp-registry.json"
+pub let console_mcp_registry_target : String = "/mcp/registry.json"
 
 ///|
-pub let console_mcp_secrets_target : String = "/config/mcp-secrets"
+pub let console_mcp_secrets_target : String = "/mcp/secrets"
 
 ///|
 pub let console_mcp_config_file_var : String = "LIMES_MCP_CONFIG_FILE"

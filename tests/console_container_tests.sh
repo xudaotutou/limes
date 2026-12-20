@@ -403,7 +403,7 @@ def console():
         "LIMES_LAUNCHER_NETWORK": "limes-console-net",
         "LIMES_LAUNCHER_MCP_INTERNAL_URL": "http://limes-console:18991",
         "LIMES_AUDIT_FILE": "/state/audit/usage.jsonl",
-        "LIMES_MCP_CONFIG_FILE": "/config/mcp-registry.json",
+        "LIMES_MCP_CONFIG_FILE": "/mcp/registry.json",
     })
     internal = env.get("LIMES_MCP_INTERNAL_TOKEN", "")
     expect_true("console env LIMES_MCP_INTERNAL_TOKEN is a fresh 64-hex token",
@@ -429,7 +429,7 @@ def console():
     check_mount("console mount state read-write", c, "/state", E("STATE_REAL"), True)
     check_mount("console mount config read-only", c, "/config", E("CONFIG_REAL"), False)
     check_mount("console mount runtime socket read-only", c, "/run/runtime.sock", E("SOCKET_REAL"), False)
-    check_mount("console mount MCP registry read-only", c, "/config/mcp-registry.json",
+    check_mount("console mount MCP registry read-only", c, "/mcp/registry.json",
                 E("REGISTRY_REAL"), False)
 
     net = net_of(c, "limes-console-net")

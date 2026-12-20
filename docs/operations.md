@@ -52,8 +52,8 @@ the console's launcher does. The keystones of the shape:
   [the console](../console/README.md); the flags, mounts, config schema and troubleshooting
   are [local-first](local-first.md).
 - **MCP and the toolhost.** The console owns the registry file mounted read-only at
-  `/config/mcp-registry.json` (`LIMES_MCP_CONFIG_FILE` on the host) and per-server secrets at
-  `/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`), and gives the gateway the internal URL/token
+  `/mcp/registry.json` (`LIMES_MCP_CONFIG_FILE` on the host) and per-server secrets at
+  `/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`), and gives the gateway the internal URL/token
   and `LIMES_MCP_SESSION_TOKEN`; hot reload is unchanged. The toolhost is operator-managed
   (`limes-toolhost:dev` on `limes-console-net`); the console never starts it. On K8s the same
   env names point at Service names.
@@ -526,7 +526,7 @@ operator's MCP registry file, `LIMES_MCP_SECRETS_DIR` its per-server credential 
 `LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN` the console-internal URL/token
 the launcher hands the gateway; the same pair enables provider leasing. On the local socket
 stack the URL is `http://limes-console:18991` on `limes-console-net`, the registry file is
-mounted at `/config/mcp-registry.json` and the toolhost is a container on that network
+mounted at `/mcp/registry.json` and the toolhost is a container on that network
 (`http://limes-toolhost:19876/mcp`). `LIMES_MCP_SESSION_TOKEN`
 is the per-session capability token the console generates and the agent/gateway receive;
 `LIMES_MCP_CATALOG` is the agent's read-only catalog (the launcher sets

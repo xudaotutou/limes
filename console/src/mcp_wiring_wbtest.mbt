@@ -95,11 +95,11 @@ async test "start env: MCP files are mounted at container paths and reach the le
   // The host files are mounted at the container paths, and serve reads those paths.
   @debug.assert_eq(
     container_env.get("LIMES_MCP_CONFIG_FILE"),
-    Some("/config/mcp-registry.json"),
+    Some("/mcp/registry.json"),
   )
   @debug.assert_eq(
     container_env.get("LIMES_MCP_SECRETS_DIR"),
-    Some("/config/mcp-secrets"),
+    Some("/mcp/secrets"),
   )
   @debug.assert_eq(
     container_env.get("LIMES_MCP_INTERNAL_TOKEN"),
@@ -111,13 +111,10 @@ async test "start env: MCP files are mounted at container paths and reach the le
   )
   let mounts = mount_args(console_run_argv(prepared.run_spec))
   check(
-    mounts.contains(real_registry + ":/config/mcp-registry.json:ro"),
+    mounts.contains(real_registry + ":/mcp/registry.json:ro"),
     mounts.join(" "),
   )
-  check(
-    mounts.contains(real_secrets + ":/config/mcp-secrets:ro"),
-    mounts.join(" "),
-  )
+  check(mounts.contains(real_secrets + ":/mcp/secrets:ro"), mounts.join(" "))
   check(
     container_env.get("LIMES_LAUNCHER_MCP_INTERNAL_URL") ==
     Some("http://limes-console:18991"),
@@ -131,8 +128,8 @@ async test "start env: MCP files are mounted at container paths and reach the le
   }
   @debug.assert_eq(config.home, "/state")
   @debug.assert_eq(config.listen.to_string(), "0.0.0.0:18991")
-  @debug.assert_eq(config.mcp_config_file, "/config/mcp-registry.json")
-  @debug.assert_eq(config.mcp_secrets_dir, "/config/mcp-secrets")
+  @debug.assert_eq(config.mcp_config_file, "/mcp/registry.json")
+  @debug.assert_eq(config.mcp_secrets_dir, "/mcp/secrets")
   @debug.assert_eq(config.mcp_internal_token, prepared.mcp_token)
   @debug.assert_eq(
     config.launcher.mcp_internal_url,

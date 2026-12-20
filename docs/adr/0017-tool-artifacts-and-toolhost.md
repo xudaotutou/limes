@@ -214,8 +214,8 @@ every single-host deployment ([ADR 0030](0030-containerized-console-and-socket-l
 whether they run under Docker, Podman or Kiri. The operator-run toolhost container joins
 that same network and binds `0.0.0.0:19876` inside it; the registry URL is the network name
 (`http://limes-toolhost:19876/mcp`), and the registry file is mounted into the console
-container (`LIMES_MCP_CONFIG_FILE` on the host → `/config/mcp-registry.json`, secrets
-`LIMES_MCP_SECRETS_DIR` → `/config/mcp-secrets`). Hot reload, the operator-managed lifecycle
+container (`LIMES_MCP_CONFIG_FILE` on the host → `/mcp/registry.json`, secrets
+`LIMES_MCP_SECRETS_DIR` → `/mcp/secrets`). Hot reload, the operator-managed lifecycle
 ([ADR 0018](0018-toolhost-lifecycle.md)) and the rule that the toolhost is never published on
 a public interface stand. On Kubernetes the same arrangement uses Service names; the toolhost
 image and the builder image are unchanged.

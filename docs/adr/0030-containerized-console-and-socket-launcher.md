@@ -79,7 +79,7 @@ It is no longer Kiri-only.
   status, delete, diagnose and the provider/MCP lease all keep working through the Engine API.
 - The toolhost is an operator-managed container on the same private network; the registry
   URL is the network name (`http://limes-toolhost:19876/mcp`), the registry file is mounted
-  into the console container (`/config/mcp-registry.json`), and hot reload is unchanged. K8s
+  into the console container (`/mcp/registry.json`), and hot reload is unchanged. K8s
   uses the same with Service names.
 
 ### 3. Host entries start the console container; they do not serve it
@@ -128,7 +128,7 @@ own PID namespace; delete is the stop). The **legacy local backend** keeps `host
   the launcher.
 - Mounts: state home read-write at `/state`, config directory (key, registry, secrets)
   read-only at `/config`, runtime socket read-only at `/run/runtime.sock`, an optional
-  registry file at `/config/mcp-registry.json` and secrets directory at `/config/mcp-secrets`.
+  registry file at `/mcp/registry.json` and secrets directory at `/mcp/secrets`.
   The config directory stays outside the state home, so no session bind can reach the key.
 
 ### 6. Workspaces stay under the state root

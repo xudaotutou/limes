@@ -349,8 +349,7 @@ async fn unexpected_runner(
   _timeout : Int32?,
 ) -> Result[@launcher.CommandOutput, String] {
   let _ = @async.sleep(0)
-  fail("unexpected runtime command: \{program} \{args.join(" ")}")
-  Err("unexpected")
+  Err("unexpected runtime command: \{program} \{args.join(" ")}")
 }
 
 ///|

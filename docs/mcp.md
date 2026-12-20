@@ -449,7 +449,7 @@ The console writes the agent's catalog to `<home>/mcp/catalog.json` from the val
 `/state/mcp/catalog.json`. On the containerized local stack, export the registry path and
 secrets directory (`LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR`, both outside
 `LIMES_HOME`) and run `limes-console setup`/`start`; the bootstrap mounts them read-only at
-`/config/mcp-registry.json` and `/config/mcp-secrets`, sets
+`/mcp/registry.json` and `/mcp/secrets`, sets
 `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh
 `LIMES_MCP_INTERNAL_TOKEN`, and reuses `limes-console-net` for the console and every session
 pair. The operator runs `limes-toolhost:dev` on that same network and registers

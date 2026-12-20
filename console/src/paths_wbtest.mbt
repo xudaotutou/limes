@@ -3,7 +3,7 @@
 /// Unix and Windows; filesystem helpers run on the host platform with temp directories.
 
 ///|
-fn expect_ok(result : Result[String, String]) -> String {
+fn expect_ok(result : Result[String, String]) -> String raise {
   match result {
     Ok(value) => value
     Err(error) => {
@@ -14,7 +14,7 @@ fn expect_ok(result : Result[String, String]) -> String {
 }
 
 ///|
-fn expect_err(result : Result[String, String], needle : String) -> Unit {
+fn expect_err(result : Result[String, String], needle : String) -> Unit raise {
   match result {
     Ok(value) =>
       fail("expected an error containing \"\{needle}\", got Ok(\{value})")

@@ -223,8 +223,8 @@ K8s still honour their own `LIMES_AUDIT_FILE`).
 | `LIMES_MAX_SESSIONS_PER_OWNER` | Per-operator session quota, forwarded to the console container. |
 | `LIMES_MAX_SPEND_USD_PER_OWNER` | Per-operator spend quota, forwarded to the console container. |
 | `LIMES_RETENTION_DAYS` | Retention window, forwarded to the console container. |
-| `LIMES_MCP_CONFIG_FILE` | Absolute host path of the MCP registry file, mounted read-only at `/config/mcp-registry.json`. |
-| `LIMES_MCP_SECRETS_DIR` | Host path of the MCP secrets directory, mounted read-only at `/config/mcp-secrets`. |
+| `LIMES_MCP_CONFIG_FILE` | Absolute host path of the MCP registry file, mounted read-only at `/mcp/registry.json`. |
+| `LIMES_MCP_SECRETS_DIR` | Host path of the MCP secrets directory, mounted read-only at `/mcp/secrets`. |
 
 `LIMES_AUDIT_FILE` is **not** forwarded by `start`: the container always gets
 `/state/audit/usage.jsonl` so the ledger stays on the state root. To use a different ledger
@@ -374,8 +374,8 @@ with no arguments) with this environment (names and values are the contract, not
 | `LIMES_LAUNCHER_SELINUX` | `on` or `off`, resolved on the host from `LIMES_LAUNCHER_SELINUX` |
 | `LIMES_AUDIT_FILE` | `/state/audit/usage.jsonl` |
 | `LIMES_LAUNCHER_API_BASE`, `LIMES_LAUNCHER_API_STYLE` | passed when set on the host |
-| `LIMES_MCP_CONFIG_FILE` | `/config/mcp-registry.json` when the host `LIMES_MCP_CONFIG_FILE` is set |
-| `LIMES_MCP_SECRETS_DIR` | `/config/mcp-secrets` when the host `LIMES_MCP_SECRETS_DIR` is set |
+| `LIMES_MCP_CONFIG_FILE` | `/mcp/registry.json` when the host `LIMES_MCP_CONFIG_FILE` is set |
+| `LIMES_MCP_SECRETS_DIR` | `/mcp/secrets` when the host `LIMES_MCP_SECRETS_DIR` is set |
 
 Mounts:
 
@@ -384,8 +384,8 @@ Mounts:
 | state home (`$LIMES_HOME`) | `/state` | rw |
 | config dir (`config.json`, `provider.key`) | `/config` | ro |
 | runtime socket | `/run/runtime.sock` | ro |
-| `LIMES_MCP_CONFIG_FILE` (absolute host path) | `/config/mcp-registry.json` | ro |
-| `LIMES_MCP_SECRETS_DIR` | `/config/mcp-secrets` | ro |
+| `LIMES_MCP_CONFIG_FILE` (absolute host path) | `/mcp/registry.json` | ro |
+| `LIMES_MCP_SECRETS_DIR` | `/mcp/secrets` | ro |
 
 **User and ownership.** When `start` runs as root the console container runs as `0:0`; the
 existing root ownership rules then hand `sessions/<id>` and `ephemeral/<id>` to
@@ -645,8 +645,8 @@ export LIMES_MCP_SECRETS_DIR="$HOME/.config/limes/mcp-secrets" # outside LIMES_H
 ./build/console/limes-console start --no-open
 ```
 
-`start` mounts `LIMES_MCP_CONFIG_FILE` read-only at `/config/mcp-registry.json`,
-`LIMES_MCP_SECRETS_DIR` at `/config/mcp-secrets`, passes
+`start` mounts `LIMES_MCP_CONFIG_FILE` read-only at `/mcp/registry.json`,
+`LIMES_MCP_SECRETS_DIR` at `/mcp/secrets`, passes
 `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh
 `LIMES_MCP_INTERNAL_TOKEN`, and keeps the session network `limes-console-net`. The console
 reads the registry, writes `<home>/mcp/catalog.json`, and the launcher points the agent at

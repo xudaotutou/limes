@@ -3,7 +3,7 @@
 /// never printed by the implementation or the setup summary.
 
 ///|
-fn key_of(result : Result[SelectedKey, String]) -> SelectedKey {
+fn key_of(result : Result[SelectedKey, String]) -> SelectedKey raise {
   match result {
     Ok(selected) => selected
     Err(error) => {

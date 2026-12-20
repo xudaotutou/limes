@@ -169,8 +169,8 @@ The §5 local-first MCP wiring moves into the containerized console
 every deployment shape:
 
 - the console container runs on `limes-console-net` as `limes-console`; the registry file is
-  mounted read-only at `/config/mcp-registry.json` (`LIMES_MCP_CONFIG_FILE`) and per-server
-  secrets at `/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`), both outside the state home;
+  mounted read-only at `/mcp/registry.json` (`LIMES_MCP_CONFIG_FILE`) and per-server
+  secrets at `/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`), both outside the state home;
 - the launcher URL is the console's network name, `http://limes-console:18991`
   (`LIMES_LAUNCHER_MCP_INTERNAL_URL`), with `LIMES_MCP_INTERNAL_TOKEN`; the gateway reaches
   it on the shared network and provider leasing is inferred when both are set;

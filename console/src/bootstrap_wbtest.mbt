@@ -148,14 +148,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
     Some("http://host.docker.internal:3425/v1"),
   )
   @debug.assert_eq(map.get("LIMES_LAUNCHER_API_STYLE"), Some("openai"))
-  @debug.assert_eq(
-    map.get("LIMES_MCP_CONFIG_FILE"),
-    Some("/config/mcp-registry.json"),
-  )
-  @debug.assert_eq(
-    map.get("LIMES_MCP_SECRETS_DIR"),
-    Some("/config/mcp-secrets"),
-  )
+  @debug.assert_eq(map.get("LIMES_MCP_CONFIG_FILE"), Some("/mcp/registry.json"))
+  @debug.assert_eq(map.get("LIMES_MCP_SECRETS_DIR"), Some("/mcp/secrets"))
   // Optional keys are absent when not configured.
   let minimal = env_map_of(
     console_container_env(ConsoleEnvInput::{
@@ -223,13 +217,10 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
     mounts.join(" "),
   )
   check(
-    mounts.contains("/host/mcp/registry.json:/config/mcp-registry.json:ro"),
+    mounts.contains("/host/mcp/registry.json:/mcp/registry.json:ro"),
     mounts.join(" "),
   )
-  check(
-    mounts.contains("/host/mcp/secrets:/config/mcp-secrets:ro"),
-    mounts.join(" "),
-  )
+  check(mounts.contains("/host/mcp/secrets:/mcp/secrets:ro"), mounts.join(" "))
   // Environment in argv: non-secret values inline; the two tokens by name only.
   let env_args = env_pairs_in_argv(args)
   check(
@@ -317,11 +308,11 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
   )
   let mcp_mounts = mount_args(console_run_argv(mcp_spec))
   check(
-    mcp_mounts.contains("/host/registry.json:/config/mcp-registry.json:ro,z"),
+    mcp_mounts.contains("/host/registry.json:/mcp/registry.json:ro,z"),
     mcp_mounts.join(" "),
   )
   check(
-    mcp_mounts.contains("/host/secrets:/config/mcp-secrets:ro,z"),
+    mcp_mounts.contains("/host/secrets:/mcp/secrets:ro,z"),
     mcp_mounts.join(" "),
   )
 }
@@ -1422,12 +1413,9 @@ async test "start preflight: MCP registry/secrets mounts and API base/style pass
   let env_map = env_map_of(prepared.env)
   @debug.assert_eq(
     env_map.get("LIMES_MCP_CONFIG_FILE"),
-    Some("/config/mcp-registry.json"),
+    Some("/mcp/registry.json"),
   )
-  @debug.assert_eq(
-    env_map.get("LIMES_MCP_SECRETS_DIR"),
-    Some("/config/mcp-secrets"),
-  )
+  @debug.assert_eq(env_map.get("LIMES_MCP_SECRETS_DIR"), Some("/mcp/secrets"))
   @debug.assert_eq(
     env_map.get("LIMES_LAUNCHER_API_BASE"),
     Some("http://host.docker.internal:3425/v1"),
@@ -1437,13 +1425,10 @@ async test "start preflight: MCP registry/secrets mounts and API base/style pass
   let mounts = mount_args(args)
   @debug.assert_eq(mounts.length(), 5)
   check(
-    mounts.contains(real_registry + ":/config/mcp-registry.json:ro"),
+    mounts.contains(real_registry + ":/mcp/registry.json:ro"),
     mounts.join(" "),
   )
-  check(
-    mounts.contains(real_secrets + ":/config/mcp-secrets:ro"),
-    mounts.join(" "),
-  )
+  check(mounts.contains(real_secrets + ":/mcp/secrets:ro"), mounts.join(" "))
   @fs.remove(root, recursive=true, allow_missing=true)
 
   // Relative or missing MCP paths are refused clearly.

@@ -145,7 +145,7 @@ registry's validator and catalog generator; it never starts or stops the toolhos
 
 For the containerized local console, the operator points `setup`/`start` at the registry
 and secrets (both **outside `LIMES_HOME`**); the host bootstrap mounts them read-only into
-the console container at `/config/mcp-registry.json` and `/config/mcp-secrets`, generates
+the console container at `/mcp/registry.json` and `/mcp/secrets`, generates
 the internal service token and sets `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`
 on `limes-console-net` (the full recipe is in
 [docs/local-first.md](../../docs/local-first.md#tools-wasm-tool-artifacts)):

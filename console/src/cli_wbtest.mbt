@@ -16,7 +16,7 @@ fn env_get(env : Map[String, String]) -> (String) -> String? {
 }
 
 ///|
-fn check(cond : Bool, message : String) -> Unit {
+fn check(cond : Bool, message : String) -> Unit raise {
   if !cond {
     fail(message)
   }

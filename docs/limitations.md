@@ -210,8 +210,8 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     broker deferred below.
   - **Local MCP needs operator configuration.** On the containerized local console the
     registry file (`LIMES_MCP_CONFIG_FILE`) and secrets directory (`LIMES_MCP_SECRETS_DIR`) are
-    mounted read-only into the console container at `/config/mcp-registry.json` and
-    `/config/mcp-secrets`; `LIMES_LAUNCHER_MCP_INTERNAL_URL` is `http://limes-console:18991`
+    mounted read-only into the console container at `/mcp/registry.json` and
+    `/mcp/secrets`; `LIMES_LAUNCHER_MCP_INTERNAL_URL` is `http://limes-console:18991`
     on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. There is no console UI/API for the
     registry, and with the registry unset MCP is disabled. A missing or invalid registry at
     startup also leaves MCP disabled (with a warning) until a valid file is picked up by hot
@@ -662,7 +662,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   The console and session containers share `limes-console-net` (console alias
   `limes-console`), the gateway gets the internal URL and service token, and a wrong/missing
   session token fails closed. The local console container mounts the registry at
-  `/config/mcp-registry.json` and the operator-run toolhost binds on that network; the
+  `/mcp/registry.json` and the operator-run toolhost binds on that network; the
   container smoke checks the console's session env and `GET /api/tools`, but an end-to-end
   tool call from a session container on a real runtime is not recorded here. The existing live
   Kiri evidence predates this network path; a fresh Kiri/Docker run should be recorded before

@@ -5,7 +5,7 @@ extern "C" fn limes_console_install_shutdown_signals() = "limes_console_install_
 extern "C" fn limes_console_shutdown_requested() -> Int32 = "limes_console_shutdown_requested"
 
 ///|
-fn fail(message : String) -> Unit {
+fn exit_with_error(message : String) -> Unit {
   eprintln("limes-console: \{message}")
   @env.exit(2)
 }
@@ -103,7 +103,7 @@ async fn serve_config(config : @core.Config) -> Unit {
     ) {
     Ok(launcher) => launcher
     Err(error) => {
-      fail(error)
+      exit_with_error(error)
       return
     }
   }
@@ -114,7 +114,7 @@ async fn serve_config(config : @core.Config) -> Unit {
   let requested = config.listen.to_string()
   let server = @server.listen(config.listen.host, config.listen.port) catch {
     error => {
-      fail(
+      exit_with_error(
         "could not listen on \{requested}: \{error.to_string()}\n\nChange the address with LIMES_CONSOLE_LISTEN, for example:\n\n    export LIMES_CONSOLE_LISTEN=127.0.0.1:18991\n\nThe console has no TLS and one shared token, so loopback (or a TLS-terminating proxy in front) is the deployment it is built for.",
       )
       return
@@ -162,7 +162,7 @@ async fn main {
       let config = match @core.Config::from_env() {
         Ok(config) => config
         Err(error) => {
-          fail(error)
+          exit_with_error(error)
           return
         }
       }
@@ -171,17 +171,17 @@ async fn main {
     CliAction::Setup(options) =>
       match run_setup(options) {
         Ok(_) => ()
-        Err(error) => fail(error)
+        Err(error) => exit_with_error(error)
       }
     CliAction::Start(options) =>
       match run_start(options) {
         Ok(_) => ()
-        Err(error) => fail(error)
+        Err(error) => exit_with_error(error)
       }
     CliAction::Down(options) =>
       match run_down(options) {
         Ok(_) => ()
-        Err(error) => fail(error)
+        Err(error) => exit_with_error(error)
       }
     CliAction::Help(topic) => print_line(usage_text(topic)) catch { _ => () }
     CliAction::Version => print_line(version_text()) catch { _ => () }

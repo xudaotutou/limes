@@ -18,7 +18,7 @@ fn sample_config(
 }
 
 ///|
-fn parse_ok(text : String, platform : String) -> ConsoleConfig {
+fn parse_ok(text : String, platform : String) -> ConsoleConfig raise {
   match parse_config_json(text, platform) {
     Ok(config) => config
     Err(error) => {
@@ -29,7 +29,7 @@ fn parse_ok(text : String, platform : String) -> ConsoleConfig {
 }
 
 ///|
-fn parse_err(text : String, platform : String, needle : String) -> Unit {
+fn parse_err(text : String, platform : String, needle : String) -> Unit raise {
   match parse_config_json(text, platform) {
     Ok(_) => fail("expected an error containing \"\{needle}\"")
     Err(error) =>

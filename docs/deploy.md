@@ -468,9 +468,9 @@ docker run -d --name limes-toolhost --network limes-console-net \
 #   -> register http://limes-toolhost:19876/mcp
 ```
 
-The console container mounts the registry file read-only at `/config/mcp-registry.json`
+The console container mounts the registry file read-only at `/mcp/registry.json`
 (`LIMES_MCP_CONFIG_FILE`) and, when present, the secrets directory at
-`/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`); `start`/`launcher` mounts them. The
+`/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`); `start`/`launcher` mounts them. The
 containerized local stack recipe is
 [local-first](local-first.md#tools-wasm-tool-artifacts). Do not publish the toolhost port
 outside the private network; it executes artifacts.

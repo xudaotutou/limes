@@ -117,7 +117,7 @@ shape; Kubernetes runs the same `limes-console:dev` image as a Deployment with
   `LIMES_LAUNCHER_SELINUX`; `LIMES_LAUNCHER_USER`, `LIMES_LAUNCHER_API_BASE` and
   `LIMES_LAUNCHER_API_STYLE` are forwarded when set. Mounts: state home → `/state` rw,
   config dir → `/config` ro, runtime socket → `/run/runtime.sock` ro, optional registry file
-  → `/config/mcp-registry.json` ro and secrets dir → `/config/mcp-secrets` ro. It waits up to
+  → `/mcp/registry.json` ro and secrets dir → `/mcp/secrets` ro. It waits up to
   30 s for `GET /api/health` (printing redacted logs and removing the container on failure),
   and prints `URL: http://127.0.0.1:<port>/` and `Token: <token>`. Unless `--detach`, it then
   opens the browser unless `--no-open`/`LIMES_NO_BROWSER=1` and blocks (SIGINT/SIGTERM stops
