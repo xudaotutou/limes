@@ -503,6 +503,16 @@ still means rebuilding every component and harness, re-running the full gates, t
 and the ABI check. The 2026-12-19 revisit trigger (`wasmtime 48 → 50+`) is therefore satisfied;
 the Windows-native consumer and second-runtime triggers are unchanged.
 
+## Update (2026-12-20, priority): OpenSandbox real integration deferred
+
+The `SandboxProvider` SPI, the OpenSandbox client and its mock conformance tests stay in the
+tree, but real OpenSandbox deployment is not being integrated for now. The active
+execution-sandbox work is the **local sandbox** (`bwrap` + per-command user/PID namespaces)
+and the **Wasm sandbox** ([wasm-provider](../wasm-provider.md)); the tool plane
+(`limes-forge` + `limes-toolhost`) already runs Wasm tools through WASI
+([ADR 0017](0017-tool-artifacts-and-toolhost.md)). Tiers 1–3 and gates G1–G3 remain open and
+unclaimed; nothing in this update removes the provider seam or changes the architecture.
+
 ## Update (2026-12-20): toolchain pins
 
 `wit-bindgen` moved 0.64.0 → **0.64.1** (latest, 2026-12-11) in `.github/workflows/ci.yml`;

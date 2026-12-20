@@ -40,7 +40,8 @@ An earlier build shipped `deploy/compose.sandbox.yaml`, a three-service profile 
 gateway + `sandboxd`) where the agent reached a `sandboxd` daemon over a Unix socket in a
 shared volume. That backend, its image role, its smoke script and its test suites were
 **removed**; `LIMES_SANDBOX=uds` is a startup error. The remote split is the OpenSandbox
-provider below, and the local lightweight form is `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
+provider below (mock-tested; real integration is deferred for now), and the local lightweight
+form is `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
 ([limitations](limitations.md), [ADR 0009](adr/0009-execution-sandbox-split.md)).
 
 `deploy/container/Containerfile.sandbox` remains as the sandbox **toolchain image**
@@ -48,7 +49,12 @@ provider below, and the local lightweight form is `LIMES_LOCAL_SANDBOX=none|auto
 key and no service entrypoint — the provider injects its own data plane. Build it with
 `just image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
 
-## OpenSandbox (experimental provider profile)
+## OpenSandbox (experimental provider profile; real integration deferred)
+
+**Not being integrated for now (2026-12-20).** The client, these profiles and
+`scripts/opensandbox-poc.sh` stay in the tree for when a real deployment is wanted, but the
+active execution-sandbox work is the local sandbox (`bwrap` + per-command namespaces) and the
+Wasm sandbox ([wasm-provider.md](wasm-provider.md)). Nothing else in this section changed.
 
 The split-executor shape in this repository is the provider: the executor is
 [OpenSandbox](https://open-sandbox.ai/), an Apache-2.0 sandbox platform whose

@@ -10,7 +10,9 @@ the 2026-12-13 update**. M0's baseline defects have fixes and a regression suite
 (`tests/m0_regressions.sh`, wired into `just check`), and a thin `SandboxProvider` SPI, an
 OpenSandbox client and the local bubblewrap mode exist. The old in-repo `sandboxd`/UDS backend
 was **removed** with its Compose profile, smoke script and tests: `LIMES_SANDBOX` is
-`local|auto|opensandbox`, and `uds`/`tcp` are startup errors. What does not exist is a run
+`local|auto|opensandbox`, and `uds`/`tcp` are startup errors. **Real OpenSandbox integration
+is deferred for now (2026-12-20)**: the client and its mock tests stay, and the active sandbox
+work is the local `bwrap` mode and the planned Wasm sandbox. What does not exist is a run
 against a real provider runtime — no OpenSandbox server has been exercised from this tree, so
 gates G1–G3 are open and the shipped default still runs the model's commands in the agent
 container (`LIMES_SANDBOX=local`, Tier 0) with `LIMES_LOCAL_SANDBOX=none`. Items below that the
@@ -57,7 +59,8 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   amends the unit to "one task, one session tree, one execution boundary": the agent
   container/Pod plus an optional sandbox container, Pod or provider sandbox. That is still a
   target the default does not use — today it is one container, with `local`/`none`; the
-  provider and bwrap forms are opt-in and unproven on a real runtime.
+  provider form is mock-tested only (real OpenSandbox integration deferred), and the bwrap form
+  is opt-in and still unproven on a real runtime.
 - **Process ownership is enforced, and that changes one workflow.** The host declares itself
   a child subreaper and sweeps after every command: anything that reports the host as its
   parent but belongs to no command is killed and reaped. So a `setsid` escapee no longer
@@ -190,6 +193,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   firewall; egress policy is the cloud's NetworkPolicy/CNI or a proxy/firewall on one host.
   Kiri's shipped Wasm support is its plugin sandbox so far, not a general workload runtime.
 - **The OpenSandbox provider is a client, and only a mock has ever answered it.**
+  Real integration is deferred for now (2026-12-20); the client and its mock tests stay.
   `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is
   set and otherwise stays `local`) creates one sandbox per session tree through an OpenSandbox
   lifecycle server, executes through the injected `execd` (foreground SSE, `stop_on` patterns,

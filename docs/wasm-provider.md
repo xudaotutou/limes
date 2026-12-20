@@ -5,6 +5,11 @@ loop is already a Wasm component; that is a different layer, with the same word.
 choice and the consumer placement are recorded below (2026-12-19); the workload code (P0–P4)
 is not written yet.
 
+**Priority (2026-12-20).** Real OpenSandbox integration is deferred for now: its client and
+mock conformance tests stay in the tree, but the active execution-sandbox work is the
+**local sandbox** (`bwrap` + per-command namespaces) and this **Wasm sandbox** plan, with the
+tool plane (`limes-forge` + `limes-toolhost`) already shipped for Wasm tools.
+
 ## Scope
 
 The extension is a second artifact/runtime behind the same provider SPI:
@@ -22,7 +27,7 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 | layer | state |
 |---|---|
 | agent loop as Wasm | shipped: MoonBit component, WIT 0.3.0, wasmtime 51, WASI preview2 |
-| provider SPI / OCI | shipped: local + OpenSandbox + mock; lifecycle, execd, volumes, network policy |
+| provider SPI / OCI | shipped: local + mock, and an OpenSandbox client (mock-tested; real integration deferred); lifecycle, execd, volumes, network policy |
 | Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent** |
 | Wasm workload | **absent**: no artifact model, `run_module`, WASI policy, fuel/epoch, module cache |
 | supply chain / conformance | OCI digest only; no Wasm digest/signature/cache or Wasm provider tests |

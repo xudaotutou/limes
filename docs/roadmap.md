@@ -173,6 +173,9 @@ lifecycle and process supervision are a product's job, not this runtime's. `LIME
 `local|auto|opensandbox`; the local lightweight form is bubblewrap
 (`LIMES_LOCAL_SANDBOX=none|auto|bwrap`). The default is still `local`/`none`, and the provider
 path is mock-tested only: gates G1–G3 in ADR 0009 are open, so no Tier claim outruns them.
+**On 2026-12-20 the real OpenSandbox integration was deferred**: the provider SPI, the
+OpenSandbox client and its mock tests stay in the tree, while the active execution-sandbox
+work is the local sandbox and the Wasm sandbox.
 The **consumer path** (2026-12-19) keeps the container pair on Kiri/Docker/Podman without
 K3s, narrows the shell with `bwrap` inside the agent container, and runs Wasm in a separate
 `wasmtime` runtime container on the same network — its own container and network namespace,
@@ -183,7 +186,9 @@ process is the no-container fallback; see [Wasm workloads](wasm-provider.md).
 
 The first three are the security stack of [ADR 0005](adr/0005-security-posture.md) in the order it
 argues for: economic authority at the gateway, credential issuance, then visibility. The
-runtime-side features follow them.
+runtime-side features follow them. After the 2026-12-20 priority change, the execution-sandbox
+work is the **local sandbox** and the **Wasm sandbox**; real OpenSandbox integration is
+deferred (its provider SPI, client and mock tests stay in the tree).
 
 1. **What the gateway may refuse.** MCP routes now require the per-session capability token,
    but the model routes remain an unauthenticated loopback server in the agent's network
@@ -202,45 +207,78 @@ runtime-side features follow them.
    route, an append-only sink, or ADR 0004's second execution boundary.
 4. **Command egress control.** The credential is out of the sandbox but the network is not, and
    `unshare -n` is denied inside the container (measured). ADR 0009 kept egress **open by
-   default** and moved the question to the provider: a separated sandbox cannot reach the gateway
-   structurally, and a provider deployment supplies its own egress policy. On Kubernetes there
-   is a cheaper first step: the session Pod has unrestricted egress by default and no
-   NetworkPolicy is applied, so it can reach cluster services and, on a cloud, the node metadata
-   service. `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
+   default** and moved the question to the provider; with OpenSandbox real integration deferred,
+   the same question belongs to the local and Wasm sandbox work. On Kubernetes there is a
+   cheaper first step: the session Pod has unrestricted egress by default and no NetworkPolicy
+   is applied, so it can reach cluster services and, on a cloud, the node metadata service.
+   `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
    applies — but enforcement is the CNI's (`kind`'s default does not enforce one) and it is
    untested on a cluster that enforces one.
-5. **Streaming, richer stops and a live tail — implemented (WIT 0.3.0).**
+5. **Local sandbox as the default isolation story.** `LIMES_LOCAL_SANDBOX=auto` already picks
+   bubblewrap when the host probes it usable and otherwise degrades, and commands already run
+   in their own user/PID namespace where the host allows it; `tests/local_sandbox_tests.sh`
+   covers the mount view, `share`/`isolate` network, deadline kill and `limes stop`. What is
+   still open: (a) decide whether `auto` (rather than today's `none`) becomes the default once
+   it is proven on the target runtimes — Docker/Kiri, where nested user namespaces and
+   `--unshare-pid` proc mounts are often denied; (b) prove the bwrap + per-command namespace
+   combination on a real Docker/Kiri host, not only in this dev container; (c) the limits that
+   stay: no seccomp filter, no cgroup CPU/memory/PID limit, `LIMES_LOCAL_SANDBOX_NET=share`
+   keeps the gateway reachable while `isolate` cuts egress and the gateway together; (d) keep
+   `limes doctor` reporting what is actually in force. Egress (item 4) and these gaps are the
+   work; the container remains the real boundary.
+6. **Wasm sandbox in the provider (P0 → P1 → P2).** The provider is OCI/command-only today.
+   The first delivery is **P1 Wasm-in-OCI**: a sandbox image that carries `wasmtime`; a module
+   arrives by volume/URL and the model invokes it through `work.execute` (no WIT change, gate
+   W1). **P0** is the provider-layer artifact model (`WorkloadArtifact::{OciImage, WasmModule}`,
+   capability flags). **P2** is a native `WasmSandbox`: a separate `Engine`/`Store`/`Linker`
+   (WASI-only, never the agent's five imports), `run_module -> {stdout, stderr, exit,
+   fuel_used}`, epoch cancellation, preopen allowlist, digest pin and a module cache (gates
+   W2–W4; a `workload` variant on `work` only if the model must invoke it directly — still
+   five imports). P3 K8s RuntimeClass only if that deployment is wanted; P4 is the supply chain.
+   Nothing is implemented yet; design and gates are in [Wasm workloads](wasm-provider.md). The
+   runtime is `wasmtime` (two instantiations: embedded for the loop, separate for
+   tools/workloads); the consumer route is the Kiri/Docker container pair + `bwrap` + that
+   separate runtime in its own container (standalone host process only as the no-container
+   fallback), with cloud portability through the same artifact/manifest. The pinned wasmtime
+   (51.0.2, 2026-12-20; upstream 52 is at release-candidate) is a standing upgrade/security
+   task — a bump needs component rebuilds and the full gates.
+7. **Tool plane: v1 shipped; the typed capability is the next contract step.** Distinct from
+   Wasm workloads: the tool plane runs Wasm **tools** through the existing MCP path, and it is
+   shipped end to end — `limes-forge` (`build`/`test`/`inspect`, manifest schema, source and
+   Wasm digests), `limes-toolhost` (digest verification, manifest permissions translated to a
+   deny-by-default `moonrun` policy, timeout, 1 MiB output cap, cleared environment,
+   idempotency store, multi-artifact stdio + loopback HTTP MCP), the `limes-mcp -> gateway ->
+   toolhost` bridge, console registry metadata/allowlist + `GET /api/tools` + UI, the
+   `create-tool` skill, and `tests/tool_artifact_tests.sh` in `just check`
+   ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](adr/0018-toolhost-lifecycle.md)).
+   What is still open: (a) the typed `tools` WIT import (a **sixth** import; full harness
+   rebuild and import audit) — until it lands, a tool-first session uses the constrained
+   `limes-mcp` bridge with shell off; (b) operator packaging — toolhost and forge are not in
+   the runtime images and there is no toolhost container image yet, so the operator builds
+   them and needs `moonrun`; (c) OCI publication/signing was deliberately out of scope for v1
+   (artifacts are distributed by digest through the operator MCP registry); (d) wider
+   real-world artifacts beyond the offline fixtures.
+8. **Streaming, richer stops and a live tail — implemented (WIT 0.3.0).**
    Stage C shipped on 2026-12-20: `limes:agent@0.3.0` adds `execute-stream` over an
    `exec-event` stream (`chunk` / `finished` / `failed`), gives `execute-until` a pattern list
    and a `hang_s` silent-command window, and the guest loop reads chunks and can drop the
    stream to stop the command. The host streams across the local, mock and OpenSandbox
-   backends; a streaming command's `exec.jsonl`/journal rows and `last-command.txt` are the
-   same as before ([ADR 0027](adr/0027-streaming-observations-implemented.md)). The two cheap
-   wins that did not need their own WIT bump landed with it: multiple host-side patterns plus
-   hang detection, and a live `<session>/log/live-command.txt` that `limes watch` tails while
-   the command runs (the final timeline row still repeats the output). What the capability
-   changes is *who decides* mid-command (guest/harness stateful policy vs one host substring):
-   the model still runs only at turn boundaries, so it receives output at the end of the turn.
-   Still open: a console live view, OpenSandbox streaming against a real server (mock-tested
-   only today), and `error-context`, which the MoonBit generator still cannot handle.
-6. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
+   backends (the OpenSandbox path stays mock-tested while its real integration is deferred); a
+   streaming command's `exec.jsonl`/journal rows and `last-command.txt` are the same as before
+   ([ADR 0027](adr/0027-streaming-observations-implemented.md)). The two cheap wins that did
+   not need their own WIT bump landed with it: multiple host-side patterns plus hang detection,
+   and a live `<session>/log/live-command.txt` that `limes watch` tails while the command runs
+   (the final timeline row still repeats the output). What the capability changes is *who
+   decides* mid-command (guest/harness stateful policy vs one host substring): the model still
+   runs only at turn boundaries, so it receives output at the end of the turn. Still open: a
+   console live view and `error-context`, which the MoonBit generator still cannot handle.
+9. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
    not prove rendering, layout or focus. A Playwright job is the missing half, and it belongs in
    CI because the development container has no `libglib`/`nss`.
-7. **Wasm workloads in the provider.** The provider is OCI/command-only today. The next
-   increment is Wasm-in-OCI (the sandbox image runs a Wasm runtime through `work.execute`),
-   then a native `WasmSandbox` with WASI-only imports, fuel/epoch and a module digest. This is
-   additive; the agent loop's five-import contract does not change. Design and gates are in
-   [Wasm workloads](wasm-provider.md); **nothing is implemented yet**. The runtime is
-   `wasmtime` (two instantiations: embedded for the loop, separate for tools/workloads); the
-   consumer route is the Kiri/Docker container pair + `bwrap` + that separate runtime in its
-   own container (standalone host process only as the no-container fallback), with cloud
-   portability through the same artifact/manifest. The pinned wasmtime (51.0.2, 2026-12-20;
-   upstream 52 is at release-candidate) is a standing upgrade/security task — a bump needs
-   component rebuilds and the full gates.
-8. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
-   green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
-   refusing to start without a credential). The next tags should keep paying that cost so the
-   path cannot rot.
+10. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
+    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
+    refusing to start without a credential). The next tags should keep paying that cost so the
+    path cannot rot.
 
 ## Loops: implemented and next
 

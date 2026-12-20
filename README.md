@@ -358,8 +358,10 @@ A short list; each line names the document that argues it.
 - **Sessions as data** — transcript is the model's memory, `meta.json` and the task ledger are
   the record, one owner per session via `flock`, `ship`/`adopt` between nodes.
 - **A sandbox seam, not a sandbox product** — `LIMES_SANDBOX=local|auto|opensandbox`: the
-  executor sits behind a `SandboxProvider` SPI, OpenSandbox is the first provider (mock-tested
-  only; gates open) and bubblewrap is the lightweight local form ([ADR 0009](docs/adr/0009-execution-sandbox-split.md)).
+  executor sits behind a `SandboxProvider` SPI; the OpenSandbox client is mock-tested and its
+  real integration is deferred for now, while the active sandbox path is the local form
+  (bubblewrap + per-command namespaces) and the planned Wasm sandbox
+  ([ADR 0009](docs/adr/0009-execution-sandbox-split.md), [Wasm workloads](docs/wasm-provider.md)).
   The consumer path keeps the Kiri/Docker container pair without K3s, narrows the shell with
   `bwrap` inside the agent container, and runs Wasm in a separate `wasmtime` runtime
   container (own network namespace; a standalone host process only as the no-container

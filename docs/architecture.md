@@ -106,9 +106,11 @@ ship one. `LIMES_BWRAP` names the binary (the image installs Alpine's `bubblewra
 What this changes is the blast radius, not the trust boundary: it is still a process on the
 host's kernel, with no cgroup limits and no syscall filter, and nested user/PID-namespace
 restrictions apply inside a container (the host probes them, omits what is unavailable and
-reports it). Production isolation remains the remote provider (OpenSandbox today) and the
-sandbox boundary below; the local mode is single-host, offline defense in depth, and
-[limitations](limitations.md) lists its exact gaps.
+reports it). Production isolation remains a remote provider or the sandbox boundary below;
+the OpenSandbox profile is mock-tested only and its real integration is deferred for now
+(2026-12-20), so the active execution-sandbox path is the local bwrap mode and the planned
+Wasm sandbox ([wasm-provider.md](wasm-provider.md)). The local mode is single-host, offline
+defense in depth, and [limitations](limitations.md) lists its exact gaps.
 
 ### The sandbox boundary (ADR 0009: provider-based, Phase A)
 
@@ -139,8 +141,11 @@ fails the run — there is no silent downgrade to `local`. `deploy/opensandbox/`
 single-host Compose profile and the Kubernetes profile (agent-sandbox workload provider, PVC
 notes, NetworkPolicy, `RuntimeClass`); `scripts/opensandbox-poc.sh` is the target-machine PoC.
 
-Status is deliberately narrow: the client is covered by mock-server conformance tests only, no
-real OpenSandbox server has been exercised from this tree, and no gate has passed. **G1** is
+**Priority (2026-12-20).** Real OpenSandbox integration is deferred for now: the SPI, the
+client and its mock conformance tests stay in the tree, and the active execution-sandbox focus
+is the local sandbox and the Wasm sandbox. Status is deliberately narrow: the client is covered
+by mock-server conformance tests only, no real OpenSandbox server has been exercised from this
+tree, and no gate has passed. **G1** is
 the single-host PoC (create/exec/volumes/network), **G2** the target-machine bwrap probes,
 **G3** K3s + gVisor/Kata + PVC. PVC/named-volume mode for the provider's workspace and
 `memory/` volumes is implemented in the client and wired into `deploy/opensandbox/` (host

@@ -10,8 +10,11 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   never a built-in scheduler. A task is the agent container/Pod plus an **optional** sandbox
   container, Pod or provider sandbox — `LIMES_SANDBOX=local|auto|opensandbox` (default
   `local`, Tier 0), with the lightweight local form `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
-  (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI
-  (OpenSandbox first; no real OpenSandbox run from this environment yet). The old in-repo
+  (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI:
+  the OpenSandbox client is mock-tested and its **real integration is deferred for now**
+  (2026-12-20). The active sandbox work is the **local sandbox** (`bwrap` + per-command
+  user/PID namespaces) and the **Wasm sandbox** ([docs/wasm-provider.md](docs/wasm-provider.md));
+  the tool plane (`limes-forge` + `limes-toolhost`) already runs Wasm tools through WASI. The old in-repo
   `sandboxd`/UDS backend (`LIMES_SANDBOX=uds`) was **removed** during v0.17 development
   (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
   and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
