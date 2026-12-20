@@ -544,15 +544,18 @@ def session():
            genv.get("LIMES_MCP_SESSION_TOKEN"), session_token)
 
     # Mounts: the host state root maps to daemon-visible bind sources.
-    check_mount("agent mount workspace at /work", agent, "/work",
-                state_real + "/workspaces/" + sid, True)
-    check_mount("agent mount state root at /state", agent, "/state", state_real, True)
-    check_mount("agent mount session directory", agent, "/state/sessions/" + sid,
+    # The workspace seed, the state root and the human channel are read-only to the
+    # agent; only its own session directory and its ephemeral copy are writable.
+    check_mount("agent mount workspace seed at /work read-only", agent, "/work",
+                state_real + "/workspaces/" + sid, False)
+    check_mount("agent mount state root at /state read-only", agent, "/state",
+                state_real, False)
+    check_mount("agent mount session directory writable", agent, "/state/sessions/" + sid,
                 state_real + "/sessions/" + sid, True)
-    check_mount("agent mount ephemeral directory", agent, "/state/ephemeral/" + sid,
+    check_mount("agent mount ephemeral directory writable", agent, "/state/ephemeral/" + sid,
                 state_real + "/ephemeral/" + sid, True)
-    check_mount("agent mount human channel at /human", agent, "/human",
-                state_real + "/human/" + sid, True)
+    check_mount("agent mount human channel at /human read-only", agent, "/human",
+                state_real + "/human/" + sid, False)
     check_mount("gateway mount audit ledger at /audit", gateway, "/audit",
                 state_real + "/audit", True)
 

@@ -855,12 +855,16 @@ async test "start preflight: old config derives the socket, preflights images, m
 ///|
 #cfg(not(platform="windows"))
 async test "start preflight: missing socket, missing images and unready runtime are clear errors" {
-  // Missing socket: no --socket/LIMES_CONSOLE_SOCKET for an old config on Docker.
+  // Missing socket: an old config (no stored socket) on Docker derives the socket
+  // from LIMES_CONSOLE_SOCKET. Point that at a path that cannot exist, so the test
+  // does not depend on whether the CI host happens to have /var/run/docker.sock.
   let root = @fs.tmpdir(prefix="limes-cli-start-nosock-")
   install_fake(root, "docker")
   fake_mark(root, "docker", "has-image")
+  let missing_socket = @launcher.join_path(root, "run/missing.sock")
   let env = write_start_fixture(root, @launcher.RuntimeProfile::Docker, None)
   let env_no_socket = env_without(env, ["LIMES_CONSOLE_SOCKET"])
+  env_no_socket.set("LIMES_CONSOLE_SOCKET", missing_socket)
   match
     prepare_start_with(
       start_options(root),
@@ -873,7 +877,7 @@ async test "start preflight: missing socket, missing images and unready runtime 
     Ok(_) => fail("start without a socket must fail")
     Err(error) => {
       check(error.contains("runtime socket"), error)
-      check(error.contains("/var/run/docker.sock"), error)
+      check(error.contains(missing_socket), error)
       check(error.contains("does not exist"), error)
       check(error.contains("setup --socket"), error)
     }
