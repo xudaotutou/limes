@@ -184,37 +184,49 @@ mature-runtime route in [Wasm workloads](wasm-provider.md).
 
 ## What is next
 
-Two tracks are active now: the **Wasm tools closed loop** (item 1, the product focus) and the
-**local sandbox** (item 2). The security stack of [ADR 0005](adr/0005-security-posture.md)
-(items 3–6) still follows. In-house Wasm workloads are deferred for a mature open-source
-runtime ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)), and real OpenSandbox
-integration is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are
-listed under [Deferred, adopt later](#deferred-adopt-later).
+The **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1); what remains there is
+operator-managed deployment work, not a missing join in the loop. The **local sandbox**
+(item 2) is the active runtime track. The security stack of
+[ADR 0005](adr/0005-security-posture.md) (items 3–6) still follows. In-house Wasm workloads
+are deferred for a mature open-source runtime
+([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)), and real OpenSandbox integration
+is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are listed under
+[Deferred, adopt later](#deferred-adopt-later). A typed `tools` sixth import is **not**
+deferred — it was rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md))
+and is listed under [Deliberately not built](#deliberately-not-built).
 
-1. **The Wasm tools closed loop — build, serve, register, reuse.** The tool plane is shipped
-   (`limes-forge` → `limes-toolhost` → gateway → console registry/`GET /api/tools` → `limes-mcp`;
-   [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](adr/0018-toolhost-lifecycle.md)),
-   but the loop a model and an operator actually walk is still manual; the per-step status is in
-   [mcp.md](mcp.md#the-tool-loop-today-and-what-is-still-manual).
-   **M1 — operator-in-the-loop closed loop (current focus):**
-   - **build path**: put `limes-forge`, `limes-toolhost` and the MoonBit toolchain (`moon`,
-     `moonrun`) into a builder environment (a builder image or the `code-moonbit` image), and
-     give the `forge` capability grant a real meaning (today the launcher passes
-     `LIMES_ALLOW_FORGE` but the host neither enforces nor implements a builder path);
-   - **serve**: a toolhost service image (static `limes-toolhost` + `moonrun`, loopback only,
-     no provider/MCP key, no compiler) and its Compose/local-first wiring;
-   - **register**: one operator command that turns `dist/tool.manifest.json` into the console
-     MCP registry entry (`servers`: url/tools/artifact; `sessions` allowlist) and is
-     idempotent; make the registry reload/restart story explicit;
-   - **end-to-end test + walkthrough**: session A (shell-enabled) writes, builds and tests a
-     tool; the operator registers it; session B (tool-first, `shell:false`) discovers it with
-     `limes-mcp list` and calls it; the result reaches the transcript and the usage ledger.
-     Wired into `just check`.
-   **M2 — native calls (after M1):** typed `tools` as the sixth import per
-   [ADR 0014](adr/0014-tools-capability.md) once its preconditions hold — WIT 0.4.0, every
-   harness rebuilt, import audit, guest `tools` protocol/prompt, tests; removes the per-call
-   shell + CLI round trip and works in a separated sandbox where the CLI cannot reach the
-   gateway.
+1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped, 2026-12-20).**
+   The tool plane (`limes-forge` → `limes-toolhost` → gateway → console registry/`GET /api/tools`
+   → `limes-mcp`; [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md),
+   [ADR 0018](adr/0018-toolhost-lifecycle.md)) is now a loop a model and an operator can
+   actually walk: [ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) and
+   [mcp.md](mcp.md#the-tool-loop-closed) have the per-step detail. **Shipped in M1:**
+   - **build path**: the `limes:code-moonbit` image carries `limes-forge`, `limes-toolhost` and
+     the MoonBit toolchain; `forge` (`LIMES_ALLOW_FORGE` / console `allow_forge`) is enforced
+     best-effort for direct `limes-forge` commands, with the image as the real gate;
+   - **serve**: `limes-toolhost:dev` service image (static toolhost + `moonrun`, no compiler,
+     no key; loopback for a host process, `0.0.0.0` inside a private Compose/session network
+     reachable only from the gateway);
+   - **register**: `limes-toolhost register` turns a manifest into the console registry entry
+     and allowlist, digest-checked, idempotent and atomic; the console hot-reloads the registry
+     on the next MCP-touching request and rewrites `<home>/mcp/catalog.json`;
+   - **local-first**: the four `LIMES_MCP_*`/`LIMES_LAUNCHER_MCP_INTERNAL_URL` variables plus a
+     container-reachable console listen address wire the console, catalog, gateway lease and
+     agent env ([local-first](local-first.md#tools-wasm-tool-artifacts));
+   - **end-to-end test + walkthrough**: `tests/tool_loop_tests.sh` in `just check` — session A
+     (shell-enabled, `allow_forge`) builds and tests a tool; the operator registers and serves
+     it; session B (tool-first) discovers it with `limes-mcp list` and calls it; the result
+     reaches the transcript and the ledger.
+
+   **What remains** (not missing joins): publishing is still an operator action; the builder
+   is `limes:code-moonbit` only; the toolhost is operator-managed and a bad registry edit keeps
+   the last good state; local-first MCP needs the operator env and a reachable console; a
+   structurally separated sandbox still needs the MCP broker; OAuth refresh and a stateful SSE
+   client remain [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); no marketplace or
+   OCI signing. **M2 — native calls — is withdrawn:** the typed `tools` sixth import was
+   rejected as not a clean design, the five-import contract stays final and the constrained
+   `limes-mcp` bridge stays the call path; its one-shell-round-trip and gateway-reachability
+   limits are accepted ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
 2. **Local sandbox as the default isolation story.** `LIMES_LOCAL_SANDBOX=auto` already picks
    bubblewrap when the host probes it usable and otherwise degrades, and commands already run
    in their own user/PID namespace where the host allows it; `tests/local_sandbox_tests.sh`
@@ -329,6 +341,12 @@ run, and the selector is conditional on the same measurement.
 
 ## Deliberately not built
 
+- **A typed `tools` sixth import.** Not deferred — rejected on 2026-12-20 as not a clean design
+  ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): the constrained
+  `limes-mcp` bridge already carries the protocol, a sixth import would duplicate registry,
+  schema and allowlist policy in the host and guest and tie every harness rebuild to MCP
+  evolution. The five imports stay final; the one-shell-round-trip and gateway-reachability
+  limits of the bridge are accepted ([limitations](limitations.md)).
 - **An approval step inside the loop.** It would make the harness decide, which is the one thing
   Freehand's design refuses. The gate belongs in the environment: no credential, no route, a
   workspace that can be thrown away, deployment files reviewed by a person.

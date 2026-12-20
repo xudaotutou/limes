@@ -375,13 +375,18 @@ no credential ever go into the sandbox, and publishing stays a platform step aft
 session ([ADR 0007](adr/0007-tools-and-verification.md),
 [operations](operations.md#version-control-in-a-session)).
 
-## The code-moonbit toolchain image
+## The code-moonbit builder image
 
 `just image-code-moonbit` builds `limes:code-moonbit`, a Debian (bookworm, glibc) image with
 the MoonBit toolchain under `/opt/moon` plus the same static `limes`/MCP/audit binaries, the
 dynamically linked host gateway artifact (bookworm's glibc/OpenSSL; the musl artifact cannot
-run here) and six harness components. Use it when a session needs the `code-moonbit` profile and the workspace
-does not already carry a MoonBit toolchain:
+run here) and six harness components. It is also the **builder image for the Wasm tool loop**
+([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): it carries
+`/usr/local/bin/limes-forge` (static; `just forge-static`) and
+`/usr/local/bin/limes-toolhost` (static; `just toolhost-musl`) beside `moon` and `moonrun`,
+so a shell-enabled session with the `forge` grant can build and test a tool artifact. It holds
+no provider/MCP key and no session data. Use it when a session needs the `code-moonbit` profile,
+builds tools, or the workspace does not already carry a MoonBit toolchain:
 
 ```bash
 MOONBIT_VERSION=latest just image-code-moonbit   # pin a version for a reproducible build
@@ -391,7 +396,109 @@ LIMES_IMAGE=limes:code-moonbit LIMES_TASK="..." WORKDIR=/srv/project \
 
 The image is ~490 MB and is not built by `just image`, `just check` or a release. On the
 default `limes:dev` image the profile's prompt checks for `moon` and attempts the official
-installer at runtime; that path can fail offline and its install is session-local.
+installer at runtime; that path can fail offline and its install is session-local — and
+`limes:dev` has neither `limes-forge` nor the MoonBit toolchain.
+
+## Tools and the toolhost image
+
+The tool plane's loop is closed ([mcp.md](mcp.md#the-tool-loop-closed)): a session builds a
+tool in `limes:code-moonbit`, an operator serves the artifact with `limes-toolhost` and
+registers it in the console's MCP registry, and later tool-first sessions call it through
+`limes-mcp` → gateway. The **toolhost service image** is separate from the builder image:
+
+`just image-toolhost` builds `limes-toolhost:dev` (`deploy/container/Containerfile.toolhost`):
+a Debian slim runtime with the static-musl `limes-toolhost` and `moonrun` under
+`/opt/moon/bin`, user `1000:1000`, no compiler, no registry and no provider/MCP key.
+`LIMES_TOOLHOST_IMAGE` overrides the tag. The image's `serve` executes artifacts, so its
+network rule is:
+
+- a **host process** binds `127.0.0.1:<port>`;
+- a **container** on a private Compose/session network binds `0.0.0.0:<port>` inside that
+  network and must be reachable **only from the gateway** — never publish the port on a public
+  interface.
+
+### Compose example
+
+Compose already puts the gateway on the stack's private network (and the agent shares the
+gateway's network namespace), so a toolhost service on the same network is reachable by its
+service name. Add the service with an override and mount the built artifacts read-only:
+
+```yaml
+# /tmp/toolhost-overlay.yaml
+services:
+  toolhost:
+    image: limes-toolhost:dev
+    command: ["serve", "/artifacts/word_count/dist/tool.manifest.json", "--listen", "0.0.0.0:19876"]
+    volumes:
+      - ${TOOLHOST_ARTIFACTS:-./artifacts}:/artifacts:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,size=8m
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+```
+
+```bash
+just image-toolhost
+TOOLHOST_ARTIFACTS=/srv/tool-artifacts LIMES_IMAGE=limes:code-moonbit \
+  docker compose -f deploy/compose.yaml -f /tmp/toolhost-overlay.yaml up
+```
+
+Register the artifact on the host (the container URL is the Compose service name; the
+gateway resolves it on the stack network):
+
+```bash
+build/toolhost/limes-toolhost register /srv/tool-artifacts/word_count/dist/tool.manifest.json \
+  --registry ./deploy/toolhost-registry.json \
+  --url http://toolhost:19876/mcp \
+  --server word_count --session session-b
+```
+
+Keep the registry file outside `MCP_CATALOG_DIR` (that directory is mounted into the agent
+as `/mcp`) and outside `LIMES_HOME`; it is operator state, not discovery data. The toolhost
+container runs as uid 1000, so the mounted artifact files must be readable by that uid.
+
+The `gateway` service needs the console lease/registry path for that registry to be used:
+with the console (`deploy/console.yaml`, below) the console's `LIMES_MCP_CONFIG_FILE` names the
+registry, hot-reloads it, writes the catalog, and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`
+/ token; the operator then starts sessions through the console. For the local-first console,
+the equivalent recipe is in [local-first](local-first.md#tools-wasm-tool-artifacts). Plain
+`deploy/compose.yaml` without a console does **not** read the registry: use the Phase 1
+environment path instead — set `LIMES_MCP_<SERVER>_URL=http://toolhost:19876/mcp` on the
+gateway and put the server/tool in the catalog under `MCP_CATALOG_DIR` (see
+[`deploy/mcp/README.md`](../deploy/mcp/README.md)). The registry file written by `register` is
+the same format as the [artifact metadata example](mcp.md#artifact-metadata-and-get-apitools):
+
+```json
+{
+  "servers": [
+    {
+      "name": "word_count",
+      "url": "http://toolhost:19876/mcp",
+      "auth_header": "",
+      "credential": "word_count",
+      "tools": [{"name": "word_count", "description": "Count words in a UTF-8 text",
+                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}],
+      "artifact": {
+        "name": "word_count", "version": "0.1.0",
+        "description": "Count words in a UTF-8 text", "runtime": "moonrun-v1",
+        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+        "permissions": {"fs": {"read": [], "write": []}},
+        "sourceSha256": "<64 lowercase hex>", "wasmSha256": "<64 lowercase hex>",
+        "visibility": "shared"
+      }
+    }
+  ],
+  "sessions": {"session-b": ["word_count"]}
+}
+```
+
+The toolhost is operator-managed ([ADR 0018](adr/0018-toolhost-lifecycle.md)): the console
+records and leases the URL but never starts or stops the process. With the registry file
+unset the console runs with MCP disabled. Keep the toolhost off public networks and out of the
+agent's mounts except as needed: it holds no key and no compiler, but it executes artifacts.
 
 In Compose, keep the gateway on the shipped image and give only the agent the toolbox image —
 the minimal override pins one service:

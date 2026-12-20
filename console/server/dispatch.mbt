@@ -12,7 +12,12 @@
 priv struct ServerState {
   config : @core.Config
   launcher : @launcher.Launcher
-  mcp : @core.McpControl
+  /// The last good MCP control state; `GET /api/tools`, the internal MCP lease/policy
+  /// endpoints and session creation refresh it from the registry file on disk.
+  mut mcp : @core.McpControl
+  /// The registry file text the server last acted on (the last good text or the last
+  /// broken text already reported), so unchanged files are not re-parsed per request.
+  mut mcp_seen_text : String?
   provider : @core.ProviderControl
   /// The Phase 0 shim keeps POST /api/echo for its smoke test; the production app does not
   /// expose it.

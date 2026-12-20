@@ -1,6 +1,7 @@
 # ADR 0028 — Wasm workloads: no in-house runtime; adopt a mature open-source one later
 
-Status: accepted
+Status: accepted; the tool-plane M1 closed loop shipped and M2 (typed `tools`) was withdrawn by
+[ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)
 Date: 2026-12-20
 
 ## Context
@@ -58,3 +59,20 @@ register → discover → call → reuse) work end to end.
   a new workload runtime, is what "Wasm" means for near-term delivery.
 - Adopting an open-source runtime later is its own ADR with its own gates; it must not
   smuggle a sixth import or the agent's linker into an untrusted module.
+
+## Update (2026-12-20): M1 shipped; M2 withdrawn
+
+The tool-plane split in §3 is unchanged, and its two phases resolved on the same day:
+
+- **M1 shipped** ([ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): the
+  builder is the `limes:code-moonbit` image (forge + toolhost + MoonBit toolchain), the
+  toolhost service image exists, `limes-toolhost register` writes the console registry,
+  the console hot-reloads registry edits, the local-first MCP env wiring is documented and
+  tested, and the end-to-end session test runs in `just check`.
+- **M2 is withdrawn, not pending.** The project rejected the typed `tools` sixth import as not
+  a clean design ([ADR 0014](0014-tools-capability.md) update); the constrained `limes-mcp`
+  bridge stays the call path and the five-import contract stays final. The no-sixth-import
+  rule for Wasm workloads in §2 is unaffected.
+
+The Wasm **workloads** deferral in §1–§2 stands: only the tool plane shipped; no workload
+runtime, artifact model or `workload` variant is planned in-house.

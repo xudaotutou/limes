@@ -88,6 +88,7 @@ async fn handle_mcp_lease(
     }
   }
   let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
+  refresh_mcp_registry(state)
   match state.mcp.lease(session_id, server) {
     Ok(lease) =>
       send_json_value(
@@ -130,6 +131,7 @@ async fn handle_mcp_policy(
     }
   }
   let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
+  refresh_mcp_registry(state)
   send_json_value(req, res, 200, state.mcp.policy_json(session_id))
 }
 

@@ -1,0 +1,67 @@
+# Limes toolhost service image: the digest-verifying Wasm tool runner + moonrun.
+#
+# The toolhost executes a registered tool artifact (manifest + Wasm) after checking its
+# digests and translating the manifest permissions into a moonrun policy. This image carries
+# the runtime (`moonrun`) and the static `limes-toolhost`, no compiler and no provider/MCP
+# key: `serve` only runs the artifacts it was given. `limes:code-moonbit` is the builder
+# image (`limes-forge` + the MoonBit toolchain); this one is the operator-run service.
+#
+# Network rule: a host process binds `127.0.0.1:<port>` (the default listen). A container on
+# a private compose/session network must bind `0.0.0.0:<port>` inside so the gateway can
+# reach it, and must be reachable only from that network/bridge: it holds no key and no
+# compiler, but its `serve` executes artifacts, so keep it off public networks.
+#
+# Build from the repository root after `just toolhost-musl` (`just image-toolhost` runs both):
+#
+#   just image-toolhost
+#   # or: podman build --build-arg MOONBIT_VERSION=latest \
+#   #       -f deploy/container/Containerfile.toolhost -t limes-toolhost:dev .
+#
+# Pin MOONBIT_VERSION for a reproducible image; `latest` is for local experiments. It must
+# match the MoonBit release `limes:code-moonbit` builds with, because a tool artifact built
+# there is executed here by `moonrun`.
+FROM debian:bookworm-slim AS moonbit
+ARG MOONBIT_VERSION=latest
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bash ca-certificates curl adduser tar gzip libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install the official MoonBit toolchain only to take `moonrun` out of it. Same installer and
+# version argument as Containerfile.code-moonbit; the compiler itself stays in this stage.
+RUN curl -fsSL https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moon.sh \
+    && HOME=/opt/moon MOON_HOME=/opt/moon bash /tmp/install-moon.sh "$MOONBIT_VERSION" \
+    && rm -f /tmp/install-moon.sh \
+    && test -x /opt/moon/bin/moonrun
+
+# Runtime: Debian bookworm (glibc), which is what moonrun and the static toolhost expect.
+# No compiler, no MoonBit toolchain beyond moonrun, no key, no session data.
+FROM debian:bookworm-slim
+LABEL org.opencontainers.image.source="https://github.com/xudaotutou/limes"
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends adduser libgcc-s1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && adduser --uid 1000 --disabled-password --gecos '' limes \
+    && mkdir -p /work /opt/moon/bin \
+    && chown limes:limes /work
+
+COPY --from=moonbit /opt/moon/bin/moonrun /opt/moon/bin/moonrun
+# Static musl build of `just toolhost-musl`; no libc dependency.
+COPY build/toolhost/limes-toolhost-musl /usr/local/bin/limes-toolhost
+RUN chmod 755 /opt/moon/bin/moonrun /usr/local/bin/limes-toolhost
+
+# moonrun on PATH, as the toolhost invokes it; /tmp is the writable scratch for the
+# per-call policy file and moonrun's own caches, so a read-only root filesystem still works.
+ENV PATH=/opt/moon/bin:$PATH \
+    LIMES_MOONRUN=/opt/moon/bin/moonrun \
+    HOME=/tmp \
+    TMPDIR=/tmp
+
+USER 1000:1000
+WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/limes-toolhost"]
+CMD ["--help"]

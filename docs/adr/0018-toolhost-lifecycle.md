@@ -63,3 +63,30 @@ toolhost also supports a multi-artifact process with unique tool names.
 - A toolhost outage is an MCP upstream error, not a session failure.
 - The console can be read-only (`LIMES_LAUNCHER=none`) and still lease/route tools.
 - Per-session sidecars remain an explicit future option for stronger isolation.
+
+## Update (2026-12-20): containerized toolhost, registration helper, closed loop
+
+The closed loop ([ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) keeps
+the operator-managed decision and fills in the parts this ADR left to the operator:
+
+- **Service image.** `deploy/container/Containerfile.toolhost` (`just image-toolhost`) packages
+  the static-musl `limes-toolhost` with a runtime-only `moonrun` on a Debian slim base as user
+  `1000:1000`; no compiler, no registry, no provider/MCP key. The "loopback only" rule above is
+  refined by placement: a host process binds `127.0.0.1:<port>`; a container on a private
+  Compose/session network binds `0.0.0.0:<port>` **inside** that network and must be reachable
+  only from the gateway. Its `serve` executes artifacts, so it is never exposed on a public
+  network.
+- **Registration helper.** `limes-toolhost register <manifest...> --url <url> [--registry
+  <file>] [--server <name>] [--session <id>]... [--visibility shared|session] [--print]` writes
+  the registry entry and per-session allowlist, validating the manifest and the entry digest
+  first; it is idempotent and atomic. The console remains the registry's validator and the
+  catalog generator, and hot-reloads registry edits on the next MCP-touching request.
+- **No console spawning.** Still true: the console records/leases the URL and never starts or
+  stops the toolhost; one artifact per server entry, and one process may serve several
+  artifacts with unique tool names.
+- **Local-first.** The console's `setup`/`start` path wires MCP from the four `LIMES_MCP_*` /
+  `LIMES_LAUNCHER_MCP_INTERNAL_URL` variables and a container-reachable listen address
+  ([local-first.md](../local-first.md)), with the operator still starting the toolhost.
+
+Per-session sidecars, multi-tenant artifact isolation and OCI distribution remain deferred
+([ADR 0019](0019-oci-artifact-distribution.md)).

@@ -177,14 +177,55 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   queued job its own worker thread, bounded by the existing caps, so four 1 s sub-agents take
   about a second and a sub-agent waiting on the sandbox does not block its siblings.
 
-- **The Wasm-tool loop is shipped but still operator-in-the-loop.** `limes-forge` and
-  `limes-toolhost` are in no shipped image (`code-moonbit` carries `moon`/`moonrun` only), the
-  launcher passes a `forge` grant the host does not enforce yet, there is no registration
-  command (the operator copies manifest fields into the console registry and starts the
-  toolhost), the local-first console does not wire MCP yet, and the model still reaches tools
-  through the `limes-mcp` shell bridge rather than a typed `tools` import. Per-step status is
-  in [mcp.md](mcp.md#the-tool-loop-today-and-what-is-still-manual); the work is ADR 0028 /
-  roadmap item 1.
+- **The Wasm-tool loop is closed, with operator steps and these limits.** M1 shipped
+  2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md),
+  [mcp.md](mcp.md#the-tool-loop-closed)): the `limes:code-moonbit` builder image carries
+  `limes-forge` + `limes-toolhost` + the MoonBit toolchain, `limes-toolhost:dev` is the
+  toolhost service image, `limes-toolhost register` writes the console registry, the console
+  hot-reloads registry edits, local-first MCP is wired through env, and
+  `tests/tool_loop_tests.sh` runs the end-to-end session in `just check`. What remains:
+  - **Publishing is still an operator action.** The model can build a session-local artifact
+    and ask for it to be registered; it cannot register, start a toolhost or widen another
+    session's allowlist. The console records and leases the toolhost URL but never starts or
+    stops it ([ADR 0018](adr/0018-toolhost-lifecycle.md)); a toolhost outage is an MCP
+    upstream error, not a session failure, and there is no health reconciliation. One artifact
+    per server entry, one process may serve several artifacts.
+  - **The builder is `limes:code-moonbit` only.** `limes:dev` has no `limes-forge` and no
+    MoonBit toolchain; a session builds only where the builder image is the agent environment.
+    Neither `limes:code-moonbit` nor the toolhost image is published by `release.yml`; `just`
+    builds them locally and the CI packaging job builds and smokes them, but there is no GHCR
+    tag for either, so a deployment must build or pull them out of band.
+  - **The `forge` grant is best-effort, not a boundary.** With `LIMES_ALLOW_FORGE=0` the host
+    refuses a command whose first token is `limes-forge` (basename match); it does not scan
+    the whole command or remove the binary. The builder image is the real gate: a
+    shell-enabled session in it can build regardless of the grant. `LIMES_ALLOW_SHELL=0` plus
+    the constrained `limes-mcp` bridge is what actually keeps a tool-first session to one
+    command shape.
+  - **The bridge is the chosen call path, not a stopgap.** The typed `tools` sixth import was
+    rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); the
+    five imports stay final. Each call is one shell + CLI round trip, and it needs the gateway
+    reachable from where the command runs — the current local/Compose/Kiri deployments share
+    the agent's network namespace, while a structurally separated sandbox still needs the
+    broker deferred below.
+  - **Local-first MCP needs operator env.** A container-reachable console listen address
+    matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_CONFIG_FILE`,
+    `LIMES_MCP_SECRETS_DIR` and `LIMES_MCP_INTERNAL_TOKEN`; there is no console UI/API for the
+    registry, and with the registry unset MCP is disabled. A missing or invalid registry at
+    startup also leaves MCP disabled (with a warning) until a valid file is picked up by hot
+    reload. The launcher URL and internal token must **both** be set for provider leasing; the
+    URL alone does not enable it. The console has no TLS, so a non-loopback listener must stay
+    on a private network/firewall, and the registry/secrets must stay outside `LIMES_HOME`
+    (mounted read-only into the agent). The toolhost must be reachable as the gateway sees it
+    (a shared-network name or a host address the container can reach; a host toolhost bound to
+    `127.0.0.1` is not).
+  - **Registry edits hot-reload, but a bad edit is quiet.** The next MCP-touching request
+    re-validates the file; an invalid edit keeps the last good state and leaves the catalog
+    unchanged, so a typo does not disable working tools but is only visible in the console's
+    warning/log, not as a new API state. `LIMES_TOOLHOST_STATE` is needed if idempotency
+    records must survive a toolhost restart.
+  - **Not built:** a marketplace, OCI publication/signing
+    ([ADR 0019](adr/0019-oci-artifact-distribution.md)), per-session toolhost sidecars, and
+    MCP OAuth refresh custody / a stateful SSE client ([mcp.md](mcp.md#phase-2-what-is-deliberately-missing)).
 - **Wasm workloads are not supported and are not being built in-house.** The provider executes
   OCI images and commands; there is no artifact model for Wasm modules, no `run_module`/WASI
   policy, no fuel/epoch and no module supply chain. **ADR 0028** defers the P0–P4 runtime in

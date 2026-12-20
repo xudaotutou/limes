@@ -356,7 +356,7 @@ directory with Windows ACLs there.
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `sessions/`, `ephemeral/`, `human/`, `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl` |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `sessions/`, `ephemeral/`, `human/`, `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, `mcp/catalog.json` |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `provider.key` |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment
@@ -402,6 +402,194 @@ Kubernetes deployment is configured.
 `setup`/`start` configure a **local** runtime only. Kubernetes remains the env-driven
 `serve` path with `deploy/console.yaml` and `LIMES_LAUNCHER=k8s`.
 
+## Tools: Wasm tool artifacts
+
+The local-first console can serve Wasm tool artifacts built with `limes-forge` and served by
+`limes-toolhost` through the same MCP lease path as external tools. The loop is closed
+([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); this section is
+the operator recipe. The console's registry is still an operator file: the console validates
+it, hot-reloads it and writes the catalog, and never starts a toolhost.
+
+### 1. Build the images and the tool
+
+The builder image is `limes:code-moonbit`; the toolhost service image is `limes-toolhost:dev`:
+
+```sh
+just image-code-moonbit   # limes:code-moonbit: MoonBit + limes-forge + limes-toolhost
+just image-toolhost       # limes-toolhost:dev: static limes-toolhost + moonrun, no compiler
+```
+
+A session builds and tests a tool only when it runs the builder image with `forge` (and
+`shell`) granted. The image is a console launch setting, not a per-session field: run the
+console with `limes:code-moonbit` (`setup --image limes:code-moonbit`, or
+`LIMES_LAUNCHER_IMAGE=limes:code-moonbit` under `serve`), or run the builder session directly
+in that environment (for example `LIMES_IMAGE=limes:code-moonbit LIMES_ALLOW_SHELL=1
+LIMES_ALLOW_FORGE=1 limes run ...`). The browser's New-session form only sends `task`/`model`;
+the capability grants are explicit fields of `POST /api/sessions`:
+
+```sh
+curl -sS -X POST "http://<console>:<port>/api/sessions" \
+  -H "Authorization: Bearer $LIMES_CONSOLE_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"task":"build and test the word_count tool","allow_shell":true,"allow_forge":true}'
+```
+
+The model writes `tool.json` + `src/main.mbtx` and runs `limes-forge build <dir>` /
+`limes-forge test <dir>`; the artifact is `<dir>/dist/tool.manifest.json`. Both grants default
+to false for a console-launched session; with `LIMES_ALLOW_FORGE=0` a direct `limes-forge`
+command is refused with a message naming the grant. This is a best-effort grant check, not a
+security boundary — the builder image is the real gate. A tool-first session (`allow_shell:
+false`, `allow_forge: false`, the defaults) can still run on the same builder-image console;
+the grants, not the image, keep it to the `limes-mcp` bridge.
+
+### 2. Serve the toolhost
+
+Either a host process or the service image; in both cases the **gateway** must be able to
+reach it, and the URL goes into the registry:
+
+```sh
+# A. Host process (loopback; works when the gateway is on the host network, not a container):
+build/toolhost/limes-toolhost serve /path/to/my-tool/dist/tool.manifest.json \
+  --listen 127.0.0.1:19876
+
+# B. Container on a private network shared with the gateway, reachable by name
+#    (Kiri socket's `limes-console-net`, or a Compose stack network):
+docker run -d --name limes-toolhost --network limes-console-net \
+  -v "$PWD/artifacts:/artifacts:ro" limes-toolhost:dev \
+  serve /artifacts/my-tool/dist/tool.manifest.json --listen 0.0.0.0:19876
+#   -> register http://limes-toolhost:19876/mcp
+```
+
+A container on a private Compose/session network must bind `0.0.0.0:<port>` **inside** that
+network and be reachable only from the gateway; `serve` executes artifacts, so do not publish
+it on a public interface. `LIMES_TOOLHOST_STATE` persists idempotency records across restarts;
+give the container a writable `/work` or a mounted state path when that matters. A host-run
+console using the `local`/`kiri`/`docker` launcher puts session containers on the runtime's
+default network, not on `limes-console-net`: for those, either run the console through
+Kiri-socket/Compose on a shared private network, or expose the toolhost only on a private host
+address the session container can reach (never a public interface).
+
+### 3. Register the artifact
+
+`limes-toolhost register` validates the manifest and entry digest, writes the server entry and
+merges the allowlist; running it again is idempotent:
+
+```sh
+export REGISTRY="$HOME/.config/limes/mcp/registry.json"   # operator-owned, outside LIMES_HOME
+export TOOLHOST_URL="http://limes-toolhost:19876/mcp"     # as the gateway reaches it
+
+build/toolhost/limes-toolhost register /path/to/my-tool/dist/tool.manifest.json \
+  --registry "$REGISTRY" \
+  --url "$TOOLHOST_URL" \
+  --server my_tool \
+  --session session-b \
+  --visibility session
+```
+
+- `--session ID` may be repeated; it adds the server to that session's `sessions` allowlist.
+  `--visibility shared` (the default for a new entry) means no `sessions` entry allows every
+  session; `--visibility session` requires an explicit entry. Updating an existing artifact
+  keeps its current visibility unless `--visibility` is given.
+- `--url` is required when creating an entry and optional when updating an existing one (the
+  old URL is kept). `--server` names the entry (default: the existing server for that artifact,
+  else the artifact name); when updating, an explicit `--server` must match the existing
+  entry's name. The entry's `credential` defaults to the server name; a toolhost entry is
+  public (`auth_header: ""`), so no credential file is read.
+- `--print` prints the resulting server entry and writes nothing; use it to inspect before
+  writing. A tampered or missing Wasm entry is refused, never registered.
+- One artifact per server entry; a server-name collision with another artifact, or a duplicate
+  artifact name, is an error. Other entries, sessions and unknown top-level keys are preserved.
+
+The registry entry looks like the example in [mcp.md](mcp.md#artifact-metadata-and-get-apitools);
+`limes-toolhost register` writes the `servers` entry and `sessions` allowlist for you. It is a
+helper over the same file the console owns, not a second registry.
+
+### 4. Start the console with MCP wired
+
+The console reads the same `LIMES_MCP_*` variables in `start` and `serve`; `start` leaves other
+`LIMES_*` settings untouched. The console **and** the gateway inside each session must reach
+the console, so pick a listen address that is container-reachable and set the launcher URL to
+the same address:
+
+```sh
+export LIMES_HOME="$HOME/.limes"
+export LIMES_MCP_CONFIG_FILE="$REGISTRY"
+export LIMES_MCP_SECRETS_DIR="$HOME/.config/limes/mcp-secrets" # outside LIMES_HOME; may be empty for public toolhosts
+export LIMES_MCP_INTERNAL_TOKEN="$(openssl rand -hex 16)"      # console <-> gateway service token
+export LIMES_LAUNCHER_MCP_INTERNAL_URL="http://<container-reachable-console-address>:18991"
+
+# --listen is stored in config.json; use the IP the containers can reach, not 127.0.0.1
+./build/console/limes-console setup --listen <container-reachable-console-address>:18991
+./build/console/limes-console start --no-open
+```
+
+`LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN` are also what enables provider
+leasing for local launches, so the gateway does not receive a long-lived key
+(`LIMES_LAUNCHER_PROVIDER_LEASE=1` is inferred when **both** are set — the URL alone does not
+enable leasing; set the flag explicitly if you prefer). `start` still runs its normal preflight
+and requires `provider.key` (written by `setup`), which stays the console's fallback provider
+lease source. The console writes the catalog to `<home>/mcp/catalog.json` from the registry and
+the launcher points the agent at `/state/mcp/catalog.json`; the gateway leases
+`LIMES_CONSOLE_INTERNAL_URL` / `LIMES_CONSOLE_INTERNAL_TOKEN` and `LIMES_MCP_SESSION_TOKEN`
+(and gets no `LIMES_API_KEY` while leasing), and the agent gets `LIMES_MCP_SESSION_TOKEN`,
+`LIMES_ALLOW_SHELL`, `LIMES_ALLOW_FORGE` and `LIMES_TOOL_GRANTS` for that session's grants. If
+the registry file is missing or invalid at startup, the console still starts with MCP disabled
+and logs a warning; a later valid file is picked up on the next MCP-touching request.
+
+Reachability is the one thing an operator must get right, because the gateway runs inside the
+session container's network namespace:
+
+- `127.0.0.1` in `LIMES_LAUNCHER_MCP_INTERNAL_URL` would point at the gateway's own container,
+  not the console on the host. Bind the console to a private interface address the container
+  can reach (or a shared network hostname) and put that same address in the URL. In the
+  Kiri-socket deployment the session containers join `limes-console-net` and the console is
+  `http://limes-console:18991` ([Kiri local](kiri-local.md#mcp-credential-broker-on-kiri)).
+- The console has no TLS. A non-loopback listener is a network service: keep it on a private
+  network/firewall and do not expose it publicly.
+- For the toolhost, register the URL **as the gateway sees it**: a service name on the shared
+  private network (for example `http://limes-toolhost:19876/mcp`) or a host address reachable
+  from the container. A host toolhost bound to `127.0.0.1` is not reachable from the gateway
+  container; run it on a shared network, or use a host address it can reach (and bind
+  accordingly).
+
+With the registry unset the console simply runs with MCP disabled, as before. For `serve`,
+Compose and Kubernetes, the same four variables configure the console and the catalog/lease
+environment is generated by the manifest template; see [deploying](deploy.md#tools-and-the-toolhost-image).
+
+### 5. Hot-add and reuse
+
+While the console is running, register or update an artifact (step 3); the next MCP-touching
+request — `GET /api/tools`, `/internal/mcp/lease` or `/internal/mcp/policy`, or
+`POST /api/sessions` before the launch — notices the registry file changed, re-reads and
+validates it, replaces the in-memory state and rewrites `<home>/mcp/catalog.json`. No console
+restart is needed; the toolhost process must be running and serving the manifest. A malformed
+or invalid edit keeps the last good state and leaves the catalog byte-identical, logs a
+warning, and the same broken text is not re-parsed on every request; a later valid edit
+recovers. A registry that was missing or invalid at startup is likewise picked up once it
+becomes valid. This means a typo cannot silently disable the tools that already worked.
+
+A tool-first session (`allow_shell: false`, `allow_forge: false`) reaches the tool through the
+constrained bridge:
+
+```sh
+limes-mcp list
+limes-mcp describe my_tool my_tool
+limes-mcp call my_tool my_tool '{"text":"x"}'
+```
+
+The call appears in the gateway ledger as `mcp:my_tool/my_tool`; the result is ordinary
+untrusted tool output in the transcript. Arbitrary commands are refused by the tool-first
+policy, and a call is one shell + CLI round trip (there is no typed `tools` import: ADR 0029).
+
+**Limits and safety.** The console does not start or stop the toolhost; the operator does
+([ADR 0018](adr/0018-toolhost-lifecycle.md)). `limes:code-moonbit` is the only builder image;
+the default `limes:dev` session has no forge or MoonBit toolchain. Keep
+`LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` **outside `LIMES_HOME`**: the home is
+mounted read-only at `/state` in the agent, so a credential file under it would be readable by
+the model's commands (toolhost entries with `auth_header: ""` need no secret file at all).
+A structurally separated sandbox still cannot reach the gateway, so networked MCP in that mode
+waits for the broker in [limitations](limitations.md). There is no registry UI/API and no
+marketplace/OCI publication: publishing is the operator's file edit plus `register`.
+
 ## Data, sessions and stopping
 
 Under the home:
@@ -414,6 +602,7 @@ Under the home:
 | `launches.jsonl` | the console's launcher | append-only record of sessions the console started, including the operator label (`owner`; null for sessions started outside this console) |
 | `console-audit.jsonl` | the console | append-only launch/message/stop audit rows |
 | `audit/usage.jsonl` | the gateway | the hash-chained spend ledger; a local launch mounts its directory at `/audit` in the gateway only, or `LIMES_AUDIT_FILE` names another file |
+| `mcp/catalog.json` | the console | the validated MCP registry's tool catalog (written when a registry is configured, rewritten on hot reload); the launcher points the agent at it as `/state/mcp/catalog.json` |
 
 A console-started session is still an ordinary session directory plus a launch record. The
 browser and API can:

@@ -1,11 +1,17 @@
-# Limes code-moonbit toolchain image.
+# Limes code-moonbit builder image.
 #
 # The shipped limes:dev image is Alpine and deliberately carries no compiler. This image is
 # the opt-in alternative for the `code-moonbit` harness: Debian (MoonBit's Linux binary is
 # glibc-linked), the MoonBit toolchain under /opt/moon, and the same limes/gateway/MCP/audit
-# binaries and harness components. It runs no daemon and holds no credential.
+# binaries and harness components. It is also the builder image for the Wasm tool loop: a
+# shell-enabled session runs `limes-forge` to build tool artifacts and `limes-toolhost` to
+# test them. The registered toolhost service is a separate, compiler-free image
+# (Containerfile.toolhost); this one runs no daemon, holds no provider/MCP key and carries
+# no session data.
 #
-# Build from the repository root after `just host-musl gateway mcp-musl audit-musl kernel`:
+# Build from the repository root after
+# `just kernel host-musl gateway mcp-musl audit-musl forge-static toolhost-musl`
+# (`just image-code-moonbit` runs all of them):
 #
 #   podman build -f deploy/container/Containerfile.code-moonbit \
 #     --build-arg MOONBIT_VERSION=latest -t limes:code-moonbit .
@@ -50,6 +56,10 @@ COPY target/x86_64-unknown-linux-musl/release/limes /usr/local/bin/limes
 COPY build/gateway/limes-llm-gateway /usr/local/bin/limes-llm-gateway
 COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp
 COPY target/x86_64-unknown-linux-musl/release/limes-audit /usr/local/bin/limes-audit
+# The tool-loop builder path. Both are static (scripts/mooncc / musl), so they need no libc
+# from this image; forge defaults to `moon` and toolhost to `moonrun`, both on PATH below.
+COPY build/forge/limes-forge-static /usr/local/bin/limes-forge
+COPY build/toolhost/limes-toolhost-musl /usr/local/bin/limes-toolhost
 COPY build/components/limes-agent.component.wasm /opt/limes/limes-agent.component.wasm
 COPY build/components/limes-harness-plan.component.wasm /opt/limes/limes-harness-plan.component.wasm
 COPY build/components/limes-harness-code.component.wasm /opt/limes/limes-harness-code.component.wasm
@@ -58,7 +68,8 @@ COPY build/components/limes-harness-research.component.wasm /opt/limes/limes-har
 COPY build/components/limes-harness-code-moonbit.component.wasm /opt/limes/limes-harness-code-moonbit.component.wasm
 COPY deploy/container/entry.sh /usr/local/bin/limes-entrypoint
 RUN chmod 755 /usr/local/bin/limes /usr/local/bin/limes-llm-gateway /usr/local/bin/limes-mcp \
-    /usr/local/bin/limes-audit /usr/local/bin/limes-entrypoint
+    /usr/local/bin/limes-audit /usr/local/bin/limes-forge /usr/local/bin/limes-toolhost \
+    /usr/local/bin/limes-entrypoint
 
 ENV PATH=/opt/moon/bin:$PATH \
     MOON_HOME=/opt/moon \

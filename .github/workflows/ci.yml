@@ -173,7 +173,158 @@ jobs:
           cargo test --release -p limes --test concurrency
           cargo test --release -p limes --test provider_conformance
 
+  packaging:
+    # The tool-loop images, parallel to `test`. The dev container has no container runtime, so
+    # these two are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
+    # static toolhost + moonrun) and the code-moonbit builder image (MoonBit + forge + toolhost).
+    # Both Containerfiles COPY compiled artifacts, so this job compiles what they need first.
+    # The image bases are Debian bookworm (glibc 2.36), and `limes:code-moonbit` copies the
+    # host-built dynamic-glibc gateway (see its header: build it on a glibc no newer than
+    # bookworm's). Ubuntu 22.04's glibc (2.35) satisfies that; ubuntu-latest does not, and
+    # the gateway load smoke below is what catches the difference.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-# Packaging lives in release.yml: it compiles the three artifacts, runs this suite, builds
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
+      - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
+      # `just kernel` (a dependency of image-code-moonbit) assembles the Wasm components.
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      # Same static C link as the test job (`just forge-static` goes through scripts/mooncc:
+      # `gcc -static` plus ar), and musl-tools for the Rust musl builds the images COPY.
+      - name: Install a static C link and musl-tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc libc6-dev binutils musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      # One Cargo workspace at the repository root, so the cache covers the single target/.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+
+      # forge resolves third-party registry modules (moonbitlang/x, moonbitstack/moonschema),
+      # and the workspace resolution warms the index for every MoonBit build below.
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
+      # The image builds take the CI-pinned MoonBit release, not the justfile's `latest`
+      # default, so the builder and toolhost images execute tools with the same moonrun.
+      - name: Build the toolhost service image
+        run: just PODMAN=docker MOONBIT_VERSION="$MOONBIT_VERSION" image-toolhost
+
+      # `image-code-moonbit` depends on kernel, host-musl, gateway, mcp-musl, audit-musl,
+      # forge-static and toolhost-musl, so this one recipe produces every artifact the builder
+      # image COPYs (and the static forge the toolhost smoke below reuses).
+      - name: Build the code-moonbit builder image
+        run: just PODMAN=docker MOONBIT_VERSION="$MOONBIT_VERSION" image-code-moonbit
+
+      # The in-image builder loop: the shipped forge builds and tests a tiny tool through the
+      # shipped toolhost, moon and moonrun, as the model does in a builder session. The image
+      # entrypoint forwards to `limes`, so replace it with a shell for the smoke. Also prove
+      # the glibc gateway artifact loads on bookworm (it must refuse for want of a credential,
+      # not for a libc symbol; the host build may come from a newer glibc than the image).
+      - name: Smoke-test the in-image builder loop
+        run: |
+          docker run --rm -i --entrypoint /bin/sh limes:code-moonbit -s <<'SCRIPT'
+          set -eu
+          for b in limes-forge limes-toolhost moon moonrun; do
+            command -v "$b" >/dev/null || { echo "missing in image: $b" >&2; exit 1; }
+          done
+          mkdir -p /work/smoke/src
+          cd /work/smoke
+          cat > tool.json <<'EOF'
+          {
+            "name": "smoke_tool",
+            "version": "0.1.0",
+            "description": "In-image builder smoke tool",
+            "entry": "src/main.mbtx",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "permissions": {
+              "fs": {"read": [], "write": []},
+              "net": {"dns": [], "connect": [], "bind": []},
+              "env": {"from_host": [], "required_from_host": [], "set": {}},
+              "process": {"spawn": false}
+            }
+          }
+          EOF
+          cat > src/main.mbtx <<'EOF'
+          fn main {
+            println("hello from builder")
+          }
+          EOF
+          limes-forge build .
+          limes-forge test .
+          SCRIPT
+          out=$(docker run --rm --entrypoint /usr/local/bin/limes-llm-gateway \
+            limes:code-moonbit 2>&1 || true)
+          printf '%s\n' "$out"
+          printf '%s\n' "$out" | grep -q 'no credential' || {
+            echo "gateway did not load in limes:code-moonbit: $out" >&2; exit 1
+          }
+
+      # Smoke the compiler-free service image: it runs a fixture built on the host by the same
+      # static forge the builder image ships. The manifest is read from a read-only mount;
+      # `chmod a+rX` because the image runs as uid 1000 and the runner's temp dir is owned by
+      # uid 1001. `-i` keeps stdin attached for the JSON tool call.
+      - name: Smoke-test the toolhost service image
+        run: |
+          set -eu
+          docker run --rm limes-toolhost:dev --help > /tmp/toolhost-help.txt
+          grep -q 'limes-toolhost' /tmp/toolhost-help.txt
+          docker run --rm --entrypoint sh limes-toolhost:dev -c '
+            set -eu
+            test -x /opt/moon/bin/moonrun
+            test -x /usr/local/bin/limes-toolhost
+            if command -v moon >/dev/null || command -v moonc >/dev/null || \
+               command -v gcc >/dev/null || command -v limes-forge >/dev/null; then
+              echo "toolhost image must not carry a compiler or forge" >&2
+              exit 1
+            fi
+            echo "toolhost image: toolhost + moonrun, no compiler"
+          '
+          tmp=$(mktemp -d)
+          cp -R tests/fixtures/tool-hello "$tmp/tool-hello"
+          LIMES_MOON=moon LIMES_MOONRUN=moonrun \
+            build/forge/limes-forge-static build "$tmp/tool-hello"
+          chmod -R a+rX "$tmp"
+          out=$(printf '{"arguments":{}}' | docker run --rm -i -v "$tmp":/artifacts:ro \
+            limes-toolhost:dev run /artifacts/tool-hello/dist/tool.manifest.json)
+          printf 'toolhost output: %s\n' "$out"
+          [ "$out" = "hello from toolhost" ] || {
+            echo "unexpected toolhost output: $out" >&2; exit 1
+          }
+
+
+# Publishing lives in release.yml: it compiles the three artifacts, runs this suite, builds
 # the image, smoke-tests it, and only then publishes to ghcr.io. Keeping it in one workflow
-# means a tag cannot publish something the tests never saw.
+# means a tag cannot publish something the tests never saw. This workflow's packaging job only
+# proves the tool-loop images build and run; they are not released.

@@ -10,9 +10,11 @@ checklist ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)); the workl
 
 **Priority (2026-12-20).** Real OpenSandbox integration and in-house Wasm workloads are
 deferred: the OpenSandbox client and mock conformance tests stay in the tree; the active
-execution-sandbox work is the **local sandbox** (`bwrap` + per-command namespaces), and the
-active Wasm work is the **Wasm tools closed loop** (`limes-forge` + `limes-toolhost`; ADR 0017,
-roadmap item 1), with [mcp.md](mcp.md) recording what is still manual.
+execution-sandbox work is the **local sandbox** (`bwrap` + per-command namespaces). The
+**Wasm tools closed loop** (`limes-forge` + `limes-toolhost`; ADR 0017, roadmap item 1)
+shipped its M1 on 2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md));
+[mcp.md](mcp.md#the-tool-loop-closed) records the remaining operator steps and limits, and no
+typed `tools` import is planned.
 
 ## Scope
 

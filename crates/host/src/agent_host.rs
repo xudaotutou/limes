@@ -843,24 +843,47 @@ fn cap_pipe_output(text: String, cap: usize, pipe_capped: bool) -> (String, bool
     (text, truncated)
 }
 
+/// Whether an `LIMES_ALLOW_*` grant is on. The launcher writes `0` for a withheld
+/// capability (`LIMES_ALLOW_SHELL`, `LIMES_ALLOW_FORGE`); a bare CLI/legacy run without
+/// the variable keeps the historical grant. `0/false/no/off` deny, case-insensitively.
+fn grant_allowed_value(value: Option<&str>) -> bool {
+    match value {
+        Some(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        ),
+        None => true,
+    }
+}
+
 /// Whether this session granted arbitrary shell execution. The launcher writes
 /// `LIMES_ALLOW_SHELL=0` for a tool-first session; a bare CLI/legacy run without the
 /// variable keeps the historical shell profile.
 fn shell_allowed_value(value: Option<&str>) -> bool {
-    match value {
-        Some(value) => !matches!(value.trim(), "0" | "false" | "no" | "off"),
-        None => true,
-    }
+    grant_allowed_value(value)
 }
 
 pub(crate) fn shell_allowed() -> bool {
     shell_allowed_value(std::env::var("LIMES_ALLOW_SHELL").ok().as_deref())
 }
 
+/// Whether this session granted building tool artifacts. The console/launcher always
+/// writes `LIMES_ALLOW_FORGE` (`allow_forge`, off by default); unset keeps the bare
+/// CLI/legacy profile. This is a best-effort grant check, not a security boundary: the
+/// builder image is the real gate (ADR 0029).
+fn forge_allowed_value(value: Option<&str>) -> bool {
+    grant_allowed_value(value)
+}
+
+pub(crate) fn forge_allowed() -> bool {
+    forge_allowed_value(std::env::var("LIMES_ALLOW_FORGE").ok().as_deref())
+}
+
 /// The tool-first bridge: when arbitrary shell is denied, the only command that may
-/// run is the MCP client itself. This keeps the default session useful before the typed
-/// `tools` import lands, without handing it a general shell. It is deliberately a
-/// narrow, quote-aware prefix check, not a general shell parser.
+/// run is the MCP client itself. This keeps a tool-first session useful without handing
+/// it a general shell, and the MCP bridge is the chosen call path (no typed `tools`
+/// import, ADR 0029). It is deliberately a narrow, quote-aware prefix check, not a
+/// general shell parser.
 pub(crate) fn tool_bridge_command(shell: &str) -> bool {
     let command = shell.trim();
     if !(command == "limes-mcp" || command.starts_with("limes-mcp ")) {
@@ -879,8 +902,60 @@ pub(crate) fn tool_bridge_command(shell: &str) -> bool {
     !single && !double
 }
 
+/// Best-effort forge check: only the first whitespace-separated token is inspected, and
+/// it is matched by basename (`limes-forge`, `/usr/local/bin/limes-forge`, `./limes-forge`).
+/// The whole command is not scanned: this is an operator-policy nudge for direct forge
+/// invocations, not a shell parser or a security boundary — the builder image is the gate.
+fn direct_forge_command(shell: &str) -> bool {
+    let Some(first) = shell.split_whitespace().next() else {
+        return false;
+    };
+    Path::new(first).file_name().and_then(|name| name.to_str()) == Some("limes-forge")
+}
+
+/// Why a command was refused, so each command path can return the specific refusal
+/// (`shell_denied` or `forge_denied`) that reaches the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandDenial {
+    Shell,
+    Forge,
+}
+
+impl CommandDenial {
+    fn error(self) -> anyhow::Error {
+        match self {
+            Self::Shell => shell_denied(),
+            Self::Forge => forge_denied(),
+        }
+    }
+}
+
+/// The permission matrix, kept pure so the grants can be tested without touching the
+/// process environment. Shell decides first (tool-first still runs only `limes-mcp`);
+/// with shell on, a direct `limes-forge` command additionally needs the forge grant.
+fn command_denial_from(shell: &str, shell_grant: bool, forge_grant: bool) -> Option<CommandDenial> {
+    if !(shell_grant || tool_bridge_command(shell)) {
+        return Some(CommandDenial::Shell);
+    }
+    if direct_forge_command(shell) && !forge_grant {
+        return Some(CommandDenial::Forge);
+    }
+    None
+}
+
+fn command_denial(shell: &str) -> Option<CommandDenial> {
+    command_denial_from(shell, shell_allowed(), forge_allowed())
+}
+
+fn permission_denied(shell: &str) -> Option<anyhow::Error> {
+    command_denial(shell).map(CommandDenial::error)
+}
+
+/// Whether a command may run under this session's grants. Shared by the local runner and
+/// the remote sandbox's pre-flight; local callers use [`permission_denied`] so they can
+/// return the specific forge or shell refusal.
 pub(crate) fn shell_permitted(shell: &str) -> bool {
-    shell_allowed() || tool_bridge_command(shell)
+    command_denial(shell).is_none()
 }
 
 fn task_status(state: &abi::TaskState) -> Option<(&'static str, String)> {
@@ -924,6 +999,15 @@ fn shell_denied() -> anyhow::Error {
     )
 }
 
+/// The refusal a model sees when it tries to invoke `limes-forge` without `allow_forge`.
+/// The grant is best-effort (the builder image is the real gate), but the refusal names the
+/// missing capability and who must grant it so the model can stop and say so.
+fn forge_denied() -> anyhow::Error {
+    anyhow!(
+        "building a tool artifact needs the forge capability, which is off for this session (LIMES_ALLOW_FORGE=0). The operator must grant allow_forge at launch to run limes-forge"
+    )
+}
+
 /// A command that has started, registered with the in-flight registry and ready to watch.
 struct SpawnedCommand {
     child: tokio::process::Child,
@@ -941,8 +1025,8 @@ fn spawn_watched_command(
     inflight: &Inflight,
     session: &Path,
 ) -> Result<SpawnedCommand> {
-    if !shell_permitted(shell) {
-        return Err(shell_denied());
+    if let Some(error) = permission_denied(shell) {
+        return Err(error);
     }
     let mut command = shell_command(workdir, session, shell)?;
     command
@@ -1402,8 +1486,8 @@ pub async fn run_shell_report(
     log_abs: &Path,
     killed: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(u32, String, bool)> {
-    if !shell_permitted(shell) {
-        return Err(shell_denied());
+    if let Some(error) = permission_denied(shell) {
+        return Err(error);
     }
     let out = fs::OpenOptions::new()
         .create(true)
@@ -1650,8 +1734,8 @@ async fn run_shell(
     session: &Path,
     live: bool,
 ) -> Result<ShellOutcome> {
-    if !shell_permitted(shell) {
-        return Err(shell_denied());
+    if let Some(error) = permission_denied(shell) {
+        return Err(error);
     }
     let timeout_s = clamp_command_timeout(timeout_s);
     let mut command = shell_command(workdir, session, shell)?;
@@ -4526,6 +4610,93 @@ mod tests {
         assert!(!tool_bridge_command("limes-mcp list; rm -rf /"));
         assert!(!tool_bridge_command("bash -lc 'limes-mcp list'"));
         assert!(!tool_bridge_command("limes-mcp call github search '$(id)'"));
+    }
+
+    #[test]
+    fn forge_grant_defaults_on_and_denies_the_off_values() {
+        assert!(forge_allowed_value(None));
+        assert!(forge_allowed_value(Some("1")));
+        assert!(forge_allowed_value(Some("true")));
+        for denied in ["0", "false", "no", "off", " FALSE ", "Off"] {
+            assert!(!forge_allowed_value(Some(denied)), "{denied:?}");
+        }
+        // The shell grant keeps the same spelling, legacy default included.
+        assert!(shell_allowed_value(None));
+        for denied in ["0", "false", "no", "off", " FALSE ", "Off"] {
+            assert!(!shell_allowed_value(Some(denied)), "{denied:?}");
+        }
+    }
+
+    #[test]
+    fn direct_forge_is_only_the_first_token_by_basename() {
+        assert!(direct_forge_command("limes-forge build my-tool"));
+        assert!(direct_forge_command("  /usr/local/bin/limes-forge test my-tool"));
+        assert!(direct_forge_command("./limes-forge --help"));
+        assert!(direct_forge_command("limes-forge"));
+        assert!(direct_forge_command("limes-forge\tbuild\t."));
+        // Best-effort: not a shell parser and deliberately not a scan of the command.
+        assert!(!direct_forge_command("echo limes-forge"));
+        assert!(!direct_forge_command("limes-forge-wrapper build ."));
+        assert!(!direct_forge_command("bash -lc 'limes-forge build .'"));
+        assert!(!direct_forge_command("env limes-forge build ."));
+        assert!(!direct_forge_command("limes-mcp call x y '{\"q\":\"limes-forge\"}'"));
+        assert!(!direct_forge_command(""));
+        assert!(!direct_forge_command("   "));
+    }
+
+    #[test]
+    fn forge_refusal_names_the_grant_and_the_operator_action() {
+        let message = forge_denied().to_string();
+        assert!(message.contains("building a tool artifact"), "{message}");
+        assert!(message.contains("forge capability"), "{message}");
+        assert!(message.contains("allow_forge"), "{message}");
+        assert!(message.contains("launch"), "{message}");
+        assert!(message.contains("limes-forge"), "{message}");
+    }
+
+    #[test]
+    fn permission_matrix_refuses_direct_forge_only_when_the_forge_grant_is_off() {
+        use CommandDenial::{Forge, Shell};
+        // Legacy/bare CLI: both grants default on, nothing is refused.
+        assert_eq!(command_denial_from("limes-forge build .", true, true), None);
+        assert_eq!(command_denial_from("echo hi", true, true), None);
+        assert_eq!(command_denial_from("limes-mcp list", false, false), None);
+
+        // Shell on, forge off: only a direct limes-forge command is refused.
+        assert_eq!(
+            command_denial_from("limes-forge build my-tool", true, false),
+            Some(Forge)
+        );
+        assert_eq!(
+            command_denial_from("/usr/local/bin/limes-forge test my-tool", true, false),
+            Some(Forge)
+        );
+        assert_eq!(command_denial_from("echo building tools", true, false), None);
+        assert_eq!(command_denial_from("echo limes-forge", true, false), None);
+        assert_eq!(
+            command_denial_from("limes-forge-wrapper build .", true, false),
+            None
+        );
+        assert_eq!(
+            command_denial_from("limes-mcp list", true, false),
+            None,
+            "the MCP bridge is always allowed when shell is on"
+        );
+
+        // Tool-first: only limes-mcp runs, regardless of the forge grant.
+        assert_eq!(command_denial_from("limes-mcp list", false, true), None);
+        assert_eq!(command_denial_from("limes-mcp list", false, false), None);
+        assert_eq!(command_denial_from("echo nope", false, true), Some(Shell));
+        assert_eq!(command_denial_from("echo nope", false, false), Some(Shell));
+        assert_eq!(
+            command_denial_from("limes-forge build .", false, true),
+            Some(Shell),
+            "tool-first refuses every non-bridge command, forge grant or not"
+        );
+        assert_eq!(
+            command_denial_from("limes-forge build .", false, false),
+            Some(Shell)
+        );
     }
 
     use super::*;

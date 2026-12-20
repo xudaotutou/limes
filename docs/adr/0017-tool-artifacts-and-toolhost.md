@@ -1,6 +1,8 @@
 # ADR 0017 — Tool artifacts, the toolhost, and the default capability profile
 
-Status: accepted
+Status: accepted; §5's typed `tools` target withdrawn by
+[ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) (no sixth import; the
+constrained MCP bridge stays the call path)
 Date: 2026-12-20
 
 ## Context
@@ -168,3 +170,39 @@ The effective artifact list and allowlist are served read-only at `GET /api/tool
 the operator bearer token; the response never contains credentials, server URLs or secret
 paths. The console still does not execute tools or spawn `limes-toolhost`: that remains
 operator-managed per [ADR 0018](0018-toolhost-lifecycle.md).
+
+## Update (2026-12-20): the closed loop ships; no sixth import
+
+**§5's typed `tools` target is withdrawn, and there is no sixth import.** The project rejected
+the typed capability as not a clean design ([ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)):
+the constrained `limes-mcp` bridge is the chosen call path, the five-import contract stays
+final, and the "eventually need a sixth import" consequence above is no longer planned. The
+bridge keeps the tool-first rules recorded in §5: with `shell: false` the host permits only a
+`limes-mcp` invocation and rejects metacharacters, arbitrary binaries and background shell
+work; list/describe select nothing, call executes only the model-named tool, and the host
+does not auto-chain, auto-publish or add an approval step.
+
+**M1 — the operator-in-the-loop closed loop — shipped on 2026-12-20:**
+
+- the builder path is the `limes:code-moonbit` image (`limes-forge`, `limes-toolhost` and the
+  MoonBit toolchain, no key, no session data); the `forge` capability grant is enforced
+  best-effort for direct `limes-forge` commands (`LIMES_ALLOW_FORGE`; the image is the real
+  gate);
+- a toolhost service image (`Containerfile.toolhost`, `just image-toolhost`) carries the
+  static toolhost plus `moonrun`, no compiler and no key; a host process binds loopback and a
+  container on a private Compose/session network binds inside it, reachable only from the
+  gateway (see the [ADR 0018](0018-toolhost-lifecycle.md) update);
+- `limes-toolhost register` turns a manifest into the registry entry and allowlist (digest
+  checked, idempotent, atomic, `--print` to preview), replacing hand-copying manifest fields;
+- the console hot-reloads `LIMES_MCP_CONFIG_FILE` on the next MCP-touching request, rewriting
+  `<home>/mcp/catalog.json` on success and keeping the last good state on an invalid edit;
+- the local-first console wires MCP through `LIMES_MCP_CONFIG_FILE`,
+  `LIMES_MCP_SECRETS_DIR`, `LIMES_MCP_INTERNAL_TOKEN` and `LIMES_LAUNCHER_MCP_INTERNAL_URL`
+  plus a container-reachable listen address;
+- `tests/tool_loop_tests.sh` runs the end-to-end session scenario in `just check`.
+
+The console still does not execute tools or spawn a toolhost; the operator serves the
+toolhost and registers the artifact. `register` is a helper over the same registry file, and
+the console remains its validator and the catalog's generator. Details and limits are in
+[ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) and
+[mcp.md](../mcp.md).

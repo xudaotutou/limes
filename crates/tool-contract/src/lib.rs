@@ -36,6 +36,18 @@ pub struct ToolOutcome {
     pub timed_out: bool,
 }
 
+/// A manifest whose entry has been proven to live inside the manifest's directory and to
+/// hash to `wasmSha256`. The runner and the operator's `register` helper both call
+/// [`verify_artifact`], so "the toolhost can run it" and "the console may register it" mean
+/// the same thing (ADR 0017 §4).
+#[derive(Debug, Clone)]
+pub struct VerifiedArtifact {
+    pub manifest: ToolManifest,
+    pub manifest_path: PathBuf,
+    /// Canonical path of the verified entry, safe to hand to the runtime.
+    pub entry_path: PathBuf,
+}
+
 pub fn sha256_bytes(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(64);
@@ -154,6 +166,39 @@ impl ToolManifest {
     }
 }
 
+/// Load one manifest and verify its artifact exactly as the runner does: the entry must
+/// resolve to a path inside the manifest's directory (a symlink may not escape it) and its
+/// bytes must match `wasmSha256`. A broken or tampered artifact never reaches the runtime or
+/// the registry.
+pub fn verify_artifact(manifest_path: &Path) -> Result<VerifiedArtifact> {
+    let manifest = ToolManifest::load(manifest_path)?;
+    let entry = manifest.entry_path(manifest_path)?;
+    let canonical_manifest_dir = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .with_context(|| format!("resolving {}", manifest_path.display()))?;
+    let canonical_entry = entry
+        .canonicalize()
+        .with_context(|| format!("resolving tool entry {}", entry.display()))?;
+    if !canonical_entry.starts_with(&canonical_manifest_dir) {
+        bail!("tool entry escaped its artifact directory");
+    }
+    let actual = sha256_file(&canonical_entry)?;
+    if actual != manifest.wasm_sha256 {
+        bail!(
+            "tool digest mismatch: manifest says {}, entry is {}",
+            manifest.wasm_sha256,
+            actual
+        );
+    }
+    Ok(VerifiedArtifact {
+        manifest,
+        manifest_path: manifest_path.to_path_buf(),
+        entry_path: canonical_entry,
+    })
+}
+
 /// Translate the manifest's requested permissions into the exact policy document
 /// consumed by `moonrun`. Omitted domains are empty/deny-all.
 pub fn moonrun_policy(permissions: &Value) -> Result<Value> {
@@ -226,5 +271,73 @@ mod tests {
         assert!(digest
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    fn artifact_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "limes-tool-contract-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_manifest(dir: &Path, wasm: &[u8]) -> PathBuf {
+        let manifest = ToolManifest {
+            schema_version: 1,
+            name: "verified_tool".into(),
+            version: "0.1.0".into(),
+            description: "x".into(),
+            entry: "tool.wasm".into(),
+            runtime: RUNTIME.into(),
+            input_schema: json!({"type": "object"}),
+            permissions: json!({}),
+            source_sha256: "0".repeat(64),
+            wasm_sha256: sha256_bytes(wasm),
+            builder: None,
+        };
+        fs::write(dir.join("tool.wasm"), wasm).unwrap();
+        let path = dir.join("tool.manifest.json");
+        fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn verify_artifact_accepts_a_matching_entry() {
+        let dir = artifact_dir("ok");
+        let path = write_manifest(&dir, b"wasm-bytes");
+        let verified = verify_artifact(&path).unwrap();
+        assert_eq!(verified.manifest.name, "verified_tool");
+        assert_eq!(verified.entry_path, dir.join("tool.wasm").canonicalize().unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn verify_artifact_rejects_a_tampered_entry() {
+        let dir = artifact_dir("tampered");
+        let path = write_manifest(&dir, b"wasm-bytes");
+        fs::write(dir.join("tool.wasm"), b"wasm-bytes-plus").unwrap();
+        let error = format!("{:#}", verify_artifact(&path).unwrap_err());
+        assert!(error.contains("digest mismatch"), "{error}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_artifact_rejects_an_entry_that_escapes_by_symlink() {
+        let dir = artifact_dir("escape");
+        let outside = std::env::temp_dir().join(format!(
+            "limes-tool-contract-outside-{}.wasm",
+            std::process::id()
+        ));
+        fs::write(&outside, b"wasm-bytes").unwrap();
+        let path = write_manifest(&dir, b"wasm-bytes");
+        fs::remove_file(dir.join("tool.wasm")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("tool.wasm")).unwrap();
+        let error = format!("{:#}", verify_artifact(&path).unwrap_err());
+        assert!(error.contains("escaped its artifact directory"), "{error}");
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(dir);
     }
 }

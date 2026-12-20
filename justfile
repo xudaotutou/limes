@@ -83,6 +83,11 @@ MOONCC_HOST := replace(absolute_path("scripts/mooncc-host"), "\\", "/")
 MOONCC_MUSL := replace(absolute_path("scripts/mooncc-musl"), "\\", "/")
 GATEWAY := BUILD + "/gateway/limes-llm-gateway"
 FORGE := BUILD + "/forge/limes-forge"
+# The builder path for the tool loop: static forge goes into limes:code-moonbit; the musl
+# toolhost goes into both that image and the separate toolhost service image.
+FORGE_STATIC := BUILD + "/forge/limes-forge-static"
+TOOLHOST := BUILD + "/toolhost/limes-toolhost"
+TOOLHOST_MUSL := BUILD + "/toolhost/limes-toolhost-musl"
 GATEWAY_MUSL := BUILD + "/gateway/limes-llm-gateway-musl"
 WORKDIR := replace(absolute_path("."), "\\", "/")
 
@@ -211,16 +216,30 @@ schemas-check:
 # The suites inside `check` verify each other's files with each other's binaries: the exec
 # record with `limes-audit`, the MCP bridge through the gateway. So the check recipe builds
 # them, instead of hoping an earlier step did.
-# The code-moonbit toolchain image: Debian + MoonBit, same limes/components as limes:dev.
-# Its base is Debian bookworm (glibc), so it copies the dynamically linked host gateway
-# artifact (`gateway`), not the musl one; a musl-dynamic binary cannot run there. Build
-# the host artifact on a glibc no newer than bookworm's (Debian 12 or bookworm itself).
+# The code-moonbit builder image: Debian + MoonBit, same limes/components as limes:dev, plus
+# the Wasm tool-loop builder path (`limes-forge` + `limes-toolhost`). A shell-enabled session
+# builds tool artifacts here; the registered toolhost service is the separate toolhost image
+# (Containerfile.toolhost). Its base is Debian bookworm (glibc), so it copies the dynamically
+# linked host gateway artifact (`gateway`), not the musl one; a musl-dynamic binary cannot run
+# there. Build the host artifact on a glibc no newer than bookworm's (Debian 12 or bookworm
+# itself). The forge and toolhost binaries are static (`forge-static`, `toolhost-musl`).
 # Pin MOONBIT_VERSION for a reproducible build.
-# build the code-moonbit toolchain image
-image-code-moonbit: kernel host-musl gateway mcp-musl audit-musl
+# build the code-moonbit builder image
+image-code-moonbit: kernel host-musl gateway mcp-musl audit-musl forge-static toolhost-musl
     {{PODMAN}} build --build-arg MOONBIT_VERSION={{MOONBIT_VERSION}} \
         -f deploy/container/Containerfile.code-moonbit \
         -t ${LIMES_CODE_MOONBIT_IMAGE:-limes:code-moonbit} .
+
+# The toolhost service image: static limes-toolhost + moonrun, no compiler, no key. A host
+# process binds 127.0.0.1:<port>; a container on a private compose/session network binds
+# 0.0.0.0:<port> inside so the gateway can reach it, and stays off public networks: `serve`
+# executes artifacts. `toolhost-musl` is a dependency so one recipe builds the binary the
+# Containerfile COPYs.
+# build the toolhost service image
+image-toolhost: toolhost-musl
+    {{PODMAN}} build --build-arg MOONBIT_VERSION={{MOONBIT_VERSION}} \
+        -f deploy/container/Containerfile.toolhost \
+        -t ${LIMES_TOOLHOST_IMAGE:-limes-toolhost:dev} .
 
 # The provider toolchain image (OpenSandbox sandbox): bash/coreutils, no sandboxd,
 # no limes, no key. OpenSandbox injects execd and supplies the entrypoint.
@@ -248,10 +267,55 @@ forge:
     chmod 755 {{FORGE}}
     printf 'built %s (%s bytes)\n' "{{FORGE}}" "$(wc -c < {{FORGE}} | tr -d ' ')"
 
+# The shipping builder artifact: a static link through scripts/mooncc, the same wrapper as
+# the console, so the binary copied into limes:code-moonbit needs no libc. The forge package
+# is removed first so a previous non-static link is not reused (same reason as
+# moon-console-musl). forge never dlopens OpenSSL or any other shared library.
+# build the static Linux MoonBit tool artifact builder
+forge-static:
+    rm -rf _build/native/release/build/limes/forge/src
+    MOON_CC={{MOONCC}}/cc MOON_AR={{MOONCC}}/ar {{MOON}} build --release forge/src
+    mkdir -p {{BUILD}}/forge
+    cp _build/native/release/build/limes/forge/src/src.exe {{FORGE_STATIC}}
+    chmod 755 {{FORGE_STATIC}}
+    printf 'built %s (%s bytes, static)\n' "{{FORGE_STATIC}}" \
+        "$(wc -c < {{FORGE_STATIC}} | tr -d ' ')"
+
+# The toolhost (Rust) is the digest-verifying runner the operator serves; it has no compiler
+# and no credential and shells out to moonrun. The musl build is what the toolhost image and
+# limes:code-moonbit COPY, so it must not need a libc.
+# build the host toolhost binary
+toolhost:
+    cargo build --release -p limes-toolhost
+    mkdir -p {{BUILD}}/toolhost
+    cp target/release/limes-toolhost {{TOOLHOST}}
+    chmod 755 {{TOOLHOST}}
+    printf 'built %s (%s bytes)\n' "{{TOOLHOST}}" \
+        "$(wc -c < {{TOOLHOST}} | tr -d ' ')"
+
+# build the static Linux toolhost binary
+toolhost-musl:
+    rustup target add {{MUSL_TARGET}} >/dev/null
+    cargo build --release --target {{MUSL_TARGET}} -p limes-toolhost
+    mkdir -p {{BUILD}}/toolhost
+    cp target/{{MUSL_TARGET}}/release/limes-toolhost {{TOOLHOST_MUSL}}
+    chmod 755 {{TOOLHOST_MUSL}}
+    printf 'built %s (%s bytes, static)\n' "{{TOOLHOST_MUSL}}" \
+        "$(wc -c < {{TOOLHOST_MUSL}} | tr -d ' ')"
+
 tool-test: gateway mcp console-dev forge
     cargo test -p limes-tool-contract
+    cargo test -p limes-toolhost
     cargo build -p limes-toolhost
     @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE={{FORGE}} sh tests/tool_artifact_tests.sh
+
+# The closed loop, end to end: a builder session writes, builds and tests a tool artifact;
+# the operator registers and serves it; a tool-first session calls it through limes-mcp;
+# a hot-registered second tool is picked up without restarting the console; forge is refused
+# without the grant. Offline and key-free.
+tool-loop-test: gateway mcp console-dev forge
+    cargo build -p limes-toolhost
+    @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE={{FORGE}} sh tests/tool_loop_tests.sh
 
 # run every offline suite and the MoonBit checks
 check: kernel gateway audit mcp
@@ -290,6 +354,7 @@ check: kernel gateway audit mcp
     @just provider-test
     @just journal-test
     @just tool-test
+    @just tool-loop-test
     @just audit-test
     @sh scripts/check_imports.sh
     @sh scripts/check-console-security.sh

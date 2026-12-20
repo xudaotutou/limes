@@ -94,7 +94,10 @@ host out of tool selection.
 
 A typed `tools` import (or a host-mediated action) is deliberately deferred to a separate ADR.
 If added, it must preserve the rule that the model chooses tools; the host only lists,
-describes and executes an allowed capability.
+describes and executes an allowed capability. **Update (2026-12-20):** that separate ADR was
+[ADR 0014](0014-tools-capability.md), and its typed `tools` option was **rejected** when the
+tool loop closed ([ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); the
+CLI path remains the chosen call path and the five imports stay final.
 
 ## Session capability
 

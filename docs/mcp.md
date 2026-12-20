@@ -6,8 +6,10 @@ and proxies standard MCP JSON-RPC. The legacy Phase 1 environment-key relay rema
 compatibility path. OAuth refresh-token custody and true streaming are still pending.
 
 The host does **not** speak MCP; the model reaches external tools the same way it reaches a
-compiler: with a command. The client library is reusable, but a typed host tool import is
-deferred ([ADR 0014](adr/0014-tools-capability.md)).
+compiler: with a command. The client library is reusable. A typed host tool import is **not
+planned**: the constrained `limes-mcp` bridge is the chosen call path and the five-import
+contract stays final ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md);
+[ADR 0014](adr/0014-tools-capability.md) is rejected).
 
 The design goal is the one from ADR 0003, applied to a second credential class. An MCP server
 needs a token. If that token were in the sandbox's environment, a model command could read it.
@@ -60,7 +62,9 @@ One JSON file, mounted read-only, named by `$LIMES_MCP_CATALOG` (default `/mcp/c
   `_` (`my-server.v2` → `LIMES_MCP_MY_SERVER_V2_URL`).
 - `url` is informational for the model. The gateway forwards to the URL in its own
   environment; keep the two in step, but only the gateway's copy is trusted.
-- `tools` is discovery only in Phase 1: names plus descriptions, no JSON Schema yet (Phase 2).
+- `tools` is discovery data: names, descriptions, and `inputSchema` when the entry supplies it
+  (the console-generated catalog includes it; a hand-written catalog may omit it). The
+  gateway's per-session policy remains authoritative.
 - A missing or unreadable catalog is not fatal: `limes-mcp` exits non-zero with a message that
   names the variable to fix, and a run that never uses tools is unchanged.
 - `deploy/mcp/catalog.json` ships with `{"servers": []}`. An empty catalog means "no external
@@ -132,36 +136,106 @@ publishes, the verifier keeps its own parser, and both assert the shared corpus 
 `limes-mcp -> gateway -> toolhost` path; it needs no new WIT import and leaves
 `work.execute` as the model's only entry primitive.
 
+**The builder image is `limes:code-moonbit`** (`just image-code-moonbit`): it carries
+`/usr/local/bin/limes-forge` (static), `/usr/local/bin/limes-toolhost` (static) and the MoonBit
+toolchain (`moon`, `moonrun`) — the environment a shell-enabled session builds and tests a
+tool in. It holds no provider/MCP key and no session data. The `forge` capability grant
+(`LIMES_ALLOW_FORGE`, console `allow_forge`) is enforced best-effort: the host refuses a
+command whose first token is `limes-forge` when the grant is off (`0`/`false`/`no`/`off`;
+unset is allowed for bare CLI/legacy sessions and the console always sets it), with the same
+refusal shape as the shell grant. That is a grant statement, not a security boundary; the
+image is the real gate (`forge` defaults to off in `schemas/session-capabilities.v1.json`).
+
+**The toolhost service image is `limes-toolhost:dev`** (`just image-toolhost`): static-musl
+`limes-toolhost` + runtime-only `moonrun` on a Debian slim base, user `1000:1000`, no compiler,
+no key. A host process binds `127.0.0.1:<port>`; a container on a private Compose/session
+network binds `0.0.0.0:<port>` inside that network and must be reachable only from the gateway
+(its `serve` executes artifacts, so never expose it publicly).
+
+**Registering an artifact** uses the operator helper:
+
+```sh
+limes-toolhost register <manifest...> --url http://127.0.0.1:<port>/mcp \
+  [--registry registry.json] [--server <name>] [--session <id>]... \
+  [--visibility shared|session] [--print]
+```
+
+It validates each manifest and the entry's sha256, writes the `servers` entry (`url`,
+`auth_header: ""`, `credential`, `tools[]`, `artifact` identity + `visibility`) and merges the
+`sessions` allowlist; a re-run is idempotent and the write is atomic. `credential` defaults to
+the server name, and `--visibility` defaults to `shared` for a new entry. `--print` prints the
+resulting server entry without writing. It is a helper over the console's registry file — the
+console stays the validator and catalog generator, and one artifact per server entry.
+
+**Hot reload.** The console re-reads `LIMES_MCP_CONFIG_FILE` on the next MCP-touching request
+when the file's text changed. The triggers are startup, `GET /api/tools` (and `HEAD`),
+`POST /internal/mcp/lease`, `POST /internal/mcp/policy`, and `POST /api/sessions` (before the
+launch, so a new session mounts the fresh catalog). A valid change replaces the in-memory
+state and rewrites `<home>/mcp/catalog.json`, so a new artifact or allowlist entry appears
+without a restart. A malformed or invalid edit keeps the last good state, leaves the catalog
+byte-identical and logs a warning; the broken text is not re-parsed on every request and a
+later valid edit recovers. A registry that was missing or invalid at startup leaves MCP
+disabled with a warning until a valid file is picked up the same way. With no registry
+configured (`LIMES_MCP_CONFIG_FILE` unset/empty) the state stays disabled and no catalog is
+written. The toolhost process itself is still started by the operator.
+
 To build and register a tool, follow [the create-tool skill](../skills/create-tool/SKILL.md).
 
-## The tool loop today, and what is still manual
+## The tool loop, closed
 
 The loop the tool plane is built for: a model notices that a repeated task is expensive or
 error-prone as ad-hoc shell, writes a tool artifact, builds and tests it, an operator publishes
-it, and later sessions call it as a tool instead of re-deriving the shell pipeline. The tool
-plane's pieces have shipped (2026-12-20), but the loop a model and an operator actually walk is
-still operator-in-the-loop:
+it, and later sessions call it as a tool instead of re-deriving the shell pipeline. The loop
+is **closed** as of 2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md),
+roadmap item 1); operator publish remains the one human step by design.
 
-| step | who | state |
+| step | who | how |
 |---|---|---|
-| author + build | model (shell-enabled session) + `limes-forge` | works when `limes-forge` and the MoonBit toolchain (`moon`, `moonrun`) are in the session environment; no shipped image carries forge or toolhost today (`code-moonbit` has `moon`/`moonrun` only), and the `forge` capability grant is passed by the launcher but not yet enforced or backed by a builder path in the host |
-| test | `limes-forge test` → `limes-toolhost run` | works where forge, toolhost and `moonrun` exist (`just tool-test` builds all three in the dev tree) |
-| serve | operator | `limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT`; there is no toolhost container image or `just image-toolhost` yet |
-| register | operator | copy the manifest's identity into the console MCP registry (`servers`: `url`, `tools`, `artifact`; `sessions` allowlist) and start/restart the console with `LIMES_MCP_CONFIG_FILE`; the registry is read at startup and there is no registration command yet |
-| discover + call | model | `limes-mcp list` / `describe` / `call`; tool-first (`shell:false`) permits only the constrained `limes-mcp` bridge. A typed `tools` import is deferred ([ADR 0014](adr/0014-tools-capability.md)) — each call is still a shell + CLI round trip |
-| local-first console | operator | `setup`/`start` do not yet configure an MCP registry/toolhost; the lease path is exercised in `serve`/Compose/K8s and the offline bridge tests |
+| author + build | model in a shell-enabled, `allow_forge` session | `limes:code-moonbit` carries `limes-forge`, `limes-toolhost`, `moon` and `moonrun`; the model writes `tool.json` + `src/` and runs `limes-forge build`. `LIMES_ALLOW_FORGE=0` refuses a direct `limes-forge` command (best-effort grant; the image is the gate) |
+| test | same session | `limes-forge test` → `limes-toolhost run` |
+| serve | operator | `limes-toolhost serve <manifest...> --listen 127.0.0.1:<port>` (host) or the `limes-toolhost:dev` image on a private network; loopback for a host process, `0.0.0.0` inside a private Compose/session network, gateway-only |
+| register | operator | `limes-toolhost register <manifest...> --url <url> --registry <file> [--session <id>]...`; the console hot-reloads the changed registry on the next MCP-touching request and rewrites `<home>/mcp/catalog.json` — no restart |
+| discover + call | model | `limes-mcp list` / `describe` / `call`; tool-first (`shell: false`) permits only the constrained `limes-mcp` bridge, and the call is one shell + CLI round trip |
+| local-first console | operator | `start` (or `serve`) with the four MCP variables and a container-reachable listen address; catalog auto-generated and the gateway leases the URL — see [local-first](local-first.md#tools-wasm-tool-artifacts) |
 
-The closed-loop work ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md), roadmap item 1)
-is to close those operator gaps: a builder/toolhost packaging path, a registration helper,
-local-first/Compose wiring, and an end-to-end session test (session A builds and tests a
-tool → the operator registers it → session B, tool-first, discovers and calls it).
+`tests/tool_loop_tests.sh` (wired into `just check`) walks the scenario offline: session A
+builds and tests a tool, the operator registers and serves it, session B discovers and calls it
+tool-first, the result reaches the transcript and the gateway ledger carries the
+`mcp:<server>/<tool>` line. The same suite pins the forge refusal and the registry hot-add.
+
+**What remains, and is deliberately not in this loop:**
+
+- **Each call is still a shell + CLI round trip.** The typed `tools` sixth import was rejected
+  as not a clean design ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md));
+  the bridge is the chosen call path and the five imports stay final.
+- **Publishing is still an operator action.** The model builds a session-local artifact and
+  asks for it to be registered; it cannot edit the operator registry, start a toolhost, or
+  widen another session's allowlist.
+- **The builder is the `code-moonbit` image.** `limes:dev` has neither forge nor the MoonBit
+  toolchain; a session builds only where the builder image is the agent environment.
+- **The toolhost is operator-managed.** The console records/leases its URL but never starts or
+  stops it; the operator chooses the artifact list, address and lifetime ([ADR 0018](adr/0018-toolhost-lifecycle.md)).
+- **Local-first MCP needs operator configuration.** A container-reachable console listen
+  address matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`, plus `LIMES_MCP_CONFIG_FILE`,
+  `LIMES_MCP_SECRETS_DIR` and `LIMES_MCP_INTERNAL_TOKEN`; there is no console UI/API for the
+  registry, and an unset registry leaves MCP disabled.
+- **A separated sandbox still breaks networked MCP.** The bridge needs the gateway reachable
+  from where the command runs; the current local/Compose/Kiri deployments share the agent's
+  network namespace, and a structurally separated sandbox still needs the broker deferred in
+  [limitations](limitations.md#networked-mcp-breaks-once-the-sandbox-is-separated--deferred-until-the-broker).
+- **No marketplace, OCI publication or per-session sidecar.** Distribution stays
+  digest-through-the-operator-registry ([ADR 0019](adr/0019-oci-artifact-distribution.md));
+  per-session sidecars remain a future option ([ADR 0018](adr/0018-toolhost-lifecycle.md)).
+- **MCP protocol limits stay as listed under [Phase 2](#phase-2-what-is-deliberately-missing):**
+  OAuth refresh custody, a stateful SSE client, live `tools/list` import and gateway-side
+  cancellation.
 
 ## Artifact metadata and `GET /api/tools`
 
 The registry entry for a local Wasm tool may carry an optional `artifact` object, so the
 console records the metadata ADR 0017 §4 asks for in the same registry as the MCP server
-(no second registry). The operator copies the values from the artifact's
-`dist/tool.manifest.json`:
+(no second registry). `limes-toolhost register` writes this shape from the artifact's
+`dist/tool.manifest.json` (digest-checked); the operator can also supply it by hand:
 
 ```json
 {
@@ -320,10 +394,11 @@ error mapping.
   maintain `Mcp-Session-Id` across calls. A stateful client is the next step.
 - **Tool schemas.** The console catalog now carries `inputSchema` when the operator supplies it,
   and `limes-mcp describe` prints it. A live `tools/list` import is the remaining piece.
-- **Host-native import.** Phase 1 keeps MCP at the command layer on purpose: no new host code,
-  no new boundary. Phase 2 can expose tools as a typed host import for the guest, at the cost
-  of a protocol implementation inside the runtime and a review of what new authority that
-  grants.
+- **Host-native import — rejected, not pending.** Phase 1 keeps MCP at the command layer on
+  purpose: no new host code, no new boundary. The typed `tools` sixth import proposed in
+  [ADR 0014](adr/0014-tools-capability.md) was rejected when the tool loop closed
+  ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); the constrained
+  `limes-mcp` bridge is the call path and the five imports stay final.
 - **Cancellation and gateway-side timeouts.** A client that times out leaves the gateway's
   upstream request running; the ledger line arrives late. Phase 2 ties upstream cancellation
   to the client connection and adds `LIMES_MCP_UPSTREAM_TIMEOUT_MS`.
@@ -369,6 +444,18 @@ lease when `LIMES_CONSOLE_INTERNAL_URL` is set, and keeps the environment form o
 deployments. A call without the session token is refused; an unknown session/server/tool is
 refused before any upstream request.
 
+The console writes the agent's catalog to `<home>/mcp/catalog.json` from the validated registry
+(and rewrites it on hot reload); a launcher points the agent at it as
+`/state/mcp/catalog.json`. For the local-first `start`/`serve` path, export the four
+`LIMES_MCP_*`/`LIMES_LAUNCHER_MCP_INTERNAL_URL` variables plus a **container-reachable console
+listen address** (`setup --listen <ip>:<port>` or `LIMES_CONSOLE_LISTEN`) that matches
+`LIMES_LAUNCHER_MCP_INTERNAL_URL`; `start` leaves other `LIMES_*` settings untouched. Setting
+both the launcher URL and the internal token also enables provider leasing (the URL alone does
+not; `LIMES_LAUNCHER_PROVIDER_LEASE=1` can be explicit), so the gateway receives a lease
+instead of a provider key — `start` still requires its own `provider.key` for preflight and as
+the console's fallback lease source. The operator recipe is in
+[local-first](local-first.md#tools-wasm-tool-artifacts).
+
 `tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and
 `limes-mcp`, and checks the lease, standard `/mcp/{server}` route, wrong-token refusal and
 fail-closed behaviour after the console is killed.
@@ -388,6 +475,7 @@ The Phase 1 relay is superseded by [ADR 0013](adr/0013-mcp-gateway.md). The dura
   explicitly out of scope for v1.
 
 Phase 1's environment-key path is a migration aid, not the target deployment. The console
-lease path is now implemented for static bearer/API-key servers; OAuth refresh-token custody,
-a stateful SSE client and the typed host tool import remain the next MCP increments. New
-deployments should use the console lease path.
+lease path is now implemented for static bearer/API-key servers; OAuth refresh-token custody
+and a stateful SSE client remain the next MCP increments. A typed host tool import is not one
+of them: it was rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+New deployments should use the console lease path.

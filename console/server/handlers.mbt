@@ -472,6 +472,9 @@ async fn handle_create(
     request_id,
   }
   let requested = session
+  // The launched session mounts <home>/mcp/catalog.json; pick up a registry change first so
+  // the new session and its gateway see the current tools without a console restart.
+  refresh_mcp_registry(state)
   match state.launcher.start(spec) {
     Ok(handle) => {
       @core.record(
@@ -973,8 +976,10 @@ async fn handle_stop(
 /// `GET /api/tools` — the read-only tool-artifact metadata the operator registry declares:
 /// name, version, description, runtime, schemas, digests, visibility and per-session
 /// allowlist. Never a server URL, credential or secret path; the console does not execute or
-/// spawn a tool. Auth, 404 and 405 come from the generic dispatch.
-fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
+/// spawn a tool. Auth, 404 and 405 come from the generic dispatch. A changed registry file is
+/// reloaded before the list is built.
+async fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
+  refresh_mcp_registry(state)
   Ok(reply(200, state.mcp.tools_json()))
 }
 

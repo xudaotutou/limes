@@ -12,11 +12,15 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   `local`, Tier 0), with the lightweight local form `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
   (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI:
   the OpenSandbox client is mock-tested and its **real integration is deferred for now**
-  (2026-12-20). The active work is the **local sandbox** (`bwrap` + per-command user/PID
-  namespaces) and the **Wasm tools closed loop** (`limes-forge` + `limes-toolhost` + console
-  registry + `limes-mcp`; ADR 0017/0018, roadmap item 1). In-house **Wasm workloads are
-  deferred**: adopt a mature open-source runtime when needed (ADR 0028,
-  [docs/wasm-provider.md](docs/wasm-provider.md)). The old in-repo
+  (2026-12-20). The **Wasm tools closed loop shipped its M1** on 2026-12-20 (`limes-forge` +
+  `limes-toolhost` + console registry + `limes-mcp`; builder in the `limes:code-moonbit` image,
+  `limes-toolhost:dev` service image, `limes-toolhost register`, console registry hot reload,
+  local-first MCP env wiring, `tests/tool_loop_tests.sh`; ADR 0017/0018/0029, roadmap item 1).
+  **There is no typed `tools` sixth import** — it was rejected as not a clean design; the
+  constrained `limes-mcp` bridge is the call path and the five imports stay final (ADR 0029).
+  The active runtime work is the **local sandbox** (`bwrap` + per-command user/PID
+  namespaces). In-house **Wasm workloads are deferred**: adopt a mature open-source runtime
+  when needed (ADR 0028, [docs/wasm-provider.md](docs/wasm-provider.md)). The old in-repo
   `sandboxd`/UDS backend (`LIMES_SANDBOX=uds`) was **removed** during v0.17 development
   (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
   and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
@@ -49,20 +53,20 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`): `src/` executable and local-first `setup`/`start`/`serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit/quota/retention, `launcher/` local Kiri/Docker/Podman profiles + K8s Pods + launch records/probes, `session/` the MoonBit session reader, `tests/` the 43-case black-box contract harness and golden store. `console/server`, `core` and `session` never name a provider key or spawn a process; only `launcher` and `src` do. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md). |
 | `crates/session/` | `limes-session`: the Rust reader of a session directory used by the CLI and `limes watch`. The MoonBit console reads through `console/session`; both are exercised by the golden black-box harness and shared fixtures. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
-| `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`, shells out to `moonrun`). Neither is in the runtime image; the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md)). |
-| `forge/` | the builder side: `limes-forge` as a MoonBit module (`native`): `build` a `.mbtx` through `moon`, digest the source and the Wasm, write `dist/tool.manifest.json`, and `test` the artifact through toolhost. Not in the runtime image, never holds a credential. ADR 0022 §3. |
+| `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`), which also carries the `register` operator helper and shells out to `moonrun`. Not in the runtime image; it ships in `limes:code-moonbit` and the `limes-toolhost:dev` service image, and the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md), [ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)). |
+| `forge/` | the builder side: `limes-forge` as a MoonBit module (`native`): `build` a `.mbtx` through `moon`, digest the source and the Wasm, write `dist/tool.manifest.json`, and `test` the artifact through toolhost. In the `limes:code-moonbit` builder image, not in the runtime image, never holds a credential. ADR 0022 §3, ADR 0029. |
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
 | `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `just schemas-check`) and applies it to what it writes; the Rust verifier keeps its own parser, and both sides are pinned to `tests/fixtures/schemas/tool-manifest/` (see [schemas/README.md](schemas/README.md)). |
 | `tools/limes-launcher/` | node entry for launching the console from Windows through Kiri's WSL Docker socket ([docs/kiri-local.md](docs/kiri-local.md)). |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds three hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records and the usage ledger outlive the Pod and a Pod can receive console messages through the shared human channel (single-node; replace with RWX on multi-node). Secrets are created out of band; see `k8s/README.md`. |
-| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (Debian bookworm + MoonBit; copies the host glibc gateway artifact), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
-| `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `crates/host/tests/provider_conformance.rs` is the provider contract); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
+| `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (the **builder image**: Debian bookworm + MoonBit + static `limes-forge` + static `limes-toolhost`; copies the host glibc gateway artifact), `Containerfile.toolhost` (the **toolhost service image**: static `limes-toolhost` + `moonrun` on Debian slim, no compiler, no key; `limes-toolhost:dev`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
+| `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `tests/tool_artifact_tests.sh` covers forge/toolhost/MCP; `tests/tool_loop_tests.sh` is the closed-loop E2E suite in `just check`; `crates/host/tests/provider_conformance.rs` is the provider contract); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, the C-compiler wrappers `mooncc` (static, console only), `mooncc-host` (gateway dynamic glibc) and `mooncc-musl` (gateway dynamic musl), and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
-| `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (both native gateway artifacts: host glibc and musl), `build/ui/` (the console's static UI bundle) and `build/console/limes-console` (the MoonBit console binary). |
-| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts and both console images (the Kiri-slim one is checked for no kubectl), runs `just check`, the UI wire test and the Node launcher suite; `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR. |
+| `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (both native gateway artifacts: host glibc and musl), `build/ui/` (the console's static UI bundle), `build/console/limes-console` (the MoonBit console binary), `build/forge/` (`limes-forge`, `limes-forge-static`) and `build/toolhost/` (`limes-toolhost`, `limes-toolhost-musl`). |
+| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts and both console images (the Kiri-slim one is checked for no kubectl), runs `just check`, the UI wire test and the Node launcher suite, and a parallel packaging job builds and smokes `limes-toolhost:dev` and `limes:code-moonbit`; `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR (the builder and toolhost images are not released). |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -125,6 +129,9 @@ the container entrypoint are the only places that invoke a script directly.
 | `just moon-console-golden` | the 43-case black-box contract harness in candidate-only golden mode against `console/tests/golden/` (CI and release run it; not in `just check`); new cases are recorded from the candidate with `run.sh --record-golden` ([ADR 0024](docs/adr/0024-candidate-recorded-goldens.md)) | moon, a C toolchain, python3 ≥ 3.10 |
 | `just session-test`, `just mcp-test`, `just audit-test` | one Rust crate's tests | cargo (+ moon for the gateway) |
 | `just forge` | `build/forge/limes-forge`, the tool artifact builder (MoonBit); `just tool-test` drives it | moon, a C toolchain |
+| `just forge-static`, `toolhost`, `toolhost-musl` | the static forge binary copied into `limes:code-moonbit`, and the toolhost binary (release / static musl) copied into the builder and toolhost images | moon + static C link; cargo (+ musl target for `toolhost-musl`) |
+| `just tool-test`, `tool-loop-test` | the tool artifact suite (`limes-forge` → `limes-toolhost` → MCP) and the closed-loop E2E suite (build → register → serve → hot add → tool-first call; `tool-loop-test` is in `just check`) | gateway, mcp, console-dev, forge, toolhost, moon/moonrun |
+| `just image-toolhost` | `limes-toolhost:dev`: static toolhost + `moonrun`, no compiler, no key; `just image-code-moonbit` builds the builder image | podman, `toolhost-musl`, network for the base image |
 | `just ui` / `just ui-check` / `just ui-test` | builds / type-checks the browser bundle, then runs its jsdom wire test | moon (JS target), node + jsdom |
 | `just gateway` | `build/gateway/limes-llm-gateway`, the dynamic-glibc gateway for the host and `just check` | moon (native) + host C toolchain (gcc/ar) |
 | `just gateway-musl` | `build/gateway/limes-llm-gateway-musl`, the dynamic-musl gateway the Alpine image copies; `just image` depends on it | moon (native) + a musl C toolchain (`musl-gcc` / `x86_64-linux-musl-gcc`) |
@@ -163,6 +170,10 @@ stops and streaming commands, and background tasks), `control`, `memory`, `llm`,
 (operator bounds and the meter) — and **zero WASI**. The expected list lives in that script.
 Adding an import is a security decision, not plumbing: the list and the docs change together,
 deliberately. Streaming was added inside `work` (`execute-stream`) without a sixth import.
+**There is no typed `tools` import and none is planned:** it was rejected as not a clean design
+([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); the
+constrained `limes-mcp` bridge is the call path and the five imports are final. Do not add a
+`tools` interface to the WIT.
 
 The contract is versioned: `kernel/wit-agent/world.wit` is `package limes:agent@0.3.0`. A change
 that moves or removes a method is a version bump, and every prebuilt harness component must be
@@ -177,6 +188,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   being unable to spawn processes, open sockets or read the key. A harness is a policy over
   the same loop, never an extra capability: `crates/host/` loads `LIMES_HARNESSES` components with
   the same linker, and `work.spawn(kind=agent)` must name one of them.
+- **No typed `tools` import; the constrained `limes-mcp` bridge is the call path.** The sixth
+  import was rejected as not a clean design ([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+  Tool-first sessions (`shell: false`) permit only a `limes-mcp` invocation and reject
+  metacharacters, arbitrary binaries and background shell work. Tool artifacts are served by
+  the operator-managed `limes-toolhost` and registered through the console's MCP registry;
+  the builder image (`limes:code-moonbit`) and `forge` grant (`LIMES_ALLOW_FORGE`, best-effort)
+  are the build side. Do not add a `tools` WIT interface or host MCP protocol implementation.
 - **One root session per process; one human task is one agent boundary plus an optional
   sandbox.** No scheduler, no session multiplexer, no global budget shared across processes.
   Parallelism inside a task is the model's business. The invariant is that one host process
@@ -238,6 +256,16 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
 - Offline and deterministic: no model API, no network, no container. Scripted model via
   `LIMES_MOCK`; local mock servers (`tests/mock_llm.py`, `tests/mock_mcp.py`,
   `tests/mock_upstream.py`); fixtures built by `just kernel`.
+- **Tool loop**: `tests/tool_artifact_tests.sh` (`just tool-test`) covers forge → manifest →
+  digest → toolhost → MCP; `tests/tool_loop_tests.sh` (`just tool-loop-test`, in `just check`)
+  is the end-to-end closed loop (session A builds/tests, operator registers/serves, hot-add,
+  session B tool-first call, forge refusal, ledger line). `limes-toolhost register` has unit
+  tests, the console package tests cover registry hot reload, and CI's `packaging` job smokes
+  `limes-toolhost:dev` and `limes:code-moonbit` (the dev container has no container runtime).
+  Tool artifacts and the tool plane are documented in
+  [docs/mcp.md](docs/mcp.md#the-tool-loop-closed) and
+  [docs/local-first.md](docs/local-first.md#tools-wasm-tool-artifacts); the decision is
+  [ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md).
 - **A session record has two readers** (Rust `crates/session` for the terminal, MoonBit
   `console/session` for the console). `tests/fixtures/sessions/` is the shared corpus: one
   session directory per semantic case plus a golden record, and both readers assert it, so a

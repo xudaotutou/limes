@@ -8,9 +8,9 @@ on MoonBack 0.9.0; `limes-console setup` / `start` is the local-first way to run
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **1140** offline shell checks, **230** Rust tests and **438** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
-| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the launcher suite, and both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
-| images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest); `just image-code-moonbit` builds `limes:code-moonbit` (Debian + MoonBit, ~490 MB) separately |
+| checks | **1202** offline shell checks, **252** Rust tests and **442** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev` and `limes:code-moonbit`; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
+| images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -27,6 +27,11 @@ Limes turns that into an architecture:
 - the model's commands are ordinary `bash -lc` in a hardened rootless container;
 - the provider key is leased from the console to a gateway sidecar, outside what those
   commands can read; the gateway only holds the lease in memory;
+- **tools are Wasm artifacts, not kernel imports**: a session in the `limes:code-moonbit`
+  builder image builds a tool with `limes-forge`, the operator serves it with `limes-toolhost`
+  and registers it in the console's MCP registry (hot-reloaded), and a tool-first session calls
+  it through the constrained `limes-mcp` bridge. There is no typed `tools` sixth import — the
+  five imports stay final ([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md));
 - the console is a MoonBit module on [MoonBack 0.9.0](https://github.com/moonbitlang/moonback)
   (`console/`, ADR [0010](docs/adr/0010-moonbit-console.md)): it serves the browser UI, reads
   the session files and starts sessions through a launcher, and owns the LLM provider
@@ -70,7 +75,8 @@ runtime profile; Kubernetes remains the env-driven `serve` path with `deploy/con
 
 **Where things live.** State defaults to `$LIMES_HOME`, else `~/.limes`
 (`%USERPROFILE%\.limes` on Windows): `sessions/`, `ephemeral/`, `human/`,
-`launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`. Config defaults to
+`launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, and `mcp/catalog.json` when an
+MCP registry is configured. Config defaults to
 `~/.config/limes` (`%APPDATA%\limes` on Windows): `config.json` and `provider.key` (both
 `0600`, config dir `0700`). They are separate on purpose: a launched agent gets the home
 read-only at `/state`, never the key directory.
@@ -307,7 +313,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1140 shell checks, 230 Rust tests and 438 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1202 shell checks, 252 Rust tests and 442 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -360,9 +366,15 @@ A short list; each line names the document that argues it.
 - **A sandbox seam, not a sandbox product** — `LIMES_SANDBOX=local|auto|opensandbox`: the
   executor sits behind a `SandboxProvider` SPI; the OpenSandbox client is mock-tested and its
   real integration is deferred for now, while the active path is the local form (bubblewrap +
-  per-command namespaces) and the **Wasm tools closed loop** (`limes-forge` → `limes-toolhost`
-  → console registry → `limes-mcp`). In-house Wasm **workloads** are **deferred** — adopt a
-  mature open-source runtime later ([ADR 0009](docs/adr/0009-execution-sandbox-split.md),
+  per-command namespaces) and the **Wasm tools closed loop**. The loop is closed
+  ([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): a session in
+  the `limes:code-moonbit` builder image builds and tests a tool with `limes-forge`; the
+  operator serves it with the `limes-toolhost:dev` image and registers it with
+  `limes-toolhost register` (the console hot-reloads the registry and rewrites the catalog);
+  a tool-first session calls it through the constrained `limes-mcp` bridge. A typed `tools`
+  sixth import was **rejected** as not a clean design — the five imports stay final and the
+  bridge is the call path. In-house Wasm **workloads** are **deferred** — adopt a mature
+  open-source runtime later ([ADR 0009](docs/adr/0009-execution-sandbox-split.md),
   [ADR 0028](docs/adr/0028-wasm-workloads-deferred-adopt-oss.md), [Wasm workloads](docs/wasm-provider.md)).
   The consumer path keeps the Kiri/Docker container pair without K3s and narrows the shell with
   `bwrap` inside the agent container; a separate Wasm runtime container is part of that
@@ -403,8 +415,10 @@ A short list; each line names the document that argues it.
   glibc for the host/tests and dynamic musl for the Alpine image — because its TLS client
   dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The console image is the
   static MoonBit console plus the browser UI and `kubectl`; the Consolefiles copy
-  `build/console/limes-console` and `build/ui`.
-- **Measured, not asserted** — 1140 offline shell checks, 230 Rust tests and 438 MoonBit tests in `just check`, a
+  `build/console/limes-console` and `build/ui`. The Wasm tool loop has its own two images: the
+  `limes:code-moonbit` builder image and the `limes-toolhost:dev` service image (held off public
+  networks; its `serve` executes artifacts), both built by `just` and CI's packaging job.
+- **Measured, not asserted** — 1202 offline shell checks, 252 Rust tests and 442 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -414,16 +428,16 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Local-first console](docs/local-first.md) | build the MoonBit console, `limes-console setup`/`start`/`serve`, every flag, config/key locations and permissions, runtime probe and image pull, UI discovery, troubleshooting, limits |
+| [Local-first console](docs/local-first.md) | build the MoonBit console, `limes-console setup`/`start`/`serve`, every flag, config/key locations and permissions, runtime probe and image pull, UI discovery, the Tools operator recipe (builder/toolhost images, register, MCP env, hot add), troubleshooting, limits |
 | [Console on Windows and Kiri](docs/kiri-local.md) | launching the console from Windows through Kiri's WSL Docker socket: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, token, limits |
-| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the optional console |
-| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, every command |
+| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image and `limes-toolhost` service image; the optional console |
+| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, the Wasm tool loop (`limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
 | [The console](console/README.md) | the MoonBit control plane: packages, API, launcher backends, single-operator token authentication, what it refuses |
 | [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
 | [The optional edge](edge/README.md) | MoonBit protocol adapters: OpenAI/Anthropic, ACP, A2A and Agent Skills over the console's existing session API; no loop policy moves outward |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
-| [MCP](docs/mcp.md) | external tools through the gateway: the console owns the registry and credentials, each session gateway leases them, and the client holds no credential; OAuth refresh and a stateful SSE client are still pending |
+| [MCP](docs/mcp.md) | external and Wasm tool artifacts through the gateway: the console owns the registry and credentials, each session gateway leases them, the client holds no credential; the tool loop is closed (builder image, `register`, hot reload, local-first env, `limes-toolhost` image), no typed `tools` import, OAuth refresh and a stateful SSE client still pending |
 | [The human side](human/README.md) | the one file a person writes, and why the model cannot |
 
 **How it works**
@@ -434,7 +448,7 @@ A short list; each line names the document that argues it.
 | [Schemas](schemas/README.md) | the cross-language JSON Schemas, the shared manifest corpus, and why validating a manifest is a format check, not a permission |
 | [The session reader](crates/session/README.md) | the Rust reader the CLI uses: layout, timeline, the human channel; the MoonBit console has its own `console/session` |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed in the runtime, measured; its limits and mechanics |
-| [Verification](docs/verification.md) | exactly what the 1140 checks cover |
+| [Verification](docs/verification.md) | exactly what the 1202 checks cover |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm harness experiment |
 
 **Why, and what is not solved**
@@ -453,7 +467,7 @@ A short list; each line names the document that argues it.
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [MoonBit ecosystem](docs/moonbit-ecosystem.md) | survey snapshot 2026-12-19: what the ecosystem offers, what Limes already takes from it, which components a community package could replace, and which are boundaries |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime, Wasm tools closed loop with no typed `tools` import |
 
 **Historical**
 

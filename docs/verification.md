@@ -4,11 +4,12 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1140 shell checks + 230 Rust tests + 438 MoonBit tests, all offline
+just check   # 1202 shell checks + 252 Rust tests + 442 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
+just tool-loop-test  # closed loop: build -> register -> serve -> hot add -> tool-first call
 just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
@@ -173,6 +174,45 @@ sections below say what each suite covers, not how many lines it prints.
   constant honest; [schemas/README.md](../schemas/README.md) describes the gate), while the
   Rust verifier applies its own parser, and `tests/fixtures/schemas/tool-manifest/` is the
   shared verdict corpus both sides assert — a widened or narrowed rule fails `just check`.
+
+- **The tool-loop closed loop**: `tests/tool_loop_tests.sh` (wired into `just check` and
+  `just tool-loop-test`) walks the user's scenario offline with the real binaries: session A
+  (`LIMES_ALLOW_FORGE=1`, shell on) writes a tool, builds it with `limes-forge build` and
+  tests it with `limes-forge test`; the operator runs `limes-toolhost register` twice (proving
+  idempotency) and `limes-toolhost serve`; the console serves the registry, writes the
+  catalog and accepts a lease; session B (`LIMES_ALLOW_SHELL=0`, `LIMES_ALLOW_FORGE=0`) lists
+  the tool, calls it through `limes-mcp` and gets the tool result in its transcript and the
+  `mcp:<server>/<tool>` line in the gateway ledger, while an arbitrary command is refused.
+  The suite also asserts the forge refusal (a direct `limes-forge` command with the grant off
+  is refused with the forge message; a legacy unset grant still allows it; a tool-first
+  session with forge on still refuses arbitrary commands) and the **hot add** (a second
+  artifact and session registered while the console is still the same running process appear
+  on the next `GET /api/tools`, update the catalog, and lease/call through the same gateway).
+  `limes-toolhost register` has unit tests (`cargo test -p limes-toolhost`; the tool-contract
+  tests run through `just tool-test`) for entry creation, idempotent updates, allowlist
+  merge/dedupe, visibility, collision/duplicate errors, tampered-Wasm refusal, preserved
+  unknown keys and `--print`; the console's package tests cover the registry hot-reload
+  semantics (A → A+B without restart, catalog rewrite, last-good state and byte-identical
+  catalog on a bad edit, recovery after a later valid edit, lease after reload) and the
+  local-first `start` env path (the four MCP variables survive `start`, the catalog is
+  written, the gateway gets the lease env and no provider key, the agent gets the catalog,
+  session token and grants).
+
+- **Builder and toolhost images**: the dev container has no container runtime, so the image
+  checks run in CI's packaging job (`packaging`, separate from and parallel to the test job).
+  It builds `just image-toolhost` and smokes `limes-toolhost:dev`: `--help`; `/opt/moon/bin/moonrun`
+  and `/usr/local/bin/limes-toolhost` present while `moon`, `moonc`, `gcc` and `limes-forge`
+  are absent (no compiler, no builder); and a `tool-hello` fixture built into a temp directory,
+  mounted read-only and run through the image with stdin `{"arguments":{}}`, prints the tool's
+  output. It then builds `just image-code-moonbit` and smokes the in-image builder loop:
+  `limes-forge`, `limes-toolhost`, `moon` and `moonrun` are on `PATH`, a tiny tool created
+  inside the container passes `limes-forge build` + `limes-forge test`, and the glibc gateway
+  artifact loads on bookworm (it refuses for want of a credential, not for a missing libc
+  symbol). The job uses the CI-pinned `MOONBIT_VERSION` so builder and toolhost images share
+  one `moonrun`. It is part of CI, not `just check` and not the release workflow — neither
+  image is published to GHCR. Locally, the binary-level half is covered by `just forge-static`
+  + a static forge build of a fixture, and `just toolhost-musl` + a musl toolhost run of one
+  with a copied `moonrun`.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that

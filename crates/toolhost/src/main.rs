@@ -4,8 +4,10 @@
 //! artifact digest, translates the manifest permissions into a moonrun policy,
 //! and executes one JSON-in/JSON-out tool.
 
+mod register;
+
 use anyhow::{bail, Context, Result};
-use limes_tool_contract::{moonrun_policy, sha256_file, ToolManifest, MAX_OUTPUT_BYTES};
+use limes_tool_contract::{moonrun_policy, verify_artifact, ToolManifest, MAX_OUTPUT_BYTES};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,12 +20,17 @@ use std::thread;
 use std::time::Duration;
 
 const USAGE: &str = "\
-limes-toolhost — run a verified Limes tool artifact
+limes-toolhost — run and register verified Limes tool artifacts
 
 usage:
   limes-toolhost run <tool.manifest.json> [--timeout-ms N]
   limes-toolhost mcp <manifest...>
   limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT
+  limes-toolhost register <manifest...> --url URL [--registry FILE] [--server NAME]
+      [--session ID]... [--visibility shared|session] [--print]
+
+  register     verify each artifact, then merge its console MCP registry entry
+               and session allowlists atomically (see `register --help`)
 
 environment:
   LIMES_MOONRUN   moonrun executable (default: moonrun)
@@ -137,27 +144,9 @@ fn run_tool(
     timeout: Duration,
     moonrun: &Path,
 ) -> Result<ToolOutcome> {
-    let manifest = ToolManifest::load(manifest_path)?;
-    let entry = manifest.entry_path(manifest_path)?;
-    let canonical_manifest_dir = manifest_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()
-        .with_context(|| format!("resolving {}", manifest_path.display()))?;
-    let canonical_entry = entry
-        .canonicalize()
-        .with_context(|| format!("resolving tool entry {}", entry.display()))?;
-    if !canonical_entry.starts_with(&canonical_manifest_dir) {
-        bail!("tool entry escaped its artifact directory");
-    }
-    let actual = sha256_file(&canonical_entry)?;
-    if actual != manifest.wasm_sha256 {
-        bail!(
-            "tool digest mismatch: manifest says {}, entry is {}",
-            manifest.wasm_sha256,
-            actual
-        );
-    }
+    let verified = verify_artifact(manifest_path)?;
+    let manifest = verified.manifest;
+    let canonical_entry = verified.entry_path;
     let policy = moonrun_policy(&manifest.permissions)?;
     let policy_path = temp_path("policy.json");
     fs::write(&policy_path, serde_json::to_vec(&policy)?)
@@ -252,6 +241,7 @@ fn real_main() -> Result<()> {
         Some("run") => run_command(&args[1..]),
         Some("mcp") => mcp_command(&args[1..]),
         Some("serve") => serve_command(&args[1..]),
+        Some("register") => register::register_command(&args[1..]),
         Some("--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())

@@ -109,6 +109,17 @@ inferred by the host. An automatic retry is a decision; recording `attempt` is a
    real sessions; or an operator asking for automatic recovery, which needs its own ADR
    against ADR 0020 rather than a quiet addition here.
 
+## Update (2026-12-20): the typed tools import was rejected
+
+[ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) rejected the typed
+`tools` sixth import, so the per-command idempotency key in item 4 does not arrive through
+ADR 0014. The current tool call path is the constrained `limes-mcp` bridge: `limes-mcp call
+... --idempotency-key <key>` adds `params.idempotency_key`, the gateway preserves it, and
+the toolhost keeps the started/succeeded/failed/unknown record (persisted with
+`LIMES_TOOLHOST_STATE`) and never auto-retries an unknown outcome. The journal's command
+facts are unchanged, and "a typed `tools` import" is withdrawn as a reopen trigger; a second
+operator or concurrent writers still is one.
+
 ## Consequences
 
 - Limes' durable layer stays small: a hash-chained journal of facts, a checkpoint, an explicit

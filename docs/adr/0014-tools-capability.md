@@ -1,6 +1,7 @@
 # ADR 0014 — A typed tool capability, after the MCP proxy is real
 
-Status: proposed
+Status: rejected (2026-12-20) — option B, a typed `tools` sixth import, is not planned; see
+[ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)
 Date: 2026-12-18
 
 ## Context
@@ -86,3 +87,19 @@ Until then, keep the CLI path and do not add a tool capability by accident.
 
 The MCP proxy and CLI path can ship now. A typed tool import remains a deliberate, measured
 next step, not a side effect of adding MCP.
+
+## Update (2026-12-20): rejected — no typed `tools` import
+
+**Option B is rejected, not deferred.** When the Wasm tools closed loop was completed
+([ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)), the project decided
+that a sixth `tools` import is not a clean design: the constrained `limes-mcp` bridge already
+carries the MCP protocol over a capability the model has, while a typed import would duplicate
+the registry, schema and allowlist policy in the host and guest and tie every harness rebuild
+to MCP protocol evolution. The five-import contract (`work`, `control`, `memory`, `llm`,
+`state`; zero WASI) stays final; the bridge's one-shell-round-trip and gateway-reachability
+limits are accepted and recorded in [limitations](../limitations.md).
+
+The preconditions in the Decision above are therefore moot as a gate for a sixth import. This
+ADR is kept for the option analysis and the Freehand rules it recorded; those rules still apply
+to any future capability proposal, and a typed tool capability would need a new ADR that
+reopens this decision explicitly.

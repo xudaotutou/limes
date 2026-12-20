@@ -38,10 +38,15 @@ just ui           # build the browser UI into build/ui (MoonBit -> one ES module
 just ui-check     # type-check the UI without building it
 just mcp          # limes-mcp: the client the model runs for external tools
 just forge        # limes-forge (MoonBit): build a MoonBit .mbtx into a signed-off tool artifact
+just forge-static # the static forge binary copied into limes:code-moonbit
+just toolhost     # limes-toolhost (Rust): the digest-verifying tool runner
+just toolhost-musl # static limes-toolhost for the code-moonbit and toolhost images
 just audit        # limes-audit: verify, summarize, seal a chained ledger
 
 just image        # Alpine image: limes + gateway + mcp + audit + harness components
 just image-toolbox  # manual only: the shipped image + jj 0.48.0, no git (~63 MB; needs `image`)
+just image-toolhost # limes-toolhost:dev: static toolhost + moonrun, no compiler, no key
+just image-code-moonbit # limes:code-moonbit: the builder image (MoonBit + forge + toolhost)
 just smoke-model  # one task against a real endpoint; skips unless LIMES_API_KEY is set
 ```
 
@@ -98,7 +103,7 @@ The MoonBit side is six modules, each a `moon.mod` that picks its own backend wi
 | `ui/` | `js` | the browser bundle, one static ES module (needs node for its tests) |
 | `console/` | `native` | the control plane on MoonBack 0.9.0: executable + `setup`/`start`/`serve`, HTTP adapter, config/token authentication, provider/MCP credential control plane, launcher, session reader |
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
-| `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; never in the runtime image, never holds a credential (ADR 0022 §3) |
+| `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
 
 The root `moon.work` names all four, so one command from the repository root covers the
 workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
@@ -220,6 +225,51 @@ just moon-console-golden             # contract harness against console/tests/go
   needs an externally supplied Rust oracle binary (`--oracle-bin`) and rewrites
   `console/tests/golden/`; review the diff like a contract change.
 
+## Tool-loop development
+
+The Wasm tools closed loop (`limes-forge` → `limes-toolhost` → console registry → gateway →
+`limes-mcp`) has its own recipes and suites; the operator guide is
+[mcp.md](mcp.md#the-tool-loop-closed) and [local-first](local-first.md#tools-wasm-tool-artifacts),
+and the decision is [ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md).
+
+```bash
+just forge           # build/forge/limes-forge (native, for local work)
+just forge-static    # build/forge/limes-forge-static: static, what limes:code-moonbit copies
+just toolhost        # build/toolhost/limes-toolhost (Rust release)
+just toolhost-musl   # build/toolhost/limes-toolhost-musl: static, what the images copy
+just image-toolhost  # limes-toolhost:dev: static toolhost + moonrun, no compiler, no key
+just image-code-moonbit # limes:code-moonbit: the builder image (MoonBit + forge + toolhost)
+just tool-test       # builder -> manifest -> digest -> toolhost -> MCP (artifact suite)
+just tool-loop-test  # end-to-end closed loop: build -> register -> serve -> hot add -> tool-first call
+```
+
+- **`limes-toolhost register`** (`crates/toolhost/src/register.rs`) is the operator helper:
+  manifest → registry `servers` entry + `sessions` allowlist, verifying the manifest and
+  entry digest, idempotent and atomic; `--print` previews the server entry. Its unit tests run
+  with `cargo test -p limes-toolhost`; the shared contract tests run in `just tool-test`. The
+  console remains the registry's validator and catalog generator.
+- **The builder image is `limes:code-moonbit`.** `just image-code-moonbit` depends on
+  `forge-static` and `toolhost-musl` and copies both binaries; there is no separate builder
+  image. The `forge` grant (`LIMES_ALLOW_FORGE`) is enforced best-effort for direct
+  `limes-forge` commands in `crates/host/src/agent_host.rs`; the image is the real gate.
+- **The toolhost service image is `limes-toolhost:dev`** (`Containerfile.toolhost`): static
+  toolhost + `moonrun`, no compiler, no key. Its network rule — loopback for a host process,
+  `0.0.0.0` inside a private Compose/session network reachable only from the gateway — is in
+  [deploying](deploy.md#tools-and-the-toolhost-image).
+- **The registry hot-reloads** in `console/server`: an MCP-touching request notices a changed
+  `LIMES_MCP_CONFIG_FILE`, re-validates and replaces the state, and rewrites
+  `<home>/mcp/catalog.json`; a bad edit keeps the last good state. No polling thread.
+- **No typed `tools` import.** The five-import contract is final; the constrained `limes-mcp`
+  bridge is the call path ([ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+- **The E2E suite is `tests/tool_loop_tests.sh`** (wired into `just check`): session A builds
+  and tests a tool, the operator registers and serves it, session B calls it tool-first, and
+  the forge refusal, hot-add, transcript result and `mcp:<server>/<tool>` ledger line are
+  asserted. It is offline (scripted model, loopback services) like the other shell suites.
+- **CI packaging job.** `.github/workflows/ci.yml` builds both images and smokes them:
+  `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit` runs
+  `limes-forge build` + `limes-forge test` inside the image. The dev container has no
+  container runtime, so the images themselves are validated in CI.
+
 ## Layout
 
 ```
@@ -259,6 +309,10 @@ edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic,
 ui/                                 the browser UI: MoonBit + luna, one static ES module
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
+crates/tool-contract/               tool manifest/digest/policy contract + shared validators
+crates/toolhost/                    limes-toolhost: serve/run/register a verified tool artifact
+                                    (no compiler, no credential; shells out to moonrun)
+forge/                              limes-forge (MoonBit): build/test/inspect a tool artifact
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model
                                   calls, injects a console lease or legacy key
@@ -271,7 +325,11 @@ build/gateway/                    both gateway artifacts: host glibc (`just gate
 build/console/                    the MoonBit console binary (`just moon-console`)
 build/edge/                       the optional edge binary (`just edge`)
 build/ui/                         the console's static UI bundle (`just ui`)
-tests/                            offline checks + mock OpenAI endpoint and mock provider
+build/forge/                      limes-forge (`just forge`, `just forge-static`)
+build/toolhost/                   limes-toolhost (`just toolhost`, `just toolhost-musl`)
+tests/                            offline checks + mock OpenAI endpoint and mock provider;
+                                  `tool_artifact_tests.sh` and `tool_loop_tests.sh` cover the
+                                  tool plane (the latter runs in `just check`)
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 deploy/container/Containerfile    Alpine + static limes + dynamic-musl gateway + libssl3 +
                                   mcp + audit + components
@@ -280,7 +338,11 @@ deploy/container/Containerfile.console
 deploy/container/Containerfile.console-image
                                   builds the static MoonBit console in a builder stage
 deploy/container/Containerfile.code-moonbit
-                                  Debian bookworm + MoonBit; copies the host glibc gateway artifact
+                                  builder image: Debian bookworm + MoonBit + limes-forge +
+                                  limes-toolhost; copies the host glibc gateway artifact
+deploy/container/Containerfile.toolhost
+                                  toolhost service image: static limes-toolhost + moonrun,
+                                  no compiler, no key, user 1000:1000
 deploy/container/Containerfile.toolbox  the shipped image + jj, deliberately no git:
                                         manual only, never in a release (ADR 0007)
 deploy/container/entry.sh         waits for the gateway when keyless, then execs limes

@@ -527,7 +527,9 @@ The four profile loops are components over the same shared loop and the same fiv
 - `research`: scope the question, gather evidence, read the sources, outline, synthesise, and
   cite the paths and URLs used.
 - `code-moonbit`: CodeAct for this repository's own MoonBit; edit `.mbt`, run `moon check` /
-  `moon test` / `moon build`, inspect, iterate. It needs a MoonBit toolchain in the image.
+  `moon test` / `moon build`, inspect, iterate. It needs a MoonBit toolchain in the image; the
+  `limes:code-moonbit` image is also the **builder image for the tool loop** (`limes-forge` +
+  `limes-toolhost` + the MoonBit toolchain, [ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
 
 `code` and `verify` need a toolchain-carrying image and a workspace the toolchain can write;
 `code-moonbit` checks for `moon` and, if missing, installs the official toolchain into the
@@ -622,15 +624,27 @@ ever regresses.
 
 ## MCP tool capability after the proxy
 
-The first MCP integration is the CLI path (`limes-mcp` through the per-session gateway), documented
-in [ADR 0013](adr/0013-mcp-gateway.md). A typed `tools` import is deliberately deferred and
-evaluated in [ADR 0014](adr/0014-tools-capability.md): adding it changes the five-import
-contract, so it needs its own ADR, import-audit update and separated-sandbox evidence.
-Tool artifacts, the optional builder (`limes-forge`), the minimal runner
-(`limes-toolhost`) and the default tool-first capability profile are recorded in
-[ADR 0017](adr/0017-tool-artifacts-and-toolhost.md). The console records the optional
-artifact metadata on each MCP server entry and serves it read-only, secret-free, at
-`GET /api/tools` ([docs/mcp.md](mcp.md)).
+The MCP integration is the CLI path (`limes-mcp` through the per-session gateway), documented
+in [ADR 0013](adr/0013-mcp-gateway.md). **The five imports stay final and there is no typed
+`tools` import:** [ADR 0014](adr/0014-tools-capability.md)'s typed capability was rejected as
+not a clean design when the tool loop closed ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+The constrained `limes-mcp` bridge is the chosen call path: with `shell: false` the host permits
+only a `limes-mcp` invocation and rejects metacharacters, arbitrary binaries and background
+work, so the model reaches tools without a general shell and without a sixth capability. The
+costs are accepted and stated: each call is one shell + CLI round trip, and it needs the gateway
+reachable from where the command runs.
+
+Tool artifacts, the builder (`limes-forge`), the minimal runner (`limes-toolhost`) and the
+default tool-first capability profile are recorded in
+[ADR 0017](adr/0017-tool-artifacts-and-toolhost.md); the closed loop — builder in
+`limes:code-moonbit`, the `limes-toolhost` service image, the `register` helper, console registry
+hot reload, local-first MCP env wiring and the E2E session test — in
+[ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md). The console records
+the optional artifact metadata on each MCP server entry and serves it read-only, secret-free,
+at `GET /api/tools`; it validates and hot-reloads the registry, writes the catalog, and never
+executes a tool or spawns a toolhost ([docs/mcp.md](mcp.md)). The builder image and the
+toolhost service image are separate (`limes:code-moonbit` vs `limes-toolhost:dev`), and the
+toolhost runs under the operator's control with no compiler and no key ([deploying](deploy.md#tools-and-the-toolhost-image)).
 
 ## What the toolchain actually allows
 
