@@ -26,7 +26,14 @@ priv struct ServerState {
 
 ///|
 fn echo_route() -> RouteMatch {
-  { kind: Echo, raw_id: "", raw_tail: "", allow: "POST", }
+  {
+    kind: Echo,
+    raw_id: "",
+    raw_sid: "",
+    raw_aid: "",
+    raw_tail: "",
+    allow: "POST",
+  }
 }
 
 ///|
@@ -109,6 +116,72 @@ async fn dispatch(
 
   if !allowed {
     send_empty(req, res, 405, extra=route_allow_headers(route))
+    return
+  }
+
+  // The session file surface writes its own responses (JSON, raw bytes, text, 204) so
+  // streamed downloads/uploads and HEAD never buffer a reply object. Auth and the
+  // 405/Allow rule above already ran; the path parameters are decoded here, once.
+  let is_file_route = match route.kind {
+    Uploads
+    | UploadContent
+    | UploadDetail
+    | Host
+    | SessionSources
+    | SessionSourceContent
+    | SessionWorkspace
+    | SessionWorkspaceFile
+    | SessionDiff
+    | SessionArtifacts
+    | SessionArtifactDetail
+    | SessionArtifactPreview => true
+    _ => false
+  }
+  if is_file_route {
+    let who = match identity {
+      Some(identity) => identity
+      None => {
+        send_error_json(req, res, 401, "missing or invalid bearer token", extra={
+          "WWW-Authenticate": "Bearer",
+        })
+        return
+      }
+    }
+    let decoded_id = match decode_path_param(route.raw_id, "id") {
+      Ok(value) => value
+      Err(message) => {
+        send_text_value(req, res, 400, message)
+        return
+      }
+    }
+    let decoded_sid = match decode_path_param(route.raw_sid, "sid") {
+      Ok(value) => value
+      Err(message) => {
+        send_text_value(req, res, 400, message)
+        return
+      }
+    }
+    let decoded_aid = match decode_path_param(route.raw_aid, "aid") {
+      Ok(value) => value
+      Err(message) => {
+        send_text_value(req, res, 400, message)
+        return
+      }
+    }
+    let outcome = handle_file_route(
+      state,
+      req,
+      res,
+      who,
+      route.kind,
+      decoded_id,
+      decoded_sid,
+      decoded_aid,
+    )
+    match outcome {
+      Ok(_) => ()
+      Err(error) => send_api_error(req, res, error)
+    }
     return
   }
 

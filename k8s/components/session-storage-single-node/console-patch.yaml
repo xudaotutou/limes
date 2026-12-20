@@ -25,6 +25,8 @@ spec:
             # Without these three shared claims, every session Pod falls back to emptyDir and
             # the record dies with the Pod, the usage ledger is not collected, and the human
             # message channel is unavailable. They are the whole point of this component.
+            # The session-records claim also holds the file-source seed, work copies and
+            # diffs (workspaces/, ephemeral/), which is what makes file sources work here.
             - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
             - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
             - { name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels" }
@@ -39,6 +41,16 @@ spec:
             # /state/sessions -- subPath, or the mount lands one level too high and the console
             # lists "sessions/" and "ephemeral/" as if they were sessions.
             - { name: session-records, mountPath: /state/sessions, subPath: sessions }
+            # File sources: the console writes the session seed under
+            # $LIMES_HOME/workspaces/<id>/sources/ and reads the work copy and diff under
+            # $LIMES_HOME/ephemeral/<id>. Both are subdirectories of the same session-records
+            # claim the session Pod mounts as its /state (the Pod's /work is the claim's
+            # workspaces/<session> subPath, read-only), so mount those subdirectories at the
+            # matching /state paths. Together with LIMES_LAUNCHER_STATE_PVC these two mounts
+            # are what enable file sources (GET /api/host reports files:true); without them
+            # the file APIs are unavailable and the UI hides attach/Files.
+            - { name: session-records, mountPath: /state/workspaces, subPath: workspaces }
+            - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }
             # Same shape for the ledger: the gateway writes <audit claim>/usage.jsonl and the
             # console's LIMES_AUDIT_FILE is /state/audit/usage.jsonl.
             - { name: usage-ledger, mountPath: /state/audit }

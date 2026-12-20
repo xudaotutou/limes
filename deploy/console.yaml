@@ -33,7 +33,15 @@
 #     launches.jsonl         the console's append-only launch record; its `owner` field is
 #                            the single operator attribution (ownerless CLI sessions show null)
 #     console-audit.jsonl    one line per control action: {ts, user, action, session, ok}
-#   Both are written outside every directory a session Pod can write. The spend quota
+#     sessions/<id>/         session records: sources.json, artifacts.json and artifact
+#                            snapshots
+#     workspaces/<id>/       the read-only seed (sources/<relpath>) the session Pod mounts
+#                            at /work; from the shared session-records claim
+#     ephemeral/<id>/        the working copy and workspace.diff; from that same claim
+#     uploads/<upload-id>/   staged uploads while a person composes a session
+#   The two log files are written outside every directory a session Pod can write. The
+#   workspaces/ and ephemeral/ entries need the file-source mounts and
+#   LIMES_LAUNCHER_STATE_PVC described below. The spend quota
 #   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
 #   $LIMES_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
 #   keeps its own emptyDir ledger, a collector must ship those ledgers to this path before
@@ -55,6 +63,21 @@
 #   its /state/human mount are commented examples below: without them (or without the claim)
 #   the console's message API still refuses and the UI disables messaging, while the rest of
 #   the console keeps working. The Kustomize overlays and the Kiri single-node patch enable both.
+#
+# Files and outputs (optional, needs a shared claim)
+#   Attaching files to a session (sources), the workspace tree/diff and artifact snapshots
+#   need the same ReadWriteMany session-records claim named by LIMES_LAUNCHER_STATE_PVC,
+#   mounted inside the console at /state/workspaces (subPath: workspaces) and
+#   /state/ephemeral (subPath: ephemeral). The session Pod's /work is that claim's
+#   workspaces/<session> subPath (read-only), so the console writes the seed where the Pod
+#   reads it and reads the work copy where the host writes it. With the claim and both
+#   mounts, GET /api/host reports files:true and the UI offers attach/Files; without them
+#   (this manifest's default) file sources are off: GET /api/host reports files:false, the
+#   UI hides attach and Files, and a session created with sources is refused. A file session
+#   must be created with allow_shell: true (sources are read with shell commands; tool-first
+#   sessions stay tool-only). Both the env and the mounts are commented examples below; the
+#   Kustomize overlays and the Kiri single-node patch enable them. Sources and artifact
+#   snapshots are not pruned by retention: budget the claim and back it up.
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
@@ -247,6 +270,9 @@ spec:
             # Without a claim, a session Pod's record and its usage ledger die with the Pod:
             # the console cannot show the session afterwards and the authoritative spend
             # record disappears. Point these at RWX (or per-session) claims to keep both.
+            # LIMES_LAUNCHER_STATE_PVC is also the file-source switch: set it together with
+            # the /state/workspaces and /state/ephemeral mounts below to enable sources,
+            # workspace files/diff and artifacts (GET /api/host files:true).
             # - { name: LIMES_LAUNCHER_STATE_PVC, value: "limes-session-records" }
             # - { name: LIMES_LAUNCHER_AUDIT_PVC, value: "limes-usage-ledger" }
             # Human messages: a shared read-write claim mounted by the console at /state/human
@@ -271,6 +297,15 @@ spec:
             limits: { cpu: "500m", memory: "256Mi" }
           volumeMounts:
             - { name: state, mountPath: /state }
+            # Optional file sources: mount the shared session-records claim's workspaces/ and
+            # ephemeral/ subdirectories at the matching /state paths and set
+            # LIMES_LAUNCHER_STATE_PVC above. The console then writes the seed the session
+            # Pod reads at /work, and reads the work copy, diff and artifacts. Without these
+            # two mounts (or the claim) GET /api/host reports files:false and the file APIs
+            # are unavailable. The Kustomize overlays and the Kiri single-node patch enable
+            # them; the same claim is mounted at /state/sessions there as well.
+            # - { name: session-records, mountPath: /state/workspaces, subPath: workspaces }
+            # - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }
             # Optional human channel: mount the shared claim at the claim ROOT (no subPath)
             # and set LIMES_LAUNCHER_HUMAN_PVC above. The console writes
             # /state/human/<session>/inbox.jsonl; each session Pod reads /human/inbox.jsonl.
@@ -281,6 +316,13 @@ spec:
         - name: state
           persistentVolumeClaim:
             claimName: limes-console-state
+        # Optional file-source claim (see the /state/workspaces and /state/ephemeral mounts
+        # and LIMES_LAUNCHER_STATE_PVC above). It must be the same claim the variable names;
+        # the Kustomize overlays and the Kiri single-node patch mount it at /state/sessions,
+        # /state/workspaces and /state/ephemeral.
+        # - name: session-records
+        #   persistentVolumeClaim:
+        #     claimName: limes-session-records
         # Optional human channel claim (see LIMES_LAUNCHER_HUMAN_PVC above).
         # - name: human-channels
         #   persistentVolumeClaim:

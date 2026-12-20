@@ -897,22 +897,32 @@ hostPath PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`,
 `/var/lib/limes/human-channels`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`)
 and a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STATE_PVC`,
 `LIMES_LAUNCHER_AUDIT_PVC`, `LIMES_LAUNCHER_HUMAN_PVC`,
-`LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, a `/state/sessions` mount (`subPath: sessions`),
-a `/state/audit` mount and a `/state/human` mount (the claim root). Without it, session Pods
-use `emptyDir`, the console cannot see their records after the Pod ends, and messages do not
-work. The claim names, host paths and shape are shared with the validated Kiri single-node
-design (`scripts/kiri-session-storage.ps1`); apply one path, not both.
+`LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, `/state/sessions` (`subPath: sessions`),
+`/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`)
+mounts of the session-records claim, a `/state/audit` mount and a `/state/human` mount (the
+claim root). Without it, session Pods use `emptyDir`, the console cannot see their records
+after the Pod ends, messages do not work, and file sources are off (`GET /api/host` reports
+`files: false`; uploads and a create with `sources` are refused with 400 and a clear message). The
+claim names, host paths and shape are shared with the validated Kiri single-node design
+(`scripts/kiri-session-storage.ps1`); apply one path, not both.
 
 | variable | console mount | session Pod mount | purpose |
 |---|---|---|---|
-| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`) | claim at `/state` | session records outlive the Pod and `GET /api/sessions` sees them |
+| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/` |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
 | `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages: console writes `<home>/human/<session>/inbox.jsonl`, host reads `/human/inbox.jsonl` |
 
 The human claim must be writable by console uid 1000 and readable by the session Pods.
 Messages work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and the claim is mounted on
 both sides; when it is unset or not mounted, the console's message API still refuses and the
-UI disables messaging, while the rest of the console keeps working.
+UI disables messaging, while the rest of the console keeps working. **File sources** need
+`LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
+mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
+so the seed the console writes is the seed the Pod reads, and the host writes its working
+copy to `ephemeral/<session>/work`. `deploy/console.yaml` alone leaves the claim unset and
+file sources off; the component's `console-patch.yaml` is what turns them on. See
+[Files and outputs](local-first.md#files-and-outputs) for the operator flow and
+[k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for the mount detail.
 
 The order is: host directories first, then Namespace and both Secrets, then one command. A
 `hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and
@@ -935,8 +945,10 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 **Single-node only:** `hostPath` pins all three directories to one node. On a multi-node
 cluster, replace the three PVs/PVCs with a ReadWriteMany backend under the same names
 (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) and keep the console
-patch's env/mounts, the `subPath: sessions` shape and the human channel's claim-root/
-`subPath: <session>` shape unchanged —
+patch's env/mounts, the `subPath: sessions`, `subPath: workspaces` and `subPath: ephemeral`
+shapes and the human channel's claim-root/`subPath: <session>` shape unchanged — file sources
+on multi-node need that RWX claim for the same reason. The host directories stay the same
+three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`.
 [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
 recipe, the host-directory failure mode, and the note that a hostPath is neither a security
 boundary nor a backup.
@@ -959,7 +971,8 @@ namespace change also needs the `Namespace` object renamed, and
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
 kustomization deletes the state PVC, the three storage PVCs and their PVs, and the namespace,
-but Kubernetes never deletes a `hostPath` directory — the session records, usage ledger and
+but Kubernetes never deletes a `hostPath` directory — the session records (including
+file-source seeds, `sources.json`/`artifacts.json` and artifact snapshots), usage ledger and
 human channels survive on the node (copy or snapshot them if they matter).
 
 ## podman, no cluster

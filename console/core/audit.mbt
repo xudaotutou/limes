@@ -50,6 +50,20 @@ pub const ACTION_STOP : String = "stop"
 pub const ACTION_MESSAGE : String = "message"
 
 ///|
+/// Files were attached to a session (POST /api/sessions with `sources`): the seed was
+/// materialized from the staged uploads. `ok` is false when the sources could not be
+/// materialized or the launch they were attached to failed.
+pub const ACTION_ATTACH : String = "attach"
+
+///|
+/// A workspace file was pinned as an artifact (POST /api/sessions/{id}/artifacts).
+pub const ACTION_ARTIFACT_PIN : String = "artifact_pin"
+
+///|
+/// An artifact snapshot was downloaded (GET /api/sessions/{id}/artifacts/{aid}).
+pub const ACTION_ARTIFACT_DOWNLOAD : String = "artifact_download"
+
+///|
 /// One line of $LIMES_HOME/console-audit.jsonl.
 pub(all) struct ConsoleAuditEntry {
   /// Unix seconds when the action was recorded.

@@ -173,3 +173,20 @@ for tests and compatibility but is not documented as a way to deploy.
   single-operator and tool-plane decisions stand. ADR 0012's Kiri-specific socket path is
   generalized to the socket launcher with Docker/Podman profiles and soft stop via kill;
   ADR 0010's host-native local-first serving note is superseded.
+
+## Update (2026-12-21): session files stay on the state root
+
+The console's session file I/O ([ADR 0031](0031-session-file-io-sources-workspace-artifacts.md))
+fits this shape without a new deployment form: uploads, `sources.json`, `artifacts.json` and
+artifact snapshots are written under the console's state home (`/state`), the seed is
+`<home>/workspaces/<session>/sources/…`, and the working copy stays
+`<home>/ephemeral/<session>/work`. No host mount, new write exception or console package is
+added: the store lives in the existing `console/launcher/files.mbt`, and `console/server`
+remains read-only. On Kubernetes, where the console's PVC and a Pod's volumes are different,
+the capability requires the shared session-storage claim (`LIMES_LAUNCHER_STATE_PVC`): the
+console mounts it at `/state/workspaces` and `/state/ephemeral`, and the session Pod's
+`workspace` volume becomes a read-only `persistentVolumeClaim` with `/work` from
+`subPath: workspaces/<session>`; without the claim `GET /api/host` reports `files: false` and
+uploads or a create with `sources` are refused with 400 (the legacy local launcher also refuses
+with 400; the read-only `none` launcher keeps its 501 for create). §2's single-host launcher and §6's
+state-root rule stand.

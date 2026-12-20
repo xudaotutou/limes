@@ -8,15 +8,27 @@ package "limes/ui/src"
 // Types and methods
 type App
 
+type ArtifactInfo
+
+type PreviewState
+
 type SessionDetail
 
 type SessionInfo
+
+type SourceInfo
+
+type StagedFile
 
 type Subtask
 
 type TimelineEvent
 
 type ToolArtifact
+
+type WorkspaceEntry
+
+type WorkspaceTree
 
 // Type aliases
 

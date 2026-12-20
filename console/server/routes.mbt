@@ -6,8 +6,9 @@
 /// itself, in raw (still percent-encoded) form, and only percent-decodes route parameters
 /// afterwards. The rules mirror axum 0.8:
 ///
-/// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, and the three
-///   `/sessions/{id}/{events,messages,stop}` routes match exactly;
+/// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
+///   `/api/uploads`, the three `/sessions/{id}/{events,messages,stop}` routes and the
+///   session file routes (`sources`, `workspace`, `diff`, `artifacts`) match exactly;
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
 /// - a session id segment may be empty only on the suffixed routes
 ///   (`/api/sessions//events` matches with id `""`), matching matchit's behaviour for
@@ -19,6 +20,18 @@ priv enum RouteKind {
   SessionEvents
   SessionMessages
   SessionStop
+  SessionSources
+  SessionSourceContent
+  SessionWorkspace
+  SessionWorkspaceFile
+  SessionDiff
+  SessionArtifacts
+  SessionArtifactDetail
+  SessionArtifactPreview
+  Uploads
+  UploadContent
+  UploadDetail
+  Host
   Retention
   RetentionPrune
   Tools
@@ -31,6 +44,10 @@ priv struct RouteMatch {
   kind : RouteKind
   /// Raw (percent-encoded) id parameter for a session-scoped route; empty otherwise.
   raw_id : String
+  /// Raw source id for `GET /api/sessions/{id}/sources/{sid}/content`.
+  raw_sid : String
+  /// Raw artifact id for `GET /api/sessions/{id}/artifacts/{aid}[/preview]`.
+  raw_aid : String
   /// Raw path captured by the catch-all, without the one leading slash.
   raw_tail : String
   /// The axum `Allow` header value for this route.
@@ -38,26 +55,204 @@ priv struct RouteMatch {
 }
 
 ///|
+fn route_match(kind : RouteKind, allow : String) -> RouteMatch {
+  { kind, raw_id: "", raw_sid: "", raw_aid: "", raw_tail: "", allow, }
+}
+
+///|
 fn static_route(tail : String) -> RouteMatch {
-  { kind: Static, raw_id: "", raw_tail: tail, allow: "GET,HEAD", }
+  {
+    kind: Static,
+    raw_id: "",
+    raw_sid: "",
+    raw_aid: "",
+    raw_tail: tail,
+    allow: "GET,HEAD",
+  }
+}
+
+///|
+fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
+  if suffix == "/events" {
+    return Some({
+      kind: SessionEvents,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/messages" {
+    return Some({
+      kind: SessionMessages,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "POST",
+    })
+  }
+  if suffix == "/stop" {
+    return Some({
+      kind: SessionStop,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "POST",
+    })
+  }
+  if suffix == "/sources" {
+    return Some({
+      kind: SessionSources,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/workspace" {
+    return Some({
+      kind: SessionWorkspace,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/workspace/file" {
+    return Some({
+      kind: SessionWorkspaceFile,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/diff" {
+    return Some({
+      kind: SessionDiff,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/artifacts" {
+    return Some({
+      kind: SessionArtifacts,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD,POST",
+    })
+  }
+  // /sources/{sid}/content — the id is one segment, still percent-encoded here.
+  if suffix.has_prefix("/sources/") && suffix.has_suffix("/content") {
+    let start = 9
+    let end = suffix.length() - 8
+    if end > start {
+      let raw_sid = suffix[start:end].to_owned()
+      if !raw_sid.contains("/") {
+        return Some({
+          kind: SessionSourceContent,
+          raw_id,
+          raw_sid,
+          raw_aid: "",
+          raw_tail: "",
+          allow: "GET,HEAD",
+        })
+      }
+    }
+  }
+  // /artifacts/{aid} and /artifacts/{aid}/preview — one segment each.
+  if suffix.has_prefix("/artifacts/") {
+    let rest = suffix[11:].to_owned()
+    if rest.has_suffix("/preview") {
+      let aid = rest[:rest.length() - 8].to_owned()
+      if aid.length() > 0 && !aid.contains("/") {
+        return Some({
+          kind: SessionArtifactPreview,
+          raw_id,
+          raw_sid: "",
+          raw_aid: aid,
+          raw_tail: "",
+          allow: "GET,HEAD",
+        })
+      }
+    } else if rest.length() > 0 && !rest.contains("/") {
+      return Some({
+        kind: SessionArtifactDetail,
+        raw_id,
+        raw_sid: "",
+        raw_aid: rest,
+        raw_tail: "",
+        allow: "GET,HEAD",
+      })
+    }
+  }
+  None
 }
 
 ///|
 fn match_route(raw_path : String) -> RouteMatch {
   if raw_path == "/api/health" {
-    return { kind: Health, raw_id: "", raw_tail: "", allow: "GET,HEAD", }
+    return route_match(Health, "GET,HEAD")
   }
   if raw_path == "/api/sessions" {
-    return { kind: Sessions, raw_id: "", raw_tail: "", allow: "GET,HEAD,POST", }
+    return route_match(Sessions, "GET,HEAD,POST")
+  }
+  if raw_path == "/api/uploads" {
+    return route_match(Uploads, "POST")
+  }
+  if raw_path == "/api/host" {
+    return route_match(Host, "GET,HEAD")
   }
   if raw_path == "/api/retention" {
-    return { kind: Retention, raw_id: "", raw_tail: "", allow: "GET,HEAD", }
+    return route_match(Retention, "GET,HEAD")
   }
   if raw_path == "/api/retention/prune" {
-    return { kind: RetentionPrune, raw_id: "", raw_tail: "", allow: "POST", }
+    return route_match(RetentionPrune, "POST")
   }
   if raw_path == "/api/tools" {
-    return { kind: Tools, raw_id: "", raw_tail: "", allow: "GET,HEAD", }
+    return route_match(Tools, "GET,HEAD")
+  }
+  if raw_path.has_prefix("/api/uploads/") {
+    let rest = raw_path[13:].to_owned()
+    match rest.find("/") {
+      None =>
+        if rest.length() > 0 {
+          // DELETE /api/uploads/{id} — only the staging directory, never bytes.
+          return {
+            kind: UploadDetail,
+            raw_id: rest,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "DELETE",
+          }
+        }
+      Some(index) => {
+        let raw_id = rest[:index].to_owned()
+        let suffix = rest[index:].to_owned()
+        if raw_id.length() > 0 && suffix == "/content" {
+          return {
+            kind: UploadContent,
+            raw_id,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "PUT",
+          }
+        }
+      }
+    }
   }
   if raw_path.has_prefix("/api/sessions/") {
     let rest = raw_path[14:].to_owned()
@@ -65,19 +260,9 @@ fn match_route(raw_path : String) -> RouteMatch {
       Some(index) => {
         let raw_id = rest[:index].to_owned()
         let suffix = rest[index:].to_owned()
-        if suffix == "/events" {
-          return {
-            kind: SessionEvents,
-            raw_id,
-            raw_tail: "",
-            allow: "GET,HEAD",
-          }
-        }
-        if suffix == "/messages" {
-          return { kind: SessionMessages, raw_id, raw_tail: "", allow: "POST", }
-        }
-        if suffix == "/stop" {
-          return { kind: SessionStop, raw_id, raw_tail: "", allow: "POST", }
+        match match_session_route(raw_id, suffix) {
+          Some(route) => return route
+          None => ()
         }
       }
       None =>
@@ -85,6 +270,8 @@ fn match_route(raw_path : String) -> RouteMatch {
           return {
             kind: SessionDetail,
             raw_id: rest,
+            raw_sid: "",
+            raw_aid: "",
             raw_tail: "",
             allow: "GET,HEAD,DELETE",
           }
@@ -105,6 +292,7 @@ fn route_allows(route : RouteMatch, meth : @http.RequestMethod) -> Bool {
     Get => route.allow.contains("GET")
     Head => route.allow.contains("HEAD")
     Post => route.allow.contains("POST")
+    Put => route.allow.contains("PUT")
     Delete => route.allow.contains("DELETE")
     _ => false
   }

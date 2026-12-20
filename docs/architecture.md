@@ -275,11 +275,11 @@ process lives in the `limes-console:dev` container.
 | where | what runs / lives | does not |
 |---|---|---|
 | host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down` on Linux, `tools/limes-launcher` on Windows/Kiri), state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server |
-| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
+| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the session file store under `/state` (upload staging, `sources.json`, artifact snapshots) through `console/launcher` | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
 | session agent container/Pod | `limes` + the agent component + the model's commands; no provider key | read the console's `/config`, the gateway's lease, or the usage ledger |
 | session gateway container (same network namespace as the agent) | `limes-llm-gateway`; leases the provider/MCP credential from the console (`http://limes-console:18991` on the socket path); writes only its usage ledger (`/audit`) | run a command or read the transcript/workspace |
 | operator-managed toolhost (optional) | `limes-toolhost:dev` on `limes-console-net`; serves Wasm artifacts over MCP | hold a key or compiler; be published on a public interface |
-| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod, console Service as the internal lease URL | run the console on a node's host process |
+| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod, console Service as the internal lease URL; with `LIMES_LAUNCHER_STATE_PVC` the console and Pods share the session-storage claim (`/state/workspaces` + `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`) | run the console on a node's host process; without the claim, file sources are off |
 | legacy host-CLI launcher | `serve` with `LIMES_LAUNCHER=local\|kiri\|docker\|podman`: the console process launches containers through the runtime CLI on the host | be a deployment shape; kept for compatibility and tests |
 
 **The launcher seam** is "create session containers/Pods through an API". A single host uses
@@ -309,6 +309,69 @@ launcher:
 namespace (a host run, or `deploy/container/run.sh`); see
 [operations](operations.md#watching-and-steering-a-run). The socket path restores soft stop
 for single-host console sessions without changing the signal contract; only K8s remains 501.
+
+## Session files: sources, workspace, artifacts
+
+A session can be given files and deliver results on the same copy-on-write model the runtime
+already uses ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)). Three
+objects, all under the session state root:
+
+| object | where | written by | read by |
+|---|---|---|---|
+| **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata in `<home>/sessions/<session>/sources.json` | console `launcher` workspace helper, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
+| **Workspace** | `<home>/ephemeral/<session>/work` + `workspace.diff` | the host (`limes`) and, through it, the agent | the console read-only (bounded tree, preview, download) |
+| **Artifacts** | `<home>/sessions/<session>/artifacts/<artifact-id>/<relpath>` + `artifacts.json` | console `launcher` workspace helper, copying from the work copy/seed | the console read-only (list, preview, download) |
+
+**Materialize before launch.** `POST /api/sessions` may carry
+`sources: [{"kind":"upload","upload_id":"…"}]` (P0 accepts only uploads). The server handler
+resolves the session id, validates the staged uploads and materializes the seed
+(`workspaces/<session>/sources/…` + `sources.json`) **before** it calls `launcher.start`, so no
+container or Pod ever sees a half-written seed; on success it deletes the consumed staging
+uploads and records `attach`, on failure it rolls the seed back and keeps the staging for
+retry. `launcher.start` then continues unchanged: it copies the read-only seed into
+`ephemeral/<session>/work` and mounts the seed read-only at `/work`. The same `workspace.diff`
+the runtime writes is what the console shows as the diff.
+
+**Writes stay in `console/launcher`; `console/server` stays read-only.** The file store is
+`console/launcher/files.mbt` in the existing launcher package; the server's upload handler
+streams request bytes into it through `upload_append`, and every other route only reads.
+`scripts/check-console-security.sh` needs no new write allow-list exception and there is no
+sixth console package. `console/core` config is unchanged: the `FileLimits` are parsed from the
+console process environment in the launcher. Uploads are the one body that bypasses the 64 KiB
+JSON reader (raw bytes streamed to staging); `POST /api/sessions` still uses the JSON reader.
+
+**Preview and download security.** The browser is same-origin with the bearer token, so a
+preview must never execute uploaded content on the console origin. Inline preview is limited to
+UTF-8 text/code/markdown/JSON/YAML/CSV (served `text/plain; charset=utf-8`, escaped by the UI)
+and raster images (`png`/`jpeg`/`gif`/`webp`, checked by extension + magic bytes); HTML and SVG
+are shown as source text, PDFs and everything else are download-only (415 for an unsupported
+preview, 413 over `LIMES_MAX_PREVIEW_BYTES`). Downloads carry `Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`, and the UI fetches with the bearer header — no
+token in URLs. Paths are workspace-relative, normalized, and never follow symlinks; the tree
+skips `.git`, `target`, `node_modules`, `_build`, `.mooncakes`, `__pycache__` and `.jj`, and is
+bounded by entry count and depth.
+
+**What is unchanged.** The five imports, the guest and WIT, the gateway, the toolhost and the
+session readers are untouched: sources are not injected into the model's prompt (Freehand
+holds — the console records what was attached and no claim that the model used it), the agent
+still works only through `work.execute` (`bash -lc`), and a **file session is a shell session**
+(`allow_shell: true`); a tool-first session cannot read sources through the five imports and a
+create with sources is refused. The launcher's grant now records `fsRead: true` and
+`fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update). There is
+no host mount, no live folder sync and no native folder bridge in P0 (P2); `GET /api/host`
+reports `{"files": <bool>, "host_bridge": null}`.
+
+**Kubernetes.** A console Pod and a session Pod see different volumes unless they share the
+session-storage claim. With `LIMES_LAUNCHER_STATE_PVC` set, the console mounts the claim at
+`/state/workspaces` and `/state/ephemeral` (plus its existing `/state/sessions`), and the session
+Pod's `workspace` volume is that claim with `/work` from `subPath: workspaces/<session>`
+(read-only). Without it the Pod keeps `emptyDir`, `GET /api/host` reports `files: false`, and
+uploads or a create with `sources` are refused with 400 and a clear message (on K8s without the
+claim; the legacy local launcher also reports `files: false` and refuses with 400, while the
+read-only `none` launcher keeps its 501 for create). Multi-node clusters need an RWX claim; the
+shipped single-node overlays use hostPath. The full operator story is
+[local-first](local-first.md#files-and-outputs); the decision is
+[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md).
 
 ## The control plane: three doors, one data model
 
@@ -369,7 +432,10 @@ person).
 | `log/live-command.txt` (only while a single foreground command runs) | the host | `limes watch` | no — best-effort display tail, removed when the command ends |
 | `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
 | `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
-| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped and the operator label recorded |
+| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped, the operator label, and the file actions (`attach`, `artifact_pin`, `artifact_download`) |
+| `sources.json`, `artifacts.json`, `artifacts/<id>/…` | the console's launcher (`console/launcher/files.mbt`) | the console; the agent shares `sessions/<session>` read-write, so it can rewrite them like `exec.jsonl` | the console's record of what was attached/pinned, not tamper-proof evidence; never injected into the model's context |
+| `workspaces/<session>/sources/…` | the console's launcher (`console/launcher/files.mbt`), before launch | the console read-only; the agent sees it only through the read-only seed at `/work` | the materialized seed bytes — read-only to the agent |
+| `uploads/<upload-id>/…` | the console's launcher (staged by the server's upload stream) | the console only; TTL-swept | staging only — never a source until the session is created |
 
 **One resolution for the human side.** A launched session mounts its human directory read-only
 at `/human`; a session started by hand keeps it under its own directory. The Rust CLI resolves

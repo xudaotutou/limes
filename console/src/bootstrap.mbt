@@ -1052,14 +1052,16 @@ async fn prepare_start_with(
     api_base,
     api_style,
   })
-  // Operator labelling, quotas and retention stay environment-driven: the console
-  // container is a separate process, so the safe non-secret settings are forwarded
-  // explicitly (never a provider key, token or audit path; the audit file is fixed
-  // under /state so it stays on the mounted state root).
+  // Operator labelling, quotas, retention and the file-I/O limits stay
+  // environment-driven: the console container is a separate process, so the safe
+  // non-secret settings are forwarded explicitly (never a provider key, token or audit
+  // path; the audit file is fixed under /state so it stays on the mounted state root).
   for
     name in [
       "LIMES_CONSOLE_TOKEN_USER", "LIMES_MAX_SESSIONS_PER_OWNER", "LIMES_MAX_SPEND_USD_PER_OWNER",
-      "LIMES_RETENTION_DAYS",
+      "LIMES_RETENTION_DAYS", "LIMES_MAX_UPLOAD_BYTES", "LIMES_MAX_SESSION_SOURCE_BYTES",
+      "LIMES_MAX_SOURCES", "LIMES_MAX_ARTIFACT_BYTES", "LIMES_MAX_ARTIFACTS", "LIMES_UPLOAD_TTL_SECONDS",
+      "LIMES_MAX_PREVIEW_BYTES", "LIMES_MAX_TREE_ENTRIES", "LIMES_MAX_TREE_DEPTH",
     ] {
     match non_empty(get, name) {
       Some(value) => env.push((name, value))

@@ -391,6 +391,79 @@ to the next node. A bundle carries a manifest with a sha256 per file, and `adopt
 bundle that does not match it. There is no scheduler or service discovery — several sessions
 are several processes, and that is stated plainly rather than implied.
 
+## Session files and outputs
+
+A console session can be created with uploaded files as **sources** and can keep deliverables
+as **artifacts** (P0 of [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md); the
+operator walkthrough, limits and UI views are [local-first](local-first.md#files-and-outputs)).
+The files live in the same session state root as the record:
+
+```text
+$LIMES_HOME/
+  uploads/<upload-id>/meta.json, blob              staging before create (TTL, default 1 h)
+  sessions/<id>/sources.json                       attached sources (metadata + provenance)
+  sessions/<id>/artifacts.json                     artifact metadata (immutable entries)
+  sessions/<id>/artifacts/<artifact-id>/<relpath>  snapshots of outputs/ and pinned files
+  workspaces/<session>/sources/<relpath>           materialized read-only seed
+  ephemeral/<session>/work/                        working copy (retention-pruned)
+  ephemeral/<session>/workspace.diff               host-written diff
+```
+
+- **Create with files.** Browser/API: `POST /api/uploads` (`{name, size, sha256?}`),
+  `PUT /api/uploads/{id}/content` (raw `application/octet-stream`, streamed in chunks — the one
+  upload path that bypasses the 64 KiB JSON reader), then `POST /api/sessions` with
+  `sources: [{"kind":"upload","upload_id":"…"}]` and `allow_shell: true`. The handler
+  materializes the seed and `sources.json` **before** the launcher creates any container/Pod,
+  deletes consumed staging after success and rolls the seed back on launch failure. Only
+  `kind: "upload"` is accepted in P0; `git` is P1; the P2 host bridge is not present
+  (`GET /api/host` returns `{"files": <bool>, "host_bridge": null}`).
+- **Read and keep.** `GET /api/sessions/{id}/sources` and `…/sources/{sid}/content`; the
+  bounded `GET …/workspace` tree and `GET …/workspace/file?path=…[&download=1]`; `GET …/diff`;
+  `GET …/artifacts` (snapshots `outputs/` lazily when the session is not running),
+  `POST …/artifacts` (pin any workspace file as `from: "pinned"`), `GET …/artifacts/{aid}` and
+  `…/preview`. Previews are UTF-8 text or raster images only; HTML/SVG are served as source
+  text and PDFs/Office files are download-only. All routes require the bearer token and keep
+  auth-before-404/405.
+- **Audit actions.** `console-audit.jsonl` (already the launch/message/stop trail) now also
+  records `attach` (session created with sources), `artifact_pin` (a file pinned) and
+  `artifact_download` (an artifact downloaded), each with the session id and success, like
+  stop/delete; never file bytes or tokens. Source downloads and previews are not audited in P0.
+- **Shell requirement.** File sessions require `allow_shell: true`; a tool-first session with
+  `sources` is refused with 400 naming the grant. The launcher's recorded grant is aligned:
+  `fsRead: true`, `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md)
+  update). `fsWrite` is safe because it targets the ephemeral copy, not the seed.
+- **Limits.** The console's `FileLimits` reads `LIMES_MAX_UPLOAD_BYTES` (32 MiB),
+  `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB), `LIMES_MAX_SOURCES` (200),
+  `LIMES_MAX_ARTIFACT_BYTES` (32 MiB), `LIMES_MAX_ARTIFACTS` (200),
+  `LIMES_UPLOAD_TTL_SECONDS` (3600), `LIMES_MAX_PREVIEW_BYTES` (2 MiB),
+  `LIMES_MAX_TREE_ENTRIES` (2000) and `LIMES_MAX_TREE_DEPTH` (8) from its environment;
+  `limes-console start` forwards them from the host when set, and `serve`/Kubernetes read them
+  from the console container env (the Windows/Kiri launcher does not forward them yet).
+  Workspace downloads are capped at `max(256 MiB, LIMES_MAX_UPLOAD_BYTES)`; source and
+  artifact downloads at 512 MiB; diff reads at 16 MiB.
+- **Kubernetes prerequisite.** File sources need `LIMES_LAUNCHER_STATE_PVC` set to the shared
+  session-storage claim (the single-node Kustomize component sets it and mounts the claim into
+  the console at `/state/workspaces` (subPath `workspaces`) and `/state/ephemeral` (subPath
+  `ephemeral`), alongside `/state/sessions`). The session Pod's `workspace` volume becomes a
+  `persistentVolumeClaim` for that claim with the agent's `/work` from
+  `subPath: workspaces/<session>` (read-only). Without the claim the Pod keeps `emptyDir`, the
+  console reports `files: false`, and uploads or a create with `sources` are refused with 400 and
+  a clear message (the read-only `none` launcher keeps its 501 for create);
+  multi-node clusters need an RWX storage class (the shipped single-node overlays use
+  hostPath). See [k8s/README.md](../k8s/README.md) for the manifest detail.
+- **Backup and storage growth.** `sessions/<id>/` (now including `sources.json`,
+  `artifacts.json` and `artifacts/`), `workspaces/<session>/` (including `sources/`) and the
+  seed persist and grow with sessions. **Retention prunes only `ephemeral/`** — sources and
+  artifact snapshots are not pruned, and upload staging is removed by the upload TTL sweep
+  (opportunistic, when a new upload begins) or `DELETE /api/uploads/{id}`. Back up `sessions/` and `workspaces/` together (and `uploads/`
+  only if pending staging matters); automated pruning of sources/artifacts is future work.
+- **Deletion.** `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed,
+  `sources.json`, `artifacts.json`, snapshots); `ephemeral/` goes with retention. Listing
+  `outputs/` after the session stops, or pinning a file (**Keep as output**), snapshots it before
+  retention can prune the working copy.
+- **Visibility.** The console is single-operator: anyone holding the token can read every
+  source and artifact under the console's home; there are no per-file ACLs or share links.
+
 ## Harnesses: what a run may load, and what it records
 
 A session tree runs one loop per agent, chosen by whoever delegated. The operator decides
@@ -507,13 +580,16 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_LLM_RETRIES`, `LIMES_LLM_MIN_INTERVAL_MS` | retries for 429/5xx, and a floor between calls | `3`, unset |
 | `LIMES_MAX_TOKENS`, `LIMES_TEMPERATURE`, `LIMES_RESPONSE_FORMAT` | sampling knobs forwarded to the provider | provider defaults |
 | `LIMES_EPHEMERAL`, `LIMES_EXEC_LOG`, `LIMES_HUMAN_DIR`, `LIMES_SKILLS` | copy-in workspace, the command record's path, the human's directory, the skill catalog | off, `<session>/exec.jsonl`, `<session>/human`, `/skills` |
+| `LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH` | session file-I/O limits read by the console's `FileLimits` (uploads, sources, artifacts, previews, workspace tree); not used by a bare `limes run` | `33554432`, `134217728`, `200`, `33554432`, `200`, `3600`, `2097152`, `2000`, `8` |
 | `LIMES_QUIET` | silence the stderr progress lines | unset |
 | `LIMES_MOCK`, `LIMES_MOCK_USAGE`, `LIMES_KERNEL` | scripted model and scripted usage (tests), and the kernel fixture path | unset |
 | `LIMES_DEBUG_INBOX`, `LIMES_SWEEP_DEBUG` | debug tracing of the human channel and the subreaper sweep | unset |
 
 The console's variables — `LIMES_CONSOLE_*` (the shared bearer token
 `LIMES_CONSOLE_TOKEN`, the operator label `LIMES_CONSOLE_TOKEN_USER`, listener, quotas,
-retention and audit), `LIMES_LAUNCHER*`, the console-owned provider registry/secret variables,
+retention and audit), the file-I/O `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` limits,
+`LIMES_LAUNCHER*` (including `LIMES_LAUNCHER_STATE_PVC`, the K8s shared session-storage claim
+that enables file sources), the console-owned provider registry/secret variables,
 the legacy `LIMES_PROVIDER_KEY_FILE` / `LIMES_LAUNCHER_KEY_SECRET` sources,
 `LIMES_CONSOLE_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_CONSOLE_CONFIG_DIR` and
 `LIMES_NO_BROWSER` — are documented in [the console](../console/README.md) and

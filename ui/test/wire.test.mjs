@@ -212,15 +212,143 @@ let toolsList = freshToolsList();
 let toolsStatus = 200;
 let toolsError = { error: "tools registry unavailable" };
 
+// ---------------------------------------------------------------------------------------
+// Session file I/O fake (ADR 0031). `hostFiles` drives `GET /api/host`; uploads stage through
+// `POST /api/uploads` + `PUT /api/uploads/{id}/content`; sources/workspace/diff/artifacts are
+// per-session fixtures that `reset2` restores. `uploadFailNames`/`putFailNames` fail the next
+// staging call for that file name once, so a retry sees it succeed.
+// ---------------------------------------------------------------------------------------
+const UNAVAILABLE_FILES =
+  "File sources are not available on this console; Kubernetes needs shared session storage.";
+let hostFiles = true;
+let hostStatus = 200;
+const uploads = new Map();
+let uploadSeq = 0;
+const uploadFailNames = new Set();
+const putFailNames = new Set();
+let pinSeq = 0;
+const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const fileTexts = {
+  "notes.md": "# Notes\n<script>alert('x')</script>\nhello\n",
+  "docs/spec.txt": "spec line one\nspec line two\n",
+  "outputs/report.md": "# Report\nDone <b>now</b>\n",
+  "outputs/huge.txt": "this file is too large to preview\n",
+  "outputs/archive.bin": "\u0000\u0001binary",
+  "src/app.py": "print('hi')\n",
+};
+const fileBytes = (path) =>
+  path === "outputs/chart.png" ? chartBytes : fileTexts[path] ?? "missing";
+const isImage = (path) => /\.(png|jpe?g|gif|webp)$/i.test(path);
+const defaultSources = () => ({
+  filed: [
+    {
+      id: "src_a",
+      kind: "upload",
+      title: "notes.md",
+      path: "sources/notes.md",
+      bytes: 30,
+      sha256: "a".repeat(64),
+      original_name: "notes.md",
+      created_at: 1797811200,
+    },
+    {
+      id: "src_b",
+      kind: "upload",
+      title: "docs/spec.txt",
+      path: "sources/docs/spec.txt",
+      bytes: 2048,
+      sha256: "b".repeat(64),
+      original_name: "docs/spec.txt",
+      created_at: 1797811201,
+    },
+  ],
+});
+const defaultWorkspace = () => ({
+  filed: {
+    root: "work",
+    running: false,
+    diff: true,
+    entries: [
+      { path: "outputs", kind: "dir", bytes: 0 },
+      { path: "outputs/report.md", kind: "file", bytes: 42 },
+      { path: "outputs/chart.png", kind: "file", bytes: 12 },
+      { path: "outputs/archive.bin", kind: "file", bytes: 9 },
+      { path: "outputs/huge.txt", kind: "file", bytes: 33 },
+      { path: "notes.md", kind: "file", bytes: 30 },
+      { path: "src", kind: "dir", bytes: 0 },
+      { path: "src/app.py", kind: "file", bytes: 12 },
+    ],
+    skipped: [".git", "node_modules"],
+    truncated: true,
+  },
+  probe: {
+    root: "work",
+    running: true,
+    diff: false,
+    entries: [{ path: "notes.md", kind: "file", bytes: 30 }],
+    skipped: [],
+    truncated: false,
+  },
+});
+const filedDiff =
+  "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hello\n+hello world\n";
+const defaultDiff = () => ({ filed: filedDiff });
+const defaultArtifacts = () => ({
+  filed: [
+    {
+      id: "art_report",
+      title: "report.md",
+      path: "outputs/report.md",
+      bytes: 42,
+      sha256: "c".repeat(64),
+      from: "outputs",
+      created_at: 1797811320,
+    },
+    {
+      id: "art_chart",
+      title: "chart.png",
+      path: "outputs/chart.png",
+      bytes: 12,
+      from: "outputs",
+      created_at: 1797811321,
+    },
+    {
+      id: "art_bin",
+      title: "archive.bin",
+      path: "outputs/archive.bin",
+      bytes: 9,
+      from: "outputs",
+      created_at: 1797811322,
+    },
+  ],
+});
+let sourcesBySession = defaultSources();
+let workspaceBySession = defaultWorkspace();
+let diffBySession = defaultDiff();
+let artifactsBySession = defaultArtifacts();
+
+// Downloads: the bundle creates a blob URL and clicks a temporary `<a download>`; this test
+// stubs the anchor's click and records the created/revoked object URLs.
+const downloads = [];
+const objectUrls = [];
+const revokedUrls = [];
+
 const calls = [];
 let unauthorized = false;
 
-function respond(status, body) {
+function respond(status, body, binary) {
   return {
     ok: status >= 200 && status < 300,
     status,
     async text() {
       return typeof body === "string" ? body : JSON.stringify(body);
+    },
+    async blob() {
+      if (binary !== undefined) {
+        return new Blob([binary], { type: "application/octet-stream" });
+      }
+      const text = typeof body === "string" ? body : JSON.stringify(body);
+      return new Blob([text], { type: "text/plain" });
     },
   };
 }
@@ -409,6 +537,196 @@ globalThis.fetch = async (url, init = {}) => {
       return respond(200, { tools: toolsList });
     }
     return respond(toolsStatus, toolsError);
+  }
+
+  // --- session file I/O (ADR 0031): /api/host, uploads and the per-session file views ---
+  const pathOnly = u.split("?")[0];
+  const query = new URLSearchParams(u.split("?")[1] ?? "");
+  if (pathOnly === "/api/host" && method === "GET") {
+    if (hostStatus !== 200) {
+      return respond(hostStatus, { error: "host capability unavailable" });
+    }
+    return respond(200, { files: hostFiles, host_bridge: null });
+  }
+  if (pathOnly === "/api/uploads" && method === "POST") {
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    if (uploadFailNames.has(body.name)) {
+      uploadFailNames.delete(body.name);
+      return respond(500, { error: "staging refused for " + body.name });
+    }
+    uploadSeq += 1;
+    const upload_id = "up_" + String(uploadSeq).padStart(2, "0");
+    uploads.set(upload_id, {
+      name: body.name,
+      size: body.size,
+      state: "pending",
+      bytes: 0,
+    });
+    return respond(201, {
+      upload_id,
+      name: body.name,
+      size: body.size,
+      expires_at: "2026-12-21T01:00:00Z",
+    });
+  }
+  const uploadPut = pathOnly.match(/^\/api\/uploads\/([^/]+)\/content$/);
+  if (uploadPut && method === "PUT") {
+    const id = decodeURIComponent(uploadPut[1]);
+    const entry = uploads.get(id);
+    if (!entry) {
+      return respond(404, { error: "no such upload " + id });
+    }
+    if (putFailNames.has(entry.name)) {
+      putFailNames.delete(entry.name);
+      uploads.delete(id);
+      return respond(500, { error: "content refused for " + entry.name });
+    }
+    entry.bytes =
+      init.body && typeof init.body.size === "number" ? init.body.size : 0;
+    entry.state = "complete";
+    return respond(200, { upload_id: id, name: entry.name, state: "complete" });
+  }
+  const uploadDelete = pathOnly.match(/^\/api\/uploads\/([^/]+)$/);
+  if (uploadDelete && method === "DELETE") {
+    uploads.delete(decodeURIComponent(uploadDelete[1]));
+    return respond(200, { ok: true });
+  }
+  const sessionFile = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/(sources|workspace|diff|artifacts)$/,
+  );
+  if (sessionFile) {
+    const id = decodeURIComponent(sessionFile[1]);
+    const kind = sessionFile[2];
+    if (kind === "sources" && method === "GET") {
+      return respond(200, { session: id, sources: sourcesBySession[id] ?? [] });
+    }
+    if (kind === "workspace" && method === "GET") {
+      const tree = workspaceBySession[id];
+      if (!tree) {
+        return respond(404, { error: "no workspace for session " + id });
+      }
+      return respond(200, { session: id, ...tree });
+    }
+    if (kind === "diff" && method === "GET") {
+      const diff = diffBySession[id];
+      if (diff === undefined || diff === null) {
+        return respond(404, { error: "no diff has been written yet" });
+      }
+      return respond(200, diff);
+    }
+    if (kind === "artifacts" && method === "GET") {
+      return respond(200, { session: id, artifacts: artifactsBySession[id] ?? [] });
+    }
+    if (kind === "artifacts" && method === "POST") {
+      let body = {};
+      try {
+        body = JSON.parse(init.body ?? "{}");
+      } catch {}
+      const rel = body.path ?? "";
+      if (!rel || rel.includes("..") || rel.startsWith("/")) {
+        return respond(400, { error: "invalid path" });
+      }
+      const list = artifactsBySession[id] ?? [];
+      const existing = list.find((a) => a.from === "pinned" && a.path === rel);
+      if (existing) {
+        return respond(200, { artifact: existing, created: false });
+      }
+      pinSeq += 1;
+      const artifact = {
+        id: "art_pin_" + pinSeq,
+        title: rel.split("/").pop(),
+        path: rel,
+        bytes: fileBytes(rel).length,
+        sha256: "d".repeat(64),
+        from: "pinned",
+        created_at: 1797811380,
+      };
+      list.push(artifact);
+      artifactsBySession[id] = list;
+      return respond(201, { artifact, created: true });
+    }
+  }
+  const sourceContent = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/sources\/([^/]+)\/content$/,
+  );
+  if (sourceContent && method === "GET") {
+    const sid = decodeURIComponent(sourceContent[2]);
+    if (sid === "src_a") {
+      return respond(200, { ok: true }, fileBytes("notes.md"));
+    }
+    if (sid === "src_b") {
+      return respond(200, { ok: true }, fileBytes("docs/spec.txt"));
+    }
+    return respond(404, { error: "no such source" });
+  }
+  const workspaceFile = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/workspace\/file$/,
+  );
+  if (workspaceFile && method === "GET") {
+    const id = decodeURIComponent(workspaceFile[1]);
+    const rel = query.get("path") ?? "";
+    const download =
+      query.get("download") === "1" || query.get("download") === "true";
+    if (!rel || rel.includes("..") || rel.startsWith("/")) {
+      return respond(400, { error: "invalid path" });
+    }
+    const tree = workspaceBySession[id];
+    if (
+      !tree ||
+      !tree.entries.some((entry) => entry.path === rel && entry.kind === "file")
+    ) {
+      return respond(404, { error: "no such file " + rel });
+    }
+    if (download) {
+      return respond(200, { ok: true }, fileBytes(rel));
+    }
+    if (isImage(rel)) {
+      return respond(200, { ok: true }, fileBytes(rel));
+    }
+    if (rel === "outputs/archive.bin") {
+      return respond(415, {
+        error: "preview is not available for this file type; use download",
+      });
+    }
+    if (rel === "outputs/huge.txt") {
+      return respond(413, { error: "file is too large to preview; download it" });
+    }
+    return respond(200, fileBytes(rel));
+  }
+  const artifactPreview = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/artifacts\/([^/]+)\/preview$/,
+  );
+  if (artifactPreview && method === "GET") {
+    const id = decodeURIComponent(artifactPreview[1]);
+    const aid = decodeURIComponent(artifactPreview[2]);
+    const artifact = (artifactsBySession[id] ?? []).find((a) => a.id === aid);
+    if (!artifact) {
+      return respond(404, { error: "no such artifact " + aid });
+    }
+    if (isImage(artifact.path)) {
+      return respond(200, { ok: true }, fileBytes(artifact.path));
+    }
+    if (artifact.path === "outputs/archive.bin") {
+      return respond(415, {
+        error: "preview is not available for this file type; use download",
+      });
+    }
+    return respond(200, fileBytes(artifact.path));
+  }
+  const artifactDownload = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/artifacts\/([^/]+)$/,
+  );
+  if (artifactDownload && method === "GET") {
+    const id = decodeURIComponent(artifactDownload[1]);
+    const aid = decodeURIComponent(artifactDownload[2]);
+    const artifact = (artifactsBySession[id] ?? []).find((a) => a.id === aid);
+    if (!artifact) {
+      return respond(404, { error: "no such artifact " + aid });
+    }
+    return respond(200, { ok: true }, fileBytes(artifact.path));
   }
   return respond(404, { error: "no such endpoint" });
 };
@@ -1356,6 +1674,29 @@ for (const name of ["HTMLElement", "HTMLInputElement", "Node", "Element", "Event
     globalThis[name] = dom2.window[name];
   }
 }
+// Session-file tests observe downloads and object URLs without a real browser download:
+// jsdom does not implement navigation from `<a download>`, so anchor clicks are recorded, and
+// the object-URL calls are wrapped to see what the page creates and revokes.
+dom2.window.HTMLAnchorElement.prototype.click = function () {
+  downloads.push({
+    href: this.getAttribute("href"),
+    download: this.getAttribute("download"),
+  });
+};
+const realCreateObjectURL = URL.createObjectURL.bind(URL);
+const realRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+URL.createObjectURL = (blob) => {
+  const url = realCreateObjectURL(blob);
+  objectUrls.push(url);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  revokedUrls.push(url);
+  try {
+    realRevokeObjectURL(url);
+  } catch {}
+};
+
 // Node caches a file:// module by path (a query does not create a second instance), so the
 // fresh "page load" is imported as a data: URL: same bundle, new module instance.
 const bundle = fs.readFileSync(appPath, "utf8");
@@ -1449,9 +1790,25 @@ const benchBase = () => ({
   cost_usd: 0.5,
   task: "benchmark it",
 });
-const reset2 = async (list, overrides = {}) => {
+const reset2 = async (list, overrides = {}, options = {}) => {
   sessionList = list;
   detailOverrides = overrides;
+  hostFiles = options.hostFiles === undefined ? true : options.hostFiles;
+  hostStatus = options.hostStatus === undefined ? 200 : options.hostStatus;
+  uploads.clear();
+  uploadFailNames.clear();
+  putFailNames.clear();
+  uploadSeq = 0;
+  pinSeq = 0;
+  sourcesBySession = defaultSources();
+  workspaceBySession = defaultWorkspace();
+  diffBySession = defaultDiff();
+  artifactsBySession = defaultArtifacts();
+  downloads.length = 0;
+  objectUrls.length = 0;
+  revokedUrls.length = 0;
+  toolsList = freshToolsList();
+  toolsStatus = 200;
   retainAfterDelete.clear();
   missingSessions.clear();
   failPolls = false;
@@ -1460,9 +1817,19 @@ const reset2 = async (list, overrides = {}) => {
   releaseListGet = null;
   deferNextDetail = false;
   releaseDetail = null;
-  click2(q2("#disconnect"));
+  const disconnect = q2("#disconnect");
+  if (disconnect) {
+    click2(disconnect);
+  }
   await wait();
   await connect2();
+  // A test may have left the New form open (a failed create or a removed chip); close it so
+  // the next one starts from the New button, and drop any staged chip it still held.
+  const cancelNew = q2("#cancel-new");
+  if (cancelNew) {
+    click2(cancelNew);
+    await wait(60);
+  }
 };
 
 // 17. Until the selected session's detail has loaded, none of the three actions can be
@@ -2266,6 +2633,552 @@ assert(
   calls.slice(selectMark).filter((call) => call.url === "/api/tools").length === 0,
   "select: selecting a session does not refetch /api/tools",
 );
+
+// ---------------------------------------------------------------------------------------
+// Session file I/O (ADR 0031, P0): `/api/host` gating, the New form's Attach files / Run
+// commands controls and two-step upload, and the Files view (Sources | Workspace | Outputs |
+// Diff) with previews, downloads and Keep as output. The fake's file fixtures and the
+// `reset2` options (`hostFiles`, `hostStatus`) drive the capability states; `uploads`,
+// `uploadFailNames`, `putFailNames`, `createStatus` drive the upload and create failures.
+// ---------------------------------------------------------------------------------------
+const filedBase = () => ({
+  session: "filed",
+  status: "done",
+  turns: 2,
+  cost_usd: 0.01,
+  task: "write a report",
+});
+const fileOf = (name, text) =>
+  new dom2.window.File([text], name, { type: "text/plain" });
+const fileCalls = () =>
+  calls.filter((call) =>
+    /^\/api\/(uploads|sessions\/[^/]+\/(sources|workspace|diff|artifacts))/.test(
+      String(call.url),
+    ),
+  );
+const fileCallsFrom = (mark) => calls.slice(mark).filter((call) =>
+  /^\/api\/(uploads|sessions\/[^/]+\/(sources|workspace|diff|artifacts))/.test(
+    String(call.url),
+  ),
+);
+const pickFiles = (files) => {
+  const input = q2("#new-files");
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  input.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+const setCheckbox = (element, checked) => {
+  element.checked = checked;
+  element.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+const chipNames = () =>
+  qa2("#new-files-list .staged-file").map((li) => li.getAttribute("data-file"));
+const chipStates = () =>
+  qa2("#new-files-list .staged-file").map((li) => li.getAttribute("data-state"));
+const activeTab = () => qa2(".files-tab.active").map((tab) => tab.id);
+const uploadPosts = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.url === "/api/uploads" && call.method === "POST");
+const uploadPuts = (mark = 0) =>
+  calls.slice(mark).filter(
+    (call) =>
+      call.method === "PUT" && /^\/api\/uploads\/[^/]+\/content$/.test(String(call.url)),
+  );
+const sessionPosts = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.url === "/api/sessions" && call.method === "POST");
+
+// 1. `/api/host` files:false (and a failing host probe) disables every file control and no
+//    file endpoint is called. The New form still has the Run commands checkbox, and the
+//    explanation is shown in both places.
+await reset2([probeBase(), benchBase(), filedBase()], {}, { hostFiles: false });
+click2(row2("probe"));
+await wait(120);
+assert(q2("#files-toggle") !== null, "files gating: the detail still has a Files button (disabled)");
+assert(q2("#files-toggle")?.disabled === true, "files gating: Files is disabled when /api/host says files:false");
+assert(
+  q2("#files-toggle")?.getAttribute("title") === UNAVAILABLE_FILES,
+  "files gating: the disabled Files button carries the explanation as its title",
+  q2("#files-toggle")?.getAttribute("title"),
+);
+assert(
+  q2("#files-unavailable")?.textContent === UNAVAILABLE_FILES,
+  "files gating: the detail pane explains why files are unavailable",
+  q2("#files-unavailable")?.textContent,
+);
+const noFilesMark = calls.length;
+click2(q2("#files-toggle"));
+await wait(80);
+assert(q2("#files-view") === null, "files gating: clicking the disabled Files button opens nothing");
+click2(q2("#new-session"));
+await wait(100);
+assert(q2("#new-files") === null, "files gating: the attach input is hidden when files are unavailable");
+assert(
+  q2("#new-files-unavailable")?.textContent === UNAVAILABLE_FILES,
+  "files gating: the New form shows the same one-line explanation",
+  q2("#new-files-unavailable")?.textContent,
+);
+assert(
+  q2("#new-allow-shell") !== null && q2("#new-allow-shell")?.disabled === false,
+  "files gating: Run commands still exists without file sources (shell tasks work)",
+);
+assert(q2("#new-allow-shell")?.checked === false, "files gating: Run commands is off by default");
+assert(fileCallsFrom(noFilesMark).length === 0, "files gating: no file endpoint is called while files are off", JSON.stringify(fileCallsFrom(noFilesMark).map((call) => call.url)));
+click2(q2("#cancel-new"));
+await wait(60);
+
+// A host probe that is not 200 (an older console without /api/host, or a 500) is also off.
+await reset2([probeBase(), benchBase(), filedBase()], {}, { hostStatus: 500 });
+click2(row2("probe"));
+await wait(120);
+assert(
+  q2("#files-toggle")?.disabled === true && q2("#files-unavailable")?.textContent === UNAVAILABLE_FILES,
+  "files gating: a failed /api/host leaves file features off",
+);
+
+// 2. files:true shows the attach control and enables Files.
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(row2("probe"));
+await wait(120);
+assert(
+  q2("#files-toggle")?.disabled === false && q2("#files-unavailable") === null,
+  "files gating: Files is enabled when /api/host reports files:true",
+);
+assert(q2("#files-toggle")?.textContent === "Files", "files gating: the control is labelled Files");
+click2(q2("#new-session"));
+await wait(100);
+assert(q2("#new-files") !== null && q2("#new-files-unavailable") === null, "attach: the file input is shown when files are available");
+assert(q2("#new-files")?.getAttribute("multiple") !== null, "attach: the input allows multiple files");
+assert(q2("#attach-files")?.textContent === "Attach files", "attach: the picker has an Attach files label");
+click2(q2("#cancel-new"));
+await wait(60);
+
+// 3. Attach/remove chips: Run commands auto-checks and locks while any file is attached, and
+//    returns to off/unlocked when the last chip is removed. Selecting files uploads nothing
+//    yet; the two-step upload starts on Create.
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(q2("#new-session"));
+await wait(100);
+assert(
+  q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false,
+  "attach: Run commands starts off and enabled",
+);
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Off by default"),
+  "attach: the unchecked shell toggle explains the tool-first default",
+  q2("#new-shell-hint")?.textContent,
+);
+pickFiles([fileOf("notes.md", fileTexts["notes.md"]), fileOf("docs/spec.txt", fileTexts["docs/spec.txt"])]);
+await wait(100);
+assert(chipNames().join(",") === "notes.md,docs/spec.txt", "attach: picked files become staged chips in order", chipNames().join(","));
+assert(chipStates().join(",") === "ready,ready", "attach: fresh chips are ready to upload", chipStates().join(","));
+assert(q2("#staged-file-0")?.textContent.includes("42 B"), "attach: chips show the file size", q2("#staged-file-0")?.textContent);
+assert(q2("#staged-file-1")?.textContent.includes("28 B"), "attach: chips show the size of the second file", q2("#staged-file-1")?.textContent);
+assert(
+  q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === true,
+  "attach: attaching files auto-checks and locks Run commands",
+);
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Files are read with shell commands"),
+  "attach: the locked toggle explains why files need shell",
+  q2("#new-shell-hint")?.textContent,
+);
+assert(uploadPosts().length === 0 && uploadPuts().length === 0, "attach: picking files does not upload before Create");
+click2(q2("#staged-remove-1"));
+await wait(80);
+assert(chipNames().join(",") === "notes.md", "attach: Remove drops the chosen chip", chipNames().join(","));
+assert(q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === true, "attach: removing one of two files keeps Run commands locked");
+pickFiles([fileOf("docs/spec.txt", fileTexts["docs/spec.txt"])]);
+await wait(80);
+assert(chipNames().join(",") === "notes.md,docs/spec.txt", "attach: another pick appends to the staged chips");
+click2(q2("#staged-remove-1"));
+await wait(60);
+click2(q2("#staged-remove-0"));
+await wait(80);
+assert(q2("#new-files-list") === null, "attach: removing the last chip clears the list");
+assert(
+  q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false,
+  "attach: removing all files unlocks Run commands, back to the off default",
+);
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Off by default"),
+  "attach: the unlocked toggle shows the default hint again",
+  q2("#new-shell-hint")?.textContent,
+);
+
+// 4. Create uploads sequentially, fails on the first POST, keeps the form, and retries: the
+//    file that failed is re-staged, the one that succeeded keeps its id, and the create body
+//    carries allow_shell:true plus sources.
+pickFiles([fileOf("notes.md", fileTexts["notes.md"]), fileOf("docs/spec.txt", fileTexts["docs/spec.txt"])]);
+await wait(80);
+type2(q2("#new-task"), "read the notes");
+uploadFailNames.add("notes.md");
+const uploadFailedMark = calls.length;
+click2(q2("#create-session"));
+await wait(250);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not upload notes.md") &&
+    (q2("#notice")?.textContent ?? "").includes("HTTP 500"),
+  "upload: a failed staging POST is reported with its file name and status",
+  q2("#notice")?.textContent,
+);
+assert(q2("#new-task") !== null && q2("#new-task")?.value === "read the notes", "upload: the form and task survive a failed upload");
+assert(chipStates().join(",") === "failed,ready", "upload: the failed chip is marked failed and later files stay ready", chipStates().join(","));
+assert(q2("#create-session")?.disabled === false, "upload: Create is usable again after the failure");
+assert(uploadPosts(uploadFailedMark).length === 1 && uploadPuts(uploadFailedMark).length === 0, "upload: the failure stopped before the failed file's PUT and before later files");
+assert(sessionPosts(uploadFailedMark).length === 0, "upload: no session is created after a failed upload");
+assert(q2("#new-upload-status") === null, "upload: the progress line clears after the failure");
+const retryMark = calls.length;
+click2(q2("#create-session"));
+await wait(350);
+const retryPosts = uploadPosts(retryMark);
+const retryPuts = uploadPuts(retryMark);
+assert(retryPosts.length === 2 && retryPuts.length === 2, "upload: retry re-uploads both files (one failed, one still pending)", "posts=" + retryPosts.length + " puts=" + retryPuts.length);
+assert(retryPosts[0]?.init?.headers?.Authorization === "Bearer devtoken" && retryPosts[0]?.init?.headers?.["Content-Type"] === "application/json", "upload: the staging POST carries the bearer token and JSON content type");
+assert(
+  retryPuts[0]?.init?.headers?.Authorization === "Bearer devtoken" &&
+    retryPuts[0]?.init?.headers?.["Content-Type"] === "application/octet-stream",
+  "upload: the PUT carries the bearer token and application/octet-stream",
+  JSON.stringify(retryPuts[0]?.init?.headers ?? null),
+);
+assert(retryPuts[0]?.init?.body?.name === "notes.md" && retryPuts[1]?.init?.body?.name === "docs/spec.txt", "upload: the PUT body is the browser File for each chip");
+assert(retryPosts[0]?.url === "/api/uploads" && retryPuts[0]?.url === "/api/uploads/up_01/content" && retryPuts[1]?.url === "/api/uploads/up_02/content", "upload: the two-step URLs are POST /api/uploads then PUT /api/uploads/{id}/content", retryPuts.map((call) => call.url).join(","));
+const createdCall = sessionPosts(retryMark)[0];
+const createdBody = JSON.parse(createdCall?.init?.body ?? "{}");
+assert(createdCall !== undefined, "upload: a successful upload is followed by POST /api/sessions");
+assert(createdBody.task === "read the notes", "upload: the create body carries the task", createdBody.task);
+assert(createdBody.allow_shell === true, "upload: the create body carries allow_shell:true with sources", JSON.stringify(createdBody));
+assert(!("model" in createdBody), "upload: a blank model is omitted from the create body");
+assert(
+  Array.isArray(createdBody.sources) &&
+    createdBody.sources.length === 2 &&
+    createdBody.sources[0]?.kind === "upload" &&
+    createdBody.sources[0]?.upload_id === "up_01" &&
+    createdBody.sources[1]?.kind === "upload" &&
+    createdBody.sources[1]?.upload_id === "up_02",
+  "upload: sources are the two staged upload ids in chip order",
+  JSON.stringify(createdBody.sources ?? null),
+);
+assert(q2("#new-task") === null && q2("#new-session") !== null, "upload: a 201 closes and resets the form");
+assert(q2("#new-files-list") === null, "upload: the staged chips are cleared after a successful create");
+assert(row2("fresh")?.classList.contains("selected") === true, "upload: the new session is selected after create");
+assert(q2("#notice")?.textContent === "started fresh", "upload: the start confirmation is shown", q2("#notice")?.textContent);
+
+// 5. A failed PUT drops only that staging id (the retry re-POSTs it), while a failed session
+//    create keeps every uploaded id: pressing Create again sends no new uploads.
+await reset2([probeBase(), benchBase(), filedBase()], { filed: { running: false, status: "done" } });
+click2(row2("filed"));
+await wait(120);
+click2(q2("#new-session"));
+await wait(100);
+pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
+await wait(80);
+type2(q2("#new-task"), "keep the staged file");
+createStatus = 409;
+createError = { error: "a source named notes.md already exists" };
+const conflictMark = calls.length;
+click2(q2("#create-session"));
+await wait(300);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("HTTP 409") &&
+    (q2("#notice")?.textContent ?? "").includes("a source named notes.md already exists"),
+  "create error: the console's sentence is shown verbatim with the status",
+  q2("#notice")?.textContent,
+);
+assert(q2("#new-task") !== null && q2("#new-task")?.value === "keep the staged file", "create error: the form and task are kept");
+assert(chipStates().join(",") === "uploaded", "create error: the uploaded chip keeps its state", chipStates().join(","));
+assert(uploadPosts(conflictMark).length === 1 && uploadPuts(conflictMark).length === 1, "create error: the upload completed before the create failed");
+assert(sessionPosts(conflictMark).length === 1, "create error: the create was attempted once");
+const reuseMark = calls.length;
+createStatus = 201;
+createError = { error: "unused" };
+click2(q2("#create-session"));
+await wait(300);
+assert(uploadPosts(reuseMark).length === 0 && uploadPuts(reuseMark).length === 0, "create retry: an already-uploaded chip is not uploaded again");
+assert(sessionPosts(reuseMark).length === 1, "create retry: the create is sent again");
+assert(JSON.parse(sessionPosts(reuseMark)[0]?.init?.body ?? "{}").sources?.[0]?.upload_id === "up_01", "create retry: the reused upload id is sent in sources");
+assert(q2("#new-task") === null, "create retry: the 201 finally closes the form");
+
+// Removing an uploaded chip drops its staging entry (DELETE /api/uploads/{id}).
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(q2("#new-session"));
+await wait(100);
+pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
+await wait(80);
+type2(q2("#new-task"), "remove the chip");
+createStatus = 409;
+click2(q2("#create-session"));
+await wait(300);
+assert(chipStates().join(",") === "uploaded", "remove: the chip is uploaded after the failed create");
+const deleteMark = calls.length;
+click2(q2("#staged-remove-0"));
+await wait(200);
+assert(q2("#new-files-list") === null, "remove: clicking Remove drops the uploaded chip");
+const uploadDeletes = calls.slice(deleteMark).filter((call) => call.method === "DELETE" && String(call.url).startsWith("/api/uploads/"));
+assert(
+  uploadDeletes.length === 1 && uploadDeletes[0]?.url === "/api/uploads/up_01",
+  "remove: the staged upload is deleted best-effort",
+  JSON.stringify(uploadDeletes.map((call) => call.url)),
+);
+createStatus = 201;
+
+// 6. Run commands checked without files sends allow_shell:true and no sources, with no upload.
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(q2("#new-session"));
+await wait(100);
+type2(q2("#new-task"), "shell task");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(80);
+assert(q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === false, "shell toggle: can be checked without files");
+const shellMark = calls.length;
+click2(q2("#create-session"));
+await wait(250);
+const shellBody = JSON.parse(sessionPosts(shellMark)[0]?.init?.body ?? "{}");
+assert(sessionPosts(shellMark).length === 1 && shellBody.task === "shell task", "shell toggle: the create body carries the task");
+assert(shellBody.allow_shell === true && !("sources" in shellBody), "shell toggle: allow_shell:true is sent without sources", JSON.stringify(shellBody));
+assert(uploadPosts(shellMark).length === 0 && uploadPuts(shellMark).length === 0, "shell toggle: no upload happens without files");
+assert(q2("#new-task") === null, "shell toggle: the session is created");
+
+// 7. The Files view. Default tab is Sources when the session has sources.
+await reset2([probeBase(), benchBase(), filedBase()], { filed: { running: false, status: "done", summary: "done" } });
+click2(row2("filed"));
+await wait(120);
+click2(q2("#files-toggle"));
+await wait(250);
+assert(q2("#files-view") !== null, "files view: Files opens the view");
+assert(q2("#files-session")?.textContent === "filed", "files view: the view names the selected session", q2("#files-session")?.textContent);
+assert(
+  qa2(".files-tab").map((tab) => tab.id).join(",") ===
+    "files-tab-sources,files-tab-workspace,files-tab-outputs,files-tab-diff",
+  "files view: the four tabs are Sources | Workspace | Outputs | Diff in order",
+  qa2(".files-tab").map((tab) => tab.id).join(","),
+);
+assert(activeTab().join(",") === "files-tab-sources", "files view: Sources is the default tab when sources exist", activeTab().join(","));
+assert(q2("#files-tab-sources")?.getAttribute("aria-selected") === "true" && q2("#files-tab-sources")?.getAttribute("role") === "tab", "files view: the active tab is marked with role=tab and aria-selected");
+assert(q2("#sources") !== null && qa2("#sources .source-row").length === 2, "files view: Sources lists the attached sources");
+const sourceA = q2("#sources [data-source='src_a']");
+assert(
+  (sourceA?.textContent ?? "").includes("notes.md") &&
+    (sourceA?.textContent ?? "").includes("30 B") &&
+    (sourceA?.textContent ?? "").includes("sources/notes.md"),
+  "files view: a source row shows title, size and seeded path",
+  sourceA?.textContent,
+);
+assert((q2("#sources [data-source='src_b']")?.textContent ?? "").includes("docs/spec.txt"), "files view: a nested source title is shown");
+assert(q2("#files-error") === null, "files view: a healthy load shows no error line");
+assert(q2("#files-refresh") !== null && q2("#files-close") !== null, "files view: Refresh and Close are in the header");
+
+// Source Download: bearer header, blob object URL, anchor download, token never in the URL.
+downloads.length = 0;
+objectUrls.length = 0;
+const srcDlMark = calls.length;
+click2(q2("#source-download-src_a"));
+await wait(180);
+const srcDlCall = calls.slice(srcDlMark).find((call) => call.url === "/api/sessions/filed/sources/src_a/content");
+assert(srcDlCall?.method === "GET", "download: a source download GETs the content endpoint");
+assert(srcDlCall?.init?.headers?.Authorization === "Bearer devtoken", "download: the source content request carries the bearer token");
+assert(!String(srcDlCall?.url).includes("devtoken"), "download: the token is never in the URL");
+assert(downloads.length === 1 && downloads[0]?.download === "notes.md", "download: the anchor carries the file name", JSON.stringify(downloads[0] ?? null));
+assert(String(downloads[0]?.href ?? "").startsWith("blob:") && objectUrls.includes(downloads[0]?.href), "download: the anchor points at a blob object URL, not the API", String(downloads[0]?.href ?? ""));
+
+// Workspace: the tree, indicators, skipped/truncated notices and the preview pane.
+const wsMark = calls.length;
+click2(q2("#files-tab-workspace"));
+await wait(250);
+assert(activeTab().join(",") === "files-tab-workspace", "workspace: clicking the tab activates it");
+assert(calls.slice(wsMark).some((call) => call.url === "/api/sessions/filed/workspace"), "workspace: opening the tab GETs /workspace");
+assert(qa2("#workspace-tree .tree-entry").length === 8, "workspace: the tree lists every entry", String(qa2("#workspace-tree .tree-entry").length));
+assert(q2('#workspace-tree [data-path="outputs"]')?.getAttribute("data-kind") === "dir", "workspace: directories are marked as dirs");
+assert(q2('#workspace-tree [data-path="notes.md"]')?.getAttribute("data-kind") === "file", "workspace: files are marked as files");
+assert((q2("#workspace-root")?.textContent ?? "").includes("working copy"), "workspace: the root indicator says working copy for a started session", q2("#workspace-root")?.textContent);
+assert((q2("#workspace-root")?.textContent ?? "").includes("session is not running"), "workspace: a stopped session's working copy is marked not running", q2("#workspace-root")?.textContent);
+assert(q2("#workspace-diff-state")?.textContent === "diff available", "workspace: diff availability is shown");
+assert(q2("#workspace-count")?.textContent === "8 entries", "workspace: the entry count is shown", q2("#workspace-count")?.textContent);
+assert((q2("#workspace-skipped")?.textContent ?? "").includes(".git, node_modules"), "workspace: skipped heavy dirs are named", q2("#workspace-skipped")?.textContent);
+assert((q2("#workspace-truncated")?.textContent ?? "").includes("first 8 entries"), "workspace: a truncated tree says so", q2("#workspace-truncated")?.textContent);
+assert(q2("#preview-empty") !== null && q2("#preview-download") === null, "workspace: no preview actions before a file is picked");
+
+// Text preview: escaped into a <pre>, never HTML.
+click2(q2('#workspace-tree [data-path="notes.md"]'));
+await wait(200);
+assert(q2("#preview-title")?.textContent === "notes.md", "preview: the preview names the picked file", q2("#preview-title")?.textContent);
+assert(q2("#preview-origin")?.textContent === "workspace", "preview: a workspace file is marked as workspace");
+assert(q2("#preview-text")?.textContent === fileTexts["notes.md"], "preview: the text is shown verbatim", q2("#preview-text")?.textContent);
+assert(q2("#preview-text script") === null && q2("#preview-text b") === null, "preview: markup in the file is rendered as text, not HTML");
+assert(q2("#preview-download") !== null && q2("#preview-pin") !== null, "preview: Download and Keep are shown for a workspace file");
+
+// Image preview: a blob URL in an <img>, revoked when switching to another file.
+objectUrls.length = 0;
+revokedUrls.length = 0;
+click2(q2('#workspace-tree [data-path="outputs/chart.png"]'));
+await wait(250);
+const previewImg = q2("#preview-image");
+assert(previewImg !== null, "preview: a raster image renders an <img>");
+const imageUrl = previewImg?.getAttribute("src") ?? "";
+assert(imageUrl.startsWith("blob:") && objectUrls.includes(imageUrl), "preview: the image src is a blob object URL", imageUrl);
+assert(previewImg?.getAttribute("alt") === "Preview of chart.png", "preview: the image has alt text", previewImg?.getAttribute("alt"));
+click2(q2('#workspace-tree [data-path="notes.md"]'));
+await wait(200);
+assert(q2("#preview-text") !== null, "preview: switching from an image back to text works");
+assert(revokedUrls.includes(imageUrl), "preview: the previous image blob URL is revoked on switch");
+
+// Download from the preview: ?download=1, bearer header, blob anchor.
+downloads.length = 0;
+const wsDlMark = calls.length;
+click2(q2("#preview-download"));
+await wait(180);
+const wsDlCall = calls.slice(wsDlMark).find((call) => String(call.url).startsWith("/api/sessions/filed/workspace/file?"));
+assert(wsDlCall?.url === "/api/sessions/filed/workspace/file?path=notes.md&download=1", "download: workspace download uses the path query with download=1", String(wsDlCall?.url));
+assert(wsDlCall?.init?.headers?.Authorization === "Bearer devtoken", "download: the workspace download carries the bearer token");
+assert(!String(wsDlCall?.url).includes("devtoken"), "download: the workspace URL carries no token");
+assert(downloads.length === 1 && downloads[0]?.download === "notes.md" && String(downloads[0]?.href ?? "").startsWith("blob:"), "download: the workspace file becomes a blob anchor download", JSON.stringify(downloads[0] ?? null));
+
+// 415 and 413 preview answers are download-only notices; the actions stay.
+click2(q2('#workspace-tree [data-path="outputs/archive.bin"]'));
+await wait(200);
+assert((q2("#preview-info")?.textContent ?? "").includes("Download only"), "preview 415: an unsupported type says download only", q2("#preview-info")?.textContent);
+assert(q2("#preview-download") !== null && q2("#preview-pin") !== null, "preview 415: Download and Keep are still offered");
+click2(q2('#workspace-tree [data-path="outputs/huge.txt"]'));
+await wait(200);
+assert((q2("#preview-info")?.textContent ?? "").includes("too large to preview"), "preview 413: a too-large file says to download it", q2("#preview-info")?.textContent);
+assert(q2("#preview-download") !== null, "preview 413: Download is still offered");
+
+// Keep as output: POST {path}, then the view switches to Outputs and lists the pinned artifact.
+click2(q2('#workspace-tree [data-path="notes.md"]'));
+await wait(180);
+const pinMark = calls.length;
+click2(q2("#preview-pin"));
+await wait(300);
+const pinCall = calls.slice(pinMark).find((call) => call.method === "POST" && call.url === "/api/sessions/filed/artifacts");
+assert(pinCall !== undefined, "keep: Keep sends POST /api/sessions/{id}/artifacts");
+assert(JSON.parse(pinCall?.init?.body ?? "{}").path === "notes.md", "keep: the pin body carries the workspace-relative path", pinCall?.init?.body);
+assert(activeTab().join(",") === "files-tab-outputs", "keep: a successful Keep switches to the Outputs tab", activeTab().join(","));
+assert(qa2("#artifacts .artifact-card").length === 4, "keep: the pinned file appears alongside the collected outputs", String(qa2("#artifacts .artifact-card").length));
+const pinnedCard = q2('#artifacts [data-artifact="art_pin_1"]');
+assert(pinnedCard?.getAttribute("data-from") === "pinned", "keep: the pinned card is marked as pinned");
+assert((pinnedCard?.textContent ?? "").includes("kept from workspace") && (pinnedCard?.textContent ?? "").includes("notes.md"), "keep: the pinned card shows its origin and path", pinnedCard?.textContent);
+assert((q2("#notice")?.textContent ?? "").includes("kept notes.md as art_pin_1"), "keep: the notice reports the kept artifact", q2("#notice")?.textContent);
+assert(q2("#notice")?.classList.contains("ok") === true, "keep: the confirmation uses the success colour");
+assert((q2("#outputs-note")?.textContent ?? "").includes("no longer running"), "outputs: the note explains when outputs are collected", q2("#outputs-note")?.textContent);
+
+// Outputs: cards show title/size/origin/created; Preview handles text, image and 415; Download
+// is a blob fetch of the artifact endpoint.
+const reportCard = q2('#artifacts [data-artifact="art_report"]');
+assert(
+  (reportCard?.textContent ?? "").includes("report.md") &&
+    (reportCard?.textContent ?? "").includes("42 B") &&
+    (reportCard?.textContent ?? "").includes("from outputs/") &&
+    (reportCard?.textContent ?? "").includes("2026-12-21 00:02 UTC"),
+  "outputs: a card shows title, size, origin and created time",
+  reportCard?.textContent,
+);
+click2(q2("#artifact-preview-art_report"));
+await wait(200);
+assert(q2("#preview-title")?.textContent === "report.md", "outputs preview: the preview names the artifact", q2("#preview-title")?.textContent);
+assert(q2("#preview-origin")?.textContent === "artifact", "outputs preview: the preview is marked as an artifact");
+assert(q2("#preview-text")?.textContent === fileTexts["outputs/report.md"], "outputs preview: text is shown verbatim", q2("#preview-text")?.textContent);
+assert(q2("#preview-text b") === null, "outputs preview: markup in the artifact is text, not HTML");
+assert(q2("#preview-pin") === null && q2("#preview-download") !== null, "outputs preview: Download is offered and Keep is not (already an artifact)");
+click2(q2("#artifact-preview-art_chart"));
+await wait(250);
+const artImg = q2("#preview-image");
+assert(artImg !== null && String(artImg.getAttribute("src") ?? "").startsWith("blob:"), "outputs preview: an image artifact renders a blob <img>", String(artImg?.getAttribute("src") ?? ""));
+click2(q2("#artifact-preview-art_bin"));
+await wait(200);
+assert((q2("#preview-info")?.textContent ?? "").includes("Download only"), "outputs preview 415: an unsupported artifact is download-only", q2("#preview-info")?.textContent);
+assert(q2("#preview-download") !== null, "outputs preview 415: Download stays available");
+downloads.length = 0;
+const artDlMark = calls.length;
+click2(q2("#artifact-download-art_report"));
+await wait(180);
+const artDlCall = calls.slice(artDlMark).find((call) => call.url === "/api/sessions/filed/artifacts/art_report");
+assert(artDlCall?.method === "GET" && artDlCall?.init?.headers?.Authorization === "Bearer devtoken", "download: an artifact download GETs its endpoint with the bearer token");
+assert(!String(artDlCall?.url).includes("devtoken"), "download: the artifact URL carries no token");
+assert(downloads.length === 1 && downloads[0]?.download === "report.md" && String(downloads[0]?.href ?? "").startsWith("blob:"), "download: the artifact becomes a blob anchor download", JSON.stringify(downloads[0] ?? null));
+
+// Outputs empty state (and its note) after a reload with no artifacts.
+artifactsBySession.filed = [];
+click2(q2("#files-tab-outputs"));
+await wait(250);
+assert(
+  q2("#outputs-empty")?.textContent === "No outputs yet. Ask the agent to write deliverables under outputs/.",
+  "outputs empty: the empty state carries the exact sentence",
+  q2("#outputs-empty")?.textContent,
+);
+assert(q2("#outputs-note") !== null && qa2("#artifacts .artifact-card").length === 0, "outputs empty: only the note and empty state are shown");
+artifactsBySession.filed = defaultArtifacts().filed;
+
+// Diff: text in a <pre>; a 404 is the normal "no diff yet" answer.
+click2(q2("#files-tab-diff"));
+await wait(220);
+assert(activeTab().join(",") === "files-tab-diff", "diff: the tab activates");
+assert(q2("#diff-text")?.textContent === filedDiff, "diff: the diff text is shown verbatim", q2("#diff-text")?.textContent);
+diffBySession.filed = null;
+click2(q2("#files-refresh"));
+await wait(220);
+assert(q2("#diff-empty")?.textContent === "No diff has been written yet.", "diff: a 404 shows the no-diff-yet sentence", q2("#diff-empty")?.textContent);
+assert(q2("#diff-text") === null, "diff: the empty state replaces the pre");
+diffBySession.filed = filedDiff;
+
+// Close returns to the detail pane; selecting another session also closes Files.
+click2(q2("#files-close"));
+await wait(120);
+assert(q2("#files-view") === null, "files view: Close closes the view");
+assert(q2("#delete-session") !== null && q2("#files-toggle")?.disabled === false, "files view: the detail pane and Files control are back");
+click2(q2("#files-toggle"));
+await wait(220);
+assert(q2("#files-view") !== null, "files view: Files reopens");
+click2(row2("probe"));
+await wait(150);
+assert(q2("#files-view") === null && q2("#delete-session") !== null, "files view: selecting another session closes it");
+
+// 8. A session without sources falls through to the Workspace tab; its diff is the 404 case;
+//    the seed indicator is used when the console says the root is the seed.
+click2(q2("#files-toggle"));
+await wait(300);
+assert(activeTab().join(",") === "files-tab-workspace", "default tab: empty Sources falls through to Workspace", activeTab().join(","));
+assert(q2("#sources") === null, "default tab: the empty Sources list is not left on screen");
+assert(q2('#workspace-tree [data-path="notes.md"]') !== null, "default tab: the workspace listing is loaded");
+assert((q2("#workspace-root")?.textContent ?? "").includes("working copy — session is running"), "workspace: a running session's working copy is marked running", q2("#workspace-root")?.textContent);
+assert(q2("#workspace-diff-state")?.textContent === "no diff yet", "workspace: a missing diff is shown as no diff yet");
+assert(q2("#workspace-skipped") === null && q2("#workspace-truncated") === null, "workspace: no skipped/truncated notice when there is none");
+click2(q2("#files-tab-diff"));
+await wait(220);
+assert(q2("#diff-empty")?.textContent === "No diff has been written yet.", "diff: a session without a diff shows the empty sentence");
+
+// The seed indicator when the workspace answer names the seed root.
+workspaceBySession.probe = {
+  root: "seed",
+  running: false,
+  diff: false,
+  entries: [{ path: "sources/notes.md", kind: "file", bytes: 30 }],
+  skipped: [],
+  truncated: false,
+};
+click2(q2("#files-tab-workspace"));
+await wait(220);
+assert((q2("#workspace-root")?.textContent ?? "").includes("seed copy — the session has not started yet"), "workspace: a seed root is labelled as the seed copy", q2("#workspace-root")?.textContent);
+
+// Opening Tools closes the Files view (they share the right pane).
+click2(q2("#tools-toggle"));
+await wait(200);
+assert(q2("#files-view") === null, "tools: opening Tools closes the Files view");
+assert(q2("#tools-view") !== null, "tools: the Tools view opens from the Files view");
+click2(q2("#tools-toggle"));
+await wait(100);
+
+// 9. A 401 from a Files request sends the page back to the token form; reconnecting restores
+//    the normal (closed) state.
+click2(q2("#files-toggle"));
+await wait(250);
+unauthorized = true;
+click2(q2("#files-refresh"));
+await wait(180);
+assert(q2("#token-input") !== null, "files 401: a file request with a bad token returns to the token form");
+assert(dom2.window.sessionStorage.getItem("limesToken") === null, "files 401: the stale token was removed");
+unauthorized = false;
+await connect2();
+await wait(200);
+assert(q2("#files-view") === null, "files 401: reconnecting starts with the Files view closed");
+assert(q2("#token-input") === null, "files 401: the session list is back after reconnecting");
+
 
 out("");
 if (failures === 0) {

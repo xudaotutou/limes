@@ -1,12 +1,15 @@
 # Installing Limes with Kustomize (K3s / Magpie)
 
 A one-command install of the console control plane, the shared session storage (session
-records, usage ledger and human channels) and the runtime image its launcher uses, for a
-single-node K3s cluster whose model endpoint is Magpie. It replaces editing
-`deploy/console.yaml` by hand: the overlays set the images, the model endpoint and the
-session-storage wiring, and no Secret or key is ever written into a file. The storage
-component is single-node only; a multi-node cluster must replace its three hostPath volumes
-with an RWX backend (see [Session storage](#session-storage-single-node-hostpath)).
+records, usage ledger, human channels and the file-source workspaces/working copies) and the
+runtime image its launcher uses, for a single-node K3s cluster whose model endpoint is
+Magpie. It replaces editing `deploy/console.yaml` by hand: the overlays set the images, the
+model endpoint and the session-storage wiring, and no Secret or key is ever written into a
+file. The storage component is single-node only; a multi-node cluster must replace its three
+hostPath volumes with an RWX backend (see
+[Session storage](#session-storage-single-node-hostpath)). With the component installed,
+file sources are available (`GET /api/host` reports `files: true`); the default
+`deploy/console.yaml` leaves them off (see [Files and outputs](#files-and-outputs-file-sources)).
 
 ```sh
 # after the host directories, Namespace and the two Secrets below exist:
@@ -23,7 +26,7 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 | [`deploy/kustomization.yaml`](../deploy/kustomization.yaml) | the base: `deploy/kubernetes.yaml` (minimal session Pod) and `deploy/console.yaml` (control plane), referenced, not copied. `kubectl apply -k deploy` applies both as-is; a manual `kubectl apply -f` keeps working. |
 | [`k8s/overlays/magpie-in-cluster/`](overlays/magpie-in-cluster/kustomization.yaml) | the install when Magpie is a Service in this cluster: endpoint = Service DNS. |
 | [`k8s/overlays/magpie-external/`](overlays/magpie-external/kustomization.yaml) | the install when Magpie is outside the cluster: endpoint = public HTTPS URL (a placeholder to edit), plus the egress notes. |
-| [`k8s/components/session-storage-single-node/`](components/session-storage-single-node/kustomization.yaml) | the storage component both overlays include: the three hostPath PVs/PVCs (session records, usage ledger, human channels) and the console Deployment patch that make records persist, the spend ledger reachable, and human messages cross between the console and session Pods. Single-node only. |
+| [`k8s/components/session-storage-single-node/`](components/session-storage-single-node/kustomization.yaml) | the storage component both overlays include: the three hostPath PVs/PVCs (session records, usage ledger, human channels) and the console Deployment patch that make records persist, the spend ledger reachable, human messages cross between the console and session Pods, and file sources/workspace views work (the patch mounts the session-records claim at `/state/sessions`, `/state/workspaces` and `/state/ephemeral`). Single-node only. |
 | [`deploy/console-k3s-single-node.yaml`](../deploy/console-k3s-single-node.yaml), [`deploy/console-k3s-console-patch.yaml`](../deploy/console-k3s-console-patch.yaml), [`scripts/kiri-session-storage.ps1`](../scripts/kiri-session-storage.ps1) | the equivalent validated design for the Kiri single-node channel, with the same claim names and shape; apply one path, not both. |
 
 ```sh
@@ -43,9 +46,11 @@ kustomize's component loader accepts it under the default root-only load restric
 ## Before the apply: host directories, Namespace and the two Secrets
 
 The console and the session Pods share three host directories through the storage component
-(session records, usage ledger and human channels). A hostPath volume is not chowned by
+(session records — which also hold file-source `workspaces/` and `ephemeral/` — usage ledger
+and human channels). A hostPath volume is not chowned by
 `fsGroup` the way a local-path claim is, so the directories must already exist and be
-writable by uid 1000 on the (single) node. Then create
+writable by uid 1000 on the (single) node; that one rule also lets uid 1000 write seeds,
+working copies and sessions under `session-records`. Then create
 the Namespace and the two credentials. Neither credential is part of any kustomization here
 (there is no `Secret` object and no `secretGenerator` in `deploy/` or `k8s/`, so re-applying
 can never overwrite a real token or key). Do it in this order:
@@ -97,13 +102,17 @@ not work. Both sides must mount the same ReadWriteMany storage, while the k3s de
 | PV/PVC `limes-session-records` | static `hostPath` `/var/lib/limes/session-records`, `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`; the claim is bound to the PV by `volumeName` |
 | PV/PVC `limes-usage-ledger` | static `hostPath` `/var/lib/limes/usage-ledger`, same shape, for the gateway's `usage.jsonl` |
 | PV/PVC `limes-human-channels` | static `hostPath` `/var/lib/limes/human-channels`, same shape, 1Gi, for the human message channel |
-| console Deployment patch | `LIMES_LAUNCHER_STATE_PVC=limes-session-records`, `LIMES_LAUNCHER_AUDIT_PVC=limes-usage-ledger`, `LIMES_LAUNCHER_HUMAN_PVC=limes-human-channels`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`; mounts `session-records` at `/state/sessions` with `subPath: sessions`, `usage-ledger` at `/state/audit`, and `human-channels` at `/state/human` (the claim root, no subPath) |
+| console Deployment patch | `LIMES_LAUNCHER_STATE_PVC=limes-session-records`, `LIMES_LAUNCHER_AUDIT_PVC=limes-usage-ledger`, `LIMES_LAUNCHER_HUMAN_PVC=limes-human-channels`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`; mounts `session-records` at `/state/sessions` (`subPath: sessions`), `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`), `usage-ledger` at `/state/audit`, and `human-channels` at `/state/human` (the claim root, no subPath) |
 
-Why `subPath: sessions`: a session Pod mounts the claim as its whole `/state` and writes
-`<claim>/sessions/<id>`; the console reads `$LIMES_HOME/sessions/<id>` with
-`LIMES_HOME=/state`. Mounting the claim root at `/state/sessions` would expose `sessions/`
-and `ephemeral/` as if they were sessions. The ledger has the same shape: the gateway writes
-`<claim>/usage.jsonl`, read at `/state/audit/usage.jsonl`.
+Why `subPath: sessions` (and `workspaces`/`ephemeral`): a session Pod mounts the claim as
+its whole `/state` and writes `<claim>/sessions/<id>`, `<claim>/workspaces/<id>` and
+`<claim>/ephemeral/<id>`; the console reads `$LIMES_HOME/sessions/<id>`,
+`$LIMES_HOME/workspaces/<id>` and `$LIMES_HOME/ephemeral/<id>` with `LIMES_HOME=/state`.
+Mounting the claim root at `/state/sessions` would expose `sessions/` and `ephemeral/` as if
+they were sessions. The same three subdirectories are mounted separately so the console's
+session, seed and working-copy paths are each the same directory the session Pod sees. The
+ledger has the same shape: the gateway writes `<claim>/usage.jsonl`, read at
+`/state/audit/usage.jsonl`.
 
 The human channel has the opposite shape: the console mounts the claim **root** at
 `/state/human` (no subPath) and writes `$LIMES_HOME/human/<session>/inbox.jsonl`, while each
@@ -117,19 +126,22 @@ The three claim names, host paths and shape are the same as the validated Kiri s
 design (`deploy/console-k3s-single-node.yaml`, `deploy/console-k3s-console-patch.yaml`, and
 `scripts/kiri-session-storage.ps1`; see [the Kiri channel](../docs/kiri-console-deploy.md)).
 Both install paths can share the claims; apply one path, not both. To opt out, remove the
-`components:` entry from the overlay: session Pods return to `emptyDir` and messages are
-unavailable.
+`components:` entry from the overlay: session Pods return to `emptyDir`, messages are
+unavailable, and file sources are off (`GET /api/host` reports `files: false`).
 
 **Single-node only.** `hostPath` pins all three directories to one node. On a multi-node
 cluster a session Pod scheduled on another node sees a different, empty directory and the
-console loses the record again. Do not use this component there. Replace the three PVs/PVCs
+console loses the record again (and, for file sessions, the seed and work copy). Do not use
+this component there. Replace the three PVs/PVCs
 with a ReadWriteMany backend (NFS, CephFS, Longhorn RWX, EFS/azurefile, or a cloud RWX
 `StorageClass`): copy `session-storage.yaml` and swap in the backend's PV/PVC definitions
 with the same names `limes-session-records`, `limes-usage-ledger` and
 `limes-human-channels` (or use PVCs with your RWX `StorageClass` and no static hostPath PV),
 keep `console-patch.yaml` unchanged, and point the overlay's `components:` entry at your
-copy. The launcher variables, mount paths, `subPath: sessions` and the human channel's
-claim-root/`subPath: <session>` shape stay the same.
+copy. The launcher variables, mount paths, `subPath: sessions`, `subPath: workspaces`,
+`subPath: ephemeral` and the human channel's claim-root/`subPath: <session>` shape stay the
+same. File sources require that RWX claim: the session Pod's `/work` is
+`workspaces/<session>` on the same claim the console writes.
 
 **Host directories.** A hostPath is mounted exactly as the node has it — `fsGroup` is ignored
 — and both writers run as uid 1000. Create the directories `1000:1000` mode `0777` first (the
@@ -144,6 +156,45 @@ every session record and human message under `/var/lib/limes/`, and nothing back
 directories up. That is acceptable for a local development cluster, not for a shared one. A
 `hostPath` PV is not a backup either: copy or snapshot the three directories if the records
 matter.
+
+### Files and outputs (file sources)
+
+The overlays include the storage component, so a session can be created with attached files
+(file sources), and the console can show its sources, workspace, diff and artifacts. Three
+things line up to make that work:
+
+- `LIMES_LAUNCHER_STATE_PVC=limes-session-records` tells the launcher that each session
+  Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only) and its `/state` is
+  the whole claim (`k8s_manifest.mbt`). Without the variable the Pod gets `emptyDir` and a
+  plain `/work`, and file sources are refused.
+- The console patch mounts the same claim at `/state/workspaces` (`subPath: workspaces`) and
+  `/state/ephemeral` (`subPath: ephemeral`), alongside `/state/sessions` (`subPath:
+  sessions`). The console materializes the seed at
+  `<home>/workspaces/<session>/sources/<relpath>` before launch; the host copies that seed
+  to `<home>/ephemeral/<session>/work`, where the agent writes and the host records
+  `workspace.diff`; artifact snapshots are copied under
+  `<home>/sessions/<session>/artifacts/`.
+- The `limes-session-records` host directory is writable by uid 1000 (the rule above), so the
+  console can write `sessions/`, `workspaces/` and `ephemeral/` and the session Pod can
+  write its `/state` and `/work`. `workspaces/` and `ephemeral/` are subdirectories of the
+  same host directory; no extra host directory is needed for file sources.
+
+With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
+offers attaching files and the session Files view. A file session must be created with
+`allow_shell: true` (sources are read with shell commands; a tool-first session with sources
+is refused with 400 before any Pod is created). Sources are fixed at creation and are not
+injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
+belong under `<workdir>/outputs/`. Sources and artifact snapshots are not pruned by
+retention: budget the `session-records` claim (10Gi in the component) and include it in
+backups; Kubernetes does not back up the three host directories.
+
+The default `deploy/console.yaml` (without this component or the Kiri patch) has no
+`LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
+`GET /api/host` reports `files: false`, the UI hides the attach/Files controls, and a request
+with `sources` is refused before any session starts. Sessions without files work exactly as
+before. On a multi-node cluster, replace the hostPath PVs with an RWX backend as described
+above and keep the same claim names and mount/subPath shape: file sources need every session
+Pod to see the console's seed and work copy, which RWO or node-local storage cannot do.
 
 ## In-cluster Magpie vs outside
 
@@ -192,9 +243,11 @@ component for a multi-node RWX swap):
   patch, as above.
 - **Session storage.** Both overlays include
   `../../components/session-storage-single-node`. Remove that `components:` entry to return
-  session Pods to `emptyDir` and disable messages; on a multi-node cluster replace the
+  session Pods to `emptyDir` and disable messages and file sources (`GET /api/host` then
+  reports `files: false`); on a multi-node cluster replace the
   component's PV/PVC definitions with an RWX backend as described in
-  [Session storage](#session-storage-single-node-hostpath). The namespace move below also
+  [Session storage](#session-storage-single-node-hostpath) (file sources need that claim).
+  The namespace move below also
   moves the three storage PVCs, because kustomize's namespace transformer rewrites namespaced
   objects (the PVs are cluster-scoped and keep their names).
 - **Namespace.** The base installs into `limes`. Kustomize can move namespaced objects but
@@ -234,9 +287,12 @@ console audit log and disposable workspace copies), the three storage objects
 `storageClassName: ""`, reclaim `Retain`; the PVs are cluster-scoped and the claims are bound
 by `volumeName`), and `Deployment/limes-console` (one replica, `ClusterIP` `Service` on port
 18991). The console Deployment gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC`,
-`LIMES_LAUNCHER_HUMAN_PVC` and `LIMES_AUDIT_FILE`, and mounts the three claims inside `/state`
-as described in [Session storage](#session-storage-single-node-hostpath). That storage is
-single-node only.
+`LIMES_LAUNCHER_HUMAN_PVC` and `LIMES_AUDIT_FILE`, and mounts `session-records` at
+`/state/sessions`, `/state/workspaces` and `/state/ephemeral`, `usage-ledger` at
+`/state/audit` and `human-channels` at `/state/human`, as described in
+[Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
+the `session-records` claim also holds the file-source `workspaces/` and `ephemeral/`
+directories, so file sources are enabled by the same install.
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -266,7 +322,8 @@ kubectl --context <context> logs -f limes-session -c agent
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
 the console patch is re-merged, the PVCs (and therefore `launches.jsonl` in
-`limes-console-state`, plus the shared session records, usage ledger and human channels) are
+`limes-console-state`, plus the shared session records, file-source workspaces/working
+copies, usage ledger and human channels) are
 kept, the PVs and their host directories are untouched, and the Secrets are untouched because
 no kustomization defines them. Session Pods already launched keep running.
 
@@ -278,7 +335,8 @@ deletes the Namespace (so every session Pod in it is gone) together with the con
 Deployment, Service and RBAC, all four PVCs, and the three cluster-scoped
 `PersistentVolume` objects; the PVs can stay pending until their claims are released. The
 PVs use reclaim policy `Retain`, and Kubernetes never deletes a `hostPath` directory:
-**the session records, usage ledger and human channels under
+**the session records (including file-source `workspaces/` and `ephemeral/`), usage ledger
+and human channels under
 `/var/lib/limes/session-records`, `/var/lib/limes/usage-ledger` and
 `/var/lib/limes/human-channels` survive on the node**, so a later apply recreates the same
 PV/PVC names and picks up the existing data. The console's own `launches.jsonl`, console

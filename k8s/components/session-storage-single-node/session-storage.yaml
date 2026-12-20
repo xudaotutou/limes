@@ -8,7 +8,9 @@
 # single-node only, the host directories must exist owned by uid 1000 before the first
 # mount, and both overlays include this component by default.
 ---
-# The session record: the directory the console lists and the session Pod writes.
+# The session record: the directory the console lists and the session Pod writes. It also
+# holds the file-source seeds (workspaces/<session>/sources/) and working copies
+# (ephemeral/<session>/), which is why the console mounts those subdirectories as well.
 apiVersion: v1
 kind: PersistentVolume
 metadata:

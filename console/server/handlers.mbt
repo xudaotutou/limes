@@ -88,10 +88,31 @@ fn optional_bool_field(
 }
 
 ///|
+/// One entry of the optional `sources` array of `POST /api/sessions`. P0 accepts only
+/// `kind: "upload"`; the shape is parsed before replay/validation so a malformed request
+/// is still a 400, while the unknown-kind refusal waits for the request to be a real
+/// create.
+priv struct CreateSource {
+  upload_id : String?
+}
+
+///|
+/// The parsed `POST /api/sessions` body (existing fields plus the P0 `sources`).
+priv struct CreatePayload {
+  task : String
+  session : String?
+  model : String?
+  allow_shell : Bool
+  allow_forge : Bool
+  request_id : String?
+  sources : Array[CreateSource]
+}
+
+///|
 fn extract_create_payload(
   json : @json.Json,
   prefix : String,
-) -> Result[(String, String?, String?, Bool, Bool, String?), ApiError] {
+) -> Result[CreatePayload, ApiError] {
   match json {
     @json.Json::Object(fields) => {
       let task = match fields.get("task") {
@@ -132,7 +153,92 @@ fn extract_create_payload(
         Ok(value) => value
         Err(error) => return Err(error)
       }
-      Ok((task, session, model, allow_shell, allow_forge, request_id))
+      let sources : Array[CreateSource] = match fields.get("sources") {
+        None | Some(@json.Json::Null) => []
+        Some(@json.Json::Array(items)) => {
+          let out : Array[CreateSource] = []
+          let mut index = 0
+          for item in items {
+            let at = "sources[" + index.to_string() + "]"
+            match item {
+              @json.Json::Object(entry) => {
+                let kind = match entry.get("kind") {
+                  Some(@json.Json::String(value)) => value
+                  Some(_) =>
+                    return Err(
+                      api_reject(
+                        prefix,
+                        "Failed to deserialize the JSON body into the target type: " +
+                        at +
+                        ".kind: invalid type, expected a string",
+                      ),
+                    )
+                  None =>
+                    return Err(
+                      api_reject(
+                        prefix,
+                        "Failed to deserialize the JSON body into the target type: " +
+                        at +
+                        ": missing field `kind`",
+                      ),
+                    )
+                }
+                if kind != "upload" {
+                  // P0 accepts uploaded files only; a repository source is P1.
+                  return Err(
+                    api_error(
+                      400,
+                      "sources kind " +
+                      rust_quote(kind) +
+                      " is not supported yet; P1 adds repositories",
+                    ),
+                  )
+                }
+                let upload_id = match entry.get("upload_id") {
+                  None | Some(@json.Json::Null) => None
+                  Some(@json.Json::String(value)) => Some(value)
+                  Some(_) =>
+                    return Err(
+                      api_reject(
+                        prefix,
+                        "Failed to deserialize the JSON body into the target type: " +
+                        at +
+                        ".upload_id: invalid type, expected a string",
+                      ),
+                    )
+                }
+                out.push(CreateSource::{ upload_id, })
+              }
+              _ =>
+                return Err(
+                  api_reject(
+                    prefix,
+                    "Failed to deserialize the JSON body into the target type: " +
+                    at +
+                    ": invalid type, expected an object",
+                  ),
+                )
+            }
+            index += 1
+          }
+          out
+        }
+        Some(_) =>
+          return Err(
+            api_reject(
+              prefix, "Failed to deserialize the JSON body into the target type: sources: invalid type, expected a sequence",
+            ),
+          )
+      }
+      Ok({
+        task,
+        session,
+        model,
+        allow_shell,
+        allow_forge,
+        request_id,
+        sources,
+      })
     }
     _ =>
       Err(
@@ -142,6 +248,147 @@ fn extract_create_payload(
       )
   }
 }
+
+///|
+/// The error prefix for `sources` validation (same `body must be ... (reason)` shape as
+/// the other create fields).
+const SOURCES_PREFIX : String = "body \"sources\" must be an array of {\"kind\":\"upload\",\"upload_id\":\"...\"} objects"
+
+///|
+/// Validate the `sources` array of a create request *before* anything is written: every
+/// upload exists, is complete and unexpired; names normalize and do not collide; count
+/// and total bytes fit the limits; then the launcher's own validator confirms the same
+/// rules. Returns the requests to materialize. Nothing is staged or removed here.
+async fn prepare_source_requests(
+  state : ServerState,
+  sources : Array[CreateSource],
+) -> Result[Array[@launcher.SourceRequest], ApiError] {
+  let home = state.config.home
+  let limits = match file_limits() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let requests : Array[@launcher.SourceRequest] = []
+  let names : Map[String, Bool] = Map([])
+  let mut total : Int64 = 0
+  let mut index = 0
+  for source in sources {
+    let at = "sources[" + index.to_string() + "]"
+    let upload_id = match source.upload_id {
+      Some(value) =>
+        if is_blank(value) {
+          return Err(
+            api_reject(SOURCES_PREFIX, at + ": upload_id must not be blank"),
+          )
+        } else {
+          value
+        }
+      None =>
+        return Err(
+          api_reject(
+            SOURCES_PREFIX,
+            at + ": upload_id is required for kind \"upload\"",
+          ),
+        )
+    }
+    match check_upload_id(upload_id) {
+      Ok(_) => ()
+      Err(error) =>
+        return Err(api_reject(SOURCES_PREFIX, at + ": " + error.message))
+    }
+    let info = match @launcher.upload_get(home, upload_id) {
+      Ok(Some(info)) => info
+      Ok(None) =>
+        return Err(
+          api_error(400, at + ": no upload with id " + rust_quote(upload_id)),
+        )
+      Err(error) =>
+        return Err(
+          api_error(
+            500,
+            "could not read upload " + rust_quote(upload_id) + ": " + error,
+          ),
+        )
+    }
+    if info.state != "complete" {
+      return Err(
+        api_error(
+          400,
+          at +
+          ": upload " +
+          rust_quote(upload_id) +
+          " is still pending; finish PUT /api/uploads/" +
+          upload_id +
+          "/content before creating the session",
+        ),
+      )
+    }
+    if info.expires_at <= @launcher.now_seconds() {
+      return Err(
+        api_error(
+          400,
+          at +
+          ": upload " +
+          rust_quote(upload_id) +
+          " has expired; upload the file again",
+        ),
+      )
+    }
+    let name = match @launcher.normalize_relative_path(info.name) {
+      Ok(value) => value
+      Err(error) => return Err(api_reject(SOURCES_PREFIX, at + ": " + error))
+    }
+    match names.get(name) {
+      Some(_) =>
+        return Err(
+          api_error(
+            409,
+            "duplicate source path " +
+            rust_quote("sources/" + name) +
+            ": two attached files normalize to the same target",
+          ),
+        )
+      None => ()
+    }
+    names[name] = true
+    total += info.bytes
+    requests.push(@launcher.SourceRequest::{ upload_id, name, })
+    index += 1
+  }
+  if requests.length() > limits.max_sources {
+    return Err(
+      api_error(
+        409,
+        "a session can attach at most " +
+        limits.max_sources.to_string() +
+        " files (LIMES_MAX_SOURCES), got " +
+        requests.length().to_string(),
+      ),
+    )
+  }
+  if total > limits.max_session_source_bytes {
+    return Err(
+      api_error(
+        413,
+        "the attached files total " +
+        total.to_string() +
+        " bytes; the limit is " +
+        limits.max_session_source_bytes.to_string() +
+        " bytes (LIMES_MAX_SESSION_SOURCE_BYTES)",
+      ),
+    )
+  }
+  match @launcher.validate_sources(home, requests, limits) {
+    Ok(_) => ()
+    Err(error) => return Err(map_source_validation_error(error))
+  }
+  Ok(requests)
+}
+
+///|
+/// Only a session created with `allow_shell: true` can read its attached files: the five
+/// guest imports expose the workspace only through shell commands.
+const SOURCES_NEED_SHELL : String = "files are read through shell commands; create the session with \"allow_shell\": true (the console's \"Run commands\" toggle) or remove the files"
 
 ///|
 /// `GET /api/sessions` — every session plus launch-only records, newest first.
@@ -388,11 +635,17 @@ async fn handle_create(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let (task, session, model, allow_shell, allow_forge, request_id) = match
-    extract_create_payload(raw, prefix) {
+  let payload = match extract_create_payload(raw, prefix) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
+  let task = payload.task
+  let session = payload.session
+  let model = payload.model
+  let allow_shell = payload.allow_shell
+  let allow_forge = payload.allow_forge
+  let request_id = payload.request_id
+  let sources = payload.sources
   // A repeat of an intake request that this console already accepted is answered from
   // its launch record before quota, validation or any start: the session exists, so
   // nothing is started, recorded or charged again.
@@ -455,9 +708,75 @@ async fn handle_create(
       }
     None => ()
   }
+  // A file session needs the shared state root to put the seed at the session reads it,
+  // and shell access to read it at all. Both are refused before any upload is consumed,
+  // the seed is materialized or a container starts; the uploads stay staged for a retry.
+  if sources.length() > 0 {
+    if !files_available(state.config) {
+      return Err(api_error(400, files_unavailable_message(state.config)))
+    }
+    if !allow_shell {
+      return Err(api_error(400, SOURCES_NEED_SHELL))
+    }
+  }
+  let requests : Array[@launcher.SourceRequest] = if sources.length() > 0 {
+    match prepare_source_requests(state, sources) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+  } else {
+    []
+  }
+  // A session with sources resolves its id before materializing: the seed is written under
+  // workspaces/<session>/sources before the launcher starts anything, and the session that
+  // starts must be the one the seed was written for. Without sources the launcher keeps
+  // generating an omitted id as before.
+  let resolved_session : String? = if requests.length() > 0 {
+    Some(
+      match session {
+        Some(id) => id
+        None => @launcher.generate_session_id()
+      },
+    )
+  } else {
+    session
+  }
+  let home = state.config.home
+  let mut created_workspace = false
+  if requests.length() > 0 {
+    let session_id = match resolved_session {
+      Some(id) => id
+      None => ""
+    }
+    let workspace_dir = @core.join_path(
+      @core.join_path(home, "workspaces"),
+      session_id,
+    )
+    created_workspace = !path_is_directory(workspace_dir)
+    let limits = match file_limits() {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    match @launcher.materialize_sources(home, session_id, requests, limits) {
+      Ok(_) => ()
+      Err(error) => {
+        let _ = @launcher.rollback_materialized_sources(
+          home, session_id, created_workspace,
+        )
+        @core.record(
+          home,
+          identity.user,
+          @core.ACTION_ATTACH,
+          session_id,
+          false,
+        )
+        return Err(map_materialize_error(error))
+      }
+    }
+  }
   let spec = @launcher.SessionSpec::{
     task,
-    session,
+    session: resolved_session,
     workspace: None,
     model,
     max_cost_usd: None,
@@ -467,6 +786,9 @@ async fn handle_create(
       let grants = @launcher.SessionGrants::new()
       grants.shell = allow_shell
       grants.forge = allow_forge
+      // The guest reaches the workspace only through shell; a shell grant therefore makes
+      // the capability document honest (fsWrite = allow_shell) without changing access.
+      grants.fs_write = allow_shell
       grants
     },
     request_id,
@@ -478,25 +800,63 @@ async fn handle_create(
   match state.launcher.start(spec) {
     Ok(handle) => {
       @core.record(
-        state.config.home,
+        home,
         identity.user,
         @core.ACTION_LAUNCH,
         handle.session,
         true,
       )
+      if requests.length() > 0 {
+        // The seed and sources.json are in place and the session started: the staging
+        // copies are no longer needed. A cleanup failure is only a warning (the TTL sweep
+        // removes them later); it does not undo a started session.
+        let upload_ids : Array[String] = []
+        for request in requests {
+          upload_ids.push(request.upload_id)
+        }
+        match @launcher.cleanup_uploads(home, upload_ids) {
+          Ok(_) => ()
+          Err(error) =>
+            eprintln(
+              "limes-console: warning: could not remove the consumed upload staging for session " +
+              rust_quote(handle.session) +
+              ": " +
+              error,
+            )
+        }
+        @core.record(
+          home,
+          identity.user,
+          @core.ACTION_ATTACH,
+          handle.session,
+          true,
+        )
+      }
       Ok(reply(201, session_handle_json(handle)))
     }
     Err(error) => {
+      if requests.length() > 0 {
+        let session_id = match resolved_session {
+          Some(id) => id
+          None => ""
+        }
+        // Keep the staging uploads for a retry, but remove the seed materialized for the
+        // session that never started.
+        let _ = @launcher.rollback_materialized_sources(
+          home, session_id, created_workspace,
+        )
+        @core.record(
+          home,
+          identity.user,
+          @core.ACTION_ATTACH,
+          session_id,
+          false,
+        )
+      }
       // A failed start wrote no session record; a caller-supplied id still identifies it.
       match requested {
         Some(id) =>
-          @core.record(
-            state.config.home,
-            identity.user,
-            @core.ACTION_LAUNCH,
-            id,
-            false,
-          )
+          @core.record(home, identity.user, @core.ACTION_LAUNCH, id, false)
         None => ()
       }
       Err(api_error(500, "could not start the session: " + error))
@@ -909,7 +1269,7 @@ async fn handle_messages(
 ///
 /// Three paths: a Kubernetes Pod answers 501 (its PID namespace is unreachable); the
 /// socket launcher signals the agent container through the Engine API
-/// (`kill?signal=SIGUSR1`, where `limes` is PID 1); the legacy host-CLI local backend
+/// (`kill?signal=SIGUSR1`, at `limes` is PID 1); the legacy host-CLI local backend
 /// signals the host named by `<session>/host.pid` (and CLI-started sessions keep that
 /// path). The action is recorded in the console audit either way.
 async fn handle_stop(

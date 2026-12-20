@@ -21,6 +21,16 @@ pub async fn append_human(String, String) -> Result[Unit, String]
 
 pub async fn append_launch(String, LaunchRecord) -> Result[Unit, String]
 
+pub async fn artifact_bytes(String, String, String) -> Result[Bytes, String]
+
+pub let artifact_id_prefix : String
+
+pub async fn artifact_info(String, String, String) -> Result[Artifact?, String]
+
+pub async fn artifact_path(String, String, String) -> Result[String?, String]
+
+pub async fn artifact_preview(String, String, String, FileLimits) -> Result[WorkspaceFile, String]
+
 pub fn ascii_lower(String) -> String
 
 pub fn audit_dir_allowed(String, String, String) -> Bool
@@ -39,7 +49,11 @@ pub fn bind_mount(String, String, Bool, Bool) -> String
 
 pub fn bytes_len(String) -> Int32
 
+pub async fn cleanup_uploads(String, Array[String]) -> Result[Unit, String]
+
 pub async fn command_available(String) -> Bool
+
+pub let conflict_prefix : String
 
 pub fn constant_time_eq(String, String) -> Bool
 
@@ -67,6 +81,22 @@ pub let default_launcher_cmd : String
 
 pub let default_launcher_image : String
 
+pub let default_max_artifact_bytes : Int64
+
+pub let default_max_artifacts : Int32
+
+pub let default_max_preview_bytes : Int64
+
+pub let default_max_session_source_bytes : Int64
+
+pub let default_max_sources : Int32
+
+pub let default_max_tree_depth : Int32
+
+pub let default_max_tree_entries : Int32
+
+pub let default_max_upload_bytes : Int64
+
 pub let default_memory_limit : String
 
 pub let default_memory_request : String
@@ -74,6 +104,8 @@ pub let default_memory_request : String
 pub let default_pull_policy : String
 
 pub let default_socket_path : String
+
+pub let default_upload_ttl_seconds : Int64
 
 pub let default_user : String
 
@@ -87,6 +119,8 @@ pub let diagnostic_message_limit : Int32
 
 pub fn diagnostics_from_pod(@json.Json) -> SessionDiagnostics?
 
+pub let download_content_type : String
+
 pub async fn ensure_human_dir(String, String) -> Result[String, String]
 
 pub fn env_pair(String, String) -> @json.Json
@@ -98,6 +132,26 @@ pub fn event_matches_pod(@json.Json, String) -> Bool
 pub fn expected_pod_name(SessionHandle) -> Result[String, String]
 
 pub fn failure_message(String, String, CommandOutput) -> String
+
+pub let files_artifacts_dir : String
+
+pub let files_artifacts_meta : String
+
+pub let files_diff_file : String
+
+pub let files_ephemeral_dir : String
+
+pub let files_sessions_dir : String
+
+pub let files_sources_dir : String
+
+pub let files_sources_meta : String
+
+pub let files_uploads_dir : String
+
+pub let files_work_dir : String
+
+pub let files_workspaces_dir : String
 
 pub fn filtered_env() -> Map[String, String]
 
@@ -141,15 +195,37 @@ pub fn inspect_arguments(String) -> Array[String]
 
 pub fn inspect_exit_code_arguments(String) -> Array[String]
 
+pub let invalid_path_prefix : String
+
 pub fn is_absolute_path(String, String) -> Bool
+
+pub fn is_conflict_error(String) -> Bool
 
 pub fn is_control_char(Char) -> Bool
 
+pub fn is_invalid_path_error(String) -> Bool
+
 pub fn is_not_found(String) -> Bool
+
+pub fn is_not_found_error(String) -> Bool
+
+pub fn is_preview_too_large(String) -> Bool
+
+pub fn is_preview_unsupported(String) -> Bool
 
 pub fn is_root_path(String, String) -> Bool
 
+pub fn is_too_large_error(String) -> Bool
+
+pub fn is_valid_artifact_id(String) -> Bool
+
+pub fn is_valid_prefixed_id(String, String) -> Bool
+
 pub fn is_valid_session_id(String) -> Bool
+
+pub fn is_valid_source_id(String) -> Bool
+
+pub fn is_valid_upload_id(String) -> Bool
 
 pub fn join_path(String, String) -> String
 
@@ -245,6 +321,8 @@ pub let launches_file : String
 
 pub let ledger_owner_var : String
 
+pub async fn list_artifacts(String, String) -> Result[Array[Artifact], String]
+
 pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
 
 pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String, String, AuditMount, Bool) -> Array[String]
@@ -257,7 +335,37 @@ pub let managed_by : String
 
 pub let managed_by_label : String
 
+pub async fn materialize_sources(String, String, Array[SourceRequest], FileLimits) -> Result[Array[Source], String]
+
+pub let max_artifact_bytes_var : String
+
+pub let max_artifacts_var : String
+
+pub let max_blob_download_bytes : Int64
+
+pub let max_diff_bytes : Int64
+
+pub let max_preview_bytes_var : String
+
+pub let max_relative_path_bytes : Int32
+
+pub let max_relative_path_depth : Int32
+
+pub let max_relative_segment_bytes : Int32
+
 pub let max_session_id_len : Int32
+
+pub let max_session_source_bytes_var : String
+
+pub let max_sources_var : String
+
+pub let max_tree_depth_var : String
+
+pub let max_tree_entries_var : String
+
+pub let max_upload_bytes_var : String
+
+pub let max_workspace_download_bytes : Int64
 
 pub let mcp_internal_token_var : String
 
@@ -266,6 +374,10 @@ pub fn model_endpoint_from_settings(LauncherSettings) -> ModelEndpoint
 pub fn no_launcher_message() -> String
 
 pub let noop_refusal : String
+
+pub fn normalize_relative_path(String) -> Result[String, String]
+
+pub let not_found_prefix : String
 
 pub fn now_seconds() -> Int64
 
@@ -285,6 +397,8 @@ pub fn path_is_same_or_ancestor(String, String, String) -> Bool
 
 pub fn path_parent(String, String) -> String?
 
+pub async fn pin_artifact(String, String, String, String?, FileLimits) -> Result[(Artifact, Bool), String]
+
 pub fn pod_event_time(@json.Json) -> String?
 
 pub fn pod_manifest(LauncherSettings, String, SessionSpec, GatewayKeySource) -> Result[@json.Json, String]
@@ -294,6 +408,10 @@ pub fn pod_name(String) -> Result[String, String]
 pub let pod_prefix : String
 
 pub fn podman_env_arguments(Array[Env]) -> Array[String]
+
+pub let preview_too_large_prefix : String
+
+pub let preview_unsupported_prefix : String
 
 pub async fn probe(LauncherSettings, timeout_ms? : Int32) -> ProbeResult
 
@@ -311,15 +429,25 @@ pub fn program_for_command(String, String) -> Result[(String, Array[String]), St
 
 pub let provider_key_file_var : String
 
+pub async fn prune_uploads(String, Int64, FileLimits) -> Result[Unit, String]
+
 pub fn public_endpoint_base(String) -> String
 
 pub async fn pull_runtime_image(RuntimeProfile, String, String, timeout_ms? : Int32) -> Result[Unit, String]
+
+pub fn random_id(String) -> String
+
+pub async fn read_diff(String, String) -> Result[String?, String]
 
 pub async fn read_launch(String, String) -> Result[LaunchRecord?, String]
 
 pub async fn read_launches(String) -> Result[Map[String, LaunchRecord], String]
 
 pub async fn read_owner_file(String) -> String?
+
+pub async fn read_source_file(String, String, String) -> Result[SourceFile, String]
+
+pub async fn read_workspace_file(String, String, String, FileLimits, Bool) -> Result[WorkspaceFile, String]
 
 pub async fn record_stop(String, LaunchRecord) -> Result[Unit, String]
 
@@ -332,6 +460,8 @@ pub fn resolve_local_audit_path(String, String?, String) -> Result[String, Strin
 pub fn resolve_local_profile(String) -> RuntimeProfile
 
 pub fn resolve_selinux(RuntimeProfile, SelinuxMode, String, Bool) -> Bool
+
+pub async fn rollback_materialized_sources(String, String, Bool) -> Result[Unit, String]
 
 pub async fn run_checked(String, Array[String], Map[String, String], String?, Int32?) -> Result[Unit, String]
 
@@ -347,7 +477,19 @@ pub let session_label : String
 
 pub fn session_label_value(String) -> Result[String, String]
 
+pub async fn session_running(String, String) -> Bool
+
+pub async fn session_sources(String, String) -> Result[Array[Source], String]
+
+pub fn sha256_hex(Bytes) -> String
+
+pub async fn snapshot_outputs(String, String, FileLimits) -> Result[Array[Artifact], String]
+
 pub fn socket_percent_encode(String) -> String
+
+pub let source_id_prefix : String
+
+pub async fn source_path(String, String, String) -> Result[String?, String]
 
 pub let state_root_in_container : String
 
@@ -361,7 +503,25 @@ pub fn tail(String, Int32) -> String
 
 pub fn terminated_exit_code(@json.Json, String) -> Int32?
 
+pub let text_preview_content_type : String
+
+pub let too_large_prefix : String
+
 pub fn truncate_text(String, Int32) -> String
+
+pub async fn upload_append(String, String, Bytes, FileLimits) -> Result[Int64, String]
+
+pub async fn upload_begin(String, String, Int64, String?, FileLimits) -> Result[UploadTicket, String]
+
+pub async fn upload_delete(String, String) -> Result[Unit, String]
+
+pub async fn upload_finish(String, String, FileLimits) -> Result[UploadInfo, String]
+
+pub async fn upload_get(String, String) -> Result[UploadInfo?, String]
+
+pub let upload_id_prefix : String
+
+pub let upload_ttl_seconds_var : String
 
 pub fn valid_dns1123_label(String) -> Bool
 
@@ -371,15 +531,33 @@ pub fn validate_k8s_settings(LauncherSettings) -> Result[Unit, String]
 
 pub fn validate_session_id(String) -> Result[Unit, String]
 
+pub async fn validate_sources(String, Array[SourceRequest], FileLimits) -> Result[Array[UploadInfo], String]
+
 pub fn verify_managed_pod(@json.Json, String, String) -> Result[Unit, String]
 
 pub let workdir_in_container : String
+
+pub async fn workspace_file_stat(String, String, String) -> Result[FileStat, String]
+
+pub async fn workspace_tree(String, String, FileLimits) -> Result[WorkspaceTree, String]
 
 pub async fn write_owner_if_absent(String, String) -> Result[Unit, String]
 
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Artifact {
+  id : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  from : String
+  created_at : Int64
+}
+pub fn Artifact::to_json(Self) -> @json.Json
+
 #derive(Eq, @debug.Debug)
 pub(all) struct AuditMount {
   host_file : String
@@ -416,6 +594,31 @@ pub(all) enum EnvValue {
   Inherited
   Secret(String)
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileLimits {
+  mut max_upload_bytes : Int64
+  mut max_session_source_bytes : Int64
+  mut max_sources : Int32
+  mut max_artifact_bytes : Int64
+  mut max_artifacts : Int32
+  mut upload_ttl_seconds : Int64
+  mut max_preview_bytes : Int64
+  mut max_tree_entries : Int32
+  mut max_tree_depth : Int32
+}
+pub fn FileLimits::default() -> Self
+pub fn FileLimits::from_env((String) -> String?) -> Result[Self, String]
+pub fn FileLimits::from_env_default() -> Result[Self, String]
+pub impl Default for FileLimits
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FileStat {
+  size : Int64
+  content_type_for_preview : String?
+  filename : String
+}
+pub fn FileStat::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
 pub(all) enum GatewayKeySource {
@@ -663,7 +866,88 @@ pub(all) struct SocketResponse {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct Source {
+  id : String
+  kind : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  original_name : String
+  created_at : Int64
+}
+pub fn Source::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SourceFile {
+  bytes : Bytes
+  content_type : String
+  disposition : String
+  filename : String
+  size : Int64
+  truncated_preview : Bool?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SourceRequest {
+  upload_id : String
+  name : String
+}
+
+#derive(Eq, @debug.Debug)
 type TimedEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TreeEntry {
+  path : String
+  kind : String
+  bytes : Int64
+  mtime : Int64
+}
+pub fn TreeEntry::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadInfo {
+  upload_id : String
+  name : String
+  size : Int64
+  bytes : Int64
+  state : String
+  sha256 : String?
+  created_at : Int64
+  expires_at : Int64
+}
+pub fn UploadInfo::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadTicket {
+  upload_id : String
+  name : String
+  size : Int64
+  expires_at : Int64
+}
+pub fn UploadTicket::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WorkspaceFile {
+  bytes : Bytes
+  content_type : String
+  disposition : String
+  filename : String
+  size : Int64
+  truncated_preview : Bool?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WorkspaceTree {
+  root : String
+  running : Bool
+  diff : Bool
+  entries : Array[TreeEntry]
+  skipped : Array[String]
+  truncated : Bool
+}
+pub fn WorkspaceTree::to_json(Self) -> @json.Json
 
 // Type aliases
 

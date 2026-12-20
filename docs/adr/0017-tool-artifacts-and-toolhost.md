@@ -219,3 +219,22 @@ container (`LIMES_MCP_CONFIG_FILE` on the host → `/mcp/registry.json`, secrets
 ([ADR 0018](0018-toolhost-lifecycle.md)) and the rule that the toolhost is never published on
 a public interface stand. On Kubernetes the same arrangement uses Service names; the toolhost
 image and the builder image are unchanged.
+
+## Update (2026-12-21): `fsRead`/`fsWrite` are aligned with the shell grant
+
+§1's default capability document listed `fsRead: true`, `fsWrite: false`, but the host
+enforced only `shell`/`forge`, so a shell-granted session could write its workspace while its
+recorded grant said `fsWrite: false`. The launcher now sets **`fsWrite = allow_shell`** (with
+`fsRead: true` unchanged) when it builds `LIMES_TOOL_GRANTS`, so the capability document
+matches what a session can actually do. The default tool-first session (`allow_shell: false`)
+still records `fsWrite: false`, so the existing golden launcher cases are unchanged.
+
+There is still no typed file API: **shell is the workspace read/write mechanism**. File
+sessions (uploaded sources under `sources/`, `outputs/` deliverables, pinned artifacts)
+therefore require `allow_shell: true`; a tool-first session (`shell: false`) cannot read
+sources through the five imports, and a create with sources is refused with 400 naming the
+grant. Write access is safe by construction because it targets the ephemeral copy, not the
+seed or a host folder. [ADR 0031](0031-session-file-io-sources-workspace-artifacts.md) records
+the session file I/O model (sources, working copy, `outputs/` + pin, safe previews, limits,
+K8s shared storage). The five imports, the no-`tools`-import decision and the tool-first
+bridge rules above stand unchanged.

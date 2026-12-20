@@ -18,12 +18,20 @@
 #   * a strategic-merge patch on Deployment/limes-console that sets
 #     LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC, LIMES_LAUNCHER_HUMAN_PVC and
 #     LIMES_AUDIT_FILE and mounts the claims inside the console's own state: session-records
-#     at /state/sessions with subPath sessions, usage-ledger at /state/audit, and the human
-#     channel claim ROOT at /state/human (no subPath). The console writes
+#     at /state/sessions with subPath sessions, at /state/workspaces with subPath workspaces
+#     and at /state/ephemeral with subPath ephemeral, usage-ledger at /state/audit, and the
+#     human channel claim ROOT at /state/human (no subPath). The console writes
 #     <home>/human/<session>/inbox.jsonl; the launcher mounts the same claim read-only at
 #     /human with subPath: <session> in each session Pod, so the host reads
 #     /human/inbox.jsonl. The claim must be writable by console uid 1000 and readable by
 #     the session Pods.
+#   * the /state/workspaces and /state/ephemeral mounts (with LIMES_LAUNCHER_STATE_PVC) are
+#     also what enable file sources: the console writes the seed under
+#     <claim>/workspaces/<session>/sources/ and reads the work copy/diff under
+#     <claim>/ephemeral/<session>/; the session Pod's /work is the claim's
+#     workspaces/<session> subPath (read-only). With the component installed,
+#     GET /api/host reports files:true; deploy/console.yaml alone leaves file sources off
+#     (files:false).
 #
 # Same names and shape as the validated Kiri single-node design in
 # deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two
@@ -39,7 +47,9 @@
 #   component, replace session-storage.yaml with an RWX backend's claims (same claim names,
 #   e.g. NFS/CephFS/Longhorn RWX or a cloud ReadWriteMany StorageClass) and keep
 #   console-patch.yaml exactly as it is — the launcher variables, mount paths, the
-#   `subPath: sessions` shape and the /state/human claim-root mount stay the same.
+#   `subPath: sessions`, `subPath: workspaces` and `subPath: ephemeral` shapes and the
+#   /state/human claim-root mount stay the same. File sources need that shared claim on
+#   multi-node too: every session Pod must see the console's seed and work copy.
 #   k8s/README.md has the replacement recipe.
 #
 # Host directories
@@ -50,7 +60,9 @@
 #       /var/lib/limes/session-records /var/lib/limes/usage-ledger \
 #       /var/lib/limes/human-channels
 #   Without it the console starts but session Pods fail to write their record, the ledger
-#   cannot be collected, and the console cannot write a human inbox; the PV's
+#   cannot be collected, the console cannot write a human inbox, and file sources cannot
+#   write seeds or working copies (workspaces/ and ephemeral/ are subdirectories of
+#   session-records, so the same uid 1000 rule covers them); the PV's
 #   DirectoryOrCreate only creates a root-owned directory when the path is missing. On the
 #   Kiri single-node channel, `kiri exec kiri-k8s install -d ...` (which
 #   scripts/kiri-session-storage.ps1 does) prepares the same directories.
@@ -66,9 +78,11 @@ resources:
   - session-storage.yaml
 
 patches:
-  # Adds the four environment variables, the three mounts and the three volumes to the
-  # console Deployment. A strategic-merge patch keeps every env var, mount and volume
-  # deploy/console.yaml and the overlay's own console patch already set.
+  # Adds the four environment variables, the five mounts (session-records at /state/sessions,
+  # /state/workspaces and /state/ephemeral, usage-ledger at /state/audit, human-channels at
+  # /state/human) and the three volumes to the console Deployment. A strategic-merge patch
+  # keeps every env var, mount and volume deploy/console.yaml and the overlay's own console
+  # patch already set.
   - path: console-patch.yaml
     target:
       kind: Deployment

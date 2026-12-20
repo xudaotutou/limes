@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1202 shell checks + 252 Rust tests + 472 MoonBit tests, all offline
+just check   # 1203 shell checks + 252 Rust tests + 515 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -241,7 +241,42 @@ sections below say what each suite covers, not how many lines it prints.
   remain, and a second `down` is a no-op. CI's packaging job builds `limes:dev` and
   `limes-console:dev` (and the static console) before running it, alongside the existing
   smokes. It does not run in the dev container or in `just check`, so it is not part of the
-  published offline check count.
+  published offline check count. Since ADR 0031 it also has a **files phase** (below).
+
+- **The session file I/O surface (P0)** ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)):
+  the console package tests cover the launcher's file store — relative-path normalization
+  (accept/reject: `..`, `.`, absolute, backslash, colon, NUL/control, over-long and over-deep
+  paths), `FileLimits` parsing and bad-env errors, upload
+  begin/append/finish/hash-mismatch/size-mismatch/oversize/expiry/delete/prune, source
+  validation (count/total/duplicate/expired), materialize + `sources.json` + duplicate-target
+  refusal + rollback, the bounded workspace tree (work copy vs seed, truncation, heavy-dir
+  skipping, symlink refusal), previews (text allowlist, raster magic, unsupported-type and
+  oversize markers), download, diff read, artifact snapshot/pin/idempotency/replace/limits and
+  the not-running rule, and the K8s manifest's workspace volume with and without `state_pvc`.
+  The server tests cover the new routes: auth-before-404/405, `PUT` allowed only for upload
+  content, upload streaming that bypasses the 64 KiB JSON reader, hash/size/unknown-id errors,
+  create-with-sources (tool-first refusal, materialized seed + `sources.json`, consumed
+  staging, `request_id` replay not re-materializing, launch-failure rollback with staging
+  kept), sources list/download, workspace tree/file/HEAD/preview/download/415/413/404 and
+  traversal, diff 404, lazy artifact snapshot, pin 200/201, artifact download with its
+  `artifact_download` audit row, preview, the `/api/host` capability (socket true, K8s
+  with/without `state_pvc`, no launcher false) and the `attach`/`artifact_pin`/
+  `artifact_download` audit rows. The 43-case golden harness is unchanged: the tool-first
+  `launcher/local_create_idempotent` case keeps `fsWrite: false` because `allow_shell` is
+  false there. The UI wire test exercises
+  the New form's attach/upload flow and Run-commands lock, the Sources/Workspace/Outputs/Diff
+  panels, `/api/host` gating (including no file call when `files: false`), safe text/image
+  rendering, the download-only (415) and too-large (413) preview states, Keep as output, and
+  blob downloads with the token only in the `Authorization` header. The CI-only container
+  smoke adds a **files phase**: upload a file and a nested name, `GET /api/host` reports
+  `files: true`, create a shell session with `sources` from a mock model that writes
+  `outputs/report.md`, verify the seed and `sources.json` on the host and the agent's
+  `/state` + `/work` mounts, list sources and download their bytes, check the workspace and
+  diff, the lazy artifact and its preview/download, a pinned workspace file, a traversal
+  refusal, and a tool-first session with sources refused (400, no containers). What is not
+  covered here: a recorded live file run on Docker/Podman/Kubernetes; PDF/Office previews
+  (download-only by design); Git sources and projects, the host bridge and connectors
+  (P1/P2/P3).
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that

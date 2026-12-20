@@ -252,13 +252,18 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
 Deploying the image is not enough for a useful console: with `deploy/console.yaml` alone every
 session Pod gets `emptyDir` for `/state` and `/audit`, and the human channel has no shared
 claim, so the record dies with the Pod, the console's `GET /api/sessions` is permanently `[]`,
-and messages do not work. Three facts make that the case:
+messages do not work, and file sources are off (`GET /api/host` reports `files: false`).
+Four facts make that the case:
 
 - the console reads `$LIMES_HOME/sessions/<id>/` (`console/session`, `LIMES_HOME=/state`);
 - a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
 - the console writes `<home>/human/<session>/inbox.jsonl`, while a session Pod reads
   `/human/inbox.jsonl` on a claim mounted at `/human` read-only with `subPath: <session>`; the
-  console cannot reach a Pod's local filesystem.
+  console cannot reach a Pod's local filesystem;
+- a file session needs the console's seed (`workspaces/<session>/sources/`), the Pod's `/work`
+  (the same claim's `workspaces/<session>` subPath) and the console's view of
+  `ephemeral/<session>/` on one filesystem, so the shared session-storage claim is also what
+  enables file I/O (ADR 0031).
 
 All of these are only visible at once if they are the same directory on both sides, which needs
 ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
@@ -278,10 +283,23 @@ pwsh scripts/kiri-session-storage.ps1     # prepare host dirs, apply, patch, ver
 
 The console then gets `LIMES_LAUNCHER_STATE_PVC`, `LIMES_LAUNCHER_AUDIT_PVC`,
 `LIMES_LAUNCHER_HUMAN_PVC` and `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, and mounts the
-three claims inside its own `/state`. `scripts/kiri-deploy-console.ps1` only updates the image
-and Deployment; it does not configure storage. Messages work only when the human claim is
-configured and mounted on both sides; when it is not, the console's message API still refuses
-and the UI disables messaging, while the rest of the console keeps working.
+three claims inside its own `/state`: the session-records claim at `/state/sessions`
+(`subPath: sessions`), `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral`
+(`subPath: ephemeral`), the usage-ledger claim at `/state/audit`, and the human-channels
+claim at `/state/human`. The `/state/workspaces` and `/state/ephemeral` mounts are what turn
+file sources on: the launcher sees `LIMES_LAUNCHER_STATE_PVC`, gives each session Pod `/work`
+from the claim's `workspaces/<session>` subPath (read-only), the console materializes the
+seed under `<home>/workspaces/<session>/sources/` before launch, and the host writes its
+working copy and diff under `<home>/ephemeral/<session>/`. `scripts/kiri-deploy-console.ps1`
+only updates the image and Deployment; it does not configure storage. Messages work only when
+the human claim is configured and mounted on both sides; when it is not, the console's
+message API still refuses and the UI disables messaging, while the rest of the console keeps
+working.
+File sources work only when the session-records claim is mounted at all three session paths
+and `LIMES_LAUNCHER_STATE_PVC` is set; otherwise `GET /api/host` reports `files: false`, the
+UI hides attach/Files, and uploads or a create with `sources` are refused with 400 and a clear
+message (on a console whose launcher shares no state root; the read-only `none` launcher keeps
+its 501 for create).
 
 ### The details that are easy to get wrong
 
@@ -304,6 +322,18 @@ and the UI disables messaging, while the rest of the console keeps working.
    run as uid 1000, so the three directories must be created `1000:1000 0777` up front — the
    script runs `install -d -o 1000 -g 1000 -m 0777` through `kiri exec` and asserts the mode,
    because a `mkdir -p` that already exists does not fix the owner.
+4. **File sources need `workspaces/` and `ephemeral/` mounted too, and `LIMES_LAUNCHER_STATE_PVC`.**
+   The session-records claim already holds them (`<claim>/workspaces/<session>/sources/…` and
+   `<claim>/ephemeral/<session>/`), so the console patch mounts the same claim at
+   `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`).
+   With `LIMES_LAUNCHER_STATE_PVC` set, `console/launcher/k8s_manifest.mbt` gives each session
+   Pod `/work` from `workspaces/<session>` (read-only) instead of an `emptyDir`, while the host
+   writes the working copy to `ephemeral/<session>/work`. Without the two mounts the
+   `LIMES_LAUNCHER_STATE_PVC` flag alone still reports `files: true` at `GET /api/host` but the
+   seed and work copy are not visible to the console; without the flag the Pod keeps
+   `emptyDir`, `files` is false, and uploads or a create with `sources` are refused with 400.
+   Keep the
+   `/state/sessions`, `/state/workspaces` and `/state/ephemeral` mounts together.
 
 ### Single-node boundary
 
@@ -316,7 +346,9 @@ message.
 
 Multi-node needs a real RWX backend (NFS via `nfs-subdir-external-provisioner`, CephFS,
 Longhorn RWX, or a cloud file service). Delete the three PVs/PVCs and this overlay, point the
-claims at that StorageClass instead, and keep the `subPath` mounts, the human channel's
-claim-root/`subPath: <session>` shape and the launcher variables — those do not change. Do not
+claims at that StorageClass instead, and keep the `subPath` mounts (`sessions`, `workspaces`,
+`ephemeral`), the human channel's claim-root/`subPath: <session>` shape and the launcher
+variables — those do not change; file sources need that RWX claim so every session Pod sees
+the console's seed and work copy. Do not
 put two console replicas on a shared claim: the launch record is a local append-only file,
 which is why `deploy/console.yaml` pins one replica.

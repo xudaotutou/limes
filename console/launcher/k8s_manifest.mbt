@@ -188,6 +188,24 @@ pub fn pod_manifest(
         "readOnly": Json::boolean(true),
       })
   }
+  // With the shared session-state claim, the workspace seed is the claim's
+  // `workspaces/<session>` directory mounted read-only at /work. Without a claim the
+  // Pod keeps its own emptyDir workspace.
+  let workspace_mount = match settings.state_pvc {
+    Some(_) =>
+      Json::object({
+        "name": Json::string("workspace"),
+        "mountPath": Json::string(workdir_in_container),
+        "readOnly": Json::boolean(true),
+        "subPath": Json::string("workspaces/" + session),
+      })
+    None =>
+      Json::object({
+        "name": Json::string("workspace"),
+        "mountPath": Json::string(workdir_in_container),
+        "readOnly": Json::boolean(true),
+      })
+  }
   let security = container_security_context()
   let agent_command : Array[Json] = [
     Json::string(agent_entrypoint),
@@ -197,11 +215,7 @@ pub fn pod_manifest(
     Json::string(spec.task),
   ]
   let agent_mounts : Array[Json] = [
-    Json::object({
-      "name": Json::string("workspace"),
-      "mountPath": Json::string(workdir_in_container),
-      "readOnly": Json::boolean(true),
-    }),
+    workspace_mount,
     Json::object({
       "name": Json::string("state"),
       "mountPath": Json::string(state_root_in_container),
@@ -287,10 +301,7 @@ pub fn pod_manifest(
   ])
 
   let volumes : Array[Json] = [
-    Json::object({
-      "name": Json::string("workspace"),
-      "emptyDir": Json::empty_object(),
-    }),
+    durable_volume("workspace", settings.state_pvc),
     durable_volume("state", settings.state_pvc),
     Json::object({
       "name": Json::string("tmp"),

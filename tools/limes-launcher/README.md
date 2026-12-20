@@ -195,7 +195,14 @@ sources from it.
 The state directory is mounted read-write at `/state`. Anything inside it is reachable by
 the console and by the state binds its sessions get; do not put unrelated files in it.
 The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
-state bind.
+state bind. Since ADR 0031 the state directory also holds the session file store — upload
+staging (`uploads/`), materialized seeds (`workspaces/<session>/sources/`), `sources.json`,
+artifact snapshots (`sessions/<session>/artifacts/`) and `artifacts.json` — so the socket
+launcher reports `files: true` at `GET /api/host` and file sources work without extra mounts.
+The console's P0 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the operator
+label/quota/retention settings are not forwarded by `up` yet: they are read from the console
+container's environment, and `up` passes a fixed set (see *Environment passed to the console
+container*).
 
 ## Talking to the Docker API
 
@@ -253,5 +260,11 @@ Layout:
   (default `unless-stopped`, from `--restart`) is the only auto-restart, an
   unhealthy-but-running console is not restarted, and after a reboot or `kiri engine
   restart` run `status` / `up`.
+- **No native folder bridge yet (P2).** `up` does not start a loopback host bridge for
+  folder pick/save; `GET /api/host` reports `host_bridge: null` and local files enter only as
+  uploaded sources through the console API. The P2 bridge in [ADR 0031](../../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)
+  is the planned Windows counterpart of the Linux host entry. File I/O itself (upload,
+  `sources/`, `outputs/`, artifacts, `GET /api/host` `files: true`) works through the socket
+  launcher and the state mount above; see [docs/local-first.md](../../docs/local-first.md#files-and-outputs).
 - Windows only. The entry drives `wsl.exe` and rejects another platform with a clear
   message. It has no installer or signed binary; run it from the checkout.

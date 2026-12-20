@@ -48,6 +48,8 @@ using @element {
   summary,
   pre,
   text,
+  label,
+  img,
   render_to,
   events,
   attr_static,
@@ -201,6 +203,38 @@ struct App {
   new_task : Ref[String]
   new_model : Ref[String]
   creating : @resource.Signal[Bool]
+  /// `GET /api/host` capability: `host_files` is whether this console can serve session file
+  /// sources; `host_loaded` says the first answer arrived (before that, files are treated as
+  /// off so no file endpoint is ever called speculatively).
+  host_files : @resource.Signal[Bool]
+  host_loaded : @resource.Signal[Bool]
+  /// Files picked in the New form (uploaded on Create), the "Uploading… n/N" line, and the
+  /// standalone "Run commands" choice. Attached files force the effective grant on and lock
+  /// the checkbox; removing the last file returns to `new_allow_shell` (off by default).
+  staged : @resource.Signal[Array[StagedFile]]
+  upload_progress : @resource.Signal[String]
+  new_allow_shell : @resource.Signal[Bool]
+  /// The session Files view (Sources | Workspace | Outputs | Diff). `files_session` is the id
+  /// whose data may be applied — a late answer for a session the person already left is
+  /// dropped — and `files_tab_user` records whether the person chose a tab, so an empty
+  /// Sources answer only auto-switches to Workspace when the default is still in charge.
+  show_files : @resource.Signal[Bool]
+  files_tab : @resource.Signal[String]
+  files_session : @resource.Signal[String]
+  files_error : @resource.Signal[String]
+  files_loading : @resource.Signal[Bool]
+  sources : @resource.Signal[Array[SourceInfo]]
+  sources_loaded : @resource.Signal[Bool]
+  workspace : @resource.Signal[WorkspaceTree?]
+  workspace_loaded : @resource.Signal[Bool]
+  artifacts : @resource.Signal[Array[ArtifactInfo]]
+  artifacts_loaded : @resource.Signal[Bool]
+  diff_text : @resource.Signal[String]
+  diff_loaded : @resource.Signal[Bool]
+  preview : @resource.Signal[PreviewState]
+  /// The object URL behind an image preview, so switching/closing can revoke it.
+  preview_url : Ref[String]
+  files_tab_user : Ref[Bool]
   /// The Delete button's two-step confirmation. `delete_timer` is the 3 s timer that puts it
   /// back to "Delete"; `deleting` disables it while the DELETE is in flight.
   confirm_delete : @resource.Signal[Bool]
@@ -853,12 +887,33 @@ fn message_body(text : String) -> String {
 
 ///|
 /// The JSON body of `POST /api/sessions`: the task, plus `model` only when the person gave
-/// one (a blank field omits the key, leaving the console's deployment default in charge). The
-/// id is optional on the wire and the form has no field for it (the console picks the id).
-fn new_session_body(task : String, model~ : String = "") -> String {
+/// one (a blank field omits the key, leaving the console's deployment default in charge).
+/// `allow_shell` is sent only when true (off by default, so a plain task body stays exactly
+/// `{"task":"…"}`); `sources` is sent only when files are attached and names each staged upload.
+/// The id is optional on the wire and the form has no field for it (the console picks the id).
+fn new_session_body(
+  task : String,
+  model~ : String = "",
+  allow_shell~ : Bool = false,
+  sources~ : Array[String] = [],
+) -> String {
   let entries : Array[(String, Json)] = [("task", Json::string(task))]
   if model != "" {
     entries.push(("model", Json::string(model)))
+  }
+  if allow_shell {
+    entries.push(("allow_shell", Json::boolean(true)))
+  }
+  if sources.length() > 0 {
+    let rows : Array[Json] = []
+    for upload_id in sources {
+      let row : Array[(String, Json)] = [
+        ("kind", Json::string("upload")),
+        ("upload_id", Json::string(upload_id)),
+      ]
+      rows.push(Json::object(Map::Map(row)))
+    }
+    entries.push(("sources", Json::array(rows)))
   }
   Json::object(Map::Map(entries)).stringify()
 }
@@ -931,6 +986,10 @@ fn App::disconnect(self : App) -> Unit {
   self.tools_loading.set(false)
   self.tools_error.set("")
   self.tools_unsupported.set(false)
+  self.close_files()
+  self.clear_files_data()
+  self.host_files.set(false)
+  self.host_loaded.set(false)
   self.set_connection(false)
   self.clear_notice()
 }
@@ -956,6 +1015,10 @@ fn App::reject_token(self : App) -> Unit {
   self.tools_loading.set(false)
   self.tools_error.set("")
   self.tools_unsupported.set(false)
+  self.close_files()
+  self.clear_files_data()
+  self.host_files.set(false)
+  self.host_loaded.set(false)
   self.set_connection(false)
   self.notice.set("invalid or expired token — connect again")
 }
@@ -971,6 +1034,9 @@ fn App::load_sessions(self : App) -> Unit {
   self.phase.set("loading")
   self.set_connection(false)
   self.clear_notice()
+  // File sources are gated by `GET /api/host`; fetching it with the list means a reconnect or
+  // Retry re-reads the capability too, and nothing file-related is called before it answers.
+  self.load_host()
   request(
     "GET",
     "/api/sessions",
@@ -1072,6 +1138,9 @@ fn session_listed(rows : Array[SessionInfo], id : String) -> Bool {
 fn App::clear_selection(self : App) -> Unit {
   self.stop_polling()
   self.reset_delete()
+  // The Files view belongs to the session that just vanished; close it with the selection.
+  self.close_files()
+  self.clear_files_data()
   self.selected.set("")
   self.events.set([])
   self.detail.set("idle")
@@ -1108,6 +1177,10 @@ fn App::select(self : App, id : String) -> Unit {
   // Picking a session leaves the Tool artifacts panel for that session's detail; the tools
   // state (and any in-flight load) is kept, so reopening the panel does not refetch.
   self.show_tools.set(false)
+  // The Files view belongs to the previous session: close it and forget its data, so a late
+  // answer for the old id cannot appear under the new selection.
+  self.close_files()
+  self.clear_files_data()
   self.selected.set(id)
   self.events.set([])
   self.detail.set("loading")
@@ -1509,34 +1582,45 @@ fn App::stop_session(self : App) -> Unit {
 // test, and the server's refusals have sentences worth showing in place.
 
 ///|
-/// Show the inline task form.
+/// Show the inline task form. A fresh form starts with no attached files and "Run commands" off.
 fn App::open_new(self : App) -> Unit {
   self.focus_after.val = "new-task"
   self.new_task.val = ""
   self.new_model.val = ""
+  self.staged.set([])
+  self.upload_progress.set("")
+  self.new_allow_shell.set(false)
   self.creating.set(false)
   self.new_open.set(true)
   self.clear_notice()
 }
 
 ///|
-/// Close the form without starting anything.
+/// Close the form without starting anything. Any staging this form reserved is dropped
+/// best-effort (the server also sweeps it by TTL).
 fn App::cancel_new(self : App) -> Unit {
+  if self.creating.get() {
+    return
+  }
+  for item in self.staged.get() {
+    if item.upload_id != "" {
+      self.delete_upload(item.upload_id)
+    }
+  }
   self.focus_after.val = "new-session"
-  self.new_open.set(false)
-  self.new_task.val = ""
-  self.new_model.val = ""
-  self.creating.set(false)
+  self.clear_new_form()
   self.clear_notice()
 }
 
 ///|
 /// `POST /api/sessions` — start one session from the inline form.
 ///
-/// The statuses the console documents are handled by their meaning, not as "an HTTP error":
-/// `201` closes the form and selects the new session, `501` says the deployment is read-only
-/// in the console's own words (the form stays open for an edited retry), and `400`/`403`/
-/// `409` show the `error` sentence verbatim. `creating` guards against a double submit.
+/// With attached files, the selected files are uploaded first (`POST /api/uploads`, then `PUT
+/// /api/uploads/{id}/content`); files already uploaded in a failed attempt are reused, and a
+/// failure keeps the form, the task and the staged ids for a retry. The statuses the console
+/// documents are handled by their meaning: `201` closes the form and selects the new session,
+/// `501` says the deployment is read-only in the console's own words, and `400`/`403`/`409`
+/// show the `error` sentence verbatim. `creating` guards against a double submit.
 fn App::create_new(self : App) -> Unit {
   let token = self.token.get()
   if token == "" || self.creating.get() {
@@ -1547,51 +1631,26 @@ fn App::create_new(self : App) -> Unit {
     self.notice.set("Describe the task first.")
     return
   }
-  let model = self.new_model.val.trim().to_owned()
+  let staged = self.staged.get()
+  let mut needs_upload = false
+  for item in staged {
+    if !(item.state == "uploaded" && item.upload_id != "") {
+      needs_upload = true
+    }
+  }
+  if staged.length() > 0 && !self.effective_allow_shell() {
+    self.notice.set(
+      "Files are read with shell commands: turn on Run commands or remove the files.",
+    )
+    return
+  }
   self.creating.set(true)
   self.clear_notice()
-  request(
-    "POST",
-    "/api/sessions",
-    token,
-    Some(new_session_body(task, model~)),
-    fn(status, body) {
-      self.creating.set(false)
-      if status == 401 {
-        self.reject_token()
-        return
-      }
-      if status == 201 {
-        let id = json_string(parse_json(body), "session")
-        self.new_open.set(false)
-        self.new_task.val = ""
-        self.new_model.val = ""
-        if id == "" {
-          // A 201 without an id is not worth guessing about: the list refresh is the way in.
-          self.load_sessions()
-        } else {
-          self.after_create(id)
-        }
-        return
-      }
-      if status == 501 {
-        // A read-only deployment answers 501 on purpose. Show its sentence; do not classify
-        // this as "could not reach the console" and do not close the form.
-        self.notice.set("read-only deployment: " + api_error(body))
-        return
-      }
-      self.notice.set(
-        "could not start a session (HTTP " +
-        status.to_string() +
-        "): " +
-        api_error(body),
-      )
-    },
-    fn(message) {
-      self.creating.set(false)
-      self.notice.set("could not reach the console: " + message)
-    },
-  )
+  if needs_upload {
+    self.upload_next(0)
+  } else {
+    self.submit_create()
+  }
 }
 
 ///|
@@ -1783,6 +1842,8 @@ fn App::toggle_tools(self : App) -> Unit {
     self.show_tools.set(false)
     return
   }
+  // Tools and Files share the right pane; opening one closes the other.
+  self.close_files()
   self.show_tools.set(true)
   if !self.tools_loaded.get() {
     self.load_tools()
@@ -1887,6 +1948,7 @@ fn App::render(self : App) -> Unit {
   // replaces it too: read its position here and put it back below, clamped by the browser when
   // the list changed. A switch into the view starts at the top (there was no pane before).
   let tools_pane = doc.getElementById("tools-view")
+  let files_pane = doc.getElementById("files-view")
   let selected = self.selected.get()
   let selection_changed = self.shown_selected.val != selected
   let follow_tail = !selection_changed && should_follow_tail(detail_pane)
@@ -1899,6 +1961,10 @@ fn App::render(self : App) -> Unit {
     None => 0
   }
   let tools_scroll = match tools_pane {
+    Some(element) => element.scrollTop()
+    None => 0
+  }
+  let files_scroll = match files_pane {
     Some(element) => element.scrollTop()
     None => 0
   }
@@ -1951,6 +2017,12 @@ fn App::render(self : App) -> Unit {
   // rebuilds it; a brand-new view had no pane and therefore starts at the top.
   match doc.getElementById("tools-view") {
     Some(element) => element.setScrollTop(tools_scroll)
+    None => ()
+  }
+  // Same for the Files view: a background poll or a preview repaint must not throw the person
+  // back to the top of a long workspace listing.
+  match doc.getElementById("files-view") {
+    Some(element) => element.setScrollTop(files_scroll)
     None => ()
   }
 }
@@ -2200,8 +2272,17 @@ fn join_hints(hints : Array[String]) -> String {
 fn new_session_zone(app : App) -> DomNode {
   if app.new_open.get() {
     let creating = app.creating.get()
-    let create_label = if creating { "Creating…" } else { "Create" }
-    div(class="new-form") <| [
+    let create_label = if creating {
+      if app.upload_progress.get() != "" {
+        "Uploading…"
+      } else {
+        "Creating…"
+      }
+    } else {
+      "Create"
+    }
+    let form_children : Array[DomNode] = []
+    form_children.push(
       textarea(
         id="new-task",
         class="new-task",
@@ -2220,6 +2301,8 @@ fn new_session_zone(app : App) -> DomNode {
       ) <| [
         text(app.new_task.val),
       ],
+    )
+    form_children.push(
       input(
         id="new-model",
         class="new-model",
@@ -2237,6 +2320,12 @@ fn new_session_zone(app : App) -> DomNode {
             }
           }),
       ),
+    )
+    // Attachments and the Run commands toggle sit between the text fields and the action row.
+    for node in files_attach_zone(app) {
+      form_children.push(node)
+    }
+    form_children.push(
       div(class="new-actions") <| [
         button(
           id="create-session",
@@ -2255,15 +2344,33 @@ fn new_session_zone(app : App) -> DomNode {
           text("Cancel"),
         ],
       ],
+    )
+    form_children.push(
       p(class="hint form-hint") <| [
         text("Ctrl/⌘ + Enter starts the session."),
       ],
-      if app.notice.get() != "" {
-        notice_node(app)
-      } else {
-        text("")
-      },
-    ]
+    )
+    if app.notice.get() != "" {
+      form_children.push(notice_node(app))
+    } else {
+      form_children.push(text(""))
+    }
+    // Dragging files anywhere over the form stages them, the same as the Attach files picker.
+    div(
+      id="new-form",
+      class="new-form",
+      on=events()
+        .dragover(fn(ev) { ev.preventDefault() })
+        .drop(fn(ev) {
+          ev.preventDefault()
+          if app.host_files.get() {
+            match ev.dataTransfer.to_option() {
+              Some(data) => app.add_files(data.get_files())
+              None => ()
+            }
+          }
+        }),
+    ) <| form_children
   } else {
     div(class="new-zone") <| [
       button(
@@ -2480,17 +2587,29 @@ fn detail_view(app : App) -> DomNode {
             text(selected),
           ],
         ],
-        button(
-          id="delete-session",
-          class=delete_class,
-          disabled=deleting || !can_stop_session,
-          dyn_attrs=[("title", attr_static(delete_title))],
-          on=events().click(fn(_) { app.request_delete() }),
-        ) <| [
-          text(delete_label),
+        div(class="detail-actions") <| [
+          files_toggle_button(app),
+          button(
+            id="delete-session",
+            class=delete_class,
+            disabled=deleting || !can_stop_session,
+            dyn_attrs=[("title", attr_static(delete_title))],
+            on=events().click(fn(_) { app.request_delete() }),
+          ) <| [
+            text(delete_label),
+          ],
         ],
       ],
     )
+    // File sources are a capability of the console, not of the session: say why the Files
+    // control is off once `/api/host` has answered no.
+    if !app.host_files.get() {
+      body.push(
+        p(id="files-unavailable", class="hint") <| [
+          text(files_unavailable_text()),
+        ],
+      )
+    }
     if stop_session_reason != "" {
       body.push(
         p(id="stop-session-hint", class="hint") <| [
@@ -2962,6 +3081,10 @@ fn main_view(app : App) -> DomNode {
   }
   if app.show_tools.get() {
     right.push(tools_view(app))
+  } else if app.show_files.get() {
+    // Files replaces the detail/composer the same way Tools does; the session list, the
+    // connection banner and the notice stay around it.
+    right.push(files_view(app))
   } else {
     right.push(detail_view(app))
     right.push(say_bar(app))
@@ -3041,6 +3164,27 @@ fn main {
         new_task: Ref(""),
         new_model: Ref(""),
         creating: signal(false),
+        host_files: signal(false),
+        host_loaded: signal(false),
+        staged: signal([]),
+        upload_progress: signal(""),
+        new_allow_shell: signal(false),
+        show_files: signal(false),
+        files_tab: signal("sources"),
+        files_session: signal(""),
+        files_error: signal(""),
+        files_loading: signal(false),
+        sources: signal([]),
+        sources_loaded: signal(false),
+        workspace: signal(None),
+        workspace_loaded: signal(false),
+        artifacts: signal([]),
+        artifacts_loaded: signal(false),
+        diff_text: signal(""),
+        diff_loaded: signal(false),
+        preview: signal(empty_preview()),
+        preview_url: Ref(""),
+        files_tab_user: Ref(false),
         confirm_delete: signal(false),
         deleting: signal(false),
         delete_timer: Ref(None),
@@ -3055,6 +3199,8 @@ fn main {
         shown_selected: Ref(""),
         focus_after: Ref(if restored == "" { "token-input" } else { "" }),
       }
+      // The file-I/O styles live in the page head, outside `#app` (which every repaint replaces).
+      install_files_styles()
       let _ = effect(fn() { app.render() })
       // A token kept by this tab was restored above: load without asking again.
       if restored != "" {

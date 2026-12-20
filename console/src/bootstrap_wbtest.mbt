@@ -1268,13 +1268,22 @@ async test "start preflight: podman adds keep-id, defaults the rootless socket a
 
 ///|
 #cfg(not(platform="windows"))
-async test "start preflight: operator label, quotas and retention are forwarded; audit stays under /state" {
+async test "start preflight: operator label, quotas, retention and file limits are forwarded; audit stays under /state" {
   let root = @fs.tmpdir(prefix="limes-cli-start-operator-")
   let prepared = prepared_docker(root, ConsoleIdentity::root(), [
     ("LIMES_CONSOLE_TOKEN_USER", "alice"),
     ("LIMES_MAX_SESSIONS_PER_OWNER", "4"),
     ("LIMES_MAX_SPEND_USD_PER_OWNER", "10.5"),
     ("LIMES_RETENTION_DAYS", "7"),
+    ("LIMES_MAX_UPLOAD_BYTES", "1024"),
+    ("LIMES_MAX_SESSION_SOURCE_BYTES", "4096"),
+    ("LIMES_MAX_SOURCES", "8"),
+    ("LIMES_MAX_ARTIFACT_BYTES", "2048"),
+    ("LIMES_MAX_ARTIFACTS", "6"),
+    ("LIMES_UPLOAD_TTL_SECONDS", "120"),
+    ("LIMES_MAX_PREVIEW_BYTES", "512"),
+    ("LIMES_MAX_TREE_ENTRIES", "50"),
+    ("LIMES_MAX_TREE_DEPTH", "3"),
     // A host audit path is not forwarded: the ledger stays under the mounted /state.
     ("LIMES_AUDIT_FILE", "/var/tmp/elsewhere.jsonl"),
   ])
@@ -1283,6 +1292,20 @@ async test "start preflight: operator label, quotas and retention are forwarded;
   @debug.assert_eq(env_map.get("LIMES_MAX_SESSIONS_PER_OWNER"), Some("4"))
   @debug.assert_eq(env_map.get("LIMES_MAX_SPEND_USD_PER_OWNER"), Some("10.5"))
   @debug.assert_eq(env_map.get("LIMES_RETENTION_DAYS"), Some("7"))
+  for
+    (name, value) in [
+      ("LIMES_MAX_UPLOAD_BYTES", "1024"),
+      ("LIMES_MAX_SESSION_SOURCE_BYTES", "4096"),
+      ("LIMES_MAX_SOURCES", "8"),
+      ("LIMES_MAX_ARTIFACT_BYTES", "2048"),
+      ("LIMES_MAX_ARTIFACTS", "6"),
+      ("LIMES_UPLOAD_TTL_SECONDS", "120"),
+      ("LIMES_MAX_PREVIEW_BYTES", "512"),
+      ("LIMES_MAX_TREE_ENTRIES", "50"),
+      ("LIMES_MAX_TREE_DEPTH", "3"),
+    ] {
+    @debug.assert_eq(env_map.get(name), Some(value))
+  }
   @debug.assert_eq(
     env_map.get("LIMES_AUDIT_FILE"),
     Some("/state/audit/usage.jsonl"),

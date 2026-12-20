@@ -8,6 +8,12 @@ import {
 }
 
 // Values
+pub const ACTION_ARTIFACT_DOWNLOAD : String = "artifact_download"
+
+pub const ACTION_ARTIFACT_PIN : String = "artifact_pin"
+
+pub const ACTION_ATTACH : String = "attach"
+
 pub const ACTION_LAUNCH : String = "launch"
 
 pub const ACTION_MESSAGE : String = "message"

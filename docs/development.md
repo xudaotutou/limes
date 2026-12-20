@@ -299,11 +299,15 @@ crates/host/src/sessions.rs        session layout, meta.json, the per-session fl
 crates/host/tests/concurrency.rs   regression: sessions overlap, one owner per session
 crates/session/                    the Rust session reader (CLI + limes watch)
 console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt)
-console/server/                    the only MoonBack importer: routes, middleware, static, bodies
+console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
+                                   session-file handlers (`files.mbt`: upload streaming, workspace,
+                                   sources, diff, artifacts, `/api/host`; reads from launcher)
 console/core/                      config, ids, token authentication, console audit, quota, retention,
                                    MCP registry and LLM provider registry/lease
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
-                                   legacy host-CLI profiles, K8s Pods, launch records, probes
+                                   legacy host-CLI profiles, K8s Pods, launch records, probes;
+                                   session file store (`files.mbt`: uploads, sources, workspace,
+                                   artifacts, `FileLimits`)
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills

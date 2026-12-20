@@ -246,6 +246,21 @@ else
   ok "console: deploy/console.yaml leaves the human channel disabled by default"
 fi
 
+# ---- console: file sources stay an opt-in commented example --------------------------
+# The default manifest must not enable the session-records mounts: K8s file sources need the
+# shared claim (LIMES_LAUNCHER_STATE_PVC + the two mounts), and deploying without it must
+# keep GET /api/host at files:false rather than mount a claim that may not exist.
+if grep -qF '# - { name: session-records, mountPath: /state/workspaces, subPath: workspaces }' "$CONSOLE" &&
+   grep -qF '# - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }' "$CONSOLE" &&
+   grep -qE '^[[:space:]]*#[[:space:]]*claimName: limes-session-records[[:space:]]*$' "$CONSOLE" &&
+   grep -qF 'LIMES_LAUNCHER_STATE_PVC is also the file-source switch' "$CONSOLE" &&
+   ! grep -qE '^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*session-records' "$CONSOLE" &&
+   ! grep -qE '^[[:space:]]*-[[:space:]]*name:[[:space:]]*session-records[[:space:]]*$' "$CONSOLE"; then
+  ok "console: file-source mounts (/state/workspaces, /state/ephemeral), the shared claim and the requirement are commented examples, disabled by default"
+else
+  bad "console: deploy/console.yaml enables the session-records file-source mounts by default or no longer documents them as commented examples"
+fi
+
 # ---- the provider key has one canonical data key: provider-key ----------------------
 # The console launcher reads launcher::KEY_SECRET_FIELD (`provider-key`); the standalone Pod
 # and the templates must use the same field, so one Secret serves both.
@@ -430,12 +445,14 @@ else
   bad "kustomize storage: the console patch does not set LIMES_LAUNCHER_STATE_PVC, LIMES_LAUNCHER_AUDIT_PVC, LIMES_LAUNCHER_HUMAN_PVC and LIMES_AUDIT_FILE"
 fi
 if grep -qF 'name: session-records, mountPath: /state/sessions, subPath: sessions' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: session-records, mountPath: /state/workspaces, subPath: workspaces' "$K8S_CONSOLE_PATCH" &&
+   grep -qF 'name: session-records, mountPath: /state/ephemeral, subPath: ephemeral' "$K8S_CONSOLE_PATCH" &&
    grep -qF 'name: usage-ledger, mountPath: /state/audit' "$K8S_CONSOLE_PATCH" &&
    grep -qF 'name: human-channels, mountPath: /state/human }' "$K8S_CONSOLE_PATCH" &&
    ! grep -qE 'human-channels.*subPath' "$K8S_CONSOLE_PATCH"; then
-  ok "kustomize storage: console patch mounts /state/sessions (subPath sessions), /state/audit and the human claim root at /state/human (no subPath)"
+  ok "kustomize storage: console patch mounts session-records at /state/sessions (subPath sessions), /state/workspaces (subPath workspaces) and /state/ephemeral (subPath ephemeral), usage-ledger at /state/audit and the human claim root at /state/human (no subPath)"
 else
-  bad "kustomize storage: the console patch does not mount session-records at /state/sessions (subPath sessions), usage-ledger at /state/audit and human-channels at /state/human (claim root)"
+  bad "kustomize storage: the console patch does not mount session-records at /state/sessions, /state/workspaces and /state/ephemeral (matching subPaths), usage-ledger at /state/audit and human-channels at /state/human (claim root)"
 fi
 if grep -qF 'claimName: limes-session-records' "$K8S_CONSOLE_PATCH" &&
    grep -qF 'claimName: limes-usage-ledger' "$K8S_CONSOLE_PATCH" &&
@@ -785,6 +802,8 @@ check_rendered_overlay() { # render expected-api-base label
   mount_block "$console_doc" | mount_entries > "$TMP/mounts-$label"
   for mount in \
     "/state/sessions|session-records|sessions" \
+    "/state/workspaces|session-records|workspaces" \
+    "/state/ephemeral|session-records|ephemeral" \
     "/state/audit|usage-ledger|" \
     "/state/human|human-channels|" \
     "/state|state|" \

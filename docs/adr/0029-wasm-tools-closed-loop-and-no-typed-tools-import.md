@@ -182,3 +182,14 @@ every deployment shape:
 
 Everything else in this ADR — the no-typed-`tools` decision, the builder image, the
 operator-in-the-loop publish step, and the limits of the `limes-mcp` bridge — stands.
+
+## Update (2026-12-21): file sessions are shell sessions
+
+The console's session file I/O — sources, the copy-on-write workspace and artifacts
+([ADR 0031](0031-session-file-io-sources-workspace-artifacts.md)) — keeps this decision
+unchanged: there is still no typed `tools` or `files` import, the five imports stay final, and
+files are read and written through `work.execute` (`bash -lc`). A file session is therefore a
+shell session (`allow_shell: true`), the launcher's capability grant now records
+`fsWrite = allow_shell` ([ADR 0017](0017-tool-artifacts-and-toolhost.md) update), and a
+tool-first session still reaches only the constrained `limes-mcp` bridge. The `/mcp` surface,
+registry hot reload and operator-managed toolhost lifecycle are unchanged.

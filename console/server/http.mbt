@@ -139,6 +139,102 @@ async fn send_empty(
 }
 
 ///|
+/// Percent-encode one path component for a `Content-Disposition` `filename*=UTF-8''…`
+/// parameter (RFC 5987): every byte except the URL unreserved set is `%XX`-encoded.
+fn percent_encode_component(value : String) -> String {
+  let bytes = @utf8.encode(value)
+  let out = StringBuilder()
+  for byte in bytes {
+    let b = byte.to_int()
+    let unreserved = (b >= 65 && b <= 90) ||
+      (b >= 97 && b <= 122) ||
+      (b >= 48 && b <= 57) ||
+      b == 45 ||
+      b == 46 ||
+      b == 95 ||
+      b == 126
+    if unreserved {
+      out.write_char(b.unsafe_to_char())
+    } else {
+      out.write_string("%" + byte.to_hex())
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// `attachment; filename*=UTF-8''<pct>` (or `inline`), never a raw filename that could
+/// inject a header.
+fn content_disposition_header(kind : String, filename : String) -> String {
+  kind + "; filename*=UTF-8''" + percent_encode_component(filename)
+}
+
+///|
+/// The last path segment, for a download filename.
+fn basename_of(path : String) -> String {
+  match path.rev_find("/") {
+    Some(index) => path[index + 1:].to_owned()
+    None => path
+  }
+}
+
+///|
+/// Serve raw bytes with explicit Content-Length and nosniff. `disposition` is
+/// `"inline"` or `"attachment"`. HEAD gets the headers and no body.
+async fn send_bytes_value(
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  status : Int32,
+  bytes : Bytes,
+  content_type : String,
+  disposition : String,
+  filename : String,
+) -> Unit {
+  let headers : Map[String, String] = {
+    "Content-Type": content_type,
+    "Content-Length": bytes.length().to_string(),
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": content_disposition_header(disposition, filename),
+  }
+  let writer = res.respond(status~, headers~)
+  if !(req.meth is Head) {
+    writer.write(bytes)
+  }
+}
+
+///|
+/// Like `send_bytes_value` but for HEAD-only answers that must not read the file: the
+/// headers (including the real Content-Length) with no body.
+async fn send_head_value(
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  status : Int32,
+  content_type : String,
+  content_length : Int64,
+  disposition : String,
+  filename : String,
+) -> Unit {
+  let _ = req
+  let headers : Map[String, String] = {
+    "Content-Type": content_type,
+    "Content-Length": content_length.to_string(),
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": content_disposition_header(disposition, filename),
+  }
+  res.send_void(status~, headers~)
+}
+
+///|
+/// A 204 response: no body and no Content-Length (RFC 9110 forbids it on 204).
+async fn send_no_content(
+  req : @moonback.Request,
+  res : @moonback.Responder,
+) -> Unit {
+  let _ = req
+  res.send_void(status=204)
+}
+
+///|
 /// Serve raw file bytes with the headers assets.rs sets: content-type, nosniff, no-cache,
 /// content-length. HEAD gets the headers and no body.
 async fn send_file_bytes(

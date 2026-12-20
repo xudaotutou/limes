@@ -203,10 +203,50 @@ in-Pod agent), a toolhost sidecar if the operator step is ever automated
 ([ADR 0018](adr/0018-toolhost-lifecycle.md)), further consolidation of the two host entries,
 and live Docker/Podman verification of the Linux bootstrap.
 
+## Session file I/O: sources, workspace, artifacts (2026-12-21)
+
+The console got its file surface: a person can attach files to a new session, the agent works
+in the copy-on-write workspace, and deliverables come back as artifacts. **P0 shipped
+2026-12-21** ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)):
+
+- **two-step streaming uploads** (`POST /api/uploads` → `PUT /api/uploads/{id}/content`)
+  staged under `<home>/uploads/`, materialized before launch into the read-only seed
+  `workspaces/<session>/sources/` with `sources.json`; consumed staging is cleaned after a
+  successful launch, and a launch failure rolls the seed back and keeps staging for retry;
+- **workspace and diff views**: the bounded `GET …/workspace` tree,
+  `GET …/workspace/file?path=…[&download=1]` and `GET …/diff`, with safe previews (UTF-8 text
+  or raster images; HTML/SVG as source text; PDFs download-only) and bearer-header downloads
+  through blob URLs;
+- **deliverables**: `outputs/` snapshotted lazily into `sessions/<id>/artifacts/` once a
+  session is not running, plus explicit pin/Keep (`POST …/artifacts`); snapshots outlive the
+  working copy and `ephemeral/` pruning;
+- **the shell requirement is explicit**: file sessions need `allow_shell: true` (the UI's
+  **Run commands** toggle), and the launcher's recorded grant is aligned to `fsRead: true`,
+  `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update);
+- **Kubernetes parity**: `LIMES_LAUNCHER_STATE_PVC` makes the session Pod's `/work` a
+  read-only `persistentVolumeClaim` from `subPath: workspaces/<session>`, while the console
+  mounts `/state/workspaces` and `/state/ephemeral` from the same claim; without it
+  `GET /api/host` reports `files: false` and uploads or a create with `sources` are refused with
+  400 and a clear message (K8s without the claim; the read-only `none` launcher keeps its 501
+  for create);
+- **evidence**: package tests for the file store, routes, previews, traversal, limits and
+  K8s manifest shapes; the 43-case golden harness is unchanged (the tool-first
+  `launcher/local_create_idempotent` case keeps `fsWrite: false` because `allow_shell` is
+  false there); a container-smoke files phase in CI; docs and
+  operator/architecture/limitations updates.
+
+**What remains:** P1 Git sources and projects (console-side `git` clone with a console-side
+token, repo mode, worktrees/projects, diff/patch/PR export); P2 the local-only loopback host
+bridge for native folder pick and "Save to folder" (`GET /api/host` carries
+`host_bridge: null` until then); P3 connectors. No host mounts, no live folder sync and no
+mid-session source changes in P0.
+
 ## What is next
 
-The **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1); what remains there is
-operator-managed deployment work, not a missing join in the loop. The **local sandbox**
+The **session file I/O P0 shipped** on 2026-12-21 (item 10 below); its P1 Git/projects, P2
+host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
+on 2026-12-20 (item 1); what remains there is operator-managed deployment work, not a missing
+join in the loop. The **local sandbox**
 (item 2) is the active runtime track. The security stack of
 [ADR 0005](adr/0005-security-posture.md) (items 3–6) still follows. In-house Wasm workloads
 are deferred for a mature open-source runtime
@@ -306,6 +346,18 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
+10. **Session file I/O after P0 — Git and projects, then the host bridge, then connectors.**
+    P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
+    **P1:** Git as a first-class source and projects — the console image carries `git`, the
+    clone runs on the console side with a console-side secret token, repo mode and
+    worktrees/projects get their own seeds, diff/artifact export is the review unit, and a
+    person-initiated push/branch/PR is the export. **P2:** the local-only loopback host bridge
+    in the Linux `limes-console` and Windows `tools/limes-launcher` for native folder
+    pick/snapshot and "Save to folder". **P3:** connectors and object storage. Deliberately not
+    in those phases either: host mounts as the primary UX, live bidirectional sync, a sixth
+    console package or a sixth guest import — file sessions stay shell sessions unless an
+    operator-installed MCP file tool lands ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
+    [limitations](limitations.md)).
 
 ### Deferred, adopt later
 
@@ -375,6 +427,11 @@ run, and the selector is conditional on the same measurement.
 - **A scheduler.** One root session per process; one human task is one agent boundary
   (optionally plus a sandbox); several tasks are several deployments. The console's `Launcher`
   starts them; the runtime still does not schedule them.
+- **Host bind mounts as the file UX, or live folder sync.** Rejected as the primary shape: a
+  live host directory would break the workspace-under-state-root invariant, is unavailable on
+  Kubernetes, needs per-runtime daemon path mapping, has no grant/revocation story, and leaves
+  no diff to review. Local folders enter as an uploaded snapshot (P2 host bridge) and results
+  leave as artifacts/diff ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)).
 - **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
   consumes what it is given.
 - **A memory compactor.** The model owns its memory; deleting stale context is its decision.

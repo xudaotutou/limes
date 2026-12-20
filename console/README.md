@@ -11,9 +11,9 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 
 ## Status
 
-Feature-complete: the API, the containerized `setup`/`start`/`down` host bootstrap, the
-env-driven `serve` and the golden black-box contract are implemented, and `just console*` /
-the console Containerfiles build this module.
+Feature-complete: the API (including the P0 session file surface), the containerized
+`setup`/`start`/`down` host bootstrap, the env-driven `serve` and the golden black-box
+contract are implemented, and `just console*` / the console Containerfiles build this module.
 The 43-case contract runs against a checked-in golden store: 35 transcripts captured from the
 Rust console before it was removed, plus eight recorded from the MoonBit candidate —
 `startup/startup_fail_closed` after the single-operator change, the three `local_create*`
@@ -27,9 +27,9 @@ that console.
 | package | owns | state |
 |---|---|---|
 | `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve` | complete |
-| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses | complete |
-| `console/core/` | config, ids, token authentication, console audit, quota, retention | complete |
-| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records, labels, probes, image policy, key passing | complete |
+| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, `/api/host`) — reads from launcher, streams bytes into it, writes no files | complete |
+| `console/core/` | config, ids, token authentication, console audit (including `attach`, `artifact_pin`, `artifact_download`), quota, retention | complete |
+| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records, labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, artifact snapshot/pin/preview/download) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
 | `console/tests/` | black-box 43-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
 
@@ -43,8 +43,8 @@ eight recorded from the MoonBit candidate (the single-operator and local-audit/K
 the two tool-artifact metadata cases, the control-plane `request_id` case and the
 human-channel `request_id` case), with
 `recordedFrom` provenance per case in the manifest; the suite runs in candidate-only golden
-mode. Package tests: core 48, session 40, launcher 59,
-server 23, src 48; `just moon-test` runs them (with the rest of the workspace), or `just
+mode. Package tests: core 59, session 41, launcher 84,
+server 45, src 72; `just moon-test` runs them (with the rest of the workspace), or `just
 console-test` for the console packages only.
 
 ## Build and test
@@ -157,12 +157,100 @@ name remains accepted as an alias for `socket`.
 Every flag and error is documented in [docs/local-first.md](../docs/local-first.md). The
 command contract is the help text in `console/src/cli.mbt`.
 
+## Session files: uploads, sources, artifacts
+
+P0 of [ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md) adds the
+session file store. Writes stay in `console/launcher/files.mbt`; `console/server` streams
+uploads into it and reads everything else; `console/core` config is unchanged (`FileLimits`
+parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher).
+
+- **Write ownership.** `console/launcher/files.mbt` is the only writer: upload staging under
+  `<home>/uploads/<upload-id>/` (`meta.json`, `blob`), seed materialization
+  (`<home>/workspaces/<session>/sources/…` + `sources.json`), artifact snapshots
+  (`<home>/sessions/<session>/artifacts/<id>/…` + `artifacts.json`). The server's upload
+  handler calls `upload_append`; every other route only reads. There is **no new write
+  allow-list exception** in `scripts/check-console-security.sh` and **no sixth console
+  package**.
+- **Create with files.** `POST /api/sessions` accepts optional
+  `sources: [{"kind":"upload","upload_id":"…"}]`; only uploads are accepted in P0 (a `git`
+  source is 400 naming P1), and sources require `allow_shell: true` (400 otherwise). The
+  handler resolves the session id, validates the staged uploads, materializes the seed
+  **before** `launcher.start`, passes `session: Some(id)`, then cleans consumed staging and
+  records `attach`; on launch failure it rolls the seed back best-effort, records `attach`
+  ok=false and keeps staging for retry. `request_id` replay returns the original session
+  without re-materializing.
+- **Upload streaming exception.** `PUT /api/uploads/{id}/content` is the one request body
+  that bypasses the 64 KiB JSON reader: it streams raw bytes (`application/octet-stream` or
+  absent; 415 for another content type) in chunks into `upload_append`, enforces the declared
+  `size` and `LIMES_MAX_UPLOAD_BYTES` (413), verifies the hash on finish, and rejects an
+  already-complete upload with 409. `POST /api/uploads` and `POST /api/sessions` still use
+  the JSON reader.
+- **Capability gate.** `GET /api/host` returns `{"files": <bool>, "host_bridge": null}`;
+  `files` is true for the `socket` launcher and for `k8s` with `LIMES_LAUNCHER_STATE_PVC`,
+  false for `none`, legacy local or K8s without the claim. When `files` is false, uploads are
+  refused with 400 (capability message naming the missing shared state root/claim). A create
+  with `sources` is refused with 400 on K8s without the claim and on the legacy local launcher,
+  but the read-only `none` launcher keeps its existing **501** (`readonly_501`): its read-only
+  check runs before JSON parsing, so even an invalid body is 501 there. The UI hides the file
+  controls when `files` is false and makes no file request.
+- **Read surface.** Bounded `GET …/workspace` tree (`{session, root, running, diff, entries,
+  skipped, truncated}`) and `GET …/workspace/file?path=…[&download=1]` (normalized path, no
+  symlink following, 415 unsupported preview, 413 over `LIMES_MAX_PREVIEW_BYTES`),
+  `GET …/sources` (`{session, sources}`) + `…/sources/{sid}/content`, `GET …/diff`
+  (`text/plain; charset=utf-8` or 404 JSON if absent), `GET/POST …/artifacts`
+  (`{session, artifacts}`; lazy snapshot of `outputs/` when the session is not running; pin
+  returns `201 {artifact, created:true}` / `200 {artifact, created:false}`),
+  `GET …/artifacts/{aid}` and `…/preview`. A session counts as **not running** when its launch
+  record has `stopped_at` or `sessions/<id>/meta.json` status is terminal (`done`, `failed`,
+  `cancelled`, `interrupted`). Downloads are `Content-Disposition: attachment`
+  (percent-encoded `filename*`) with `X-Content-Type-Options: nosniff`; previews are
+  `text/plain; charset=utf-8` or raster images only (magic-byte checked); HTML/SVG are source
+  text, PDFs/Office files download-only. IDs are `up_`/`src_`/`art_` + 24 lowercase hex;
+  a malformed id is 400. `created_at`/`expires_at`/`mtime` are numeric Unix seconds.
+- **Audit.** `console-audit.jsonl` adds `attach`, `artifact_pin` and `artifact_download`
+  (session id + success; never bytes or tokens). An artifact download `GET` audits
+  `artifact_download` with `ok` true/false; `HEAD` is metadata only and writes no audit row.
+  Source downloads and source/artifact previews are not audited.
+
+| method and path | handler notes |
+|---|---|
+| `POST /api/uploads` | JSON `{name, size, sha256?}` → 201 `{upload_id, name, size, expires_at}`; 400 when `files` is false |
+| `PUT /api/uploads/{id}/content` | raw streamed bytes → 200 UploadInfo `{upload_id, name, size, bytes, state, sha256, created_at, expires_at}`; 413 over size/limit, 415 wrong content type, 409 already complete, 404 unknown id |
+| `DELETE /api/uploads/{id}` | drop staging only (idempotent) → 204 empty |
+| `GET /api/sessions/{id}/sources` | `{session, sources}` from `sources.json`; no bytes |
+| `GET /api/sessions/{id}/sources/{sid}/content` | attachment from the seed; not audited |
+| `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries[], skipped[], truncated}` |
+| `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | preview or attachment; GET/HEAD |
+| `GET /api/sessions/{id}/diff` | `text/plain; charset=utf-8`; 404 JSON if absent; bounded read |
+| `GET /api/sessions/{id}/artifacts` | `{session, artifacts}`; lazy `outputs/` snapshot when not running |
+| `POST /api/sessions/{id}/artifacts` | pin `{path, title?}`; 201 `{artifact, created:true}` / 200 `{artifact, created:false}`; audits `artifact_pin` |
+| `GET /api/sessions/{id}/artifacts/{aid}` | attachment; GET audits `artifact_download` (ok true/false), HEAD does not audit |
+| `GET /api/sessions/{id}/artifacts/{aid}/preview` | safe preview; 415/413 |
+| `GET /api/host` | `{"files": <bool>, "host_bridge": null}` |
+
+The operator guide for the flow, limits and views is
+[docs/local-first.md#files-and-outputs](../docs/local-first.md#files-and-outputs); the
+state-root/audit/K8s/backup story is
+[docs/operations.md#session-files-and-outputs](../docs/operations.md#session-files-and-outputs).
+The `FileLimits` defaults are `LIMES_MAX_UPLOAD_BYTES` 32 MiB,
+`LIMES_MAX_SESSION_SOURCE_BYTES` 128 MiB, `LIMES_MAX_SOURCES` 200,
+`LIMES_MAX_ARTIFACT_BYTES` 32 MiB, `LIMES_MAX_ARTIFACTS` 200, `LIMES_UPLOAD_TTL_SECONDS`
+3600, `LIMES_MAX_PREVIEW_BYTES` 2 MiB, `LIMES_MAX_TREE_ENTRIES` 2000 and
+`LIMES_MAX_TREE_DEPTH` 8. `limes-console start` forwards those nine from the host when set;
+`serve`/Kubernetes read them from the console container env; the Windows/Kiri launcher does
+not forward them yet.
+
 ## Hard contract (must not drift)
 
 - HTTP routes, JSON field names, error shapes, status codes; `/api/health` and the static page
   shell are public; every other `/api/*` path authenticates before 404; static paths cannot
   escape `LIMES_UI_DIST`. The API surface is `/api/health` (public), `/api/sessions*`,
-  `/api/retention*` and `GET /api/tools` (also `HEAD`; operator bearer token required).
+  `/api/uploads*` (`POST /api/uploads`, `PUT /api/uploads/{id}/content`,
+  `DELETE /api/uploads/{id}`), `/api/sessions/{id}/sources*`, `/api/sessions/{id}/workspace*`,
+  `/api/sessions/{id}/diff`, `/api/sessions/{id}/artifacts*`, `/api/retention*`, `GET /api/tools`
+  and `GET /api/host` (also `HEAD` where they are reads; operator bearer token required for
+  everything except health; `POST /api/uploads` allows `POST` only, `PUT` only for upload
+  content).
 - `POST /api/sessions` accepts an optional opaque `request_id` (1–128 bytes, refused with 400
   when blank, oversized or not a string). The id is stored verbatim with the launch record in
   `launches.jsonl`, so repeating the same request returns the first result — `201` with the
@@ -191,11 +279,20 @@ command contract is the help text in `console/src/cli.mbt`.
   authentication-mode variables are ignored.
 - Session files: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl` (with the
   sibling `requests.jsonl` intake sidecar), `log/tasks/index.jsonl`, `exec.jsonl`,
-  `host.pid`/`.lock`;
-  `launches.jsonl`, `console-audit.jsonl`, `usage.jsonl`.
+  `host.pid`/`.lock`; for file sessions also `sources.json`, `artifacts.json` and
+  `artifacts/<artifact-id>/…`, with the seed under `workspaces/<session>/sources/` and upload
+  staging under `uploads/<upload-id>/`; plus `launches.jsonl`, `console-audit.jsonl`,
+  `usage.jsonl`.
 - Security: the provider key never enters argv, the agent environment or logs; `serve` never
   prints the environment token, while `start` prints its freshly generated token exactly once
-  and no token is written to disk; only the allow-listed files are written; soft stop is
+  and no token is written to disk; only the allow-listed files are written, and the session
+  file store's writes all go through `console/launcher/files.mbt` under the state root;
+  uploads stream raw bytes past the 64 KiB JSON cap, every other body stays capped; previews
+  never execute uploaded content on the console origin (UTF-8 text as
+  `text/plain; charset=utf-8`, raster images only; HTML/SVG as source text; everything else
+  attachment download), no token appears in a URL, downloads carry `Content-Disposition:
+  attachment` and `X-Content-Type-Options: nosniff`, and paths are normalized,
+  workspace-relative, bounded and never follow symlinks; soft stop is
   explicit per launcher (a socket session sends Engine API `kill?signal=SIGUSR1` to the agent
   container where `limes` is PID 1; the legacy `local` backend checks `host.pid` and sends
   SIGUSR1; Kubernetes returns 501); token comparisons are constant-time. Owner fields are
@@ -266,6 +363,15 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   Podman supported; all pass `--user <LIMES_LAUNCHER_USER>` (default `1000:1000`; verified on
   Kiri 0.3.3 with `1000:1000` and `0:0`). Kiri remains root-equivalent, so Kiri-launched
   agents are treated as downweighted.
+- **Session file store in `console/launcher`, not a sixth package.** Uploads, sources,
+  workspace reads and artifact snapshots are written only by `console/launcher/files.mbt`
+  under the state root; the server streams upload bytes in and reads everything else out, so
+  the write allow-list and the five-package/17-interface list do not change. Materialization
+  happens in the `POST /api/sessions` handler before `launcher.start`, with the session id
+  resolved first; file sessions require `allow_shell: true` and `fsWrite = allow_shell`
+  ([ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)). K8s file
+  sources need `LIMES_LAUNCHER_STATE_PVC`; `GET /api/host` reports `files` and
+  `host_bridge: null` (P2 bridge, P1 Git/projects, P3 connectors pending).
 
 ## MoonBack findings (0.9.0)
 
@@ -305,6 +411,16 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
 
 ## Known gaps / limits
 
+- **Session file I/O is P0, covered offline and in the CI Docker smoke, not live-recorded.**
+  The file store, routes, upload streaming, previews, traversal, limits, audit rows and K8s
+  manifest shapes are covered by console package tests; the UI wire test covers the file
+  controls; the CI-only `tests/console_container_tests.sh` has a files phase. A live
+  Docker/Podman/Kubernetes file run has not been recorded from this tree. Not in P0: host
+  mounts, live folder sync, the native folder bridge (P2, `GET /api/host` returns
+  `host_bridge: null`), Git sources/projects (P1), connectors (P3), mid-session source
+  changes, rich/PDF previews, and automated pruning of sources/artifacts (retention prunes
+  only `ephemeral/`). Windows/Kiri `tools/limes-launcher` does not forward the file-limit env
+  vars yet. See [docs/limitations.md](../docs/limitations.md).
 - **Real-runtime coverage predates the containerized console.** The recorded real-runtime
   evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 control plane (non-root
   `setup`/`start`, root with default `1000:1000` and `0:0`, image HTTPS gateway smoke) and the

@@ -200,10 +200,18 @@ The Windows entry does not yet expose flags for mounting an MCP registry file/se
 directory into the console container (the Linux bootstrap does, via `LIMES_MCP_CONFIG_FILE`
 and `LIMES_MCP_SECRETS_DIR`), and it does not forward the operator label/quota/retention
 variables (`LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`,
-`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) the way Linux `start` does; it wires
+`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) or the nine file-I/O limits
+(`LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`,
+`LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`,
+`LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`) the way Linux
+`start` does; it wires
 the network, the internal URL and the internal token, so provider leasing works out of the
-box and MCP/operator settings need an extended host entry or a hand-run container. Keep the
-registry/secrets outside the state directory. The entry also does not set
+box and MCP/operator/file-limit settings need an extended host entry or a hand-run container.
+Keep the registry/secrets outside the state directory. Session file I/O itself (attach files,
+`sources/`, `outputs/`, artifacts, `GET /api/host` with `files: true`) works on this path
+because the state directory at `/state` already holds the file store; the native folder
+bridge is P2 and not started here (`host_bridge: null`) — see
+[Files and outputs](local-first.md#files-and-outputs). The entry also does not set
 `LIMES_AUDIT_FILE`: the console defaults to `<home>/audit/usage.jsonl`
 (`/state/audit/usage.jsonl` inside the container), so the socket launcher mounts
 `<state>/audit` at `/audit` in the gateway only — the same ledger path Linux `start` fixes.

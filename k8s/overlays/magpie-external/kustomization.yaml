@@ -17,7 +17,7 @@
 # Single-node only, like the in-cluster overlay: the storage component uses hostPath. On a
 # multi-node cluster replace its three PVs/PVCs with a ReadWriteMany backend, keeping the same
 # claim names and console env/mount shape (k8s/README.md); remove the `components:` block below
-# to opt out, returning session Pods to emptyDir and leaving messages unavailable.
+# to opt out, returning session Pods to emptyDir and leaving messages and file sources off.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -29,8 +29,9 @@ resources:
 # Shared session storage: the three hostPath PVs/PVCs (limes-session-records,
 # limes-usage-ledger, limes-human-channels) and the console env/volume patch. Included by
 # default so the console can list a session after its Pod ends, the spend quota reads the
-# gateway's ledger, and human messages cross between the console and a session Pod. Remove
-# this block to opt out (session Pods fall back to emptyDir and messages are unavailable).
+# gateway's ledger, human messages cross between the console and a session Pod, and file
+# sources/workspace views work. Remove this block to opt out (session Pods fall back to
+# emptyDir, messages are unavailable and file sources are off).
 # Single-node only — replace the PVs/PVCs with an RWX backend on a multi-node cluster
 # (k8s/README.md).
 components:

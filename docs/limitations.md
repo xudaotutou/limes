@@ -390,6 +390,66 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   as the host uid:gid, adding the socket group on Docker/Kiri; Podman `keep-id` and non-1000
   host users are unit-tested, not live-verified. The legacy host-CLI launcher
   (`local`/`kiri`/`docker`/`podman`) stays for compatibility and tests only.
+- **Session file I/O is P0 — uploads, sources, `outputs/` and pins — with these limits.**
+  Since 2026-12-21 ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)) a
+  console session can be created with uploaded sources, work in the ephemeral copy, and keep
+  deliverables as artifacts. What is deliberately absent or unproven:
+  - **File sessions require `allow_shell: true`.** The five imports have no file API; the
+    agent reads and writes only through `work.execute` (`bash -lc`). A tool-first session
+    cannot read sources (a create with `sources` is 400), and the launcher's grant now records
+    `fsRead: true`, `fsWrite = allow_shell` — the earlier honesty gap where a shell session's
+    grant said `fsWrite: false` is closed ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md)
+    update). A future non-shell file path would be an operator-installed MCP tool, not a sixth
+    import.
+  - **Sources are fixed at creation.** There is no mid-session add/remove. The seed is
+    materialized before launch; a materialization failure starts nothing, and a launch failure
+    rolls the seed back and keeps staging for retry until TTL.
+  - **No host mounts, live sync or native folder picker.** Uploaded files enter only through
+    the console's two-step upload API; a local folder is never bound into a session, and there
+    is no folder snapshot or "Save to folder". That is the P2 host bridge (Linux MoonBit entry,
+    Windows Node launcher); P0's `GET /api/host` reports `host_bridge: null`, and remote/K8s
+    consoles will not get native folder access.
+  - **K8s needs the shared session-storage claim.** File sources require
+    `LIMES_LAUNCHER_STATE_PVC`, the console's `/state/workspaces` + `/state/ephemeral` mounts
+    and the session Pod's `/work` from `subPath: workspaces/<session>`; without it the default
+    `emptyDir` manifest reports `files: false` and uploads or a create with `sources` are refused
+    with 400 (the read-only `none` launcher keeps its 501 for create). Multi-node
+    clusters need an RWX storage class; the shipped overlays are single-node hostPath.
+  - **Previews are narrow.** Inline preview is UTF-8 text/code and raster images only; HTML
+    and SVG are shown as source text, and PDFs/Office files are download-only. A preview is
+    bounded by `LIMES_MAX_PREVIEW_BYTES` (2 MiB default); workspace downloads are capped at
+    `max(256 MiB, LIMES_MAX_UPLOAD_BYTES)` (source/artifact downloads at 512 MiB), the diff
+    read at 16 MiB, the tree at 2000 entries
+    and depth 8 (skipping `.git`, `target`, `node_modules`, `_build`, `.mooncakes`,
+    `__pycache__`, `.jj` and symlinks). There is no rich document or in-browser PDF preview.
+  - **Storage grows with sessions.** Seeds (`workspaces/<session>/sources/`), `sources.json`,
+    `artifacts.json` and snapshots live in the state root and are **not pruned by retention**
+    (only `ephemeral/` is; upload staging is swept opportunistically when a new upload begins). `DELETE` removes containers/Pods
+    and keeps the files. `outputs/` is only snapshotted when the artifacts list is read after
+    the session stops, or when a file is pinned — listing/pinning before `DELETE`/retention is
+    how a deliverable is kept. Backups and disk growth are the operator's; automated pruning
+    of sources/artifacts is future work.
+  - **Uploads go through the console.** No multipart parser and no archive extraction: each
+    file is one `POST /api/uploads` + one streamed `PUT` with per-file/per-session/count/TTL
+    limits. P0 accepts only `kind: "upload"` sources; a `git` source is refused with 400 naming
+    P1. Git sources and projects are P1 (console-side `git` clone with a console-side token,
+    worktrees/projects, PR/push export); connectors are P3.
+  - **Single-operator visibility and untrusted input.** Anyone holding the console token can
+    read every source and artifact under the home; there are no per-file ACLs or share links.
+    Uploaded files are untrusted input to the model (prompt injection, malicious scripts) —
+    the same risk class as a model-run command, in a throwaway copy with no provider key.
+  - **The session directory is still writable by the model.** `sources.json`,
+    `artifacts.json` and artifact snapshot bytes live under `sessions/<session>/`, which the
+    agent mounts read-write at `/state/sessions/<session>` (as it does for `meta.json` and
+    `exec.jsonl`). A hostile model can rewrite that metadata or the snapshot bytes; the seed
+    and source bytes under `workspaces/<session>/sources/` are read-only to the agent, and the
+    console re-validates every stored path so a rewritten entry cannot escape the root. Treat
+    the file metadata as the console's record, not as tamper-proof evidence — the same
+    caveat as the exec record.
+  - **Evidence.** The file store, routes, upload streaming, previews, traversal, limits and
+    K8s manifest shapes are covered offline by the console package tests; the container smoke
+    has a files phase (CI Docker); no live Docker/Podman/Kubernetes file run is recorded from
+    this tree yet.
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a
   runtime with root-level authority on the host, so a Kiri "container" is not a strong
   security boundary: agents launched through Kiri are treated as downweighted, not trusted.
