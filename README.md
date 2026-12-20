@@ -359,14 +359,14 @@ A short list; each line names the document that argues it.
   the record, one owner per session via `flock`, `ship`/`adopt` between nodes.
 - **A sandbox seam, not a sandbox product** — `LIMES_SANDBOX=local|auto|opensandbox`: the
   executor sits behind a `SandboxProvider` SPI; the OpenSandbox client is mock-tested and its
-  real integration is deferred for now, while the active sandbox path is the local form
-  (bubblewrap + per-command namespaces) and the planned Wasm sandbox
-  ([ADR 0009](docs/adr/0009-execution-sandbox-split.md), [Wasm workloads](docs/wasm-provider.md)).
-  The consumer path keeps the Kiri/Docker container pair without K3s, narrows the shell with
-  `bwrap` inside the agent container, and runs Wasm in a separate `wasmtime` runtime
-  container (own network namespace; a standalone host process only as the no-container
-  fallback) ([design](docs/wasm-provider.md)). Wasm workloads alongside OCI are **planned,
-  not implemented**.
+  real integration is deferred for now, while the active path is the local form (bubblewrap +
+  per-command namespaces) and the **Wasm tools closed loop** (`limes-forge` → `limes-toolhost`
+  → console registry → `limes-mcp`). In-house Wasm **workloads** are **deferred** — adopt a
+  mature open-source runtime later ([ADR 0009](docs/adr/0009-execution-sandbox-split.md),
+  [ADR 0028](docs/adr/0028-wasm-workloads-deferred-adopt-oss.md), [Wasm workloads](docs/wasm-provider.md)).
+  The consumer path keeps the Kiri/Docker container pair without K3s and narrows the shell with
+  `bwrap` inside the agent container; a separate Wasm runtime container is part of that
+  deferred, mature-runtime route.
 
 **Driving a session**
 
@@ -453,7 +453,7 @@ A short list; each line names the document that argues it.
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [MoonBit ecosystem](docs/moonbit-ecosystem.md) | survey snapshot 2026-12-19: what the ecosystem offers, what Limes already takes from it, which components a community package could replace, and which are boundaries |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented) |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime |
 
 **Historical**
 

@@ -108,9 +108,11 @@ host's kernel, with no cgroup limits and no syscall filter, and nested user/PID-
 restrictions apply inside a container (the host probes them, omits what is unavailable and
 reports it). Production isolation remains a remote provider or the sandbox boundary below;
 the OpenSandbox profile is mock-tested only and its real integration is deferred for now
-(2026-12-20), so the active execution-sandbox path is the local bwrap mode and the planned
-Wasm sandbox ([wasm-provider.md](wasm-provider.md)). The local mode is single-host, offline
-defense in depth, and [limitations](limitations.md) lists its exact gaps.
+(2026-12-20), so the active execution-sandbox path is the local bwrap mode and the active Wasm
+work is the tool plane. In-house Wasm workloads are deferred for a mature open-source runtime
+([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md), [wasm-provider.md](wasm-provider.md)).
+The local mode is single-host, offline defense in depth, and [limitations](limitations.md)
+lists its exact gaps.
 
 ### The sandbox boundary (ADR 0009: provider-based, Phase A)
 
@@ -143,7 +145,7 @@ notes, NetworkPolicy, `RuntimeClass`); `scripts/opensandbox-poc.sh` is the targe
 
 **Priority (2026-12-20).** Real OpenSandbox integration is deferred for now: the SPI, the
 client and its mock conformance tests stay in the tree, and the active execution-sandbox focus
-is the local sandbox and the Wasm sandbox. Status is deliberately narrow: the client is covered
+is the local sandbox; the active Wasm work is the tool plane closed loop (ADR 0028). Status is deliberately narrow: the client is covered
 by mock-server conformance tests only, no real OpenSandbox server has been exercised from this
 tree, and no gate has passed. **G1** is
 the single-host PoC (create/exec/volumes/network), **G2** the target-machine bwrap probes,
@@ -157,15 +159,16 @@ old in-repo `sandboxd`/UDS backend was **removed** with its Compose profile, smo
 `uds`/`tcp` are startup errors. The local lightweight form is the bwrap mode above; `nsjail`
 is explicitly not pursued.
 
-The provider currently executes **OCI images and commands**. Wasm workloads are a **planned
-extension**, not implemented: no Wasm artifact model, `run_module`, WASI policy, fuel/epoch or
-module supply chain exists. The design and gates are in [Wasm workloads](wasm-provider.md); the
-agent-loop component remains a separate layer. A Wasm workload must never reuse the host's
-five-import linker. The runtime choice (2026-12-19): `wasmtime` — embedded in the host for the
-loop, a **separate** runtime for tools and Wasm workloads; the consumer path is Kiri/Docker
-containers (no K3s) + `bwrap` inside the agent container + that separate runtime in its own
-container (own network namespace; a standalone host process only as the no-container
-fallback), which moves to a cloud sidecar/Pod without changing the artifact.
+The provider executes **OCI images and commands**. Wasm workloads are **deferred** — not
+implemented and not planned in-house (ADR 0028): when a concrete need appears, a mature
+open-source runtime is adopted behind the same boundaries (the `work`/`SandboxProvider` axis
+and/or its own container). The reference design, security rule and adoption checklist are in
+[Wasm workloads](wasm-provider.md); the agent-loop component remains a separate layer. A Wasm
+workload must never reuse the host's five-import linker. The runtime choice (2026-12-19):
+`wasmtime` — embedded in the host for the loop, a **separate** runtime for tools (and, when
+adopted, Wasm workloads); the consumer path is Kiri/Docker containers (no K3s) + `bwrap` inside
+the agent container + that separate runtime in its own container (own network namespace; a
+standalone host process only as the no-container fallback).
 The loop and the WIT contract do not change shape: the host keeps serving `work`, and only
 its implementation moves behind the `Sandbox` trait (`LocalSandbox` keeps today's
 behaviour and stays as the Tier 0 fallback). The agent side keeps `limes`, the component, the

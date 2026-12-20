@@ -53,8 +53,9 @@ key and no service entrypoint — the provider injects its own data plane. Build
 
 **Not being integrated for now (2026-12-20).** The client, these profiles and
 `scripts/opensandbox-poc.sh` stay in the tree for when a real deployment is wanted, but the
-active execution-sandbox work is the local sandbox (`bwrap` + per-command namespaces) and the
-Wasm sandbox ([wasm-provider.md](wasm-provider.md)). Nothing else in this section changed.
+active execution-sandbox work is the local sandbox (`bwrap` + per-command namespaces); in-house
+Wasm workloads are deferred for a mature open-source runtime (ADR 0028,
+[wasm-provider.md](wasm-provider.md)). Nothing else in this section changed.
 
 The split-executor shape in this repository is the provider: the executor is
 [OpenSandbox](https://open-sandbox.ai/), an Apache-2.0 sandbox platform whose

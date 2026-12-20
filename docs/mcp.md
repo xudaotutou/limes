@@ -134,6 +134,28 @@ publishes, the verifier keeps its own parser, and both assert the shared corpus 
 
 To build and register a tool, follow [the create-tool skill](../skills/create-tool/SKILL.md).
 
+## The tool loop today, and what is still manual
+
+The loop the tool plane is built for: a model notices that a repeated task is expensive or
+error-prone as ad-hoc shell, writes a tool artifact, builds and tests it, an operator publishes
+it, and later sessions call it as a tool instead of re-deriving the shell pipeline. The tool
+plane's pieces have shipped (2026-12-20), but the loop a model and an operator actually walk is
+still operator-in-the-loop:
+
+| step | who | state |
+|---|---|---|
+| author + build | model (shell-enabled session) + `limes-forge` | works when `limes-forge` and the MoonBit toolchain (`moon`, `moonrun`) are in the session environment; no shipped image carries forge or toolhost today (`code-moonbit` has `moon`/`moonrun` only), and the `forge` capability grant is passed by the launcher but not yet enforced or backed by a builder path in the host |
+| test | `limes-forge test` → `limes-toolhost run` | works where forge, toolhost and `moonrun` exist (`just tool-test` builds all three in the dev tree) |
+| serve | operator | `limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT`; there is no toolhost container image or `just image-toolhost` yet |
+| register | operator | copy the manifest's identity into the console MCP registry (`servers`: `url`, `tools`, `artifact`; `sessions` allowlist) and start/restart the console with `LIMES_MCP_CONFIG_FILE`; the registry is read at startup and there is no registration command yet |
+| discover + call | model | `limes-mcp list` / `describe` / `call`; tool-first (`shell:false`) permits only the constrained `limes-mcp` bridge. A typed `tools` import is deferred ([ADR 0014](adr/0014-tools-capability.md)) — each call is still a shell + CLI round trip |
+| local-first console | operator | `setup`/`start` do not yet configure an MCP registry/toolhost; the lease path is exercised in `serve`/Compose/K8s and the offline bridge tests |
+
+The closed-loop work ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md), roadmap item 1)
+is to close those operator gaps: a builder/toolhost packaging path, a registration helper,
+local-first/Compose wiring, and an end-to-end session test (session A builds and tests a
+tool → the operator registers it → session B, tool-first, discovers and calls it).
+
 ## Artifact metadata and `GET /api/tools`
 
 The registry entry for a local Wasm tool may carry an optional `artifact` object, so the

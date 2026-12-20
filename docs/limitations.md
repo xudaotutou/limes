@@ -11,8 +11,9 @@ the 2026-12-13 update**. M0's baseline defects have fixes and a regression suite
 OpenSandbox client and the local bubblewrap mode exist. The old in-repo `sandboxd`/UDS backend
 was **removed** with its Compose profile, smoke script and tests: `LIMES_SANDBOX` is
 `local|auto|opensandbox`, and `uds`/`tcp` are startup errors. **Real OpenSandbox integration
-is deferred for now (2026-12-20)**: the client and its mock tests stay, and the active sandbox
-work is the local `bwrap` mode and the planned Wasm sandbox. What does not exist is a run
+is deferred for now (2026-12-20)**: the client and its mock tests stay; the active execution
+sandbox work is the local `bwrap` mode, and in-house Wasm workloads are deferred for a mature
+open-source runtime (ADR 0028). What does not exist is a run
 against a real provider runtime — no OpenSandbox server has been exercised from this tree, so
 gates G1–G3 are open and the shipped default still runs the model's commands in the agent
 container (`LIMES_SANDBOX=local`, Tier 0) with `LIMES_LOCAL_SANDBOX=none`. Items below that the
@@ -176,22 +177,33 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   queued job its own worker thread, bounded by the existing caps, so four 1 s sub-agents take
   about a second and a sub-agent waiting on the sandbox does not block its siblings.
 
-- **Wasm workloads are not supported yet.** The provider executes OCI images and commands;
-  there is no artifact model for Wasm modules, no `run_module`/WASI policy, no fuel/epoch, and
-  no module supply chain. The agent loop itself is a Wasm component and already ships — that is
-  a different layer. The design, the security rule (never reuse the agent's five-import linker)
-  and the phased gates are in [Wasm workloads](wasm-provider.md); no Wasm provider code exists.
-  Wasm is a language/runtime boundary, not a kernel boundary: wasmtime (the chosen runtime;
-  embedded for the loop, separate for tools/workloads) disclosed critical sandbox escapes in
-  2026 (CVE-2026-115889 / CVE-2026-115893). The tree pinned 48.0.11 until 2026-12-20; it now
+- **The Wasm-tool loop is shipped but still operator-in-the-loop.** `limes-forge` and
+  `limes-toolhost` are in no shipped image (`code-moonbit` carries `moon`/`moonrun` only), the
+  launcher passes a `forge` grant the host does not enforce yet, there is no registration
+  command (the operator copies manifest fields into the console registry and starts the
+  toolhost), the local-first console does not wire MCP yet, and the model still reaches tools
+  through the `limes-mcp` shell bridge rather than a typed `tools` import. Per-step status is
+  in [mcp.md](mcp.md#the-tool-loop-today-and-what-is-still-manual); the work is ADR 0028 /
+  roadmap item 1.
+- **Wasm workloads are not supported and are not being built in-house.** The provider executes
+  OCI images and commands; there is no artifact model for Wasm modules, no `run_module`/WASI
+  policy, no fuel/epoch and no module supply chain. **ADR 0028** defers the P0–P4 runtime in
+  favour of adopting a mature open-source runtime when a concrete need appears; the security
+  rule (never reuse the agent's five-import linker, separate process/container, WASI-only,
+  digest/preopen/fuel) and the adoption checklist are in [Wasm workloads](wasm-provider.md).
+  No Wasm-workload provider code exists. The agent loop and Wasm tools are separate layers
+  and already ship. Wasm is a language/runtime boundary, not a kernel boundary: wasmtime (the
+  chosen runtime; embedded for the loop, separate for tools) disclosed critical sandbox
+  escapes in 2026 (CVE-2026-115889 / CVE-2026-115893). The tree pinned 48.0.11 until 2026-12-20; it now
   pins 51.0.2, which carries the 2026 GHSA fixes released in 51.0.1 and 51.0.2 (48.0.12 had
   backported the last three and was skipped). Upstream 52 is at release-candidate, so the
   standing upgrade/security task remains — a bump still means component rebuilds and the full
-  gates — and a module that is not trusted still needs a separate process/container. On the
-  consumer path the planned Wasm runtime runs in its own Kiri/Docker container (own network namespace,
-  Kiri's networks/DNS/ports), but single-host container networks are NAT, not an egress
-  firewall; egress policy is the cloud's NetworkPolicy/CNI or a proxy/firewall on one host.
-  Kiri's shipped Wasm support is its plugin sandbox so far, not a general workload runtime.
+  gates — and a module that is not trusted still needs a separate process/container. If a
+  Wasm workload runtime is adopted later (ADR 0028), the consumer path runs it in its own
+  Kiri/Docker container (own network namespace, Kiri's networks/DNS/ports), but single-host
+  container networks are NAT, not an egress firewall; egress policy is the cloud's
+  NetworkPolicy/CNI or a proxy/firewall on one host. Kiri's shipped Wasm support is its plugin
+  sandbox so far, not a general workload runtime.
 - **The OpenSandbox provider is a client, and only a mock has ever answered it.**
   Real integration is deferred for now (2026-12-20); the client and its mock tests stay.
   `LIMES_SANDBOX=opensandbox` (or `auto`, which picks it only when `OPENSANDBOX_ENDPOINT` is

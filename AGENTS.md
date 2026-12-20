@@ -12,9 +12,11 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   `local`, Tier 0), with the lightweight local form `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
   (default `none`). Remote execution is a pluggable provider behind the `SandboxProvider` SPI:
   the OpenSandbox client is mock-tested and its **real integration is deferred for now**
-  (2026-12-20). The active sandbox work is the **local sandbox** (`bwrap` + per-command
-  user/PID namespaces) and the **Wasm sandbox** ([docs/wasm-provider.md](docs/wasm-provider.md));
-  the tool plane (`limes-forge` + `limes-toolhost`) already runs Wasm tools through WASI. The old in-repo
+  (2026-12-20). The active work is the **local sandbox** (`bwrap` + per-command user/PID
+  namespaces) and the **Wasm tools closed loop** (`limes-forge` + `limes-toolhost` + console
+  registry + `limes-mcp`; ADR 0017/0018, roadmap item 1). In-house **Wasm workloads are
+  deferred**: adopt a mature open-source runtime when needed (ADR 0028,
+  [docs/wasm-provider.md](docs/wasm-provider.md)). The old in-repo
   `sandboxd`/UDS backend (`LIMES_SANDBOX=uds`) was **removed** during v0.17 development
   (2026-12-13) — not frozen, not deprecated: `uds` and `tcp` are startup errors and the local
   and provider backends are the only implementations. [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
@@ -87,9 +89,10 @@ the rule: `schemas/tool-manifest.v1.json` is the cross-language truth, `limes-fo
 (`forge/`), and `limes-toolhost` stays Rust while it is the verifier. The Wasm runtime family
 is `wasmtime` (pinned 51.0.2), in two instantiations that must stay apart: embedded in the host
 for the agent loop (five imports, async component model — not a sandbox) and separate for
-tools/Wasm workloads (WASI-only, own engine/linker; on the consumer path its own Kiri/Docker container,
-not inside the agent container). Wasm is not a kernel boundary; see
-[docs/wasm-provider.md](docs/wasm-provider.md).
+tools (WASI-only via `moonrun`, own engine/linker at the tool boundary). Wasm **workloads** are
+deferred for a mature open-source runtime (ADR 0028); when adopted they must keep the same
+separation — own engine/linker, its own container, never the agent's linker. Wasm is not a
+kernel boundary; see [docs/wasm-provider.md](docs/wasm-provider.md).
 
 ## Build and test
 

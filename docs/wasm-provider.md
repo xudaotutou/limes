@@ -1,14 +1,18 @@
 # Wasm workloads in the execution provider
 
-**Status: planned, not implemented.** The shipped provider is OCI/command-only. The agent
-loop is already a Wasm component; that is a different layer, with the same word. The runtime
-choice and the consumer placement are recorded below (2026-12-19); the workload code (P0–P4)
-is not written yet.
+**Status: deferred — no in-house runtime (ADR 0028).** The shipped provider is OCI/command-only.
+The agent loop is already a Wasm component; that is a different layer, with the same word. On
+2026-12-20 the project decided *not* to build the P0–P4 Wasm-workload layer in-house: when a
+concrete Wasm-workload need appears, a mature open-source runtime is adopted behind the same
+boundaries. This page is kept as the reference for the invariants, placement and adoption
+checklist ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)); the workload code
+(P0–P4) is not written and is not planned.
 
-**Priority (2026-12-20).** Real OpenSandbox integration is deferred for now: its client and
-mock conformance tests stay in the tree, but the active execution-sandbox work is the
-**local sandbox** (`bwrap` + per-command namespaces) and this **Wasm sandbox** plan, with the
-tool plane (`limes-forge` + `limes-toolhost`) already shipped for Wasm tools.
+**Priority (2026-12-20).** Real OpenSandbox integration and in-house Wasm workloads are
+deferred: the OpenSandbox client and mock conformance tests stay in the tree; the active
+execution-sandbox work is the **local sandbox** (`bwrap` + per-command namespaces), and the
+active Wasm work is the **Wasm tools closed loop** (`limes-forge` + `limes-toolhost`; ADR 0017,
+roadmap item 1), with [mcp.md](mcp.md) recording what is still manual.
 
 ## Scope
 
@@ -28,8 +32,8 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 |---|---|
 | agent loop as Wasm | shipped: MoonBit component, WIT 0.3.0, wasmtime 51, WASI preview2 |
 | provider SPI / OCI | shipped: local + mock, and an OpenSandbox client (mock-tested; real integration deferred); lifecycle, execd, volumes, network policy |
-| Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent** |
-| Wasm workload | **absent**: no artifact model, `run_module`, WASI policy, fuel/epoch, module cache |
+| Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent and not planned in-house** (ADR 0028) |
+| Wasm workload | **deferred** (ADR 0028): no in-house artifact model, `run_module`, WASI policy, fuel/epoch or module cache; adopt a mature open-source runtime when a need appears |
 | supply chain / conformance | OCI digest only; no Wasm digest/signature/cache or Wasm provider tests |
 
 ## Runtime choice and placement (2026-12-19)
@@ -128,7 +132,10 @@ WASI-only or a narrower ABI, no Limes imports, fuel/epoch and memory limits, a p
 allowlist, default-deny network, and — for untrusted modules — a separate process/container.
 Wasm is a language/runtime boundary, not a kernel boundary.
 
-## Work
+## Reference plan (the adoption checklist, not a build plan)
+
+If a mature open-source runtime is adopted later, these are the layers and gates to map it
+onto; the invariants above are the evaluation criteria.
 
 - **P0 — artifact model.** `WorkloadArtifact::{OciImage, WasmModule}`, `SandboxSpec`,
   capability flags (`supports_wasm`, `wasi_preview2`, `supports_fuel`, `supports_epoch`,
@@ -145,7 +152,7 @@ Wasm is a language/runtime boundary, not a kernel boundary.
 - **P4 — supply chain.** OCI Wasm artifacts, digest/signature, cache, fuel/CPU metering,
   exec-record entries, Wasm conformance.
 
-## Gates
+## Adoption gates (if a runtime is adopted)
 
 | gate | evidence |
 |---|---|

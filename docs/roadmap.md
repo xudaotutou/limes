@@ -173,48 +173,49 @@ lifecycle and process supervision are a product's job, not this runtime's. `LIME
 `local|auto|opensandbox`; the local lightweight form is bubblewrap
 (`LIMES_LOCAL_SANDBOX=none|auto|bwrap`). The default is still `local`/`none`, and the provider
 path is mock-tested only: gates G1–G3 in ADR 0009 are open, so no Tier claim outruns them.
-**On 2026-12-20 the real OpenSandbox integration was deferred**: the provider SPI, the
-OpenSandbox client and its mock tests stay in the tree, while the active execution-sandbox
-work is the local sandbox and the Wasm sandbox.
-The **consumer path** (2026-12-19) keeps the container pair on Kiri/Docker/Podman without
-K3s, narrows the shell with `bwrap` inside the agent container, and runs Wasm in a separate
-`wasmtime` runtime container on the same network — its own container and network namespace,
-not inside the agent container and not the agent's embedded engine; a standalone host
-process is the no-container fallback; see [Wasm workloads](wasm-provider.md).
+**On 2026-12-20 two lines were deferred**: real OpenSandbox integration (the provider SPI, the
+OpenSandbox client and its mock tests stay in the tree), and in-house Wasm workloads
+([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md): adopt a mature open-source runtime
+when a concrete need appears). The active execution-sandbox work is the local sandbox; the
+active Wasm work is the **tool plane closed loop** (item 1). The **consumer path** (2026-12-19)
+keeps the container pair on Kiri/Docker/Podman without K3s and narrows the shell with `bwrap`
+inside the agent container; a separate Wasm runtime container is part of the deferred,
+mature-runtime route in [Wasm workloads](wasm-provider.md).
 
 ## What is next
 
-The first three are the security stack of [ADR 0005](adr/0005-security-posture.md) in the order it
-argues for: economic authority at the gateway, credential issuance, then visibility. The
-runtime-side features follow them. After the 2026-12-20 priority change, the execution-sandbox
-work is the **local sandbox** and the **Wasm sandbox**; real OpenSandbox integration is
-deferred (its provider SPI, client and mock tests stay in the tree).
+Two tracks are active now: the **Wasm tools closed loop** (item 1, the product focus) and the
+**local sandbox** (item 2). The security stack of [ADR 0005](adr/0005-security-posture.md)
+(items 3–6) still follows. In-house Wasm workloads are deferred for a mature open-source
+runtime ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)), and real OpenSandbox
+integration is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are
+listed under [Deferred, adopt later](#deferred-adopt-later).
 
-1. **What the gateway may refuse.** MCP routes now require the per-session capability token,
-   but the model routes remain an unauthenticated loopback server in the agent's network
-   namespace, so a command can still spend through them outside the host's tree budget (the
-   ledger records it). An authenticated channel is hard when both share a uid; a
-   gateway-side spend ceiling is the cheap backstop. Decide before calling the economics done.
-2. **Credential issuance, as a platform capability.** Short-lived, per-repository tokens
-   (GitHub App installation tokens, OIDC → STS) are what makes "no long-lived key in the
-   workspace" true by construction. The runtime should not grow an issuer: it should accept what
-   a platform mints. Model-provider keys cannot be made ephemeral — see ADR 0005 — which is why
-   the gateway/console lease stays the answer for that one (console management landed in
-   ADR 0016).
-3. **A record that is evidence, not just a record.** `exec.jsonl` exists and is chained, but it
-   lives where the model can write, so "who can prove what happened" still ends at the gateway.
-   Making the host's record tamper-evident needs a witness outside the sandbox — a signing
-   route, an append-only sink, or ADR 0004's second execution boundary.
-4. **Command egress control.** The credential is out of the sandbox but the network is not, and
-   `unshare -n` is denied inside the container (measured). ADR 0009 kept egress **open by
-   default** and moved the question to the provider; with OpenSandbox real integration deferred,
-   the same question belongs to the local and Wasm sandbox work. On Kubernetes there is a
-   cheaper first step: the session Pod has unrestricted egress by default and no NetworkPolicy
-   is applied, so it can reach cluster services and, on a cloud, the node metadata service.
-   `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
-   applies — but enforcement is the CNI's (`kind`'s default does not enforce one) and it is
-   untested on a cluster that enforces one.
-5. **Local sandbox as the default isolation story.** `LIMES_LOCAL_SANDBOX=auto` already picks
+1. **The Wasm tools closed loop — build, serve, register, reuse.** The tool plane is shipped
+   (`limes-forge` → `limes-toolhost` → gateway → console registry/`GET /api/tools` → `limes-mcp`;
+   [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](adr/0018-toolhost-lifecycle.md)),
+   but the loop a model and an operator actually walk is still manual; the per-step status is in
+   [mcp.md](mcp.md#the-tool-loop-today-and-what-is-still-manual).
+   **M1 — operator-in-the-loop closed loop (current focus):**
+   - **build path**: put `limes-forge`, `limes-toolhost` and the MoonBit toolchain (`moon`,
+     `moonrun`) into a builder environment (a builder image or the `code-moonbit` image), and
+     give the `forge` capability grant a real meaning (today the launcher passes
+     `LIMES_ALLOW_FORGE` but the host neither enforces nor implements a builder path);
+   - **serve**: a toolhost service image (static `limes-toolhost` + `moonrun`, loopback only,
+     no provider/MCP key, no compiler) and its Compose/local-first wiring;
+   - **register**: one operator command that turns `dist/tool.manifest.json` into the console
+     MCP registry entry (`servers`: url/tools/artifact; `sessions` allowlist) and is
+     idempotent; make the registry reload/restart story explicit;
+   - **end-to-end test + walkthrough**: session A (shell-enabled) writes, builds and tests a
+     tool; the operator registers it; session B (tool-first, `shell:false`) discovers it with
+     `limes-mcp list` and calls it; the result reaches the transcript and the usage ledger.
+     Wired into `just check`.
+   **M2 — native calls (after M1):** typed `tools` as the sixth import per
+   [ADR 0014](adr/0014-tools-capability.md) once its preconditions hold — WIT 0.4.0, every
+   harness rebuilt, import audit, guest `tools` protocol/prompt, tests; removes the per-call
+   shell + CLI round trip and works in a separated sandbox where the CLI cannot reach the
+   gateway.
+2. **Local sandbox as the default isolation story.** `LIMES_LOCAL_SANDBOX=auto` already picks
    bubblewrap when the host probes it usable and otherwise degrades, and commands already run
    in their own user/PID namespace where the host allows it; `tests/local_sandbox_tests.sh`
    covers the mount view, `share`/`isolate` network, deadline kill and `limes stop`. What is
@@ -224,41 +225,33 @@ deferred (its provider SPI, client and mock tests stay in the tree).
    combination on a real Docker/Kiri host, not only in this dev container; (c) the limits that
    stay: no seccomp filter, no cgroup CPU/memory/PID limit, `LIMES_LOCAL_SANDBOX_NET=share`
    keeps the gateway reachable while `isolate` cuts egress and the gateway together; (d) keep
-   `limes doctor` reporting what is actually in force. Egress (item 4) and these gaps are the
+   `limes doctor` reporting what is actually in force. Egress (item 6) and these gaps are the
    work; the container remains the real boundary.
-6. **Wasm sandbox in the provider (P0 → P1 → P2).** The provider is OCI/command-only today.
-   The first delivery is **P1 Wasm-in-OCI**: a sandbox image that carries `wasmtime`; a module
-   arrives by volume/URL and the model invokes it through `work.execute` (no WIT change, gate
-   W1). **P0** is the provider-layer artifact model (`WorkloadArtifact::{OciImage, WasmModule}`,
-   capability flags). **P2** is a native `WasmSandbox`: a separate `Engine`/`Store`/`Linker`
-   (WASI-only, never the agent's five imports), `run_module -> {stdout, stderr, exit,
-   fuel_used}`, epoch cancellation, preopen allowlist, digest pin and a module cache (gates
-   W2–W4; a `workload` variant on `work` only if the model must invoke it directly — still
-   five imports). P3 K8s RuntimeClass only if that deployment is wanted; P4 is the supply chain.
-   Nothing is implemented yet; design and gates are in [Wasm workloads](wasm-provider.md). The
-   runtime is `wasmtime` (two instantiations: embedded for the loop, separate for
-   tools/workloads); the consumer route is the Kiri/Docker container pair + `bwrap` + that
-   separate runtime in its own container (standalone host process only as the no-container
-   fallback), with cloud portability through the same artifact/manifest. The pinned wasmtime
-   (51.0.2, 2026-12-20; upstream 52 is at release-candidate) is a standing upgrade/security
-   task — a bump needs component rebuilds and the full gates.
-7. **Tool plane: v1 shipped; the typed capability is the next contract step.** Distinct from
-   Wasm workloads: the tool plane runs Wasm **tools** through the existing MCP path, and it is
-   shipped end to end — `limes-forge` (`build`/`test`/`inspect`, manifest schema, source and
-   Wasm digests), `limes-toolhost` (digest verification, manifest permissions translated to a
-   deny-by-default `moonrun` policy, timeout, 1 MiB output cap, cleared environment,
-   idempotency store, multi-artifact stdio + loopback HTTP MCP), the `limes-mcp -> gateway ->
-   toolhost` bridge, console registry metadata/allowlist + `GET /api/tools` + UI, the
-   `create-tool` skill, and `tests/tool_artifact_tests.sh` in `just check`
-   ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](adr/0018-toolhost-lifecycle.md)).
-   What is still open: (a) the typed `tools` WIT import (a **sixth** import; full harness
-   rebuild and import audit) — until it lands, a tool-first session uses the constrained
-   `limes-mcp` bridge with shell off; (b) operator packaging — toolhost and forge are not in
-   the runtime images and there is no toolhost container image yet, so the operator builds
-   them and needs `moonrun`; (c) OCI publication/signing was deliberately out of scope for v1
-   (artifacts are distributed by digest through the operator MCP registry); (d) wider
-   real-world artifacts beyond the offline fixtures.
-8. **Streaming, richer stops and a live tail — implemented (WIT 0.3.0).**
+3. **What the gateway may refuse.** MCP routes now require the per-session capability token,
+   but the model routes remain an unauthenticated loopback server in the agent's network
+   namespace, so a command can still spend through them outside the host's tree budget (the
+   ledger records it). An authenticated channel is hard when both share a uid; a
+   gateway-side spend ceiling is the cheap backstop. Decide before calling the economics done.
+4. **Credential issuance, as a platform capability.** Short-lived, per-repository tokens
+   (GitHub App installation tokens, OIDC → STS) are what makes "no long-lived key in the
+   workspace" true by construction. The runtime should not grow an issuer: it should accept what
+   a platform mints. Model-provider keys cannot be made ephemeral — see ADR 0005 — which is why
+   the gateway/console lease stays the answer for that one (console management landed in
+   ADR 0016).
+5. **A record that is evidence, not just a record.** `exec.jsonl` exists and is chained, but it
+   lives where the model can write, so "who can prove what happened" still ends at the gateway.
+   Making the host's record tamper-evident needs a witness outside the sandbox — a signing
+   route, an append-only sink, or ADR 0004's second execution boundary.
+6. **Command egress control.** The credential is out of the sandbox but the network is not, and
+   `unshare -n` is denied inside the container (measured). ADR 0009 kept egress **open by
+   default** and moved the question to the provider; with OpenSandbox real integration deferred,
+   the same question belongs to the local sandbox work. On Kubernetes there is a cheaper first
+   step: the session Pod has unrestricted egress by default and no NetworkPolicy is applied, so
+   it can reach cluster services and, on a cloud, the node metadata service.
+   `deploy/networkpolicy.yaml` is the opt-in first step now — a Pod-level step a person
+   applies — but enforcement is the CNI's (`kind`'s default does not enforce one) and it is
+   untested on a cluster that enforces one.
+7. **Streaming, richer stops and a live tail — implemented (WIT 0.3.0).**
    Stage C shipped on 2026-12-20: `limes:agent@0.3.0` adds `execute-stream` over an
    `exec-event` stream (`chunk` / `finished` / `failed`), gives `execute-until` a pattern list
    and a `hang_s` silent-command window, and the guest loop reads chunks and can drop the
@@ -272,13 +265,27 @@ deferred (its provider SPI, client and mock tests stay in the tree).
    decides* mid-command (guest/harness stateful policy vs one host substring): the model still
    runs only at turn boundaries, so it receives output at the end of the turn. Still open: a
    console live view and `error-context`, which the MoonBit generator still cannot handle.
-9. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
+8. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
    not prove rendering, layout or focus. A Playwright job is the missing half, and it belongs in
    CI because the development container has no `libglib`/`nss`.
-10. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
-    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
-    refusing to start without a credential). The next tags should keep paying that cost so the
-    path cannot rot.
+9. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
+   green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
+   refusing to start without a credential). The next tags should keep paying that cost so the
+   path cannot rot.
+
+### Deferred, adopt later
+
+- **Wasm workloads.** No in-house runtime ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)):
+  no `WorkloadArtifact`, `WasmSandbox`, `run_module`, module cache or `workload` variant; the
+  P0–P4 design in [Wasm workloads](wasm-provider.md) is kept as the adoption checklist. When a
+  concrete need appears, integrate a mature open-source runtime (wasmtime CLI/library in its
+  own container, WasmEdge, WAMR, SpinKube/containerd-wasm-shims, a K8s RuntimeClass) behind
+  `work`/`SandboxProvider` or as the toolhost's execution backend, keeping the invariants:
+  separate WASI-only engine/linker (never the agent's five-import linker), separate
+  process/container for untrusted modules, digest + preopen allowlist, fuel/epoch or an
+  equivalent bound, no sixth import unless a `workload` variant on `work` is needed.
+- **Real OpenSandbox integration.** The provider SPI, client, mock conformance tests and
+  `deploy/opensandbox/` stay; real deployment and gates G1–G3 are deferred (ADR 0009 update).
 
 ## Loops: implemented and next
 
