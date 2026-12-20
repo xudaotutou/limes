@@ -1,8 +1,9 @@
 ///|
-/// Local-first MCP wiring through the `start` path: the operator's MCP environment survives
-/// `start`'s overrides, reaches `Config::from_env`, produces the console's catalog under
-/// `<home>/mcp/catalog.json`, and lands in the gateway and agent environments the launcher
-/// builds. Unix only: the start preflight uses the fake runtime scripts.
+/// Local-first MCP wiring through the containerized `start` path: the operator's MCP
+/// files are mounted into the console container at the paths `serve` reads, the
+/// container environment produces a socket-launcher Config with the console lease URL
+/// and token, and those reach the gateway and agent environments the launcher builds.
+/// Unix only: the preflight uses the fake runtime scripts.
 
 ///|
 #cfg(not(platform="windows"))
@@ -33,15 +34,18 @@ fn agent_value(entries : Array[(String, String)], name : String) -> String? {
 
 ///|
 #cfg(not(platform="windows"))
-async test "start env: MCP variables reach the console catalog, the gateway lease env and the agent env" {
+async test "start env: MCP files are mounted at container paths and reach the lease env" {
   let root = @fs.tmpdir(prefix="limes-cli-start-mcp-")
   install_fake(root, "kiri")
   fake_mark(root, "kiri", "has-image")
-  put_ui(@launcher.join_path(root, "ui"))
-  // The console listen address must be reachable by the gateway container, so setup stores
-  // a non-loopback address; the matching internal URL is the operator's value below.
+  let _ = create_socket_placeholder(root)
   let options = setup_options(root, Some(@launcher.RuntimeProfile::Kiri))
-  options.listen = "0.0.0.0:19001"
+  // The published port is the stored listen port; the console always listens on 18991
+  // inside the container and is reached by the gateway at http://limes-console:18991.
+  options.listen = "127.0.0.1:19001"
+  put_ui(@launcher.join_path(root, "ui")) catch {
+    _ => ()
+  }
   match
     run_setup_with(
       options,
@@ -53,7 +57,6 @@ async test "start env: MCP variables reach the console catalog, the gateway leas
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  let home = @launcher.join_path(root, "home")
   let mcp_dir = @launcher.join_path(root, "mcp")
   let secrets = @launcher.join_path(mcp_dir, "secrets")
   @fs.mkdir(secrets, recursive=true, allow_existing=true)
@@ -63,65 +66,90 @@ async test "start env: MCP variables reach the console catalog, the gateway leas
   )
   let registry = @launcher.join_path(mcp_dir, "registry.json")
   @fs.write_text(
-    registry, "{\"servers\":[{\"name\":\"limes_tools\",\"url\":\"http://127.0.0.1:9876/mcp\",\"auth_header\":\"Authorization\",\"credential\":\"limes_tools\",\"tools\":[{\"name\":\"hello_tool\",\"description\":\"hello\",\"inputSchema\":{\"type\":\"object\"}}]}],\"sessions\":{}}",
+    registry, "{\"servers\":[{\"name\":\"limes_tools\",\"url\":\"http://limes-toolhost:19876/mcp\",\"auth_header\":\"Authorization\",\"credential\":\"limes_tools\",\"tools\":[{\"name\":\"hello_tool\",\"description\":\"hello\",\"inputSchema\":{\"type\":\"object\"}}]}],\"sessions\":{}}",
   )
-  let console_url = "http://192.0.2.10:19001"
   let env = runtime_env(root, [
     ("LIMES_MCP_CONFIG_FILE", registry),
     ("LIMES_MCP_SECRETS_DIR", secrets),
-    ("LIMES_MCP_INTERNAL_TOKEN", "service-token"),
-    ("LIMES_LAUNCHER_MCP_INTERNAL_URL", console_url),
+    // A stray ambient internal token must not win over the one start mints.
+    ("LIMES_MCP_INTERNAL_TOKEN", "ambient-token"),
   ])
   let prepared = match
-    prepare_start_with(start_options(root), env_get(env), root, "linux") {
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
     Ok(value) => value
     Err(error) => {
       fail(error)
       empty_start_prepared()
     }
   }
-  for pair in prepared.env {
-    env.set(pair.0, pair.1)
-  }
-  let config = match @core.Config::from_source(env_get(env), None) {
+  let container_env = env_map_of(prepared.env)
+  let real_registry = @fs.realpath(registry) catch { _ => registry }
+  let real_secrets = @fs.realpath(secrets) catch { _ => secrets }
+  // The host files are mounted at the container paths, and serve reads those paths.
+  @debug.assert_eq(
+    container_env.get("LIMES_MCP_CONFIG_FILE"),
+    Some("/config/mcp-registry.json"),
+  )
+  @debug.assert_eq(
+    container_env.get("LIMES_MCP_SECRETS_DIR"),
+    Some("/config/mcp-secrets"),
+  )
+  @debug.assert_eq(
+    container_env.get("LIMES_MCP_INTERNAL_TOKEN"),
+    Some(prepared.mcp_token),
+  )
+  check(
+    prepared.mcp_token != "ambient-token",
+    "start mints a fresh service token",
+  )
+  let mounts = mount_args(console_run_argv(prepared.run_spec))
+  check(
+    mounts.contains(real_registry + ":/config/mcp-registry.json:ro"),
+    mounts.join(" "),
+  )
+  check(
+    mounts.contains(real_secrets + ":/config/mcp-secrets:ro"),
+    mounts.join(" "),
+  )
+  check(
+    container_env.get("LIMES_LAUNCHER_MCP_INTERNAL_URL") ==
+    Some("http://limes-console:18991"),
+    "internal lease URL is the network alias",
+  )
+  // The container environment parses into the console config, with provider leasing
+  // implied by the internal URL + fresh service token.
+  let config = match @core.Config::from_source(env_get(container_env), None) {
     Ok(value) => value
     Err(error) => abort("start env config: " + error)
   }
-  // `start` keeps the operator's MCP variables and stored listen while it supplies the
-  // token, home, launcher and listen overrides.
-  @debug.assert_eq(config.home, home)
-  @debug.assert_eq(config.listen.to_string(), "0.0.0.0:19001")
-  @debug.assert_eq(prepared.token, config.auth.token)
-  @debug.assert_eq(config.mcp_config_file, registry)
-  @debug.assert_eq(config.mcp_secrets_dir, secrets)
-  @debug.assert_eq(config.mcp_internal_token, "service-token")
-  @debug.assert_eq(config.launcher.mcp_internal_url, Some(console_url))
-  @debug.assert_eq(config.launcher.mcp_internal_token, Some("service-token"))
-  // An internal URL plus the service token implies provider leasing, so the gateway gets a
-  // lease instead of a long-lived key.
+  @debug.assert_eq(config.home, "/state")
+  @debug.assert_eq(config.listen.to_string(), "0.0.0.0:18991")
+  @debug.assert_eq(config.mcp_config_file, "/config/mcp-registry.json")
+  @debug.assert_eq(config.mcp_secrets_dir, "/config/mcp-secrets")
+  @debug.assert_eq(config.mcp_internal_token, prepared.mcp_token)
+  @debug.assert_eq(
+    config.launcher.mcp_internal_url,
+    Some("http://limes-console:18991"),
+  )
+  @debug.assert_eq(config.launcher.mcp_internal_token, Some(prepared.mcp_token))
   @debug.assert_eq(config.launcher.provider_lease, true)
-
-  // The server constructor consumes those fields: it writes the catalog under the home the
-  // launcher mounts at /state, with the registered server and tool in it.
-  let app = @server.build_app_with_config(config, @launcher.Launcher::Noop)
-  app.close()
-  let catalog = read_text_or_empty(
-    @launcher.join_path(home, "mcp/catalog.json"),
-  )
-  check(
-    catalog.contains("limes_tools"),
-    "console writes the MCP catalog: " + catalog,
-  )
-  check(
-    catalog.contains("hello_tool"),
-    "catalog lists the registered tool: " + catalog,
-  )
+  @debug.assert_eq(config.launcher.backend, @core.LauncherBackend::Socket)
 
   // The same config maps to launcher settings, and from there to the two container envs.
   let settings = @server.launcher_settings_from(config)
   @debug.assert_eq(settings.provider_lease, true)
-  @debug.assert_eq(settings.mcp_internal_url, Some(console_url))
-  @debug.assert_eq(settings.mcp_internal_token, Some("service-token"))
+  @debug.assert_eq(
+    settings.mcp_internal_url,
+    Some("http://limes-console:18991"),
+  )
+  @debug.assert_eq(settings.mcp_internal_token, Some(prepared.mcp_token))
   let spec = @launcher.SessionSpec::new("use the tool")
   spec.session = Some("session-b")
   spec.session_token = "session-token-123"
@@ -136,11 +164,11 @@ async test "start env: MCP variables reach the console catalog, the gateway leas
   @debug.assert_eq(gateway_value(gateway, "LIMES_PROVIDER_LEASE"), Some("1"))
   @debug.assert_eq(
     gateway_value(gateway, "LIMES_CONSOLE_INTERNAL_URL"),
-    Some(console_url),
+    Some("http://limes-console:18991"),
   )
   @debug.assert_eq(
     gateway_value(gateway, "LIMES_CONSOLE_INTERNAL_TOKEN"),
-    Some("service-token"),
+    Some(prepared.mcp_token),
   )
   @debug.assert_eq(
     gateway_value(gateway, "LIMES_SESSION_ID"),
@@ -188,7 +216,7 @@ async test "start env: MCP variables reach the console catalog, the gateway leas
   // the provider key is absent, so the lease is the only credential path.
   let rendered = @launcher.podman_env_arguments(gateway)
   check(
-    rendered.contains("LIMES_CONSOLE_INTERNAL_TOKEN=service-token"),
+    rendered.contains("LIMES_CONSOLE_INTERNAL_TOKEN=" + prepared.mcp_token),
     "gateway -e renders the service token",
   )
   check(

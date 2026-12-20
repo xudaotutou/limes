@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1202 shell checks + 252 Rust tests + 442 MoonBit tests, all offline
+just check   # 1202 shell checks + 252 Rust tests + 472 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -14,6 +14,7 @@ just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI and release)
 just moon-console-golden  # console 43-case golden contract suite (CI and release)
+# CI-only (needs Docker; not in just check): just console-container-test  (tests/console_container_tests.sh)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -193,10 +194,9 @@ sections below say what each suite covers, not how many lines it prints.
   merge/dedupe, visibility, collision/duplicate errors, tampered-Wasm refusal, preserved
   unknown keys and `--print`; the console's package tests cover the registry hot-reload
   semantics (A → A+B without restart, catalog rewrite, last-good state and byte-identical
-  catalog on a bad edit, recovery after a later valid edit, lease after reload) and the
-  local-first `start` env path (the four MCP variables survive `start`, the catalog is
-  written, the gateway gets the lease env and no provider key, the agent gets the catalog,
-  session token and grants).
+  catalog on a bad edit, recovery after a later valid edit, lease after reload) and the MCP
+  wiring (the MCP variables reach the console catalog, the gateway gets the lease env and no
+  provider key, and the agent gets the catalog, session token and grants).
 
 - **Builder and toolhost images**: the dev container has no container runtime, so the image
   checks run in CI's packaging job (`packaging`, separate from and parallel to the test job).
@@ -213,6 +213,35 @@ sections below say what each suite covers, not how many lines it prints.
   image is published to GHCR. Locally, the binary-level half is covered by `just forge-static`
   + a static forge build of a fixture, and `just toolhost-musl` + a musl toolhost run of one
   with a copied `moonrun`.
+
+- **The containerized console and socket launcher** (`just console-container-test`, i.e. `tests/console_container_tests.sh`): a
+  Docker-host smoke, CI-only and not part of `just check`; run outside CI it skips cleanly
+  (exit 0 with a message) when `docker`, passwordless `sudo` or the images are missing, and CI
+  sets
+  `CONSOLE_CONTAINER_TESTS_REQUIRE=1` so a missing precondition fails instead of skipping. It
+  re-execs under `sudo` when a non-root runner can, so the root bootstrap is exercised. With a
+  temp `LIMES_HOME`, temp config dir and
+  a dummy `provider.key` written by `limes-console setup`, it runs
+  `setup --runtime docker --image ... --console-image ... --no-pull` then `start --detach
+  --no-open`, and asserts the console container carries the three ownership labels, is on
+  `limes-console-net` with alias `limes-console`, has the expected env (`LIMES_LAUNCHER=socket`,
+  `LIMES_LAUNCHER_PROFILE=docker`, `LIMES_LAUNCHER_HOST_HOME`, the internal URL/token, the
+  provider-key path, `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_CONSOLE_TOKEN`), mounts
+  state/config/socket, and answers `GET /api/health` and `GET /api/tools` with the printed
+  token. It creates a session through the API and inspects the agent and gateway containers:
+  both on `limes-console-net`, sharing a network namespace, with the session labels, the
+  gateway carrying the console lease env and the agent carrying
+  `LIMES_MCP_CATALOG=/state/mcp/catalog.json` and `LIMES_MCP_SESSION_TOKEN` (never the
+  provider key); `DELETE /api/sessions/<id>` removes both. Soft stop is exercised with a mock
+  LLM on the host: `POST /api/sessions/<id>/stop` must return 200 and the in-flight command's
+  `exec.jsonl` row must show exit 130 and `stopped_early` (CI's `REQUIRE=1` turns an
+  unreachable mock into a failure rather than a skip; a local run reports the skipped phase
+  and the launcher/server unit tests still cover the request). `limes-console down` must
+  remove only the console container while state, launch records and session directories
+  remain, and a second `down` is a no-op. CI's packaging job builds `limes:dev` and
+  `limes-console:dev` (and the static console) before running it, alongside the existing
+  smokes. It does not run in the dev container or in `just check`, so it is not part of the
+  published offline check count.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
@@ -256,9 +285,9 @@ sections below say what each suite covers, not how many lines it prints.
   the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
   native target: request/response shapes, routes, the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`)
-  cover the API, token authentication, session reader, launcher and local-first CLI logic
-  (below). They run before the shell suites, so a broken workspace fails first. Offline and
-  key-free like everything else here.
+  cover the API, token authentication, session reader, launcher and the containerized
+  bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
+  first. Offline and key-free like everything else here.
 - **LLM provider management**: `tests/provider_lease_tests.sh` starts a real console with
   a provider registry and secret file, a real gateway with no provider key and a mock
   upstream. It checks that the gateway leases the provider, injects the console-owned key,
@@ -282,12 +311,19 @@ sections below say what each suite covers, not how many lines it prints.
   key in `console/server`/`core`/`session` or the agent's environment/argv, the
   single-operator token and operator label, owner attribution with every session visible to
   the token holder, quotas applied to the operator, retention report/prune open to the token
-  holder, and the console audit trail; and — with fake container runtimes — the launcher's
-  argv, labels, rollback and stop, the gateway-only local audit mount and its refusal rules,
-  the root-console ownership spec (root-only assertions skip when the runner is not root),
-  plus the local-first `setup`/`start` flag parsing, path containment, config file parsing,
-  key selection, config/key permissions and UI discovery (including the compact Kiri version
-  and probe error text).
+  holder, and the console audit trail; and — with fake container runtimes and a fake Engine
+  exchange — the launcher's argv, labels, rollback and stop, the gateway-only local audit
+  mount and its refusal rules, the root-console ownership spec (root-only assertions skip
+  when the runner is not root), the **socket launcher** (`LIMES_LAUNCHER=socket`, the
+  `kiri-socket` alias, profile parsing for `kiri|docker|podman`, Podman `keep-id`, the
+  Engine API soft-stop `kill?signal=SIGUSR1` request and its 404/409 errors, and the
+  `stop_command` capability: true for a running socket session, false for K8s), plus the
+  containerized bootstrap's `setup`/`start`/`down` flag parsing (including
+  `--console-image` and `--socket`), socket resolution, path containment, config round-trip
+  and old-file defaults, key selection, config/key permissions, the console-container
+  argv/env/mounts/labels/network/user/group rules (root vs non-root, MCP mounts, foreign
+  container refusal), and the health-wait/rollback/`down` flow. The legacy host-CLI
+  launcher's `setup`/`start` tests remain.
   The package tests are in `console/src`, `console/core`, `console/session`,
   `console/launcher` and
   `console/server` and run in `just moon-test`. `just moon-console-smoke` drives the built
@@ -349,7 +385,10 @@ node/jsdom, so CI runs `just ui-check` and `just ui` then `just ui-test`; the Mo
 run in `just moon-test`. CI also runs the Node launcher suite
 (`node --test tools/limes-launcher/test/*.test.mjs`) and builds both console images
 (`just PODMAN=docker console-images`), asserting the Kiri-slim image has no `kubectl`, the
-full image keeps it, and both images' console answers `--help` on Alpine.
+full image keeps it, and both images' console answers `--help` on Alpine. The CI packaging
+side additionally builds `limes:dev` and `limes-console:dev` and runs
+`just console-container-test` (`tests/console_container_tests.sh`) — the containerized-console + socket-launcher smoke
+described above — on a Docker runner; it is not part of `just check`.
 
 The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
@@ -367,14 +406,22 @@ AlmaLinux 9 with Kiri 0.3.3; that evidence follows.
 ## Real-runtime evidence (not part of `just check`)
 
 The offline suite cannot prove an engine accepts the argv or that a runtime's libssl loads.
+The recorded evidence below **predates the containerized console**
+([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)): it was gathered with the
+earlier host-native Linux console (`setup`/`start` serving on the host) and the Kiri host-CLI
+launcher, plus the later Windows/Kiri console-container socket E2E. The containerized Linux
+bootstrap and the generalized socket launcher have offline unit coverage and the CI-only
+`tests/console_container_tests.sh` smoke; a live recorded Docker/Podman run is still to be
+added (see [limitations](limitations.md)).
+
 On an AlmaLinux 9.9 host with Kiri 0.3.3 installed and active, a fresh `limes:dev` built from
 the current source was exercised through the real console and gateway:
 
 - **Non-root console (uid 1000, `orbitprobe`).** `limes-console setup --runtime kiri` and
-  `start --no-open` against Kiri; a session launched through the console ran the agent loop
-  against an HTTP mock provider at `10.99.0.2:18080` (the address the Kiri container
-  reached), reached status `done`, wrote `meta.json`/`memory/transcript.json`/events, left
-  console audit rows and a hash-chained `home/audit/usage.jsonl`, and
+  `start --no-open` (host-native, at the time) against Kiri; a session launched through the
+  console ran the agent loop against an HTTP mock provider at `10.99.0.2:18080` (the address
+  the Kiri container reached), reached status `done`, wrote `meta.json`/`memory/transcript.json`/
+  events, left console audit rows and a hash-chained `home/audit/usage.jsonl`, and
   `DELETE /api/sessions/<id>` removed the containers cleanly.
 - **Root console.** The default `LIMES_LAUNCHER_USER=1000:1000` run produced a done session
   with 1000:1000 session/ephemeral directories and a hash-chained `home/audit/usage.jsonl`
@@ -384,6 +431,9 @@ the current source was exercised through the real console and gateway:
   `example.com` (HTTP 405 as expected for that method/endpoint); the Alpine image's
   `limes-llm-gateway` passed the 10/10 HTTPS smoke; the Kiri-run image gateway passed its
   smoke too, and the gateway tests pass against the host artifact.
+- **Windows/Kiri socket E2E.** A console container on Kiri's WSL socket, sibling session
+  containers, provider call and continuation were exercised as recorded in
+  [Console on Windows and Kiri](kiri-local.md#verification).
 - **Not run:** a real model provider over HTTPS (no key was available; the provider was the
   a local HTTP mock), a real Docker/Podman/kubectl runtime, Kubernetes or the Kiri k3s
   channel, a desktop browser, Windows, and installers/signed binaries.

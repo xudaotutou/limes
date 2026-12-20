@@ -241,8 +241,6 @@ fn session_capabilities(
     Some(backend) => backend == "k8s"
     None => false
   }
-  let is_kiri_socket = state.config.launcher.backend
-    is @core.LauncherBackend::KiriSocket
   let stopped = match record {
     Some(record) => record.stopped_at is Some(_)
     None => false
@@ -261,7 +259,10 @@ fn session_capabilities(
   } else {
     true
   }
-  let stop_command = !is_k8s && !is_kiri_socket && running && has_local_dir
+  // Soft stop reaches the host process inside the session: the socket launcher signals
+  // the agent container through the Engine API, and the legacy local backend uses
+  // host.pid. A Kubernetes Pod's PID namespace is unreachable, so it stays false.
+  let stop_command = !is_k8s && running && has_local_dir
   let stop_session = record is Some(_) &&
     !stopped &&
     !(state.config.launcher.backend is @core.LauncherBackend::NoLauncher)

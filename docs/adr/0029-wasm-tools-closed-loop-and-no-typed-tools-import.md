@@ -161,3 +161,24 @@ import" and [ADR 0028](0028-wasm-workloads-deferred-adopt-oss.md)'s M2 are no lo
 - **`forge` is best-effort:** the host check refuses direct `limes-forge` commands for a
   session whose grant is off, but a shell-enabled session with forge in its image is the real
   boundary; the image, not the grant, is what a deployment should rely on.
+
+## Update (2026-12-20): local MCP wiring in the containerized console
+
+The §5 local-first MCP wiring moves into the containerized console
+([ADR 0030](0030-containerized-console-and-socket-launcher.md)) and is now the same recipe in
+every deployment shape:
+
+- the console container runs on `limes-console-net` as `limes-console`; the registry file is
+  mounted read-only at `/config/mcp-registry.json` (`LIMES_MCP_CONFIG_FILE`) and per-server
+  secrets at `/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`), both outside the state home;
+- the launcher URL is the console's network name, `http://limes-console:18991`
+  (`LIMES_LAUNCHER_MCP_INTERNAL_URL`), with `LIMES_MCP_INTERNAL_TOKEN`; the gateway reaches
+  it on the shared network and provider leasing is inferred when both are set;
+- the toolhost is an operator-managed container on `limes-console-net`; the registry URL is
+  `http://limes-toolhost:19876/mcp` as the gateway sees it (or a Service name on K8s); hot
+  reload and the operator-managed lifecycle are unchanged;
+- `LIMES_MCP_CATALOG=/state/mcp/catalog.json` and `LIMES_MCP_SESSION_TOKEN` still reach the
+  agent; the registry/secrets directory never enters the agent container.
+
+Everything else in this ADR — the no-typed-`tools` decision, the builder image, the
+operator-in-the-loop publish step, and the limits of the `limes-mcp` bridge — stands.

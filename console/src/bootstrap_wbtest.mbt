@@ -1,0 +1,1943 @@
+///|
+/// Linux host-entry tests: the pure container argv/env/mount builders, socket and
+/// identity resolution, `start` preflight, network/ownership/health/cleanup
+/// orchestration and `down`, all with an injected runtime runner and health probe.
+/// No container runtime, network or root is needed.
+
+///|
+fn env_map_of(entries : Array[(String, String)]) -> Map[String, String] {
+  let map : Map[String, String] = Map([])
+  for pair in entries {
+    map.set(pair.0, pair.1)
+  }
+  map
+}
+
+///|
+fn arg_after(args : Array[String], flag : String) -> String? {
+  for i in 0..<args.length() {
+    if args[i] == flag && i + 1 < args.length() {
+      return Some(args[i + 1])
+    }
+  }
+  None
+}
+
+///|
+fn arg_index(args : Array[String], value : String) -> Int32 {
+  for i in 0..<args.length() {
+    if args[i] == value {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn has_arg(args : Array[String], value : String) -> Bool {
+  arg_index(args, value) >= 0
+}
+
+///|
+fn mount_args(args : Array[String]) -> Array[String] {
+  let mounts : Array[String] = []
+  for i in 0..<(args.length() - 1) {
+    if args[i] == "-v" {
+      mounts.push(args[i + 1])
+    }
+  }
+  mounts
+}
+
+///|
+fn env_pairs_in_argv(args : Array[String]) -> Array[String] {
+  let pairs : Array[String] = []
+  for i in 0..<(args.length() - 1) {
+    if args[i] == "-e" {
+      pairs.push(args[i + 1])
+    }
+  }
+  pairs
+}
+
+///|
+fn run_spec(
+  profile : @launcher.RuntimeProfile,
+  user : String,
+  group_add : String?,
+  selinux : Bool,
+  mcp_registry : String?,
+  mcp_secrets : String?,
+) -> ConsoleRunSpec {
+  let env = console_container_env(ConsoleEnvInput::{
+    token: "console-token-abc",
+    mcp_token: "mcp-token-xyz",
+    profile,
+    session_image: "limes:test",
+    launcher_user: "1000:1000",
+    selinux,
+    host_home: "/host/state",
+    mcp_registry_mounted: mcp_registry is Some(_),
+    mcp_secrets_mounted: mcp_secrets is Some(_),
+    api_base: None,
+    api_style: None,
+  })
+  ConsoleRunSpec::{
+    command: "/usr/bin/docker",
+    name: "limes-console",
+    image: "limes-console:dev",
+    network: "limes-console-net",
+    network_alias: "limes-console",
+    port: 18991,
+    user,
+    group_add,
+    userns_keep_id: profile is @launcher.RuntimeProfile::Podman,
+    selinux,
+    home: "/host/state",
+    config_dir: "/host/config",
+    socket: "/run/docker.sock",
+    mcp_registry_source: mcp_registry,
+    mcp_secrets_source: mcp_secrets,
+    env,
+  }
+}
+
+///|
+test "bootstrap: container env is the contract list with socket launcher and lease" {
+  let env = console_container_env(ConsoleEnvInput::{
+    token: "tok-1",
+    mcp_token: "mcp-1",
+    profile: @launcher.RuntimeProfile::Docker,
+    session_image: "limes:custom",
+    launcher_user: "1000:1000",
+    selinux: false,
+    host_home: "/host/state",
+    mcp_registry_mounted: true,
+    mcp_secrets_mounted: true,
+    api_base: Some("http://host.docker.internal:3425/v1"),
+    api_style: Some("openai"),
+  })
+  let map = env_map_of(env)
+  @debug.assert_eq(map.get("LIMES_HOME"), Some("/state"))
+  @debug.assert_eq(map.get("LIMES_UI_DIST"), Some("/ui"))
+  @debug.assert_eq(map.get("LIMES_CONSOLE_LISTEN"), Some("0.0.0.0:18991"))
+  @debug.assert_eq(map.get("LIMES_CONSOLE_TOKEN"), Some("tok-1"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER"), Some("socket"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_PROFILE"), Some("docker"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_SOCKET"), Some("/run/runtime.sock"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_HOST_HOME"), Some("/host/state"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_IMAGE"), Some("limes:custom"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_NETWORK"), Some("limes-console-net"))
+  @debug.assert_eq(
+    map.get("LIMES_LAUNCHER_MCP_INTERNAL_URL"),
+    Some("http://limes-console:18991"),
+  )
+  @debug.assert_eq(map.get("LIMES_MCP_INTERNAL_TOKEN"), Some("mcp-1"))
+  @debug.assert_eq(
+    map.get("LIMES_PROVIDER_KEY_FILE"),
+    Some("/config/provider.key"),
+  )
+  @debug.assert_eq(
+    map.get("LIMES_AUDIT_FILE"),
+    Some("/state/audit/usage.jsonl"),
+  )
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_USER"), Some("1000:1000"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_SELINUX"), Some("off"))
+  @debug.assert_eq(
+    map.get("LIMES_LAUNCHER_API_BASE"),
+    Some("http://host.docker.internal:3425/v1"),
+  )
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_API_STYLE"), Some("openai"))
+  @debug.assert_eq(
+    map.get("LIMES_MCP_CONFIG_FILE"),
+    Some("/config/mcp-registry.json"),
+  )
+  @debug.assert_eq(
+    map.get("LIMES_MCP_SECRETS_DIR"),
+    Some("/config/mcp-secrets"),
+  )
+  // Optional keys are absent when not configured.
+  let minimal = env_map_of(
+    console_container_env(ConsoleEnvInput::{
+      token: "tok-2",
+      mcp_token: "mcp-2",
+      profile: @launcher.RuntimeProfile::Kiri,
+      session_image: "limes:test",
+      launcher_user: "0:0",
+      selinux: true,
+      host_home: "/s",
+      mcp_registry_mounted: false,
+      mcp_secrets_mounted: false,
+      api_base: None,
+      api_style: None,
+    }),
+  )
+  @debug.assert_eq(minimal.get("LIMES_LAUNCHER_PROFILE"), Some("kiri"))
+  @debug.assert_eq(minimal.get("LIMES_LAUNCHER_SELINUX"), Some("on"))
+  @debug.assert_eq(minimal.get("LIMES_LAUNCHER_API_BASE"), None)
+  @debug.assert_eq(minimal.get("LIMES_LAUNCHER_API_STYLE"), None)
+  @debug.assert_eq(minimal.get("LIMES_MCP_CONFIG_FILE"), None)
+  @debug.assert_eq(minimal.get("LIMES_MCP_SECRETS_DIR"), None)
+}
+
+///|
+test "bootstrap: run argv carries labels, network/alias, port, user, mounts and env" {
+  let spec = run_spec(
+    @launcher.RuntimeProfile::Docker,
+    "0:0",
+    None,
+    false,
+    Some("/host/mcp/registry.json"),
+    Some("/host/mcp/secrets"),
+  )
+  let args = console_run_argv(spec)
+  @debug.assert_eq(args[0], "run")
+  @debug.assert_eq(args[1], "-d")
+  @debug.assert_eq(arg_after(args, "--name"), Some("limes-console"))
+  // Labels: all three ownership labels.
+  let labels : Array[String] = []
+  for i in 0..<(args.length() - 1) {
+    if args[i] == "--label" {
+      labels.push(args[i + 1])
+    }
+  }
+  @debug.assert_eq(labels.length(), 3)
+  check(labels.contains("app.kubernetes.io/name=limes"), labels.join(" "))
+  check(labels.contains("limes/console-role=console"), labels.join(" "))
+  check(
+    labels.contains("limes/console-managed-by=limes-console"),
+    labels.join(" "),
+  )
+  @debug.assert_eq(arg_after(args, "--network"), Some("limes-console-net"))
+  @debug.assert_eq(arg_after(args, "--network-alias"), Some("limes-console"))
+  @debug.assert_eq(arg_after(args, "-p"), Some("127.0.0.1:18991:18991"))
+  @debug.assert_eq(arg_after(args, "--user"), Some("0:0"))
+  check(!has_arg(args, "--group-add"), "root must not get --group-add")
+  check(!has_arg(args, "--userns=keep-id"), "docker must not get keep-id")
+  let mounts = mount_args(args)
+  @debug.assert_eq(mounts.length(), 5)
+  check(mounts.contains("/host/state:/state"), mounts.join(" "))
+  check(mounts.contains("/host/config:/config:ro"), mounts.join(" "))
+  check(
+    mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
+    mounts.join(" "),
+  )
+  check(
+    mounts.contains("/host/mcp/registry.json:/config/mcp-registry.json:ro"),
+    mounts.join(" "),
+  )
+  check(
+    mounts.contains("/host/mcp/secrets:/config/mcp-secrets:ro"),
+    mounts.join(" "),
+  )
+  // Environment in argv: non-secret values inline; the two tokens by name only.
+  let env_args = env_pairs_in_argv(args)
+  check(
+    env_args.contains("LIMES_LAUNCHER=socket"),
+    "launcher env in argv: " + env_args.join(" "),
+  )
+  check(env_args.contains("LIMES_LAUNCHER_PROFILE=docker"), env_args.join(" "))
+  check(
+    env_args.contains("LIMES_PROVIDER_KEY_FILE=/config/provider.key"),
+    env_args.join(" "),
+  )
+  check(env_args.contains("LIMES_CONSOLE_TOKEN"), "token forwarded by name")
+  check(
+    !env_args.contains("LIMES_CONSOLE_TOKEN=console-token-abc"),
+    "console token must never be in argv",
+  )
+  check(env_args.contains("LIMES_MCP_INTERNAL_TOKEN"), "MCP token by name")
+  check(
+    !env_args.contains("LIMES_MCP_INTERNAL_TOKEN=mcp-token-xyz"),
+    "MCP token must never be in argv",
+  )
+  for arg in args {
+    check(
+      !arg.contains("console-token-abc") && !arg.contains("mcp-token-xyz"),
+      "no token may appear in any argv element: " + arg,
+    )
+  }
+  // The image is the last argument.
+  @debug.assert_eq(args[args.length() - 1], "limes-console:dev")
+  // The forwarded tokens live in the run child's environment.
+  let run_env = console_run_process_env(spec)
+  @debug.assert_eq(
+    run_env.get("LIMES_CONSOLE_TOKEN"),
+    Some("console-token-abc"),
+  )
+  @debug.assert_eq(
+    run_env.get("LIMES_MCP_INTERNAL_TOKEN"),
+    Some("mcp-token-xyz"),
+  )
+}
+
+///|
+test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no group" {
+  let docker_spec = run_spec(
+    @launcher.RuntimeProfile::Docker,
+    "1001:1002",
+    Some("998"),
+    false,
+    None,
+    None,
+  )
+  let docker_args = console_run_argv(docker_spec)
+  @debug.assert_eq(arg_after(docker_args, "--user"), Some("1001:1002"))
+  @debug.assert_eq(arg_after(docker_args, "--group-add"), Some("998"))
+  check(!has_arg(docker_args, "--userns=keep-id"), "docker no keep-id")
+  @debug.assert_eq(mount_args(docker_args).length(), 3)
+
+  let podman_spec = run_spec(
+    @launcher.RuntimeProfile::Podman,
+    "1001:1002",
+    None,
+    true,
+    None,
+    None,
+  )
+  let podman_args = console_run_argv(podman_spec)
+  check(has_arg(podman_args, "--userns=keep-id"), "podman keep-id")
+  check(!has_arg(podman_args, "--group-add"), "podman no group-add")
+  // SELinux :z goes on state/config mounts, not the socket.
+  let mounts = mount_args(podman_args)
+  check(mounts.contains("/host/state:/state:z"), mounts.join(" "))
+  check(mounts.contains("/host/config:/config:ro,z"), mounts.join(" "))
+  check(
+    mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
+    mounts.join(" "),
+  )
+  // :z also applies to the MCP config mounts.
+  let mcp_spec = run_spec(
+    @launcher.RuntimeProfile::Podman,
+    "1001:1002",
+    None,
+    true,
+    Some("/host/registry.json"),
+    Some("/host/secrets"),
+  )
+  let mcp_mounts = mount_args(console_run_argv(mcp_spec))
+  check(
+    mcp_mounts.contains("/host/registry.json:/config/mcp-registry.json:ro,z"),
+    mcp_mounts.join(" "),
+  )
+  check(
+    mcp_mounts.contains("/host/secrets:/config/mcp-secrets:ro,z"),
+    mcp_mounts.join(" "),
+  )
+}
+
+///|
+test "bootstrap: ownership labels and health body parsing" {
+  @debug.assert_eq(
+    console_labels_owned(env_map_of(console_container_labels())),
+    true,
+  )
+  // A launcher-owned console (limes-launcher) is foreign to this host entry.
+  let launcher_owned = env_map_of([
+    ("app.kubernetes.io/name", "limes"),
+    ("limes/console-role", "console"),
+    ("limes/console-managed-by", "limes-launcher"),
+  ])
+  @debug.assert_eq(console_labels_owned(launcher_owned), false)
+  @debug.assert_eq(console_labels_owned(Map([])), false)
+  @debug.assert_eq(health_body_ok("{\"ok\":true}"), true)
+  @debug.assert_eq(health_body_ok("{\"ok\":false}"), false)
+  @debug.assert_eq(health_body_ok("not json"), false)
+  @debug.assert_eq(health_body_ok(""), false)
+}
+
+///|
+test "bootstrap: success lines print URL and the token exactly once" {
+  let lines = start_success_lines(18999, "abc123", false)
+  @debug.assert_eq(lines[0], "URL: http://127.0.0.1:18999/")
+  @debug.assert_eq(lines[1], "Token: abc123")
+  let joined = lines.join("\n")
+  @debug.assert_eq(joined.split("abc123").to_array().length(), 2)
+  check(joined.contains("Ctrl-C"), joined)
+  let detached = start_success_lines(18999, "abc123", true).join("\n")
+  check(detached.contains("limes-console down"), detached)
+  check(!detached.contains("Ctrl-C"), detached)
+}
+
+///|
+async test "bootstrap: identity detection parses id -u/id -g and rejects bad output" {
+  let calls : Array[String] = []
+  let root_runner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    if args[0] == "-u" {
+      Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "0\n", stderr: "", })
+    } else {
+      Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "0\n", stderr: "", })
+    }
+  }
+  let root = match detect_console_identity(root_runner) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      ConsoleIdentity::nonroot_default()
+    }
+  }
+  @debug.assert_eq(root.is_root(), true)
+  @debug.assert_eq(root.uid_gid(), "0:0")
+  @debug.assert_eq(calls, ["id -u", "id -g"])
+
+  let user_runner = async fn(
+    _program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    if args[0] == "-u" {
+      Ok(@launcher.CommandOutput::{
+        exit_code: 0,
+        stdout: "1001\n",
+        stderr: "",
+      })
+    } else {
+      Ok(@launcher.CommandOutput::{
+        exit_code: 0,
+        stdout: "1002\n",
+        stderr: "",
+      })
+    }
+  }
+  let user = match detect_console_identity(user_runner) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      ConsoleIdentity::nonroot_default()
+    }
+  }
+  @debug.assert_eq(user.uid, "1001")
+  @debug.assert_eq(user.gid, "1002")
+  @debug.assert_eq(user.is_root(), false)
+  @debug.assert_eq(user.uid_gid(), "1001:1002")
+
+  let bad_runner = async fn(
+    _program : String,
+    _args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    Ok(@launcher.CommandOutput::{ exit_code: 1, stdout: "", stderr: "no id\n", })
+  }
+  match detect_console_identity(bad_runner) {
+    Ok(_) => fail("a failing id must fail identity detection")
+    Err(error) => check(error.contains("id -u"), error)
+  }
+}
+
+///|
+async test "bootstrap: read_socket_gid parses stat -c %g and errors clearly" {
+  let calls : Array[String] = []
+  let runner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "998\n", stderr: "", })
+  }
+  let gid = match read_socket_gid("/run/docker.sock", runner) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      ""
+    }
+  }
+  @debug.assert_eq(gid, "998")
+  @debug.assert_eq(calls, ["stat -c %g /run/docker.sock"])
+  let bad = async fn(
+    _program : String,
+    _args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    Ok(@launcher.CommandOutput::{
+      exit_code: 1,
+      stdout: "",
+      stderr: "denied\n",
+    })
+  }
+  match read_socket_gid("/run/docker.sock", bad) {
+    Ok(_) => fail("a failing stat must fail socket gid detection")
+    Err(error) => {
+      check(error.contains("stat -c %g"), error)
+      check(error.contains("group"), error)
+    }
+  }
+}
+
+///|
+async test "bootstrap: socket resolution precedence and podman/kiri defaults" {
+  let get_none = fn(_name : String) -> String? { None }
+  let get_xdg = fn(name : String) -> String? {
+    if name == "XDG_RUNTIME_DIR" {
+      Some("/run/user/1001")
+    } else {
+      None
+    }
+  }
+  let get_env = fn(name : String) -> String? {
+    if name == "LIMES_CONSOLE_SOCKET" {
+      Some("/custom/runtime.sock")
+    } else {
+      None
+    }
+  }
+  // Docker default.
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Docker,
+      None,
+      get_none,
+      "/work",
+      false,
+      "linux",
+    ),
+    Ok("/var/run/docker.sock"),
+  )
+  // Podman rootless uses XDG_RUNTIME_DIR when set.
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Podman,
+      None,
+      get_xdg,
+      "/work",
+      false,
+      "linux",
+    ),
+    Ok("/run/user/1001/podman/podman.sock"),
+  )
+  // Podman rootless without XDG_RUNTIME_DIR, and rootful, use /run/podman/podman.sock.
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Podman,
+      None,
+      get_none,
+      "/work",
+      false,
+      "linux",
+    ),
+    Ok("/run/podman/podman.sock"),
+  )
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Podman,
+      None,
+      get_xdg,
+      "/work",
+      true,
+      "linux",
+    ),
+    Ok("/run/podman/podman.sock"),
+  )
+  // Kiri has no default: a clear error naming --socket / LIMES_CONSOLE_SOCKET.
+  match
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Kiri,
+      None,
+      get_none,
+      "/work",
+      false,
+      "linux",
+    ) {
+    Ok(_) => fail("kiri without a socket must fail")
+    Err(error) => {
+      check(error.contains("--socket"), error)
+      check(error.contains("LIMES_CONSOLE_SOCKET"), error)
+      check(error.contains("docker/podman"), error)
+      check(error.contains("limes-launcher"), error)
+    }
+  }
+  // LIMES_CONSOLE_SOCKET applies to every profile; --socket wins over it.
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Kiri,
+      None,
+      get_env,
+      "/work",
+      false,
+      "linux",
+    ),
+    Ok("/custom/runtime.sock"),
+  )
+  @debug.assert_eq(
+    resolve_container_socket(
+      @launcher.RuntimeProfile::Docker,
+      Some("/explicit.sock"),
+      get_env,
+      "/work",
+      false,
+      "linux",
+    ),
+    Ok("/explicit.sock"),
+  )
+}
+
+///|
+/// A configurable fake runtime for `start`/`down` orchestration. `calls` records
+/// `program + " " + argv.join(" ")`; `envs` records the child environment per call. No
+/// real process runs.
+#cfg(not(platform="windows"))
+struct FakeRuntimeState {
+  mut existing : String?
+  mut started : Bool
+  mut post_running : Bool
+  mut post_exit : Int32
+  mut logs_body : String
+  mut network_exists : Bool
+}
+
+///|
+#cfg(not(platform="windows"))
+fn FakeRuntimeState::new() -> FakeRuntimeState {
+  {
+    existing: None,
+    started: false,
+    post_running: true,
+    post_exit: 0,
+    logs_body: "",
+    network_exists: false,
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+fn fake_runtime(
+  state : FakeRuntimeState,
+  calls : Array[String],
+  envs : Array[Map[String, String]],
+) -> ProgramRunner {
+  async fn(
+    program : String,
+    args : Array[String],
+    env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    envs.push(env)
+    let command = if args.length() > 0 { args[0] } else { "" }
+    let sub = if args.length() > 1 { args[1] } else { "" }
+    match command {
+      "inspect" =>
+        if state.started {
+          if state.post_running {
+            Ok(@launcher.CommandOutput::{
+              exit_code: 0,
+              stdout: owned_inspect_body(true, 0),
+              stderr: "",
+            })
+          } else {
+            Ok(@launcher.CommandOutput::{
+              exit_code: 0,
+              stdout: owned_inspect_body(false, state.post_exit),
+              stderr: "",
+            })
+          }
+        } else {
+          match state.existing {
+            Some(body) =>
+              Ok(@launcher.CommandOutput::{
+                exit_code: 0,
+                stdout: body,
+                stderr: "",
+              })
+            None =>
+              Ok(@launcher.CommandOutput::{
+                exit_code: 1,
+                stdout: "",
+                stderr: "Error: No such container: limes-console\n",
+              })
+          }
+        }
+      "network" =>
+        if sub == "inspect" {
+          if state.network_exists {
+            Ok(@launcher.CommandOutput::{
+              exit_code: 0,
+              stdout: "[]\n",
+              stderr: "",
+            })
+          } else {
+            Ok(@launcher.CommandOutput::{
+              exit_code: 1,
+              stdout: "",
+              stderr: "Error: No such network: limes-console-net\n",
+            })
+          }
+        } else {
+          state.network_exists = true
+          Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "", stderr: "", })
+        }
+      "run" => {
+        state.started = true
+        Ok(@launcher.CommandOutput::{
+          exit_code: 0,
+          stdout: "container-id\n",
+          stderr: "",
+        })
+      }
+      "logs" =>
+        Ok(@launcher.CommandOutput::{
+          exit_code: 0,
+          stdout: state.logs_body,
+          stderr: "",
+        })
+      _ =>
+        Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "", stderr: "", })
+    }
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+fn call_index_of(calls : Array[String], needle : String) -> Int32 {
+  for i in 0..<calls.length() {
+    if calls[i].contains(needle) {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn prepared_docker(
+  root : String,
+  identity : ConsoleIdentity,
+  extra_env : Array[(String, String)],
+  host_selinux~ : Bool = false,
+) -> StartPrepared {
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root)),
+  )
+  for pair in extra_env {
+    env.set(pair.0, pair.1)
+  }
+  match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity~,
+      host_selinux~,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: old config derives the socket, preflights images, mints fresh tokens and never saves them" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-preflight-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  // An old v1 config.json has no socket field: start derives it from LIMES_CONSOLE_SOCKET.
+  let env = write_start_fixture(root, @launcher.RuntimeProfile::Docker, None)
+  let expected_command = fake_command(root, "docker")
+  let prepared = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared.socket, resolved_console_socket(root))
+  @debug.assert_eq(prepared.config.command, expected_command)
+  @debug.assert_eq(prepared.config.runtime, @launcher.RuntimeProfile::Docker)
+  @debug.assert_eq(prepared.config.image, "limes:test")
+  @debug.assert_eq(prepared.config.console_image, "limes-console:dev")
+  @debug.assert_eq(prepared.token.length(), 64)
+  @debug.assert_eq(prepared.mcp_token.length(), 64)
+  check(prepared.token != prepared.mcp_token, "the two tokens are distinct")
+  let real_root = @fs.realpath(root) catch { _ => root }
+  let expected_home = @launcher.join_path(real_root, "home")
+  @debug.assert_eq(prepared.home, expected_home)
+  @debug.assert_eq(prepared.run_spec.home, expected_home)
+  @debug.assert_eq(prepared.run_spec.config_dir, config_dir(root))
+  @debug.assert_eq(prepared.run_spec.socket, resolved_console_socket(root))
+  // Root bootstrap: console user 0:0, sessions default LIMES_LAUNCHER_USER 1000:1000.
+  @debug.assert_eq(prepared.run_spec.user, "0:0")
+  @debug.assert_eq(prepared.run_spec.group_add, None)
+  @debug.assert_eq(prepared.run_spec.userns_keep_id, false)
+  let env_map = env_map_of(prepared.env)
+  @debug.assert_eq(env_map.get("LIMES_HOME"), Some("/state"))
+  @debug.assert_eq(env_map.get("LIMES_CONSOLE_TOKEN"), Some(prepared.token))
+  @debug.assert_eq(
+    env_map.get("LIMES_MCP_INTERNAL_TOKEN"),
+    Some(prepared.mcp_token),
+  )
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER"), Some("socket"))
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_PROFILE"), Some("docker"))
+  @debug.assert_eq(
+    env_map.get("LIMES_LAUNCHER_SOCKET"),
+    Some("/run/runtime.sock"),
+  )
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_HOST_HOME"), Some(expected_home))
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_IMAGE"), Some("limes:test"))
+  @debug.assert_eq(
+    env_map.get("LIMES_LAUNCHER_NETWORK"),
+    Some("limes-console-net"),
+  )
+  @debug.assert_eq(
+    env_map.get("LIMES_LAUNCHER_MCP_INTERNAL_URL"),
+    Some("http://limes-console:18991"),
+  )
+  @debug.assert_eq(
+    env_map.get("LIMES_PROVIDER_KEY_FILE"),
+    Some("/config/provider.key"),
+  )
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_USER"), Some("1000:1000"))
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_SELINUX"), Some("off"))
+  // Fresh tokens per start; no token or key value is written into the config dir.
+  let second = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  check(
+    prepared.token != second.token,
+    "each start mints a fresh console token",
+  )
+  check(
+    prepared.mcp_token != second.mcp_token,
+    "each start mints a fresh MCP token",
+  )
+  for name in @fs.readdir(config_dir(root), sort=true) {
+    let content = read_text_or_empty(
+      @launcher.join_path(config_dir(root), name),
+    )
+    check(!content.contains(prepared.token), "no file holds the console token")
+    check(!content.contains(prepared.mcp_token), "no file holds the MCP token")
+  }
+  // The fake runtime log shows both images were inspected and nothing was pulled.
+  let log = fake_log(root, "docker")
+  check(log.contains("image inspect limes:test"), log)
+  check(log.contains("image inspect limes-console:dev"), log)
+  check(!log.contains("pull"), "start never pulls images")
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: missing socket, missing images and unready runtime are clear errors" {
+  // Missing socket: no --socket/LIMES_CONSOLE_SOCKET for an old config on Docker.
+  let root = @fs.tmpdir(prefix="limes-cli-start-nosock-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let env = write_start_fixture(root, @launcher.RuntimeProfile::Docker, None)
+  let env_no_socket = env_without(env, ["LIMES_CONSOLE_SOCKET"])
+  match
+    prepare_start_with(
+      start_options(root),
+      env_get(env_no_socket),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("start without a socket must fail")
+    Err(error) => {
+      check(error.contains("runtime socket"), error)
+      check(error.contains("/var/run/docker.sock"), error)
+      check(error.contains("does not exist"), error)
+      check(error.contains("setup --socket"), error)
+    }
+  }
+  check(
+    fake_log(root, "docker").length() == 0,
+    "socket check happens before probing",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // A directory at the socket path is refused as not a Unix socket.
+  let dir_root = @fs.tmpdir(prefix="limes-cli-start-dirsock-")
+  install_fake(dir_root, "docker")
+  fake_mark(dir_root, "docker", "has-image")
+  let dir_socket = @launcher.join_path(dir_root, "run/runtime.sock")
+  @fs.mkdir(dir_socket, recursive=true, allow_existing=true)
+  let _ = write_start_fixture(
+    dir_root,
+    @launcher.RuntimeProfile::Docker,
+    Some(dir_socket),
+  )
+  match
+    prepare_start_with(
+      start_options(dir_root),
+      env_get(runtime_env(dir_root, [])),
+      dir_root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a directory at the socket path must be refused")
+    Err(error) => {
+      check(error.contains("is a directory"), error)
+      check(error.contains("not a Unix socket"), error)
+    }
+  }
+  check(
+    fake_log(dir_root, "docker").length() == 0,
+    "the socket kind is checked before probing",
+  )
+  @fs.remove(dir_root, recursive=true, allow_missing=true)
+
+  // Kiri with no socket is a clear error even with a config.
+  let kiri_root = @fs.tmpdir(prefix="limes-cli-start-kirisock-")
+  install_fake(kiri_root, "kiri")
+  fake_mark(kiri_root, "kiri", "has-image")
+  let kiri_env = write_start_fixture(
+    kiri_root,
+    @launcher.RuntimeProfile::Kiri,
+    None,
+  )
+  let kiri_env = env_without(kiri_env, ["LIMES_CONSOLE_SOCKET"])
+  match
+    prepare_start_with(
+      start_options(kiri_root),
+      env_get(kiri_env),
+      kiri_root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("kiri without a socket must fail")
+    Err(error) => {
+      check(
+        error.contains("Kiri on Linux needs a Docker-compatible socket"),
+        error,
+      )
+      check(error.contains("--socket"), error)
+      check(error.contains("LIMES_CONSOLE_SOCKET"), error)
+    }
+  }
+  check(
+    fake_log(kiri_root, "kiri").length() == 0,
+    "kiri socket resolution happens before probing",
+  )
+  @fs.remove(kiri_root, recursive=true, allow_missing=true)
+
+  // Session image missing.
+  let img_root = @fs.tmpdir(prefix="limes-cli-start-noimg-")
+  install_fake(img_root, "docker")
+  fake_mark_image(img_root, "docker", "limes-console:dev") catch {
+    _ => ()
+  }
+  let _ = create_socket_placeholder(img_root)
+  let img_env = write_start_fixture(
+    img_root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(img_root)),
+  )
+  match
+    prepare_start_with(
+      start_options(img_root),
+      env_get(img_env),
+      img_root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("start must fail when the session image is missing")
+    Err(error) => {
+      check(error.contains("session image"), error)
+      check(error.contains("limes:test"), error)
+      check(error.contains("just image"), error)
+      check(error.contains("does not fall back"), error)
+      check(error.contains("does not pull"), error)
+    }
+  }
+  check(!fake_log(img_root, "docker").contains("pull"), "start never pulls")
+  @fs.remove(img_root, recursive=true, allow_missing=true)
+
+  // Console image missing.
+  let cons_root = @fs.tmpdir(prefix="limes-cli-start-nocons-")
+  install_fake(cons_root, "docker")
+  fake_mark_image(cons_root, "docker", "limes:test") catch {
+    _ => ()
+  }
+  let _ = create_socket_placeholder(cons_root)
+  let cons_env = write_start_fixture(
+    cons_root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(cons_root)),
+  )
+  match
+    prepare_start_with(
+      start_options(cons_root),
+      env_get(cons_env),
+      cons_root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("start must fail when the console image is missing")
+    Err(error) => {
+      check(error.contains("console image"), error)
+      check(error.contains("limes-console:dev"), error)
+      check(error.contains("just console-image"), error)
+      check(error.contains("does not fall back"), error)
+    }
+  }
+  @fs.remove(cons_root, recursive=true, allow_missing=true)
+
+  // Runtime engine not ready.
+  let down_root = @fs.tmpdir(prefix="limes-cli-start-down-")
+  install_fake(down_root, "docker")
+  fake_mark(down_root, "docker", "has-image")
+  fake_mark(down_root, "docker", "not-ready")
+  let _ = create_socket_placeholder(down_root)
+  let down_env = write_start_fixture(
+    down_root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(down_root)),
+  )
+  match
+    prepare_start_with(
+      start_options(down_root),
+      env_get(down_env),
+      down_root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("start must fail when the runtime is not ready")
+    Err(error) => {
+      check(error.contains("runtime preflight failed"), error)
+      check(error.contains("does not fall back"), error)
+      check(error.contains("engine is not running"), error)
+    }
+  }
+  @fs.remove(down_root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: non-root docker user, socket group and LIMES_LAUNCHER_USER" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-nonroot-")
+  let identity = ConsoleIdentity::{
+    uid: "1001",
+    gid: "1002",
+    socket_gid: Some("998"),
+  }
+  let prepared = prepared_docker(root, identity, [])
+  @debug.assert_eq(prepared.run_spec.user, "1001:1002")
+  @debug.assert_eq(prepared.run_spec.group_add, Some("998"))
+  let env_map = env_map_of(prepared.env)
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_USER"), Some("1001:1002"))
+  let args = console_run_argv(prepared.run_spec)
+  @debug.assert_eq(arg_after(args, "--user"), Some("1001:1002"))
+  @debug.assert_eq(arg_after(args, "--group-add"), Some("998"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // The operator's LIMES_LAUNCHER_USER applies to sessions, not to the console user.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-launcheruser-")
+  let prepared2 = prepared_docker(root2, identity, [
+    ("LIMES_LAUNCHER_USER", "0:0"),
+  ])
+  @debug.assert_eq(prepared2.run_spec.user, "1001:1002")
+  @debug.assert_eq(
+    env_map_of(prepared2.env).get("LIMES_LAUNCHER_USER"),
+    Some("0:0"),
+  )
+  @fs.remove(root2, recursive=true, allow_missing=true)
+
+  // Root bootstrap: LIMES_LAUNCHER_USER default is 1000:1000, but an explicit value wins.
+  let root3 = @fs.tmpdir(prefix="limes-cli-start-rootuser-")
+  let prepared3 = prepared_docker(root3, ConsoleIdentity::root(), [
+    ("LIMES_LAUNCHER_USER", "0:0"),
+  ])
+  @debug.assert_eq(prepared3.run_spec.user, "0:0")
+  @debug.assert_eq(
+    env_map_of(prepared3.env).get("LIMES_LAUNCHER_USER"),
+    Some("0:0"),
+  )
+  @fs.remove(root3, recursive=true, allow_missing=true)
+
+  // Invalid LIMES_LAUNCHER_USER is refused before any container runs.
+  let root4 = @fs.tmpdir(prefix="limes-cli-start-baduser-")
+  install_fake(root4, "docker")
+  fake_mark(root4, "docker", "has-image")
+  let _ = create_socket_placeholder(root4)
+  let env4 = write_start_fixture(
+    root4,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root4)),
+  )
+  env4.set("LIMES_LAUNCHER_USER", "1000 1000")
+  match
+    prepare_start_with(
+      start_options(root4),
+      env_get(env4),
+      root4,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a bad LIMES_LAUNCHER_USER must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_LAUNCHER_USER"), error)
+      check(error.contains("spaces"), error)
+    }
+  }
+  @fs.remove(root4, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: socket gid is read with stat when non-root docker has none" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-stat-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root)),
+  )
+  let calls : Array[String] = []
+  let stat_runner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "777\n", stderr: "", })
+  }
+  let identity = ConsoleIdentity::{
+    uid: "1001",
+    gid: "1002",
+    socket_gid: None,
+  }
+  let prepared = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      stat_runner,
+      identity~,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared.run_spec.group_add, Some("777"))
+  @debug.assert_eq(calls.length(), 1)
+  check(calls[0].contains("stat -c %g"), calls[0])
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // A failing stat is a clear error, not a silent skip.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-statfail-")
+  install_fake(root2, "docker")
+  fake_mark(root2, "docker", "has-image")
+  let _ = create_socket_placeholder(root2)
+  let env2 = write_start_fixture(
+    root2,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root2)),
+  )
+  let bad_stat = async fn(
+    _program : String,
+    _args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    Ok(@launcher.CommandOutput::{ exit_code: 1, stdout: "", stderr: "nope\n", })
+  }
+  match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env2),
+      root2,
+      "linux",
+      bad_stat,
+      identity~,
+    ) {
+    Ok(_) => fail("a failing stat must fail the non-root start")
+    Err(error) => {
+      check(error.contains("stat -c %g"), error)
+      check(error.contains("group"), error)
+    }
+  }
+  @fs.remove(root2, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: podman adds keep-id, defaults the rootless socket and skips group-add" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-podman-")
+  install_fake(root, "podman")
+  fake_mark(root, "podman", "has-image")
+  let env = write_start_fixture(root, @launcher.RuntimeProfile::Podman, None)
+  let xdg = @launcher.join_path(root, "xdg")
+  let socket_dir = @launcher.join_path(xdg, "podman")
+  @fs.mkdir(socket_dir, recursive=true, allow_existing=true)
+  let socket_path = @launcher.join_path(socket_dir, "podman.sock")
+  @fs.write_text(socket_path, "")
+  let env = env_without(env, ["LIMES_CONSOLE_SOCKET"])
+  env.set("XDG_RUNTIME_DIR", xdg)
+  let identity = ConsoleIdentity::{
+    uid: "1001",
+    gid: "1002",
+    socket_gid: None,
+  }
+  let prepared = match
+    prepare_start_with(
+      start_options(root),
+      env_get(env),
+      root,
+      "linux",
+      unexpected_runner,
+      identity~,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  let real_socket = @fs.realpath(socket_path) catch { _ => socket_path }
+  @debug.assert_eq(prepared.socket, real_socket)
+  @debug.assert_eq(prepared.run_spec.userns_keep_id, true)
+  @debug.assert_eq(prepared.run_spec.group_add, None)
+  @debug.assert_eq(prepared.run_spec.user, "1001:1002")
+  @debug.assert_eq(
+    env_map_of(prepared.env).get("LIMES_LAUNCHER_PROFILE"),
+    Some("podman"),
+  )
+  let args = console_run_argv(prepared.run_spec)
+  check(has_arg(args, "--userns=keep-id"), "podman keep-id")
+  check(!has_arg(args, "--group-add"), "podman has no group-add")
+  let expected_home = @launcher.join_path(
+    @fs.realpath(root) catch {
+      _ => root
+    },
+    "home",
+  )
+  // Podman auto SELinux is on in this test, so the state mount carries :z.
+  check(
+    mount_args(args).contains(expected_home + ":/state:z"),
+    mount_args(args).join(" "),
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: operator label, quotas and retention are forwarded; audit stays under /state" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-operator-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [
+    ("LIMES_CONSOLE_TOKEN_USER", "alice"),
+    ("LIMES_MAX_SESSIONS_PER_OWNER", "4"),
+    ("LIMES_MAX_SPEND_USD_PER_OWNER", "10.5"),
+    ("LIMES_RETENTION_DAYS", "7"),
+    // A host audit path is not forwarded: the ledger stays under the mounted /state.
+    ("LIMES_AUDIT_FILE", "/var/tmp/elsewhere.jsonl"),
+  ])
+  let env_map = env_map_of(prepared.env)
+  @debug.assert_eq(env_map.get("LIMES_CONSOLE_TOKEN_USER"), Some("alice"))
+  @debug.assert_eq(env_map.get("LIMES_MAX_SESSIONS_PER_OWNER"), Some("4"))
+  @debug.assert_eq(env_map.get("LIMES_MAX_SPEND_USD_PER_OWNER"), Some("10.5"))
+  @debug.assert_eq(env_map.get("LIMES_RETENTION_DAYS"), Some("7"))
+  @debug.assert_eq(
+    env_map.get("LIMES_AUDIT_FILE"),
+    Some("/state/audit/usage.jsonl"),
+  )
+  let args = console_run_argv(prepared.run_spec)
+  let env_args = env_pairs_in_argv(args)
+  check(env_args.contains("LIMES_CONSOLE_TOKEN_USER=alice"), env_args.join(" "))
+  check(env_args.contains("LIMES_RETENTION_DAYS=7"), env_args.join(" "))
+  check(
+    !env_args.contains("LIMES_AUDIT_FILE=/var/tmp/elsewhere.jsonl"),
+    "the host audit path must not replace the container path",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: SELinux is resolved on the host and passed on/off" {
+  // Docker + auto + SELinux host: on, mounts get :z.
+  let root = @fs.tmpdir(prefix="limes-cli-start-selinux-")
+  let prepared = prepared_docker(
+    root,
+    ConsoleIdentity::root(),
+    [],
+    host_selinux=true,
+  )
+  @debug.assert_eq(prepared.selinux, true)
+  @debug.assert_eq(
+    env_map_of(prepared.env).get("LIMES_LAUNCHER_SELINUX"),
+    Some("on"),
+  )
+  let args = console_run_argv(prepared.run_spec)
+  let mounts = mount_args(args)
+  check(mounts[0].has_suffix(":/state:z"), mounts.join(" "))
+  check(mounts[1].has_suffix(":/config:ro,z"), mounts.join(" "))
+  check(mounts[2].has_suffix(":/run/runtime.sock:ro"), mounts.join(" "))
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // Operator off overrides host SELinux.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-selinux-off-")
+  let prepared2 = prepared_docker(
+    root2,
+    ConsoleIdentity::root(),
+    [("LIMES_LAUNCHER_SELINUX", "off")],
+    host_selinux=true,
+  )
+  @debug.assert_eq(prepared2.selinux, false)
+  @debug.assert_eq(
+    env_map_of(prepared2.env).get("LIMES_LAUNCHER_SELINUX"),
+    Some("off"),
+  )
+  @fs.remove(root2, recursive=true, allow_missing=true)
+
+  // Podman auto always labels on Linux, even when the host probe says no.
+  let root3 = @fs.tmpdir(prefix="limes-cli-start-selinux-podman-")
+  install_fake(root3, "podman")
+  fake_mark(root3, "podman", "has-image")
+  let _ = create_socket_placeholder(root3)
+  let env3 = write_start_fixture(
+    root3,
+    @launcher.RuntimeProfile::Podman,
+    Some(resolved_console_socket(root3)),
+  )
+  let prepared3 = match
+    prepare_start_with(
+      start_options(root3),
+      env_get(env3),
+      root3,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+      host_selinux=false,
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_start_prepared()
+    }
+  }
+  @debug.assert_eq(prepared3.selinux, true)
+  @fs.remove(root3, recursive=true, allow_missing=true)
+
+  // Invalid mode is refused.
+  let root4 = @fs.tmpdir(prefix="limes-cli-start-selinux-bad-")
+  install_fake(root4, "docker")
+  fake_mark(root4, "docker", "has-image")
+  let _ = create_socket_placeholder(root4)
+  let env4 = write_start_fixture(
+    root4,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root4)),
+  )
+  env4.set("LIMES_LAUNCHER_SELINUX", "maybe")
+  match
+    prepare_start_with(
+      start_options(root4),
+      env_get(env4),
+      root4,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a bad LIMES_LAUNCHER_SELINUX must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_LAUNCHER_SELINUX"), error)
+      check(error.contains("auto"), error)
+    }
+  }
+  @fs.remove(root4, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: MCP registry/secrets mounts and API base/style pass through" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-mcp-")
+  let mcp_dir = @launcher.join_path(root, "mcp")
+  @fs.mkdir(mcp_dir, recursive=true, allow_existing=true)
+  let registry = @launcher.join_path(mcp_dir, "registry.json")
+  let secrets = @launcher.join_path(mcp_dir, "secrets")
+  @fs.mkdir(secrets, recursive=true, allow_existing=true)
+  @fs.write_text(registry, "{\"servers\":[],\"sessions\":{}}")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [
+    ("LIMES_MCP_CONFIG_FILE", registry),
+    ("LIMES_MCP_SECRETS_DIR", secrets),
+    ("LIMES_LAUNCHER_API_BASE", "http://host.docker.internal:3425/v1"),
+    ("LIMES_LAUNCHER_API_STYLE", "anthropic"),
+  ])
+  let real_registry = @fs.realpath(registry) catch { _ => registry }
+  let real_secrets = @fs.realpath(secrets) catch { _ => secrets }
+  @debug.assert_eq(prepared.run_spec.mcp_registry_source, Some(real_registry))
+  @debug.assert_eq(prepared.run_spec.mcp_secrets_source, Some(real_secrets))
+  let env_map = env_map_of(prepared.env)
+  @debug.assert_eq(
+    env_map.get("LIMES_MCP_CONFIG_FILE"),
+    Some("/config/mcp-registry.json"),
+  )
+  @debug.assert_eq(
+    env_map.get("LIMES_MCP_SECRETS_DIR"),
+    Some("/config/mcp-secrets"),
+  )
+  @debug.assert_eq(
+    env_map.get("LIMES_LAUNCHER_API_BASE"),
+    Some("http://host.docker.internal:3425/v1"),
+  )
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_API_STYLE"), Some("anthropic"))
+  let args = console_run_argv(prepared.run_spec)
+  let mounts = mount_args(args)
+  @debug.assert_eq(mounts.length(), 5)
+  check(
+    mounts.contains(real_registry + ":/config/mcp-registry.json:ro"),
+    mounts.join(" "),
+  )
+  check(
+    mounts.contains(real_secrets + ":/config/mcp-secrets:ro"),
+    mounts.join(" "),
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // Relative or missing MCP paths are refused clearly.
+  let root2 = @fs.tmpdir(prefix="limes-cli-start-mcpbad-")
+  install_fake(root2, "docker")
+  fake_mark(root2, "docker", "has-image")
+  let _ = create_socket_placeholder(root2)
+  let env2 = write_start_fixture(
+    root2,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root2)),
+  )
+  env2.set("LIMES_MCP_CONFIG_FILE", "relative/registry.json")
+  match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env2),
+      root2,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a relative MCP registry path must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_MCP_CONFIG_FILE"), error)
+      check(error.contains("absolute"), error)
+    }
+  }
+  env2.set("LIMES_MCP_CONFIG_FILE", @launcher.join_path(root2, "missing.json"))
+  match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env2),
+      root2,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a missing MCP registry file must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_MCP_CONFIG_FILE"), error)
+      check(error.contains("does not exist"), error)
+    }
+  }
+  let env2 = env_without(env2, ["LIMES_MCP_CONFIG_FILE"])
+  let file_as_secrets = @launcher.join_path(root2, "not-a-dir")
+  @fs.write_text(file_as_secrets, "x")
+  env2.set("LIMES_MCP_SECRETS_DIR", file_as_secrets)
+  match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env2),
+      root2,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a file as LIMES_MCP_SECRETS_DIR must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_MCP_SECRETS_DIR"), error)
+      check(error.contains("not a directory"), error)
+    }
+  }
+  // A bad API style is refused before any container runs.
+  let env3 = env_without(env2, ["LIMES_MCP_SECRETS_DIR"])
+  env3.set("LIMES_LAUNCHER_API_STYLE", "grpc")
+  match
+    prepare_start_with(
+      start_options(root2),
+      env_get(env3),
+      root2,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a bad LIMES_LAUNCHER_API_STYLE must be refused")
+    Err(error) => {
+      check(error.contains("LIMES_LAUNCHER_API_STYLE"), error)
+      check(error.contains("openai"), error)
+    }
+  }
+  @fs.remove(root2, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: creates the network, runs the built argv, forwards tokens via env and waits for health" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-run-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health_ports : Array[Int32] = []
+  let health = async fn(port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    health_ports.push(port)
+    true
+  }
+  let started = match
+    start_container_with(prepared, runner, health, health_timeout_ms=500) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      RunningConsole::{ name: "", port: 0, url: "", }
+    }
+  }
+  @debug.assert_eq(started.name, "limes-console")
+  @debug.assert_eq(started.port, 18991)
+  @debug.assert_eq(started.url, "http://127.0.0.1:18991/")
+  @debug.assert_eq(health_ports, [18991])
+  // inspect (absent) -> network inspect (absent) -> network create -> run.
+  @debug.assert_eq(calls.length(), 4)
+  check(calls[0].has_suffix("inspect limes-console"), calls[0])
+  check(calls[1].contains(" network inspect limes-console-net"), calls[1])
+  check(calls[2].contains(" network create limes-console-net"), calls[2])
+  check(calls[3].contains(" run -d --name limes-console "), calls[3])
+  // The run argv is exactly the pure builder's, with console image last.
+  let expected_args = console_run_argv(prepared.run_spec)
+  let expected = prepared.config.command + " " + expected_args.join(" ")
+  @debug.assert_eq(calls[3], expected)
+  check(calls[3].has_suffix(" limes-console:dev"), calls[3])
+  // Tokens are forwarded by name from the run child's environment, never argv.
+  check(!calls[3].contains(prepared.token), "token not in argv")
+  check(!calls[3].contains(prepared.mcp_token), "MCP token not in argv")
+  let run_env = envs[3]
+  @debug.assert_eq(run_env.get("LIMES_CONSOLE_TOKEN"), Some(prepared.token))
+  @debug.assert_eq(
+    run_env.get("LIMES_MCP_INTERNAL_TOKEN"),
+    Some(prepared.mcp_token),
+  )
+  @debug.assert_eq(run_env.get("LIMES_API_KEY"), None)
+  // The socket is a placeholder file here; no stat is needed for a root bootstrap.
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: replaces an owned console (stop+rm) before running" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-replace-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  state.existing = Some(owned_inspect_body(true, 0))
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health = async fn(_port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    true
+  }
+  match start_container_with(prepared, runner, health, health_timeout_ms=500) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let inspect_index = call_index_of(calls, " inspect limes-console")
+  let stop_index = call_index_of(calls, " stop limes-console")
+  let rm_index = call_index_of(calls, " rm -f limes-console")
+  let run_index = call_index_of(calls, " run -d --name limes-console ")
+  check(inspect_index == 0, calls.join("\n"))
+  check(stop_index > inspect_index, calls.join("\n"))
+  check(rm_index > stop_index, calls.join("\n"))
+  check(run_index > rm_index, calls.join("\n"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: refuses a foreign same-named container and touches nothing" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-foreign-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  // Same name, but owned by the Windows launcher, not this entry.
+  let state = FakeRuntimeState::new()
+  state.existing = Some(
+    inspect_json_body(
+      [
+        ("app.kubernetes.io/name", "limes"),
+        ("limes/console-role", "console"),
+        ("limes/console-managed-by", "limes-launcher"),
+      ],
+      true,
+      0,
+    ),
+  )
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health = async fn(_port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    true
+  }
+  match start_container_with(prepared, runner, health, health_timeout_ms=500) {
+    Ok(_) => fail("a foreign limes-console must be refused")
+    Err(error) => {
+      check(error.contains("refusing to replace"), error)
+      check(error.contains("limes/console-managed-by=limes-console"), error)
+      check(error.contains("Nothing was changed"), error)
+    }
+  }
+  // Only the initial inspect ran: no stop, rm, network create or run.
+  @debug.assert_eq(calls.length(), 1)
+  check(calls[0].has_suffix("inspect limes-console"), calls[0])
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: health failure prints redacted logs and removes the new container" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-unhealthy-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  state.post_running = true
+  state.logs_body = "console boot failed; token=" +
+    prepared.token +
+    " mcp=" +
+    prepared.mcp_token +
+    "\n"
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health = async fn(_port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    false
+  }
+  match
+    start_container_with(
+      prepared,
+      runner,
+      health,
+      health_timeout_ms=30,
+      health_poll_ms=5,
+    ) {
+    Ok(_) => fail("an unhealthy console must fail the start")
+    Err(error) => {
+      check(error.contains("did not answer /api/health"), error)
+      check(error.contains("last container logs"), error)
+      check(error.contains("[redacted]"), error)
+      check(!error.contains(prepared.token), "token must be redacted")
+      check(!error.contains(prepared.mcp_token), "MCP token must be redacted")
+      check(error.contains("token=[redacted]"), error)
+    }
+  }
+  check(
+    call_index_of(calls, " logs --tail 60 limes-console") >= 0,
+    calls.join("\n"),
+  )
+  check(call_index_of(calls, " rm -f limes-console") >= 0, calls.join("\n"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start container: a container that exits during the health wait is reported" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-exitearly-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  state.post_running = false
+  state.post_exit = 1
+  state.logs_body = "fatal: bad config\n"
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let health = async fn(_port : Int32) -> Bool {
+    let _ = @async.sleep(0)
+    false
+  }
+  match
+    start_container_with(
+      prepared,
+      runner,
+      health,
+      health_timeout_ms=500,
+      health_poll_ms=5,
+    ) {
+    Ok(_) => fail("a container that exits during the health wait must fail")
+    Err(error) => {
+      check(error.contains("exited before /api/health became ready"), error)
+      check(error.contains("exit code 1"), error)
+      check(error.contains("fatal: bad config"), error)
+    }
+  }
+  check(call_index_of(calls, " rm -f limes-console") >= 0, calls.join("\n"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "wait for console: SIGINT/SIGTERM stops and removes the container" {
+  let root = @fs.tmpdir(prefix="limes-cli-wait-signal-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  state.existing = Some(owned_inspect_body(true, 0))
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let signal = fn() -> Bool { true }
+  match wait_for_console_with(prepared, runner, signal, poll_interval_ms=5) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  // Container still running -> stop, then rm; the console container is gone.
+  check(call_index_of(calls, " stop limes-console") >= 0, calls.join("\n"))
+  check(call_index_of(calls, " rm -f limes-console") >= 0, calls.join("\n"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "wait for console: a self-exiting container is reported non-zero and left for inspection" {
+  let root = @fs.tmpdir(prefix="limes-cli-wait-exit-")
+  let prepared = prepared_docker(root, ConsoleIdentity::root(), [])
+  let state = FakeRuntimeState::new()
+  state.existing = Some(owned_inspect_body(false, 7))
+  state.logs_body = "panic: oh no\n"
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let no_signal = fn() -> Bool { false }
+  match wait_for_console_with(prepared, runner, no_signal, poll_interval_ms=5) {
+    Ok(_) => fail("a self-exiting console must fail the blocking start")
+    Err(error) => {
+      check(error.contains("stopped before this process was signalled"), error)
+      check(error.contains("exit code 7"), error)
+      check(error.contains("left in place"), error)
+      check(error.contains("panic: oh no"), error)
+    }
+  }
+  check(
+    call_index_of(calls, " rm -f limes-console") < 0,
+    "a self-exited container is left in place",
+  )
+  check(
+    call_index_of(calls, " stop limes-console") < 0,
+    "nothing to stop when it already exited",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // A container that vanished is also a clear error.
+  let root2 = @fs.tmpdir(prefix="limes-cli-wait-gone-")
+  let prepared2 = prepared_docker(root2, ConsoleIdentity::root(), [])
+  let state2 = FakeRuntimeState::new()
+  let calls2 : Array[String] = []
+  let envs2 : Array[Map[String, String]] = []
+  let runner2 = fake_runtime(state2, calls2, envs2)
+  match
+    wait_for_console_with(prepared2, runner2, no_signal, poll_interval_ms=5) {
+    Ok(_) => fail("a vanished container must fail the blocking start")
+    Err(error) => {
+      check(error.contains("disappeared"), error)
+      check(error.contains("nothing left to watch"), error)
+    }
+  }
+  @fs.remove(root2, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "down: absent is ok; owned is stopped and removed; foreign is refused; config is required" {
+  // Absent.
+  let root = @fs.tmpdir(prefix="limes-cli-down-absent-")
+  install_fake(root, "docker")
+  let env = write_start_fixture(root, @launcher.RuntimeProfile::Docker, None)
+  let state = FakeRuntimeState::new()
+  let calls : Array[String] = []
+  let envs : Array[Map[String, String]] = []
+  let runner = fake_runtime(state, calls, envs)
+  let options = DownOptions::default()
+  options.config_dir = Some(config_dir(root))
+  let outcome = match down_with(options, env_get(env), root, "linux", runner) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      DownOutcome::Absent
+    }
+  }
+  @debug.assert_eq(outcome, DownOutcome::Absent)
+  @debug.assert_eq(calls.length(), 1)
+  check(calls[0].has_suffix("inspect limes-console"), calls[0])
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // Owned and running: stop, rm.
+  let root2 = @fs.tmpdir(prefix="limes-cli-down-owned-")
+  install_fake(root2, "docker")
+  let env2 = write_start_fixture(root2, @launcher.RuntimeProfile::Docker, None)
+  let state2 = FakeRuntimeState::new()
+  state2.existing = Some(owned_inspect_body(true, 0))
+  let calls2 : Array[String] = []
+  let envs2 : Array[Map[String, String]] = []
+  let runner2 = fake_runtime(state2, calls2, envs2)
+  let options2 = DownOptions::default()
+  options2.config_dir = Some(config_dir(root2))
+  let outcome2 = match
+    down_with(options2, env_get(env2), root2, "linux", runner2) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      DownOutcome::Absent
+    }
+  }
+  @debug.assert_eq(outcome2, DownOutcome::Removed)
+  check(call_index_of(calls2, " stop limes-console") >= 0, calls2.join("\n"))
+  check(call_index_of(calls2, " rm -f limes-console") >= 0, calls2.join("\n"))
+  // Nothing but the console container is touched: no other names in rm/stop.
+  for call in calls2 {
+    check(
+      !call.contains("limes-") || call.contains("limes-console"),
+      "down touches only limes-console: " + call,
+    )
+  }
+  @fs.remove(root2, recursive=true, allow_missing=true)
+
+  // Foreign same-named container: refused, nothing removed.
+  let root3 = @fs.tmpdir(prefix="limes-cli-down-foreign-")
+  install_fake(root3, "docker")
+  let env3 = write_start_fixture(root3, @launcher.RuntimeProfile::Docker, None)
+  let state3 = FakeRuntimeState::new()
+  state3.existing = Some(
+    inspect_json_body(
+      [
+        ("app.kubernetes.io/name", "limes"),
+        ("limes/console-role", "console"),
+        ("limes/console-managed-by", "limes-launcher"),
+      ],
+      true,
+      0,
+    ),
+  )
+  let calls3 : Array[String] = []
+  let envs3 : Array[Map[String, String]] = []
+  let runner3 = fake_runtime(state3, calls3, envs3)
+  let options3 = DownOptions::default()
+  options3.config_dir = Some(config_dir(root3))
+  match down_with(options3, env_get(env3), root3, "linux", runner3) {
+    Ok(_) => fail("down must refuse a foreign same-named container")
+    Err(error) => {
+      check(error.contains("refusing to remove"), error)
+      check(error.contains("limes/console-managed-by=limes-console"), error)
+      check(error.contains("foreign containers are never touched"), error)
+    }
+  }
+  @debug.assert_eq(calls3.length(), 1)
+  check(calls3[0].has_suffix("inspect limes-console"), calls3[0])
+  @fs.remove(root3, recursive=true, allow_missing=true)
+
+  // No config.json: clear error before touching the runtime.
+  let root4 = @fs.tmpdir(prefix="limes-cli-down-noconfig-")
+  let env4 = runtime_env(root4, [])
+  let calls4 : Array[String] = []
+  let envs4 : Array[Map[String, String]] = []
+  let runner4 = fake_runtime(FakeRuntimeState::new(), calls4, envs4)
+  let options4 = DownOptions::default()
+  options4.config_dir = Some(config_dir(root4))
+  match down_with(options4, env_get(env4), root4, "linux", runner4) {
+    Ok(_) => fail("down without config.json must fail")
+    Err(error) => {
+      check(error.contains("no config.json at"), error)
+      check(error.contains("limes-console setup"), error)
+    }
+  }
+  @debug.assert_eq(calls4.length(), 0)
+  @fs.remove(root4, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: an unpublishable port 0 is refused before probing" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-port0-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let _ = write_start_fixture(
+    root,
+    @launcher.RuntimeProfile::Docker,
+    Some(resolved_console_socket(root)),
+    listen="127.0.0.1:0",
+  )
+  match
+    prepare_start_with(
+      start_options(root),
+      env_get(runtime_env(root, [])),
+      root,
+      "linux",
+      unexpected_runner,
+      identity=ConsoleIdentity::root(),
+    ) {
+    Ok(_) => fail("a port 0 listen address must be refused by start")
+    Err(error) => {
+      check(error.contains("port 0"), error)
+      check(error.contains("cannot be published"), error)
+      check(error.contains("setup --listen"), error)
+    }
+  }
+  check(
+    fake_log(root, "docker").length() == 0,
+    "port 0 is refused before probing",
+  )
+  @fs.remove(root, recursive=true, allow_missing=true)
+}

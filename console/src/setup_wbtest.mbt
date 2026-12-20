@@ -32,6 +32,8 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   @debug.assert_eq(summary.runtime, @launcher.RuntimeProfile::Kiri)
   @debug.assert_eq(summary.version, "0.3.3")
   @debug.assert_eq(summary.image, "limes:test")
+  @debug.assert_eq(summary.console_image, "limes-console:dev")
+  @debug.assert_eq(summary.socket, resolved_console_socket(root))
   @debug.assert_eq(summary.command, expected_command)
   @debug.assert_eq(summary.ui_dist, expected_ui)
   @debug.assert_eq(summary.home, @launcher.join_path(root, "home"))
@@ -46,6 +48,7 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   )
   @debug.assert_eq(summary.key_source, KeySource::Env)
   @debug.assert_eq(summary.pulled, true)
+  @debug.assert_eq(summary.console_pulled, true)
   // Files and modes.
   @debug.assert_eq(file_mode(config_dir(root)), "700")
   @debug.assert_eq(file_mode(summary.config_path), "600")
@@ -62,12 +65,15 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
       sample_config(@launcher.RuntimeProfile::Podman, "/ui")
     }
   }
+  let expected_socket = resolved_console_socket(root)
   @debug.assert_eq(loaded, ConsoleConfig::{
     runtime: @launcher.RuntimeProfile::Kiri,
     command: expected_command,
     image: "limes:test",
+    console_image: "limes-console:dev",
     ui_dist: expected_ui,
     listen: "127.0.0.1:18991",
+    socket: Some(expected_socket),
   })
   let config_text = read_text_or_empty(summary.config_path)
   check(!config_text.contains("sk-cli-test-secret"), "config.json has no key")
@@ -86,6 +92,8 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
     "the summary must not dump the raw kiri version report",
   )
   check(text.contains("image:      limes:test (pulled)"), text)
+  check(text.contains("console:    limes-console:dev (pulled)"), text)
+  check(text.contains("socket:     \{expected_socket}"), text)
   check(text.contains("next: run"), text)
   check(text.contains("limes-console start"), text)
   check(!text.contains("sk-cli-test-secret"), "summary must not print the key")
@@ -97,9 +105,15 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   check(log.contains("version"), log)
   check(log.contains("image inspect limes:test"), log)
   check(log.contains("pull limes:test"), log)
+  check(log.contains("image inspect limes-console:dev"), log)
+  check(log.contains("pull limes-console:dev"), log)
   check(!log.contains("engine status"), "info succeeded, no fallback probe")
-  // Once before the pull and once after.
+  // Once before the pull and once after, for each image.
   @debug.assert_eq(log.split("image inspect limes:test").to_array().length(), 3)
+  @debug.assert_eq(
+    log.split("image inspect limes-console:dev").to_array().length(),
+    3,
+  )
   @fs.remove(root, recursive=true, allow_missing=true)
 }
 
@@ -385,14 +399,16 @@ async test "setup: refuses a config dir inside the home, the same dir, or a home
 
 ///|
 #cfg(not(platform="windows"))
-async test "setup: a missing UI fails before touching the runtime" {
+async test "setup: no host UI falls back to /ui; an explicit bad --ui-dist still fails" {
   let root = @fs.tmpdir(prefix="limes-cli-noui-")
   install_fake(root, "kiri")
   fake_mark(root, "kiri", "has-image")
+  // No build/ui, no --ui-dist, no LIMES_UI_DIST: setup still works and records the
+  // console image's own /ui path.
   let options = setup_options(root, Some(@launcher.RuntimeProfile::Kiri))
-  options.ui_dist = Some(@launcher.join_path(root, "no-ui"))
+  options.ui_dist = None
   let env = runtime_env(root, [])
-  match
+  let summary = match
     run_setup_with(
       options,
       env_get(env),
@@ -400,7 +416,42 @@ async test "setup: a missing UI fails before touching the runtime" {
       @launcher.join_path(root, "exe"),
       "linux",
     ) {
-    Ok(_) => fail("setup without a UI must fail")
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      empty_setup_summary()
+    }
+  }
+  @debug.assert_eq(summary.ui_dist, "/ui")
+  check(summary.to_text().contains("ui_dist:    /ui"), summary.to_text())
+  let loaded = match
+    load_config_file(
+      @launcher.join_path(config_dir(root), "config.json"),
+      "linux",
+    ) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      sample_config(@launcher.RuntimeProfile::Podman, "/ui")
+    }
+  }
+  @debug.assert_eq(loaded.ui_dist, "/ui")
+
+  // An explicit --ui-dist is still validated and never silently falls back.
+  let root2 = @fs.tmpdir(prefix="limes-cli-badui-")
+  install_fake(root2, "kiri")
+  fake_mark(root2, "kiri", "has-image")
+  let options2 = setup_options(root2, Some(@launcher.RuntimeProfile::Kiri))
+  options2.ui_dist = Some(@launcher.join_path(root2, "no-ui"))
+  match
+    run_setup_with(
+      options2,
+      env_get(runtime_env(root2, [])),
+      root2,
+      @launcher.join_path(root2, "exe"),
+      "linux",
+    ) {
+    Ok(_) => fail("an explicit bad --ui-dist must fail")
     Err(error) => {
       check(error.contains("--ui-dist"), error)
       check(error.contains("index.html"), error)
@@ -408,12 +459,11 @@ async test "setup: a missing UI fails before touching the runtime" {
     }
   }
   check(
-    fake_log(root, "kiri").length() == 0,
-    "no runtime probe when the UI is missing",
+    fake_log(root2, "kiri").length() == 0,
+    "no runtime probe when the explicit UI is missing",
   )
-  let exists = @fs.exists(config_dir(root)) catch { _ => false }
-  check(!exists, "no config dir when the UI is missing")
   @fs.remove(root, recursive=true, allow_missing=true)
+  @fs.remove(root2, recursive=true, allow_missing=true)
 }
 
 ///|
@@ -753,6 +803,8 @@ test "setup: to_text compacts a raw Kiri version and probe errors keep their dia
     runtime: @launcher.RuntimeProfile::Kiri,
     version: report,
     image: "limes:dev",
+    console_image: "limes-console:dev",
+    socket: "/run/runtime.sock",
     command: "/usr/bin/kiri",
     ui_dist: "/srv/ui",
     home: "/home/alice/.limes",
@@ -762,9 +814,12 @@ test "setup: to_text compacts a raw Kiri version and probe errors keep their dia
     key_source: KeySource::Env,
     force: false,
     pulled: false,
+    console_pulled: false,
   }
   let text = summary.to_text()
   check(text.contains("  runtime:    kiri 0.3.3\n"), text)
+  check(text.contains("  console:    limes-console:dev\n"), text)
+  check(text.contains("  socket:     /run/runtime.sock\n"), text)
   check(!text.contains("Client:"), "summary must not print the raw report")
   check(!text.contains("Server: Kiri"), "summary must not print the raw report")
   // A raw Kiri version in a probe message is compacted in the prefix while the

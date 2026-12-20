@@ -89,3 +89,37 @@ plane and not the supervisor) and the runtime Engine API (`kiri-socket`; the loc
 profiles remain for docker/podman/kiri). A Compose file for a console stack becomes worth
 considering only if the console gains long-lived companion services, or if the Windows/Kiri
 entry gives up its token/health/ownership semantics and becomes a Compose wrapper in WSL.
+
+## Update (2026-12-20): generalized to the socket launcher, and soft stop via kill
+
+The Kiri-specific socket path is generalized into the **socket launcher** and becomes the only
+single-host deployment launcher ([ADR 0030](0030-containerized-console-and-socket-launcher.md)):
+
+- `LIMES_LAUNCHER=socket` (the former `kiri-socket` remains an alias) speaks the
+  Docker-compatible Engine API over a Unix socket (`LIMES_LAUNCHER_SOCKET`, default
+  `/var/run/docker.sock`); **`LIMES_LAUNCHER_PROFILE=kiri|docker|podman`** selects the
+  runtime profile (default `kiri` for socket/`kiri-socket` back-compat). The Kiri-only
+  profile refusal is gone; Podman adds `UsernsMode: keep-id` on the agent and SELinux `:z`
+  stays profile-based. The launcher creates the same sibling agent + gateway pair on
+  `limes-console-net` with the console alias `limes-console`; `LIMES_LAUNCHER_HOST_HOME`
+  remains the daemon-visible state root and only workspaces under it are accepted.
+- **Soft stop is restored on the socket path.** A running session's agent container runs
+  `limes` as PID 1; `POST /api/sessions/{id}/stop` sends
+  `POST /containers/<agent>/kill?signal=SIGUSR1` through the Engine API, so the existing
+  human-stop listener fires and the capability `stop_command` is true. The 2026-12-17
+  "501 like Kubernetes" note is superseded for the socket backend; **Kubernetes still
+  returns 501** and the legacy host-CLI `local` backend keeps `host.pid` + `SIGUSR1`.
+- The Linux local-first path runs the console in a container too: `limes-console start`
+  bootstraps the console container on the same network, and the Windows/Kiri host entry
+  (`tools/limes-launcher`) uses the same `socket` + `kiri` profile with `limes-console:dev`
+  as the default image (`limes-console-kiri:dev` optional). Windows path mapping remains the
+  difference between the two host entries.
+- Kiri on Windows remains the entry; Kiri on Linux needs a Docker-compatible socket
+  (`--socket` / `LIMES_CONSOLE_SOCKET`) because the host entry is Windows-only. The Composer
+  reasoning above is unchanged.
+
+The rest of this ADR — the Engine API over a Unix socket, the read-only socket mount and
+supplementary group, `LIMES_LAUNCHER_HOST_HOME` as the daemon-visible root, the injectable
+exchange with `curl --unix-socket` and the body on stdin, the gateway-only audit bind, and
+the container-pair/session-record contract — stands and now covers Docker and Podman as
+well as Kiri.

@@ -190,7 +190,7 @@ just moon-console-golden             # contract harness against console/tests/go
 ```
 
 - **The CLI contract is the help text.** `console/src/cli.mbt` defines the commands and flags
-  (`serve`, `setup`, `start`, `version`, `help`); its `--help` output is what the
+  (`serve`, `setup`, `start`, `down`, `version`, `help`); its `--help` output is what the
   deployment scripts and docs rely on. The operator guide is
   [docs/local-first.md](local-first.md).
 - **One MoonBack contact point.** Only `console/server` imports
@@ -298,11 +298,12 @@ crates/host/src/kernel_host.rs     drives the kernel test fixture
 crates/host/src/sessions.rs        session layout, meta.json, the per-session flock
 crates/host/tests/concurrency.rs   regression: sessions overlap, one owner per session
 crates/session/                    the Rust session reader (CLI + limes watch)
-console/src/                       executable + local-first setup/start/serve (CLI: cli.mbt)
+console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt)
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies
 console/core/                      config, ids, token authentication, console audit, quota, retention,
                                    MCP registry and LLM provider registry/lease
-console/launcher/                  Kiri/Docker/Podman profiles, K8s Pods, launch records, probes
+console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
+                                   legacy host-CLI profiles, K8s Pods, launch records, probes
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills

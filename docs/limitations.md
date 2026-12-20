@@ -182,7 +182,8 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   [mcp.md](mcp.md#the-tool-loop-closed)): the `limes:code-moonbit` builder image carries
   `limes-forge` + `limes-toolhost` + the MoonBit toolchain, `limes-toolhost:dev` is the
   toolhost service image, `limes-toolhost register` writes the console registry, the console
-  hot-reloads registry edits, local-first MCP is wired through env, and
+  hot-reloads registry edits, local MCP is wired through env (now inside the console
+  container), and
   `tests/tool_loop_tests.sh` runs the end-to-end session in `just check`. What remains:
   - **Publishing is still an operator action.** The model can build a session-local artifact
     and ask for it to be registered; it cannot register, start a toolhost or widen another
@@ -207,17 +208,20 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     reachable from where the command runs — the current local/Compose/Kiri deployments share
     the agent's network namespace, while a structurally separated sandbox still needs the
     broker deferred below.
-  - **Local-first MCP needs operator env.** A container-reachable console listen address
-    matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_CONFIG_FILE`,
-    `LIMES_MCP_SECRETS_DIR` and `LIMES_MCP_INTERNAL_TOKEN`; there is no console UI/API for the
+  - **Local MCP needs operator configuration.** On the containerized local console the
+    registry file (`LIMES_MCP_CONFIG_FILE`) and secrets directory (`LIMES_MCP_SECRETS_DIR`) are
+    mounted read-only into the console container at `/config/mcp-registry.json` and
+    `/config/mcp-secrets`; `LIMES_LAUNCHER_MCP_INTERNAL_URL` is `http://limes-console:18991`
+    on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. There is no console UI/API for the
     registry, and with the registry unset MCP is disabled. A missing or invalid registry at
     startup also leaves MCP disabled (with a warning) until a valid file is picked up by hot
     reload. The launcher URL and internal token must **both** be set for provider leasing; the
     URL alone does not enable it. The console has no TLS, so a non-loopback listener must stay
-    on a private network/firewall, and the registry/secrets must stay outside `LIMES_HOME`
-    (mounted read-only into the agent). The toolhost must be reachable as the gateway sees it
-    (a shared-network name or a host address the container can reach; a host toolhost bound to
-    `127.0.0.1` is not).
+    on a private network/firewall, and the registry/secrets must stay outside `LIMES_HOME`.
+    The toolhost must be reachable as the gateway sees it: an operator container on
+    `limes-console-net` at `http://limes-toolhost:19876/mcp` (bound `0.0.0.0` inside that
+    private network, never published publicly); a host toolhost bound to `127.0.0.1` is not
+    reachable from a gateway container.
   - **Registry edits hot-reload, but a bad edit is quiet.** The next MCP-touching request
     re-validates the file; an invalid edit keeps the last good state and leaves the catalog
     unchanged, so a typo does not disable working tools but is only visible in the console's
@@ -347,24 +351,45 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
 - **The provider key is long-lived.** It is unreachable from the sandbox, and it still exists
   as a long-lived secret in the deployment: model providers do not mint per-session tokens.
   "Exposure eliminated" is the honest claim, not "key eliminated".
-- **Real-runtime verification is Kiri-only, and one provider was a local HTTP mock.** On an
-  AlmaLinux 9.9 host, Kiri 0.3.3 was installed and active, a fresh `limes:dev` was built from
-  the current source, and the real control plane ran: the non-root `orbitprobe` (uid 1000)
-  `setup`/`start` flow with Kiri, with an HTTP mock provider at `10.99.0.2:18080` (the
-  address the Kiri container reached), a session reaching `done` with
-  meta/transcript/events, console audit rows, the gateway's hash-chained
-  `home/audit/usage.jsonl`, and DELETE cleanup; the root console flow with the
-  default `1000:1000` user (1000:1000 session and ephemeral directories, hash-chained audit
-  ledger) and with `LIMES_LAUNCHER_USER=0:0`. The image's gateway was exercised over HTTPS
-  too (host glibc artifact to `example.com`; Alpine image smoke 10/10; Kiri image smoke).
-  Still unverified: a real model provider over HTTPS (no key was available; the provider was
-  a local HTTP mock), real Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s
-  deployment channel, a desktop browser opener, Windows, and installers/signed binaries. The
-  probes, image policy, argv/labels/rollback/stop, UI discovery, key selection, config/key
-  permissions, layout refusals, token generation and browser command selection are also
-  covered by pure tests and fake-runtime scripts; a fake runtime proves the command shape,
-  not that a new engine version accepts it. `setup`/`start` configure local runtimes only;
-  Kubernetes remains the environment-driven `serve` path.
+- **Real-runtime verification predates the containerized console, and one provider was a
+  local HTTP mock.** On an AlmaLinux 9.9 host with Kiri 0.3.3, the earlier host-native console
+  (`setup`/`start` serving on the host, Kiri host-CLI launcher) was exercised against an HTTP
+  mock provider at `10.99.0.2:18080`: the non-root `orbitprobe` (uid 1000) flow reached `done`
+  with meta/transcript/events, console audit rows and a chained `home/audit/usage.jsonl`; the
+  root flow worked with the default `1000:1000` and with `LIMES_LAUNCHER_USER=0:0`; the
+  gateway was exercised over HTTPS (host glibc artifact to `example.com`; Alpine image smoke
+  10/10; Kiri image smoke). The Windows/Kiri socket E2E (console container, sibling agents,
+  provider call, continuation) is recorded under
+  [Console on Windows and Kiri](kiri-local.md#verification). The **containerized Linux
+  bootstrap** (`limes-console setup`/`start` creating the console container on
+  `limes-console-net`, session containers through the socket launcher, soft stop via Engine
+  API kill, and `down`) is covered offline by console package tests with a fake runtime runner
+  and fake Engine exchange, and by the CI-only `tests/console_container_tests.sh` on a Docker
+  runner (it skips cleanly without Docker or the images). It has **not** been run and recorded
+  on a real local Docker/Podman host from this tree yet. Still unverified: a real model
+  provider over HTTPS (no key was available; the provider was a local HTTP mock), real
+  Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s channel, a desktop browser
+  opener, Windows, and installers/signed binaries. A fake runtime proves the command shape,
+  not that a new engine version accepts it.
+- **The containerized console + socket launcher is the deployment shape, and these are its
+  limits.** The console container mounts the runtime socket and can create or remove
+  containers with host-level authority; the console token is a root-equivalent bearer
+  credential and is visible in the container's environment (`docker inspect`), with no TLS in
+  the console process. Local-first now requires a container runtime and the `limes-console:dev`
+  image: `setup` resolves a Docker-compatible socket and checks both images, and `start` creates
+  the console container. **Kiri on Linux needs an explicit `--socket` / `LIMES_CONSOLE_SOCKET`**
+  because `tools/limes-launcher` is Windows-only; Windows/Kiri uses the launcher. The socket
+  launcher accepts only workspaces inside the state root (default
+  `<home>/workspaces/<session>`). The
+  socket launcher's soft stop (`kill?signal=SIGUSR1` to the agent container, where `limes` is
+  PID 1) is covered by unit tests with a fake Engine exchange, and the CI container smoke
+  exercises it with a host mock LLM (`CONSOLE_CONTAINER_TESTS_REQUIRE=1` makes that phase
+  required in CI). It has not been run from this dev container, so a recorded live soft-stop
+  run on Docker/Podman is still pending. **Kubernetes soft stop remains 501.** Root bootstrap
+  runs the console container as `0:0` and applies the existing chown rules; non-root runs it
+  as the host uid:gid, adding the socket group on Docker/Kiri; Podman `keep-id` and non-1000
+  host users are unit-tested, not live-verified. The legacy host-CLI launcher
+  (`local`/`kiri`/`docker`/`podman`) stays for compatibility and tests only.
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a
   runtime with root-level authority on the host, so a Kiri "container" is not a strong
   security boundary: agents launched through Kiri are treated as downweighted, not trusted.
@@ -372,8 +397,10 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   `kiri image inspect` and `kiri run -d --user <spec>` (`1000:1000` and `0:0` both run the
   agent as that uid); the profile is still Docker-shaped and Kiri gets no `--userns=keep-id`.
   `--user` chooses the process uid inside the container; it does not isolate the container
-  from a root-equivalent runtime, so the downweighting rule stands. Real Docker/Podman/kubectl
-  smoke and the Kiri k3s channel remain unverified.
+  from a root-equivalent runtime, so the downweighting rule stands. The socket launcher keeps
+  the same rule for its `kiri` profile; its `docker` and `podman` profiles are generalized from
+  the same code and are not Kiri. Real Docker/Podman/kubectl smoke and the Kiri k3s channel
+  remain unverified.
 - **Windows native console and `.cmd`/`.bat` runtime handling are untested.** The Windows
   branches are implemented from the plan: `%USERPROFILE%` and `%APPDATA%` path resolution,
   drive-letter and case-insensitive containment rules, `cmd.exe /C start` browser opening,
@@ -387,18 +414,21 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Kiri launch the agent as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds
   `--userns=keep-id`. The home (`/state`), session state directory and `/human` are host bind
   mounts, so the console's host uid, the container's user and the mounted files' ownership must
-  agree. A root-run console on Linux chowns `sessions/<id>` and `ephemeral/<id>` to
-  `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to the
-  shipped image user `1000:1000`; a non-root console does nothing, so a non-1000 host uid must
-  match the container user or use a matching mapping. A failed chown fails the start. A custom
-  image whose gateway user is not `1000:1000` needs its audit directory ownership adjusted out
-  of band. `setup` reads the key on the host, and the key never enters the home; only the
-  gateway gets it (local launches by environment variable from the console's child environment;
-  K8s by Secret reference, or inlined into the Pod spec when `LIMES_PROVIDER_KEY_FILE` is
-  used). The AlmaLinux 9 Kiri runs used host user 1000 (non-root `orbitprobe`, and root with
-  the default `1000:1000` and with `0:0`); rootless Podman `keep-id`, a non-1000 host user and
-  Docker/Podman remain unverified. A mismatch shows up as permission errors on the session
-  record or human inbox.
+  agree. A root bootstrap runs the console container as `0:0` and applies the same root chown
+  rules: `sessions/<id>` and `ephemeral/<id>` to `LIMES_LAUNCHER_USER`, the audit directory
+  (plus an existing regular ledger) to the shipped image user `1000:1000`; a non-root bootstrap
+  runs the console container as the host uid:gid, adds the socket's group, and does not chown.
+  A failed chown fails the start. A custom image whose gateway user is not `1000:1000` needs
+  its audit directory ownership adjusted out of band. `setup` reads the key on the host and
+  writes `provider.key` in the config dir (mounted read-only at `/config` in the console
+  container, never in `/state` or a session bind); only the gateway gets a lease or the key
+  (legacy launches by environment variable from the console's child environment; K8s by
+  Secret reference, or inlined into the Pod spec when `LIMES_PROVIDER_KEY_FILE` is used). The
+  AlmaLinux 9 Kiri runs used host user 1000 (non-root `orbitprobe`, and root with the default
+  `1000:1000` and with `0:0`). Rootless Podman `keep-id`, a non-1000 host user, and the
+  containerized Linux bootstrap's root/non-root user paths remain live-unverified; unit tests
+  assert the argv, groups and ownership rules. A mismatch shows up as permission errors on the
+  session record or human inbox.
 - **The 43-case contract harness runs against golden transcripts, not a live oracle, and is
   not a proof — nor a coverage target.** The Rust console the store was captured from was a
   working prototype, not a specification, so the oracle transcripts pin prototype behaviour:
@@ -502,15 +532,17 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   image smokes were verified on AlmaLinux 9; a real model provider was not.
 - **Locally launched sessions share one ledger file by default.** The local console mounts its
   one audit file's directory at `/audit` into each session's gateway, so every local launch
-  appends to `<home>/audit/usage.jsonl` (or the configured `LIMES_AUDIT_FILE`). The gateway's
-  chain head is process-local and assumes one writer per ledger file: concurrent local
-  sessions from one console can interleave and fork the chain. The Kiri smoke was a single
-  session; until a per-session local ledger (or a writer lock) exists, serialize local
-  launches or use separate consoles/homes when each chain must verify independently. The
-  audit-directory guard allows only `<home>/audit` (and its subdirectories) or a directory
-  outside `LIMES_HOME`; the home itself, its ancestors and every other in-home location
-  (`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`, ...) are refused, so a custom
-  `LIMES_AUDIT_FILE` cannot mount session records or other console state into the gateway.
+  appends to `<home>/audit/usage.jsonl`; on the containerized local path `start` fixes
+  `LIMES_AUDIT_FILE=/state/audit/usage.jsonl` (a host `LIMES_AUDIT_FILE` is ignored), while a
+  hand-run `serve` or legacy host-CLI launch may name another file. The gateway's chain head
+  is process-local and assumes one writer per ledger file: concurrent local sessions from one
+  console can interleave and fork the chain. The Kiri smoke was a single session; until a
+  per-session local ledger (or a writer lock) exists, serialize local launches or use separate
+  consoles/homes when each chain must verify independently. The audit-directory guard allows
+  only `<home>/audit` (and its subdirectories) or a directory outside `LIMES_HOME`; the home
+  itself, its ancestors and every other in-home location (`sessions`, `ephemeral`, `human`,
+  `workspaces`, `audit2`, ...) are refused, so a custom `LIMES_AUDIT_FILE` (under `serve` or
+  the legacy launcher) cannot mount session records or other console state into the gateway.
 - **The gateway is a loopback HTTP server, and it does not authenticate the caller.** It
   shares the agent's network namespace, and that namespace includes the model's commands, so
   a command can `POST 127.0.0.1:18990/v1/chat/completions` directly: the call is forwarded,
@@ -546,23 +578,26 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   is recorded as *unfinished*, not as never having existed — that distinction is the whole
   point, because the model asked for the work and its log file may still hold the output.
   Only the most recent 16 records are replayed.
-- **The console container's restart policy is the runtime's, not a supervisor's.** The Kiri
-  launcher creates the console with `HostConfig.RestartPolicy: unless-stopped` by default
-  (`--restart` overrides it, and Compose is not in this path — [ADR 0012](adr/0012-kiri-socket-first.md)
-  update), so Docker/Podman restart it after an exit with the same environment. Kiri 0.3.3's
-  Engine API has not been exercised for restart policies, and a reboot or `kiri engine
-  restart` is outside a container policy: after either, `status`/`up` remains the recovery
-  path. An unhealthy-but-running console is not restarted by the runtime (no health-based
-  supervisor; `up` probes health at start only). Session containers are one-shot and never
-  auto-restarted.
+- **The console container's restart policy is the runtime's, not a supervisor's.** The
+  Windows/Kiri host entry creates the console with `HostConfig.RestartPolicy: unless-stopped`
+  by default (`--restart` overrides it, and Compose is not in this path —
+  [ADR 0012](adr/0012-kiri-socket-first.md) update), so the runtime restarts it after an exit
+  with the same environment and token. Kiri 0.3.3's Engine API has not been exercised for
+  restart policies, and a reboot or `kiri engine restart` is outside a container policy: after
+  either, `status`/`up` remains the recovery path. On Linux, `limes-console start` blocks by
+  default and removes the container it started on SIGINT/SIGTERM; with `--detach` the container
+  keeps running until `limes-console down` removes it (the bootstrap does not install a restart
+  policy for the detached container). Neither entry is a health supervisor: an
+  unhealthy-but-running console is not restarted, and `start`/`up` probes health at start only.
+  Session containers are one-shot and never auto-restarted.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is
   recorded in `launches.jsonl` and can be stopped from the UI; there is no restart and no health
   reconciliation. Session count and spend have per-operator start-time guardrails
   (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`), not Kubernetes
   ResourceQuotas or a running-session supervisor. Kubernetes session Pods run the image
   entrypoint, so the `LIMES_DONE_FILE` handshake fires and the gateway sidecar exits with the
-  agent; the `local` launcher does not pass a gateway exit file, so a local gateway container
-  outlives its agent until someone stops it.
+  agent; the socket (and legacy `local`) launcher does not pass a gateway exit file, so a
+  local gateway container can outlive its agent until someone stops or deletes it.
 - **The console is single-operator and has no per-user access control.** One shared bearer
   token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
   `LIMES_CONSOLE_TOKEN_USER` (default `operator`) is only an attribution label. Every session
@@ -579,31 +614,37 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   diagnostics (never a 500), so a transient cluster/API failure can leave the detail endpoint
   with only the launcher-derived status. This is enough to make a failed launch visible and
   diagnose common startup errors, not a log viewer.
-- **The console's K8s human channel is opt-in storage, and soft stop stays local.** A Kubernetes
-  session can receive console messages only when it was launched with a shared
-  `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts at `<home>/human` and the Pod mounts
-  read-only at `/human` with `subPath: <session>`; without that claim the API returns 501 and
-  the UI disables Send. Soft stop remains unavailable for Pods (the host pid is in another PID
-  namespace), so the UI calls the destructive action Stop session; it removes the Pod, keeps
-  the session record, and derives `stopped` from the released lock or the console's stop
-  marker. A message is queued for the agent's next turn, not a live interrupt. Multi-node
-  clusters need a real RWX claim for the human channel, session records and the usage ledger;
-  the shipped Kustomize component uses single-node hostPath volumes.
+- **The console's K8s human channel is opt-in storage, and soft stop stays unavailable on
+  Kubernetes.** A Kubernetes session can receive console messages only when it was launched
+  with a shared `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts at `<home>/human` and
+  the Pod mounts read-only at `/human` with `subPath: <session>`; without that claim the API
+  returns 501 and the UI disables Send. Soft stop remains 501 for Pods (the host pid is in
+  another PID namespace); single-host socket sessions do have soft stop through the Engine API
+  (`kill?signal=SIGUSR1`, see [architecture](architecture.md#soft-stop-by-launcher)). For a
+  Pod the UI calls the destructive action Stop session; it removes the Pod, keeps the session
+  record, and derives `stopped` from the released lock or the console's stop marker. A message
+  is queued for the agent's next turn, not a live interrupt. Multi-node clusters need a real
+  RWX claim for the human channel, session records and the usage ledger; the shipped Kustomize
+  component uses single-node hostPath volumes.
 - **The budget is per session tree, not per fleet.** Two root sessions (two containers) have
   two ceilings; a fleet-wide ceiling would need an external counter and was deliberately
   dropped with the shell runtime.
-- **The Kiri socket path has one Windows/Kiri provider E2E, not a compatibility matrix.**
+- **The socket launcher has one Windows/Kiri provider E2E, not a compatibility matrix.**
   On Windows/Kiri 0.3.3 the console container, socket connection, sibling session containers,
   gateway and DELETE cleanup were exercised, first with a dummy key (HTTP 401) and then with
   the local `zai/glm-5.3` provider through `host.docker.internal`: the session completed in
-  3 turns and a shell command's `exec.jsonl` entry recorded exit 0. Automatic continuation is
-  implemented only for Kiri socket sessions: a later message replaces the exited containers
-  and resumes the same session (verified from a remembered `42` across two turns). Running
-  sessions still use the inbox; Docker/Podman/K8s keep their existing message paths and are
-  not re-verified here. The socket mount gives the console
-  effective runtime control (single-operator trust model); Kiri is root-equivalent and the
-  container's added root group does not change its UID. The thin entry targets Windows/Kiri
-  only. See [Console on Windows and Kiri](kiri-local.md).
+  3 turns and a shell command's `exec.jsonl` entry recorded exit 0. That E2E predates the
+  generalization to `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`:
+  Docker and Podman profiles, the Linux `limes-console start` bootstrap, root/non-root
+  console-container users, `down`, and soft stop via Engine API `kill` are covered by unit
+  tests with a fake runtime runner/Engine exchange and by the CI-only container smoke, not by
+  a recorded live run from this tree. Automatic continuation is a socket-launcher feature
+  (exercised only on Kiri): a later message on a finished session replaces the exited
+  containers and resumes the same session (verified from a remembered `42` across two turns);
+  other launchers still use the inbox-only path. The socket mount gives the console effective
+  runtime control (single-operator trust model); Kiri is root-equivalent and the container's
+  added root group does not change its UID. The Windows host entry targets Windows/Kiri only.
+  See [Console on Windows and Kiri](kiri-local.md).
 
 
 - **The MCP console credential broker is not a complete OAuth authorization server.** The
@@ -617,11 +658,15 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   the standard `/mcp/{server}` route, but `limes-mcp` does not yet parse event streams or keep
   `Mcp-Session-Id` across calls. A stateful client is required for servers that use
   server-initiated notifications or resumable streams.
-- **The Kiri MCP network path is implemented and unit-tested, not live-tested in this pass.**
-  The console and session containers share `limes-console-net`, the gateway gets the internal
-  URL and service token, and a wrong/missing session token fails closed. The existing live
-  Kiri evidence predates this network path; a fresh Kiri run should be recorded before calling
-  it proven.
+- **The socket MCP network path is implemented and unit-tested, not live-tested in this pass.**
+  The console and session containers share `limes-console-net` (console alias
+  `limes-console`), the gateway gets the internal URL and service token, and a wrong/missing
+  session token fails closed. The local console container mounts the registry at
+  `/config/mcp-registry.json` and the operator-run toolhost binds on that network; the
+  container smoke checks the console's session env and `GET /api/tools`, but an end-to-end
+  tool call from a session container on a real runtime is not recorded here. The existing live
+  Kiri evidence predates this network path; a fresh Kiri/Docker run should be recorded before
+  calling it proven.
 
 - **The credential gateway is deliberately not an MCP/LLM SDK host.** It performs raw
   authenticated forwarding, credential leases and ledger writes; protocol state, OAuth flows,

@@ -1,8 +1,10 @@
 # console/launcher
 
-The console's launcher package in MoonBit: local container runtimes (podman, Docker,
-Kiri profiles), Kubernetes Pods through `kubectl`, append-only launch records, the
-per-session owner file, the human channel, runtime probes, and failure diagnostics.
+The console's launcher package in MoonBit: the socket launcher over the Docker-compatible
+Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local container runtimes
+(podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, append-only launch
+records, the per-session owner file, the human channel, runtime probes, and failure
+diagnostics.
 The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
 the behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
@@ -25,15 +27,15 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 | `types.mbt` / `argv.mbt` | SELinux pure resolution and bind-mount rendering |
 | `inspect.mbt` | parsing one local runtime's JSON inspect (ID, labels, state, exit code) |
 | `local.mbt` | `LocalLauncher`: start/preflight/rollback/status/stop/diagnose, audit-directory preparation and root-console ownership handoff |
-| `kiri_socket.mbt` | `KiriSocketLauncher`: the socket-first local backend. Docker Engine API over a Unix socket via the launcher's bounded `curl --unix-socket` exchange (body on stdin); creates/starts agent + gateway siblings, validates labels and captured IDs before `DELETE`, maps console state paths through `LIMES_LAUNCHER_HOST_HOME`. |
+| `socket.mbt` | `SocketLauncher`: the socket-first local backend (Kiri/Docker/Podman Engine API). Docker Engine API over a Unix socket via the launcher's bounded `curl --unix-socket` exchange (body on stdin); creates/starts agent + gateway siblings, applies the profile (`UsernsMode: keep-id` for Podman), validates labels and captured IDs before `DELETE`, maps console state paths through `LIMES_LAUNCHER_HOST_HOME`, and soft-stops the agent with `kill?signal=SIGUSR1`. |
 | `k8s_names.mbt` | deterministic DNS-1123 Pod names, session label values, label verification |
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
 | `k8s.mbt` | `K8sLauncher`: kubectl create/get/delete/events, key source, human PVC |
 | `records.mbt` | `launches.jsonl` append/read/stop markers, owner file, human channel |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
-| `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, Noop, `no_launcher_message` |
-| `*_wbtest.mbt` | 47 whitebox tests (pure logic, fake podman/kubectl/docker/kiri shell scripts, probes) |
+| `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
+| `*_wbtest.mbt` | 67 whitebox tests (pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges) |
 | `support_wbtest.mbt` | test-only fake runtime scripts and invocation parsing |
 
 ## Public API (see `pkg.generated.mbti`)
@@ -41,31 +43,35 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 ### The seam
 
 ```moonbit
-pub(all) enum Launcher { Noop; Local(LocalLauncher); KiriSocket(KiriSocketLauncher); K8s(K8sLauncher) }
+pub(all) enum Launcher { Noop; Local(LocalLauncher); Socket(SocketLauncher); K8s(K8sLauncher) }
 pub async fn launcher_from_config(settings : LauncherSettings, home : String) -> Result[Launcher, String]
 pub async fn Launcher::start(self, spec : SessionSpec) -> Result[SessionHandle, String]
 pub async fn Launcher::status(self, handle : SessionHandle) -> Result[SessionStatus, String]
 pub async fn Launcher::stop(self, handle : SessionHandle) -> Result[Unit, String]
 pub async fn Launcher::continue_session(self, handle : SessionHandle, message : String, owner : String?) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(self, handle : SessionHandle) -> Result[SessionDiagnostics?, String]
+pub async fn Launcher::soft_stop(self, handle : SessionHandle) -> Result[Unit, String]
 ```
 
 `launcher_from_config` maps `LauncherBackend::Disabled` to `Noop`, `Local` to `LocalLauncher`
-(no validation: like Rust, a missing runtime fails the first start), `KiriSocket` to
-`KiriSocketLauncher::new` (it validates the backend-specific settings on `start`), and `K8s` to
+(no validation: like Rust, a missing runtime fails the first start), `Socket` to
+`SocketLauncher::new` (it validates the backend-specific settings on `start`), and `K8s` to
 `K8sLauncher::new`, which validates the Kubernetes settings and that `kubectl` is executable
 **at startup**. `Noop` refuses a start with `noop_refusal`, reports `Unknown`, stops nothing and has
 no diagnostics. The server's 501 text is `no_launcher_message()`.
 
-`LauncherBackend` variants are `Disabled | Local | KiriSocket | K8s`. `Disabled.as_str() == "none"`;
+`LauncherBackend` variants are `Disabled | Local | Socket | K8s`. `Socket.as_str() == "socket"`;
 the variant is not called `None` because that would shadow `Option::None` in MoonBit.
 
-### Kiri socket backend (primary local path)
+### Socket backend (primary single-host path)
 
-`LIMES_LAUNCHER=kiri-socket` is the socket-first local mode. It does **not** spawn a runtime CLI:
-a `KiriSocketLauncher` holds a `KiriSocketRequest -> Result[KiriSocketResponse, String]` exchange;
-the production exchange calls `curl` (already in the console image) with `--unix-socket`, a bounded
-timeout, JSON body on stdin and a final HTTP status marker. Tests inject a fake exchange.
+`LIMES_LAUNCHER=socket` (alias `kiri-socket`) is the single-host Engine API mode. It does **not**
+spawn a runtime CLI: a `SocketLauncher` holds a `SocketRequest -> Result[SocketResponse, String]`
+exchange; the production exchange calls `curl` (already in the console image) with `--unix-socket`,
+a bounded timeout, JSON body on stdin and a final HTTP status marker. Tests inject a fake exchange.
+`LIMES_LAUNCHER_PROFILE=kiri|docker|podman` selects the runtime profile (default `kiri` for
+backwards compatibility); Podman sets `UsernsMode: "keep-id"` on the agent container's
+`HostConfig`, Docker and Kiri omit it, and SELinux defaults follow the profile.
 
 Settings: `LIMES_LAUNCHER_SOCKET` (inside the console container, default `/var/run/docker.sock`)
 and `LIMES_LAUNCHER_HOST_HOME` (the daemon-visible directory the console sees as `home`). Bind
@@ -75,25 +81,36 @@ and starts the gateway in the agent's network namespace, with labels and key/aud
 `LocalLauncher`. On any later failure only the IDs captured in this run are force-deleted; a
 startup name collision is refused, never adopted. `status`/`diagnose` call `GET /containers/...`.
 `stop` checks all three labels and the captured full ID for each container, then removes the
-gateway before the agent (reverse discovery order).
+gateway before the agent (reverse discovery order). `soft_stop` signals the agent container with
+Engine API `POST /containers/<agent>/kill?signal=SIGUSR1` (200/204/304 accepted; 404/409 become a
+clear "not running ... use DELETE" error); because `limes` is PID 1 in the agent container, the
+host's human-stop listener fires and the session finishes normally.
 
 Before the agent starts, `start` seeds `ephemeral/<session>/work` from the read-only
-workspace. The console pre-creates the bind-mount source directory, and the host treats an
-existing session directory as a resumed run without creating its missing `work` directory;
-seeding first makes the agent's `bash -lc` work and keeps the workspace copy semantics.
+workspace, recursively copying subdirectories (symlinks and special files are skipped). The
+console pre-creates the bind-mount source directory, and the host treats an existing session
+directory as a resumed run without creating its missing `work` directory; seeding first makes
+the agent's `bash -lc` work and keeps the workspace copy semantics. A root-run console then
+hands the ephemeral tree recursively to `LIMES_LAUNCHER_USER`, so the seeded files are writable
+by the agent; the recursive walk uses `chown -R -h` so a symlink can never aim it outside the
+ephemeral tree.
 
 A finished socket session can be continued: `continue_session` inspects the old agent container
 (which must still exist), recovers `LIMES_MODEL` from its environment, verifies and removes the
 exited gateway and agent by labels and captured ID, and calls `start` with the same session id
 and the new message as the task. The host's `--session` resume path keeps the transcript, counters
-and ephemeral work copy; `kiri_seed_ephemeral_workspace` skips an existing `work` directory so a
-resume does not overwrite prior edits. The server triggers this only for a KiriSocket session whose
+and ephemeral work copy; `socket_seed_ephemeral_workspace` skips an existing `work` directory so a
+resume does not overwrite prior edits. The server triggers this only for a socket session whose
 host lock is free; running sessions still append to the inbox.
 
-The socket backend does not share a PID namespace with sessions: `POST /api/sessions/{id}/stop`
-is a documented 501 and `DELETE /api/sessions/{id}` is the stop path. The console depends on
-`curl` in the image; K8s keeps its existing `kubectl` path and `local`/`docker`/`podman` retain
-their CLI backends.
+Soft stop is available on the socket backend: `POST /api/sessions/{id}/stop` calls
+`soft_stop`, which sends Engine API `POST /containers/<agent>/kill?signal=SIGUSR1`. `limes` is
+PID 1 in the agent container (`deploy/container/entry.sh` ends with `exec limes`), so the host's
+human-stop listener fires and the session finishes normally; 404/409 mean no running agent
+container and become a 409 telling the caller to use `DELETE /api/sessions/{id}`. The capability
+`stop_command` is true for a running socket session with a local session directory. K8s stays
+501. The console depends on `curl` in the image; K8s keeps its existing `kubectl` path and the
+legacy `local`/`kiri`/`docker`/`podman` aliases retain their CLI backends and `host.pid` stop.
 
 The handle is passed by value. `status` returns `Result[SessionStatus, String]` (Rust parity; callers
 may `unwrap_or(SessionStatus::Unknown)`). `diagnose` is best effort on Kubernetes: a
@@ -251,8 +268,9 @@ changing the adapter. An adapter that already holds `config.audit_file` can call
 `LocalLauncher::new_with_audit_file(settings, home, config.audit_file)` to pass the exact
 path.
 @@BT@@LauncherSettings::from_env(get)@@BT@@ in this package mirrors the core parser's defaults, aliases
-(@@BT@@kiri@@BT@@/@@BT@@docker@@BT@@ -> local + profile + default command), validation and messages for
-every @@BT@@LIMES_LAUNCHER*@@BT@@ variable, including @@BT@@LIMES_LAUNCHER_USER@@BT@@,
+(@@BT@@kiri@@BT@@/@@BT@@docker@@BT@@/@@BT@@podman@@BT@@ -> local + profile + default command), the
+@@BT@@socket@@BT@@/@@BT@@kiri-socket@@BT@@ backend and @@BT@@LIMES_LAUNCHER_PROFILE@@BT@@, validation and
+messages for every @@BT@@LIMES_LAUNCHER*@@BT@@ variable, including @@BT@@LIMES_LAUNCHER_USER@@BT@@,
 @@BT@@LIMES_LAUNCHER_SELINUX@@BT@@ and @@BT@@LIMES_LAUNCHER_PULL@@BT@@; it exists so the launcher is
 testable without core. Prefer the adapter above when core has already parsed the
 environment, so there is one config source of truth.
@@ -288,12 +306,15 @@ environment, so there is one config source of truth.
 - **Root console ownership (Linux)**: a root-run console creates host directories owned by
   root, while the agent runs as `LIMES_LAUNCHER_USER` and the gateway as the image user, so
   both would fail to write. When the console process is root (checked with `id -u` on Linux),
-  after creating the session/ephemeral/audit directories the launcher chowns the session and
-  ephemeral directories to `LIMES_LAUNCHER_USER` (for example `1000:1000`, or `0:0` for a
-  root-run agent) and the audit directory (and an existing regular ledger file) to
-  `gateway_default_user` (`1000:1000`). Non-root consoles do nothing: their uid already owns
-  the directories. A root console with a non-numeric `LIMES_LAUNCHER_USER` that `chown` cannot
-  resolve fails before any container runs with a clear message.
+  after creating the session/ephemeral/audit directories the launcher chowns the session
+  directory and the whole ephemeral tree to `LIMES_LAUNCHER_USER` (for example `1000:1000`, or
+  `0:0` for a root-run agent) and the audit directory (and an existing regular ledger file) to
+  `gateway_default_user` (`1000:1000`). The ephemeral tree is recursive because the socket
+  launcher seeds `ephemeral/<session>/work` as root before the handoff; the walk is `chown -R
+  -h` so agent-created symlinks are never followed. The session directory stays non-recursive.
+  Non-root consoles do nothing: their uid already owns the directories. A root console with a
+  non-numeric `LIMES_LAUNCHER_USER` that `chown` cannot resolve fails before any container runs
+  with a clear message.
 - SELinux: `On` adds `:z` (or `ro,z`) to **bind mounts only**; `Off` never does; `Auto`
   enables it for Podman on Linux and, for Docker/Kiri, when the host reports SELinux
   (`/sys/fs/selinux/enforce` or `getenforce`). Windows and macOS never append it.
@@ -365,7 +386,7 @@ environment, so there is one config source of truth.
 ## Tests
 
 Command: `moon test --target native console/launcher` (from the repository root; add
-`/root/.moon/bin` to PATH if moon is not on it). 59 tests, all passing, with
+`/root/.moon/bin` to PATH if moon is not on it). 67 tests, all passing, with
 `--deny-warn` too:
 
 - `logic_wbtest.mbt`: ids, handles, profiles, Windows path/@BT@@.cmd` handling, SELinux, argv and
@@ -386,6 +407,12 @@ Command: `moon test --target native console/launcher` (from the repository root;
   refusals, profile argv shapes, and `ETXTBSY` retry. The two root-only ownership
   assertions are skipped when the test runner is not root; they ran under root in this
   environment.
+- `socket_wbtest.mbt`: injected Engine API exchanges covering host path mapping, curl
+  status parsing, start (labels, mounts, key only in gateway, recursive ephemeral seed),
+  root ownership handoff of the seeded ephemeral tree and its no-follow symlink walk, status,
+  label-checked stop by ID, all three profiles (`UsernsMode: keep-id` on the agent for
+  Podman only), and soft stop (`kill?signal=SIGUSR1`, 200/204/304 accepted, 404/409 and
+  unexpected statuses rejected).
 - `k8s_wbtest.mbt`: fake kubectl covering manifest on stdin, Secret precedence, create
   failure, startup validation, phase mapping, label-checked stop, diagnostics with
   bounded events and best-effort behavior, human PVC.

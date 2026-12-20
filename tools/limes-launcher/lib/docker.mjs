@@ -7,9 +7,10 @@
 import { DockerApiError, LauncherError } from "./errors.mjs";
 
 export const CONTAINER_PORT = 18991;
-// The Kiri-slim console image: the same console + UI + curl as `limes-console:dev` without
-// kubectl (only the k8s launcher backend needs it; 51.8 MiB installed in Alpine 3.20).
-export const CONSOLE_IMAGE_DEFAULT = "limes-console-kiri:dev";
+// The unified console image: console + UI + curl + kubectl. The Kiri-slim variant
+// (`limes-console-kiri:dev`, WITH_KUBECTL=0) stays available with `--image`; kubectl is
+// only needed by the k8s launcher backend (51.8 MiB installed in Alpine 3.20).
+export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
 export const DEFAULT_PORT = 18991;
@@ -68,7 +69,10 @@ export function buildConsoleEnv({
     "LIMES_UI_DIST=/ui",
     "LIMES_CONSOLE_LISTEN=0.0.0.0:18991",
     "LIMES_CONSOLE_TOKEN=" + token,
-    "LIMES_LAUNCHER=kiri-socket",
+    // The socket launcher (Docker Engine API over the bind-mounted socket). Windows/Kiri
+    // uses the Kiri runtime profile; `kiri-socket` remains accepted as an alias.
+    "LIMES_LAUNCHER=socket",
+    "LIMES_LAUNCHER_PROFILE=kiri",
     "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
     "LIMES_LAUNCHER_HOST_HOME=" + hostHome,
     "LIMES_PROVIDER_KEY_FILE=/config/provider.key",

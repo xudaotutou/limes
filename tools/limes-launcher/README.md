@@ -3,9 +3,13 @@
 `limes-launcher.mjs` starts the `limes-console` container on a Windows machine whose
 container runtime is **Kiri 0.3.3**. Kiri exposes its Docker-compatible Engine API on a Unix
 socket inside WSL2; the console container mounts that socket and uses the
-`LIMES_LAUNCHER=kiri-socket` backend to create session containers. This directory is the
-thin Windows-side entry that creates the console container itself, with the state/config
-mounts, the Docker socket group and the loopback UI port.
+`LIMES_LAUNCHER=socket` backend (profile `kiri`) to create session containers. This directory
+is the thin **Windows host entry** that creates the console container itself, with the
+state/config mounts, the Docker socket group and the loopback UI port. It is the Windows
+counterpart of the Linux `limes-console setup`/`start`/`down` bootstrap: both start the same
+`limes-console:dev` container on `limes-console-net`, and the only real difference is the
+Windows path mapping described below. The console server always runs in the container
+([ADR 0030](../../docs/adr/0030-containerized-console-and-socket-launcher.md)).
 
 It is **Node.js standard library only** (tested with Node 26.13.1; no npm dependencies).
 It does not modify the console, the runtime or the host. The operator guide, with the
@@ -49,7 +53,7 @@ saved, so a restart has to rotate it). An already-running session container is u
 
 | flag | default | environment fallback |
 |---|---|---|
-| `--image IMAGE` | `limes-console-kiri:dev` | `LIMES_CONSOLE_IMAGE` |
+| `--image IMAGE` | `limes-console:dev` | `LIMES_CONSOLE_IMAGE` |
 | `--name NAME` | `limes-console` | `LIMES_CONSOLE_NAME` |
 | `--port PORT` | `18991` | `LIMES_CONSOLE_PORT` |
 | `--state-dir DIR` | `%USERPROFILE%\.limes` | `LIMES_HOME` |
@@ -64,13 +68,13 @@ saved, so a restart has to rotate it). An already-running session container is u
 
 A flag wins over its environment fallback. `--restart` takes `no`, `always`,
 `unless-stopped` or `on-failure[:N]` and is applied to the console container only (see
-*What `up` does*). The default image is the **Kiri-slim** console
-(`limes-console-kiri:dev`, built with `WITH_KUBECTL=0`): the static console + UI + curl
-without `kubectl`, which only the Kubernetes launcher backend uses (51.8 MiB installed in
-Alpine 3.20). Build it with `just console-image-kiri` on a Linux host, or
-`kiri build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`
-from a checkout; `--image limes-console:dev` selects the full image
-(`just console-image`) if you need kubectl.
+*What `up` does*). The default image is the **unified** console image `limes-console:dev`
+(the static console + UI + curl + `kubectl`; `just console-image`). The no-`kubectl` slim
+image `limes-console-kiri:dev` remains available with `--image limes-console-kiri:dev`
+(`just console-image-kiri`, or `kiri build -t limes-console-kiri:dev --build-arg
+WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`); `kubectl` is only used by
+the Kubernetes launcher backend (51.8 MiB installed in Alpine 3.20), so the slim image is an
+optional way to shrink a local-only install. `up` never pulls images.
 
 A flag wins over its environment fallback. Paths may be absolute Windows paths
 (`C:\...`, `E:\...`, or `\wsl.localhost\<distro>\...`) or absolute paths in the
@@ -111,6 +115,11 @@ override `Cmd` or `User`. It publishes `127.0.0.1:<port>` to the console's `1899
 sets `LIMES_CONSOLE_LISTEN=0.0.0.0:18991` inside the container, because a published port is
 reached through the bridge network rather than the container's loopback.
 
+**Soft stop** works on this path: the console sends Engine API
+`POST /containers/<agent>/kill?signal=SIGUSR1` to the agent container (where `limes` is PID
+1), so `POST /api/sessions/{id}/stop` returns 200 and the in-flight command stops with exit
+130. Kubernetes stays 501; `up` does not change this — it is the socket launcher's job.
+
 ## Why not Compose?
 
 `deploy/compose.yaml` is the single-task development/acceptance manifest, not a launcher
@@ -128,7 +137,8 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_CONSOLE_LISTEN` | `0.0.0.0:18991` |
 | `LIMES_HOME` | `/state` |
 | `LIMES_UI_DIST` | `/ui` |
-| `LIMES_LAUNCHER` | `kiri-socket` |
+| `LIMES_LAUNCHER` | `socket` |
+| `LIMES_LAUNCHER_PROFILE` | `kiri` |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
 | `LIMES_LAUNCHER_HOST_HOME` | daemon-visible path of the state bind source |
 | `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
@@ -179,8 +189,8 @@ Kiri's daemon sees Windows drives at `/mnt/<letter>` and a WSL distro's root fil
 `wslpath -u` converts a Windows drive path; a WSL path gets the rootfs prefix (an already
 host-visible `/mnt/wsl/kiri/roots/...` path is kept). `\wsl.localhost\<distro>\...` is
 accepted when `<distro>` is the selected distro. `LIMES_LAUNCHER_HOST_HOME` is always the
-daemon-visible state path, because the console's `kiri-socket` launcher builds session
-state bind sources from it.
+daemon-visible state path, because the console's socket launcher builds session state bind
+sources from it.
 
 The state directory is mounted read-write at `/state`. Anything inside it is reachable by
 the console and by the state binds its sessions get; do not put unrelated files in it.
@@ -239,7 +249,9 @@ Layout:
   only directory whose subdirectories become session bind sources.
 - `up` never pulls images, never touches containers without the three labels, and removes
   only the console container it created during a failed start. It does not remove session
-  containers or state. It is not a supervisor: there is no restart policy beyond Docker's
-  default; after a reboot or a stop, run `status` / `up`.
+  containers or state. It is not a health supervisor: the container's restart policy
+  (default `unless-stopped`, from `--restart`) is the only auto-restart, an
+  unhealthy-but-running console is not restarted, and after a reboot or `kiri engine
+  restart` run `status` / `up`.
 - Windows only. The entry drives `wsl.exe` and rejects another platform with a clear
   message. It has no installer or signed binary; run it from the checkout.

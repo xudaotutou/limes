@@ -43,8 +43,8 @@ MoonBit console build. On a Linux machine with the MoonBit toolchain and a stati
    cached one.
 2. **The image.** `deploy/container/Containerfile.console-image` builds `limes-console:dev`
    — the **full** image (`WITH_KUBECTL=1`), because this in-cluster console calls `kubectl`
-   to create session Pods through its ServiceAccount. Do not substitute the local
-   Kiri-slim `limes-console-kiri:dev` here.
+   to create session Pods through its ServiceAccount. Do not substitute the optional
+   no-`kubectl` slim `limes-console-kiri:dev` here.
 3. **Into k3s.** two hops, no Pod and no registry: `kiri save` → `kiri cp` →
    `/bin/ctr images import` on the k3s side (see below).
 4. **The Deployment.** backs it up, sets `containers[console].image = limes-console:dev` and
@@ -74,7 +74,7 @@ again on `-Step image`, which skips the rebuild):
 Then, after the image is built, an in-image self-check runs `stat` on `/ui/app.js` and
 starts the console in its env-driven `serve` mode **without** `LIMES_CONSOLE_TOKEN`: the byte
 count must equal the host `build/ui/app.js`, and the refusal must name
-`LIMES_CONSOLE_TOKEN` — the token `serve` requires and the local-first `start` generates. A
+`LIMES_CONSOLE_TOKEN` — the token `serve` requires and the host entry (`start` or `up`) generates. A
 stub or an old console does not print that refusal. The deploy step finishes by comparing the
 *served* `app.js` sha256 with that same file.
 
@@ -236,12 +236,16 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
 - The console listens on plaintext HTTP inside the cluster; that is `deploy/console.yaml`'s
   decision, not this channel's.
 - **The local Kiri runtime is verified; this k3s channel is not.** On an AlmaLinux 9.9 host,
-  Kiri 0.3.3 ran the local-first console end to end (non-root and root flows, `--user`
-  `1000:1000`/`0:0`, the hash-chained local audit ledger) and the gateway's HTTPS smoke
-  ([verification](verification.md)). The k3s image-hop/deploy script on this page, real
-  Docker/Podman/Kubernetes runtimes, a real provider model over HTTPS, Windows and
-  installers/signed binaries remain unverified. Kiri is root-equivalent; treat launched
-  agents as downweighted. See [limitations](limitations.md).
+  Kiri 0.3.3 ran the earlier host-native console end to end (non-root and root flows,
+  `--user` `1000:1000`/`0:0`, the hash-chained local audit ledger) and the gateway's HTTPS
+  smoke ([verification](verification.md)). The containerized console + socket launcher
+  ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)) has since been
+  exercised by the Windows/Kiri socket E2E and by unit tests plus the CI-only
+  `tests/console_container_tests.sh` Docker smoke, not by a recorded live run on this k3s
+  channel. The k3s image-hop/deploy script on this page, real Docker/Podman/Kubernetes
+  runtimes, a real provider model over HTTPS, Windows and installers/signed binaries remain
+  unverified. Kiri is root-equivalent; treat launched agents as downweighted. See
+  [limitations](limitations.md).
 
 ## Shared storage: session records, usage ledger and human channels
 

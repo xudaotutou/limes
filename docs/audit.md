@@ -119,9 +119,12 @@ reporting.
 ## Where the ledger lives
 
 The gateway writes the file named by `LIMES_AUDIT_FILE`; the console's spend quota reads the
-same variable (or `<home>/audit/usage.jsonl` when it is unset). For a local launch the
-console's launcher resolves that path, creates the host directory and mounts the directory
-read-write at `/audit` in the **gateway container only**, then sets the gateway's
+same variable (or `<home>/audit/usage.jsonl` when it is unset). On the containerized local
+path `start` sets `LIMES_AUDIT_FILE=/state/audit/usage.jsonl` in the console container (a host
+`LIMES_AUDIT_FILE` is ignored), so the launcher resolves `<home>/audit/usage.jsonl`; a
+hand-run `serve` or legacy host-CLI launch may instead configure `LIMES_AUDIT_FILE`, and the
+launcher resolves that path. In either case it creates the host directory and mounts the
+directory read-write at `/audit` in the **gateway container only**, then sets the gateway's
 `LIMES_AUDIT_FILE=/audit/<basename>`. With the default that is
 `-v <home>/audit:/audit` and `LIMES_AUDIT_FILE=/audit/usage.jsonl`, so the ledger the gateway
 appends to is the file the console's quota reads; a custom path such as
@@ -360,9 +363,11 @@ not the key.
   deterministic. Two gateways appending to the same path would fork the chain and `verify`
   would (correctly) report a break. Deployments give each session its own `LIMES_AUDIT_FILE`,
   which is what the shipped manifests do. The local console instead mounts one audit file
-  (`<home>/audit/usage.jsonl` or the configured `LIMES_AUDIT_FILE`) into every session's
-  gateway so the operator-level spend quota can read it; concurrent local sessions are
-  therefore multiple writers to that file, and the Kiri smoke was a single session (see
+  into every session's gateway so the operator-level spend quota can read it: on the
+  containerized local path that is fixed to `<home>/audit/usage.jsonl` (`start` sets
+  `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, ignoring a host value); a hand-run `serve` or
+  legacy host-CLI launch may configure another `LIMES_AUDIT_FILE`. Concurrent local sessions
+  are therefore multiple writers to that file, and the Kiri smoke was a single session (see
   [limitations](limitations.md)).
 - **Owner attribution:** give each gateway/session its own
   `LIMES_LEDGER_OWNER=<label>` (and, as above, its own ledger file). `summary` then shows one

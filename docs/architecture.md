@@ -264,6 +264,52 @@ The pure kernel component still exists as a **test fixture**
 example of "MoonBit produces a component with zero imports that stock wasmtime can run",
 which is the measurement ADR 0001 rests on. It is not in the image.
 
+## Where things run: the console container and the launcher seam
+
+The diagram above is the runtime boundary; the **control plane** is a separate container in
+every deployment shape ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
+There is no host-native console server: the host supplies a container runtime or a cluster,
+the volumes, the launcher API and the MCP/toolhost network, and the `limes-console serve`
+process lives in the `limes-console:dev` container.
+
+| where | what runs / lives | does not |
+|---|---|---|
+| host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down` on Linux, `tools/limes-launcher` on Windows/Kiri), state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server |
+| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
+| session agent container/Pod | `limes` + the agent component + the model's commands; no provider key | read the console's `/config`, the gateway's lease, or the usage ledger |
+| session gateway container (same network namespace as the agent) | `limes-llm-gateway`; leases the provider/MCP credential from the console (`http://limes-console:18991` on the socket path); writes only its usage ledger (`/audit`) | run a command or read the transcript/workspace |
+| operator-managed toolhost (optional) | `limes-toolhost:dev` on `limes-console-net`; serves Wasm artifacts over MCP | hold a key or compiler; be published on a public interface |
+| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod, console Service as the internal lease URL | run the console on a node's host process |
+| legacy host-CLI launcher | `serve` with `LIMES_LAUNCHER=local\|kiri\|docker\|podman`: the console process launches containers through the runtime CLI on the host | be a deployment shape; kept for compatibility and tests |
+
+**The launcher seam** is "create session containers/Pods through an API". A single host uses
+the **socket launcher** (`LIMES_LAUNCHER=socket`; `kiri-socket` remains an alias): the Docker
+Engine API over a Unix socket (`LIMES_LAUNCHER_SOCKET`, default `/var/run/docker.sock`) with
+`LIMES_LAUNCHER_PROFILE=kiri|docker|podman`. It is not Kiri-specific; Podman adds
+`UsernsMode: keep-id` and SELinux `:z` is profile-based. It creates the agent container first
+and the gateway with `NetworkMode: container:<agent>`, both on `limes-console-net`, and
+derives state/workspace/human/audit bind sources from `LIMES_LAUNCHER_HOST_HOME`. A cluster
+uses the **Kubernetes launcher** (`LIMES_LAUNCHER=k8s`) and Pods. Session records, launch
+records, labels, the console API and the gateway lease are the same on both; only the API the
+console calls changes.
+
+### Soft stop by launcher
+
+The human's brake is a signal, not a file: `SIGUSR1` makes the host kill the in-flight
+command's process group and return exit 130. How that signal reaches `limes` depends on the
+launcher:
+
+| launcher | how `POST /api/sessions/{id}/stop` works | `stop_command` capability |
+|---|---|---|
+| **socket** (single host: Docker, Podman, Kiri) | the agent container runs `limes` as PID 1 (the entrypoint `exec`s it and socket launches pass no `LIMES_DONE_FILE`); the launcher sends `POST /containers/<agent>/kill?signal=SIGUSR1` through the Engine API | true for a running session with a local dir |
+| **legacy local host-CLI** (`local`/`kiri`/`docker`/`podman`) | the console and host share a PID namespace; the console checks `host.pid` and sends `SIGUSR1` | true for a running session with a local dir |
+| **Kubernetes** (`k8s`) | 501 — a Pod is its own PID namespace; the UI uses the destructive delete (removes the Pod, keeps the record) | false |
+
+`limes stop` on the CLI still uses `host.pid` + `SIGUSR1` and therefore needs a shared PID
+namespace (a host run, or `deploy/container/run.sh`); see
+[operations](operations.md#watching-and-steering-a-run). The socket path restores soft stop
+for single-host console sessions without changing the signal contract; only K8s remains 501.
+
 ## The control plane: three doors, one data model
 
 The runtime has no interface of its own. `limes` runs one root session and writes it to disk;
@@ -331,8 +377,9 @@ it through `limes_session::human_inbox_for` and the MoonBit console through the 
 `console/session` (`LIMES_HUMAN_DIR` override, else the launched shape, else the session
 default), because the three doors used to disagree about it and a message could land in a file
 nobody read. [ADR 0006](adr/0006-console-control-plane.md) has the reasoning; the
-deployment shapes — `none`, `local` (Kiri/Docker/Podman profiles), `k8s` — are in the
-console's own [README](../console/README.md), [local-first](local-first.md) and
+launcher backends — `none` (read-only), `socket` on a single host (legacy
+`local`/`kiri`/`docker`/`podman` host-CLI profiles remain for compatibility), and `k8s` — are
+in the console's own [README](../console/README.md), [local-first](local-first.md) and
 [deploying](deploy.md#the-console-optional). The console itself is the MoonBit module
 `console/` on MoonBack 0.9.0 ([ADR 0010](adr/0010-moonbit-console.md)): `console/server` is
 the only MoonBack contact point, `console/core`, `console/launcher` and `console/session`
@@ -638,7 +685,7 @@ Tool artifacts, the builder (`limes-forge`), the minimal runner (`limes-toolhost
 default tool-first capability profile are recorded in
 [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md); the closed loop — builder in
 `limes:code-moonbit`, the `limes-toolhost` service image, the `register` helper, console registry
-hot reload, local-first MCP env wiring and the E2E session test — in
+hot reload, local MCP env wiring (now containerized) and the E2E session test — in
 [ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md). The console records
 the optional artifact metadata on each MCP server entry and serves it read-only, secret-free,
 at `GET /api/tools`; it validates and hot-reloads the registry, writes the catalog, and never

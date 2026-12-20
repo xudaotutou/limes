@@ -3,21 +3,27 @@
 ///
 /// The file deliberately holds no secrets. The provider key is a separate 0600 file
 /// (`provider.key`) in the same directory, and the console token is generated for each
-/// `start` and never saved. `version` is the schema version (1).
+/// `start` and never saved. `version` is the schema version (1); `console_image` and
+/// `socket` were added without bumping it, so an older file without them still loads
+/// (`console_image` defaults to `limes-console:dev`, `socket` is derived at `start`).
 
 ///|
 pub const CONFIG_VERSION : Int32 = 1
 
 ///|
-/// The stored configuration. `ui_dist` is an absolute path, `listen` is a canonical
-/// socket address, and `runtime` is one of kiri, docker or podman.
+/// The stored configuration. `image` is the session container image, `console_image`
+/// the console container image, `ui_dist` an absolute path (the image's `/ui` when the
+/// host has no built UI), `listen` a canonical socket address, `runtime` one of kiri,
+/// docker or podman, and `socket` the resolved runtime socket (absent in older files).
 #derive(Eq, Debug)
 pub(all) struct ConsoleConfig {
   runtime : @launcher.RuntimeProfile
   command : String
   image : String
+  console_image : String
   ui_dist : String
   listen : String
+  socket : String?
 }
 
 ///|
@@ -27,8 +33,13 @@ pub fn ConsoleConfig::to_json(self : ConsoleConfig) -> @json.Json {
     "runtime": @json.Json::string(self.runtime.as_str()),
     "command": @json.Json::string(self.command),
     "image": @json.Json::string(self.image),
+    "console_image": @json.Json::string(self.console_image),
     "ui_dist": @json.Json::string(self.ui_dist),
     "listen": @json.Json::string(self.listen),
+    "socket": match self.socket {
+      Some(path) => @json.Json::string(path)
+      None => @json.Json::null()
+    },
   })
 }
 
@@ -102,6 +113,14 @@ pub fn ConsoleConfig::from_json(
     Ok(text) => text
     Err(error) => return Err(error)
   }
+  let console_image = match map.get("console_image") {
+    None => default_console_image
+    Some(_) =>
+      match config_string_field(map, "console_image") {
+        Ok(text) => text
+        Err(error) => return Err(error)
+      }
+  }
   let ui_dist = match config_string_field(map, "ui_dist") {
     Ok(text) => text
     Err(error) => return Err(error)
@@ -122,7 +141,29 @@ pub fn ConsoleConfig::from_json(
         "config.json field \"listen\" is not a socket address: \{@core.debug_quote(listen_raw)} (expected IP:port, e.g. 127.0.0.1:18991)",
       )
   }
-  Ok(ConsoleConfig::{ runtime, command, image, ui_dist, listen, })
+  let socket = match map.get("socket") {
+    None | Some(@json.Json::Null) => None
+    Some(@json.Json::String(text)) => {
+      let value = text.trim().to_owned()
+      if value.length() == 0 {
+        return Err(
+          "config.json field \"socket\" must not be empty when present; run `limes-console setup` to rewrite it",
+        )
+      }
+      Some(value)
+    }
+    Some(_) =>
+      return Err("config.json field \"socket\" must be a string or null")
+  }
+  Ok(ConsoleConfig::{
+    runtime,
+    command,
+    image,
+    console_image,
+    ui_dist,
+    listen,
+    socket,
+  })
 }
 
 ///|

@@ -35,8 +35,14 @@ pub let launcher_var : String = "LIMES_LAUNCHER"
 pub let launcher_cmd_var : String = "LIMES_LAUNCHER_CMD"
 
 ///|
-/// Docker Engine API Unix socket path used by the socket-first Kiri backend.
+/// Docker Engine API Unix socket path used by the socket launcher.
 pub let launcher_socket_var : String = "LIMES_LAUNCHER_SOCKET"
+
+///|
+/// The runtime profile the launcher speaks to (`kiri`, `docker` or `podman`). The
+/// socket launcher defaults to kiri; the legacy local backend derives it from the
+/// command unless this variable is set.
+pub let launcher_profile_var : String = "LIMES_LAUNCHER_PROFILE"
 
 ///|
 /// Host-visible path of the console's home directory (bind mount source root).
@@ -495,7 +501,7 @@ pub fn PullPolicy::from_name(name : String) -> PullPolicy? {
 pub(all) enum LauncherBackend {
   Disabled
   Local
-  KiriSocket
+  Socket
   K8s
 }
 
@@ -504,7 +510,7 @@ pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
   match self {
     LauncherBackend::Disabled => "none"
     LauncherBackend::Local => "local"
-    LauncherBackend::KiriSocket => "kiri-socket"
+    LauncherBackend::Socket => "socket"
     LauncherBackend::K8s => "k8s"
   }
 }

@@ -196,7 +196,7 @@ roadmap item 1); operator publish remains the one human step by design.
 | serve | operator | `limes-toolhost serve <manifest...> --listen 127.0.0.1:<port>` (host) or the `limes-toolhost:dev` image on a private network; loopback for a host process, `0.0.0.0` inside a private Compose/session network, gateway-only |
 | register | operator | `limes-toolhost register <manifest...> --url <url> --registry <file> [--session <id>]...`; the console hot-reloads the changed registry on the next MCP-touching request and rewrites `<home>/mcp/catalog.json` — no restart |
 | discover + call | model | `limes-mcp list` / `describe` / `call`; tool-first (`shell: false`) permits only the constrained `limes-mcp` bridge, and the call is one shell + CLI round trip |
-| local-first console | operator | `start` (or `serve`) with the four MCP variables and a container-reachable listen address; catalog auto-generated and the gateway leases the URL — see [local-first](local-first.md#tools-wasm-tool-artifacts) |
+| containerized local console | operator | `start` on Linux (or `limes-launcher up` on Windows/Kiri) with the registry file and secrets dir mounted into the console container; the console runs on `limes-console-net` as `limes-console`, the operator toolhost is `http://limes-toolhost:19876/mcp`; catalog auto-generated and the gateway leases the URL — see [local-first](local-first.md#tools-wasm-tool-artifacts) |
 
 `tests/tool_loop_tests.sh` (wired into `just check`) walks the scenario offline: session A
 builds and tests a tool, the operator registers and serves it, session B discovers and calls it
@@ -435,7 +435,7 @@ Environment:
 | `LIMES_MCP_CONFIG_FILE` | console | operator MCP registry; empty disables MCP |
 | `LIMES_MCP_SECRETS_DIR` | console | directory of per-server credential files |
 | `LIMES_MCP_INTERNAL_TOKEN` | console + gateway | service token for the internal lease API |
-| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | console launcher | URL the gateway uses for the console (Kiri sets `http://limes-console:18991`) |
+| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | console launcher | URL the gateway uses for the console (the socket stack sets `http://limes-console:18991`; K8s uses the console Service) |
 | `LIMES_MCP_SESSION_TOKEN` | agent + gateway | opaque per-session capability token |
 | `LIMES_SESSION_ID` | gateway | session id sent with a lease request |
 
@@ -446,10 +446,15 @@ refused before any upstream request.
 
 The console writes the agent's catalog to `<home>/mcp/catalog.json` from the validated registry
 (and rewrites it on hot reload); a launcher points the agent at it as
-`/state/mcp/catalog.json`. For the local-first `start`/`serve` path, export the four
-`LIMES_MCP_*`/`LIMES_LAUNCHER_MCP_INTERNAL_URL` variables plus a **container-reachable console
-listen address** (`setup --listen <ip>:<port>` or `LIMES_CONSOLE_LISTEN`) that matches
-`LIMES_LAUNCHER_MCP_INTERNAL_URL`; `start` leaves other `LIMES_*` settings untouched. Setting
+`/state/mcp/catalog.json`. On the containerized local stack, export the registry path and
+secrets directory (`LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR`, both outside
+`LIMES_HOME`) and run `limes-console setup`/`start`; the bootstrap mounts them read-only at
+`/config/mcp-registry.json` and `/config/mcp-secrets`, sets
+`LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh
+`LIMES_MCP_INTERNAL_TOKEN`, and reuses `limes-console-net` for the console and every session
+pair. The operator runs `limes-toolhost:dev` on that same network and registers
+`http://limes-toolhost:19876/mcp`. Under `serve` (a hand-run container or Kubernetes) the four
+`LIMES_MCP_*`/`LIMES_LAUNCHER_MCP_INTERNAL_URL` variables configure the same state. Setting
 both the launcher URL and the internal token also enables provider leasing (the URL alone does
 not; `LIMES_LAUNCHER_PROVIDER_LEASE=1` can be explicit), so the gateway receives a lease
 instead of a provider key — `start` still requires its own `provider.key` for preflight and as

@@ -728,13 +728,12 @@ async fn handle_messages(
       )
     }
   }
-  let is_kiri_socket = state.config.launcher.backend
-    is @core.LauncherBackend::KiriSocket
+  let is_socket = state.config.launcher.backend is @core.LauncherBackend::Socket
   let is_local_record = match backend {
     Some(value) => value == "local"
     None => false
   }
-  if is_kiri_socket && is_local_record {
+  if is_socket && is_local_record {
     let record = match record {
       Some(value) => value
       None => return Err(not_found_session(id))
@@ -754,7 +753,7 @@ async fn handle_messages(
       Err(error) => return Err(error)
     }
     if !current.is_running() {
-      // A finished local Kiri session can continue with its next task on the same session
+      // A finished socket session can continue with its next task on the same session
       // directory. A running session keeps the inbox path below unchanged.
       // A key already recorded for this session is a replay: no continue, no audit row.
       match request_id {
@@ -907,6 +906,12 @@ async fn handle_messages(
 
 ///|
 /// `POST /api/sessions/{id}/stop` — ask the running host to stop the command in flight.
+///
+/// Three paths: a Kubernetes Pod answers 501 (its PID namespace is unreachable); the
+/// socket launcher signals the agent container through the Engine API
+/// (`kill?signal=SIGUSR1`, where `limes` is PID 1); the legacy host-CLI local backend
+/// signals the host named by `<session>/host.pid` (and CLI-started sessions keep that
+/// path). The action is recorded in the console audit either way.
 async fn handle_stop(
   state : ServerState,
   identity : @core.Identity,
@@ -917,7 +922,8 @@ async fn handle_stop(
     Ok(_) => ()
   }
   let records = launch_records(state)
-  let backend = match records.get(id) {
+  let record = records.get(id)
+  let backend = match record {
     Some(record) => Some(record.backend)
     None => None
   }
@@ -937,19 +943,60 @@ async fn handle_stop(
       ),
     )
   }
-  if backend is Some(_) &&
-    state.config.launcher.backend is @core.LauncherBackend::KiriSocket {
-    return Err(
-      api_error(
-        501,
-        "session " +
-        rust_quote(id) +
-        " runs in sibling containers started through the Kiri socket: soft stop needs the host process inside the session's PID namespace, which this console cannot reach. Use DELETE /api/sessions/" +
-        id +
-        " to stop the session itself.",
-      ),
+  if state.config.launcher.backend is @core.LauncherBackend::Socket {
+    let record = match record {
+      Some(record) => record
+      None =>
+        return Err(
+          api_error(
+            409,
+            "session " +
+            rust_quote(id) +
+            " has no launch record in " +
+            @core.join_path(state.config.home, @launcher.launches_file) +
+            ", so the socket launcher does not know its agent container; soft stop only works for sessions this console started. Use DELETE /api/sessions/" +
+            id +
+            " to stop the session itself.",
+          ),
+        )
+    }
+    // Verify the record is a local one and derive the deterministic names, then prefer
+    // the agent container the launch recorded (the fallback covers older records).
+    let handle = match @launcher.handle_for_backend(id, record.backend) {
+      Ok(value) => value
+      Err(error) =>
+        return Err(api_error(400, "could not build a handle: " + error))
+    }
+    let agent = if record.containers.length() > 0 {
+      record.containers[0]
+    } else {
+      handle.containers[0]
+    }
+    let stop_handle = @launcher.SessionHandle::{
+      session: handle.session,
+      backend: handle.backend,
+      containers: [agent],
+      runtime: handle.runtime,
+    }
+    let outcome = state.launcher.soft_stop(stop_handle)
+    @core.record(
+      state.config.home,
+      identity.user,
+      @core.ACTION_STOP,
+      id,
+      outcome is Ok(_),
     )
+    match outcome {
+      Err(error) =>
+        return Err(
+          api_error(409, "could not stop the command in flight: " + error),
+        )
+      Ok(_) => ()
+    }
+    return Ok(reply(200, Json::object({ "ok": Json::boolean(true) })))
   }
+  // Legacy host-CLI local backend (and sessions started outside the console): the host
+  // publishes its pid in the session directory, and request_stop sends SIGUSR1 to it.
   let (session, _dir) = match open_session(state, id) {
     Ok(value) => value
     Err(error) => return Err(error)

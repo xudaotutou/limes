@@ -60,8 +60,9 @@ secrets.
   authenticates with the shared token only.
 - `LauncherSettings` (public mutable fields; `LauncherSettings::default()`) — the Rust
   oracle fields plus the rewrite's local-runtime knobs:
-  `backend : LauncherBackend` (`NoLauncher`, `Local`, `K8s`; `as_str()` is `none` /
-  `local` / `k8s`), `profile : RuntimeProfile` (`Podman`, `Docker`, `Kiri`),
+  `backend : LauncherBackend` (`NoLauncher`, `Local`, `Socket`, `K8s`; `as_str()` is
+  `none` / `local` / `socket` / `k8s`), `profile : RuntimeProfile` (`Podman`, `Docker`,
+  `Kiri`; the socket backend defaults to Kiri),
   `command`, `image`, `provider_key_file`, `namespace`, `key_secret`,
   `image_pull_policy`, `api_base`, `api_style`, `cpu_request`, `cpu_limit`,
   `memory_request`, `memory_limit`, `skills_config_map`, `mcp_config_map`, `state_pvc`,
@@ -73,8 +74,9 @@ secrets.
   say `none`. `RuntimeProfile::from_name`, `SelinuxMode::from_name`,
   `PullPolicy::from_name` and `profile_from_command(command)` are exported for adapters.
 - Constants for every variable and default: `TOKEN_VAR`, `TOKEN_USER_VAR`,
-  `LISTEN_VAR`, `HOME_VAR`, `UI_DIST_VAR`, `LAUNCHER_VAR`, `LAUNCHER_CMD_VAR`,
-  `LAUNCHER_IMAGE_VAR`, `LAUNCHER_NAMESPACE_VAR`, `LAUNCHER_KEY_SECRET_VAR`,
+  `LISTEN_VAR`, `HOME_VAR`, `UI_DIST_VAR`, `LAUNCHER_VAR`, `LAUNCHER_PROFILE_VAR`,
+  `LAUNCHER_CMD_VAR`, `LAUNCHER_IMAGE_VAR`, `LAUNCHER_NAMESPACE_VAR`,
+  `LAUNCHER_KEY_SECRET_VAR`,
   `LAUNCHER_PULL_POLICY_VAR`, `LAUNCHER_API_BASE_VAR`, `LAUNCHER_API_STYLE_VAR`,
   `LAUNCHER_CPU_REQUEST_VAR`, `LAUNCHER_CPU_LIMIT_VAR`,
   `LAUNCHER_MEMORY_REQUEST_VAR`, `LAUNCHER_MEMORY_LIMIT_VAR`,
@@ -95,9 +97,16 @@ secrets.
 
 #### Launcher parsing rules
 
-`LIMES_LAUNCHER` accepts `none` (default), `local`, `k8s` and the local aliases `kiri`
-and `docker`. An alias selects `backend = Local` and `profile` Kiri/Docker, with default
-command `kiri`/`docker` unless `LIMES_LAUNCHER_CMD` overrides it; the local provider-key
+`LIMES_LAUNCHER` accepts `none` (default), `local`, `k8s`, `socket` (alias
+`kiri-socket`) and the legacy local aliases `kiri`, `docker` and `podman`. `socket` selects
+the Engine API backend: it needs `LIMES_LAUNCHER_HOST_HOME` (the host-visible state root),
+a provider key (or provider leasing), and optionally `LIMES_LAUNCHER_SOCKET` (default
+`/var/run/docker.sock`) and `LIMES_LAUNCHER_NETWORK`; it creates the session containers
+itself. `LIMES_LAUNCHER_PROFILE` accepts `kiri|docker|podman` (trimmed, case-insensitive)
+and is validated for every backend; for `socket`/`kiri-socket` it selects the profile and
+defaults to `kiri`, and for `local` it overrides the profile/command derivation below.
+An alias selects `backend = Local` and `profile` Kiri/Docker/Podman, with default command
+`kiri`/`docker`/`podman` unless `LIMES_LAUNCHER_CMD` overrides it; the local provider-key
 requirement still applies. Without an alias, `local` derives `profile` from the command's
 basename (both path separators, trailing `.exe` stripped, unknown names use the podman
 shape — same as `console/launcher`); `none` and `k8s` keep `Podman`. `k8s` defaults the
@@ -209,10 +218,11 @@ error messages mirror `console/launcher/config.mbt`.
    (`LIMES_CONSOLE_TOKEN`) and labels that operator with `LIMES_CONSOLE_TOKEN_USER`. The
    earlier header-proxy and JWT/SSO modes, administrator roles, proxy secrets and JWT secret
    floor are removed; the removed environment variables are ignored.
-3. **Launcher extension.** The rewrite's plan adds `LIMES_LAUNCHER=kiri|docker` aliases and
+3. **Launcher extension.** The rewrite's plan adds `LIMES_LAUNCHER=kiri|docker|podman`
+   aliases, the `socket`/`kiri-socket` Engine API backend, `LIMES_LAUNCHER_PROFILE`, and
    `LIMES_LAUNCHER_USER` / `LIMES_LAUNCHER_SELINUX` / `LIMES_LAUNCHER_PULL` plus the
    runtime profile to `LauncherSettings`; the existing Rust-oracle fields and their defaults
-   are unchanged. The `LIMES_LAUNCHER` error text lists all five values, and
+   are unchanged. The `LIMES_LAUNCHER` error text lists every accepted value, and
    `console/launcher/config.mbt` mirrors the same defaults and errors. The Rust config
    remains the oracle for the original variables.
 4. **MoonBit naming.** `LauncherBackend::NoLauncher` corresponds to Rust's

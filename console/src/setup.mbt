@@ -138,6 +138,8 @@ pub(all) struct SetupSummary {
   runtime : @launcher.RuntimeProfile
   version : String
   image : String
+  console_image : String
+  socket : String
   command : String
   ui_dist : String
   home : String
@@ -147,6 +149,7 @@ pub(all) struct SetupSummary {
   key_source : KeySource
   force : Bool
   pulled : Bool
+  console_pulled : Bool
 }
 
 ///|
@@ -160,6 +163,7 @@ pub fn SetupSummary::to_text(self : SetupSummary) -> String {
     "\{self.runtime.as_str()} \{version}"
   }
   let pulled = if self.pulled { " (pulled)" } else { "" }
+  let console_pulled = if self.console_pulled { " (pulled)" } else { "" }
   let key_note = match self.key_source {
     KeySource::KeyFile => "written from --key-file"
     KeySource::Env => "written from LIMES_API_KEY"
@@ -170,7 +174,7 @@ pub fn SetupSummary::to_text(self : SetupSummary) -> String {
         "kept existing; pass --force to replace it"
       }
   }
-  "limes-console setup: wrote \{self.config_path}\n\n  runtime:    \{runtime}\n  image:      \{self.image}\{pulled}\n  command:    \{self.command}\n  ui_dist:    \{self.ui_dist}\n  home:       \{self.home}\n  config dir: \{self.config_dir}\n  key:        \{self.key_path} (\{key_note})\n\nnext: run `limes-console start`"
+  "limes-console setup: wrote \{self.config_path}\n\n  runtime:    \{runtime}\n  image:      \{self.image}\{pulled}\n  console:    \{self.console_image}\{console_pulled}\n  socket:     \{self.socket}\n  command:    \{self.command}\n  ui_dist:    \{self.ui_dist}\n  home:       \{self.home}\n  config dir: \{self.config_dir}\n  key:        \{self.key_path} (\{key_note})\n\nnext: run `limes-console start`"
 }
 
 ///|
@@ -178,17 +182,30 @@ pub fn SetupSummary::to_text(self : SetupSummary) -> String {
 struct RuntimeChoice {
   profile : @launcher.RuntimeProfile
   command : String
+  socket : String
   version : String
   pulled : Bool
+  console_pulled : Bool
 }
 
 ///|
-fn image_hint(image : String, profile : @launcher.RuntimeProfile) -> String {
+fn image_hint(
+  image : String,
+  profile : @launcher.RuntimeProfile,
+  console : Bool,
+) -> String {
   let runtime = profile.as_str()
-  if image == default_image {
-    "Build the local image first with `just image`, then rerun `limes-console setup`."
+  let (default, recipe, recipe_both) = if console {
+    (
+      default_console_image, "just console-image", "just console-images (builds both the console and the session image from one static console build)",
+    )
   } else {
-    "Build the local image with `just image` (for \{default_image}) or pull this one with `\{runtime} pull \{image}`, then rerun `limes-console setup`."
+    (default_image, "just image", "just image")
+  }
+  if image == default {
+    "Build the local \{if console { "console " } else { "" }}image first with `\{recipe}`\{if console { " (or `\{recipe_both}`)" } else { "" }}, then rerun `limes-console setup`."
+  } else {
+    "Build or pull this image with `\{recipe}` (for \{default}) or `\{runtime} pull \{image}`, then rerun `limes-console setup`."
   }
 }
 
@@ -196,16 +213,18 @@ fn image_hint(image : String, profile : @launcher.RuntimeProfile) -> String {
 fn image_missing_error(
   profile : @launcher.RuntimeProfile,
   image : String,
+  console : Bool,
   probe : @launcher.ProbeResult,
   no_pull : Bool,
 ) -> String {
   let runtime = profile.as_str()
+  let role = if console { "console image" } else { "image" }
   let reason = if no_pull {
     "--no-pull was given, so setup did not pull it."
   } else {
     "it is still not present after pulling."
   }
-  "image \{@core.debug_quote(image)} is not available for \{runtime} (\{compact_probe_message(probe)}).\n\n\{reason} \{image_hint(image, profile)}"
+  "\{role} \{@core.debug_quote(image)} is not available for \{runtime} (\{compact_probe_message(probe)}).\n\n\{reason} \{image_hint(image, profile, console)}"
 }
 
 ///|
@@ -219,27 +238,112 @@ fn explicit_runtime_error(
 }
 
 ///|
-/// Given a runtime whose engine is ready, make sure `image` is present: pull it unless
-/// `no_pull`, then re-probe. A pull that cannot make the image present is a failure
-/// naming the runtime and pointing at `just image`.
-async fn ensure_image(
+/// The Docker Engine API socket a runtime uses by default, or a clear error for Kiri
+/// (whose socket is host-specific). `--socket` and LIMES_CONSOLE_SOCKET override this.
+fn default_runtime_socket(
+  profile : @launcher.RuntimeProfile,
+  get : (String) -> String?,
+  is_root : Bool,
+) -> Result[String, String] {
+  match profile {
+    @launcher.RuntimeProfile::Docker => Ok("/var/run/docker.sock")
+    @launcher.RuntimeProfile::Podman =>
+      if is_root {
+        Ok("/run/podman/podman.sock")
+      } else {
+        match non_empty(get, "XDG_RUNTIME_DIR") {
+          Some(dir) => Ok(join_path_for(dir, "podman/podman.sock", "linux"))
+          None => Ok("/run/podman/podman.sock")
+        }
+      }
+    @launcher.RuntimeProfile::Kiri =>
+      Err(
+        "Kiri on Linux needs a Docker-compatible socket: pass --socket PATH or set LIMES_CONSOLE_SOCKET to Kiri's Docker API Unix socket (or choose docker/podman with --runtime). On Windows/Kiri use tools/limes-launcher, which starts the console container and maps WSL paths itself.",
+      )
+  }
+}
+
+///|
+/// Make a socket path absolute and lexically normalized without following symlinks:
+/// `/var/run/docker.sock` must stay the documented default rather than becoming
+/// `/run/docker.sock` through the `/var/run` symlink, while a relative path still
+/// resolves against `cwd`.
+pub fn normalize_socket_path(
+  cwd : String,
+  raw : String,
+  platform : String,
+) -> String {
+  let absolute = if is_absolute_path(raw, platform) {
+    raw
+  } else {
+    join_path_for(cwd, raw, platform)
+  }
+  lexical_normalize(absolute, platform)
+}
+
+///|
+/// Resolve the container runtime's Docker-compatible socket: `--socket` wins, then
+/// LIMES_CONSOLE_SOCKET, then the profile default (Kiri has none). The path is resolved
+/// to an absolute, symlink-free form; it does not have to exist yet at setup time.
+pub fn resolve_container_socket(
+  profile : @launcher.RuntimeProfile,
+  explicit : String?,
+  get : (String) -> String?,
+  cwd : String,
+  is_root : Bool,
+  platform : String,
+) -> Result[String, String] {
+  let raw = match explicit {
+    Some(value) => {
+      let trimmed = value.trim().to_owned()
+      if trimmed.length() == 0 {
+        return Err("--socket must not be empty")
+      }
+      trimmed
+    }
+    None =>
+      match non_empty(get, console_socket_var) {
+        Some(value) => value
+        None =>
+          match default_runtime_socket(profile, get, is_root) {
+            Ok(value) => value
+            Err(error) => return Err(error)
+          }
+      }
+  }
+  Ok(normalize_socket_path(cwd, raw, platform))
+}
+
+///|
+/// Given a runtime whose engine is ready, make sure one image is present: pull it
+/// unless `no_pull`, then re-probe. `pre_probed` is the probe that already checked this
+/// image (the session-image probe); the console image probes fresh.
+async fn ensure_one_image(
   profile : @launcher.RuntimeProfile,
   command : String,
   image : String,
-  probe : @launcher.ProbeResult,
+  console : Bool,
+  pre_probed : @launcher.ProbeResult?,
   no_pull : Bool,
-) -> Result[RuntimeChoice, String] {
-  let base_version = compact_runtime_version(profile, probe.version)
+) -> Result[Bool, String] {
+  let probe = match pre_probed {
+    Some(value) => value
+    None =>
+      @launcher.probe_runtime(
+        profile,
+        command,
+        Some(image),
+        timeout_ms=@launcher.probe_timeout_ms,
+      )
+  }
+  if probe.version.length() == 0 || !probe.engine_ready {
+    return Err(explicit_runtime_error(profile, command, probe))
+  }
   if probe.image_present is Some(true) {
-    return Ok(RuntimeChoice::{
-      profile,
-      command,
-      version: base_version,
-      pulled: false,
-    })
+    return Ok(false)
   }
   if no_pull {
-    return Err(image_missing_error(profile, image, probe, true))
+    return Err(image_missing_error(profile, image, console, probe, true))
   }
   match
     @launcher.pull_runtime_image(
@@ -248,7 +352,8 @@ async fn ensure_image(
       image,
       timeout_ms=PULL_TIMEOUT_MS,
     ) {
-    Err(error) => return Err("\{error}\n\n\{image_hint(image, profile)}")
+    Err(error) =>
+      return Err("\{error}\n\n\{image_hint(image, profile, console)}")
     Ok(_) => ()
   }
   let again = @launcher.probe_runtime(
@@ -258,26 +363,84 @@ async fn ensure_image(
     timeout_ms=@launcher.probe_timeout_ms,
   )
   if again.ok && again.image_present is Some(true) {
-    let version = if again.version.length() > 0 {
-      compact_runtime_version(profile, again.version)
-    } else {
-      base_version
-    }
-    Ok(RuntimeChoice::{ profile, command, version, pulled: true, })
+    Ok(true)
   } else {
-    Err(image_missing_error(profile, image, again, false))
+    Err(image_missing_error(profile, image, console, again, false))
   }
+}
+
+///|
+/// Check/pull both images the deployment needs: the session image (`--image`) and the
+/// console image (`--console-image`). `initial_probe` already checked the session image.
+async fn ensure_images(
+  profile : @launcher.RuntimeProfile,
+  command : String,
+  socket : String,
+  session_image : String,
+  console_image : String,
+  initial_probe : @launcher.ProbeResult,
+  no_pull : Bool,
+) -> Result[RuntimeChoice, String] {
+  let base_version = compact_runtime_version(profile, initial_probe.version)
+  let session_pulled = match
+    ensure_one_image(
+      profile,
+      command,
+      session_image,
+      false,
+      Some(initial_probe),
+      no_pull,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let console_probe = @launcher.probe_runtime(
+    profile,
+    command,
+    Some(console_image),
+    timeout_ms=@launcher.probe_timeout_ms,
+  )
+  let console_pulled = match
+    ensure_one_image(
+      profile,
+      command,
+      console_image,
+      true,
+      Some(console_probe),
+      no_pull,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  // A pull after the first probe can report a fresher version; prefer the console
+  // probe's version when it carries one.
+  let version = if console_probe.version.length() > 0 {
+    compact_runtime_version(profile, console_probe.version)
+  } else {
+    base_version
+  }
+  Ok(RuntimeChoice::{
+    profile,
+    command,
+    socket,
+    version,
+    pulled: session_pulled,
+    console_pulled,
+  })
 }
 
 ///|
 async fn resolve_explicit_runtime(
   profile : @launcher.RuntimeProfile,
   image : String,
+  console_image : String,
+  socket_flag : String?,
   no_pull : Bool,
   cwd : String,
   exe_dir : String,
   get : (String) -> String?,
   platform : String,
+  identity : ConsoleIdentity,
 ) -> Result[RuntimeChoice, String] {
   let runtime = profile.as_str()
   let command = match find_command_path(runtime, cwd, exe_dir, get, platform) {
@@ -286,6 +449,18 @@ async fn resolve_explicit_runtime(
       return Err(
         "runtime \{@core.debug_quote(runtime)} was selected with --runtime, but no \{runtime} executable was found on PATH (or beside limes-console). Install \{runtime}, or rerun setup with another --runtime or without --runtime to auto-detect.",
       )
+  }
+  let socket = match
+    resolve_container_socket(
+      profile,
+      socket_flag,
+      get,
+      cwd,
+      identity.is_root(),
+      platform,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
   let probe = @launcher.probe_runtime(
     profile,
@@ -296,17 +471,20 @@ async fn resolve_explicit_runtime(
   if probe.version.length() == 0 || !probe.engine_ready {
     return Err(explicit_runtime_error(profile, command, probe))
   }
-  ensure_image(profile, command, image, probe, no_pull)
+  ensure_images(profile, command, socket, image, console_image, probe, no_pull)
 }
 
 ///|
 async fn resolve_auto_runtime(
   image : String,
+  console_image : String,
+  socket_flag : String?,
   no_pull : Bool,
   cwd : String,
   exe_dir : String,
   get : (String) -> String?,
   platform : String,
+  identity : ConsoleIdentity,
 ) -> Result[RuntimeChoice, String] {
   let profiles : Array[@launcher.RuntimeProfile] = [
     @launcher.RuntimeProfile::Kiri,
@@ -326,6 +504,21 @@ async fn resolve_auto_runtime(
         continue
       }
     }
+    let socket = match
+      resolve_container_socket(
+        profile,
+        socket_flag,
+        get,
+        cwd,
+        identity.is_root(),
+        platform,
+      ) {
+      Ok(value) => value
+      Err(error) => {
+        failures.push("\{runtime}: \{error}")
+        continue
+      }
+    }
     let probe = @launcher.probe_runtime(
       profile,
       command,
@@ -336,11 +529,13 @@ async fn resolve_auto_runtime(
       failures.push(compact_probe_message(probe))
       continue
     }
-    return ensure_image(profile, command, image, probe, no_pull)
+    return ensure_images(
+      profile, command, socket, image, console_image, probe, no_pull,
+    )
   }
   let detail = "  - " + failures.join("\n  - ")
   Err(
-    "no usable container runtime found (auto-detect tried kiri, docker, podman in that order):\n\{detail}\n\nInstall and start one of kiri, docker or podman, then rerun setup; or pass --runtime explicitly (an explicit --runtime never falls back).",
+    "no usable container runtime found (auto-detect tried kiri, docker, podman in that order):\n\{detail}\n\nInstall and start one of kiri, docker or podman, then rerun setup; or pass --runtime explicitly (an explicit --runtime never falls back). Kiri on Linux also needs --socket PATH or LIMES_CONSOLE_SOCKET.",
   )
 }
 
@@ -348,18 +543,52 @@ async fn resolve_auto_runtime(
 async fn select_runtime(
   explicit : @launcher.RuntimeProfile?,
   image : String,
+  console_image : String,
+  socket_flag : String?,
   no_pull : Bool,
   cwd : String,
   exe_dir : String,
   get : (String) -> String?,
   platform : String,
+  identity : ConsoleIdentity,
 ) -> Result[RuntimeChoice, String] {
   match explicit {
     Some(profile) =>
       resolve_explicit_runtime(
-        profile, image, no_pull, cwd, exe_dir, get, platform,
+        profile, image, console_image, socket_flag, no_pull, cwd, exe_dir, get, platform,
+        identity,
       )
-    None => resolve_auto_runtime(image, no_pull, cwd, exe_dir, get, platform)
+    None =>
+      resolve_auto_runtime(
+        image, console_image, socket_flag, no_pull, cwd, exe_dir, get, platform,
+        identity,
+      )
+  }
+}
+
+///|
+/// The UI directory recorded in config.json. `--ui-dist` and LIMES_UI_DIST are still
+/// validated and never silently fall back; when neither is given and no host build is
+/// found, the value is `/ui`, the path the console image serves its bundled UI from.
+async fn resolve_setup_ui_dist(
+  cwd : String,
+  exe_dir : String,
+  explicit : String?,
+  get : (String) -> String?,
+  platform : String,
+) -> Result[String, String] {
+  match explicit {
+    Some(value) => discover_ui_dist(cwd, exe_dir, Some(value), None, platform)
+    None =>
+      match non_empty(get, "LIMES_UI_DIST") {
+        Some(value) =>
+          discover_ui_dist(cwd, exe_dir, None, Some(value), platform)
+        None =>
+          match discover_ui_dist(cwd, exe_dir, None, None, platform) {
+            Ok(path) => Ok(path)
+            Err(_) => Ok("/ui")
+          }
+      }
   }
 }
 
@@ -420,13 +649,15 @@ async fn resolve_setup_key(
 
 ///|
 /// The testable core of setup: every environment read goes through `get`, and paths
-/// resolve against `cwd` on `platform`.
+/// resolve against `cwd` on `platform`. `identity` supplies the uid/gid and root check
+/// for the Podman socket default; tests inject it.
 async fn run_setup_with(
   options : SetupOptions,
   get : (String) -> String?,
   cwd : String,
   exe_dir : String,
   platform : String,
+  identity~ : ConsoleIdentity = ConsoleIdentity::nonroot_default(),
 ) -> Result[SetupSummary, String] {
   let config_dir_raw = match
     resolve_config_dir_raw(get, options.config_dir, platform) {
@@ -443,13 +674,7 @@ async fn run_setup_with(
     Err(error) => return Err(error)
   }
   let ui_dist = match
-    discover_ui_dist(
-      cwd,
-      exe_dir,
-      options.ui_dist,
-      get("LIMES_UI_DIST"),
-      platform,
-    ) {
+    resolve_setup_ui_dist(cwd, exe_dir, options.ui_dist, get, platform) {
     Ok(path) => path
     Err(error) => return Err(error)
   }
@@ -466,11 +691,14 @@ async fn run_setup_with(
     select_runtime(
       options.runtime,
       options.image,
+      options.console_image,
+      options.socket,
       options.no_pull,
       cwd,
       exe_dir,
       get,
       platform,
+      identity,
     ) {
     Ok(value) => value
     Err(error) => return Err(error)
@@ -508,8 +736,10 @@ async fn run_setup_with(
     runtime: choice.profile,
     command: choice.command,
     image: options.image,
+    console_image: options.console_image,
     ui_dist,
     listen: options.listen,
+    socket: Some(choice.socket),
   }
   let config_path = config_file_path(config_dir, platform)
   match save_config_file(config_path, config) {
@@ -520,6 +750,8 @@ async fn run_setup_with(
     runtime: choice.profile,
     version: choice.version,
     image: options.image,
+    console_image: options.console_image,
+    socket: choice.socket,
     command: choice.command,
     ui_dist,
     home,
@@ -529,6 +761,7 @@ async fn run_setup_with(
     key_source: selected.source,
     force: options.force,
     pulled: choice.pulled,
+    console_pulled: choice.console_pulled,
   })
 }
 
@@ -542,7 +775,12 @@ async fn run_setup(options : SetupOptions) -> Result[Unit, String] {
   let all_args = @env.args()
   let self_name = if all_args.length() > 0 { all_args[0] } else { "" }
   let exe_dir = executable_dir(self_name, cwd, get, platform)
-  let summary = match run_setup_with(options, get, cwd, exe_dir, platform) {
+  let identity = match detect_console_identity(run_program_default) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let summary = match
+    run_setup_with(options, get, cwd, exe_dir, platform, identity~) {
     Ok(value) => value
     Err(error) => return Err(error)
   }

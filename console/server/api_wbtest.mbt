@@ -1472,3 +1472,213 @@ async test "messages use a 2 MiB raw body bound with the 64 KiB field limit" {
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }
+
+// --- socket launcher: soft stop and capabilities ---------------------------------------------
+
+///|
+fn config_socket(
+  home : String,
+  key_file : String,
+  profile : String,
+) -> @core.Config {
+  let get = fn(name : String) -> String? {
+    match name {
+      "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
+      "LIMES_UI_DIST" => Some(home + "/ui-dist")
+      "LIMES_LAUNCHER" => Some("socket")
+      "LIMES_LAUNCHER_PROFILE" => Some(profile)
+      "LIMES_PROVIDER_KEY_FILE" => Some(key_file)
+      "LIMES_LAUNCHER_HOST_HOME" => Some(home)
+      _ => None
+    }
+  }
+  match @core.Config::from_source(get, Some(home)) {
+    Ok(config) => config
+    Err(error) => abort("config: " + error)
+  }
+}
+
+///|
+fn test_server_state(config : @core.Config) -> ServerState {
+  {
+    config,
+    launcher: @launcher.Launcher::Noop,
+    mcp: @core.McpControl::disabled(),
+    mcp_seen_text: None,
+    provider: @core.ProviderControl::disabled(),
+    legacy_echo: false,
+  }
+}
+
+///|
+fn test_launch_record(
+  session : String,
+  backend : String,
+  containers : Array[String],
+) -> @launcher.LaunchRecord {
+  {
+    ts: 100,
+    session,
+    backend,
+    task: "a socket task",
+    containers,
+    owner: Some("operator"),
+    model_endpoint: None,
+    human_claim: None,
+    stopped_at: None,
+    runtime: None,
+    request_id: None,
+  }
+}
+
+///|
+async test "socket: stop_command capability is true for running socket sessions, false for k8s" {
+  let home = new_home("limes-console-socket-caps")
+  let key_file = home + "/provider.key"
+  let socket_config = config_socket(home, key_file, "docker")
+  let settings = launcher_settings_from(socket_config)
+  assert_eq(settings.backend is @launcher.LauncherBackend::Socket, true)
+  assert_eq(settings.profile is @launcher.RuntimeProfile::Docker, true)
+  let launcher = match
+    @launcher.launcher_from_config(settings, socket_config.home) {
+    Ok(value) => value
+    Err(error) => abort("launcher: " + error)
+  }
+  assert_true(launcher is @launcher.Launcher::Socket(_))
+  let socket_state = test_server_state(socket_config)
+  let socket_record = test_launch_record("socket-caps", "local", [
+    "limes-socket-caps", "limes-socket-caps-gateway",
+  ])
+  // Running + a local session directory: the socket launcher can reach the agent.
+  let caps = session_capabilities(socket_state, Some(socket_record), true, true)
+  assert_eq(caps.stop_command, true)
+  assert_eq(caps.send_message, true)
+  assert_eq(caps.stop_session, true)
+  assert_eq(
+    session_capabilities(socket_state, Some(socket_record), false, true).stop_command,
+    false,
+  )
+  assert_eq(
+    session_capabilities(socket_state, Some(socket_record), true, false).stop_command,
+    false,
+  )
+  // A Kubernetes Pod's PID namespace is unreachable: soft stop is never offered.
+  let k8s_config = config_k8s(home, "kubectl", key_file, Some("limes-human"))
+  let k8s_state = test_server_state(k8s_config)
+  let k8s_record = test_launch_record("k8s-caps", "k8s", ["limes-k8s-caps"])
+  let k8s_caps = session_capabilities(k8s_state, Some(k8s_record), true, true)
+  assert_eq(k8s_caps.stop_command, false)
+  assert_eq(k8s_caps.stop_session, true)
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "socket: stop soft-stops the agent through the Engine API and audits it" {
+  let home = new_home("limes-console-socket-stop")
+  let key_file = home + "/provider.key"
+  @fs.write_text(key_file, "test-key\n")
+  write_at(
+    @core.join_path(home, "launches.jsonl"),
+    "{\"ts\":100,\"session\":\"socket-stop\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-stop\",\"limes-socket-stop-gateway\"],\"owner\":\"operator\"}\n" +
+    "{\"ts\":101,\"session\":\"socket-gone\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-gone\",\"limes-socket-gone-gateway\"],\"owner\":\"operator\"}\n" +
+    "{\"ts\":102,\"session\":\"socket-fallback\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[],\"owner\":\"operator\"}\n",
+  )
+  let config = config_socket(home, key_file, "docker")
+  let settings = launcher_settings_from(config)
+  let requests : Array[String] = []
+  let statuses : Array[Int32] = [204]
+  let exchange = async fn(
+    request : @launcher.SocketRequest,
+  ) -> Result[@launcher.SocketResponse, String] {
+    let _ = @async.sleep(0)
+    requests.push(request.verb + " " + request.path)
+    Ok(@launcher.SocketResponse::{
+      status: statuses[0],
+      body: "{\"message\":\"container is not running\"}",
+    })
+  }
+  let launcher = @launcher.Launcher::Socket(
+    @launcher.SocketLauncher::with_exchange(
+      settings,
+      home,
+      @core.join_path(home, "audit/usage.jsonl"),
+      exchange,
+    ),
+  )
+  with_configured_app(config, launcher, port => {
+    let token = Some(TOKEN)
+    // A running socket session: SIGUSR1 to the recorded agent container, 200 and audit ok.
+    let ok = request_ok(
+      port,
+      "POST",
+      "/api/sessions/socket-stop/stop",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(ok.status, 200, msg=ok.body)
+    assert_eq(field_bool(as_object(parse_json(ok.body)), "ok"), true)
+    assert_eq(requests.length(), 1)
+    assert_eq(
+      requests[0],
+      "POST /containers/limes-socket-stop/kill?signal=SIGUSR1",
+    )
+    // A container that is no longer running is a 409 pointing at DELETE, not a 500.
+    statuses[0] = 409
+    let gone = request_ok(
+      port,
+      "POST",
+      "/api/sessions/socket-gone/stop",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(gone.status, 409, msg=gone.body)
+    let gone_error = field_string(as_object(parse_json(gone.body)), "error")
+    assert_true(gone_error.contains("not running"))
+    assert_true(gone_error.contains("DELETE /api/sessions/socket-gone"))
+    assert_eq(requests.length(), 2)
+    assert_eq(
+      requests[1],
+      "POST /containers/limes-socket-gone/kill?signal=SIGUSR1",
+    )
+    // No launch record (a session this console did not start) is refused before any
+    // Engine API call: the socket launcher does not know an agent container to signal.
+    let orphan = request_ok(
+      port,
+      "POST",
+      "/api/sessions/socket-orphan/stop",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(orphan.status, 409, msg=orphan.body)
+    let orphan_error = field_string(as_object(parse_json(orphan.body)), "error")
+    assert_true(orphan_error.contains("no launch record"))
+    assert_true(orphan_error.contains("DELETE /api/sessions/socket-orphan"))
+    assert_eq(requests.length(), 2)
+    // A record without `containers` falls back to the deterministic session names:
+    // limes-<session> is the agent (and the first of the pair).
+    statuses[0] = 204
+    let fallback = request_ok(
+      port,
+      "POST",
+      "/api/sessions/socket-fallback/stop",
+      token,
+      Some("application/json"),
+      Some("{}"),
+    )
+    assert_eq(fallback.status, 200, msg=fallback.body)
+    assert_eq(requests.length(), 3)
+    assert_eq(
+      requests[2],
+      "POST /containers/limes-socket-fallback/kill?signal=SIGUSR1",
+    )
+  })
+  let audit = read_text_or_empty(@core.join_path(home, "console-audit.jsonl"))
+  assert_true(audit.contains("\"action\":\"stop\""))
+  assert_true(audit.contains("\"session\":\"socket-stop\",\"ok\":true"))
+  assert_true(audit.contains("\"session\":\"socket-gone\",\"ok\":false"))
+  assert_true(audit.contains("\"session\":\"socket-fallback\",\"ok\":true"))
+  @fs.remove(home, recursive=true, allow_missing=true)
+}

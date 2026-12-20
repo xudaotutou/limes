@@ -11,6 +11,8 @@ fn empty_setup_summary() -> SetupSummary {
     runtime: @launcher.RuntimeProfile::Podman,
     version: "",
     image: "",
+    console_image: "",
+    socket: "",
     command: "",
     ui_dist: "",
     home: "",
@@ -20,23 +22,49 @@ fn empty_setup_summary() -> SetupSummary {
     key_source: KeySource::Existing,
     force: false,
     pulled: false,
+    console_pulled: false,
   }
 }
 
 ///|
 fn empty_start_prepared() -> StartPrepared {
+  let spec = ConsoleRunSpec::{
+    command: "",
+    name: "",
+    image: "",
+    network: "",
+    network_alias: "",
+    port: 0,
+    user: "",
+    group_add: None,
+    userns_keep_id: false,
+    selinux: false,
+    home: "",
+    config_dir: "",
+    socket: "",
+    mcp_registry_source: None,
+    mcp_secrets_source: None,
+    env: [],
+  }
   StartPrepared::{
     config: ConsoleConfig::{
       runtime: @launcher.RuntimeProfile::Podman,
       command: "",
       image: "",
+      console_image: "",
       ui_dist: "",
       listen: "",
+      socket: None,
     },
     home: "",
     config_dir: "",
     key_path: "",
+    socket: "",
+    identity: ConsoleIdentity::nonroot_default(),
+    selinux: false,
     token: "",
+    mcp_token: "",
+    run_spec: spec,
     env: [],
   }
 }
@@ -96,6 +124,7 @@ fn fake_script(root : String, name : String) -> String {
   state +
   "'\n" +
   "echo \"$@\" >> \"$log\"\n" +
+  "sanitize() { printf '%s' \"$1\" | tr ':/.' '___'; }\n" +
   "case \"$1\" in\n" +
   "  version)\n" +
   "    if [ -f \"$state/version-fails\" ]; then echo 'not installed' >&2; exit 1; fi\n" +
@@ -114,7 +143,8 @@ fn fake_script(root : String, name : String) -> String {
   "    exit 1 ;;\n" +
   "  image)\n" +
   "    if [ \"$2\" = \"inspect\" ]; then\n" +
-  "      if [ -f \"$state/has-image\" ]; then echo 'image present'; exit 0; fi\n" +
+  "      img=$(sanitize \"$3\")\n" +
+  "      if [ -f \"$state/has-image\" ] || [ -f \"$state/has-image-$img\" ]; then echo 'image present'; exit 0; fi\n" +
   "      echo 'image not found' >&2\n" +
   "      exit 1\n" +
   "    fi\n" +
@@ -122,7 +152,8 @@ fn fake_script(root : String, name : String) -> String {
   "  pull)\n" +
   "    if [ -f \"$state/pull-fails\" ]; then echo 'pull refused' >&2; exit 1; fi\n" +
   "    if [ -f \"$state/pull-noop\" ]; then echo 'pulled, but the image is still absent'; exit 0; fi\n" +
-  "    : > \"$state/has-image\"\n" +
+  "    img=$(sanitize \"$2\")\n" +
+  "    : > \"$state/has-image-$img\"\n" +
   "    echo \"pulled $2\"\n" +
   "    exit 0 ;;\n" +
   "  *) exit 1 ;;\n" +
@@ -147,6 +178,18 @@ async fn fake_mark(root : String, name : String, marker : String) -> Unit {
   let state = @launcher.join_path(root, "state-" + name)
   @fs.mkdir(state, recursive=true, allow_existing=true)
   @fs.write_text(@launcher.join_path(state, marker), "")
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn fake_mark_image(root : String, name : String, image : String) -> Unit {
+  let state = @launcher.join_path(root, "state-" + name)
+  @fs.mkdir(state, recursive=true, allow_existing=true)
+  let safe = image
+    .replace_all(old=":", new="_")
+    .replace_all(old="/", new="_")
+    .replace_all(old=".", new="_")
+  @fs.write_text(@launcher.join_path(state, "has-image-" + safe), "")
 }
 
 ///|
@@ -191,6 +234,29 @@ fn start_options(root : String) -> StartOptions {
 
 ///|
 #cfg(not(platform="windows"))
+fn console_socket_path(root : String) -> String {
+  @launcher.join_path(root, "run/runtime.sock")
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn resolved_console_socket(root : String) -> String {
+  let real = @fs.realpath(root) catch { _ => root }
+  @launcher.join_path(real, "run/runtime.sock")
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn create_socket_placeholder(root : String) -> String {
+  let path = console_socket_path(root)
+  let dir = @launcher.join_path(root, "run")
+  @fs.mkdir(dir, recursive=true, allow_existing=true)
+  @fs.write_text(path, "")
+  path
+}
+
+///|
+#cfg(not(platform="windows"))
 fn runtime_env(
   root : String,
   extra : Array[(String, String)],
@@ -200,6 +266,7 @@ fn runtime_env(
     ("LIMES_HOME", @launcher.join_path(root, "home")),
     ("PATH", @launcher.join_path(root, "bin")),
     ("LIMES_API_KEY", "sk-cli-test-secret-7c31"),
+    ("LIMES_CONSOLE_SOCKET", console_socket_path(root)),
   ]
   for pair in extra {
     pairs.push(pair)
@@ -211,6 +278,109 @@ fn runtime_env(
 #cfg(not(platform="windows"))
 fn config_dir(root : String) -> String {
   @launcher.join_path(root, "config")
+}
+
+///|
+#cfg(not(platform="windows"))
+fn env_without(
+  env : Map[String, String],
+  names : Array[String],
+) -> Map[String, String] {
+  let result : Map[String, String] = Map([])
+  for key, value in env {
+    if !names.contains(key) {
+      result.set(key, value)
+    }
+  }
+  result
+}
+
+///|
+/// Write config.json + a provider.key for `start`/`down` tests, returning the base
+/// environment. `socket` is what config.json stores (None simulates an old v1 file).
+#cfg(not(platform="windows"))
+async fn write_start_fixture(
+  root : String,
+  runtime : @launcher.RuntimeProfile,
+  socket : String?,
+  listen~ : String = "127.0.0.1:18991",
+) -> Map[String, String] {
+  let env = runtime_env(root, [])
+  let command = match
+    find_command_path(
+      runtime.as_str(),
+      root,
+      @launcher.join_path(root, "exe"),
+      env_get(env),
+      "linux",
+    ) {
+    Some(path) => path
+    None => ""
+  }
+  let config = ConsoleConfig::{
+    runtime,
+    command,
+    image: "limes:test",
+    console_image: "limes-console:dev",
+    ui_dist: "/ui",
+    listen,
+    socket,
+  }
+  match ensure_config_dir(config_dir(root)) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  match save_config_file(config_file_path(config_dir(root), "linux"), config) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  @fs.write_text(provider_key_path(config_dir(root), "linux"), "sk-test\n")
+  env
+}
+
+///|
+/// A runner that fails the test if `prepare_start_with` unexpectedly shells out (tests
+/// inject identity/socket_gid so only `stat` could reach it).
+#cfg(not(platform="windows"))
+async fn unexpected_runner(
+  program : String,
+  args : Array[String],
+  _env : Map[String, String],
+  _timeout : Int32?,
+) -> Result[@launcher.CommandOutput, String] {
+  let _ = @async.sleep(0)
+  fail("unexpected runtime command: \{program} \{args.join(" ")}")
+  Err("unexpected")
+}
+
+///|
+#cfg(not(platform="windows"))
+fn inspect_json_body(
+  labels : Array[(String, String)],
+  running : Bool,
+  exit_code : Int32,
+) -> String {
+  let label_map : Map[String, @json.Json] = Map([])
+  for pair in labels {
+    label_map.set(pair.0, @json.Json::string(pair.1))
+  }
+  @json.Json::object({
+    "Id": @json.Json::string("console-container-id"),
+    "Config": @json.Json::object({ "Labels": @json.Json::object(label_map) }),
+    "State": @json.Json::object({
+      "Running": @json.Json::boolean(running),
+      "ExitCode": @json.Json::number(
+        exit_code.to_double(),
+        repr=exit_code.to_string(),
+      ),
+    }),
+  }).stringify()
+}
+
+///|
+#cfg(not(platform="windows"))
+fn owned_inspect_body(running : Bool, exit_code : Int32) -> String {
+  inspect_json_body(console_container_labels(), running, exit_code)
 }
 
 ///|

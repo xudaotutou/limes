@@ -18,6 +18,16 @@ map's `core/` entry and the JWT decision below are historical; the rest of this 
 rewrite, MoonBack boundary, home/config split, session readers, signal handling) stands. See
 [ADR 0011](0011-single-operator-console.md).
 
+Update (2026-12-20, containerized console): the console server runs in a container in every
+deployment shape. The host-native local-first note above — `limes-console start` serving in
+the host process — is superseded: `setup` and `start` now bootstrap the console container and
+sessions are created through the socket launcher on a single host or the Kubernetes API on a
+cluster. `serve` is the in-container server entry; the legacy host-CLI launcher stays for
+compatibility only. The single shared image is `limes-console:dev`, with
+`limes-console-kiri:dev` as an optional no-`kubectl` slim image. The MoonBit rewrite, MoonBack
+boundary, home/config split, session readers and signal handling stand. See
+[ADR 0030](0030-containerized-console-and-socket-launcher.md).
+
 ## Context
 
 The control plane and browser API is the last large Rust component in a tree whose

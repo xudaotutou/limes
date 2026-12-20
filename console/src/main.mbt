@@ -68,9 +68,9 @@ async fn print_banner(config : @core.Config, actual : String) -> Unit {
       print_line(
         "  launcher: local (\{config.launcher.command}; runtime \{config.launcher.profile.as_str()}; image \{config.launcher.image})",
       )
-    @core.LauncherBackend::KiriSocket =>
+    @core.LauncherBackend::Socket =>
       print_line(
-        "  launcher: kiri-socket (Docker API at \{config.launcher.socket_path.unwrap_or("/var/run/docker.sock")}; host state \{config.launcher.host_home.unwrap_or("<unset>")}; image \{config.launcher.image})",
+        "  launcher: socket (Docker API at \{config.launcher.socket_path.unwrap_or("/var/run/docker.sock")}; host state \{config.launcher.host_home.unwrap_or("<unset>")}; image \{config.launcher.image}; profile \{config.launcher.profile.as_str()})",
       )
     @core.LauncherBackend::K8s =>
       print_line(
@@ -90,14 +90,12 @@ async fn print_banner(config : @core.Config, actual : String) -> Unit {
 }
 
 ///|
-/// The shared serve path for `serve` and `start`: build the launcher from the config,
-/// bind, print the banner, optionally announce the URL/token and open the browser, then
+/// The shared serve path for `serve` (the console container's entrypoint and the
+/// env-driven mode): build the launcher from the config, bind, print the banner, then
 /// serve with the retention task and the SIGINT/SIGTERM watcher. The listener is bound
-/// before anything is printed or opened, so port 0 works.
-async fn serve_config(
-  config : @core.Config,
-  announcement : StartAnnouncement?,
-) -> Unit {
+/// before anything is printed, so port 0 works. Opening a browser and printing a token
+/// is the host entry's job (`limes-console start`), not the container's.
+async fn serve_config(config : @core.Config) -> Unit {
   let launcher = match
     @launcher.launcher_from_config(
       @server.launcher_settings_from(config),
@@ -114,16 +112,10 @@ async fn serve_config(
   let retention_home = config.home
   let retention_days = config.retention_days
   let requested = config.listen.to_string()
-  let start_mode = announcement is Some(_)
   let server = @server.listen(config.listen.host, config.listen.port) catch {
     error => {
-      let change = if start_mode {
-        "Change the stored address with `limes-console setup --listen 127.0.0.1:18991` (it rewrites config.json), for example:\n\n    limes-console setup --listen 127.0.0.1:18991"
-      } else {
-        "Change the address with LIMES_CONSOLE_LISTEN, for example:\n\n    export LIMES_CONSOLE_LISTEN=127.0.0.1:18991"
-      }
       fail(
-        "could not listen on \{requested}: \{error.to_string()}\n\n\{change}\n\nThe console has no TLS and one shared token, so loopback (or a TLS-terminating proxy in front) is the deployment it is built for.",
+        "could not listen on \{requested}: \{error.to_string()}\n\nChange the address with LIMES_CONSOLE_LISTEN, for example:\n\n    export LIMES_CONSOLE_LISTEN=127.0.0.1:18991\n\nThe console has no TLS and one shared token, so loopback (or a TLS-terminating proxy in front) is the deployment it is built for.",
       )
       return
     }
@@ -131,25 +123,6 @@ async fn serve_config(
   let actual = server.local_addr().to_string()
   print_banner(config, actual) catch {
     _ => ()
-  }
-  match announcement {
-    Some(info) => {
-      let url = "http://" + actual + "/"
-      try {
-        print_line("limes-console: open " + url)
-        print_line(
-          "limes-console: console token (shown once, not saved): " + info.token,
-        )
-      } catch {
-        _ => ()
-      }
-      if info.open_browser {
-        open_browser(url) catch {
-          _ => ()
-        }
-      }
-    }
-    None => ()
   }
   @async.with_task_group(group => {
     // Retention runs in the background, like the Rust console: once now and then
@@ -176,8 +149,8 @@ async fn serve_config(
 
 ///|
 /// The console process. No arguments (or `serve`) keeps the env-driven serve mode;
-/// `setup` and `start` are the local-first path; help/version exit 0 and usage errors
-/// exit 2.
+/// `setup`, `start` and `down` are the Linux host entry that bootstraps the console
+/// container; help/version exit 0 and usage errors exit 2.
 async fn main {
   limes_console_install_shutdown_signals()
   // The runtime's own signal handler is disabled here: this process uses its
@@ -193,7 +166,7 @@ async fn main {
           return
         }
       }
-      serve_config(config, None)
+      serve_config(config)
     }
     CliAction::Setup(options) =>
       match run_setup(options) {
@@ -202,6 +175,11 @@ async fn main {
       }
     CliAction::Start(options) =>
       match run_start(options) {
+        Ok(_) => ()
+        Err(error) => fail(error)
+      }
+    CliAction::Down(options) =>
+      match run_down(options) {
         Ok(_) => ()
         Err(error) => fail(error)
       }

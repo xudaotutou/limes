@@ -182,6 +182,27 @@ keeps the container pair on Kiri/Docker/Podman without K3s and narrows the shell
 inside the agent container; a separate Wasm runtime container is part of the deferred,
 mature-runtime route in [Wasm workloads](wasm-provider.md).
 
+## Unified deployment: a containerized console and the socket launcher (2026-12-20)
+
+The console stopped having a host-native path. [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)
+makes the console server run in a container in every deployment shape: on Linux
+`limes-console setup`/`start`/`down` and on Windows `tools/limes-launcher up`/`down`/`status`
+start the `limes-console:dev` container on `limes-console-net`; single-host sessions are
+created only through the generalized **socket launcher** (`LIMES_LAUNCHER=socket`, profiles
+`kiri|docker|podman`) over the Docker-compatible Engine API; Kubernetes runs the same image
+as a Deployment with `LIMES_LAUNCHER=k8s`. **Soft stop returns on the socket path** through
+`kill?signal=SIGUSR1` to the agent container (`limes` is PID 1); K8s stays 501, and the legacy
+host-CLI launcher (`local`/`kiri`/`docker`/`podman`) is compatibility only. The toolhost's
+local recipe is a container on `limes-console-net` registered at
+`http://limes-toolhost:19876/mcp`; the registry file mounts read-only into the console
+container. Evidence is the recorded Windows/Kiri E2E plus unit tests with a fake Engine
+exchange and the CI-only `tests/console_container_tests.sh`; a Docker-host soft-stop run,
+Podman `keep-id` and the root/non-root Linux bootstrap still need a target-machine record
+([limitations](limitations.md)). **What remains:** K8s soft stop (an exec/signal helper or an
+in-Pod agent), a toolhost sidecar if the operator step is ever automated
+([ADR 0018](adr/0018-toolhost-lifecycle.md)), further consolidation of the two host entries,
+and live Docker/Podman verification of the Linux bootstrap.
+
 ## What is next
 
 The **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1); what remains there is
@@ -210,9 +231,10 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    - **register**: `limes-toolhost register` turns a manifest into the console registry entry
      and allowlist, digest-checked, idempotent and atomic; the console hot-reloads the registry
      on the next MCP-touching request and rewrites `<home>/mcp/catalog.json`;
-   - **local-first**: the four `LIMES_MCP_*`/`LIMES_LAUNCHER_MCP_INTERNAL_URL` variables plus a
-     container-reachable console listen address wire the console, catalog, gateway lease and
-     agent env ([local-first](local-first.md#tools-wasm-tool-artifacts));
+   - **local MCP wiring**: the registry file and secrets mount into the console container, the
+     toolhost runs on `limes-console-net`, and `LIMES_LAUNCHER_MCP_INTERNAL_URL` is
+     `http://limes-console:18991`; the same env wires the catalog, gateway lease and agent env
+     ([local-first](local-first.md#tools-wasm-tool-artifacts));
    - **end-to-end test + walkthrough**: `tests/tool_loop_tests.sh` in `just check` — session A
      (shell-enabled, `allow_forge`) builds and tests a tool; the operator registers and serves
      it; session B (tool-first) discovers it with `limes-mcp list` and calls it; the result
@@ -220,7 +242,7 @@ and is listed under [Deliberately not built](#deliberately-not-built).
 
    **What remains** (not missing joins): publishing is still an operator action; the builder
    is `limes:code-moonbit` only; the toolhost is operator-managed and a bad registry edit keeps
-   the last good state; local-first MCP needs the operator env and a reachable console; a
+   the last good state; local MCP needs the operator env and a reachable console; a
    structurally separated sandbox still needs the MCP broker; OAuth refresh and a stateful SSE
    client remain [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); no marketplace or
    OCI signing. **M2 — native calls — is withdrawn:** the typed `tools` sixth import was

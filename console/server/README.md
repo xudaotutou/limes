@@ -84,7 +84,7 @@ table.
 | DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
 | POST | `/api/sessions/{id}/messages` | validate one-line text, append to the human inbox, audit |
-| POST | `/api/sessions/{id}/stop` | SIGUSR1 via `@session.Session::request_stop`; 409 when no live host; 501 for k8s |
+| POST | `/api/sessions/{id}/stop` | socket launcher: Engine API `kill?signal=SIGUSR1` to the agent container (200, 409 when it is not running or the record is missing); legacy local: `@session.Session::request_stop` (`host.pid`); 501 for k8s; audited as `ACTION_STOP` |
 | GET | `/api/retention` | retention report (any token holder) |
 | POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
@@ -132,7 +132,11 @@ rejected before the body).
   sessions included, malformed ids 400, missing ids 404); create/quota/delete/message/audit
   and 409 conflict rules through a local launcher with a fake `podman` script; Kubernetes
   human-claim message rules; spend quota 403 with owner-attributed ledger lines; failed-start
-  audit. A compatibility script for the fake runtime lives in `install_fake_podman`.
+  audit. Socket-launcher soft stop is covered with an injected Engine API exchange (200 +
+  `kill?signal=SIGUSR1` request, 409 for a gone container, 409 for a missing launch record,
+  audit rows) and `stop_command` capabilities (true for a running socket session with a local
+  directory, false for k8s). A compatibility script for the fake runtime lives in
+  `install_fake_podman`.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
 contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
@@ -152,5 +156,7 @@ group.
 - **Single-token authentication.** `@core.authenticate_request` implements the shared
   bearer token only; the server tests exercise the token path and core's tests cover the
   token rules.
-- **Soft-stop success path** (SIGUSR1 delivery) is the session package's contract; the server
-  tests cover the 409 refusal paths and the handler wiring.
+- **Soft-stop delivery** is the backend's contract: the socket launcher's Engine API
+  `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
+  SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
+  handler wiring and the audit rows.

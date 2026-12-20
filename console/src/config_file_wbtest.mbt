@@ -10,8 +10,10 @@ fn sample_config(
     runtime,
     command: "/usr/local/bin/" + runtime.as_str(),
     image: "limes:dev",
+    console_image: "limes-console:test",
     ui_dist,
     listen: "127.0.0.1:18991",
+    socket: Some("/run/runtime.sock"),
   }
 }
 
@@ -54,6 +56,14 @@ test "config: JSON round trip for every runtime and no secrets in the file" {
       text.contains("\"runtime\": \"\{runtime.as_str()}\""),
       "runtime is written",
     )
+    check(
+      text.contains("\"console_image\": \"limes-console:test\""),
+      "console_image is written: \{text}",
+    )
+    check(
+      text.contains("\"socket\": \"/run/runtime.sock\""),
+      "socket is written: \{text}",
+    )
     // The file must never carry a token, a provider key or a path to one.
     for forbidden in ["token", "provider", "api_key", "LIMES_API_KEY", "sk-"] {
       check(
@@ -63,6 +73,29 @@ test "config: JSON round trip for every runtime and no secrets in the file" {
     }
     @debug.assert_eq(parse_ok(text, "linux"), config)
   }
+}
+
+///|
+test "config: an old v1 file without console_image/socket still loads with defaults" {
+  let old = "{\"version\":1,\"runtime\":\"docker\",\"command\":\"/usr/bin/docker\",\"image\":\"limes:dev\",\"ui_dist\":\"/srv/ui\",\"listen\":\"127.0.0.1:18991\"}"
+  let config = parse_ok(old, "linux")
+  @debug.assert_eq(config.runtime, @launcher.RuntimeProfile::Docker)
+  @debug.assert_eq(config.image, "limes:dev")
+  @debug.assert_eq(config.console_image, "limes-console:dev")
+  @debug.assert_eq(config.socket, None)
+  // A null socket is also accepted (what to_json writes for an unresolved socket).
+  let nulled = "{\"version\":1,\"runtime\":\"docker\",\"command\":\"/usr/bin/docker\",\"image\":\"limes:dev\",\"console_image\":\"limes-console:custom\",\"ui_dist\":\"/srv/ui\",\"listen\":\"127.0.0.1:18991\",\"socket\":null}"
+  let config2 = parse_ok(nulled, "linux")
+  @debug.assert_eq(config2.console_image, "limes-console:custom")
+  @debug.assert_eq(config2.socket, None)
+  // Round-tripping an old file adds the new fields with defaults.
+  let rewritten = config.to_json_string()
+  check(
+    rewritten.contains("\"console_image\": \"limes-console:dev\""),
+    rewritten,
+  )
+  check(rewritten.contains("\"socket\": null"), rewritten)
+  @debug.assert_eq(parse_ok(rewritten, "linux"), config)
 }
 
 ///|
@@ -101,6 +134,18 @@ test "config: schema validation errors name the field" {
   parse_err(
     "{\"version\":1,\"runtime\":\"kiri\",\"command\":\"kiri\",\"image\":\" \",\"ui_dist\":\"/ui\",\"listen\":\"127.0.0.1:18991\"}",
     "linux", "image",
+  )
+  parse_err(
+    "{\"version\":1,\"runtime\":\"kiri\",\"command\":\"kiri\",\"image\":\"limes:dev\",\"console_image\":\" \",\"ui_dist\":\"/ui\",\"listen\":\"127.0.0.1:18991\"}",
+    "linux", "console_image",
+  )
+  parse_err(
+    "{\"version\":1,\"runtime\":\"kiri\",\"command\":\"kiri\",\"image\":\"limes:dev\",\"ui_dist\":\"/ui\",\"listen\":\"127.0.0.1:18991\",\"socket\":7}",
+    "linux", "socket",
+  )
+  parse_err(
+    "{\"version\":1,\"runtime\":\"kiri\",\"command\":\"kiri\",\"image\":\"limes:dev\",\"ui_dist\":\"/ui\",\"listen\":\"127.0.0.1:18991\",\"socket\":\"  \"}",
+    "linux", "socket",
   )
   parse_err(
     "{\"version\":1,\"runtime\":\"kiri\",\"command\":\"kiri\",\"image\":\"limes:dev\",\"ui_dist\":\"build/ui\",\"listen\":\"127.0.0.1:18991\"}",

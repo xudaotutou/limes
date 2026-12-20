@@ -51,13 +51,14 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   assert.deepEqual(body.ExposedPorts, { "18991/tcp": {} });
 
   const env = body.Env;
-  assert.equal(env.length, 11);
+  assert.equal(env.length, 12);
   for (const expected of [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
     "LIMES_CONSOLE_LISTEN=0.0.0.0:18991",
     "LIMES_CONSOLE_TOKEN=" + token,
-    "LIMES_LAUNCHER=kiri-socket",
+    "LIMES_LAUNCHER=socket",
+    "LIMES_LAUNCHER_PROFILE=kiri",
     "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
     "LIMES_LAUNCHER_HOST_HOME=/mnt/c/Users/tester/.limes",
     "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
@@ -68,11 +69,11 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     assert.ok(env.includes(expected), "missing env " + expected);
   }
   assert.equal(env.filter((x) => x.includes(token)).length, 1, "token appears in exactly one env var");
-  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 11);
+  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 12);
   const withApi = buildCreateBody({ ...base, apiBase: "http://host.docker.internal:3425/v1", apiStyle: "openai" });
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_BASE=http://host.docker.internal:3425/v1"));
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_STYLE=openai"));
-  assert.equal(withApi.Env.length, 13);
+  assert.equal(withApi.Env.length, 14);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
 });
 

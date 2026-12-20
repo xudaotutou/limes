@@ -15,7 +15,7 @@ test("parseCli: up defaults on Windows", () => {
     timeoutSeconds: 30,
     timeoutMs: 30000,
     restart: "unless-stopped",
-    image: "limes-console-kiri:dev",
+    image: "limes-console:dev",
     sessionImage: "limes:dev",
     apiBase: null,
     apiStyle: null,

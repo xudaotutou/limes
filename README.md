@@ -3,13 +3,15 @@
 A cloud-native, minimal agent runtime: **Freehand's philosophy, one loop as a MoonBit
 WebAssembly component, a harness the model picks per subtask, and a boundary stack that
 starts before the container.** The optional control plane is a single-operator MoonBit server
-on MoonBack 0.9.0; `limes-console setup` / `start` is the local-first way to run it.
+on MoonBack 0.9.0 that **always runs in a container**; `limes-console setup` / `start` is the
+Linux host bootstrap for it, and single-host sessions are created through the Docker-compatible
+**socket launcher** ([ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md)).
 
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **1202** offline shell checks, **252** Rust tests and **442** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
-| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev` and `limes:code-moonbit`; `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
+| checks | **1202** offline shell checks, **252** Rust tests and **472** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the Node launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev`, `limes:code-moonbit`, and the containerized console + socket launcher (`just console-container-test`); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
 | licence | Apache-2.0 |
 
@@ -52,61 +54,97 @@ timeouts, a compactor that edits the model's memory, and a plugin API or marketp
 Approval is not in the loop: the gate for dangerous actions belongs in the environment
 (no credential, no route, a workspace nobody minds losing), not in the harness.
 
-## Local-first: build and run the console
+## Local-first: build and run the containerized console
 
 The console is the local face of the runtime: a MoonBit control plane serving a static browser
 UI, reading the sessions on this machine, and starting sessions through a launcher. It owns
-the provider registry and the credential lease described in ADR 0016. Build it from the
-checkout — there are no installers or signed host binaries —
-and let `limes-console` find a runtime, establish the config/key boundary and start serving:
+the provider registry and the credential lease described in ADR 0016. Since
+[ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md) **the console server
+always runs in a container**; the Linux host entry (`limes-console setup`/`start`/`down`)
+bootstraps the `limes-console:dev` container, and single-host sessions are created through the
+generalized **socket launcher** over the Docker-compatible Engine API. Windows/Kiri uses
+`tools/limes-launcher` for the same shape; Kubernetes runs the same image as a Deployment with
+`LIMES_LAUNCHER=k8s`. There are no installers or signed host binaries:
 
 ```sh
-just moon-console        # build/console/limes-console (native; just moon-console-musl for static Linux)
-just ui                  # build/ui: index.html + app.js
-just image               # limes:dev, the runtime image local launches run
-./build/console/limes-console setup   # probe kiri -> docker -> podman, check image/UI, write config + key
-./build/console/limes-console start   # preflight, print home + URL + token once, open browser, serve
+just moon-console        # build/console/limes-console (native host bootstrap; just moon-console-musl for static Linux)
+just image               # limes:dev, the runtime image sessions run
+just console-image       # limes-console:dev, the unified console image (with kubectl; just console-image-kiri for the slim build)
+./build/console/limes-console setup   # probe runtime/socket, check both images, write config + key
+./build/console/limes-console start   # start the console container, print URL + token once, open browser
+./build/console/limes-console down    # stop and remove the owned console container
 ```
 
-**Runtime order.** Kiri is the primary target, Docker the fallback, Podman supported. `setup`
-probes in the order kiri, docker, podman; an explicit `--runtime` never falls back.
-`LIMES_LAUNCHER` accepts `none|local|k8s|kiri|docker`, where `kiri`/`docker` select that local
-runtime profile; Kubernetes remains the env-driven `serve` path with `deploy/console.yaml`.
+`start` blocks by default and removes the container it started on Ctrl-C/SIGTERM; `--detach`
+leaves it running for `down`. There is no `status` subcommand on Linux (the Windows/Kiri
+launcher has one). The console image is `limes-console:dev` everywhere;
+`limes-console-kiri:dev` (`just console-image-kiri`) is an optional no-`kubectl` slim build.
+The session image and the console image are separate (`--image`, `--console-image`), and
+`setup` checks or pulls both.
+
+**Runtime order and socket.** `setup` probes the local runtime in the order **kiri, docker,
+podman** and an explicit `--runtime` never falls back. The socket is resolved as `--socket` >
+`LIMES_CONSOLE_SOCKET` > Docker `/var/run/docker.sock` (Podman:
+`$XDG_RUNTIME_DIR/podman/podman.sock`, root `/run/podman/podman.sock`); Kiri on Linux needs an
+explicit/env socket — auto-detect skips it without one, and Windows/Kiri uses
+`limes-launcher` instead. The socket launcher is `LIMES_LAUNCHER=socket` (the old `kiri-socket`
+is an alias) with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`; the legacy host-CLI profiles
+(`LIMES_LAUNCHER=local|kiri|docker|podman`) remain for compatibility, not as a deployment
+shape. The console and every session's agent + gateway containers share the private
+`limes-console-net` network (console alias `limes-console`); the gateway reaches the console at
+`http://limes-console:18991`, and an operator-run toolhost on that network is registered as
+`http://limes-toolhost:19876/mcp`. Kubernetes remains the env-driven `serve` path with
+`deploy/console.yaml` and `LIMES_LAUNCHER=k8s`.
 
 **Where things live.** State defaults to `$LIMES_HOME`, else `~/.limes`
-(`%USERPROFILE%\.limes` on Windows): `sessions/`, `ephemeral/`, `human/`,
+(`%USERPROFILE%\.limes` on Windows): `sessions/`, `ephemeral/`, `human/`, `workspaces/`,
 `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, and `mcp/catalog.json` when an
 MCP registry is configured. Config defaults to
-`~/.config/limes` (`%APPDATA%\limes` on Windows): `config.json` and `provider.key` (both
-`0600`, config dir `0700`). They are separate on purpose: a launched agent gets the home
-read-only at `/state`, never the key directory.
+`~/.config/limes` (`%APPDATA%\limes` on Windows): `config.json` (`runtime`, `command`,
+`image`, `console_image`, `socket`, `ui_dist`, `listen`) and `provider.key` (both `0600`,
+config dir `0700`). They are separate on purpose: the console container mounts state at
+`/state` read-write and the config dir read-only at `/config`, and a session agent gets only
+its own state, workspace seed and human channel — never the key directory.
 
-**Before you expose it.** `start` listens on loopback by default and the console has no TLS.
-The console is **single-operator**: one shared bearer token (`LIMES_CONSOLE_TOKEN`)
+**Before you expose it.** `start` publishes the console on `127.0.0.1` only and the console
+has no TLS. The console is **single-operator**: one shared bearer token (`LIMES_CONSOLE_TOKEN`)
 authenticates every `/api/*` request, and the optional `LIMES_CONSOLE_TOKEN_USER`
 (default `operator`) labels the operator on records the console creates. There is no
 per-user identity or role split, and owner fields are attribution only. The token `start`
 prints is that shared credential: generated fresh on every run, printed once, never saved and
-never put in the URL — paste it into the browser form. Provider credentials go only to the
-gateway container: as a console lease when provider leasing is enabled, or through the legacy
-launch path where it is passed by environment-variable name and never on the agent's argv or
-in its environment. `setup` refuses a config dir or key inside `$LIMES_HOME`. A local launch also creates the usage ledger's directory and mounts it
-read-write at `/audit` in the **gateway container only**, so the console's spend quota reads
-the gateway's hash-chained `audit/usage.jsonl` (a custom `LIMES_AUDIT_FILE` keeps its basename
-under `/audit`; its directory must be `<home>/audit` or a subdirectory of it, or a directory
-outside `LIMES_HOME`). **Kiri is
-root-equivalent**, but its 0.3.3 profile does accept `--user`: launcher profiles run the agent
-as `LIMES_LAUNCHER_USER` (default `1000:1000`; `0:0` runs it as root; Podman adds
-`--userns=keep-id`), and a console started as root on Linux hands the session, ephemeral and
-audit directories to the container users (`sessions/<id>` and `ephemeral/<id>` to
-`LIMES_LAUNCHER_USER`, the audit directory and an existing ledger to `1000:1000`); a failed
-chown fails the start. That selects the process uid inside a container — it does not make
-Kiri a strong boundary, so treat agents launched through Kiri as downweighted, with a
-disposable workspace and no host secrets. None of this replaces the gateway boundary. The
-operator guide — every flag, the config schema, key selection, probing and image pull, UI
-discovery, stopping/deleting sessions, runtime notes, troubleshooting and what is not
-covered — is [Local-first console](docs/local-first.md). The full rationale is
-[ADR 0010](docs/adr/0010-moonbit-console.md).
+never put in the URL — paste it into the browser form. The console container mounts the
+runtime socket and is **root-equivalent** (its token is in the container's environment, so
+`docker inspect` shows it to anyone who can read the socket). Provider credentials go only to
+the gateway container: as a console lease when provider leasing is enabled, or through the
+legacy launch path where it is passed by environment-variable name and never on the agent's
+argv or in its environment. `setup` refuses a config dir or key inside `$LIMES_HOME`. A local
+launch creates the usage ledger's directory and mounts it read-write at `/audit` in the
+**gateway container only**, so the console's spend quota reads the gateway's hash-chained
+`audit/usage.jsonl`. `start` fixes the audit file to `/state/audit/usage.jsonl` inside the
+console container (a host `LIMES_AUDIT_FILE` is ignored, so the ledger stays on the state
+root); a hand-run `serve` or legacy host-CLI launch may set `LIMES_AUDIT_FILE`, keeping its
+basename under `/audit` (its directory must be `<home>/audit` or a subdirectory of it, or a
+directory outside `LIMES_HOME`). `start` forwards the safe operator settings
+(`LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`,
+`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) when set. Soft stop for a socket
+session sends the Engine API
+`kill?signal=SIGUSR1` to the agent container (`limes` is PID 1); Kubernetes stays 501 and the
+legacy local backend keeps `host.pid` + `SIGUSR1`. **Kiri is root-equivalent**, but its
+profile does accept `--user`: launcher profiles run the agent as `LIMES_LAUNCHER_USER`
+(default `1000:1000`; `0:0` runs it as root; Podman adds `--userns=keep-id`), and a host
+bootstrap run as root on Linux runs the console container as `0:0` and hands the session,
+ephemeral and audit directories to the container users (`sessions/<id>` and `ephemeral/<id>`
+to `LIMES_LAUNCHER_USER`, the audit directory and an existing ledger to `1000:1000`); a
+non-root bootstrap runs the console as the host uid:gid with the socket group and does no
+chown. That selects the process uid inside a container — it does not make Kiri a strong
+boundary, so treat agents launched through Kiri as downweighted, with a disposable workspace
+and no host secrets. None of this replaces the gateway boundary. The operator guide — every
+flag, the config schema, key selection, socket/image probing, mounts, MCP/toolhost recipe,
+stopping/deleting sessions, runtime notes, troubleshooting and what is not covered — is
+[Local-first console](docs/local-first.md); the Windows/Kiri entry is
+[Console on Windows and Kiri](docs/kiri-local.md). The full rationale is
+[ADR 0010](docs/adr/0010-moonbit-console.md) and
+[ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md).
 
 ## Architecture
 
@@ -146,7 +184,10 @@ covered — is [Local-first console](docs/local-first.md). The full rationale is
 The full contract — all five imports, what a turn's flow looks like, and what the toolchain
 actually allows — is in **[docs/architecture.md](docs/architecture.md)**. The diagram is the
 default Tier 0 shape (one container); the optional sandbox boundary and the deployment Tiers are
-[ADR 0009](docs/adr/0009-execution-sandbox-split.md).
+[ADR 0009](docs/adr/0009-execution-sandbox-split.md). The **console** is a separate container
+in every deployment shape (on `limes-console-net` locally, a Deployment on Kubernetes); the
+host only bootstraps it and supplies the runtime socket or cluster — see
+[Where things run](docs/architecture.md#where-things-run-the-console-container-and-the-launcher-seam).
 
 ## Harnesses: the model picks the loop
 
@@ -252,14 +293,16 @@ console owns the provider registry and credential files (`LIMES_PROVIDER_CONFIG_
 session gateway; the gateway injects it and the agent never receives it. Legacy deployments
 that have not enabled provider leasing still use the per-gateway key path. The console is
 single-operator: its API is protected by one shared bearer token, not per-user accounts or
-roles, so expose it only behind a TLS proxy you trust. **Kiri is
-root-equivalent**: its 0.3.3 profile now passes `--user` (verified with `1000:1000` and `0:0`;
-the default remains `1000:1000`), and a root console on Linux chowns the writable session,
-ephemeral and audit directories to the container users, but that selects a uid inside a
-container Kiri does not strongly isolate — agents launched through it are still treated as
-downweighted: a disposable workspace, no host secrets, a key scoped to the experiment. The reasoning, including what is
+roles, so expose it only behind a TLS proxy you trust. The console container mounts the
+runtime socket and is **root-equivalent**; the token lives in its environment and there is no
+TLS in the console process. **Kiri is root-equivalent**: its 0.3.3 profile passes `--user`
+(verified with `1000:1000` and `0:0`; the default remains `1000:1000`), and a root bootstrap on
+Linux runs the console container as `0:0` and chowns the writable session, ephemeral and audit
+directories to the container users, but that selects a uid inside a container Kiri does not
+strongly isolate — agents launched through it are still treated as downweighted: a disposable
+workspace, no host secrets, a key scoped to the experiment. The reasoning, including what is
 deliberately *not* built (an approval step, a credential issuer), is
-[ADR 0005](docs/adr/0005-security-posture.md).
+[ADR 0005](docs/adr/0005-security-posture.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md).
 
 ## Quick start: one session in containers
 
@@ -313,7 +356,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1202 shell checks, 252 Rust tests and 442 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1202 shell checks, 252 Rust tests and 472 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -383,15 +426,23 @@ A short list; each line names the document that argues it.
 **Driving a session**
 
 - **A control plane, not a second runtime** — a MoonBit server on MoonBack 0.9.0
-  (`console/`) with a JSON API over a machine's sessions; starts one through a `Launcher`
-  (`local` with Kiri/Docker/Podman profiles, `k8s`, or `none` for read-only). It holds no key
-  and shows the harness that ran a session and each delegated subtask
-  ([ADR 0006](docs/adr/0006-console-control-plane.md), [ADR 0010](docs/adr/0010-moonbit-console.md)).
-- **A local-first console** — `limes-console setup` probes Kiri/Docker/Podman, checks or pulls
-  the image, discovers the UI and writes `config.json` + a `0600` `provider.key` outside
-  `$LIMES_HOME`; `start` preflights, prints the home, URL and a one-time token, opens the
-  browser and serves; `serve` stays the env-driven container/K8s mode
-  ([local-first](docs/local-first.md)).
+  (`console/`) with a JSON API over a machine's sessions; always runs in a container and
+  starts sessions through a launcher: the single-host **socket launcher**
+  (`LIMES_LAUNCHER=socket`, profiles Kiri/Docker/Podman), Kubernetes (`k8s`), or `none` for
+  read-only; the legacy host-CLI profiles stay for compatibility. It holds no provider key and
+  shows the harness that ran a session and each delegated subtask
+  ([ADR 0006](docs/adr/0006-console-control-plane.md), [ADR 0010](docs/adr/0010-moonbit-console.md),
+  [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md)).
+- **A local-first console in a container** — `limes-console setup` probes Kiri/Docker/Podman,
+  resolves the runtime socket, checks or pulls the session image and the console image,
+  and writes `config.json` + a `0600` `provider.key` outside `$LIMES_HOME`; `start` creates the
+  `limes-console:dev` container on `limes-console-net`, waits for health, prints the URL and a
+  one-time token, opens the browser and blocks (`--detach` returns after printing and does not
+  open the browser); `down` removes it; `serve` is
+  the in-container env-driven mode. Windows/Kiri uses `tools/limes-launcher` for the same shape
+  ([local-first](docs/local-first.md), [console on Windows and Kiri](docs/kiri-local.md)).
+  Soft stop for a socket session is Engine API `kill?signal=SIGUSR1` to the agent container;
+  K8s stays 501.
 - **Two other doors** — a browser page that can start and stop sessions and shows the console's
   registered tool artifacts (name, version, digests, permissions, visibility, allowlist), and
   `limes watch`/`say`/`stop` for a terminal with no service at all; `watch` follows the
@@ -413,12 +464,16 @@ A short list; each line names the document that argues it.
   containers, plus the experimental OpenSandbox provider profiles; the image ships both
   components and `libssl3` ([deploying](docs/deploy.md)). The gateway is built twice — dynamic
   glibc for the host/tests and dynamic musl for the Alpine image — because its TLS client
-  dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The console image is the
-  static MoonBit console plus the browser UI and `kubectl`; the Consolefiles copy
-  `build/console/limes-console` and `build/ui`. The Wasm tool loop has its own two images: the
-  `limes:code-moonbit` builder image and the `limes-toolhost:dev` service image (held off public
-  networks; its `serve` executes artifacts), both built by `just` and CI's packaging job.
-- **Measured, not asserted** — 1202 offline shell checks, 252 Rust tests and 442 MoonBit tests in `just check`, a
+  dlopens `libssl.so.3` at run time ([gateway](gateway/README.md)). The **unified console
+  image** `limes-console:dev` is the static MoonBit console plus the browser UI and `kubectl`;
+  it runs the local socket stack and the K8s Deployment (`limes-console-kiri:dev` is an
+  optional no-`kubectl` slim build), and the Consolefiles copy `build/console/limes-console`
+  and `build/ui`. The Wasm tool loop has its own two images: the `limes:code-moonbit` builder
+  image and the `limes-toolhost:dev` service image (held off public networks; its `serve`
+  executes artifacts), both built by `just` and CI's packaging job. The local containerized
+  console + socket launcher is checked by `just console-container-test` in CI (Docker
+  only; not in `just check`).
+- **Measured, not asserted** — 1202 offline shell checks, 252 Rust tests and 472 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -428,16 +483,16 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Local-first console](docs/local-first.md) | build the MoonBit console, `limes-console setup`/`start`/`serve`, every flag, config/key locations and permissions, runtime probe and image pull, UI discovery, the Tools operator recipe (builder/toolhost images, register, MCP env, hot add), troubleshooting, limits |
-| [Console on Windows and Kiri](docs/kiri-local.md) | launching the console from Windows through Kiri's WSL Docker socket: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, token, limits |
-| [Deploying](docs/deploy.md) | Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image and `limes-toolhost` service image; the optional console |
+| [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, the Tools operator recipe (toolhost on the network, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
+| [Console on Windows and Kiri](docs/kiri-local.md) | the same containerized shape on Windows/Kiri: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, default `limes-console:dev` image, soft stop, MCP network, limits |
+| [Deploying](docs/deploy.md) | the unified shape (socket launcher vs Kubernetes), Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image, `limes-toolhost` service image and `limes-console:dev` console image; toolhost on `limes-console-net` |
 | [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, the credential gateway, the Wasm tool loop (`limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
 | [The console](console/README.md) | the MoonBit control plane: packages, API, launcher backends, single-operator token authentication, what it refuses |
 | [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
 | [The optional edge](edge/README.md) | MoonBit protocol adapters: OpenAI/Anthropic, ACP, A2A and Agent Skills over the console's existing session API; no loop policy moves outward |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
-| [MCP](docs/mcp.md) | external and Wasm tool artifacts through the gateway: the console owns the registry and credentials, each session gateway leases them, the client holds no credential; the tool loop is closed (builder image, `register`, hot reload, local-first env, `limes-toolhost` image), no typed `tools` import, OAuth refresh and a stateful SSE client still pending |
+| [MCP](docs/mcp.md) | external and Wasm tool artifacts through the gateway: the console owns the registry and credentials, each session gateway leases them, the client holds no credential; the tool loop is closed (builder image, `register`, hot reload, containerized local env on `limes-console-net`, `limes-toolhost` image), no typed `tools` import, OAuth refresh and a stateful SSE client still pending |
 | [The human side](human/README.md) | the one file a person writes, and why the model cannot |
 
 **How it works**
@@ -467,7 +522,7 @@ A short list; each line names the document that argues it.
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [MoonBit ecosystem](docs/moonbit-ecosystem.md) | survey snapshot 2026-12-19: what the ecosystem offers, what Limes already takes from it, which components a community package could replace, and which are boundaries |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime, Wasm tools closed loop with no typed `tools` import |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime, Wasm tools closed loop with no typed `tools` import, containerized console and socket launcher |
 
 **Historical**
 

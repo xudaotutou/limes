@@ -185,8 +185,6 @@ pub fn json_string(@json.Json) -> String?
 
 pub let key_secret_field : String
 
-pub fn kiri_percent_encode(String) -> String
-
 pub let launcher_api_base_var : String
 
 pub let launcher_api_style_var : String
@@ -222,6 +220,8 @@ pub let launcher_memory_request_var : String
 pub let launcher_namespace_var : String
 
 pub let launcher_network_var : String
+
+pub let launcher_profile_var : String
 
 pub let launcher_provider_lease_var : String
 
@@ -347,6 +347,8 @@ pub let session_label : String
 
 pub fn session_label_value(String) -> Result[String, String]
 
+pub fn socket_percent_encode(String) -> String
+
 pub let state_root_in_container : String
 
 pub fn status_from_pod(@json.Json) -> SessionStatus
@@ -439,31 +441,6 @@ pub async fn K8sLauncher::start(Self, SessionSpec) -> Result[SessionHandle, Stri
 pub async fn K8sLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
 pub async fn K8sLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
 
-pub(all) struct KiriSocketLauncher {
-  settings : LauncherSettings
-  home : String
-  audit_file : String
-  exchange : async (KiriSocketRequest) -> Result[KiriSocketResponse, String]
-}
-pub async fn KiriSocketLauncher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
-pub async fn KiriSocketLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
-pub fn KiriSocketLauncher::new(LauncherSettings, String) -> Self
-pub async fn KiriSocketLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
-pub async fn KiriSocketLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
-pub async fn KiriSocketLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
-pub fn KiriSocketLauncher::with_exchange(LauncherSettings, String, String, async (KiriSocketRequest) -> Result[KiriSocketResponse, String]) -> Self
-
-pub(all) struct KiriSocketRequest {
-  verb : String
-  path : String
-  body : String?
-}
-
-pub(all) struct KiriSocketResponse {
-  status : Int32
-  body : String
-}
-
 #derive(Eq, @debug.Debug)
 pub(all) struct LaunchRecord {
   ts : Int64
@@ -484,11 +461,12 @@ pub fn LaunchRecord::to_json_string(Self) -> String
 pub(all) enum Launcher {
   Noop
   Local(LocalLauncher)
-  KiriSocket(KiriSocketLauncher)
+  Socket(SocketLauncher)
   K8s(K8sLauncher)
 }
 pub async fn Launcher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub async fn Launcher::soft_stop(Self, SessionHandle) -> Result[Unit, String]
 pub async fn Launcher::start(Self, SessionSpec) -> Result[SessionHandle, String]
 pub async fn Launcher::status(Self, SessionHandle) -> Result[SessionStatus, String]
 pub async fn Launcher::stop(Self, SessionHandle) -> Result[Unit, String]
@@ -497,7 +475,7 @@ pub async fn Launcher::stop(Self, SessionHandle) -> Result[Unit, String]
 pub(all) enum LauncherBackend {
   Disabled
   Local
-  KiriSocket
+  Socket
   K8s
 }
 pub fn LauncherBackend::as_str(Self) -> String
@@ -656,6 +634,32 @@ pub(all) enum SessionStatus {
   Running
   Exited(Int32)
   Unknown
+}
+
+pub(all) struct SocketLauncher {
+  settings : LauncherSettings
+  home : String
+  audit_file : String
+  exchange : async (SocketRequest) -> Result[SocketResponse, String]
+}
+pub async fn SocketLauncher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
+pub async fn SocketLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
+pub fn SocketLauncher::new(LauncherSettings, String) -> Self
+pub async fn SocketLauncher::soft_stop(Self, SessionHandle) -> Result[Unit, String]
+pub async fn SocketLauncher::start(Self, SessionSpec) -> Result[SessionHandle, String]
+pub async fn SocketLauncher::status(Self, SessionHandle) -> Result[SessionStatus, String]
+pub async fn SocketLauncher::stop(Self, SessionHandle) -> Result[Unit, String]
+pub fn SocketLauncher::with_exchange(LauncherSettings, String, String, async (SocketRequest) -> Result[SocketResponse, String]) -> Self
+
+pub(all) struct SocketRequest {
+  verb : String
+  path : String
+  body : String?
+}
+
+pub(all) struct SocketResponse {
+  status : Int32
+  body : String
 }
 
 #derive(Eq, @debug.Debug)

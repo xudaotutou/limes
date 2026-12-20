@@ -114,6 +114,8 @@ test "cli: setup defaults and every flag" {
     CliAction::Setup(options) => {
       @debug.assert_eq(options.runtime, None)
       @debug.assert_eq(options.image, "limes:dev")
+      @debug.assert_eq(options.console_image, "limes-console:dev")
+      @debug.assert_eq(options.socket, None)
       @debug.assert_eq(options.listen, "127.0.0.1:18991")
       @debug.assert_eq(options.ui_dist, None)
       @debug.assert_eq(options.key_file, None)
@@ -126,12 +128,15 @@ test "cli: setup defaults and every flag" {
   match
     parse_cli([
       "limes-console", "setup", "--runtime", "docker", "--image", "limes:custom",
-      "--ui-dist", "/srv/ui", "--listen", "[::1]:0", "--key-file", "/tmp/key", "--config-dir",
+      "--console-image", "limes-console:custom", "--socket", "/tmp/rt.sock", "--ui-dist",
+      "/srv/ui", "--listen", "[::1]:0", "--key-file", "/tmp/key", "--config-dir",
       "/tmp/config", "--no-pull", "--force",
     ]) {
     CliAction::Setup(options) => {
       @debug.assert_eq(options.runtime, Some(@launcher.RuntimeProfile::Docker))
       @debug.assert_eq(options.image, "limes:custom")
+      @debug.assert_eq(options.console_image, "limes-console:custom")
+      @debug.assert_eq(options.socket, Some("/tmp/rt.sock"))
       @debug.assert_eq(options.ui_dist, Some("/srv/ui"))
       @debug.assert_eq(options.listen, "[::1]:0")
       @debug.assert_eq(options.key_file, Some("/tmp/key"))
@@ -144,10 +149,12 @@ test "cli: setup defaults and every flag" {
   match
     parse_cli([
       "limes-console", "setup", "--runtime=kiri", "--listen=127.0.0.1:18992", "--key-file=/k",
-      "--config-dir=/c", "--ui-dist=/u",
+      "--config-dir=/c", "--ui-dist=/u", "--console-image=limes-console:x", "--socket=/s.sock",
     ]) {
     CliAction::Setup(options) => {
       @debug.assert_eq(options.runtime, Some(@launcher.RuntimeProfile::Kiri))
+      @debug.assert_eq(options.console_image, "limes-console:x")
+      @debug.assert_eq(options.socket, Some("/s.sock"))
       @debug.assert_eq(options.listen, "127.0.0.1:18992")
       @debug.assert_eq(options.key_file, Some("/k"))
       @debug.assert_eq(options.config_dir, Some("/c"))
@@ -172,6 +179,10 @@ test "cli: setup rejects bad options with a usage error" {
     ["limes-console", "setup", "--runtime="],
     ["limes-console", "setup", "--image"],
     ["limes-console", "setup", "--image", "  "],
+    ["limes-console", "setup", "--console-image"],
+    ["limes-console", "setup", "--console-image", "  "],
+    ["limes-console", "setup", "--socket"],
+    ["limes-console", "setup", "--socket", "  "],
     ["limes-console", "setup", "--listen", "localhost:18991"],
     ["limes-console", "setup", "--listen", "127.0.0.1"],
     ["limes-console", "setup", "--no-pull=1"],
@@ -197,21 +208,24 @@ test "cli: start defaults and flags" {
     CliAction::Start(options) => {
       @debug.assert_eq(options.config_dir, None)
       @debug.assert_eq(options.no_open, false)
+      @debug.assert_eq(options.detach, false)
     }
     _ => fail("start must parse")
   }
   match
     parse_cli([
-      "limes-console", "start", "--config-dir=/tmp/config", "--no-open",
+      "limes-console", "start", "--config-dir=/tmp/config", "--no-open", "--detach",
     ]) {
     CliAction::Start(options) => {
       @debug.assert_eq(options.config_dir, Some("/tmp/config"))
       @debug.assert_eq(options.no_open, true)
+      @debug.assert_eq(options.detach, true)
     }
     _ => fail("start flags must parse")
   }
   let bad : Array[Array[String]] = [
     ["limes-console", "start", "--no-open=1"],
+    ["limes-console", "start", "--detach=1"],
     ["limes-console", "start", "--config-dir"],
     ["limes-console", "start", "--config-dir="],
     ["limes-console", "start", "--force"],
@@ -223,6 +237,40 @@ test "cli: start defaults and flags" {
         @debug.assert_eq(topic, HelpTopic::Start)
       _ => fail("expected a start usage error for \{args.join(" ")}")
     }
+  }
+}
+
+///|
+test "cli: down defaults, config-dir and bad options" {
+  match parse_cli(["limes-console", "down"]) {
+    CliAction::Down(options) => @debug.assert_eq(options.config_dir, None)
+    _ => fail("down must parse")
+  }
+  match parse_cli(["limes-console", "down", "--config-dir=/tmp/config"]) {
+    CliAction::Down(options) =>
+      @debug.assert_eq(options.config_dir, Some("/tmp/config"))
+    _ => fail("down --config-dir must parse")
+  }
+  match parse_cli(["limes-console", "down", "--help"]) {
+    CliAction::Help(topic) => @debug.assert_eq(topic, HelpTopic::Down)
+    _ => fail("down --help must show down help")
+  }
+  let bad : Array[Array[String]] = [
+    ["limes-console", "down", "--config-dir"],
+    ["limes-console", "down", "--config-dir="],
+    ["limes-console", "down", "--detach"],
+    ["limes-console", "down", "extra"],
+  ]
+  for args in bad {
+    match parse_cli(args) {
+      CliAction::UsageError(topic, _) =>
+        @debug.assert_eq(topic, HelpTopic::Down)
+      _ => fail("expected a down usage error for \{args.join(" ")}")
+    }
+  }
+  match parse_cli(["limes-console", "help", "down"]) {
+    CliAction::Help(topic) => @debug.assert_eq(topic, HelpTopic::Down)
+    _ => fail("help down must show down help")
   }
 }
 
@@ -247,10 +295,23 @@ test "cli: general help names the serve environment and lists every command" {
     ] {
     check(help.contains(name), "general help names \{name}")
   }
-  for command in ["serve", "setup", "start", "version", "help"] {
+  for command in ["serve", "setup", "start", "down", "version", "help"] {
     check(help.contains(command), "general help lists \{command}")
   }
   check(help.contains("--config-dir"), "general help documents --config-dir")
+  check(
+    help.contains("--console-image"),
+    "general help documents --console-image",
+  )
+  check(help.contains("--socket"), "general help documents --socket")
+  check(
+    help.contains("LIMES_CONSOLE_SOCKET"),
+    "general help names LIMES_CONSOLE_SOCKET",
+  )
+  check(
+    help.contains("LIMES_LAUNCHER_SOCKET"),
+    "general help names LIMES_LAUNCHER_SOCKET",
+  )
 }
 
 ///|
@@ -258,15 +319,36 @@ test "cli: per-command help documents the flags" {
   let setup_help = usage_text(HelpTopic::Setup)
   for
     flag in [
-      "--runtime", "--image", "--ui-dist", "--listen", "--key-file", "--config-dir",
-      "--no-pull", "--force",
+      "--runtime", "--image", "--console-image", "--socket", "--ui-dist", "--listen",
+      "--key-file", "--config-dir", "--no-pull", "--force",
     ] {
     check(setup_help.contains(flag), "setup help names \{flag}")
   }
+  check(
+    setup_help.contains("limes-console:dev"),
+    "setup help names the default console image",
+  )
+  check(
+    setup_help.contains("LIMES_CONSOLE_SOCKET"),
+    "setup help names LIMES_CONSOLE_SOCKET",
+  )
   let start_help = usage_text(HelpTopic::Start)
-  for flag in ["--config-dir", "--no-open"] {
+  for flag in ["--config-dir", "--no-open", "--detach"] {
     check(start_help.contains(flag), "start help names \{flag}")
   }
+  for
+    name in [
+      "LIMES_MCP_CONFIG_FILE", "LIMES_MCP_SECRETS_DIR", "LIMES_LAUNCHER_USER", "LIMES_LAUNCHER_SELINUX",
+      "limes-console-net", "/run/runtime.sock",
+    ] {
+    check(start_help.contains(name), "start help names \{name}")
+  }
+  let down_help = usage_text(HelpTopic::Down)
+  check(down_help.contains("--config-dir"), "down help names --config-dir")
+  check(
+    down_help.contains("limes/console-managed-by=limes-console"),
+    "down help names the ownership label",
+  )
   check(
     start_help.contains("LIMES_NO_BROWSER"),
     "start help names LIMES_NO_BROWSER",

@@ -804,11 +804,12 @@ test "config: from_env maps aliases, profiles, new knobs and errors" {
   @debug.assert_eq(local_cfg.pull, PullPolicy::Always)
   @debug.assert_eq(local_cfg.provider_key_file, Some("/run/key"))
 
-  // kiri/docker aliases set profile and default command; k8s uses kubectl.
+  // kiri/docker/podman aliases set profile and default command; k8s uses kubectl.
   for
     pair in [
       ("kiri", "kiri", RuntimeProfile::Kiri),
       ("docker", "docker", RuntimeProfile::Docker),
+      ("podman", "podman", RuntimeProfile::Podman),
     ] {
     let (alias_name, command, profile) = pair
     let value = match
@@ -841,24 +842,27 @@ test "config: from_env maps aliases, profiles, new knobs and errors" {
   @debug.assert_eq(k8s.image_pull_policy, "Never")
   @debug.assert_eq(k8s.human_pvc, Some("limes-human"))
 
-  // kiri-socket is the socket-first backend: no runtime CLI, explicit host-home.
-  let socket_cfg = match
-    config_from_env([
-      ("LIMES_LAUNCHER", "kiri-socket"),
-      ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
-      ("LIMES_LAUNCHER_SOCKET", "/run/kiri/docker.sock"),
-      ("LIMES_LAUNCHER_HOST_HOME", "/host/state"),
-    ]) {
-    Ok(value) => value
-    Err(error) => fail(error)
+  // socket is the single-host Engine API backend: no runtime CLI, explicit host-home.
+  // `kiri-socket` remains its alias.
+  for alias_name in ["socket", "kiri-socket"] {
+    let socket_cfg = match
+      config_from_env([
+        ("LIMES_LAUNCHER", alias_name),
+        ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+        ("LIMES_LAUNCHER_SOCKET", "/run/kiri/docker.sock"),
+        ("LIMES_LAUNCHER_HOST_HOME", "/host/state"),
+      ]) {
+      Ok(value) => value
+      Err(error) => fail(error)
+    }
+    @debug.assert_eq(socket_cfg.backend, LauncherBackend::Socket)
+    @debug.assert_eq(socket_cfg.profile, RuntimeProfile::Kiri)
+    @debug.assert_eq(socket_cfg.socket_path, Some("/run/kiri/docker.sock"))
+    @debug.assert_eq(socket_cfg.host_home, Some("/host/state"))
   }
-  @debug.assert_eq(socket_cfg.backend, LauncherBackend::KiriSocket)
-  @debug.assert_eq(socket_cfg.profile, RuntimeProfile::Kiri)
-  @debug.assert_eq(socket_cfg.socket_path, Some("/run/kiri/docker.sock"))
-  @debug.assert_eq(socket_cfg.host_home, Some("/host/state"))
   match
     config_from_env([
-      ("LIMES_LAUNCHER", "kiri-socket"),
+      ("LIMES_LAUNCHER", "socket"),
       ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
     ]) {
     Err(error) =>
@@ -866,16 +870,66 @@ test "config: from_env maps aliases, profiles, new knobs and errors" {
         error.contains("LIMES_LAUNCHER_HOST_HOME"),
         "socket mode names the missing host-home variable: \{error}",
       )
-    Ok(_) => fail("kiri-socket without LIMES_LAUNCHER_HOST_HOME must fail")
+    Ok(_) => fail("socket without LIMES_LAUNCHER_HOST_HOME must fail")
   }
-  match config_from_env([("LIMES_LAUNCHER", "kiri-socket")]) {
+  match config_from_env([("LIMES_LAUNCHER", "socket")]) {
     Err(error) =>
       check(
         error.contains("LIMES_PROVIDER_KEY_FILE"),
         "socket mode still requires the key file: \{error}",
       )
-    Ok(_) => fail("kiri-socket without a key must fail")
+    Ok(_) => fail("socket without a key must fail")
   }
+  // LIMES_LAUNCHER_PROFILE selects the socket profile; all three are accepted and the
+  // default stays kiri for backwards compatibility.
+  for
+    pair in [
+      ("podman", RuntimeProfile::Podman),
+      ("docker", RuntimeProfile::Docker),
+      ("kiri", RuntimeProfile::Kiri),
+    ] {
+    let (profile_name, expected) = pair
+    let profiled = match
+      config_from_env([
+        ("LIMES_LAUNCHER", "socket"),
+        ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+        ("LIMES_LAUNCHER_HOST_HOME", "/host/state"),
+        ("LIMES_LAUNCHER_PROFILE", profile_name),
+      ]) {
+      Ok(value) => value
+      Err(error) => fail(error)
+    }
+    @debug.assert_eq(profiled.backend, LauncherBackend::Socket)
+    @debug.assert_eq(profiled.profile, expected)
+  }
+  match
+    config_from_env([
+      ("LIMES_LAUNCHER", "socket"),
+      ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+      ("LIMES_LAUNCHER_HOST_HOME", "/host/state"),
+      ("LIMES_LAUNCHER_PROFILE", "lxc"),
+    ]) {
+    Err(error) =>
+      check(
+        error.contains("LIMES_LAUNCHER_PROFILE") && error.contains("lxc"),
+        "invalid profile names the variable and value: \{error}",
+      )
+    Ok(_) => fail("invalid LIMES_LAUNCHER_PROFILE must fail")
+  }
+  // Explicit LIMES_LAUNCHER_PROFILE wins over the legacy local command derivation.
+  let local_profiled = match
+    config_from_env([
+      ("LIMES_LAUNCHER", "local"),
+      ("LIMES_LAUNCHER_CMD", "/usr/bin/docker"),
+      ("LIMES_PROVIDER_KEY_FILE", "/run/key"),
+      ("LIMES_LAUNCHER_PROFILE", "podman"),
+    ]) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(local_profiled.backend, LauncherBackend::Local)
+  @debug.assert_eq(local_profiled.command, "/usr/bin/docker")
+  @debug.assert_eq(local_profiled.profile, RuntimeProfile::Podman)
 
   // Errors name the variable and do not echo a key.
   for

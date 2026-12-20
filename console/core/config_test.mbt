@@ -208,7 +208,7 @@ test "config: local without a key file fails closed" {
 }
 
 ///|
-test "config: an unknown launcher names the variable and the three values" {
+test "config: an unknown launcher names the variable and the allowed values" {
   let error = must_fail([(@core.TOKEN_VAR, "t"), (@core.LAUNCHER_VAR, "nomad")])
   assert_eq(error.contains(@core.LAUNCHER_VAR), true)
   assert_eq(error.contains("none"), true)
@@ -216,6 +216,8 @@ test "config: an unknown launcher names the variable and the three values" {
   assert_eq(error.contains("k8s"), true)
   assert_eq(error.contains("kiri"), true)
   assert_eq(error.contains("docker"), true)
+  assert_eq(error.contains("podman"), true)
+  assert_eq(error.contains("socket"), true)
 }
 
 ///|
@@ -267,12 +269,12 @@ test "config: kiri and docker are local aliases with their runtime profile" {
   assert_eq(config.launcher.command, "/usr/local/bin/podman")
   assert_eq(config.launcher.profile is @core.RuntimeProfile::Docker, true)
 
-  // kiri-socket is a distinct backend: it uses the Docker Engine API on a socket and
-  // needs the host-visible state root for bind-mount sources.
+  // socket is a distinct backend: it uses the Docker Engine API on a socket and needs
+  // the host-visible state root for bind-mount sources. `kiri-socket` is its alias.
   let socket_config = must_ok(
     [
       (@core.TOKEN_VAR, "t"),
-      (@core.LAUNCHER_VAR, "kiri-socket"),
+      (@core.LAUNCHER_VAR, "socket"),
       (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
       (@core.LAUNCHER_SOCKET_VAR, "/run/docker.sock"),
       (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
@@ -280,18 +282,112 @@ test "config: kiri and docker are local aliases with their runtime profile" {
     None,
   )
   assert_eq(
-    socket_config.launcher.backend is @core.LauncherBackend::KiriSocket,
+    socket_config.launcher.backend is @core.LauncherBackend::Socket,
     true,
   )
-  assert_eq(socket_config.launcher.backend.as_str(), "kiri-socket")
+  assert_eq(socket_config.launcher.backend.as_str(), "socket")
+  // The socket backend defaults to the Kiri profile for backwards compatibility.
   assert_eq(socket_config.launcher.profile is @core.RuntimeProfile::Kiri, true)
   assert_eq(socket_config.launcher.socket_path, Some("/run/docker.sock"))
   assert_eq(socket_config.launcher.host_home, Some("/host/state"))
+  let socket_alias_config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "kiri-socket"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+      (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
+    ],
+    None,
+  )
+  assert_eq(
+    socket_alias_config.launcher.backend is @core.LauncherBackend::Socket,
+    true,
+  )
+  assert_eq(
+    socket_alias_config.launcher.profile is @core.RuntimeProfile::Kiri,
+    true,
+  )
   let socket_error = must_fail([
     (@core.TOKEN_VAR, "t"),
-    (@core.LAUNCHER_VAR, "kiri-socket"),
+    (@core.LAUNCHER_VAR, "socket"),
   ])
   assert_eq(socket_error.contains(@core.PROVIDER_KEY_FILE_VAR), true)
+  let socket_home_error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.LAUNCHER_VAR, "socket"),
+    (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+  ])
+  assert_eq(socket_home_error.contains(@core.LAUNCHER_HOST_HOME_VAR), true)
+  // LIMES_LAUNCHER_PROFILE selects the socket runtime profile; all three are accepted.
+  let podman_socket = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "socket"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+      (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
+      (@core.LAUNCHER_PROFILE_VAR, " Podman "),
+    ],
+    None,
+  )
+  assert_eq(
+    podman_socket.launcher.profile is @core.RuntimeProfile::Podman,
+    true,
+  )
+  for
+    pair in [
+      ("docker", @core.RuntimeProfile::Docker),
+      ("kiri", @core.RuntimeProfile::Kiri),
+    ] {
+    let (name, expected) = pair
+    let parsed = must_ok(
+      [
+        (@core.TOKEN_VAR, "t"),
+        (@core.LAUNCHER_VAR, "kiri-socket"),
+        (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+        (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
+        (@core.LAUNCHER_PROFILE_VAR, name),
+      ],
+      None,
+    )
+    assert_eq(parsed.launcher.profile, expected)
+  }
+  let bad_profile = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.LAUNCHER_VAR, "socket"),
+    (@core.PROVIDER_KEY_FILE_VAR, "/config/provider.key"),
+    (@core.LAUNCHER_HOST_HOME_VAR, "/host/state"),
+    (@core.LAUNCHER_PROFILE_VAR, "lxc"),
+  ])
+  assert_eq(bad_profile.contains(@core.LAUNCHER_PROFILE_VAR), true)
+  assert_eq(bad_profile.contains("lxc"), true)
+  // The legacy local aliases include `podman`.
+  let podman_alias = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "podman"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/run/secrets/key"),
+    ],
+    None,
+  )
+  assert_eq(podman_alias.launcher.backend is @core.LauncherBackend::Local, true)
+  assert_eq(podman_alias.launcher.profile is @core.RuntimeProfile::Podman, true)
+  assert_eq(podman_alias.launcher.command, "podman")
+  // Explicit LIMES_LAUNCHER_PROFILE wins over the local command/alias derivation.
+  let local_with_profile = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "local"),
+      (@core.LAUNCHER_CMD_VAR, "/usr/bin/docker"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/run/secrets/key"),
+      (@core.LAUNCHER_PROFILE_VAR, "podman"),
+    ],
+    None,
+  )
+  assert_eq(
+    local_with_profile.launcher.profile is @core.RuntimeProfile::Podman,
+    true,
+  )
+  assert_eq(local_with_profile.launcher.command, "/usr/bin/docker")
 
   // LIMES_LAUNCHER=local derives the profile from the command basename (either host's
   // separators, with a trailing .exe stripped); unknown names use the podman shape.

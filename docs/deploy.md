@@ -13,6 +13,42 @@ development/acceptance manifest; the console's own launchers do not apply it —
 launches use Kubernetes or the runtime Engine API directly
 ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
 
+## The unified deployment shape
+
+Since 2026-12-20 the console runs in a container in **every** deployment shape, and sessions
+are created through a launcher API ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
+The shape is the same from one host to a cluster; only the API the console calls differs:
+
+```
+[ single host ]                                       [ Kubernetes cluster ]
+  host entry: limes-console setup/start                 Deployment: limes-console:dev
+  (Linux) or tools/limes-launcher up/down/status        LIMES_LAUNCHER=k8s
+  (Windows/Kiri)                                        │
+        │ starts console container                      │ creates
+        ▼                                               ▼
+  limes-console container                              session Pod (agent + gateway)
+   on limes-console-net            Engine API ───►      toolhost Service/Pod
+   LIMES_LAUNCHER=socket
+        │ creates via Engine API socket
+        ▼
+  agent + gateway containers on limes-console-net
+```
+
+| | single host (Docker / Podman / Kiri) | Kubernetes |
+|---|---|---|
+| host entry | `limes-console setup`/`start`/`down` on Linux; `tools/limes-launcher up`/`down`/`status` on Windows/Kiri | `kubectl` / the Kustomize overlays |
+| console | `limes-console:dev` container, `LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=kiri\|docker\|podman` | `limes-console:dev` Deployment, `LIMES_LAUNCHER=k8s` |
+| sessions | sibling agent + gateway containers; the gateway shares the agent's network namespace | one Pod with the same two containers |
+| gateway → console | `http://limes-console:18991` on `limes-console-net` | the console Service URL |
+| toolhost | operator container on `limes-console-net`; `http://limes-toolhost:19876/mcp` | operator Service/Pod, Service name in the registry |
+| soft stop | Engine API `kill?signal=SIGUSR1` to the agent container (`limes` is PID 1) | 501; delete the Pod |
+| console image | one image, `limes-console:dev` (`limes-console-kiri:dev` is an optional no-`kubectl` slim build) | the same image |
+
+`deploy/compose.yaml` and `deploy/container/run.sh` are **not** launcher backends and do not
+run the console: Compose is the single-task development/acceptance manifest, and `run.sh` is
+the two-container CLI direct shape. The console's local path is
+[Local-first console](local-first.md); Windows/Kiri is [Console on Windows and Kiri](kiri-local.md).
+
 | file | runs where | verified how |
 |---|---|---|
 | [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
@@ -353,8 +389,9 @@ and `:<version>` / `:latest` on `v*` tags; it also publishes
 `ghcr.io/<repo>-console` with the same tag policy. `deploy/kubernetes.yaml` and
 `deploy/console.yaml` default to those GHCR images; `just image` / `just console-image`
 still build local `limes:dev` / `limes-console:dev` (full, with kubectl) for podman
-workflows, and `just console-image-kiri` builds the kubectl-less `limes-console-kiri:dev`
-for local Kiri/Docker use ([Console on Windows and Kiri](kiri-local.md)).
+workflows. The unified local image is `limes-console:dev`; `just console-image-kiri` builds
+the kubectl-less `limes-console-kiri:dev`, kept as an optional slim image for local
+Kiri/Docker use ([Console on Windows and Kiri](kiri-local.md)).
 
 Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
 redistribution — `NOTICE` carries the attribution and the bundled third-party licences (the
@@ -417,6 +454,27 @@ network rule is:
   network and must be reachable **only from the gateway** — never publish the port on a public
   interface.
 
+### The local socket stack: `limes-console-net`
+
+On one host (Docker, Podman or Kiri), the console and every session container share the
+private network `limes-console-net`, and the console container is reachable on it as
+`limes-console`. Run the operator-managed toolhost on that same network, bind it inside the
+network and register its network name — the gateway resolves it there:
+
+```sh
+docker run -d --name limes-toolhost --network limes-console-net \
+  -v "$PWD/artifacts:/artifacts:ro" limes-toolhost:dev \
+  serve /artifacts/my-tool/dist/tool.manifest.json --listen 0.0.0.0:19876
+#   -> register http://limes-toolhost:19876/mcp
+```
+
+The console container mounts the registry file read-only at `/config/mcp-registry.json`
+(`LIMES_MCP_CONFIG_FILE`) and, when present, the secrets directory at
+`/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`); `start`/`launcher` mounts them. The
+containerized local stack recipe is
+[local-first](local-first.md#tools-wasm-tool-artifacts). Do not publish the toolhost port
+outside the private network; it executes artifacts.
+
 ### Compose example
 
 Compose already puts the gateway on the stack's private network (and the agent shares the
@@ -463,8 +521,10 @@ container runs as uid 1000, so the mounted artifact files must be readable by th
 The `gateway` service needs the console lease/registry path for that registry to be used:
 with the console (`deploy/console.yaml`, below) the console's `LIMES_MCP_CONFIG_FILE` names the
 registry, hot-reloads it, writes the catalog, and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`
-/ token; the operator then starts sessions through the console. For the local-first console,
-the equivalent recipe is in [local-first](local-first.md#tools-wasm-tool-artifacts). Plain
+/ token; the operator then starts sessions through the console. For the containerized local
+stack the toolhost runs on `limes-console-net` and the registry URL is
+`http://limes-toolhost:19876/mcp`; the recipe is in
+[local-first](local-first.md#tools-wasm-tool-artifacts). Plain
 `deploy/compose.yaml` without a console does **not** read the registry: use the Phase 1
 environment path instead — set `LIMES_MCP_<SERVER>_URL=http://toolhost:19876/mcp` on the
 gateway and put the server/tool in the catalog under `MCP_CATALOG_DIR` (see
@@ -706,13 +766,17 @@ CNI.
 
 ## The console (optional)
 
-A session needs no console, and everything above works without one. The console is what turns
-"one container per session" into something a person can drive: a MoonBit control plane on
-MoonBack 0.9.0 (`console/`) with a JSON API over the sessions on this machine, the browser UI
-as static files, and — if the deployment opts in — a launcher that starts the containers or Pods
-itself. On a workstation, the local-first `limes-console setup` / `start` path
-([local-first](local-first.md)) prepares a local runtime and key boundary; the container and
-Kubernetes deployments below run the same binary in its env-driven `serve` mode.
+A bare session needs no console, and everything above works without one. The console is what
+turns "one container per session" into something a person can drive: a MoonBit control plane
+on MoonBack 0.9.0 (`console/`) with a JSON API over the sessions on this machine, the browser
+UI as static files, and a launcher that starts the containers or Pods itself. Since
+[ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) the console server always
+runs in a container: on one host the `limes-console setup` / `start` host entry (or
+`tools/limes-launcher` on Windows/Kiri) starts the `limes-console:dev` container, which runs
+`serve` with `LIMES_LAUNCHER=socket`; on Kubernetes the same image runs as the Deployment with
+`LIMES_LAUNCHER=k8s` ([Local-first console](local-first.md),
+[Console on Windows and Kiri](kiri-local.md)). The rest of this section covers the console
+image, the K8s Deployment and their env.
 
 ```bash
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"   # required; it refuses to start without
@@ -722,16 +786,28 @@ LIMES_LAUNCHER=none \
   limes-console                                          # listens on 127.0.0.1:18991
 ```
 
+That env-driven invocation still works for a read-only or hand-run console; it is what
+`serve` inside the container does. The launcher choices:
+
 - **`LIMES_LAUNCHER=none` is the read-only default**: list, read, message, stop — but
   `POST /api/sessions` answers 501 and says why, so a console without a container runtime is
   still useful (and the browser shows that sentence verbatim).
-- **`local`** starts the same two containers `deploy/container/run.sh` starts, through the
-  Kiri, Docker or Podman profile; a local launch also mounts the console's usage-ledger
-  directory read-write at `/audit` in the gateway container only ([local-first](local-first.md)).
-  **`k8s`** creates one Pod per session with `kubectl`. Both need a provider source: the
-  console-owned provider registry/lease (`LIMES_PROVIDER_CONFIG_FILE` plus
-  `LIMES_PROVIDER_SECRETS_DIR`, with the internal console URL/token) or the legacy
-  `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE` path.
+- **`socket`** (the former `kiri-socket` is an alias) is the single-host launcher: it speaks
+  the Docker-compatible Engine API over a Unix socket (`LIMES_LAUNCHER_SOCKET`, default
+  `/var/run/docker.sock`) with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`, and creates the
+  sibling agent + gateway containers on `limes-console-net` with the console reachable as
+  `http://limes-console:18991`. A local launch mounts the console's usage-ledger directory
+  read-write at `/audit` in the gateway container only. That is what `limes-console start` and
+  `tools/limes-launcher up` configure.
+- **`k8s`** creates one Pod per session with `kubectl`; the console Service is the internal
+  lease URL and the toolhost is a separate Service/Pod.
+- **`local` / `kiri` / `docker` / `podman`** are the legacy host-CLI launcher, kept for
+  compatibility and tests; they are not a deployment shape (the console would have to run on
+  the host with the runtime CLI). `serve` with one of these still works.
+
+All of them need a provider source: the console-owned provider registry/lease
+(`LIMES_PROVIDER_CONFIG_FILE` plus `LIMES_PROVIDER_SECRETS_DIR`, with the internal console
+URL/token) or the legacy `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE` path.
 - **It can own the provider registry and credential files** and leases one provider to each
   session gateway without putting the key in the agent; it decides nothing from
   model-written content; the
@@ -759,8 +835,12 @@ LIMES_LAUNCHER=none \
   Debian builder stage installs the MoonBit toolchain, runs `moon update`, builds the static
   console through `scripts/mooncc` (gcc `-static`) and copies that binary into the same
   runtime stage; the UI is still the caller's `build/ui`. `just console-image` builds
-  `limes-console:dev`; `release.yml` runs the console smoke and golden suite, builds the static
-  console, smoke-tests the image, and publishes both images to GHCR.
+  `limes-console:dev`; `just console-image-kiri` builds the same console without `kubectl`
+  (`limes-console-kiri:dev`, an optional slim image); `just console-images` builds both from
+  one static console build. `limes-console:dev` is the single image for both local and K8s
+  deployments ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
+  `release.yml` runs the console smoke and golden suite, builds the static console,
+  smoke-tests the image, and publishes both images to GHCR.
 
 ### Console on Kubernetes
 

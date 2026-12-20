@@ -154,15 +154,24 @@ async fn host_is_root() -> Bool {
 ///|
 /// chown one or more host paths to \`owner\`. Never invoked for a non-root console. The
 /// error names the paths and owner (never a secret) and tells the operator how to fix it.
+/// With \`recursive\` the tree is walked without dereferencing symlinks (\`-R -h\`): a
+/// symlink inside the agent-writable ephemeral workspace must never make a root chown
+/// touch a path outside that workspace.
 async fn chown_paths(
   owner : String,
   paths : Array[String],
   reason : String,
+  recursive : Bool,
 ) -> Result[Unit, String] {
   if paths.length() == 0 {
     return Ok(())
   }
-  let args : Array[String] = [owner]
+  let args : Array[String] = []
+  if recursive {
+    args.push("-R")
+    args.push("-h")
+  }
+  args.push(owner)
   for path in paths {
     args.push(path)
   }
@@ -190,11 +199,16 @@ async fn chown_paths(
 
 ///|
 /// When the console runs as root (Linux), give the directories a container writes to the
-/// users those containers run as: the session and ephemeral directories to the agent's
-/// \`LIMES_LAUNCHER_USER\`, and the audit directory (plus an existing ledger file) to the
-/// image's default user, which is what the gateway sidecar keeps. This makes a root-run
-/// console provision the same ownership as a console run by that non-root user.
-/// Non-root consoles do nothing here: their uid already owns the directories.
+/// users those containers run as: the session directory and the ephemeral tree to the
+/// agent's \`LIMES_LAUNCHER_USER\`, and the audit directory (plus an existing ledger file)
+/// to the image's default user, which is what the gateway sidecar keeps. This makes a
+/// root-run console provision the same ownership as a console run by that non-root user.
+/// The ephemeral tree is chowned recursively because the socket launcher seeds
+/// \`ephemeral/<session>/work\` from the workspace as root before this runs; the agent
+/// (usually uid 1000) must be able to write in its working copy. The session directory
+/// stays non-recursive: the agent owns the files it creates there, and only the directory
+/// has to be writable by it. Non-root consoles do nothing here: their uid already owns the
+/// directories.
 async fn apply_root_ownership(
   settings : LauncherSettings,
   state_dir : String,
@@ -211,8 +225,19 @@ async fn apply_root_ownership(
   match
     chown_paths(
       agent_owner,
-      [state_dir, ephemeral],
+      [state_dir],
       "the agent container runs as \{agent_owner} and writes the session record and ephemeral workspace",
+      false,
+    ) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  match
+    chown_paths(
+      agent_owner,
+      [ephemeral],
+      "the agent container runs as \{agent_owner} and writes the ephemeral workspace; the socket launcher seeds ephemeral/<session>/work from the workspace",
+      true,
     ) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -228,6 +253,7 @@ async fn apply_root_ownership(
     gateway_owner,
     audit_paths,
     "the gateway container runs as the image default user \{gateway_owner} and writes the usage ledger",
+    false,
   )
 }
 

@@ -206,3 +206,16 @@ toolhost and registers the artifact. `register` is a helper over the same regist
 the console remains its validator and the catalog's generator. Details and limits are in
 [ADR 0029](0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) and
 [mcp.md](../mcp.md).
+
+## Update (2026-12-20): the toolhost's local network is `limes-console-net`
+
+The console and the session containers now share the private `limes-console-net` network in
+every single-host deployment ([ADR 0030](0030-containerized-console-and-socket-launcher.md)),
+whether they run under Docker, Podman or Kiri. The operator-run toolhost container joins
+that same network and binds `0.0.0.0:19876` inside it; the registry URL is the network name
+(`http://limes-toolhost:19876/mcp`), and the registry file is mounted into the console
+container (`LIMES_MCP_CONFIG_FILE` on the host → `/config/mcp-registry.json`, secrets
+`LIMES_MCP_SECRETS_DIR` → `/config/mcp-secrets`). Hot reload, the operator-managed lifecycle
+([ADR 0018](0018-toolhost-lifecycle.md)) and the rule that the toolhost is never published on
+a public interface stand. On Kubernetes the same arrangement uses Service names; the toolhost
+image and the builder image are unchanged.

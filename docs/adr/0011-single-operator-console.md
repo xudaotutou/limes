@@ -52,3 +52,15 @@ role; the audit `user` is the operator label.
   historical decisions; their 2026-12-16 update blocks record the removal.
 - The black-box contract harness drops the multi-user/JWT cases (39 cases remain) and the docs
   describe only the shared token and the operator label.
+
+## Update (2026-12-20): the console always runs in a container
+
+The single-operator model is unchanged, and it now applies to a console that is always a
+container ([ADR 0030](0030-containerized-console-and-socket-launcher.md)). The token is
+generated fresh by the host entry (`limes-console start` or `tools/limes-launcher up`), passed
+to the console container in its environment (`LIMES_CONSOLE_TOKEN`), printed once and never
+written to disk by the console. Because the console container mounts the runtime socket, the
+shared bearer token is a root-equivalent credential: anyone holding it can create or remove
+containers through the console. Owner fields remain attribution for the one operator; owner
+labels on launch records, console audit rows and the gateway ledger do not become access
+control, and quotas still apply to the operator. The 2026-12-16 decision above stands.

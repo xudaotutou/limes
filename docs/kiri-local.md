@@ -1,19 +1,27 @@
 # Limes console on Windows with Kiri (WSL socket)
 
-This is the Windows + **Kiri 0.3.3** path to the Limes console. A small Node.js host
-entry starts the console container through Kiri's Docker-compatible Engine API, which Kiri
-exposes on a Unix socket inside WSL2. The console container mounts that same socket and
-uses the `LIMES_LAUNCHER=kiri-socket` backend to create session containers; it needs no
-Docker CLI inside the image and no host `kiri` command in its PATH.
+This is the Windows + **Kiri 0.3.3** path to the Limes console. It is the **same containerized
+deployment shape** as Linux ([local-first](local-first.md)): a small Node.js host entry starts
+the `limes-console` container through Kiri's Docker-compatible Engine API, which Kiri exposes
+on a Unix socket inside WSL2. The console container mounts that socket and runs
+`LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` to create sibling session containers;
+it needs no Docker CLI inside the image and no host `kiri` command in its PATH. The console
+server never runs on the host; the difference from the Linux path is the Windows host entry
+and the path mapping.
 
 The host entry is [tools/limes-launcher/limes-launcher.mjs](../tools/limes-launcher/README.md)
-(Node.js standard library only; no npm dependencies). The Linux local-first path
-(`limes-console setup`/`start`, runtime profiles `kiri`/`docker`/`podman`) is unchanged and
-documented in [local-first](local-first.md). This page is the Windows/Kiri operator guide;
-the launcher and API contract stays in [the console README](../console/README.md).
+(Node.js standard library only; no npm dependencies). On Linux the same shape is the
+`limes-console setup`/`start`/`down` bootstrap. This page is the Windows/Kiri operator guide;
+the launcher and API contract stays in [the console README](../console/README.md), and the
+decision is [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (generalizing
+[ADR 0012](adr/0012-kiri-socket-first.md)).
 
 ## What is different on this path
 
+- **the host entry is Windows-only.** `tools/limes-launcher` drives `wsl.exe` and discovers
+  Kiri's socket itself; the Linux path is `limes-console setup`/`start`/`down`. On Linux, Kiri
+  has no fixed socket path, so `limes-console setup` needs `--socket` / `LIMES_CONSOLE_SOCKET`
+  (auto-detection skips Kiri without one).
 - **The default WSL distro is the bridge, not a Linux root.** On Windows, Kiri runs its
   engine behind a socket at `/mnt/wsl/kiri/sockets/<distro>/docker.sock`, visible to every
   WSL2 distro. The host entry uses the default distro (`$WSL_DISTRO_NAME`); on this machine
@@ -25,21 +33,24 @@ the launcher and API contract stays in [the console README](../console/README.md
   The entry computes the daemon view and passes that as `LIMES_LAUNCHER_HOST_HOME` and in
   the bind sources. See [Path mapping](#path-mapping).
 - **The console's own container is the only thing the host entry starts.** Session
-  containers are created by the console through the socket (`LIMES_LAUNCHER=kiri-socket`);
-  the host entry never touches them.
+  containers are created by the console through the socket (`LIMES_LAUNCHER=socket`,
+  `LIMES_LAUNCHER_PROFILE=kiri`); the host entry never touches them.
+- **Soft stop works through the Engine API.** The agent container runs `limes` as PID 1;
+  `POST /api/sessions/{id}/stop` sends `kill?signal=SIGUSR1` through the socket. The old
+  "501 like Kubernetes" note from the Kiri-only path is superseded; **Kubernetes** still
+  returns 501.
 - **Compose is not a launcher backend.** `deploy/compose.yaml` is the single-task
   development/acceptance manifest; durable launches need per-object IDs, ordered
   conditional deletes and label reconciliation, so the console's launchers use Kubernetes
-  or the runtime Engine API directly ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
-- **The console image is the Kiri-slim build.** The local path uses
-  `limes-console-kiri:dev`, built with `WITH_KUBECTL=0`: the same static console + UI + curl
-  as the full `limes-console:dev`, minus `kubectl` (only the `LIMES_LAUNCHER=k8s` backend
-  uses kubectl; its installed size in Alpine 3.20 is 51.8 MiB). See
-  [The console image](#the-console-image-kiri-slim) for the build commands. The full
-  `limes-console:dev` (`just console-image`, default `WITH_KUBECTL=1`) still works with
-  `--image limes-console:dev`. An older image built before the socket launcher existed
-  refuses `LIMES_LAUNCHER=kiri-socket`; rebuild/import the console image with the socket
-  backend before the first real run.
+  or the runtime Engine API directly
+  ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
+- **The console image is the unified image.** `limes-console:dev` is the default: the same
+  static console + UI + curl + `kubectl` image the K8s Deployment runs. The no-`kubectl`
+  slim `limes-console-kiri:dev` remains available with `--image limes-console-kiri:dev`
+  (`kubectl` is only needed by the `LIMES_LAUNCHER=k8s` backend; its installed size in
+  Alpine 3.20 is 51.8 MiB). An older image built before the socket launcher existed refuses
+  `LIMES_LAUNCHER=socket`; rebuild/import the console image with the socket backend before
+  the first real run.
 
 ## Prerequisites
 
@@ -48,28 +59,25 @@ the launcher and API contract stays in [the console README](../console/README.md
 | Windows with WSL2 and Kiri 0.3.3 running | the Engine API lives on the Kiri WSL socket; `kiri version` shows 0.3.3 and `kiri info` / `kiri engine status` show the engine is up |
 | a WSL2 distro the entry can use | the default distro is tried first; it needs `curl` (preferred) or `python3` to talk to the Unix socket |
 | Windows Node.js | tested with Node 26.13.1; the entry is standard-library only |
-| a console image in Kiri's image store | default `limes-console-kiri:dev` (`kiri images`), the Kiri-slim build; `--image limes-console:dev` selects the full image; the entry never pulls, so build/import it first |
+| a console image in Kiri's image store | default `limes-console:dev` (`kiri images`); `--image limes-console-kiri:dev` selects the optional no-`kubectl` slim image; the entry never pulls, so build/import it first |
 | a session runtime image in Kiri's image store | default `limes:dev`; override with `--session-image` / `LIMES_LAUNCHER_IMAGE` |
 | the provider key in the config dir | default `%APPDATA%\limes\provider.key`; `--config-dir` points elsewhere |
 
 The host entry must run from a checkout (there are no installers or signed binaries).
 
-### The console image (Kiri-slim)
+### The console image
 
-The default image for this path is `limes-console-kiri:dev`, built from this tree with
-`WITH_KUBECTL=0`: the static MoonBit console + the UI + `curl` (the socket backend speaks
-HTTP over the Kiri Unix socket), without `kubectl`. `kubectl` is only used by the
-`LIMES_LAUNCHER=k8s` backend and costs 51.8 MiB installed in Alpine 3.20, so the local Kiri
-image drops it.
+The default image for this path is the unified `limes-console:dev` (`just console-image`):
+the static MoonBit console + the UI + `curl` (the socket backend speaks HTTP over the Kiri
+Unix socket) + `kubectl` for the K8s launcher. The optional slim build
+`limes-console-kiri:dev` is the same console without `kubectl` (`WITH_KUBECTL=0`):
 
 - Linux host with the MoonBit toolchain and a static C link: `just console-image-kiri`.
 - Windows/macOS (no local static link): from the checkout
   `kiri build -t limes-console-kiri:dev --build-arg WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`
   (the `Containerfile.console-image` builder stage compiles the static console).
-- The full `limes-console:dev` (`just console-image`, or the same `kiri build` without the
-  build arg) still works with `--image limes-console:dev`; the K3s in-cluster console
-  ([Console on Kiri](kiri-console-deploy.md)) needs that full image because it calls
-  `kubectl`.
+- The K3s in-cluster console ([Console on Kiri](kiri-console-deploy.md)) needs the full
+  `limes-console:dev` because it calls `kubectl`.
 
 ### The provider key file
 
@@ -123,7 +131,7 @@ node tools/limes-launcher/limes-launcher.mjs up `
 ```
 
 `--help` lists every flag and environment fallback. The defaults are: state
-`%USERPROFILE%\.limes`, config `%APPDATA%\limes`, image `limes-console-kiri:dev`, session
+`%USERPROFILE%\.limes`, config `%APPDATA%\limes`, image `limes-console:dev`, session
 image `limes:dev`, host port `18991` (published on `127.0.0.1` only), health timeout 30 s.
 Flags override environment variables; see [the launcher README](../tools/limes-launcher/README.md#defaults-and-options).
 
@@ -133,19 +141,19 @@ Flags override environment variables; see [the launcher README](../tools/limes-l
 |---|---|
 | `--state-dir DIR` | state directory (`LIMES_HOME` on the host, not the container); default `%USERPROFILE%\.limes` |
 | `--config-dir DIR` | directory holding `provider.key`; default `%APPDATA%\limes` |
-| `--image IMAGE` | console image; default `limes-console-kiri:dev` (Kiri-slim); `limes-console:dev` is the full image with kubectl; never pulled |
+| `--image IMAGE` | console image; default `limes-console:dev` (unified); `limes-console-kiri:dev` is the optional no-`kubectl` slim image; never pulled |
 | `--session-image IMAGE` | runtime image for sessions the console launches; default `limes:dev` |
 | `--api-base URL` | provider API base for launched sessions, including `/v1`; e.g. `http://host.docker.internal:3425/v1` (inside Kiri a Windows-loopback provider is reachable through `host.docker.internal`, not the container's `127.0.0.1`) |
 | `--api-style STYLE` | `openai`, `anthropic` or `auto` for the provider wire style |
 | `--wsl-distro NAME` | use a distro other than the default, or one whose socket you navigated to manually |
 | `--restart POLICY` | restart policy for the console container: `no`, `always`, `unless-stopped` (default) or `on-failure[:N]`; env `LIMES_CONSOLE_RESTART` |
+| `--socket PATH` | non-default Kiri socket path **inside WSL** |
+| `--port PORT` | change the loopback host port (default 18991) |
+| `--name NAME` | use another container name (default `limes-console`) when running more than one |
 
 `--api-base`/`--api-style` configure the provider; the model stays a per-session choice. In the
 New-session form enter it in the model field (for example `zai/glm-5.3`); the API equivalent is
 the `model` property of the `POST /api/sessions` body. The host entry does not set a global model.
-| `--socket PATH` | non-default Kiri socket path **inside WSL** |
-| `--port PORT` | change the loopback host port (default 18991) |
-| `--name NAME` | use another container name (default `limes-console`) when running more than one |
 
 ## What `up` creates
 
@@ -158,10 +166,12 @@ entrypoint and `USER 1000`. It carries three ownership labels:
 | `limes/console-managed-by` | `limes-launcher` |
 | `limes/console-role` | `console` |
 
-`up` replaces an existing container only when all three labels match; `down` verifies them
-before removing anything. A same-named container without those labels is foreign: `up`
-and `down` refuse, `status` exits 2. Session containers carry different labels
-(`limes/session`, `limes/managed-by=console`) and are never stopped or removed here.
+(Linux `limes-console start` writes `limes/console-managed-by=limes-console`; both entries
+recognise only their own labels and refuse a foreign `limes-console`.) `up` replaces an
+existing container only when all three labels match; `down` verifies them before removing
+anything. A same-named container without those labels is foreign: `up` and `down` refuse,
+`status` exits 2. Session containers carry different labels (`limes/session`,
+`limes/managed-by=console`) and are never stopped or removed here.
 
 | bind source (daemon-visible) | in the container | mode |
 |---|---|---|
@@ -175,11 +185,28 @@ and `down` refuse, `status` exits 2. Session containers carry different labels
 | `LIMES_CONSOLE_LISTEN` | `0.0.0.0:18991` (the published port is reached over the bridge) |
 | `LIMES_HOME` | `/state` |
 | `LIMES_UI_DIST` | `/ui` |
-| `LIMES_LAUNCHER` | `kiri-socket` |
+| `LIMES_LAUNCHER` | `socket` |
+| `LIMES_LAUNCHER_PROFILE` | `kiri` |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
 | `LIMES_LAUNCHER_HOST_HOME` | the daemon-visible state path (see below) |
+| `LIMES_LAUNCHER_NETWORK` | `limes-console-net` |
+| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | `http://limes-console:18991` |
+| `LIMES_MCP_INTERNAL_TOKEN` | fresh service token for the console ↔ gateway lease/MCP channel |
 | `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
 | `LIMES_LAUNCHER_IMAGE` | the session image |
+| `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | passed when set (`--api-base`, `--api-style`) |
+
+The Windows entry does not yet expose flags for mounting an MCP registry file/secrets
+directory into the console container (the Linux bootstrap does, via `LIMES_MCP_CONFIG_FILE`
+and `LIMES_MCP_SECRETS_DIR`), and it does not forward the operator label/quota/retention
+variables (`LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`,
+`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`) the way Linux `start` does; it wires
+the network, the internal URL and the internal token, so provider leasing works out of the
+box and MCP/operator settings need an extended host entry or a hand-run container. Keep the
+registry/secrets outside the state directory. The entry also does not set
+`LIMES_AUDIT_FILE`: the console defaults to `<home>/audit/usage.jsonl`
+(`/state/audit/usage.jsonl` inside the container), so the socket launcher mounts
+`<state>/audit` at `/audit` in the gateway only — the same ledger path Linux `start` fixes.
 
 The socket file is `root:docker` mode `0660` on the WSL side (gid 1001 on this
 machine). Kiri's bind mount presents it inside the console container as `root:root`
@@ -202,9 +229,14 @@ and prints the token only after that. A failed start or unhealthy start prints t
 the container's logs with the token redacted, removes the new container, and exits 2. The
 entry never pulls images: a missing console image is an error naming `--image`.
 
+**Soft stop** works on this path: the console sends Engine API
+`POST /containers/<agent>/kill?signal=SIGUSR1` to the agent container (where `limes` is PID
+1), so `POST /api/sessions/{id}/stop` returns 200 and the in-flight command stops with exit
+130. Kubernetes stays 501; `up` does not change this — it is the socket launcher's job.
+
 ## Continuing the conversation
 
-For a **finished Kiri socket session** (`done`, `failed` or interrupted with the session lock
+For a **finished socket session** (`done`, `failed` or interrupted with the session lock
 free), typing in the message box continues the conversation: `POST /api/sessions/{id}/messages`
 detects that no host is running, recovers `LIMES_MODEL` from the previous agent container, then
 verifies labels, removes the exited gateway and agent, and launches a fresh sibling pair for the
@@ -215,8 +247,8 @@ copy, so the next answer still knows what was said before. The response carries
 
 While the session is actually running, the same endpoint keeps its original meaning: one line is
 appended to `human/inbox.jsonl` and the agent reads it at a turn boundary. A session removed with
-Delete has a stopped marker and is refused with 409 instead of being resurrected. Only the Kiri
-socket backend replaces idle containers; other launchers still use the inbox-only path.
+Delete has a stopped marker and is refused with 409 instead of being resurrected. Only the
+socket launcher replaces idle containers; other launchers still use the inbox-only path.
 
 ## Path mapping
 
@@ -239,7 +271,7 @@ For a directory that lives in a WSL distro, the daemon path is different:
 `wslpath -u` converts Windows drive paths; WSL paths get the
 `/mnt/wsl/kiri/roots/<distro>` prefix unless they are already daemon-visible
 (`/mnt/<letter>/...` or `/mnt/wsl/kiri/roots/...`). `LIMES_LAUNCHER_HOST_HOME` is always
-the daemon-visible state path, because the console's `kiri-socket` launcher derives the
+the daemon-visible state path, because the console's socket launcher derives the
 session state bind sources from it.
 
 On this machine the socket is `/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock` and the
@@ -280,7 +312,10 @@ node --test tools/limes-launcher/test
 
 CI runs that suite, builds both console images (`just console-images` with `PODMAN=docker`)
 and asserts the Kiri-slim image carries the console, UI and curl but no `kubectl`, while the
-full image keeps `kubectl`, and that the console runs on Alpine (`--help`).
+full image keeps `kubectl`, and that the console runs on Alpine (`--help`). The CI-only
+`tests/console_container_tests.sh` exercises the containerized console + socket launcher on
+Docker (not Kiri): container labels/network/env/mounts, session create/delete, `down`, and
+soft stop when a mock LLM is reachable.
 
 They cover argument parsing and environment fallbacks, the Windows/WSL/daemon path
 mapping and refusals, the create payload, labels and restart policy, log demuxing/redaction, the curl and
@@ -308,24 +343,21 @@ Live checks on the authoring machine (Windows, WSL2 Ubuntu-20.04, Node 26.13.1, 
   with the token redacted, removed the container and exited 2; `status` then reported it
   absent. This exercises the create/start/log/rollback path, not a successful console
   start.
-- After rebuilding `limes-console:dev` from this tree (static MoonBit console + curl; the
-  local tag is now `limes-console-kiri:dev` with `WITH_KUBECTL=0`, same console) and
-  starting it with `up`, `GET /api/health` returned 200 and the console used the mounted
-  socket: inside the container `id` showed uid 1000 with groups 0/1000/1001 and
-  `stat /var/run/docker.sock` showed `660 0 0`. `POST /api/sessions` returned 201 with
-  `backend: local` and containers `limes-kiri-e2e-4` / `limes-kiri-e2e-4-gateway`;
-  `kiri ps` showed both running and the gateway stayed up. The agent reached its gateway
-  and the provider returned HTTP 401 for the dummy test key, so the remaining step in this
-  run is provider authentication, not container creation. `POST /api/sessions/*/stop`
-  returned the documented 501 (no shared PID namespace); `DELETE /api/sessions/*`
-  returned 200 and removed both containers. That run used the updated
-  `ghcr.io/xudaotutou/limes:edge` image (the older local copy predated the gateway's
-  dynamic-musl TLS fix and segfaulted at the first HTTPS call).
+- After rebuilding the console image from the socket-capable tree (the local tag later
+  became `limes-console-kiri:dev`, same console) and starting it with `up`,
+  `GET /api/health` returned 200 and the console used the mounted socket: inside the
+  container `id` showed uid 1000 with groups 0/1000/1001 and `stat /var/run/docker.sock`
+  showed `660 0 0`. `kiri ps` showed the sibling containers running. `POST /api/sessions/*/stop`
+  returned the then-documented 501 (no shared PID namespace) — **that note predates the
+  socket-launcher soft stop**, which now sends `kill?signal=SIGUSR1` through the Engine API
+  and is covered by unit tests and the CI smoke; a fresh live Kiri soft-stop run should be
+  recorded before calling it proven on Kiri. `DELETE /api/sessions/*` returned 200 and
+  removed both containers.
 - The first real-provider run completed the model call but every shell command failed with
   ENOENT: the console pre-creates the bind-mount source `ephemeral/<session>`, and the host
   treats an existing session directory as a resumed run without creating its missing
-  `work` directory. `KiriSocketLauncher::start` now seeds `ephemeral/<session>/work` from
-  the read-only seed before the agent starts.
+  `work` directory. `SocketLauncher::start` now seeds `ephemeral/<session>/work` from the
+  read-only seed before the agent starts.
 - After that fix, the full console → Kiri socket → sibling agent/gateway → provider path was
   exercised with `--api-base http://host.docker.internal:3425/v1 --api-style openai` and
   model `zai/glm-5.3` (provider key from the temporary config, not recorded here).
@@ -338,18 +370,20 @@ Live checks on the authoring machine (Windows, WSL2 Ubuntu-20.04, Node 26.13.1, 
   resumed with the recovered model, accumulated from 3 to 5 turns, and finished with summary
   `42` from the earlier context. The original GPU/session state files were kept; only the
   exited gateway/agent containers were replaced. That test console and its state were removed.
-  See
-  [verification](verification.md) for the repository-wide evidence table and
+  See [verification](verification.md) for the repository-wide evidence table and
   [limitations](limitations.md) for what is not yet proven.
 
 ## MCP credential broker on Kiri
 
-The host entry creates the `limes-console-net` Docker network and starts the console on it.
-Session containers join the same network; each gateway reaches the console at
-`http://limes-console:18991`, presents `LIMES_MCP_INTERNAL_TOKEN`, and leases only the MCP
-servers allowed for its session. The provider/MCP credentials never enter the agent
-container. The internal console endpoint is not published on the host. The network is
-created once and left in place by `down`; it carries no credentials.
+The host entry creates the `limes-console-net` Docker network and starts the console on it
+with `LIMES_LAUNCHER_NETWORK=limes-console-net`. Session containers join the same network;
+each gateway reaches the console at `http://limes-console:18991`, presents
+`LIMES_MCP_INTERNAL_TOKEN`, and leases only the MCP servers allowed for its session. The
+provider/MCP credentials never enter the agent container. The internal console endpoint is
+not published on the host. The network is created once and left in place by `down`; it
+carries no credentials. The operator-run toolhost joins `limes-console-net` and is registered
+at `http://limes-toolhost:19876/mcp`; mounting an MCP registry file into the console container
+is not yet a `limes-launcher` flag (see [Run it](#run-it)).
 
 ## Security notes and limits
 
@@ -377,12 +411,16 @@ created once and left in place by `down`; it carries no credentials.
 - The entry targets Windows and drives `wsl.exe`; it rejects other platforms. It is not
   an installer or signed binary. Only the default distro, the socket/GroupAdd/port paths
   and Kiri 0.3.3 on x86_64 were exercised; other WSL distros, arm64 and other Kiri
-  versions are untested. Docker/Podman/Kubernetes runtimes are separate paths.
+  versions are untested. Docker/Podman/Kubernetes runtimes are separate paths; the Linux
+  `limes-console start` bootstrap is the same shape on the other side of the host entry and
+  is not exercised by this Windows entry.
 
 ## Related
 
 - [Launcher README](../tools/limes-launcher/README.md) — flags, payload, path rules, tests and the code map.
-- [Local-first console](local-first.md) — the Linux `setup`/`start` path this page complements.
-- [The console](../console/README.md) — API, launcher backends (`kiri-socket` included), token auth.
+- [Local-first console](local-first.md) — the Linux `limes-console setup`/`start`/`down`
+  bootstrap for the same containerized shape.
+- [The console](../console/README.md) — API, launcher backends (`socket` included), token auth.
 - [Console on kiri](kiri-console-deploy.md) — building the console image and the k3s channel.
 - [Operations](operations.md), [Limitations](limitations.md), [Verification](verification.md).
+- [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) — the unified shape.

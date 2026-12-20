@@ -5,6 +5,63 @@
 For a deployment — Compose, Kubernetes, or podman without a cluster — see
 [deploy](deploy.md). This section is the same arrangement, spelled out as flags.
 
+## The console container: setup, start, down
+
+The console server always runs in a container ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
+On one host the host entry starts the console container and the console creates sessions
+through the **socket launcher** (the Docker-compatible Engine API over a Unix socket); on
+Kubernetes the same `limes-console:dev` image runs as a Deployment with `LIMES_LAUNCHER=k8s`.
+
+| host entry | commands | what it does |
+|---|---|---|
+| Linux (Docker / Podman / Kiri) | `limes-console setup`, `start [--detach]`, `down` | `setup` probes the runtime in the order kiri → docker → podman, resolves the socket, checks/pulls the session image and the console image, writes `config.json` + `provider.key`; `start` creates and starts the `limes-console` container on `limes-console-net`, waits for health, prints the URL and one-time token, opens the browser and blocks (or returns with `--detach`); `down` removes the owned console container |
+| Windows / Kiri | `node tools/limes-launcher/limes-launcher.mjs up`, `status`, `down` | creates the same console container through Kiri's WSL socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri`; `up` replaces the owned container and rotates the token, `down` removes only the console container |
+| Kubernetes | `deploy/console.yaml` / Kustomize overlays | the `limes-console:dev` Deployment runs `serve` with `LIMES_LAUNCHER=k8s`; the console Service is the internal lease URL |
+
+The host entry does not serve the console and does not touch session containers beyond what
+the console's launcher does. The keystones of the shape:
+
+- **Runtime and socket.** `LIMES_LAUNCHER_PROFILE=kiri|docker|podman` selects the socket
+  launcher profile; `LIMES_LAUNCHER_SOCKET` on the host (and `/run/runtime.sock` inside the
+  console container) is the Engine API socket. Docker defaults to `/var/run/docker.sock`,
+  Podman to `$XDG_RUNTIME_DIR/podman/podman.sock` (or `/run/podman/podman.sock`). Kiri on
+  Linux needs an explicit `--socket` / `LIMES_CONSOLE_SOCKET`; Windows/Kiri is
+  `limes-launcher`'s job.
+- **Network.** The console container is on `limes-console-net` as `limes-console`; every
+  session's agent + gateway pair joins the same network. The gateway reaches the console at
+  `http://limes-console:18991` and the operator-run toolhost at
+  `http://limes-toolhost:19876/mcp`. Keep the toolhost on that private network.
+- **Mounts and user.** The state home is `/state` read-write, the config directory (key,
+  registry, secrets) `/config` read-only, and the socket `/run/runtime.sock` read-only. A
+  root bootstrap runs the console as `0:0` and applies the existing root chown rules (session
+  and ephemeral dirs to `LIMES_LAUNCHER_USER`, the audit dir and an existing ledger to
+  `1000:1000`); a non-root bootstrap runs the console as the host uid:gid, adding the socket
+  group on Docker/Kiri, and Podman uses `--userns=keep-id` instead. SELinux uses the same
+  `auto|on|off` rule as the launcher; a custom `LIMES_LAUNCHER_USER` selects the agent uid
+  (default `1000:1000`, `0:0` runs the agent as root). The audit file is fixed to
+  `/state/audit/usage.jsonl` inside the container, so the ledger stays under `/state`; the
+  operator label, quotas and retention (`LIMES_CONSOLE_TOKEN_USER`,
+  `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`)
+  are forwarded from the host when set.
+- **Soft stop.** For a socket session, `POST /api/sessions/{id}/stop` sends
+  `POST /containers/<agent>/kill?signal=SIGUSR1` through the Engine API; the agent
+  container's PID 1 is `limes`, so the human-stop listener fires and the in-flight command's
+  process group exits 130. The capability `stop_command` is true for a running socket session.
+  **Kubernetes stays 501** (delete the Pod instead); the legacy host-CLI `local` backend
+  keeps `host.pid` + `SIGUSR1`. The public API contract is
+  [the console](../console/README.md); the flags, mounts, config schema and troubleshooting
+  are [local-first](local-first.md).
+- **MCP and the toolhost.** The console owns the registry file mounted read-only at
+  `/config/mcp-registry.json` (`LIMES_MCP_CONFIG_FILE` on the host) and per-server secrets at
+  `/config/mcp-secrets` (`LIMES_MCP_SECRETS_DIR`), and gives the gateway the internal URL/token
+  and `LIMES_MCP_SESSION_TOKEN`; hot reload is unchanged. The toolhost is operator-managed
+  (`limes-toolhost:dev` on `limes-console-net`); the console never starts it. On K8s the same
+  env names point at Service names.
+
+`limes-console serve` remains the env-driven in-container server entry; `setup`/`start` are the
+host bootstrap. The legacy `LIMES_LAUNCHER=local|kiri|docker|podman` host-CLI launcher and
+host-run `serve` still work for compatibility and tests but are not a deployment shape.
+
 ## Where the session lives
 
 The shipped manifests give the session its own volume: the agent's `LIMES_HOME` is `/state`
@@ -239,7 +296,7 @@ Two writers, one surface each — this is the point, not a detail:
 |---|---|---|
 | the model | `memory/transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
-| a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the console's stop action signal it, the host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
+| a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the legacy local console signal it; the socket launcher instead sends the same signal through the Engine API (`kill?signal=SIGUSR1` to the agent container, where `limes` is PID 1). The host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
 | the host | `<session>/log/live-command.txt` | a transient tail for `limes watch`: created at command start with `$ <shell>`, appended as output arrives, removed when the command ends; best-effort display state, not evidence |
 
 The console's message endpoint and `limes say` append to the inbox; both accept an optional
@@ -258,11 +315,14 @@ session directory, so a writable `stop` file let it forge the person's brake (ex
 transcript, and a session is started only by a person — with `limes run`, or by the console
 through its configured launcher.
 
-Soft stop needs the sender and the host to share a PID namespace, because the signal names a
-pid that must be visible from where `limes stop` or the console runs. That holds for both
-doors as shipped: the console and the host run in the same container/Pod
-(`deploy/compose.yaml`, `deploy/container/run.sh`). A Kubernetes Pod is a namespace of its own,
-so the console refuses soft stop for a Pod and `DELETE /api/sessions/{id}` is the stop there.
+The brake is still a signal, but how it reaches `limes` depends on the launcher. `limes stop`
+and the legacy host-CLI `local` launcher use the pid published in `<session>/host.pid` and
+therefore need the sender and host to share a PID namespace — that is true for a host run and
+for `deploy/container/run.sh`. A single host's **socket launcher** does not share one: the
+agent container runs `limes` as PID 1, so the console sends `POST
+/containers/<agent>/kill?signal=SIGUSR1` through the Engine API and the same listener fires
+([architecture](architecture.md#soft-stop-by-launcher)). A Kubernetes Pod is a namespace of its
+own, so soft stop stays 501 there and `DELETE /api/sessions/{id}` is the stop.
 
 ### The terminal door: watch, say, stop
 
@@ -386,11 +446,14 @@ limes version                                          driver and component vers
 limes doctor                                           what this process can do
 limes kernel prompt|version|step …                      the kernel test fixture
 
-limes-console setup [--runtime kiri|docker|podman] [--image IMG] [--ui-dist DIR]
-                    [--listen ADDR] [--key-file FILE] [--config-dir DIR]
-                    [--no-pull] [--force]              local-first: probe runtime, image, UI; write config + key
-limes-console start [--config-dir DIR] [--no-open]     preflight, print token once, open browser, serve
-limes-console serve                                    env-driven console (containers/Kubernetes)
+limes-console setup [--runtime kiri|docker|podman] [--image IMG] [--console-image IMG]
+                    [--socket PATH] [--ui-dist DIR] [--listen ADDR] [--key-file FILE]
+                    [--config-dir DIR] [--no-pull] [--force]
+                                                       probe runtime/socket, check/pull both images, write config + key
+limes-console start [--config-dir DIR] [--no-open] [--detach]
+                                                       start the console container, print URL + token once, open browser
+limes-console down [--config-dir DIR]                  remove the console container this host entry owns
+limes-console serve                                    env-driven in-container console (LIMES_LAUNCHER=socket|k8s)
 limes-console version                                  console version (also --version)
 
 limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT   serve tool artifact(s) as HTTP MCP
@@ -407,9 +470,11 @@ limes-forge build|test|inspect <tool-dir>               build/digest/test a Moon
 model runs. The Rust `limes-session` reader serves the CLI and `limes watch`; the MoonBit
 console reads through `console/session`. The console's
 endpoints and launcher backends are in [console/README.md](../console/README.md); the
-local-first `setup`/`start` flow, its flags, config/key locations and troubleshooting are in
-[local-first](local-first.md). The console owns provider management and credential leases; its token is generated at
-`start` and never persisted.
+local-first host bootstrap (`setup`/`start`/`down`), its flags, config/key locations,
+mounts and troubleshooting are in [local-first](local-first.md). The console owns provider
+management and credential leases; its token is generated by the host entry at `start` (or
+`up`), passed to the container in its environment, printed once and never written to disk by
+the console.
 
 `run` takes one task. Several tasks are several processes:
 
@@ -456,10 +521,13 @@ the legacy `LIMES_PROVIDER_KEY_FILE` / `LIMES_LAUNCHER_KEY_SECRET` sources,
 Removed authentication-mode variables are ignored by the console; `LIMES_CONSOLE_TOKEN` is
 still required.
 
-MCP (console-owned registry and local-first wiring): `LIMES_MCP_CONFIG_FILE` names the
+MCP (console-owned registry and containerized local wiring): `LIMES_MCP_CONFIG_FILE` names the
 operator's MCP registry file, `LIMES_MCP_SECRETS_DIR` its per-server credential files, and
 `LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN` the console-internal URL/token
-the launcher hands the gateway; the same pair enables provider leasing. `LIMES_MCP_SESSION_TOKEN`
+the launcher hands the gateway; the same pair enables provider leasing. On the local socket
+stack the URL is `http://limes-console:18991` on `limes-console-net`, the registry file is
+mounted at `/config/mcp-registry.json` and the toolhost is a container on that network
+(`http://limes-toolhost:19876/mcp`). `LIMES_MCP_SESSION_TOKEN`
 is the per-session capability token the console generates and the agent/gateway receive;
 `LIMES_MCP_CATALOG` is the agent's read-only catalog (the launcher sets
 `/state/mcp/catalog.json`, generated by the console from the registry). The registry is
@@ -533,10 +601,14 @@ prompt — a catalog the model never opens costs no tokens.
 `LIMES_AUDIT_FILE` (default `/audit/usage.jsonl`, empty disables) is the gateway's usage
 ledger: one JSON line per forwarded model call. It is written where the agent's container
 cannot reach, so a session cannot rewrite what it spent; `meta.json` is a convenience. The
-shipped manifests mount it as its own volume. For a local console launch the launcher resolves
-the console's audit file (`LIMES_AUDIT_FILE` or `<home>/audit/usage.jsonl`), creates its
-directory, mounts that directory at `/audit` in the gateway container only and sets
-`LIMES_AUDIT_FILE=/audit/<basename>`; see [audit](audit.md) and [local-first](local-first.md).
+shipped manifests mount it as its own volume. On the containerized local path `start` fixes
+`LIMES_AUDIT_FILE=/state/audit/usage.jsonl` in the console container (a host
+`LIMES_AUDIT_FILE` is ignored), so the console's audit file is `<home>/audit/usage.jsonl` and
+the socket launcher mounts that directory at `/audit` in the gateway container only, with
+`LIMES_AUDIT_FILE=/audit/usage.jsonl`. For a hand-run `serve` or legacy host-CLI launch the
+launcher resolves `LIMES_AUDIT_FILE` (or `<home>/audit/usage.jsonl`), keeps its basename under
+`/audit`, and applies the same directory rules; see [audit](audit.md) and
+[local-first](local-first.md).
 
 `LIMES_API_TAGS` is a comma-separated list put on the request body as `"tags": [...]`. Some
 gateways require it for attribution — the Nous Portal, for example, rejects requests without
@@ -679,10 +751,12 @@ register`, `limes-toolhost serve` and the console's registry environment:
    ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) and each call
    is one shell + CLI round trip.
 
-The operator recipe for local-first (`start`/`serve`) is in
-[local-first](local-first.md#tools-wasm-tool-artifacts): the four MCP variables plus a
-container-reachable console listen address matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`; the
-console writes the catalog and the gateway leases the console URL. Compose/Kubernetes shapes
-are in [deploying](deploy.md#tools-and-the-toolhost-image). With no registry configured MCP
+The operator recipe for the containerized local console is in
+[local-first](local-first.md#tools-wasm-tool-artifacts): the registry file and secrets
+directory are mounted into the console container, the toolhost runs on `limes-console-net`
+at `http://limes-toolhost:19876/mcp`, and `LIMES_LAUNCHER_MCP_INTERNAL_URL` is
+`http://limes-console:18991`; the console writes the catalog and the gateway leases the
+console URL. Compose/Kubernetes shapes are in
+[deploying](deploy.md#tools-and-the-toolhost-image). With no registry configured MCP
 stays disabled, and a separated sandbox still needs the broker deferred in
 [limitations](limitations.md).

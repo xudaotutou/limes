@@ -317,6 +317,14 @@ tool-loop-test: gateway mcp console-dev forge
     cargo build -p limes-toolhost
     @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE={{FORGE}} sh tests/tool_loop_tests.sh
 
+# CI-only Docker smoke of the containerized console + socket launcher (`limes-console setup` /
+# `start --detach`, the console container, a session through the socket launcher, soft stop via
+# Engine API SIGUSR1, `down`). Needs a Docker host and the images already built
+# (`just image && just console-image`); skips cleanly without Docker, and CI sets
+# CONSOLE_CONTAINER_TESTS_REQUIRE=1 so it cannot skip there. Not in `just check`.
+console-container-test:
+    @CONSOLE_BIN=build/console/limes-console CONSOLE_IMAGE=limes-console:dev SESSION_IMAGE=limes:dev sh tests/console_container_tests.sh
+
 # run every offline suite and the MoonBit checks
 check: kernel gateway audit mcp
     if [ ! -x target/release/limes ]; then echo "(no host build: run just host first)" >&2; exit 1; fi

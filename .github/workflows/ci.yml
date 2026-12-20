@@ -174,16 +174,20 @@ jobs:
           cargo test --release -p limes --test provider_conformance
 
   packaging:
-    # The tool-loop images, parallel to `test`. The dev container has no container runtime, so
-    # these two are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
-    # static toolhost + moonrun) and the code-moonbit builder image (MoonBit + forge + toolhost).
-    # Both Containerfiles COPY compiled artifacts, so this job compiles what they need first.
+    # The container images, parallel to `test`. The dev container has no container runtime, so
+    # these are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
+    # static toolhost + moonrun), the code-moonbit builder image (MoonBit + forge + toolhost),
+    # the runtime image (`limes:dev`), the unified console image (`limes-console:dev`) and the
+    # containerized console + socket launcher smoke (`tests/console_container_tests.sh`).
+    # Every Containerfile COPYs compiled artifacts, so this job compiles what they need first;
+    # the runtime and console builds below reuse the kernel/musl artifacts the builder image
+    # already produced.
     # The image bases are Debian bookworm (glibc 2.36), and `limes:code-moonbit` copies the
     # host-built dynamic-glibc gateway (see its header: build it on a glibc no newer than
     # bookworm's). Ubuntu 22.04's glibc (2.35) satisfies that; ubuntu-latest does not, and
     # the gateway load smoke below is what catches the difference.
     runs-on: ubuntu-22.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -323,8 +327,34 @@ jobs:
             echo "unexpected toolhost output: $out" >&2; exit 1
           }
 
+      # The unified single-host shape: `limes:dev` for sessions and `limes-console:dev` for the
+      # console container to drive them through the socket launcher. `image` reuses the
+      # kernel/host-musl/mcp-musl/audit-musl artifacts built for the images above and adds the
+      # dynamic-musl gateway; `console-image` builds the static console binary and the UI
+      # bundle, which also gives the smoke its host-side `build/console/limes-console`.
+      - name: Build the runtime and console images
+        run: |
+          just PODMAN=docker gateway-musl image
+          just PODMAN=docker console-image
+
+      # End-to-end on a real Docker daemon: `limes-console setup` + `start --detach --no-open`
+      # as root (the script re-execs itself through sudo), the console container's labels,
+      # env, mounts, network alias and loopback port, `/api/health` + `/api/tools`, a session
+      # created through the socket launcher (agent + gateway pair, labels, shared netns,
+      # lease env, no key in the agent), soft stop via Engine API SIGUSR1 with a mock LLM on
+      # the host (command exit 130), and `down` leaving state + sessions in place.
+      # REQUIRE=1 makes a missing precondition or an infeasible soft-stop phase fail instead
+      # of skipping, so this step cannot pass without exercising the container path.
+      - name: Smoke-test the containerized console and socket launcher
+        env:
+          CONSOLE_BIN: build/console/limes-console
+          CONSOLE_IMAGE: limes-console:dev
+          SESSION_IMAGE: limes:dev
+          CONSOLE_CONTAINER_TESTS_REQUIRE: "1"
+        run: just console-container-test
+
 
 # Publishing lives in release.yml: it compiles the three artifacts, runs this suite, builds
 # the image, smoke-tests it, and only then publishes to ghcr.io. Keeping it in one workflow
 # means a tag cannot publish something the tests never saw. This workflow's packaging job only
-# proves the tool-loop images build and run; they are not released.
+# proves the images build and run; they are not released.

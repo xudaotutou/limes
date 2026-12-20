@@ -22,21 +22,93 @@ pub let config_dir_var : String
 
 pub fn config_file_path(String, String) -> String
 
+pub let console_app_label : String
+
+pub let console_app_value : String
+
+pub let console_audit_target : String
+
+pub fn console_bind(String, String, Bool, Bool) -> String
+
+pub let console_config_target : String
+
+pub fn console_container_env(ConsoleEnvInput) -> Array[(String, String)]
+
+pub fn console_container_labels() -> Array[(String, String)]
+
+pub let console_container_name : String
+
+pub let console_internal_listen : String
+
+pub let console_internal_port : Int32
+
+pub let console_internal_url : String
+
+pub fn console_labels_owned(Map[String, String]) -> Bool
+
+pub let console_managed_by_label : String
+
+pub let console_managed_by_value : String
+
+pub let console_mcp_config_file_var : String
+
+pub let console_mcp_registry_target : String
+
+pub let console_mcp_secrets_dir_var : String
+
+pub let console_mcp_secrets_target : String
+
+pub let console_network_alias : String
+
+pub let console_network_name : String
+
+pub let console_provider_key_target : String
+
+pub let console_role_label : String
+
+pub let console_role_value : String
+
+pub fn console_run_argv(ConsoleRunSpec) -> Array[String]
+
+pub fn console_run_process_env(ConsoleRunSpec) -> Map[String, String]
+
+pub fn console_secret_env_names() -> Array[String]
+
+pub let console_socket_target : String
+
+pub let console_socket_var : String
+
+pub let console_state_target : String
+
+pub let console_ui_target : String
+
+pub async fn container_logs_tail(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String, Array[String]) -> String
+
 pub async fn current_working_dir() -> String
+
+pub let default_console_identity : ConsoleIdentity
+
+pub let default_console_image : String
 
 pub let default_image : String
 
 pub let default_listen : String
 
+pub async fn detect_console_identity(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Result[ConsoleIdentity, String]
+
 pub async fn discover_ui_dist(String, String, String?, String?, String) -> Result[String, String]
 
 pub async fn ensure_config_dir(String) -> Result[Unit, String]
+
+pub async fn ensure_console_network(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String) -> Result[Unit, String]
 
 pub async fn executable_dir(String, String, (String) -> String?, String) -> String
 
 pub async fn find_command_path(String, String, String, (String) -> String?, String) -> String?
 
 pub fn generate_console_token() -> Result[String, String]
+
+pub fn health_body_ok(String) -> Bool
 
 pub fn hex_lowercase_bytes(Bytes) -> String
 
@@ -46,13 +118,15 @@ pub fn is_same_path(String, String, String) -> Bool
 
 pub fn is_separator(Char, String) -> Bool
 
-pub fn launcher_env_value(@launcher.RuntimeProfile) -> String
-
 pub fn lexical_normalize(String, String) -> String
 
 pub async fn load_config_file(String, String) -> Result[ConsoleConfig, String]
 
+pub async fn lookup_console_container(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String) -> Result[@launcher.InspectInfo?, String]
+
 pub let no_browser_var : String
+
+pub fn normalize_socket_path(String, String, String) -> String
 
 pub async fn open_browser(String) -> Unit
 
@@ -66,9 +140,19 @@ pub fn path_has_separator(String, String) -> Bool
 
 pub fn path_within(String, String, String) -> Bool
 
+pub async fn probe_health_curl(Int32) -> Bool
+
 pub fn provider_key_path(String, String) -> String
 
+pub async fn read_socket_gid(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Result[String, String]
+
+pub fn redact_secrets(String, Array[String]) -> String
+
+pub async fn remove_console_container(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String, Bool, Array[String]) -> Result[Unit, String]
+
 pub fn resolve_config_dir_raw((String) -> String?, String?, String) -> Result[String, String]
+
+pub fn resolve_container_socket(@launcher.RuntimeProfile, String?, (String) -> String?, String, Bool, String) -> Result[String, String]
 
 pub fn resolve_home_raw((String) -> String?, String) -> String
 
@@ -76,15 +160,21 @@ pub async fn resolve_path(String, String) -> String
 
 pub async fn resolve_path_for(String, String, String) -> String
 
+pub async fn run_program_default(String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]
+
 pub let runtime_order : Array[String]
 
 pub async fn save_config_file(String, ConsoleConfig) -> Result[Unit, String]
 
 pub fn sep_for(String) -> String
 
-pub fn serve_env_overrides(ConsoleConfig, String, String, String, String) -> Array[(String, String)]
-
 pub fn should_open_browser(Bool, String?) -> Bool
+
+pub let start_health_timeout_ms : Int32
+
+pub let start_poll_interval_ms : Int32
+
+pub fn start_success_lines(Int32, String, Bool) -> Array[String]
 
 pub fn usage_text(HelpTopic) -> String
 
@@ -100,6 +190,7 @@ pub(all) enum CliAction {
   Serve
   Setup(SetupOptions)
   Start(StartOptions)
+  Down(DownOptions)
   Help(HelpTopic)
   Version
   UsageError(HelpTopic, String)
@@ -110,12 +201,73 @@ pub(all) struct ConsoleConfig {
   runtime : @launcher.RuntimeProfile
   command : String
   image : String
+  console_image : String
   ui_dist : String
   listen : String
+  socket : String?
 }
 pub fn ConsoleConfig::from_json(@json.Json, String) -> Result[Self, String]
 pub fn ConsoleConfig::to_json(Self) -> @json.Json
 pub fn ConsoleConfig::to_json_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ConsoleEnvInput {
+  token : String
+  mcp_token : String
+  profile : @launcher.RuntimeProfile
+  session_image : String
+  launcher_user : String
+  selinux : Bool
+  host_home : String
+  mcp_registry_mounted : Bool
+  mcp_secrets_mounted : Bool
+  api_base : String?
+  api_style : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ConsoleIdentity {
+  uid : String
+  gid : String
+  socket_gid : String?
+}
+pub fn ConsoleIdentity::is_root(Self) -> Bool
+pub fn ConsoleIdentity::nonroot_default() -> Self
+pub fn ConsoleIdentity::root() -> Self
+pub fn ConsoleIdentity::uid_gid(Self) -> String
+pub fn ConsoleIdentity::with_socket_gid(Self, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ConsoleRunSpec {
+  command : String
+  name : String
+  image : String
+  network : String
+  network_alias : String
+  port : Int32
+  user : String
+  group_add : String?
+  userns_keep_id : Bool
+  selinux : Bool
+  home : String
+  config_dir : String
+  socket : String
+  mcp_registry_source : String?
+  mcp_secrets_source : String?
+  env : Array[(String, String)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DownOptions {
+  mut config_dir : String?
+}
+pub fn DownOptions::default() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DownOutcome {
+  Absent
+  Removed
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) enum HelpTopic {
@@ -123,6 +275,7 @@ pub(all) enum HelpTopic {
   Serve
   Setup
   Start
+  Down
 }
 
 #derive(Eq, @debug.Debug)
@@ -132,6 +285,13 @@ pub(all) enum KeySource {
   Existing
 }
 pub fn KeySource::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RunningConsole {
+  name : String
+  port : Int32
+  url : String
+}
 
 #derive(Eq, @debug.Debug)
 type RuntimeChoice
@@ -146,6 +306,8 @@ pub(all) struct SelectedKey {
 pub(all) struct SetupOptions {
   mut runtime : @launcher.RuntimeProfile?
   mut image : String
+  mut console_image : String
+  mut socket : String?
   mut ui_dist : String?
   mut listen : String
   mut key_file : String?
@@ -160,6 +322,8 @@ pub(all) struct SetupSummary {
   runtime : @launcher.RuntimeProfile
   version : String
   image : String
+  console_image : String
+  socket : String
   command : String
   ui_dist : String
   home : String
@@ -169,19 +333,15 @@ pub(all) struct SetupSummary {
   key_source : KeySource
   force : Bool
   pulled : Bool
+  console_pulled : Bool
 }
 pub fn SetupSummary::to_text(Self) -> String
-
-#derive(Eq, @debug.Debug)
-pub(all) struct StartAnnouncement {
-  token : String
-  open_browser : Bool
-}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct StartOptions {
   mut config_dir : String?
   mut no_open : Bool
+  mut detach : Bool
 }
 pub fn StartOptions::default() -> Self
 
@@ -191,10 +351,16 @@ pub(all) struct StartPrepared {
   home : String
   config_dir : String
   key_path : String
+  socket : String
+  identity : ConsoleIdentity
+  selinux : Bool
   token : String
+  mcp_token : String
+  run_spec : ConsoleRunSpec
   env : Array[(String, String)]
 }
 
 // Type aliases
+pub type ProgramRunner = async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]
 
 // Traits

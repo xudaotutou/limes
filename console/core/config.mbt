@@ -36,9 +36,16 @@ pub const HOME_VAR : String = "LIMES_HOME"
 pub const UI_DIST_VAR : String = "LIMES_UI_DIST"
 
 ///|
-/// Which launch backend to use: none (read-only, the default), local, k8s, or the local
-/// aliases kiri and docker (see read_launcher).
+/// Which launch backend to use: none (read-only, the default), local, k8s, the Engine-API
+/// socket backend (`socket`, alias `kiri-socket`), or the legacy local aliases
+/// kiri/docker/podman (see read_launcher).
 pub const LAUNCHER_VAR : String = "LIMES_LAUNCHER"
+
+///|
+/// The runtime profile the launcher speaks to: `kiri`, `docker` or `podman`. The socket
+/// backend defaults to kiri; the legacy local backend derives it from the command unless
+/// this variable is set.
+pub const LAUNCHER_PROFILE_VAR : String = "LIMES_LAUNCHER_PROFILE"
 
 ///|
 /// The default Docker Engine API Unix socket inside the console container.
@@ -280,10 +287,10 @@ pub extend AuthSettings with Show::{to_string}
 pub(all) enum LauncherBackend {
   /// No session can be started here; the console is read-mostly (the default).
   NoLauncher
-  /// One container pair per session, started through LIMES_LAUNCHER_CMD (podman).
+  /// One container pair per session, started through LIMES_LAUNCHER_CMD (legacy host CLI).
   Local
   /// One container pair per session, created through the Docker Engine API on a Unix socket.
-  KiriSocket
+  Socket
   /// One Pod per session, created/deleted through LIMES_LAUNCHER_CMD (kubectl).
   K8s
 }
@@ -294,7 +301,7 @@ pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
   match self {
     NoLauncher => "none"
     Local => "local"
-    KiriSocket => "kiri-socket"
+    Socket => "socket"
     K8s => "k8s"
   }
 }
@@ -427,11 +434,11 @@ pub fn PullPolicy::from_name(name : String) -> PullPolicy? {
 /// fields it means to exercise.
 pub(all) struct LauncherSettings {
   mut backend : LauncherBackend
-  /// The local runtime profile (podman / docker / kiri). For a non-local backend it stays
-  /// Podman; K8s ignores it.
+  /// The runtime profile (podman / docker / kiri). The socket backend uses it to choose
+  /// Podman `keep-id`, SELinux defaults and the handle's runtime; K8s ignores it.
   mut profile : RuntimeProfile
-  /// The backend's command: podman for local, kubectl for k8s, or the alias command for
-  /// LIMES_LAUNCHER=kiri|docker unless LIMES_LAUNCHER_CMD overrides it.
+  /// The backend's command: podman for local, kubectl for k8s, or the alias/profile command
+  /// for LIMES_LAUNCHER=kiri|docker|podman unless LIMES_LAUNCHER_CMD overrides it.
   mut command : String
   /// The image a session container/Pod runs.
   mut image : String
@@ -471,7 +478,7 @@ pub(all) struct LauncherSettings {
   mut selinux : SelinuxMode
   /// Local image pull policy (LIMES_LAUNCHER_PULL, auto/IfMissing by default).
   mut pull : PullPolicy
-  /// Docker Engine API Unix socket inside the console container for the Kiri socket backend.
+  /// Docker Engine API Unix socket inside the console container for the socket backend.
   mut socket_path : String?
   /// Host-visible path corresponding to this console's `home`; bind mount sources use it.
   mut host_home : String?
@@ -481,7 +488,7 @@ pub(all) struct LauncherSettings {
   mut mcp_internal_token : String?
   /// Lease the LLM provider from the console instead of injecting a key at launch.
   mut provider_lease : Bool
-  /// Docker network shared by the console and Kiri socket session containers.
+  /// Docker network shared by the console and socket session containers.
   mut network : String?
 }
 
@@ -968,38 +975,63 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     None => ""
   }
   let requested = ascii_lower(trim_whitespace(raw))
+  let requested_profile = match non_empty(get(LAUNCHER_PROFILE_VAR)) {
+    Some(raw_profile) =>
+      match RuntimeProfile::from_name(raw_profile) {
+        Some(profile) => Some(profile)
+        None =>
+          return Err(
+            "\{LAUNCHER_PROFILE_VAR} must be `kiri`, `docker` or `podman`, got \{debug_quote(raw_profile)}.\n\nThe runtime profile selects the launcher's container options: Podman adds `UsernsMode: keep-id` / `--userns=keep-id`, SELinux defaults follow the profile, and the session handle reports it. The socket backend defaults to `kiri`; the legacy local backend derives it from \{LAUNCHER_CMD_VAR} unless set here.",
+          )
+      }
+    None => None
+  }
   let parsed_backend : (LauncherBackend, RuntimeProfile?) = match requested {
     "" | "none" => (NoLauncher, None)
     "local" => (Local, None)
     "k8s" => (K8s, None)
     "kiri" => (Local, Some(Kiri))
     "docker" => (Local, Some(Docker))
-    "kiri-socket" => (KiriSocket, Some(Kiri))
+    "podman" => (Local, Some(Podman))
+    "socket" | "kiri-socket" => (Socket, None)
     other =>
       return Err(
-        "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `kiri` or `docker`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR}.\n`kiri` and `docker` are aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
+        "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `socket`, `kiri-socket`, `kiri`, `docker` or `podman`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR}.\n`socket` (alias `kiri-socket`) is the single-host launcher: it calls the Docker Engine API on \{LAUNCHER_SOCKET_VAR} and creates the session containers itself. It needs \{LAUNCHER_HOST_HOME_VAR} pointing at the host-visible state directory and, unless \{LAUNCHER_PROVIDER_LEASE_VAR}=1, \{PROVIDER_KEY_FILE_VAR}.\n`kiri`, `docker` and `podman` are legacy aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
       )
   }
   let (backend, alias_profile) = parsed_backend
+  let alias_or_explicit = match requested_profile {
+    Some(profile) => Some(profile)
+    None => alias_profile
+  }
   let default_command = match backend {
     K8s => DEFAULT_KUBECTL_CMD
     Local =>
-      match alias_profile {
+      match alias_or_explicit {
         Some(profile) => profile.as_str()
         None => DEFAULT_LAUNCHER_CMD
       }
-    NoLauncher | KiriSocket => DEFAULT_LAUNCHER_CMD
+    Socket =>
+      match alias_or_explicit {
+        Some(profile) => profile.as_str()
+        None => "kiri"
+      }
+    NoLauncher => DEFAULT_LAUNCHER_CMD
   }
   let command = match non_empty(get(LAUNCHER_CMD_VAR)) {
     Some(command) => command
     None => default_command
   }
-  let profile = match alias_profile {
+  let profile = match requested_profile {
     Some(profile) => profile
     None =>
       match backend {
-        Local => profile_from_command(command)
-        KiriSocket => Kiri
+        Local =>
+          match alias_profile {
+            Some(profile) => profile
+            None => profile_from_command(command)
+          }
+        Socket => Kiri
         NoLauncher | K8s => Podman
       }
   }
@@ -1100,11 +1132,16 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
       "\{LAUNCHER_PROVIDER_LEASE_VAR}=1 needs \{LAUNCHER_MCP_INTERNAL_URL_VAR} and \{MCP_INTERNAL_TOKEN_VAR}: the gateway must reach the console to lease a provider",
     )
   }
-  if (backend is Local || backend is KiriSocket) &&
+  if (backend is Local || backend is Socket) &&
     provider_key_file is None &&
     !provider_lease {
     return Err(
-      "\{LAUNCHER_VAR}=local needs \{PROVIDER_KEY_FILE_VAR} or console provider leasing (\{LAUNCHER_PROVIDER_LEASE_VAR}=1 with the console internal URL/token).\n\nThe file can be the console-owned provider key for the session's gateway sidecar. Only the gateway container receives it (or a lease from the console); the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is never printed, logged or written into a session record.",
+      "\{LAUNCHER_VAR}=local or \{LAUNCHER_VAR}=socket needs \{PROVIDER_KEY_FILE_VAR} or console provider leasing (\{LAUNCHER_PROVIDER_LEASE_VAR}=1 with the console internal URL/token).\n\nThe file can be the console-owned provider key for the session's gateway sidecar. Only the gateway container receives it (or a lease from the console); the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is never printed, logged or written into a session record.",
+    )
+  }
+  if backend is Socket && host_home is None {
+    return Err(
+      "\{LAUNCHER_VAR}=socket needs \{LAUNCHER_HOST_HOME_VAR}: the Docker Engine API runs on the host, so bind sources cannot be the container's /state path. Set it to the host-visible directory that this console sees as <home> (for example the directory mounted at /state).",
     )
   }
   if backend is K8s &&

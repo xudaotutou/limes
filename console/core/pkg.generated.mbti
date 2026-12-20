@@ -82,6 +82,8 @@ pub const LAUNCHER_NAMESPACE_VAR : String = "LIMES_LAUNCHER_NAMESPACE"
 
 pub const LAUNCHER_NETWORK_VAR : String = "LIMES_LAUNCHER_NETWORK"
 
+pub const LAUNCHER_PROFILE_VAR : String = "LIMES_LAUNCHER_PROFILE"
+
 pub const LAUNCHER_PROVIDER_LEASE_VAR : String = "LIMES_LAUNCHER_PROVIDER_LEASE"
 
 pub const LAUNCHER_PULL_POLICY_VAR : String = "LIMES_LAUNCHER_PULL_POLICY"
@@ -284,7 +286,7 @@ pub impl Show for InvalidSessionId
 pub(all) enum LauncherBackend {
   NoLauncher
   Local
-  KiriSocket
+  Socket
   K8s
 }
 pub fn LauncherBackend::as_str(Self) -> String

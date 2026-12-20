@@ -100,13 +100,21 @@ operator:
 
 The operator does the following (you do not):
 
-1. **Serve** the artifact with `limes-toolhost` — a host process bound to
-   `127.0.0.1:<port>`, or the `limes-toolhost:dev` image on a private Compose/session network
-   bound to `0.0.0.0:<port>` inside that network and reachable only from the gateway:
+1. **Serve** the artifact with `limes-toolhost` on the private network the console and
+   session gateways share. On the local containerized console that is **`limes-console-net`**:
+   run the `limes-toolhost:dev` image there, bound to `0.0.0.0:19876` inside that network and
+   reachable only from the gateway (never publish the port on a public interface):
 
    ```sh
-   limes-toolhost serve my-tool/dist/tool.manifest.json --listen 127.0.0.1:19876
+   docker run -d --name limes-toolhost --network limes-console-net \
+     -v /srv/tool-artifacts:/artifacts:ro limes-toolhost:dev \
+     serve /artifacts/my-tool/dist/tool.manifest.json --listen 0.0.0.0:19876
+   #   -> register http://limes-toolhost:19876/mcp
    ```
+
+   A host process bound to `127.0.0.1:<port>` works only for the legacy host/Compose shapes
+   where the gateway is on the host network; a gateway container cannot reach it. Kubernetes
+   uses a Service/Pod name instead.
 
 2. **Register** it once with the helper; it validates the manifest and entry digest, writes
    the console registry entry and merges the per-session allowlist, and is safe to re-run:
@@ -114,7 +122,7 @@ The operator does the following (you do not):
    ```sh
    limes-toolhost register my-tool/dist/tool.manifest.json \
      --registry <operator-registry.json> \
-     --url http://<gateway-reachable-toolhost>:19876/mcp \
+     --url http://limes-toolhost:19876/mcp \
      --server word_count \
      --session session-b \
      --visibility session
@@ -135,21 +143,27 @@ The v1 registration reuses the operator MCP registry: one artifact is served by 
 artifacts, but start with one and keep tool names unique. The existing per-session `sessions` map is the tool allowlist. The console remains the
 registry's validator and catalog generator; it never starts or stops the toolhost.
 
-For a local-first console, the operator also sets the MCP environment and a container-reachable
-listen address (the full recipe is in
+For the containerized local console, the operator points `setup`/`start` at the registry
+and secrets (both **outside `LIMES_HOME`**); the host bootstrap mounts them read-only into
+the console container at `/config/mcp-registry.json` and `/config/mcp-secrets`, generates
+the internal service token and sets `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`
+on `limes-console-net` (the full recipe is in
 [docs/local-first.md](../../docs/local-first.md#tools-wasm-tool-artifacts)):
 
 ```sh
 export LIMES_MCP_CONFIG_FILE=<registry-outside-LIMES_HOME>
 export LIMES_MCP_SECRETS_DIR=<empty-or-secrets-dir-outside-LIMES_HOME>
-export LIMES_MCP_INTERNAL_TOKEN=<console-gateway-service-token>
-export LIMES_LAUNCHER_MCP_INTERNAL_URL=http://<container-reachable-console>:18991
+./build/console/limes-console setup --runtime docker --image limes:dev --console-image limes-console:dev
+./build/console/limes-console start --no-open
 ```
 
 The launcher then gives the gateway the console lease and the agent the generated catalog
 (`LIMES_MCP_CATALOG=/state/mcp/catalog.json`) and session token; the toolhost URL registered
-above must be reachable from that gateway. If `limes-mcp list` does not show the tool, check
-that the toolhost is running and the registry URL matches what the gateway can reach.
+above (`http://limes-toolhost:19876/mcp`) must be reachable from that gateway on
+`limes-console-net`. If `limes-mcp list` does not show the tool, check that the toolhost is
+running on the shared network and the registry URL matches what the gateway can reach; a
+changed registry file is picked up on the next MCP-touching request without a console
+restart.
 
 Example registry entry the helper writes (the console validates this same shape; the full
 format is in [docs/mcp.md](../../docs/mcp.md#artifact-metadata-and-get-apitools)):
