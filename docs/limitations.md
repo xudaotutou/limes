@@ -417,10 +417,11 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     `LIMES_LAUNCHER_STATE_PVC`, the console's `/state/workspaces` + `/state/ephemeral` mounts
     and the session Pod's `/work` from `subPath: workspaces/<session>`; without it the default
     `emptyDir` manifest reports `files: false` and uploads or a create with `sources` are refused
-    with 400 (the read-only `none` launcher keeps its 501 for create). The host file facts
-    (`files/<session>/`) stay on the console's own `/state` PVC and are not on the shared
-    claim, so a session Pod does not see them. Multi-node
-    clusters need an RWX storage class; the shipped overlays are single-node hostPath.
+    with 400 (the read-only `none` launcher keeps its 501 for create). `console.db` and the
+    snapshot blobs under `files/<session>/` stay on the console's own `/state` PVC and are not
+    on the shared claim, so a session Pod does not see them. Multi-node
+    clusters need an RWX storage class for the seed/work-copy claim; the shipped overlays are
+    single-node hostPath, and the control-plane DB is single-node Phase 1 (see below).
   - **Previews are narrow.** Inline preview is UTF-8 text/code and raster images only; HTML
     and SVG are shown as source text, and PDFs/Office files are download-only. A preview is
     bounded by `LIMES_MAX_PREVIEW_BYTES` (2 MiB default); workspace downloads are capped at
@@ -428,39 +429,100 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     read at 16 MiB, the tree at 2000 entries
     and depth 8 (skipping `.git`, `target`, `node_modules`, `_build`, `.mooncakes`,
     `__pycache__`, `.jj` and symlinks). There is no rich document or in-browser PDF preview.
-  - **Storage grows with sessions.** Seeds (`workspaces/<session>/sources/`) and the host file
-    facts (`files/<session>/sources.json`, `artifacts.json`, snapshots) live in the state root
-    and are **not pruned by retention** (only `ephemeral/` is; upload staging is swept
-    opportunistically when a new upload begins). `DELETE` removes containers/Pods and keeps the
-    files. `outputs/` is only snapshotted when the artifacts list is read after the session
-    stops, or when a file is pinned — listing/pinning before `DELETE`/retention is how a
-    deliverable is kept. Backups must include `files/`, `workspaces/` and the `sessions/`
-    record (on K8s: the console's own `/state` PVC plus the shared session-records claim);
-    automated pruning of sources/artifacts is future work.
+  - **Storage grows with sessions.** Seeds (`workspaces/<session>/sources/`), the snapshot
+    blobs (`files/<session>/artifacts/`), the `sources`/`artifacts` rows and the
+    `launches`/`console_audit` rows in `console.db` live in the state root and are **not pruned
+    by retention** (only `ephemeral/` is; upload staging is swept opportunistically when a new
+    upload begins). `DELETE` removes containers/Pods and keeps the files and DB rows.
+    `outputs/` is only snapshotted when the artifacts list is read after the session stops, or
+    when a file is pinned — listing/pinning before `DELETE`/retention is how a deliverable is
+    kept. Backups must include `console.db` (SQLite `.backup`/`VACUUM INTO`, or stop and copy
+    DB + `-wal`/`-shm` together), `files/`, `workspaces/` and the `sessions/` record (on K8s:
+    the console's own `/state` PVC plus the shared session-records claim); automated pruning
+    of sources/artifacts or old launches/audit rows is future work.
   - **Uploads go through the console.** No multipart parser and no archive extraction: each
     file is one `POST /api/uploads` + one streamed `PUT` with per-file/per-session/count/TTL
     limits. P0 accepts only `kind: "upload"` sources; a `git` source is refused with 400 naming
     P1. Git sources and projects are P1 (console-side `git` clone with a console-side token,
     worktrees/projects, PR/push export); connectors are P3.
   - **Single-operator visibility and untrusted input.** Anyone holding the console token can
-    read every source and artifact under the home; there are no per-file ACLs or share links.
-    Uploaded files are untrusted input to the model (prompt injection, malicious scripts) —
-    the same risk class as a model-run command, in a throwaway copy with no provider key.
-  - **File facts are host-owned; session records remain model-writable as before.** Since
-    P0.1, `sources.json`, `artifacts.json` and artifact snapshots live under
-    `<home>/files/<session>/`, outside the agent-writable session directory. On the local
-    socket path the agent's `/state` bind is read-only, so it can read `files/` but not modify
-    it; on Kubernetes `files/` is on the console's own `/state` PVC, not on the shared claim
-    the Pod mounts, so the Pod does not see it. The console re-validates every stored path
-    (under `sources/` or `artifacts/<id>/`; normalized, no symlinks). What remains: the
-    session record under `<home>/sessions/<id>/` (including `meta.json`, `exec.jsonl` and the
-    transcript) is still writable by the agent as it always was, so those files remain the
-    host's word rather than tamper-proof evidence — the existing caveat, not a new one.
+    read every launch/audit row in `console.db` and every source and artifact under the home;
+    there are no per-file ACLs or share links. Uploaded files are untrusted input to the model
+    (prompt injection, malicious scripts) — the same risk class as a model-run command, in a
+    throwaway copy with no provider key.
+  - **Host file facts are host-owned; session records remain model-writable as before.** Since
+    ADR 0032 Phase 1, the metadata lives in `console.db` (`file_sessions`, `sources`,
+    `artifacts`) and the snapshot bytes under `<home>/files/<session>/artifacts/`; both are
+    outside the agent-writable session directory. On the local socket path the agent's `/state`
+    bind is read-only, so it can read them but not modify them; on Kubernetes both stay on the
+    console's own `/state` PVC, not on the shared claim the Pod mounts, so the Pod does not see
+    them. The DB is `0600` and the console re-validates every stored path (under `sources/` or
+    `artifacts/<id>/`; normalized, no symlinks). What remains: the session record under
+    `<home>/sessions/<id>/` (including `meta.json`, `exec.jsonl` and the transcript) is still
+    writable by the agent as it always was, so those files remain the host's word rather than
+    tamper-proof evidence — the existing caveat, not a new one.
   - **Evidence.** The file store, routes, upload streaming, previews, traversal, limits,
     host-owned `files/<session>/` layout, explicit shell consent and K8s manifest shapes are
     covered offline by the console package tests and the UI wire/unit tests; the container
     smoke has a files phase (CI Docker); no live Docker/Podman/Kubernetes file run is recorded
     from this tree yet. A future record_artifact (P1) and `/human/files` are not built.
+
+- **The control-plane store is Phase 1 of ADR 0032 — one SQLite WAL database (`console.db`),
+  with these limits.** Since 2026-12-21
+  ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) launches, `request_id` idempotency,
+  quota/retention inputs, console audit and file-facts metadata live in
+  `<home>/console.db` (tables `launches`, `console_audit`, `file_sessions`, `sources`,
+  `artifacts`, `meta`); the old JSON/JSONL files are imported once and renamed `.imported`.
+  What is deliberately out of scope or unproven:
+  - **Phase 1 only.** Per-session `session.db` and gateway `usage.db` are **not** built:
+    `sessions/<id>/` records and `audit/usage.jsonl` stay files. Postgres and multi-node/HA are
+    **not** built (Phase 3); K8s stays local-first and single-node, and the console is one
+    replica (WAL is single-writer; two consoles must not share one DB).
+  - **WAL needs a local POSIX filesystem.** The state root cannot be NFS/SMB or a Kubernetes
+    RWX claim, and `console.db` is on the console's own `limes-console-state` PVC in K8s (not
+    on the shared session-records claim). WAL is verified on open; refusal is a clear startup
+    error, not a silent fallback journal mode.
+  - **Windows/Kiri state root.** It must be a WSL ext4/Kiri volume, not a Windows DrvFs bind
+    mount; DrvFs/WAL is unsupported in Phase 1 and untested. A WAL refusal leaves the console
+    down until the operator moves `--state-dir`/`LIMES_HOME`.
+  - **Legacy import is one-time and forward-only.** `launches.jsonl`, `console-audit.jsonl`
+    and `files/<session>/{sources,artifacts}.json` are imported on first open, malformed/torn
+    entries are skipped, and consumed files are best-effort renamed `.imported` (rename failure
+    is a warning). The `legacy_imported` flag stops re-import; `.imported` files are inert
+    clutter that may be archived/deleted. A failed import returns the error and stays
+    unmarked. There is no automatic down-migration: rollback means restoring a pre-migration
+    backup (or removing the DB and renaming `.imported` files back) with the old binary; an old
+    binary cannot read DB-only state.
+  - **Backups are the operator's job, and the DB is not encrypted.** Use SQLite `.backup` /
+    `VACUUM INTO`, or stop the console and copy `console.db` with `-wal`/`-shm` together;
+    copying only `console.db` while it runs can lose committed transactions. Deleting the K8s
+    namespace/kustomization deletes the console's `limes-console-state` PVC (and with it the DB
+    and `files/` snapshots), while the hostPath session-records directories survive on the
+    node. Backups of `console.db` are as sensitive as the session records and audit ledger
+    (launch history, operator label, audit rows, file facts); the token holder can read every
+    row and there are no per-user ACLs.
+  - **No automated DB pruning or admin UI.** `launches` and `console_audit` grow with use and
+    are append-only (no `UPDATE`/`DELETE` through the DB; triggers reject them). `DELETE` keeps
+    the DB rows and snapshot files; retention still prunes only `ephemeral/`; launch/audit/
+    file-fact pruning is future work. A first-party `limes-console db` inspect/backup command
+    does not exist; use `sqlite3` and the documented copy procedure.
+  - **MCP, config, keys and tool artifacts stay files.** The MCP registry (operator-edited
+    input) and its derived catalog (agent-read, rewritten on hot reload), `config.json`,
+    `provider.key`, MCP secrets and tool artifacts are deliberately not DB rows in Phase 1; no
+    provider key or MCP secret enters `console.db`.
+  - **A vendored native library and a sixth package.** `console/db` carries a pinned SQLite
+    3.55.0 amalgamation (single native-stub TU, static link) and is allow-listed for the
+    `.imported` renames; the console package count is six and the tracked interface count
+    eighteen. The static console binary grows by the linked SQLite code; `just
+    moon-console-musl` and the console images must keep building. The schema is versioned
+    (`user_version = 1`); future migrations are forward-only.
+  - **Evidence.** `console/db` tests (schema/triggers, WAL check, launch/audit/file-facts
+    APIs, legacy import once/torn/malformed/`.imported`), caller/server tests, re-recorded
+    DB-backed store representation (43 cases), the container smoke's `console.db` assertions and the static
+    musl link are the Phase 1 evidence; a live Docker/Podman/K8s DB run is still CI-only/not
+    recorded from this tree, and Windows/Kiri WAL on a WSL ext4/Kiri volume is unverified live.
+    Error messages that name `console.db` and the move from JSONL entries to `console.db` rows
+    changed the golden transcripts for those cases; the case count stays 43.
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a
   runtime with root-level authority on the host, so a Kiri "container" is not a strong
   security boundary: agents launched through Kiri are treated as downweighted, not trusted.
@@ -508,12 +570,14 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   its intent can be expressed — package tests, the shell integration suites, the UI wire test
   and the session-reader corpus — and a missing golden case for an endpoint is not a hole.
   The Rust console is no longer in the tree; the harness compares the MoonBit
-  binary with the committed golden store in `console/tests/golden/` — 35 transcripts captured
-  from the oracle before it was removed and eight recorded from the candidate
-  (`startup/startup_fail_closed` after the single-operator change, the three `local_create*`
-  launcher cases after the local-audit/Kiri `--user` change, the two `tools_*` cases for the
-  artifact-metadata endpoint, `launcher/local_create_idempotent` for the control-plane
-  `request_id`, and `write/messages_idempotent` for the human-channel `request_id`) (`just moon-console-golden` /
+  binary with the committed golden store in `console/tests/golden/` — 18 transcripts captured
+  from the oracle before it was removed and 25 recorded from the candidate (the eight earlier
+  candidate cases — `startup/startup_fail_closed` after the single-operator change, the three
+  `local_create*` launcher cases after the local-audit/Kiri `--user` change, the two `tools_*`
+  cases for the artifact-metadata endpoint, `launcher/local_create_idempotent` for the
+  control-plane `request_id`, and `write/messages_idempotent` for the human-channel
+  `request_id` — plus the 17 re-recorded on 2026-12-21 for the DB-backed store and
+  `console.db` error text) (`just moon-console-golden` /
   `console/tests/run.sh --golden`). A candidate-recorded golden is a contract snapshot, not
   parity evidence: the manifest records `recordedFrom` per case, recording is explicit
   (`--record-golden --case/--group`) and its diff is reviewed
@@ -662,7 +726,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   unhealthy-but-running console is not restarted, and `start`/`up` probes health at start only.
   Session containers are one-shot and never auto-restarted.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is
-  recorded in `launches.jsonl` and can be stopped from the UI; there is no restart and no health
+  recorded in `console.db` (`launches`) and can be stopped from the UI; there is no restart and no health
   reconciliation. Session count and spend have per-operator start-time guardrails
   (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`), not Kubernetes
   ResourceQuotas or a running-session supervisor. Kubernetes session Pods run the image

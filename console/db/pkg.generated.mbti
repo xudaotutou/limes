@@ -1,0 +1,77 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "limes/console/db"
+
+// Values
+pub fn append_audit(String, Int64, String, String, String, Bool) -> Result[Unit, String]
+
+pub fn append_launch(String, String) -> Result[Unit, String]
+
+pub let control_db_file : String
+
+pub fn control_db_path(String) -> String
+
+pub fn current_launch_json(String, String) -> Result[String?, String]
+
+pub fn current_launches_json(String) -> Result[Array[String], String]
+
+pub fn find_launch_json_by_request_id(String, String) -> Result[String?, String]
+
+pub fn open_control_db(String) -> Result[ControlDb, String]
+
+// Errors
+
+// Types and methods
+pub(all) struct ArtifactRow {
+  id : String
+  session : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  from : String
+  created_at : Int64
+}
+
+pub(all) struct AuditRow {
+  seq : Int64
+  ts : Int64
+  user : String
+  action : String
+  session : String
+  ok : Bool
+}
+
+pub(all) struct ControlDb {
+  // private fields
+}
+pub fn ControlDb::append_audit(Self, Int64, String, String, String, Bool) -> Result[Unit, String]
+pub fn ControlDb::append_launch(Self, String) -> Result[Unit, String]
+pub fn ControlDb::close(Self) -> Unit
+pub fn ControlDb::current_launch_json(Self, String) -> Result[String?, String]
+pub fn ControlDb::current_launches_json(Self) -> Result[Array[String], String]
+pub fn ControlDb::delete_sources(Self, String) -> Result[Unit, String]
+pub fn ControlDb::file_facts_mode(Self, String) -> Result[String?, String]
+pub fn ControlDb::find_launch_json_by_request_id(Self, String) -> Result[String?, String]
+pub fn ControlDb::get_artifact(Self, String, String) -> Result[ArtifactRow?, String]
+pub fn ControlDb::launch_log_json(Self) -> Result[Array[String], String]
+pub fn ControlDb::list_artifacts(Self, String) -> Result[Array[ArtifactRow], String]
+pub fn ControlDb::list_audit(Self) -> Result[Array[AuditRow], String]
+pub fn ControlDb::list_sources(Self, String) -> Result[Array[SourceRow], String]
+pub fn ControlDb::save_artifacts(Self, String, Array[ArtifactRow]) -> Result[Unit, String]
+pub fn ControlDb::save_sources(Self, String, String, Array[SourceRow]) -> Result[Unit, String]
+
+pub(all) struct SourceRow {
+  id : String
+  session : String
+  kind : String
+  title : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  original_name : String
+  created_at : Int64
+}
+
+// Type aliases
+
+// Traits

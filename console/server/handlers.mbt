@@ -807,7 +807,7 @@ async fn handle_create(
         true,
       )
       if requests.length() > 0 {
-        // The seed and sources.json are in place and the session started: the staging
+        // The seed and the DB source rows are in place and the session started: the staging
         // copies are no longer needed. A cleanup failure is only a warning (the TTL sweep
         // removes them later); it does not undo a started session.
         let upload_ids : Array[String] = []
@@ -898,7 +898,7 @@ async fn handle_delete(
           "session " +
           rust_quote(id) +
           " was not started by this console, so it cannot be stopped here: only sessions with a launch record in " +
-          @core.join_path(state.config.home, @launcher.launches_file) +
+          @db.control_db_path(state.config.home) +
           " are ours to remove",
         ),
       )
@@ -933,7 +933,7 @@ async fn handle_delete(
         "limes-console: warning: session " +
         rust_quote(id) +
         " was stopped but its stop marker could not be recorded in " +
-        @core.join_path(state.config.home, @launcher.launches_file) +
+        @db.control_db_path(state.config.home) +
         ": " +
         error,
       )
@@ -1313,7 +1313,7 @@ async fn handle_stop(
             "session " +
             rust_quote(id) +
             " has no launch record in " +
-            @core.join_path(state.config.home, @launcher.launches_file) +
+            @db.control_db_path(state.config.home) +
             ", so the socket launcher does not know its agent container; soft stop only works for sessions this console started. Use DELETE /api/sessions/" +
             id +
             " to stop the session itself.",

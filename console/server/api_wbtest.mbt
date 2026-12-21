@@ -618,10 +618,11 @@ async test "one token sees every session and launch-only record; owner is attrib
     "{\"session\":\"cli-session\",\"task\":\"cli task\",\"turns\":1,\"cost_usd\":0.0,\"status\":\"done\",\"started\":\"epoch:100\"}",
   )
   write_session(home, "alice-session")
-  write_at(
-    @core.join_path(home, "launches.jsonl"),
-    "{\"ts\":100,\"session\":\"alice-session\",\"backend\":\"local\",\"task\":\"alice's build\",\"containers\":[\"limes-alice-session\",\"limes-alice-session-gateway\"],\"owner\":\"alice\"}\n" +
-    "{\"ts\":300,\"session\":\"bob-launch\",\"backend\":\"local\",\"task\":\"bob's pod\",\"containers\":[\"limes-bob-launch\"],\"owner\":\"bob\"}\n",
+  files_append_launch(
+    home, "{\"ts\":100,\"session\":\"alice-session\",\"backend\":\"local\",\"task\":\"alice's build\",\"containers\":[\"limes-alice-session\",\"limes-alice-session-gateway\"],\"owner\":\"alice\"}",
+  )
+  files_append_launch(
+    home, "{\"ts\":300,\"session\":\"bob-launch\",\"backend\":\"local\",\"task\":\"bob's pod\",\"containers\":[\"limes-bob-launch\"],\"owner\":\"bob\"}",
   )
   let config = config_token(home)
   with_configured_app(config, @launcher.Launcher::Noop, port => {
@@ -872,18 +873,15 @@ async test "create, quota, message and delete work through a local launcher" {
       ).length(),
       2,
     )
-    let launches = read_text_or_empty(@core.join_path(home, "launches.jsonl"))
+    let launches = files_launch_rows(home).join("\n")
     assert_true(launches.contains("\"session\":\"alpha\""))
     assert_true(launches.contains("\"stopped_at\":"))
     assert_true(launches.contains("\"owner\":\"operator\""))
   })
-  // Existing ids are conflicts without an existence oracle: a launch record (whatever its
+  // Existing ids are conflicts without an existence oracle: a launch row (whatever its
   // owner), a session directory with meta.json, and an owner file each answer 409.
-  let launches_path = @core.join_path(home, "launches.jsonl")
-  write_at(
-    launches_path,
-    read_text_or_empty(launches_path) +
-    "{\"ts\":300,\"session\":\"alice-existing\",\"backend\":\"local\",\"task\":\"alice's build\",\"containers\":[\"limes-alice-existing\"],\"owner\":\"alice\"}\n",
+  files_append_launch(
+    home, "{\"ts\":300,\"session\":\"alice-existing\",\"backend\":\"local\",\"task\":\"alice's build\",\"containers\":[\"limes-alice-existing\"],\"owner\":\"alice\"}",
   )
   write_session(home, "cli-meta")
   write_at(home + "/sessions/owned-by-alice/owner", "alice\n")
@@ -982,11 +980,25 @@ async test "create, quota, message and delete work through a local launcher" {
     )
     assert_eq(beta.status, 201, msg=beta.body)
   })
-  // Every control action was appended to the console's own audit file.
-  let audit = read_text_or_empty(@core.join_path(home, "console-audit.jsonl"))
-  assert_true(audit.contains("\"action\":\"launch\""))
-  assert_true(audit.contains("\"action\":\"message\""))
-  assert_true(audit.contains("\"action\":\"stop\""))
+  // Every control action was appended to the console_audit table.
+  let audit = files_audit_rows(home)
+  let mut saw_launch_action = false
+  let mut saw_message_action = false
+  let mut saw_stop_action = false
+  for row in audit {
+    if row.action == "launch" {
+      saw_launch_action = true
+    }
+    if row.action == "message" {
+      saw_message_action = true
+    }
+    if row.action == "stop" {
+      saw_stop_action = true
+    }
+  }
+  assert_true(saw_launch_action)
+  assert_true(saw_message_action)
+  assert_true(saw_stop_action)
   @fs.remove(home, recursive=true, allow_missing=true)
 }
 
@@ -1033,12 +1045,15 @@ async test "k8s messages follow the shared human claim rules" {
     session +
     "\"],\"owner\":\"operator\"" +
     extra +
-    "}\n"
+    "}"
   }
-  write_at(
-    @core.join_path(home, "launches.jsonl"),
-    record("claimed-pod", ",\"human_claim\":\"limes-human\"") +
-    record("no-claim-pod", "") +
+  files_append_launch(
+    home,
+    record("claimed-pod", ",\"human_claim\":\"limes-human\""),
+  )
+  files_append_launch(home, record("no-claim-pod", ""))
+  files_append_launch(
+    home,
     record("stopped-pod", ",\"human_claim\":\"limes-human\",\"stopped_at\":200"),
   )
   let config_with_claim = config_k8s(
@@ -1216,9 +1231,9 @@ async test "spend quota refuses with 403 and failed starts are audited" {
     assert_true(error.contains("$2.50"))
     assert_true(error.contains("limit of $1.00"))
     assert_true(error.contains("LIMES_MAX_SPEND_USD_PER_OWNER"))
-    // Nothing started and no launch record was written.
-    let launches_path = @core.join_path(home, "launches.jsonl")
-    assert_eq(read_text_or_empty(launches_path), "")
+    // Nothing started and no launch row was written.
+    assert_eq(files_launch_rows(home).length(), 0)
+    assert_true(!@fs.exists(@core.join_path(home, "launches.jsonl")))
     // A failed start with an explicit id is audited as not ok; one without an id is not.
     let explicit = request_ok(
       port,
@@ -1263,12 +1278,19 @@ async test "spend quota refuses with 403 and failed starts are audited" {
       ),
     )
   })
-  let audit = read_text_or_empty(@core.join_path(home, "console-audit.jsonl"))
-  assert_true(audit.contains("\"action\":\"launch\""), msg="audit: " + audit)
-  assert_true(audit.contains("\"session\":\"delta\""), msg="audit: " + audit)
-  assert_true(audit.contains("\"ok\":false"), msg="audit: " + audit)
-  let launches_path = @core.join_path(home, "launches.jsonl")
-  assert_eq(read_text_or_empty(launches_path), "")
+  let audit = files_audit_rows(home)
+  let mut saw_delta_failure = false
+  for row in audit {
+    if row.action == "launch" && row.session == "delta" && !row.ok {
+      saw_delta_failure = true
+    }
+  }
+  assert_true(
+    saw_delta_failure,
+    msg="audit rows: " + audit.length().to_string(),
+  )
+  assert_eq(files_launch_rows(home).length(), 0)
+  assert_true(!@fs.exists(@core.join_path(home, "launches.jsonl")))
   @fs.remove(home, recursive=true, allow_missing=true)
 }
 
@@ -1577,11 +1599,14 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
   let home = new_home("limes-console-socket-stop")
   let key_file = home + "/provider.key"
   @fs.write_text(key_file, "test-key\n")
-  write_at(
-    @core.join_path(home, "launches.jsonl"),
-    "{\"ts\":100,\"session\":\"socket-stop\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-stop\",\"limes-socket-stop-gateway\"],\"owner\":\"operator\"}\n" +
-    "{\"ts\":101,\"session\":\"socket-gone\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-gone\",\"limes-socket-gone-gateway\"],\"owner\":\"operator\"}\n" +
-    "{\"ts\":102,\"session\":\"socket-fallback\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[],\"owner\":\"operator\"}\n",
+  files_append_launch(
+    home, "{\"ts\":100,\"session\":\"socket-stop\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-stop\",\"limes-socket-stop-gateway\"],\"owner\":\"operator\"}",
+  )
+  files_append_launch(
+    home, "{\"ts\":101,\"session\":\"socket-gone\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[\"limes-socket-gone\",\"limes-socket-gone-gateway\"],\"owner\":\"operator\"}",
+  )
+  files_append_launch(
+    home, "{\"ts\":102,\"session\":\"socket-fallback\",\"backend\":\"local\",\"task\":\"socket task\",\"containers\":[],\"owner\":\"operator\"}",
   )
   let config = config_socket(home, key_file, "docker")
   let settings = launcher_settings_from(config)
@@ -1655,6 +1680,7 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
     assert_eq(orphan.status, 409, msg=orphan.body)
     let orphan_error = field_string(as_object(parse_json(orphan.body)), "error")
     assert_true(orphan_error.contains("no launch record"))
+    assert_true(orphan_error.contains("console.db"))
     assert_true(orphan_error.contains("DELETE /api/sessions/socket-orphan"))
     assert_eq(requests.length(), 2)
     // A record without `containers` falls back to the deterministic session names:
@@ -1675,10 +1701,8 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
       "POST /containers/limes-socket-fallback/kill?signal=SIGUSR1",
     )
   })
-  let audit = read_text_or_empty(@core.join_path(home, "console-audit.jsonl"))
-  assert_true(audit.contains("\"action\":\"stop\""))
-  assert_true(audit.contains("\"session\":\"socket-stop\",\"ok\":true"))
-  assert_true(audit.contains("\"session\":\"socket-gone\",\"ok\":false"))
-  assert_true(audit.contains("\"session\":\"socket-fallback\",\"ok\":true"))
+  assert_true(files_audited(home, "stop", "socket-stop", true))
+  assert_true(files_audited(home, "stop", "socket-gone", false))
+  assert_true(files_audited(home, "stop", "socket-fallback", true))
   @fs.remove(home, recursive=true, allow_missing=true)
 }

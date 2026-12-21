@@ -100,7 +100,7 @@
       "file": "read/sessions_launch_only_list.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/static_ui_built",
@@ -145,7 +145,7 @@
       "file": "write/messages_write.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "write/messages_idempotent",
@@ -163,7 +163,7 @@
       "file": "write/messages_limits.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "write/stop_soft",
@@ -172,7 +172,7 @@
       "file": "write/stop_soft.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "retention/retention_disabled",
@@ -253,7 +253,7 @@
       "file": "launcher/local_create_validation.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "launcher/local_create_conflicts",
@@ -262,7 +262,7 @@
       "file": "launcher/local_create_conflicts.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "launcher/local_create_idempotent",
@@ -280,7 +280,7 @@
       "file": "launcher/local_start_failures.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "launcher/local_delete",
@@ -289,7 +289,7 @@
       "file": "launcher/local_delete.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "launcher/local_status_view",
@@ -298,7 +298,7 @@
       "file": "launcher/local_status_view.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_create_and_manage",
@@ -307,7 +307,7 @@
       "file": "k8s/k8s_create_and_manage.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_human_claim_rules",
@@ -316,7 +316,7 @@
       "file": "k8s/k8s_human_claim_rules.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_no_human_inline",
@@ -325,7 +325,7 @@
       "file": "k8s/k8s_no_human_inline.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_key_secret",
@@ -334,7 +334,7 @@
       "file": "k8s/k8s_key_secret.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_human_subpath_failure",
@@ -343,7 +343,7 @@
       "file": "k8s/k8s_human_subpath_failure.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_create_failure",
@@ -352,7 +352,7 @@
       "file": "k8s/k8s_create_failure.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_key_file_missing",
@@ -361,7 +361,7 @@
       "file": "k8s/k8s_key_file_missing.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "k8s/k8s_diagnostics",
@@ -370,7 +370,7 @@
       "file": "k8s/k8s_diagnostics.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "startup/startup_fail_closed",

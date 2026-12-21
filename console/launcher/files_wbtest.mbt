@@ -115,7 +115,7 @@ fn fh_ticket_for(session : String) -> LaunchRecord {
 }
 
 ///|
-async fn fh_launch(home : String, session : String, stopped : Bool) -> Unit {
+fn fh_launch(home : String, session : String, stopped : Bool) -> Unit raise {
   let record = fh_ticket_for(session)
   let record = if stopped {
     LaunchRecord::{
@@ -894,7 +894,7 @@ async test "files: validate_sources count, total, duplicate, pending, expired" {
 }
 
 ///|
-async test "files: materialize sources, sources.json, reads, duplicates and rollback" {
+async test "files: materialize sources into the DB, reads, duplicates and rollback" {
   let home = fh_home("files-materialize")
   let limits = FileLimits::default()
   let note = fh_stage(home, "docs/note.txt", b"note", limits)
@@ -929,38 +929,32 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     fh_read_text_file(join_path(seed_dir(home, "s-1"), "sources/top.txt")),
     "top",
   )
-  let meta_path = sources_meta_path(home, "s-1")
+  // Host facts are rows in console.db; the legacy JSON files are not written.
+  @debug.assert_eq(db_facts_mode(home, "s-1"), Some("files"))
+  let rows = db_source_rows(home, "s-1")
+  @debug.assert_eq(rows.length(), 2)
+  @debug.assert_eq(rows[0].id, sources[0].id)
+  @debug.assert_eq(rows[0].session, "s-1")
+  @debug.assert_eq(rows[0].kind, "upload")
+  @debug.assert_eq(rows[0].title, "note.txt")
+  @debug.assert_eq(rows[0].path, "sources/docs/note.txt")
+  @debug.assert_eq(rows[0].bytes, 4L)
+  @debug.assert_eq(rows[0].sha256, sha256_hex(b"note"))
+  @debug.assert_eq(rows[0].original_name, "docs/note.txt")
+  @debug.assert_eq(rows[1].id, sources[1].id)
+  @debug.assert_eq(rows[1].path, "sources/top.txt")
   check(
-    meta_path == join_path(files_session_dir_path(home, "s-1"), "sources.json"),
-    "sources.json lives under files/<session>/",
+    !fh_exists(join_path(files_session_dir_path(home, "s-1"), "sources.json")),
+    "no legacy sources.json written under files/<session>/",
   )
-  check(fh_exists(meta_path), "sources.json written")
   check(
     !fh_exists(join_path(session_dir_path(home, "s-1"), "sources.json")),
-    "sources.json is not under the session record directory",
+    "sources metadata is not under the session record directory",
   )
   check(
     !fh_exists(session_dir_path(home, "s-1")),
     "materialize does not create the session record directory",
   )
-  let doc = parse_json(fh_read_text_file(meta_path))
-  @debug.assert_eq(json_path_int32(doc, ["version"]), Some(1))
-  @debug.assert_eq(json_path_string(doc, ["session"]), Some("s-1"))
-  @debug.assert_eq(json_path_string(doc, ["mode"]), Some("files"))
-  let entries = match json_path(doc, ["sources"]) {
-    Some(Array(items)) => items
-    _ => fail("sources.json has no sources array")
-  }
-  @debug.assert_eq(entries.length(), 2)
-  @debug.assert_eq(
-    json_path_string(entries[0], ["path"]),
-    Some("sources/docs/note.txt"),
-  )
-  @debug.assert_eq(
-    json_path_string(entries[0], ["sha256"]),
-    Some(sha256_hex(b"note")),
-  )
-  @debug.assert_eq(json_path_string(entries[0], ["id"]), Some(sources[0].id))
 
   let read_back = match session_sources(home, "s-1") {
     Ok(value) => value
@@ -1034,6 +1028,8 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(files_session_dir_path(home, "s-dup")),
     "failed materialize leaves no files directory",
   )
+  @debug.assert_eq(db_facts_mode(home, "s-dup"), None)
+  @debug.assert_eq(db_source_rows(home, "s-dup").length(), 0)
 
   // A staged blob changed after finish is refused before the seed is touched.
   let tampered = fh_stage(home, "tampered.txt", b"original", limits)
@@ -1060,6 +1056,7 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(files_session_dir_path(home, "s-tampered")),
     "tampered blob leaves no files directory",
   )
+  @debug.assert_eq(db_facts_mode(home, "s-tampered"), None)
 
   // Empty source set writes mode "empty" and creates no workspace.
   let empty_sources = match materialize_sources(home, "s-empty", [], limits) {
@@ -1067,11 +1064,14 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     Err(error) => fail("empty materialize failed: " + error)
   }
   @debug.assert_eq(empty_sources.length(), 0)
-  let empty_meta = join_path(
-    files_session_dir_path(home, "s-empty"),
-    "sources.json",
+  @debug.assert_eq(db_facts_mode(home, "s-empty"), Some("empty"))
+  @debug.assert_eq(db_source_rows(home, "s-empty").length(), 0)
+  check(
+    !fh_exists(
+      join_path(files_session_dir_path(home, "s-empty"), "sources.json"),
+    ),
+    "empty mode writes no legacy sources.json",
   )
-  check(fh_exists(empty_meta), "empty mode writes files/<session>/sources.json")
   check(
     !fh_exists(join_path(session_dir_path(home, "s-empty"), "sources.json")),
     "empty mode writes nothing under sessions/<session>/",
@@ -1080,14 +1080,12 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(session_dir_path(home, "s-empty")),
     "empty mode does not create the session record directory",
   )
-  let empty_doc = parse_json(fh_read_text_file(empty_meta))
-  @debug.assert_eq(json_path_string(empty_doc, ["mode"]), Some("empty"))
   check(
     !fh_exists(seed_dir(home, "s-empty")),
     "empty mode creates no workspace",
   )
 
-  // Cleanup removes staging only; the seed and sources.json stay.
+  // Cleanup removes staging only; the seed and DB rows stay.
   match
     cleanup_uploads(home, [
       note.upload_id,
@@ -1099,9 +1097,10 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
   }
   check(!fh_exists(upload_dir(home, note.upload_id)), "staging removed")
   check(fh_exists(seed_note), "seed kept after cleanup")
-  check(fh_exists(meta_path), "sources.json kept after cleanup")
+  @debug.assert_eq(db_facts_mode(home, "s-1"), Some("files"))
+  @debug.assert_eq(db_source_rows(home, "s-1").length(), 2)
 
-  // Rollback for a workspace this create made: removes sources.json and the seed dir.
+  // Rollback for a workspace this create made: removes the DB rows and the seed dir.
   let r1 = fh_stage(home, "rollback1.txt", b"r1", limits)
   let r1_sources = match
     materialize_sources(
@@ -1120,9 +1119,13 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     Err(error) => fail("rollback failed: " + error)
   }
   check(!fh_exists(seed_dir(home, "s-rollback")), "created workspace removed")
+  @debug.assert_eq(db_facts_mode(home, "s-rollback"), None)
+  @debug.assert_eq(db_source_rows(home, "s-rollback").length(), 0)
   check(
-    !fh_exists(sources_meta_path(home, "s-rollback")),
-    "files/<session>/sources.json removed",
+    !fh_exists(
+      join_path(files_session_dir_path(home, "s-rollback"), "sources.json"),
+    ),
+    "no legacy files/<session>/sources.json",
   )
   check(
     !fh_exists(files_session_dir_path(home, "s-rollback")),
@@ -1149,11 +1152,13 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     Err(error) => fail("retry materialize after rollback failed: " + error)
   }
   @debug.assert_eq(retried.length(), 1)
+  @debug.assert_eq(db_facts_mode(home, "s-rollback"), Some("files"))
+  @debug.assert_eq(db_source_rows(home, "s-rollback").length(), 1)
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, "s-rollback"), "sources.json"),
     ),
-    "retry writes files/<session>/sources.json",
+    "retry writes no legacy sources.json",
   )
   check(
     fh_exists(join_path(seed_dir(home, "s-rollback"), "sources/rollback1.txt")),
@@ -1187,9 +1192,13 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(join_path(seed_dir(home, "s-rollback2"), "sources")),
     "materialized sources removed",
   )
+  @debug.assert_eq(db_facts_mode(home, "s-rollback2"), None)
+  @debug.assert_eq(db_source_rows(home, "s-rollback2").length(), 0)
   check(
-    !fh_exists(sources_meta_path(home, "s-rollback2")),
-    "files/<session>/sources.json removed for existing workspace",
+    !fh_exists(
+      join_path(files_session_dir_path(home, "s-rollback2"), "sources.json"),
+    ),
+    "no legacy files/<session>/sources.json for existing workspace",
   )
   check(
     !fh_exists(files_session_dir_path(home, "s-rollback2")),
@@ -1198,6 +1207,176 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
   check(
     !fh_exists(session_dir_path(home, "s-rollback2")),
     "rollback leaves no session record directory",
+  )
+  cleanup(join_path(home, ".."))
+}
+
+///|
+async test "files: legacy JSON facts are imported once and drive the readers" {
+  let home = fh_home("files-legacy")
+  let session = "s-legacy"
+  let source_id = "src_" + "1".repeat(24)
+  let artifact_id = "art_" + "2".repeat(24)
+  let limits = FileLimits::default()
+  fh_mkdir(session_dir_path(home, session))
+  fh_write_text_file(
+    join_path(seed_dir(home, session), "sources/notes.txt"),
+    "legacy note",
+  )
+  fh_write_text_file(
+    join_path(
+      join_path(artifacts_root(home, session), artifact_id),
+      "outputs/report.md",
+    ),
+    "# legacy report\n",
+  )
+  fh_write_text_file(
+    join_path(files_session_dir_path(home, session), "sources.json"),
+    "{\"version\":1,\"session\":\"s-legacy\",\"mode\":\"files\",\"sources\":[{\"id\":\"" +
+    source_id +
+    "\",\"kind\":\"upload\",\"title\":\"notes.txt\",\"path\":\"sources/notes.txt\",\"bytes\":11,\"sha256\":\"" +
+    sha256_hex(b"legacy note") +
+    "\",\"original_name\":\"notes.txt\",\"created_at\":7}]}",
+  )
+  fh_write_text_file(
+    join_path(files_session_dir_path(home, session), "artifacts.json"),
+    "{\"version\":1,\"session\":\"s-legacy\",\"artifacts\":[{\"id\":\"" +
+    artifact_id +
+    "\",\"title\":\"report.md\",\"path\":\"outputs/report.md\",\"bytes\":16,\"sha256\":\"" +
+    sha256_hex(b"# legacy report\n") +
+    "\",\"from\":\"outputs\",\"created_at\":8}]}",
+  )
+  // Reading through the launcher opens the DB, which imports the legacy files once.
+  let sources = match session_sources(home, session) {
+    Ok(value) => value
+    Err(error) => fail("legacy sources read failed: " + error)
+  }
+  @debug.assert_eq(sources.length(), 1)
+  @debug.assert_eq(sources[0].id, source_id)
+  @debug.assert_eq(sources[0].path, "sources/notes.txt")
+  @debug.assert_eq(sources[0].bytes, 11L)
+  @debug.assert_eq(sources[0].created_at, 7L)
+  @debug.assert_eq(db_facts_mode(home, session), Some("files"))
+  check(
+    !fh_exists(join_path(files_session_dir_path(home, session), "sources.json")),
+    "legacy sources.json renamed after import",
+  )
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, session), "sources.json.imported"),
+    ),
+    "sources.json.imported kept as inert evidence",
+  )
+  let artifacts = match list_artifacts(home, session) {
+    Ok(value) => value
+    Err(error) => fail("legacy artifacts read failed: " + error)
+  }
+  @debug.assert_eq(artifacts.length(), 1)
+  @debug.assert_eq(artifacts[0].id, artifact_id)
+  @debug.assert_eq(artifacts[0].from, "outputs")
+  @debug.assert_eq(artifacts[0].created_at, 8L)
+  let snapshot = match artifact_path(home, session, artifact_id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("legacy artifact snapshot path missing")
+    Err(error) => fail("legacy artifact_path failed: " + error)
+  }
+  @debug.assert_eq(fh_read_text_file(snapshot), "# legacy report\n")
+  check(
+    !fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "legacy artifacts.json renamed after import",
+  )
+  check(
+    fh_exists(
+      join_path(
+        files_session_dir_path(home, session),
+        "artifacts.json.imported",
+      ),
+    ),
+    "artifacts.json.imported kept as inert evidence",
+  )
+  // A session with imported facts still conflicts with a new materialization request.
+  let upload = fh_stage(home, "new.txt", b"new", limits)
+  let conflict = match
+    materialize_sources(
+      home,
+      session,
+      [SourceRequest::{ upload_id: upload.upload_id, name: "new.txt", }],
+      limits,
+    ) {
+    Ok(_) => fail("legacy facts should conflict with a new materialization")
+    Err(error) => error
+  }
+  check(is_conflict_error(conflict), "legacy facts conflict: " + conflict)
+  // An artifact imported from a legacy file is still validated when addressable.
+  let info = match artifact_info(home, session, artifact_id) {
+    Ok(Some(value)) => value
+    Ok(None) => fail("legacy artifact info missing")
+    Err(error) => fail("legacy artifact_info failed: " + error)
+  }
+  @debug.assert_eq(info, artifacts[0])
+  cleanup(join_path(home, ".."))
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "files: console.db is 0600 under the home and legacy JSON facts are not written" {
+  let home = fh_home("files-db-mode")
+  let limits = FileLimits::default()
+  let upload = fh_stage(home, "a.txt", b"a", limits)
+  let session = "s-mode"
+  match
+    materialize_sources(
+      home,
+      session,
+      [SourceRequest::{ upload_id: upload.upload_id, name: "a.txt", }],
+      limits,
+    ) {
+    Ok(_) => ()
+    Err(error) => fail("materialize failed: " + error)
+  }
+  let db_path = join_path(home, @db.control_db_file)
+  check(fh_exists(db_path), "console.db exists under the home")
+  @debug.assert_eq(stat_mode(db_path), Some("600"))
+  // Facts are DB rows; the legacy metadata files are not written in either directory.
+  @debug.assert_eq(db_facts_mode(home, session), Some("files"))
+  @debug.assert_eq(db_source_rows(home, session).length(), 1)
+  check(
+    !fh_exists(join_path(files_session_dir_path(home, session), "sources.json")),
+    "no files/<session>/sources.json",
+  )
+  check(
+    !fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "no files/<session>/artifacts.json",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "sources.json")),
+    "no sessions/<session>/sources.json",
+  )
+  // A snapshot writes only snapshot bytes under files/<session>/artifacts, no metadata
+  // file next to them.
+  fh_mkdir(session_dir_path(home, session))
+  fh_write_text_file(
+    join_path(work_dir(home, session), "outputs/out.txt"),
+    "out",
+  )
+  match snapshot_outputs(home, session, limits) {
+    Ok(_) => ()
+    Err(error) => fail("snapshot failed: " + error)
+  }
+  @debug.assert_eq(db_artifact_rows(home, session).length(), 1)
+  check(
+    !fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "no legacy artifacts.json after a snapshot",
+  )
+  check(
+    fh_exists(artifacts_root(home, session)),
+    "artifact snapshots live under files/<session>/artifacts",
   )
   cleanup(join_path(home, ".."))
 }
@@ -1583,9 +1762,12 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("running snapshot failed: " + error)
   }
   @debug.assert_eq(while_running.length(), 0)
+  @debug.assert_eq(db_artifact_rows(home, running_session).length(), 0)
   check(
-    !fh_exists(artifacts_meta_path(home, running_session)),
-    "running session gets no artifacts.json",
+    !fh_exists(
+      join_path(files_session_dir_path(home, running_session), "artifacts.json"),
+    ),
+    "running session gets no legacy artifacts.json",
   )
   check(
     !fh_exists(join_path(artifacts_root(home, running_session), "early.txt")),
@@ -1655,52 +1837,39 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("artifact_path failed: " + error)
   }
   @debug.assert_eq(fh_read_text_file(data_snapshot), "a,b\n")
-  check(fh_exists(artifacts_meta_path(home, session)), "artifacts.json written")
-  check(
-    artifacts_meta_path(home, session) ==
-    join_path(files_session_dir_path(home, session), "artifacts.json"),
-    "artifacts.json lives under files/<session>/",
-  )
+  let rows = db_artifact_rows(home, session)
+  @debug.assert_eq(rows.length(), 2)
+  let mut row_report_id = ""
+  let mut row_data_id = ""
+  for row in rows {
+    @debug.assert_eq(row.session, session)
+    @debug.assert_eq(row.from, "outputs")
+    match row.path {
+      "outputs/report.md" => row_report_id = row.id
+      "outputs/sub/data.csv" => row_data_id = row.id
+      _ => fail("unexpected artifact row in DB: " + row.path)
+    }
+  }
+  @debug.assert_eq(row_report_id, report_id)
+  @debug.assert_eq(row_data_id, data_id)
   check(
     report_snapshot.has_prefix(files_session_dir_path(home, session)),
     "artifact snapshots live under files/<session>/",
   )
   check(
+    !fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "no legacy artifacts.json written under files/<session>/",
+  )
+  check(
     !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
-    "artifacts.json is not under the session record directory",
+    "artifact metadata is not under the session record directory",
   )
   check(
     !fh_exists(join_path(session_dir_path(home, session), "artifacts")),
     "artifact snapshots are not under the session record directory",
   )
-  let doc = parse_json(fh_read_text_file(artifacts_meta_path(home, session)))
-  @debug.assert_eq(json_path_int32(doc, ["version"]), Some(1))
-  @debug.assert_eq(json_path_string(doc, ["session"]), Some(session))
-  let entries = match json_path(doc, ["artifacts"]) {
-    Some(Array(items)) => items
-    _ => fail("artifacts.json missing the artifacts array")
-  }
-  @debug.assert_eq(entries.length(), 2)
-  let mut doc_report_id = ""
-  let mut doc_data_id = ""
-  for entry in entries {
-    @debug.assert_eq(json_path_string(entry, ["from"]), Some("outputs"))
-    match json_path_string(entry, ["path"]) {
-      Some("outputs/report.md") =>
-        doc_report_id = match json_path_string(entry, ["id"]) {
-          Some(value) => value
-          None => fail("report entry has no id")
-        }
-      Some("outputs/sub/data.csv") =>
-        doc_data_id = match json_path_string(entry, ["id"]) {
-          Some(value) => value
-          None => fail("data entry has no id")
-        }
-      _ => fail("unexpected artifact entry in artifacts.json")
-    }
-  }
-  @debug.assert_eq(doc_report_id, report_id)
-  @debug.assert_eq(doc_data_id, data_id)
 
   // Idempotent: unchanged outputs keep the same artifact ids and count.
   let second = match snapshot_outputs(home, session, limits) {
@@ -1828,11 +1997,12 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
   }
   @debug.assert_eq(norecord.length(), 1)
   @debug.assert_eq(norecord[0].path, "outputs/note.txt")
+  @debug.assert_eq(db_artifact_rows(home, no_record).length(), 1)
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, no_record), "artifacts.json"),
     ),
-    "no-record snapshot writes under files/<session>/",
+    "no-record snapshot writes no legacy artifacts.json",
   )
   check(
     !fh_exists(join_path(session_dir_path(home, no_record), "artifacts.json")),
@@ -1849,11 +2019,12 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("stopped snapshot failed: " + error)
   }
   @debug.assert_eq(stopped_snapshot.length(), 1)
+  @debug.assert_eq(db_artifact_rows(home, stopped).length(), 1)
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, stopped), "artifacts.json"),
     ),
-    "stopped snapshot writes under files/<session>/",
+    "stopped snapshot writes no legacy artifacts.json",
   )
 
   // No record and no session directory is not found.
@@ -1872,9 +2043,10 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("empty snapshot failed: " + error)
   }
   @debug.assert_eq(empty_snapshot.length(), 0)
+  @debug.assert_eq(db_artifact_rows(home, empty).length(), 0)
   check(
-    fh_exists(join_path(files_session_dir_path(home, empty), "artifacts.json")),
-    "empty snapshot writes files/<session>/artifacts.json",
+    !fh_exists(join_path(files_session_dir_path(home, empty), "artifacts.json")),
+    "empty snapshot writes no legacy artifacts.json",
   )
   cleanup(join_path(home, ".."))
 }
@@ -1918,11 +2090,15 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
     "pinned snapshot lives under files/<session>/",
   )
   @debug.assert_eq(fh_read_text_file(notes_snapshot), "v1")
+  let pinned_rows = db_artifact_rows(home, session)
+  @debug.assert_eq(pinned_rows.length(), 1)
+  @debug.assert_eq(pinned_rows[0].id, notes.id)
+  @debug.assert_eq(pinned_rows[0].from, "pinned")
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, session), "artifacts.json"),
     ),
-    "pin writes files/<session>/artifacts.json",
+    "pin writes no legacy artifacts.json",
   )
   check(
     !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
@@ -2025,6 +2201,7 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
   }
   @debug.assert_eq(outputs_report, 1)
   @debug.assert_eq(pinned_report, 1)
+  @debug.assert_eq(db_artifact_rows(home, session).length(), 4)
   check(
     !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
     "snapshot facts stay out of the session record directory",
@@ -2046,11 +2223,12 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
   }
   check(seed_created, "seed pin created")
   @debug.assert_eq(seed_pin.bytes, 4L)
+  @debug.assert_eq(db_artifact_rows(home, "s-seedpin").length(), 1)
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, "s-seedpin"), "artifacts.json"),
     ),
-    "seed-only pin writes under files/<session>/",
+    "seed-only pin writes no legacy artifacts.json",
   )
   check(
     !fh_exists(session_dir_path(home, "s-seedpin")),
@@ -2359,13 +2537,13 @@ async test "files: upload begin enforces staged count and total byte quota" {
 }
 
 ///|
-async test "files: artifact snapshot count limit and tampered metadata" {
+async test "files: artifact snapshot limit, DB facts, session decoys and tampered rows" {
   let home = fh_home("files-tampered")
   let session = "s-limit-out"
   fh_launch(home, session, true)
   fh_mkdir(session_dir_path(home, session))
   // Decoys in the agent-writable session record directory must be ignored: host file
-  // facts live only under files/<session>/.
+  // facts are rows in console.db and snapshots live under files/<session>/.
   fh_write_text_file(
     join_path(session_dir_path(home, session), "sources.json"),
     "{\"not\":\"the real sources\"}",
@@ -2373,16 +2551,6 @@ async test "files: artifact snapshot count limit and tampered metadata" {
   fh_write_text_file(
     join_path(session_dir_path(home, session), "artifacts.json"),
     "{\"not\":\"the real artifacts\"}",
-  )
-  check(
-    sources_meta_path(home, session) ==
-    join_path(files_session_dir_path(home, session), "sources.json"),
-    "sources metadata path is files/<session>/sources.json",
-  )
-  check(
-    artifacts_meta_path(home, session) ==
-    join_path(files_session_dir_path(home, session), "artifacts.json"),
-    "artifact metadata path is files/<session>/artifacts.json",
   )
   check(
     artifacts_root(home, session) ==
@@ -2399,12 +2567,14 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     Err(error) => fail("decoy artifacts.json should be ignored: " + error)
   }
   @debug.assert_eq(no_artifacts.length(), 0)
+  @debug.assert_eq(db_facts_mode(home, session), None)
+  @debug.assert_eq(db_artifact_rows(home, session).length(), 0)
   let work = work_dir(home, session)
   fh_write_text_file(join_path(work, "outputs/a.txt"), "a")
   fh_write_text_file(join_path(work, "outputs/b.txt"), "b")
 
   // Snapshot count limit: two outputs with max_artifacts = 1 is a conflict, and
-  // nothing is written under files/<session>/ either.
+  // nothing is written under files/<session>/ or console.db either.
   let count_limits = FileLimits::default()
   count_limits.max_artifacts = 1
   let too_many = match snapshot_outputs(home, session, count_limits) {
@@ -2412,9 +2582,12 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     Err(error) => error
   }
   check(is_conflict_error(too_many), "snapshot count marker: " + too_many)
+  @debug.assert_eq(db_artifact_rows(home, session).length(), 0)
   check(
-    !fh_exists(artifacts_meta_path(home, session)),
-    "failed snapshot writes no artifacts.json",
+    !fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "failed snapshot writes no legacy artifacts.json",
   )
   check(
     !fh_exists(artifacts_root(home, session)),
@@ -2432,11 +2605,13 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     Err(error) => fail("valid snapshot failed: " + error)
   }
   @debug.assert_eq(artifacts.length(), 2)
+  let rows = db_artifact_rows(home, session)
+  @debug.assert_eq(rows.length(), 2)
   check(
-    fh_exists(
+    !fh_exists(
       join_path(files_session_dir_path(home, session), "artifacts.json"),
     ),
-    "snapshot writes under files/<session>/",
+    "snapshot writes no legacy artifacts.json",
   )
   for artifact in artifacts {
     let snapshot_path = match artifact_path(home, session, artifact.id) {
@@ -2468,42 +2643,54 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     "decoy sources.json in sessions/ is left untouched",
   )
 
-  // Tampered artifacts.json: an id that would escape the artifact store is rejected on
-  // load, so list/artifact_path/snapshot never build a path from it.
-  fh_write_text_file(
-    artifacts_meta_path(home, session),
-    "{\"version\":1,\"session\":\"" +
-    session +
-    "\",\"artifacts\":[{\"id\":\"../escape\",\"title\":\"x\",\"path\":\"outputs/a.txt\",\"bytes\":1,\"sha256\":\"" +
-    sha256_hex(b"a") +
-    "\",\"from\":\"outputs\",\"created_at\":1}]}",
-  )
+  // Tampered artifact rows in the DB: an id that would escape the artifact store is
+  // rejected on load, so list/artifact_path never build a path from it.
+  let tamper = match open_facts_db(home, "tamper") {
+    Ok(value) => value
+    Err(error) => fail("could not open the DB for tampering: " + error)
+  }
+  defer tamper.close()
+  match
+    tamper.save_artifacts(session, [
+      @db.ArtifactRow::{
+        id: "../escape",
+        session,
+        title: "x",
+        path: "outputs/a.txt",
+        bytes: 1L,
+        sha256: sha256_hex(b"a"),
+        from: "outputs",
+        created_at: 1L,
+      },
+    ]) {
+    Ok(_) => ()
+    Err(error) => fail("could not write a tampered artifact row: " + error)
+  }
   let tampered = match list_artifacts(home, session) {
-    Ok(_) => fail("tampered artifacts.json should be rejected")
+    Ok(_) => fail("tampered artifact row should be rejected")
     Err(error) => error
   }
   check(contains(tampered, "invalid id"), "tampered id error: " + tampered)
-  let info_error = match artifact_info(home, session, "art_" + "0".repeat(24)) {
-    Ok(_) => fail("tampered artifacts.json should be rejected by artifact_info")
-    Err(error) => error
-  }
-  check(
-    contains(info_error, "invalid id"),
-    "tampered info error: " + info_error,
-  )
   @debug.assert_eq(artifact_path(home, session, "../escape"), Ok(None))
 
-  // Tampered artifacts.json path is rejected too.
-  fh_write_text_file(
-    artifacts_meta_path(home, session),
-    "{\"version\":1,\"session\":\"" +
-    session +
-    "\",\"artifacts\":[{\"id\":\"art_" +
-    "0".repeat(24) +
-    "\",\"title\":\"x\",\"path\":\"../escape\",\"bytes\":1,\"sha256\":\"" +
-    sha256_hex(b"a") +
-    "\",\"from\":\"outputs\",\"created_at\":1}]}",
-  )
+  // A valid artifact id with an escaping stored path is rejected too.
+  let bad_id = "art_" + "0".repeat(24)
+  match
+    tamper.save_artifacts(session, [
+      @db.ArtifactRow::{
+        id: bad_id,
+        session,
+        title: "x",
+        path: "../escape",
+        bytes: 1L,
+        sha256: sha256_hex(b"a"),
+        from: "outputs",
+        created_at: 1L,
+      },
+    ]) {
+    Ok(_) => ()
+    Err(error) => fail("could not write a tampered artifact path: " + error)
+  }
   let tampered_path = match list_artifacts(home, session) {
     Ok(_) => fail("tampered artifact path should be rejected")
     Err(error) => error
@@ -2512,25 +2699,76 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     contains(tampered_path, "invalid path"),
     "tampered path error: " + tampered_path,
   )
-
-  // A tampered sources.json path is rejected the same way.
-  fh_write_text_file(
-    sources_meta_path(home, session),
-    "{\"version\":1,\"session\":\"" +
-    session +
-    "\",\"mode\":\"files\",\"sources\":[{\"id\":\"src_" +
-    "0".repeat(24) +
-    "\",\"kind\":\"upload\",\"title\":\"x\",\"path\":\"../escape\",\"bytes\":1,\"sha256\":\"" +
-    sha256_hex(b"a") +
-    "\",\"original_name\":\"x\",\"created_at\":1}]}",
+  let info_error = match artifact_info(home, session, bad_id) {
+    Ok(_) => fail("tampered artifact row should be rejected by artifact_info")
+    Err(error) => error
+  }
+  check(
+    contains(info_error, "invalid path"),
+    "tampered info error: " + info_error,
   )
+  let path_error = match artifact_path(home, session, bad_id) {
+    Ok(_) => fail("tampered artifact row should be rejected by artifact_path")
+    Err(error) => error
+  }
+  check(
+    contains(path_error, "invalid path"),
+    "tampered artifact_path error: " + path_error,
+  )
+
+  // A tampered source row with an escaping path is rejected the same way.
+  let bad_src_id = "src_" + "0".repeat(24)
+  match
+    tamper.save_sources(session, "files", [
+      @db.SourceRow::{
+        id: bad_src_id,
+        session,
+        kind: "upload",
+        title: "x",
+        path: "../escape",
+        bytes: 1L,
+        sha256: sha256_hex(b"a"),
+        original_name: "x",
+        created_at: 1L,
+      },
+    ]) {
+    Ok(_) => ()
+    Err(error) => fail("could not write a tampered source row: " + error)
+  }
   let tampered_source = match session_sources(home, session) {
-    Ok(_) => fail("tampered sources.json should be rejected")
+    Ok(_) => fail("tampered source row should be rejected")
     Err(error) => error
   }
   check(
     contains(tampered_source, "invalid path"),
     "tampered source error: " + tampered_source,
+  )
+
+  // A tampered source id is rejected too.
+  match
+    tamper.save_sources(session, "files", [
+      @db.SourceRow::{
+        id: "../escape",
+        session,
+        kind: "upload",
+        title: "x",
+        path: "sources/a.txt",
+        bytes: 1L,
+        sha256: sha256_hex(b"a"),
+        original_name: "a.txt",
+        created_at: 1L,
+      },
+    ]) {
+    Ok(_) => ()
+    Err(error) => fail("could not write a tampered source id: " + error)
+  }
+  let tampered_source_id = match session_sources(home, session) {
+    Ok(_) => fail("tampered source id should be rejected")
+    Err(error) => error
+  }
+  check(
+    contains(tampered_source_id, "invalid id"),
+    "tampered source id error: " + tampered_source_id,
   )
   cleanup(join_path(home, ".."))
 }

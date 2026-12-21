@@ -108,20 +108,83 @@ async fn files_seed_session(home : String, session : String) -> Unit {
 }
 
 ///|
-async fn files_write_launch(
-  home : String,
-  session : String,
-  stopped : Bool,
-) -> Unit {
+/// Append one raw launch record to `<home>/console.db`.
+fn files_append_launch(home : String, record_json : String) -> Unit {
+  match @db.append_launch(home, record_json) {
+    Ok(_) => ()
+    Err(error) => abort("could not append the launch record: " + error)
+  }
+}
+
+///|
+fn files_write_launch(home : String, session : String, stopped : Bool) -> Unit {
   let stopped_field = if stopped { ",\"stopped_at\":150" } else { "" }
-  write_at(
-    files_path(home, "launches.jsonl"),
-    "{\"ts\":100,\"session\":\"" +
+  let record = "{\"ts\":100,\"session\":\"" +
     session +
     "\",\"backend\":\"local\",\"task\":\"tidy the build\",\"containers\":[],\"owner\":\"operator\"" +
     stopped_field +
-    "}\n",
-  )
+    "}"
+  files_append_launch(home, record)
+}
+
+///|
+/// Every `launches` row in append order (`[]` when the DB does not exist; never creates
+/// the DB).
+async fn files_launch_rows(home : String) -> Array[String] {
+  if !files_exists(files_path(home, @db.control_db_file)) {
+    return []
+  }
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => abort("could not open the console DB: " + error)
+  }
+  defer db.close()
+  match db.launch_log_json() {
+    Ok(lines) => lines
+    Err(error) => abort("could not read the launch rows: " + error)
+  }
+}
+
+///|
+fn files_db_mode(home : String, session : String) -> String? {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => abort("could not open the console DB: " + error)
+  }
+  defer db.close()
+  match db.file_facts_mode(session) {
+    Ok(mode) => mode
+    Err(error) => abort("could not read the file facts mode: " + error)
+  }
+}
+
+///|
+fn files_db_sources(home : String, session : String) -> Array[@db.SourceRow] {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => abort("could not open the console DB: " + error)
+  }
+  defer db.close()
+  match db.list_sources(session) {
+    Ok(rows) => rows
+    Err(error) => abort("could not read the source rows: " + error)
+  }
+}
+
+///|
+fn files_db_artifacts(
+  home : String,
+  session : String,
+) -> Array[@db.ArtifactRow] {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => abort("could not open the console DB: " + error)
+  }
+  defer db.close()
+  match db.list_artifacts(session) {
+    Ok(rows) => rows
+    Err(error) => abort("could not read the artifact rows: " + error)
+  }
 }
 
 ///|
@@ -130,30 +193,29 @@ fn files_sha256(text : String) -> String {
 }
 
 ///|
-/// Read one audit line's action/session/ok triple.
-async fn files_audit_rows(home : String) -> Array[Map[String, @json.Json]] {
-  let text = read_text_or_empty(files_path(home, @core.CONSOLE_AUDIT_FILE))
-  let rows : Array[Map[String, @json.Json]] = []
-  for line in text.split("\n") {
-    if line.length() > 0 {
-      rows.push(as_object(parse_json(line.to_owned())))
-    }
+/// Every `console_audit` row in append order.
+fn files_audit_rows(home : String) -> Array[@db.AuditRow] {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => abort("could not open the console DB: " + error)
   }
-  rows
+  defer db.close()
+  match db.list_audit() {
+    Ok(value) => value
+    Err(error) => abort("could not read the audit rows: " + error)
+  }
 }
 
 ///|
-/// Whether the audit file has a row with this action, session and ok value.
-async fn files_audited(
+/// Whether the `console_audit` table has a row with this action, session and ok value.
+fn files_audited(
   home : String,
   action : String,
   session : String,
   ok : Bool,
 ) -> Bool {
   for row in files_audit_rows(home) {
-    if field_string(row, "action") == action &&
-      field_string(row, "session") == session &&
-      field_bool(row, "ok") == ok {
+    if row.action == action && row.session == session && row.ok == ok {
       return true
     }
   }
@@ -1111,9 +1173,10 @@ async test "create with sources materializes the seed, requires shell, and repla
     )
     assert_eq(pending.status, 400, msg=pending.body)
     assert_true(files_error(pending).contains("still pending"))
-    let no_launch = read_text_or_empty(files_path(home, "launches.jsonl"))
+    let no_launch = files_launch_rows(home).join("\n")
     assert_true(!no_launch.contains("files-tool"))
     assert_true(!no_launch.contains("files-unknown"))
+    assert_true(!files_exists(files_path(home, "launches.jsonl")))
     assert_eq(calls.length(), 0)
 
     // Two uploads with the same target name conflict at create (409), after both finish.
@@ -1138,8 +1201,8 @@ async test "create with sources materializes the seed, requires shell, and repla
     let dup_ws = files_exists(files_path(home, "workspaces/files-dup"))
     assert_true(!dup_ws)
 
-    // A valid create: seed + sources.json + ephemeral copy, staging consumed, shell grant
-    // and fsWrite reflected in LIMES_TOOL_GRANTS, audit attach ok.
+    // A valid create: seed + DB source rows + ephemeral copy, staging consumed, shell
+    // grant and fsWrite reflected in LIMES_TOOL_GRANTS, audit attach ok.
     let create_body = "{\"task\":\"read the notes\",\"session\":\"files-demo\",\"allow_shell\":true,\"request_id\":\"req-files\",\"sources\":[{\"kind\":\"upload\",\"upload_id\":\"" +
       notes_id +
       "\"},{\"kind\":\"upload\",\"upload_id\":\"" +
@@ -1173,21 +1236,30 @@ async test "create with sources materializes the seed, requires shell, and repla
       files_path(home, "workspaces/files-demo/sources/docs/plan.md"),
     )
     assert_eq(seed_plan, "# Plan\n")
-    let sources_meta_exists = files_exists(
-      files_path(home, "files/files-demo/sources.json"),
+    // Host facts are rows in console.db; the legacy metadata files are not written and
+    // the agent-writable session directory must not carry a copy.
+    assert_eq(files_db_mode(home, "files-demo"), Some("files"))
+    let source_rows = files_db_sources(home, "files-demo")
+    assert_eq(source_rows.length(), 2)
+    let mut saw_notes_row = false
+    let mut saw_plan_row = false
+    for row in source_rows {
+      if row.path == "sources/notes.txt" && row.original_name == "notes.txt" {
+        saw_notes_row = true
+      }
+      if row.path == "sources/docs/plan.md" &&
+        row.original_name == "docs/plan.md" {
+        saw_plan_row = true
+      }
+    }
+    assert_true(saw_notes_row)
+    assert_true(saw_plan_row)
+    assert_true(
+      !files_exists(files_path(home, "files/files-demo/sources.json")),
     )
-    assert_true(sources_meta_exists)
-    let sources_meta = read_text_or_empty(
-      files_path(home, "files/files-demo/sources.json"),
+    assert_true(
+      !files_exists(files_path(home, "sessions/files-demo/sources.json")),
     )
-    // Host-only metadata: the agent-writable session directory must not carry a copy.
-    let old_meta = files_exists(
-      files_path(home, "sessions/files-demo/sources.json"),
-    )
-    assert_true(!old_meta)
-    assert_true(sources_meta.contains("\"mode\":\"files\""))
-    assert_true(sources_meta.contains("\"path\":\"sources/notes.txt\""))
-    assert_true(sources_meta.contains("\"original_name\":\"docs/plan.md\""))
     let notes_gone = files_exists(files_path(home, "uploads/" + notes_id))
     assert_true(!notes_gone)
     let plan_gone = files_exists(files_path(home, "uploads/" + plan_id))
@@ -1258,7 +1330,7 @@ async test "create with sources materializes the seed, requires shell, and repla
     assert_eq(generated_seed, "extra\n")
 
     // A tampered copy in the agent-writable session directory is ignored: the list reads
-    // the host-only files/<session>/sources.json.
+    // the `sources` rows in console.db.
     write_at(
       files_path(home, "sessions/files-demo/sources.json"),
       "{\"version\":1,\"session\":\"files-demo\",\"mode\":\"files\",\"sources\":[]}",
@@ -1284,6 +1356,7 @@ async test "create with sources materializes the seed, requires shell, and repla
     )
     let items = as_array(listed_body.get("sources").unwrap())
     assert_eq(items.length(), 2)
+    assert_eq(files_db_sources(home, "files-demo").length(), 2)
     let mut notes_source : Map[String, @json.Json]? = None
     for item in items {
       let obj = as_object(item)
@@ -1361,7 +1434,7 @@ async test "create with sources materializes the seed, requires shell, and repla
     )
     assert_eq(bad_source_head.status, 400)
 
-    // A session with no sources.json lists an empty array; an unknown session is 404.
+    // A session with no source rows lists an empty array; an unknown session is 404.
     @fs.mkdir(
       files_path(home, "sessions/plain"),
       recursive=true,
@@ -1472,13 +1545,14 @@ async test "a failed launch rolls the seed back, keeps staging, and audits attac
     )
     assert_eq(created.status, 500, msg=created.body)
     assert_true(files_error(created).contains("could not start the session"))
-    // The seed materialized for a session that never started is gone.
+    // The seed and DB rows materialized for a session that never started are gone.
     let seed_gone = files_exists(files_path(home, "workspaces/files-fail"))
     assert_true(!seed_gone)
-    let meta_gone = files_exists(
-      files_path(home, "files/files-fail/sources.json"),
+    assert_eq(files_db_mode(home, "files-fail"), None)
+    assert_eq(files_db_sources(home, "files-fail").length(), 0)
+    assert_true(
+      !files_exists(files_path(home, "files/files-fail/sources.json")),
     )
-    assert_true(!meta_gone)
     let old_meta_gone = files_exists(
       files_path(home, "sessions/files-fail/sources.json"),
     )
@@ -1499,8 +1573,8 @@ async test "a failed launch rolls the seed back, keeps staging, and audits attac
     assert_true(launch_failed)
     let launch_ok = files_audited(home, "launch", "files-fail", true)
     assert_true(!launch_ok)
-    // No launch record was written for the failed session.
-    let launches = read_text_or_empty(files_path(home, "launches.jsonl"))
+    // No launch row was written for the failed session.
+    let launches = files_launch_rows(home).join("\n")
     assert_true(!launches.contains("files-fail"))
   })
   @fs.remove(home, recursive=true, allow_missing=true)
@@ -2076,7 +2150,7 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
   )
   write_at(files_path(home, "ephemeral/running/work/outputs/new.md"), "new\n")
   // A session that finished naturally carries a terminal meta.json status, not a stop
-  // marker in launches.jsonl; it must still snapshot (the launcher's running rule).
+  // marker row in console.db; it must still snapshot (the launcher's running rule).
   @fs.mkdir(
     files_path(home, "sessions/finished"),
     recursive=true,
@@ -2097,13 +2171,15 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
     allow_existing=true,
   )
   write_at(files_path(home, "workspaces/seedonly/seed.txt"), "seed\n")
-  write_at(
-    files_path(home, "launches.jsonl"),
-    "{\"ts\":100,\"session\":\"fixture\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\",\"stopped_at\":150}\n" +
-    "{\"ts\":100,\"session\":\"running\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\"}\n" +
-    "{\"ts\":100,\"session\":\"finished\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\"}\n" +
-    "{\"ts\":100,\"session\":\"seedonly\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\",\"stopped_at\":150}\n",
-  )
+  for
+    record in [
+      "{\"ts\":100,\"session\":\"fixture\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\",\"stopped_at\":150}",
+      "{\"ts\":100,\"session\":\"running\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\"}",
+      "{\"ts\":100,\"session\":\"finished\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\"}",
+      "{\"ts\":100,\"session\":\"seedonly\",\"backend\":\"local\",\"task\":\"tidy\",\"containers\":[],\"owner\":\"operator\",\"stopped_at\":150}",
+    ] {
+    files_append_launch(home, record)
+  }
   with_configured_app(config_token(home), @launcher.Launcher::Noop, port => {
     let token = Some(TOKEN)
     // Lazy snapshot of the stopped session's outputs/: one artifact, snapshot file present.
@@ -2136,12 +2212,13 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
       ),
     )
     assert_eq(snapshot, "# Report\n")
-    let meta_exists = files_exists(
-      files_path(home, "files/fixture/artifacts.json"),
-    )
-    assert_true(meta_exists)
-    // Host-only metadata: snapshots and artifacts.json never land in the agent-writable
-    // session directory.
+    let artifact_rows = files_db_artifacts(home, "fixture")
+    assert_eq(artifact_rows.length(), 1)
+    assert_eq(artifact_rows[0].id, report_id)
+    assert_eq(artifact_rows[0].path, "outputs/report.md")
+    // Host facts: rows in console.db; the legacy metadata file is not written and nothing
+    // lands in the agent-writable session directory.
+    assert_true(!files_exists(files_path(home, "files/fixture/artifacts.json")))
     let old_meta = files_exists(
       files_path(home, "sessions/fixture/artifacts.json"),
     )
@@ -2166,7 +2243,7 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
     )
     // A running session is not snapshotted: its outputs are still being written. A
     // tampered artifacts.json in the agent-writable session directory is ignored: the
-    // host-only files/<session>/artifacts.json does not exist, so the list is empty.
+    // session has no artifact rows in console.db, so the list is empty.
     write_at(
       files_path(home, "sessions/running/artifacts.json"),
       "{\"version\":1,\"session\":\"running\",\"artifacts\":[{\"id\":\"art_000000000000000000000000\",\"title\":\"fake\",\"path\":\"outputs/fake.md\",\"bytes\":1,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"from\":\"pinned\",\"created_at\":1}]}",
@@ -2184,10 +2261,8 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
       as_array(as_object(parse_json(running.body)).get("artifacts").unwrap()).length(),
       0,
     )
-    let running_meta = files_exists(
-      files_path(home, "files/running/artifacts.json"),
-    )
-    assert_true(!running_meta)
+    assert_eq(files_db_artifacts(home, "running").length(), 0)
+    assert_true(!files_exists(files_path(home, "files/running/artifacts.json")))
     let running_decoy = read_text_or_empty(
       files_path(home, "sessions/running/artifacts.json"),
     )

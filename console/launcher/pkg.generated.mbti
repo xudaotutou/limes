@@ -19,13 +19,13 @@ pub let app_name_label : String
 
 pub async fn append_human(String, String) -> Result[Unit, String]
 
-pub async fn append_launch(String, LaunchRecord) -> Result[Unit, String]
+pub fn append_launch(String, LaunchRecord) -> Result[Unit, String]
 
 pub async fn artifact_bytes(String, String, String) -> Result[Bytes, String]
 
 pub let artifact_id_prefix : String
 
-pub async fn artifact_info(String, String, String) -> Result[Artifact?, String]
+pub fn artifact_info(String, String, String) -> Result[Artifact?, String]
 
 pub async fn artifact_path(String, String, String) -> Result[String?, String]
 
@@ -159,7 +159,7 @@ pub let files_workspaces_dir : String
 
 pub fn filtered_env() -> Map[String, String]
 
-pub async fn find_by_request_id(String, String) -> Result[LaunchRecord?, String]
+pub fn find_by_request_id(String, String) -> Result[LaunchRecord?, String]
 
 pub fn format_cost(Double) -> String
 
@@ -321,11 +321,9 @@ pub let launcher_user_var : String
 
 pub let launcher_var : String
 
-pub let launches_file : String
-
 pub let ledger_owner_var : String
 
-pub async fn list_artifacts(String, String) -> Result[Array[Artifact], String]
+pub fn list_artifacts(String, String) -> Result[Array[Artifact], String]
 
 pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
 
@@ -443,9 +441,9 @@ pub fn random_id(String) -> String
 
 pub async fn read_diff(String, String) -> Result[String?, String]
 
-pub async fn read_launch(String, String) -> Result[LaunchRecord?, String]
+pub fn read_launch(String, String) -> Result[LaunchRecord?, String]
 
-pub async fn read_launches(String) -> Result[Map[String, LaunchRecord], String]
+pub fn read_launches(String) -> Result[Map[String, LaunchRecord], String]
 
 pub async fn read_owner_file(String) -> String?
 
@@ -453,7 +451,7 @@ pub async fn read_source_file(String, String, String) -> Result[SourceFile, Stri
 
 pub async fn read_workspace_file(String, String, String, FileLimits, Bool) -> Result[WorkspaceFile, String]
 
-pub async fn record_stop(String, LaunchRecord) -> Result[Unit, String]
+pub fn record_stop(String, LaunchRecord) -> Result[Unit, String]
 
 pub fn remove_arguments(Array[String]) -> Array[String]
 
@@ -483,7 +481,7 @@ pub fn session_label_value(String) -> Result[String, String]
 
 pub async fn session_running(String, String) -> Bool
 
-pub async fn session_sources(String, String) -> Result[Array[Source], String]
+pub fn session_sources(String, String) -> Result[Array[Source], String]
 
 pub fn sha256_hex(Bytes) -> String
 

@@ -688,3 +688,28 @@ check is not ready):
   sources/artifacts carry no provider key; a Git token (P1) stays in the console/host secret
   path and never appears in argv, logs, `sources.json` or the agent environment. File I/O
   grants no new network or secret reach.
+
+## Update (2026-12-21): Phase 1 — file-facts metadata moves into `console.db`
+
+The storage of the host-owned file facts changed after ADR 0032 (Phase 1 of the SQLite WAL
+control-plane store) without changing the product model, routes, wire shapes or the Freehand
+check above:
+
+- `sources` and `artifacts` **metadata** now live in `<home>/console.db` (`file_sessions`,
+  `sources`, `artifacts` tables), not in `files/<session>/sources.json` / `artifacts.json`.
+  New sessions write no such JSON files; existing `files/<session>/{sources,artifacts}.json`
+  are imported once into the DB on first open and renamed `.imported`.
+- **Artifact snapshot bytes** still live in `files/<session>/artifacts/<artifact-id>/<relpath>`,
+  and the seed still lives in `workspaces/<session>/sources/`; `files/` keeps only snapshot
+  blobs (and `.imported` markers) in Phase 1.
+- The DB is host-owned like the facts were: `0600` under `<home>`, outside the agent's write
+  reach (local `/state` read-only; K8s the console's own `/state` PVC, not the shared claim);
+  session Pods never see it. Session records under `sessions/<id>/` remain files and
+  model-writable as before.
+- This is the deliberate **sixth console package** (`console/db`, eighteen tracked interfaces):
+  the P0 "no sixth package" choice applied to the file-store module, which stays in
+  `console/launcher/files.mbt`; SQLite FFI, schema, migration and legacy import live in
+  `console/db`. `console/server` remains read-only.
+- WAL/pragmas, backups, K8s single-node, Windows/Kiri volume and Phase 2/3 limits are in
+  [ADR 0032](0032-sqlite-wal-control-plane-store.md). The Freehand check and the P0.1
+  host-owned principle stand unchanged.

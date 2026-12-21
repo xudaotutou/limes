@@ -1,11 +1,13 @@
 # console/core
 
 The framework-free core of the MoonBit console: startup configuration, session-id
-validation, single-operator bearer-token authentication, the console's own audit trail, the
-per-owner spend quota reader and retention of disposable `ephemeral/` workspace copies.
+validation, single-operator bearer-token authentication, the console's own audit trail (rows
+in `console.db`), the per-owner spend quota reader and retention of disposable `ephemeral/`
+workspace copies.
 
-It has no MoonBack dependency and no socket code: `console/server` maps HTTP requests onto
-these functions, `console/launcher` and `console/src` consume the configuration. The port
+It has no MoonBack dependency and no socket code; it calls `limes/console/db` for the audit
+rows (`console_audit`). `console/server` maps HTTP requests onto these functions,
+`console/launcher` and `console/src` consume the configuration. The port
 follows the earlier Rust console's rules and error text, with the intentional differences
 listed under "Differences from Rust".
 
@@ -155,15 +157,21 @@ error messages mirror `console/launcher/config.mbt`.
 
 ### Console audit (`audit.mbt`)
 
-- `CONSOLE_AUDIT_FILE` (`console-audit.jsonl`), `ACTION_LAUNCH`, `ACTION_STOP`,
-  `ACTION_MESSAGE`.
+- `CONSOLE_AUDIT_FILE` is the **legacy** name `console-audit.jsonl` only: the one-time
+  importer reads it into `console_audit` and renames it `console-audit.jsonl.imported`; the
+  console no longer writes it. `ACTION_LAUNCH`, `ACTION_STOP`, `ACTION_MESSAGE`,
+  `ACTION_ATTACH`, `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD`.
 - `ConsoleAuditEntry { ts : UInt64, user : String, action : String, session : String,
-  ok : Bool }` with `to_json_line()` (documented field order `ts, user, action, session,
-  ok`; JSON-escaped user/session so a newline cannot forge a record).
-- `append(home, entry) -> Result[Unit, String]` creates `<home>` if needed and appends one
-  line; `record(home, user, action, session, ok)` is the best-effort wrapper that prints
-  `limes-console: warning: could not append to ...` to stderr instead of failing a request
-  whose action already happened.
+  ok : Bool }` with `to_json_line()` (the pre-SQLite line shape, kept for the pure serializer
+  and tests; documented field order `ts, user, action, session, ok`; JSON-escaped user/session
+  so a newline cannot forge a record).
+- `append(home, entry) -> Result[Unit, String]` opens `<home>/console.db` (creating `<home>`
+  if needed) and appends one row to `console_audit` through `console/db`;
+  `record(home, user, action, session, ok)` is the best-effort wrapper that prints
+  `limes-console: warning: could not append to <home>/console.db: ...` to stderr instead of
+  failing a request whose action already happened. The table is append-only (triggers reject
+  `UPDATE`/`DELETE`); audit rows, like launches, live in the host-owned DB outside the agent's
+  write reach and are not pruned by retention.
 
 ### Spend quota (`quota.mbt`)
 

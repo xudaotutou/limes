@@ -48,7 +48,7 @@ limes-console container  ── Engine API over /run/runtime.sock ──►  ses
 | where | what it is |
 |---|---|
 | host | the host entry (`limes-console` or on Windows `tools/limes-launcher`), the container runtime or socket, `$LIMES_HOME` state, the config dir with `config.json`/`provider.key`, the MCP registry/secrets. It does **not** serve the console. |
-| console container | `limes-console:dev` running `serve` with `LIMES_LAUNCHER=socket` on `limes-console-net`; `/state` read-write, `/config` read-only, the socket read-only; one shared token in its environment; no TLS. It also owns the session file store under `/state`: upload staging, materialized seeds, host-only `files/<session>/` facts (`sources.json`, `artifacts.json`, snapshots) ([Files and outputs](#files-and-outputs)). |
+| console container | `limes-console:dev` running `serve` with `LIMES_LAUNCHER=socket` on `limes-console-net`; `/state` read-write, `/config` read-only, the socket read-only; one shared token in its environment; no TLS. It also owns the session file store and the control-plane store under `/state`: `console.db` (SQLite WAL: launches, idempotency, audit, file-facts metadata), upload staging, materialized seeds and host-only `files/<session>/` snapshot blobs ([Files and outputs](#files-and-outputs), [Console state store](#console-state-store-sqlite-wal)). |
 | session containers | the agent container (`limes` as PID 1, no provider key) and the gateway container (shares only the agent's network namespace; `/audit` read-write only in the gateway). |
 | toolhost | operator-managed `limes-toolhost:dev` on the same private network; the console records and leases its URL, never starts it. |
 
@@ -326,7 +326,7 @@ version.
 2. **Generate the tokens.** A fresh 32-byte console token is rendered as 64 lower-case hex
    characters, plus a fresh `LIMES_MCP_INTERNAL_TOKEN` for the console ↔ gateway service
    channel. The console token is printed once and never saved to disk; it is not put in the
-   URL, in `console-audit.jsonl`, or in the UI. It is passed to the console container in its
+   URL, in the console audit trail (`console.db`) or in the UI. It is passed to the console container in its
    environment. If you pipe stdout somewhere, that stream holds the token — treat it like a
    credential.
 3. **Ensure the network.** `limes-console-net` is inspected and created if absent (an existing
@@ -465,7 +465,7 @@ gateway only.
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `sessions/` (the session record), `files/` (host-owned `sources.json`, `artifacts.json`, snapshots), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, `mcp/catalog.json` |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL: launches, idempotency, console audit, file-facts metadata), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `provider.key` |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment
@@ -547,12 +547,14 @@ The model is **Sources → Workspace → Artifacts**:
 
 - **Sources** — files attached at creation, materialized under
   `<home>/workspaces/<session>/sources/<relpath>`; the seed is read-only to the agent (at
-  `/work/sources/…`), and the metadata is host-owned `<home>/files/<session>/sources.json`.
+  `/work/sources/…`), and the metadata lives in host-owned `<home>/console.db` (`file_sessions`,
+  `sources` tables; legacy `files/<session>/sources.json` is imported once).
 - **Workspace** — the session's ephemeral copy, `<home>/ephemeral/<session>/work`, which the
   agent edits; `workspace.diff` is written next to it.
 - **Artifacts** — deliverables kept: files under `outputs/` snapshotted once the session is no
-  longer running, plus any workspace file explicitly pinned (the UI's **Keep as output** button),
-  under host-owned `<home>/files/<session>/artifacts/` with `artifacts.json`.
+  longer running, plus any workspace file explicitly pinned (the UI's **Keep as output** button);
+  metadata is in `console.db` (`artifacts` table), snapshot bytes under host-owned
+  `<home>/files/<session>/artifacts/` (legacy `artifacts.json` is imported once).
 
 ### Attach files to a new session
 
@@ -588,18 +590,21 @@ refused with 400 (see [Shell requirement](#shell-requirement)).
    each relative name to `sources/<relpath>`, enforces the count/total limits and refuses
    duplicate target names (409; the UI renames). The handler resolves the session id and
    **materializes the seed before `launcher.start` creates any container or Pod**: each blob is
-   copied into `<home>/workspaces/<session>/sources/<relpath>` and host-owned
-   `<home>/files/<session>/sources.json` is written atomically. An existing materialized
-   target is refused, never overwritten. The session record (`<home>/sessions/<session>/`) is
-   resolved/created for the launch; the file facts are not stored in it (P0.1).
+   copied into `<home>/workspaces/<session>/sources/<relpath>` and the source metadata is saved
+   in one transaction to `console.db` (`file_sessions` + `sources`; no `sources.json` is
+   written for a new session). An existing materialized target (or a session already in
+   `file_sessions`) is refused, never overwritten. The session record
+   (`<home>/sessions/<session>/`) is resolved/created for the launch; the file facts are not
+   stored in it.
 3. **Run.** The launcher seeds `<home>/ephemeral/<session>/work` from the workspace as before;
    the agent runs with `/work` read-only (the seed, so `/work/sources/…`) and edits only the
    ephemeral copy. The agent never sees a difference between a source and an ordinary seed
    file.
 4. **After.** On launch success the consumed staging directories are deleted and an `attach`
-   audit row is recorded. On launch failure the materialized seed and `files/<session>/sources.json` are rolled
-   back best-effort and the staging directories stay for a retry until TTL. A repeated
-   `request_id` replays the original session without materializing again.
+   audit row is recorded in `console.db`. On launch failure the materialized seed and the
+   session's file-fact rows are rolled back best-effort and the staging directories stay for a
+   retry until TTL. A repeated `request_id` replays the original session without materializing
+   again (replay reads the newest launch row for that id from `console.db`).
 
 Sources are **fixed at creation**: there is no mid-session add or remove, and their contents are
 not injected into the prompt — the person's task or the model's own commands decide what to
@@ -613,8 +618,8 @@ Ask the agent to write deliverables under `outputs/` in the workspace (for examp
 `stopped_at` or `sessions/<session>/meta.json` status is terminal (`done`, `failed`,
 `cancelled`, `interrupted`). When it is no longer running, reading the artifacts list
 snapshots every regular file under `outputs/` into host-owned
-`<home>/files/<session>/artifacts/<artifact-id>/<relpath>` with an immutable entry in
-`<home>/files/<session>/artifacts.json` (`from: "outputs"`, workspace-relative `path`). A re-written file gets a new
+`<home>/files/<session>/artifacts/<artifact-id>/<relpath>`, with an immutable `artifacts` row in
+`console.db` (`from: "outputs"`, workspace-relative `path`). A re-written file gets a new
 artifact id and replaces the earlier entry for the same path; an output removed from `outputs/`
 keeps its existing snapshot. A running session's `outputs/` is not snapshotted — the list
 returns the current artifacts until the session stops.
@@ -707,7 +712,7 @@ reads, `POST /api/uploads` allows `POST` only, and `PUT` is allowed only for upl
 | `PUT /api/uploads/{id}/content` | Stream raw bytes (`application/octet-stream` or absent) into staging → `200 {upload_id, name, size, bytes, state, sha256, created_at, expires_at}`; 413 over the limit, 415 for another content type, 409 when already complete, 404 unknown id |
 | `DELETE /api/uploads/{id}` | Drop a staged upload (idempotent; only staging) → `204` empty |
 | `POST /api/sessions` | Existing body + optional `sources`; files require `allow_shell: true`, and only `kind: "upload"` is accepted in P0 |
-| `GET /api/sessions/{id}/sources` | `{session, sources}` from `sources.json` (no bytes) |
+| `GET /api/sessions/{id}/sources` | `{session, sources}` from `console.db` (`sources` table; no bytes) |
 | `GET /api/sessions/{id}/sources/{sid}/content` | Download a source (attachment; not audited) |
 | `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries, skipped, truncated}` (`root` is `work`/`seed`) |
 | `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | Preview or download one workspace file |
@@ -730,37 +735,45 @@ numeric Unix seconds. See
 
 ```text
 <home>/
+  console.db (+ -wal, -shm)           SQLite WAL: launches, idempotency, console_audit,
+                                      file_sessions/sources/artifacts metadata (host-owned, 0600)
+  launches.jsonl.imported             legacy import input (only after a one-time import)
+  console-audit.jsonl.imported        legacy import input
   uploads/<upload-id>/meta.json       staging metadata (state pending|complete, size, sha256, expires_at)
   uploads/<upload-id>/blob            staged bytes (append-only while pending)
-  files/<session>/sources.json        attached sources (host-owned; metadata + provenance, no bytes)
-  files/<session>/artifacts.json      artifact metadata (host-owned; immutable entries)
-  files/<session>/artifacts/<artifact-id>/<relpath>   snapshot of an output or pinned file (host-owned)
+  files/<session>/artifacts/<artifact-id>/<relpath>   snapshot blobs (host-owned)
+  files/<session>/{sources,artifacts}.json.imported   legacy metadata (inert after import)
   sessions/<session>/                 the session record (`meta.json`, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>                 materialized read-only seed
   ephemeral/<session>/work/                              working copy (agent rw, retention-pruned)
   ephemeral/<session>/workspace.diff                     host-written diff
 ```
 
-The **file facts** (`files/<session>/sources.json`, `artifacts.json`, snapshots) are
-host-owned (P0.1). On the local socket path the agent's `/state` bind is read-only, so it can
-read `files/` but not modify it; on Kubernetes `files/` stays on the console's own `/state`
-PVC and is not on the shared claim the session Pod mounts, so the Pod does not see it.
-`<home>/sessions/<session>/` keeps the session record and is model-writable as before. The
-console resolves the session first (its `sessions/<id>` directory or a launch record) before
-serving file routes; `files/` is not a standalone store, and snapshotting `outputs/` also
-requires the `sessions/<id>` directory.
+**File facts: metadata in `console.db`, snapshot bytes in `files/`.** `file_sessions`,
+`sources` and `artifacts` are rows in `console.db`; `files/<session>/` holds only artifact
+snapshot blobs (plus any legacy `.imported` markers). Both are host-owned: on the local socket
+path the agent's `/state` bind is read-only, so it can read them but not modify them; on
+Kubernetes both stay on the console's own `/state` PVC (`limes-console-state`), not on the
+shared claim the session Pod mounts, so the Pod does not see them. `<home>/sessions/<session>/`
+keeps the session record and is model-writable as before. The console resolves the session
+first (its `sessions/<id>` directory or a launch row in `console.db`) before serving file
+routes; the facts are not a standalone store, and snapshotting `outputs/` also requires the
+`sessions/<id>` directory.
 
 `DELETE /api/sessions/{id}` keeps today's meaning: it removes containers/Pods and keeps the
-files (seed, `files/<id>/sources.json`, `files/<id>/artifacts.json`, snapshots). **Retention
-prunes only `ephemeral/`** — sources and artifact snapshots are not pruned by it, and upload
-staging is removed by the upload TTL sweep (opportunistic on the next upload); automated
-pruning of sources/artifacts is future work.
-`files/` and `workspaces/` therefore grow with sessions and are the operator's backup/disk
-responsibility: back up `files/`, `workspaces/<session>/` and `sessions/<id>/` (and `uploads/`
-only if you need pending staging); on Kubernetes back up the console's own `/state` PVC (for
-`files/`) as well as the shared session-records claim. Single-operator visibility applies:
-anyone holding the console token can read every source and artifact under the console's home;
-there are no per-file ACLs or share links.
+files (seed, snapshot blobs) and the DB rows (launch/audit rows are append-only; file-fact rows
+stay until the session is rolled back or a future explicit pruning). **Retention prunes only
+`ephemeral/`** — sources and artifact snapshots are not pruned by it, and upload staging is
+removed by the upload TTL sweep (opportunistic on the next upload); automated pruning of
+sources/artifacts is future work.
+`console.db`, `files/`, `workspaces/` and `sessions/` therefore grow with sessions and are the
+operator's backup/disk responsibility: back up `console.db` (SQLite `.backup`/`VACUUM INTO`, or
+stop and copy DB + `-wal`/`-shm` together), `files/`, `workspaces/<session>/` and
+`sessions/<id>/` (and `uploads/` only if you need pending staging); on Kubernetes that means
+the console's own `/state` PVC (DB + snapshots) **and** the shared session-records claim. See
+[Console state store](#console-state-store-sqlite-wal) for backup, restore and migration
+details. Single-operator visibility applies: anyone holding the console token can read every
+source and artifact under the console's home; there are no per-file ACLs or share links.
 
 ### Kubernetes and `GET /api/host`
 
@@ -771,10 +784,15 @@ claim (the single-node Kustomize component does this) with the console mounting 
 alongside its existing `/state/sessions` mount. The session Pod's `workspace` volume becomes a
 `persistentVolumeClaim` for that claim and the agent's `/work` mount gets
 `subPath: workspaces/<session>` (still `readOnly: true`); without the claim the Pod keeps
-`emptyDir` and a plain `/work`. The host file facts (`$LIMES_HOME/files/<session>/`) stay on
-the console's **own** `/state` PVC (`limes-console-state`); the shared claim carries only
-`sessions/`, `workspaces/` and `ephemeral/`, so a session Pod has no `files/` directory and
-cannot read or write the console's file facts at all on Kubernetes.
+`emptyDir` and a plain `/work`. `console.db` (+`-wal`/`-shm`) and the snapshot blobs under
+`$LIMES_HOME/files/<session>/` stay on the console's **own** `/state` PVC
+(`limes-console-state`); the shared claim carries only `sessions/`, `workspaces/` and
+`ephemeral/`, so a session Pod has no `console.db` or `files/` directory and cannot read or
+write the console's control-plane store or file facts at all on Kubernetes. The DB also needs
+a local POSIX filesystem (WAL), so it cannot move to an NFS/RWX claim; K8s stays single-node
+for the console DB in Phase 1, and multi-node/HA is Phase 3 of ADR 0032. With the DB on the
+console's own PVC, the single-node Kustomize install still works unchanged; no extra volume is
+needed for it.
 
 The console reports the capability at the authenticated `GET /api/host`:
 `{"files": <bool>, "host_bridge": null}`. `files` is true for the socket launcher and for
@@ -800,6 +818,108 @@ there is no live folder sync.
   uploaded one by one through the two-step API, and sources are fixed at creation.
 - **Narrow previews** (text + raster images) and **no automated pruning** of sources/artifacts;
   [limitations](limitations.md) records the full list.
+
+
+## Console state store: SQLite WAL
+
+Since **2026-12-21** (Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) the
+console's structured control-plane facts live in one SQLite database, `<home>/console.db`,
+not in JSON/JSONL files:
+
+| data | where |
+|---|---|
+| launch records, newest launch per session, `request_id` idempotency | `console.db` → `launches` (append-only; `record_json` is the exact record) |
+| quota/retention inputs and the stop/launch history | the same `launches` rows |
+| console audit (`attach`, `artifact_pin`, `artifact_download`, launch/message/stop) | `console.db` → `console_audit` (append-only) |
+| attached-source and artifact metadata | `console.db` → `file_sessions`, `sources`, `artifacts` |
+| artifact snapshot bytes | files: `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` |
+| everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
+
+`console.db` is created `0600` under `<home>`; SQLite's `console.db-wal` and `console.db-shm`
+live beside it. On every open the console sets `journal_mode=WAL` (verified — if the filesystem
+refuses WAL the console fails with a clear error and does not fall back),
+`synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000` and `wal_autocheckpoint=1000`.
+`launches` and `console_audit` have append-only triggers; file-facts rows are replaced
+transactionally; the schema version is `PRAGMA user_version = 1`. `request_id` is not unique
+(stop copies repeat it; replay uses the newest row).
+
+### Filesystem and replica requirements
+
+- **Local POSIX filesystem only.** WAL uses shared memory and POSIX locking: the state root
+  must be on a local disk (a Docker/Podman host directory, a WSL ext4/Kiri volume, a
+  node-local PV). Do **not** put `<home>`/`console.db` on NFS, SMB or a Kubernetes RWX claim.
+- **Single console replica.** WAL allows concurrent readers with one writer; two console
+  replicas must not share one DB. Multi-node/HA is Phase 3 of ADR 0032 (Postgres), not a WAL
+  setup.
+- **Kubernetes:** `console.db` (+WAL/SHM) lives on the console's own `/state` PVC
+  (`limes-console-state`), not on the shared session-records claim; session Pods never see
+  it. K8s stays single-node for the console DB in Phase 1.
+- **Windows/Kiri:** the state root must be a WSL ext4/Kiri volume, not a Windows DrvFs bind
+  mount (`/mnt/c/...`). Set `--state-dir`/`LIMES_HOME` accordingly; a WAL refusal is a clear
+  startup error naming the path.
+- **Ownership:** the DB is host-owned and outside the agent's write reach (local `/state` is
+  read-only for the agent; on K8s the DB is on the console's own PVC). Session records under
+  `sessions/<id>/` remain files and stay model-writable as before.
+
+### Legacy files: imported once, then `.imported`
+
+On first open a fresh `console.db` imports the old files in one `BEGIN IMMEDIATE` transaction:
+`launches.jsonl`, `console-audit.jsonl`, and `files/<session>/{sources,artifacts}.json`;
+torn/malformed entries are skipped like the old readers. On success each consumed file is
+best-effort renamed `<name>.imported` (`launches.jsonl.imported`,
+`console-audit.jsonl.imported`, `files/<session>/sources.json.imported`,
+`files/<session>/artifacts.json.imported`); a rename failure is only a warning. A
+`legacy_imported` flag in `console.db` prevents re-import, and `.imported` files are inert.
+A fresh DB with no legacy files just sets the flag. New sessions never write
+`launches.jsonl`, `console-audit.jsonl`, `files/<session>/sources.json` or `artifacts.json`;
+the legacy names are import inputs only. `files/<session>/artifacts/...` snapshot directories
+are untouched by the import and are reused by the DB rows.
+
+If an import fails, the error is returned and the DB stays unmarked so a retry can run;
+malformed individual entries are not fatal. There is no automatic downgrade: to roll back,
+stop the console, back up `console.db`, restore the pre-migration files (or remove the DB and
+rename the `.imported` files back), then run the old binary. Keep the DB and `.imported`
+files together until you are satisfied; once you delete the `.imported` files, the DB is the
+only copy.
+
+### Backup and restore
+
+`console.db` holds launches, idempotency, audit history and file-fact metadata; back it up with
+the rest of the state:
+
+- **Online:** `sqlite3 <home>/console.db ".backup /path/console.db"` or
+  `sqlite3 <home>/console.db "VACUUM INTO '/path/console.db'"` (SQLite's backup API; safe while
+  the console runs).
+- **Offline:** stop the console and copy `console.db` **together with** `console.db-wal` and
+  `console.db-shm`; copying only `console.db` while it runs can lose committed transactions.
+- **Restore:** with the console stopped, place the backup (and its `-wal`/`-shm` if copied)
+  back at `<home>/console.db`; the next start opens it normally. The legacy `.imported` files
+  are not needed for a DB restore.
+- Also back up the snapshot blobs (`files/<session>/artifacts/`), the seed
+  (`workspaces/<session>/sources/`) and, for the session summary views, `sessions/<id>/`.
+  On Kubernetes the DB and snapshots are on `limes-console-state`; the shared session-records
+  claim is separate. See [operations](operations.md#console-state-store-sqlite-wal).
+- The console's own audit rows and launches live in the DB; `console-audit.jsonl` and
+  `launches.jsonl` are legacy imports. The MCP registry/catalog, config/keys, the usage ledger
+  and session records are still files (ADR 0032).
+
+### Troubleshooting `console.db`
+
+- `could not open ...` / WAL refused: the state root is not a local POSIX filesystem (NFS/SMB/
+  RWX) or is a Windows DrvFs path. Move `<home>` to a local disk / WSL ext4/Kiri volume; do not
+  work around it by disabling WAL.
+- `database is locked`: two writers hold the DB (usually a second console replica or an
+  external `sqlite3` write). Keep one console replica and use read-only queries/`.backup`;
+  `busy_timeout` is 5 s.
+- `permission denied` on `console.db` or `-wal`/`-shm`: the console user (root bootstrap
+  `0:0`, non-root host uid:gid, or the image uid) must own the state directory and DB files.
+- A session's file facts disappeared from the Files view: check `console.db` is the same one
+  the console opened (same `LIMES_HOME`) and that its `sources`/`artifacts` rows exist; a
+  legacy `sources.json` renamed `.imported` is not read again.
+- `console.db` lost or corrupted: stop the console and restore a backup; deleting the DB
+  discards launch/idempotency/audit/file-fact metadata (it does not delete snapshots or
+  session records). Do not start an old file-based binary against DB-only state expecting the
+  old files to be recreated.
 
 ## Tools: Wasm tool artifacts
 
@@ -1034,13 +1154,14 @@ Under the state home:
 | path | written by | purpose |
 |---|---|---|
 | `sessions/<id>/` | the host (`limes run` / a launcher) | the session record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`, `.lock` (model-writable as before; no file facts) |
-| `files/<session>/` | the console's launcher (host-owned) | file facts for a session with files: `sources.json`, `artifacts.json`, `artifacts/<artifact-id>/…` snapshots; the agent can read it read-only on the local `/state` bind (not on the K8s shared claim) and never write it |
+| `console.db` (+ `-wal`, `-shm`) | the console's `console/db` package (host-owned, `0600`) | SQLite WAL control-plane store: `launches` (append-only), `console_audit` (append-only), `file_sessions`, `sources`, `artifacts` metadata; the agent can read it read-only on the local `/state` bind, never write it, and cannot see it on K8s |
+| `files/<session>/` | the console's launcher (host-owned) | artifact snapshot blobs at `artifacts/<artifact-id>/<relpath>` (plus any legacy `.imported` markers); the agent can read it read-only on the local `/state` bind (not on the K8s shared claim) and never write it |
 | `ephemeral/<id>/` | the host (ephemeral runs) | disposable workspace copies and `workspace.diff`; the only thing retention prunes |
 | `uploads/<upload-id>/` | the console's launcher | staged upload bytes (`blob`) and `meta.json` while a person composes a session; TTL-swept, never a source until create |
 | `human/<session>/inbox.jsonl` | the console or `limes say` | the human channel for a launched session |
 | `workspaces/<session>/` | the console's launcher | the read-only workspace seed for a session the console started; file sources are materialized under `sources/` before launch |
-| `launches.jsonl` | the console's launcher | append-only record of sessions the console started, including the operator label (`owner`; null for sessions started outside this console) |
-| `console-audit.jsonl` | the console | append-only launch/message/stop audit rows |
+| `launches.jsonl` / `console-audit.jsonl` | legacy only | old append logs; imported once into `console.db` (`launches` / `console_audit`) on first open and renamed `.imported`; no longer written or read as the live store |
+| `*.imported` (e.g. `launches.jsonl.imported`, `files/<session>/sources.json.imported`) | the legacy importer | inert copies of consumed legacy files; safe to archive/delete once the DB is verified |
 | `audit/usage.jsonl` | the gateway | the hash-chained spend ledger; `start` fixes the audit path under `/state` so every socket launch mounts `<home>/audit` at `/audit` in the gateway only; `serve`/legacy launches can name another file with `LIMES_AUDIT_FILE` |
 | `mcp/catalog.json` | the console | the validated MCP registry's tool catalog (written when a registry is configured, rewritten on hot reload); the launcher points the agent at it as `/state/mcp/catalog.json` |
 
@@ -1061,9 +1182,9 @@ browser and API can:
   message replaces the exited containers and resumes the same session;
 - **prune** only `ephemeral/` when retention is enabled: `GET /api/retention` reports
   candidates and `POST /api/retention/prune` runs the sweep. Both are available to the
-  authenticated token holder; there is no administrator-only gate. `sources.json`,
-  `artifacts.json` and artifact snapshots are not pruned by retention; upload staging is
-  removed by the upload TTL sweep ([Files and outputs](#files-and-outputs)).
+  authenticated token holder; there is no administrator-only gate. The `sources`/`artifacts`
+  rows in `console.db` and the snapshot blobs under `files/` are not pruned by retention;
+  upload staging is removed by the upload TTL sweep ([Files and outputs](#files-and-outputs)).
 - **attach files** to a new session (`POST /api/uploads` → `PUT …/content` → `POST
   /api/sessions` with `sources` and `allow_shell: true`) and read them back through the
   Sources / Workspace / Outputs / Diff views and routes; see
@@ -1163,13 +1284,16 @@ just moon-console-golden    # 43-case black-box contract against committed golde
 The black-box harness lives in [`console/tests/`](../console/tests/) and drives the real
 binary over loopback with fake runtimes. `just moon-console-golden` — run by CI and release
 alongside `just moon-console-smoke`, but not inside `just check` — compares the MoonBit binary
-with the 43-entry golden store in `console/tests/golden/`: 35 transcripts captured from the
-Rust console before it was removed, plus eight recorded from the candidate (`startup/startup_fail_closed`
-after the single-operator change, the three `local_create*` launcher cases after the local-audit/Kiri
-`--user` change, the two `tools_*` cases for the tool-artifact metadata,
-`launcher/local_create_idempotent` for the control-plane `request_id`, and
-`write/messages_idempotent` for the human-channel `request_id`). The manifest records each
-case's `recordedFrom` provenance; `console/tests/run.sh` defaults to that golden mode when no
+with the 43-entry golden store in `console/tests/golden/`: 18 transcripts captured from the
+Rust console before it was removed, plus 25 recorded from the candidate — the eight earlier
+candidate cases (`startup/startup_fail_closed` after the single-operator change, the three
+`local_create*` launcher cases after the local-audit/Kiri `--user` change, the two `tools_*`
+cases for the tool-artifact metadata, `launcher/local_create_idempotent` for the
+control-plane `request_id`, and `write/messages_idempotent` for the human-channel
+`request_id`) and the 17 re-recorded on 2026-12-21 for the DB-backed store and `console.db`
+error text (`read/sessions_launch_only_list`, `write/messages_write`, `write/messages_limits`,
+`write/stop_soft`, the five remaining launcher cases and the eight `k8s/*` cases). The
+manifest records each case's `recordedFrom` provenance; `console/tests/run.sh` defaults to that golden mode when no
 oracle binary is present. New or intentionally changed cases are recorded from the candidate
 with `--record-golden --case/--group`
 ([ADR 0024](adr/0024-candidate-recorded-goldens.md)); the oracle modes (`--oracle-bin`,
@@ -1224,9 +1348,12 @@ a live Docker/Podman/Kubernetes file run is not recorded yet.
 | A `POST /api/sessions` is refused with a workspace error | The socket launcher accepts only workspaces inside the state root (default `<home>/workspaces/<session>`); do not point a launch at a directory outside it. |
 | `POST /api/sessions` with `sources` returns 400 about `allow_shell` | File sources are read with shell commands. Pass `allow_shell: true` (in the UI, tick **Run commands** — attaching files does not tick it) or remove the files. A tool-first session cannot read sources through the five imports. |
 | `POST /api/sessions` with a `git` source returns 400 naming P1 | P0 accepts only `kind: "upload"`. Git sources and projects are P1; upload a repository archive or files for now. |
-| `POST /api/uploads` or a create with `sources` returns "file sources are not available on this console" (400) / `GET /api/host` shows `files: false` | The console has no shared session storage: on Kubernetes set `LIMES_LAUNCHER_STATE_PVC` to the session-storage claim and mount it at `/state/workspaces` and `/state/ephemeral` in the console (the single-node Kustomize component does both); the default `deploy/console.yaml` emptyDir manifest reports the capability off. The legacy host-CLI launcher does not report the capability and refuses both with 400. A read-only `LIMES_LAUNCHER=none` console answers `POST /api/sessions` with its existing **501** (so a create with sources is 501, not 400), while uploads are still 400. File facts remain on the console's own `/state` PVC either way. |
+| `POST /api/uploads` or a create with `sources` returns "file sources are not available on this console" (400) / `GET /api/host` shows `files: false` | The console has no shared session storage: on Kubernetes set `LIMES_LAUNCHER_STATE_PVC` to the session-storage claim and mount it at `/state/workspaces` and `/state/ephemeral` in the console (the single-node Kustomize component does both); the default `deploy/console.yaml` emptyDir manifest reports the capability off. The legacy host-CLI launcher does not report the capability and refuses both with 400. A read-only `LIMES_LAUNCHER=none` console answers `POST /api/sessions` with its existing **501** (so a create with sources is 501, not 400), while uploads are still 400. The `console.db` DB and snapshot blobs remain on the console's own `/state` PVC either way. |
 | `POST /api/sessions` returns 409 for duplicate source names, or upload returns 413/415 | Duplicate materialized names are a conflict (rename the file); 413 means the upload exceeds `LIMES_MAX_UPLOAD_BYTES`/`LIMES_MAX_SESSION_SOURCE_BYTES` or a preview exceeds `LIMES_MAX_PREVIEW_BYTES`; 415 means the preview content type is not text or a raster image — download the file instead. |
-| A source or output is "missing" after retention | Retention prunes only `ephemeral/` (the working copy and diff); the seed under `workspaces/<session>/sources/` and `files/<session>/sources.json` persist. `outputs/` are snapshotted into `files/<session>/artifacts/` when the artifacts list is read after the session stops, and a file is kept when pinned (**Keep as output**); list or pin before `DELETE`/retention to keep a deliverable. Sources and artifacts are not pruned by retention. |
+| A source or output is "missing" after retention | Retention prunes only `ephemeral/` (the working copy and diff); the seed under `workspaces/<session>/sources/`, the `sources`/`artifacts` rows in `console.db` and the snapshot blobs under `files/<session>/artifacts/` persist. `outputs/` are snapshotted when the artifacts list is read after the session stops, and a file is kept when pinned (**Keep as output**); list or pin before `DELETE`/retention to keep a deliverable. Sources and artifacts are not pruned by retention. |
+| The console refuses to start with a WAL / `could not open …` error for `console.db` | SQLite WAL needs a local POSIX filesystem. The state root is on NFS/SMB/RWX or a Windows DrvFs mount; move `LIMES_HOME`/`--state-dir` to a local disk or a WSL ext4/Kiri volume. WAL refusal is deliberate — there is no fallback journal mode. |
+| `console.db` says `database is locked` or `permission denied` | `database is locked`: a second writer holds the DB (second console replica or an external `sqlite3` write); keep one console replica and use read-only queries/`.backup` (`busy_timeout` is 5 s). `permission denied`: the console user must own `<home>` and the `console.db`/`-wal`/`-shm` files. |
+| Legacy `launches.jsonl.imported` / `console-audit.jsonl.imported` / `files/<s>/sources.json.imported` files appear | Expected after the one-time import into `console.db`; they are inert and can be archived/deleted once you have verified the DB. To roll back to the old file-based console, restore a pre-migration backup (or remove the DB and rename the `.imported` files back) with the console stopped. |
 | The toolhost is not reachable (`limes-mcp list` empty or fails) | Run `limes-toolhost:dev` on `limes-console-net` bound to `0.0.0.0:19876` and register `http://limes-toolhost:19876/mcp`; make sure the registry file and secrets dir are mounted into the console container and outside `LIMES_HOME`. A host toolhost on `127.0.0.1` is invisible to a gateway container. |
 | `POST /api/sessions/{id}/stop` returns 501 or 409 | 501 is Kubernetes (soft stop unavailable; use DELETE). 409 on a socket session means the agent container is not running or the session is not live; use `DELETE /api/sessions/{id}` to clean up. |
 

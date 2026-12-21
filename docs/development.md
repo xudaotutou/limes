@@ -105,14 +105,17 @@ The MoonBit side is six modules, each a `moon.mod` that picks its own backend wi
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 | `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
 
-The root `moon.work` names all four, so one command from the repository root covers the
+The root `moon.work` names all six, so one command from the repository root covers the
 workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
 (`moon test` prints one `Total tests` line per backend) and write to the single `_build/`.
 
-The console module is the fourth member of the root `moon.work`; its packages are
-`console/src`, `console/server`, `console/core`, `console/launcher` and `console/session`
-(with `console/tests/` holding the Python black-box harness, not a MoonBit package). `console/server` is the only package that imports MoonBack; `console/core`,
-`console/launcher` and `console/session` are framework-free and testable without a socket.
+The console module is one of the six members of the root `moon.work`; its packages are
+`console/src`, `console/server`, `console/core`, `console/launcher`, `console/session` and
+`console/db` (with `console/tests/` holding the Python black-box harness, not a MoonBit
+package). `console/server` is the only package that imports MoonBack; `console/core`,
+`console/launcher`, `console/session` and `console/db` are framework-free and testable
+without a socket. `console/db` is the only SQLite package: it carries the vendored 3.55.0
+amalgamation and its `native-stub`, schema, migrations and legacy importer.
 
 ```bash
 just moon-check     # moon check --deny-warn across the workspace
@@ -157,10 +160,10 @@ host gateway (`just gateway`) is dynamically linked against the host glibc, and 
 client dlopens `libssl.so.3`; [gateway/README.md](../gateway/README.md) explains the two
 artifacts and why a static build broke.
 
-Public interfaces are gated: the fifteen first-party `pkg.generated.mbti` files are tracked
+Public interfaces are gated: the eighteen first-party `pkg.generated.mbti` files are tracked
 (eight kernel packages, `gateway/src`, `ui/src`, and `console/src`, `console/server`,
-`console/core`, `console/launcher`, `console/session`; the list is `INTERFACES` in the
-justfile), `just moon-info-check` runs in `just check` after the tests, and a drift fails the
+`console/core`, `console/launcher`, `console/session`, `console/db`; the list is `INTERFACES`
+in the justfile), `just moon-info-check` runs in `just check` after the tests, and a drift fails the
 loop with the changed files; run `just moon-info-update` after an intentional API change and
 commit the result. Formatting is gated: `just moon-fmt-check` runs in `just check` (and CI),
 after the tests. The canonical form was applied in one migration commit (mostly `Int`/`UInt`
@@ -194,25 +197,27 @@ just moon-console-golden             # contract harness against console/tests/go
   deployment scripts and docs rely on. The operator guide is
   [docs/local-first.md](local-first.md).
 - **One MoonBack contact point.** Only `console/server` imports
-  `moonbitlang/moonback`; `console/src`, `core`, `launcher` and `session` stay
+  `moonbitlang/moonback`; `console/src`, `core`, `launcher`, `session` and `db` stay
   framework-free. `scripts/check-console-security.sh` fails if MoonBack leaks out, if a
   module outside `launcher`/`src` names a provider key or spawns a process, or if a file write
-  appears outside the allow-listed modules.
+  appears outside the allow-listed modules (`console/db` is allow-listed for SQLite and the
+  legacy `.imported` renames; vendored `sqlite3.c` is excluded from the source scan).
 - **Two session readers.** Rust `crates/session` serves the CLI and `limes watch`; MoonBit
   `console/session` serves the console. Keep their observable semantics in step: the shared
   parity corpus (`tests/fixtures/sessions/`) pins both readers to the same golden records in
   `just check`, and the golden black-box harness covers the console end to end
   ([ADR 0023](../docs/adr/0023-two-readers-one-contract.md)).
 - **Tests and the harness.** Package tests live beside each console package and run under
-  `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 41
+  `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 43
   black-box cases over real loopback with fake runtimes and isolated homes, compared in
-  golden mode with `console/tests/golden/` — 35 normalised transcripts captured from the Rust
-  oracle before it was removed and eight recorded from the candidate (`startup/startup_fail_closed`
-  after the single-operator change, the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`,
-  `launcher/local_create_idempotent` for the control-plane `request_id`, and
-  `write/messages_idempotent` for the human-channel `request_id`); the manifest records each
-  case's `recordedFrom` provenance. `just moon-console-golden` wraps
+  golden mode with `console/tests/golden/` — 18 normalised transcripts captured from the Rust
+  oracle before it was removed and 25 recorded from the candidate (the eight earlier candidate
+  cases — `startup/startup_fail_closed` after the single-operator change, the three
+  `local_create*` launcher cases after the local-audit/Kiri `--user` change, the two `tools_*`
+  cases for `GET /api/tools`, `launcher/local_create_idempotent` for the control-plane
+  `request_id`, and `write/messages_idempotent` for the human-channel `request_id` — plus the
+  17 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text); the
+  manifest records each case's `recordedFrom` provenance. `just moon-console-golden` wraps
   that run; `run.sh` defaults to golden mode when no oracle binary is present. CI and release
   run it and `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol
   differences are advisory unless `--strict-runtime-protocol` is given. New or intentionally
@@ -301,13 +306,16 @@ crates/session/                    the Rust session reader (CLI + limes watch)
 console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt)
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
                                    session-file handlers (`files.mbt`: upload streaming, workspace,
-                                   sources, diff, artifacts, `/api/host`; reads from launcher)
-console/core/                      config, ids, token authentication, console audit, quota, retention,
-                                   MCP registry and LLM provider registry/lease
+                                   sources, diff, artifacts, `/api/host`; reads from launcher/db)
+console/core/                      config, ids, token authentication, console audit (via `console/db`),
+                                   quota, retention, MCP registry and LLM provider registry/lease
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
-                                   legacy host-CLI profiles, K8s Pods, launch records, probes;
-                                   session file store (`files.mbt`: uploads, sources, workspace,
-                                   host-only `files/<session>/` facts, artifacts, `FileLimits`)
+                                   legacy host-CLI profiles, K8s Pods, launch records (via `console/db`),
+                                   probes; session file store (`files.mbt`: uploads, sources, workspace,
+                                   snapshot blobs, artifacts, `FileLimits`)
+console/db/                        sixth console package: vendored SQLite 3.55.0 amalgamation +
+                                   `native.c` native-stub, schema/migrations, legacy importer,
+                                   launches/audit/file-facts APIs (only SQLite user; ADR 0032)
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills

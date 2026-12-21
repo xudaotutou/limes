@@ -145,7 +145,68 @@
       "kubectl": []
     },
     "files": {
-      "launches.jsonl": "{\"ts\":700,\"session\":\"launch-other\",\"backend\":\"local\",\"task\":\"alice launch\",\"containers\":[\"limes-launch-other\",\"limes-launch-other-gateway\"],\"owner\":\"alice\"}\n{\"ts\":600,\"session\":\"launch-anon\",\"backend\":\"local\",\"task\":\"anonymous launch\",\"containers\":[\"limes-launch-anon\",\"limes-launch-anon-gateway\"]}\n{\"ts\":500,\"session\":\"launch-old\",\"backend\":\"local\",\"task\":\"old launch\",\"containers\":[\"limes-launch-old\",\"limes-launch-old-gateway\"],\"owner\":\"operator\"}\n{\"ts\":450,\"session\":\"launch-stopped\",\"backend\":\"k8s\",\"task\":\"stopped pod\",\"containers\":[\"limes-launch-stopped\"],\"owner\":\"operator\",\"stopped_at\":480}\n{\"ts\":800,\"session\":\"../bad\",\"backend\":\"local\",\"task\":\"tidy the build\",\"containers\":[\"limes-../bad\",\"limes-../bad-gateway\"],\"owner\":\"operator\"}\ntorn-line\n",
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "launch-other",
+            "backend": "local",
+            "task": "alice launch",
+            "containers": [
+              "limes-launch-other",
+              "limes-launch-other-gateway"
+            ],
+            "owner": "alice"
+          },
+          {
+            "ts": "<TS>",
+            "session": "launch-anon",
+            "backend": "local",
+            "task": "anonymous launch",
+            "containers": [
+              "limes-launch-anon",
+              "limes-launch-anon-gateway"
+            ]
+          },
+          {
+            "ts": "<TS>",
+            "session": "launch-old",
+            "backend": "local",
+            "task": "old launch",
+            "containers": [
+              "limes-launch-old",
+              "limes-launch-old-gateway"
+            ],
+            "owner": "operator"
+          },
+          {
+            "ts": "<TS>",
+            "session": "launch-stopped",
+            "backend": "k8s",
+            "task": "stopped pod",
+            "containers": [
+              "limes-launch-stopped"
+            ],
+            "owner": "operator",
+            "stopped_at": "<TS>"
+          },
+          {
+            "ts": "<TS>",
+            "session": "../bad",
+            "backend": "local",
+            "task": "tidy the build",
+            "containers": [
+              "limes-../bad",
+              "limes-../bad-gateway"
+            ],
+            "owner": "operator"
+          }
+        ],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "sessions/meta-a/meta.json": {
         "session": "meta-a",
         "task": "tidy the build",
@@ -276,7 +337,7 @@
       ]
     },
     "tree": [
-      "launches.jsonl",
+      "console.db",
       "sessions/",
       "sessions/meta-a/",
       "sessions/meta-a/log/",

@@ -1,8 +1,12 @@
 # console/server — the MoonBack adapter
 
 The only package in the rewritten console that imports MoonBack. Every other console package
-(`console/core`, `console/session`, `console/launcher`) is HTTP-free, so the web framework
-is isolated to this boundary and could be replaced without touching the control plane's rules.
+(`console/core`, `console/session`, `console/launcher`, `console/db`) is HTTP-free, so the
+web framework is isolated to this boundary and could be replaced without touching the control
+plane's rules. The server stays read-only: launches, audit rows and file-facts metadata are
+written by `console/launcher`/`console/core` through `console/db`; it reads the launch/audit
+state back through the launcher (and uses `@db.control_db_path` only to name `<home>/console.db`
+in the stop-404 error).
 
 The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
 `auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
@@ -151,8 +155,10 @@ group.
   contract harness normalises only that parenthesised detail (`<REJECTION_DETAIL>`) and keeps
   the prefix, status and `{"error": ...}` shape strict.
 - **Launcher additions.** The 201 body is emitted as Rust's `{session, backend, containers}`;
-  the launcher's additive `runtime` is stripped there. `launches.jsonl` written by
-  `console/launcher` still carries `runtime` (launcher-owned; not this package).
+  the launcher's additive `runtime` is stripped there. The launch record stored by
+  `console/launcher` in `console.db` (`launches.record_json`) still carries `runtime`
+  (launcher-owned; not this package); legacy `launches.jsonl` is import-only and renamed
+  `launches.jsonl.imported` after the one-time import.
 - **Single-token authentication.** `@core.authenticate_request` implements the shared
   bearer token only; the server tests exercise the token path and core's tests cover the
   token rules.

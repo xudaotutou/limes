@@ -715,8 +715,12 @@ def main(argv: list[str] | None = None) -> int:
             else candidate_result["norm"]
         )
         candidate_shape_source = candidate_norm if mode == "golden" else candidate_result["raw"]
+        # Do not let a large runtime-protocol diff flood (local launcher cases
+        # routinely have hundreds of advisory runtime differences) push the
+        # later `files`/`tree` sections past diff_values' default cap and hide
+        # real API differences from pass/fail classification.
         all_diffs = H.diff_values(
-            oracle_result["norm"], candidate_norm, oracle_label=oracle_label
+            oracle_result["norm"], candidate_norm, oracle_label=oracle_label, limit=10_000_000
         )
         api_diffs = [diff for diff in all_diffs if classify_diff(diff) == "api"]
         runtime_diffs = [diff for diff in all_diffs if classify_diff(diff) == "runtime"]

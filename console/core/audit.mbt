@@ -1,36 +1,35 @@
-// The console's own audit trail: one JSON line per control action (P2-4).
+// The console's own audit trail: one row per control action (P2-4).
 //
-// This file is **not** the gateway's usage ledger and does not replace it:
+// This table is **not** the gateway's usage ledger and does not replace it:
 //
-// | file | written by | answers |
+// | store | written by | answers |
 // |---|---|---|
-// | $LIMES_HOME/console-audit.jsonl | the console | who asked the control plane to do what (launch, stop, message), when, against which session, and whether it worked |
+// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message), when, against which session, and whether it worked |
 // | the gateway's usage.jsonl (audit docs) | the gateway | what a model call cost, hash-chained |
 //
 // They are complementary by construction: the console never sees a provider response and the
 // gateway never sees an HTTP request, so neither can answer the other's question. "Who spent
 // this dollar" needs both: the ledger's optional owner field (written by the gateway from
 // LIMES_LEDGER_OWNER, which the launcher sets per session) joins the spend to the user, and
-// this file joins the user to the actions they requested.
+// this table joins the user to the actions they requested.
 //
-// One line per action, append-only, under the same rule as launches.jsonl: it is the
-// console's evidence, written outside every directory a launched agent can write (the agent
-// sees $LIMES_HOME read-only). A failed append is reported on stderr and does **not** fail
-// the request: the action already happened, and refusing to answer after doing the work would
-// be worse than a missing audit line. The warning is the operational signal that the disk is
-// full or the volume is read-only.
+// One row per action, append-only (SQLite triggers refuse UPDATE/DELETE), under the same rule
+// as the launch records: it is the console's evidence, written to the host-owned
+// `<home>/console.db` outside every directory a launched agent can write (the agent sees
+// $LIMES_HOME read-only, and the DB file is 0600). A failed append is reported on stderr and
+// does **not** fail the request: the action already happened, and refusing to answer after
+// doing the work would be worse than a missing audit row. The warning is the operational
+// signal that the disk is full or the volume is read-only.
 //
 // Values that come from a caller (user, session) are validated upstream
-// (validate_user_name, validate_session_id) and are written as JSON strings, so a newline
-// cannot forge an extra record.
+// (validate_user_name, validate_session_id) and are stored as typed SQLite values (not JSON
+// text), so a newline cannot forge an extra record.
 //
-// Concurrency: the MoonBit console runs on a single-threaded async event loop and the append
-// is one synchronous open+write+close, so two actions cannot interleave inside one line; the
-// Rust mutex is not needed. The file is opened with append semantics (O_APPEND on Unix), so
-// a second process appending to the same file still gets atomic line appends.
+// Writes go through `console/db` (one SQLite transaction per row, WAL + synchronous=FULL).
 
 ///|
-/// The console's own append-only audit file, under $LIMES_HOME.
+/// Legacy name of the pre-SQLite audit file. `console/db` imports it once and renames it
+/// to `<name>.imported`; the console no longer writes it.
 pub const CONSOLE_AUDIT_FILE : String = "console-audit.jsonl"
 
 ///|
@@ -64,7 +63,7 @@ pub const ACTION_ARTIFACT_PIN : String = "artifact_pin"
 pub const ACTION_ARTIFACT_DOWNLOAD : String = "artifact_download"
 
 ///|
-/// One line of $LIMES_HOME/console-audit.jsonl.
+/// One audit entry: the pre-SQLite JSON line shape, kept for the pure serializer and tests.
 pub(all) struct ConsoleAuditEntry {
   /// Unix seconds when the action was recorded.
   ts : UInt64
@@ -95,30 +94,16 @@ pub fn ConsoleAuditEntry::to_json_line(self : ConsoleAuditEntry) -> String {
 }
 
 ///|
-/// Append one audit entry to <home>/console-audit.jsonl.
+/// Append one audit entry to the `console_audit` table in `<home>/console.db`.
 pub fn append(home : String, entry : ConsoleAuditEntry) -> Result[Unit, String] {
-  match create_dir_all(home) {
-    Err(error) => return Err("could not create " + home + ": " + error)
-    Ok(_) => ()
-  }
-  let path = join_path(home, CONSOLE_AUDIT_FILE)
-  let line = entry.to_json_line()
-  let file = @fs.open(
-    path,
-    mode=@fs.WriteOnly,
-    create_mode=@fs.OpenOrCreate,
-    append=true,
-    permission=0o644,
-  ) catch {
-    @fs.IOError(message) => return Err(message)
-    error => return Err(error.to_string())
-  }
-  defer file.close()
-  file.write(@utf8.encode(line + "\n")) catch {
-    @fs.IOError(message) => return Err(message)
-    error => return Err(error.to_string())
-  }
-  Ok(())
+  @db.append_audit(
+    home,
+    entry.ts.reinterpret_as_int64(),
+    entry.user,
+    entry.action,
+    entry.session,
+    entry.ok,
+  )
 }
 
 ///|
@@ -141,7 +126,7 @@ pub fn record(
     Ok(_) => ()
     Err(error) =>
       eprintln(
-        "limes-console: warning: could not append to \{join_path(home, CONSOLE_AUDIT_FILE)}: \{error}",
+        "limes-console: warning: could not append to \{@db.control_db_path(home)}: \{error}",
       )
   }
 }

@@ -141,9 +141,12 @@ async test "local start: runs agent then gateway, key only in gateway env, mount
   // The on-disk evidence keeps the Rust record shape; the profile stays in-memory.
   @debug.assert_eq(record.runtime, None)
   check(record.model_endpoint is Some(_), "endpoint recorded even when unset")
-  let raw = @fs.read_text(join_path(home, launches_file)) catch { _ => "" }
-  check(!raw.contains(key), "provider key appeared in launches.jsonl")
-  @debug.assert_eq(raw.split("\n").to_array().length(), 2)
+  let rows = db_launch_lines(home)
+  @debug.assert_eq(rows.length(), 1)
+  check(
+    !rows.join("\n").contains(key),
+    "provider key appeared in console.db launch rows",
+  )
   cleanup(fake.root)
 }
 
@@ -180,9 +183,10 @@ async test "local start: existing container names are refused before any run or 
   @debug.assert_eq(runs(fake).length(), 0)
   @debug.assert_eq(calls_with(fake, "pull").length(), 0)
   @debug.assert_eq(calls_with(fake, "rm").length(), 0)
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no launch record for a refusal",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl for a refusal",
   )
   check(
     @fs.exists(join_path(fake.state, "containers/\{existing_name}.json")),
@@ -225,9 +229,10 @@ async test "local rollback: gateway failure removes only this run's captured age
     !@fs.exists(join_path(fake.state, "containers/limes-rollback-gw.json")),
     "agent container removed",
   )
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no record for a rolled-back start",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl for a rolled-back start",
   )
   cleanup(fake.root)
 }
@@ -238,8 +243,12 @@ async test "local rollback: record failure removes both captured container IDs" 
   let fake = install_local("limes-launcher-rollback-rec", "podman")
   let _ = write_key(fake)
   let home = new_home(fake, "home")
-  // A directory where launches.jsonl must be makes the append fail.
-  @fs.mkdir(join_path(home, launches_file), recursive=true, allow_existing=true)
+  // A directory where console.db must be makes the append fail.
+  @fs.mkdir(
+    join_path(home, @db.control_db_file),
+    recursive=true,
+    allow_existing=true,
+  )
   let settings = local_settings(fake, RuntimeProfile::Podman)
   let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
@@ -557,10 +566,8 @@ async test "local image policy: pull only when missing, never/always honoured" {
     !@fs.exists(join_path(fake.state, "containers/limes-image-3.json")),
     "no container started",
   )
-  let record_text = @fs.read_text(join_path(home, launches_file)) catch {
-    _ => ""
-  }
-  check(!record_text.contains("image-3"), "no record for failed start")
+  let rows = db_launch_lines(home)
+  check(!rows.join("\n").contains("image-3"), "no record for failed start")
   // Never: no inspect and no pull even when the image is missing.
   @fs.remove(join_path(fake.state, "pull-fails")) catch {
     _ => ()
@@ -781,9 +788,10 @@ async test "local start: an audit directory that exposes LIMES_HOME is refused b
   check(error.contains("/audit"), "refusal names the mount: \{error}")
   @debug.assert_eq(runs(fake).length(), 0)
   @debug.assert_eq(calls_with(fake, "pull").length(), 0)
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no launch record for the refusal",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl for the refusal",
   )
   cleanup(fake.root)
 }
@@ -817,9 +825,10 @@ async test "local start: audit ledgers inside LIMES_HOME are allowed only under 
     check(error.contains("/audit"), "refusal names the audit mount: \{error}")
   }
   @debug.assert_eq(runs(fake).length(), 0)
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no launch record for the refused in-home locations",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl for the refused in-home locations",
   )
   // <home>/audit/sub is a subdirectory of the allowed audit root and may be mounted.
   let sub_dir = join_path(join_path(home, "audit"), "sub")
@@ -874,9 +883,10 @@ async test "local start: a blocked audit directory fails before any container ru
     "error names the blocked audit directory: \{error}",
   )
   @debug.assert_eq(runs(fake).length(), 0)
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no launch record for the failed start",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl for the failed start",
   )
   cleanup(fake.root)
 }
@@ -955,9 +965,10 @@ async test "local start: a root console reports a failed ownership handoff clean
     "error points at the user setting: \{error}",
   )
   @debug.assert_eq(runs(fake).length(), 0)
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "failed handoff leaves no launch record",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "failed handoff leaves no legacy launches.jsonl",
   )
   cleanup(fake.root)
 }

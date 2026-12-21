@@ -191,3 +191,20 @@ console mounts it at `/state/workspaces` and `/state/ephemeral`, and the session
 uploads or a create with `sources` are refused with 400 (the legacy local launcher also refuses
 with 400; the read-only `none` launcher keeps its 501 for create). §2's single-host launcher and §6's
 state-root rule stand.
+
+## Update (2026-12-21): `console.db` stays on the console's own state PVC
+
+Phase 1 of [ADR 0032](0032-sqlite-wal-control-plane-store.md) adds `<home>/console.db`
+(SQLite WAL) for the console's structured control-plane facts (launches, `request_id`
+idempotency, quota/retention inputs, console audit, file-facts metadata). It fits this
+deployment shape unchanged: the DB and its `-wal`/`-shm` files are under `<home>` on the
+console container's `/state` (local: host state root; K8s: the console's own
+`limes-console-state` PVC), and session Pods never mount them. On Kubernetes the DB is **not**
+on the shared session-storage claim: that claim carries `sessions/`, `workspaces/` and
+`ephemeral/`, may be RWX, and cannot host a WAL database. WAL needs a local POSIX filesystem,
+so the console remains single-replica and K8s remains single-node in Phase 1; multi-node/HA is
+Phase 3 of ADR 0032. The console image stays the same static binary (SQLite is linked
+statically through the new `console/db` package, the sixth console package), `console/server`
+remains read-only, and the `setup`/`start`/`down` host-entry contract is unchanged except that
+the state root must support WAL (Windows/Kiri: a WSL ext4/Kiri volume, not DrvFs). `sessions/`,
+`workspaces/` and `ephemeral/` stay on the shared claim as described above.

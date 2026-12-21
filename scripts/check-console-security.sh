@@ -19,12 +19,16 @@ section() { section_fails=$fails; }
 section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 
 # Production MoonBit/C sources: test files are allowed to write temp fixtures and name the
-# dummy provider key; generated interfaces are not source.
+# dummy provider key; generated interfaces are not source. The vendored SQLite amalgamation
+# (`console/db/sqlite3.c`, public domain, pinned in console/db/LICENSE.sqlite) is third-party
+# source, not console code: it is excluded from this walk (the console's own FFI wrapper
+# `console/db/native.c` is scanned like any other source). `sqlite3.h` is a header, not
+# matched by the walk below.
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 find console -type f \( -name '*.mbt' -o -name '*.c' \) \
   ! -name '*_test.mbt' ! -name '*_wbtest.mbt' ! -name '*.generated.mbt' \
-  ! -path '*/_build/*' | sort > "$tmp/sources"
+  ! -path '*/_build/*' ! -path 'console/db/sqlite3.c' | sort > "$tmp/sources"
 count=$(wc -l < "$tmp/sources" | tr -d ' ')
 if [ "$count" -lt 15 ]; then
   bad "source walk found only $count production files (expected the console modules)"
@@ -75,6 +79,11 @@ grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|re
         # The MCP control plane may write only its discovery catalog under <home>/mcp;
         # credentials remain operator-supplied files and are never written here.
         console/core/mcp.mbt) ;;
+        # The control-plane DB package creates the state root and drives SQLite through the
+        # C native-stub; its only filesystem mutation outside SQLite is the one-time legacy
+        # importer's `<name>.imported` rename (through the stub). SQLite's DB/WAL writes are
+        # not @fs calls, so this entry only covers the importer's directory/marker handling.
+        console/db/*) ;;
         *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
       esac
     done > "$tmp/write-hits"

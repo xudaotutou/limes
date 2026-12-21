@@ -1,5 +1,6 @@
 import {
   "limes/console/core",
+  "limes/console/db",
   "limes/console/launcher",
   "limes/console/session",
   "moonbitlang/core/async/fs",

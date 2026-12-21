@@ -6,24 +6,24 @@ console/tests/ -- MoonBit console candidate vs the checked-in golden store
 ```
 
 The **golden store** under `golden/` is the contract reference: the normalised transcripts
-of 43 scenarios. 35 were captured from the Rust console before it was removed;
-`startup/startup_fail_closed` was regenerated from the MoonBit candidate after the
-multi-user removal, `launcher/local_create`, `launcher/local_create_docker` and
-`launcher/local_create_generated_id` were regenerated from the candidate when the local
-launcher gained the `/audit` usage-ledger mount/env and began passing `--user` to Kiri,
-and `read/tools_artifacts` and `read/tools_empty` were recorded from the candidate under
-[ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md). The store is therefore 35
-oracle + 6 candidate; each case's lineage is recorded in the manifest's `recordedFrom`
-(documented under *Golden mode and the golden store*). This directory drives the **MoonBit
-console
+of 43 scenarios. 18 were captured from the Rust console before it was removed; the other 25
+are candidate-recorded snapshots under
+[ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md) (the historical candidate
+regenerations listed under *Golden mode and the golden store*, the `read/tools_*` cases, the
+two `request_id` cases, and the 22 cases re-recorded for the `console.db` store on
+2026-12-21). Each case's lineage is recorded in the manifest's `recordedFrom` (documented
+under *Golden mode and the golden store*). This directory drives the **MoonBit console
 binary** over real loopback sockets, under isolated throwaway `$LIMES_HOME` fixtures and
 fake container runtimes, and diffs everything a caller can observe:
 
 - HTTP status, contract headers, JSON/text bodies (raw path bytes are sent on the
   wire, so `..` and `%2f` traversal cases reach the server un-normalised);
 - session files and trees the console writes (`human/…/inbox.jsonl`, `sessions/<id>/owner`,
-  the `audit/` usage-ledger directory, `launches.jsonl`, `console-audit.jsonl`,
-  retention effects, …);
+  the `audit/` usage-ledger directory, the logical `console.db` tables (`launches`,
+  `console_audit`, `file_sessions`, `sources`, `artifacts`), retention effects, …). New
+  sessions no longer write `launches.jsonl`, `console-audit.jsonl` or
+  `files/<session>/{sources,artifacts}.json`: those legacy files are import-only input,
+  consumed once and renamed `.imported`;
 - the fake runtime's invocation log: `podman`/`docker`/`kiri` argv, which invocation saw
   `LIMES_API_KEY` in its environment, and `kubectl` argv + stdin Pod manifests.
 
@@ -129,7 +129,7 @@ prints a summary; the full diff report is written to
 | `contract_harness.py` | CLI, mode/binary resolution, per-case oracle/golden/candidate-record run, normalised diff, diff classification, report |
 | `harness_lib.py` | raw HTTP/1.1 client, process/server management, fixture helpers, fake runtimes, normalisation, transcript snapshot, registry |
 | `golden_lib.py` | golden store format: manifest/case load+write, `recordedFrom` provenance, validation, runtime-invocation canonicalisation |
-| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; 35 oracle-captured cases, four historical candidate-regenerated cases (`startup/startup_fail_closed` and the three local-create goldens) and two candidate-recorded `read/tools_*` cases; each manifest entry's `recordedFrom` says which (see below) |
+| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; 18 oracle-captured and 25 candidate-recorded cases (historical regenerations, the two `read/tools_*` cases, the two `request_id` cases, and the 22 cases re-recorded for `console.db`); each manifest entry's `recordedFrom` says which (see below) |
 | `cases_read.py` | read-only, shared-token auth, static/traversal, messages, soft stop, retention, tool artifacts (`GET /api/tools`) |
 | `cases_launcher.py` | read-only 501, local launcher (podman/docker/kiri), status/capabilities, K8s launcher |
 | `cases_startup.py` | fail-closed single-operator configuration, stdout announcement |
@@ -252,6 +252,19 @@ contents (excluding `.fake-runtime/`, `sessions/*/host.pid` content and symlink 
 the runtime invocation log. Those plus steps/observations/processes form the
 transcript that is normalised and diffed.
 
+The structured store is captured logically: `<home>/console.db` appears in `files` (and in
+`tree`) as `files["console.db"]` — a JSON document holding the `launches`,
+`console_audit`, `file_sessions`, `sources` and `artifacts` tables in their stable read
+order — only when it holds rows, mirroring the old append-only logs that did not exist until
+something was written. The physical SQLite bytes and the transient `-wal`/`-shm`/`-journal`
+sidecars are never part of the transcript, and renamed `*.imported` legacy files are skipped
+(an un-renamed legacy file still shows up and fails the golden). Cases read the store through
+`ctx.db_rows(table)` and `ctx.db_count(table)` (missing DB → `[]`/`0`; the helpers never
+create a DB on a negative check). `ctx.append_launch` seeds legacy `launches.jsonl` before
+the console starts so the one-time importer is exercised; if the console has already imported
+(a mid-scenario fixture such as `local_status_view`), it inserts the same row into the
+`launches` table instead, because a post-import legacy append would be inert.
+
 ### Expected divergence
 
 The harness still supports registering a case with `expected_divergence="why"`: its
@@ -269,10 +282,10 @@ are replaced before diffing; everything else is compared as-is:
 | fixture home path (lexical and canonical) | `<HOME>` |
 | chosen port in addresses (`127.0.0.1:<port>`, `0.0.0.0:<port>`) | `<PORT>` |
 | generated session id `<epoch>-<6 hex>` (paths, argv, JSON, files) | `<SESSION_ID>` |
-| JSON `ts` / `stopped_at` numbers, `epoch:<10+ digits>` strings | `<TS>` / `epoch:<TS>` |
+| JSON `ts` / `stopped_at` / `created_at` numbers (including launch/audit rows in `console.db` and file-fact rows), `epoch:<10+ digits>` strings | `<TS>` / `epoch:<TS>` |
 | retention report `cutoff` / `age_days` | `<CUTOFF>` / `<AGE_DAYS>` (fixture `last_modified` is a fixed epoch, so exact) |
 | stop error text `pid <n>` | `pid <PID>` |
-| per-launch MCP capability token `LIMES_MCP_SESSION_TOKEN=<64 hex>` | `LIMES_MCP_SESSION_TOKEN=<TOKEN>` |
+| per-launch MCP capability token: `LIMES_MCP_SESSION_TOKEN=<64 hex>` in argv/env, or the K8s Pod env entry `{"name":"LIMES_MCP_SESSION_TOKEN","value":"<64 hex>"}` | `LIMES_MCP_SESSION_TOKEN=<TOKEN>` / `"value": "<TOKEN>"` |
 | parenthesised serde/JSON parser detail after the handler's fixed rejection prefix (`body must be a JSON object with a "text" string (…)"` / the create variant) | `(<REJECTION_DETAIL>)` |
 
 Notes:
@@ -318,19 +331,22 @@ verifying labels before an ID-based `rm -f`), which is why local-launcher runtim
 differences are advisory. The three local-create goldens (`launcher/local_create`,
 `launcher/local_create_docker`, `launcher/local_create_generated_id`) were regenerated
 from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), and
-the candidate's later tool-plane/MCP env additions show up as advisory runtime diffs there
-too; the remaining local-launcher cases stay runtime-advisory. K8s launch invocations and
-Pod manifests are compared exactly and matched the oracle when the goldens were captured;
-the candidate's later MCP/tool env additions are advisory runtime diffs in four K8s cases
-(see *Current results*).
+the console.db re-record on 2026-12-21 refreshed the runtime-protocol baseline of the eight
+local-launcher and four K8s cases in the affected set (see *Current results*); no case
+currently shows a runtime-protocol advisory difference. Future launcher hardening or
+tool-env changes still show up as advisory runtime diffs rather than failing a case.
+K8s launch invocations and Pod manifests were compared exactly against the oracle when the
+original goldens were captured; the current candidate-recorded K8s goldens include the
+MCP/tool env diff from those captures.
 
 ## Golden mode and the golden store
 
 The Rust console is gone; the checked-in golden store under `console/tests/golden/` is
-the contract reference. It holds 43 case files plus `manifest.json`: 35 cases captured
-from the Rust oracle and 8 candidate-recorded cases (four historical, the two `read/tools_*`
-cases, `launcher/local_create_idempotent`, and `write/messages_idempotent`, added under
-ADR 0024).
+the contract reference. It holds 43 case files plus `manifest.json`: 18 cases captured
+from the Rust oracle and 25 candidate-recorded cases (the four historical regenerations, the
+two `read/tools_*` cases, `launcher/local_create_idempotent`,
+`write/messages_idempotent`, and the 22 cases re-recorded for the `console.db` store; each
+update is described in the provenance notes below).
 
 ```text
 golden/
@@ -368,10 +384,42 @@ golden/
 > `POST /api/sessions` `request_id` intake and the messages `request_id` intake landed. They
 > are candidate contract snapshots, not oracle-parity evidence; the same behaviour is covered
 > by the console unit/whitebox tests, the shell integration suite and (for tools) the browser
-> wire test. With these cases the store is 43 cases: 35 `oracle` + 8 `candidate`
+> wire test. At that point the store was 43 cases: 35 `oracle` + 8 `candidate`
 > (`startup/startup_fail_closed`, the three local-create goldens, the two `read/tools_*`
 > cases, `launcher/local_create_idempotent`, and `write/messages_idempotent`). The manifest
 > is the source of truth for that lineage.
+>
+> **Provenance note (console.db store, 2026-12-21, ADR 0032):** 22 cases were re-recorded
+> from the MoonBit candidate with `console/tests/run.sh --record-golden --case …` when
+> launches, console audit and file-fact metadata moved into `<home>/console.db`:
+> `read/sessions_launch_only_list`, the four `write/*` cases, the nine `launcher/local_*`
+> cases other than `readonly_501` (`local_create`, `local_create_docker`,
+> `local_create_generated_id`, `local_create_validation`, `local_create_conflicts`,
+> `local_create_idempotent`, `local_start_failures`, `local_delete`, `local_status_view`),
+> and all eight `k8s/*` cases. The reviewed API delta is limited to:
+>
+> - `files`: `launches.jsonl` / `console-audit.jsonl` entries replaced by `console.db` tables
+>   whose rows are the migrated records (the torn launch line in
+>   `read/sessions_launch_only_list` is skipped by the importer, and its valid rows are now
+>   timestamp-normalised instead of stored as a raw string);
+> - `tree`: the legacy log entries replaced by `console.db`; four local cases
+>   (`local_create_validation`, `local_create_conflicts`, `local_start_failures`,
+>   `local_delete`) also gain the `audit/` directory entry their stale goldens had been
+>   missing (previously hidden by the 200-diff cap, now fixed in `contract_harness.py`);
+> - `steps`: `launcher/local_delete`'s foreign-session error names `<HOME>/console.db`
+>   instead of `<HOME>/launches.jsonl`;
+> - `launcher/local_status_view` seeds its third launch record into the `launches` table
+>   after the one-time importer has run (`ctx.append_launch`), so the steps/observations stay
+>   identical.
+>
+> Because `--record-golden` records the whole candidate transcript, the 12 cases that
+> previously carried advisory runtime-protocol diffs (8 local launcher, 4 K8s launcher) also
+> refreshed that baseline to the current candidate's MCP/tool env and launcher hardening
+> argv; those runtime diffs were pre-existing and unrelated to the DB change. The four K8s
+> goldens were recorded once more after the harness began normalising the K8s
+> `LIMES_MCP_SESSION_TOKEN` env value to `<TOKEN>`. The current store is 18 `oracle` + 25
+> `candidate`; no case has a runtime-protocol advisory difference against the current
+> candidate.
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
 `description`, `file`, `unix_only`, `expected_divergence` and, where recorded, the
@@ -530,50 +578,42 @@ quota enforcement is not covered by a dedicated remaining case.
 
 Fixture coverage explicitly exercises: `meta.json` defaults/tolerance, legacy and canonical
 `memory/transcript.json`, content blocks, `exec.jsonl` (root + sub-agent), task-ledger
-merges/harnesses/torn lines, human inbox channels, `launches.jsonl` launch/stop records,
-owner fields and labels, `console-audit.jsonl`, UI dists with MIME types and escape
+merges/harnesses/torn lines, human inbox channels, `console.db` launch/stop rows and
+`console_audit` rows (seeded through legacy `launches.jsonl` / `console-audit.jsonl` where
+the importer is under test; torn launch lines are skipped by the importer), owner fields and
+labels, UI dists with MIME types and escape
 sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink),
 `host.pid`/`.lock` liveness, and the MCP registry with tool-artifact metadata
 (`GET /api/tools` populated and empty/disabled).
 
-## Current results and known differences (snapshot 2026-12-18)
+## Current results and known differences (snapshot 2026-12-21)
 
-Candidate: `build/console/limes-console`, sha256 `6e7d2b3424d25a84` (3476264 bytes,
-release build, `just moon-console`; rebuilt 2026-12-19 UTC with the human-channel
-`request_id` intake). The in-tree oracle is gone; the golden store holds 43 reference cases:
-35 captured from the pre-cutover Rust console, 4 candidate-recorded historical cases
-(`startup/startup_fail_closed` after the multi-user removal; the three local-create goldens
-after the local usage-ledger/Kiri `--user` change), the 2 candidate-recorded `read/tools_*`
-cases, `launcher/local_create_idempotent`, and `write/messages_idempotent` (ADR 0024).
+Candidate: `build/console/limes-console`, a release build from `just moon-console` rebuilt
+for the `console.db` store. The in-tree oracle is gone; the golden store holds 43 reference
+cases: 18 captured from the pre-cutover Rust console and 25 candidate-recorded snapshots
+under ADR 0024 (see the provenance notes above; the 22 cases re-recorded for `console.db`
+are listed there).
 
 | run | result |
 |---|---|
-| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **43 passed (12 with runtime-protocol advisory), 0 failed, 0 errors** |
+| `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **43 passed, 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
-| golden mode, `--strict-runtime-protocol` | 29 passed, 12 failed, 0 errors — all 12 failures runtime-only |
+| golden mode, `--strict-runtime-protocol` | 43 passed, 0 failed, 0 errors |
 
-All 43 cases pass against the current candidate in golden mode. The 35 oracle-captured
-and 4 historical candidate-recorded cases still match the candidate's API/files surface
-exactly; the only differences from the committed reference are runtime-protocol
-invocations in 12 advisory cases:
-
-- **local launcher (8):** `launcher/local_create`, `launcher/local_create_docker`,
-  `launcher/local_create_generated_id`, `launcher/local_create_validation`,
-  `launcher/local_create_conflicts`, `launcher/local_start_failures`,
-  `launcher/local_delete`, `launcher/local_status_view`.
-- **K8s launcher (4):** `k8s/k8s_create_and_manage`, `k8s/k8s_no_human_inline`,
-  `k8s/k8s_key_secret`, `k8s/k8s_create_failure`.
-
-Those diffs are the candidate's deliberate launcher hardening and tool-plane contract
-changes since the reference captures: the local launcher's preflight inspect/pull/`--user`
-label argv and audit-ledger mount/env, and the MCP/tool environment the launcher now
-injects (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`, `LIMES_TOOL_GRANTS`,
-`LIMES_ALLOW_*`) into the agent/gateway containers and K8s Pod manifests. They are advisory
-(not API differences); `--strict-runtime-protocol` fails exactly those 12 and nothing else,
-which is the expected strict baseline while the reference transcripts predate those
-changes. `read/tools_artifacts` and `read/tools_empty` were recorded from this candidate
-and have no advisory differences; they are candidate snapshots (manifest
+All 43 cases pass against the current candidate in golden mode, with no runtime-protocol
+advisory differences. The 12 cases that previously reported advisory runtime-protocol
+diffs — the 8 local-launcher cases (`local_create`, `local_create_docker`,
+`local_create_generated_id`, `local_create_validation`, `local_create_conflicts`,
+`local_start_failures`, `local_delete`, `local_status_view`) and the 4 K8s cases
+(`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`, `k8s_create_failure`) —
+were among the 22 re-recorded for `console.db`; because `--record-golden` records the whole
+candidate transcript, those goldens now carry the current candidate's launcher hardening
+and MCP/tool env (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`, `LIMES_TOOL_GRANTS`,
+`LIMES_ALLOW_*`) rather than diffing against the older reference argv. The K8s session
+token is normalised to `<TOKEN>` in both argv/env and Pod manifest env entries, so those
+cases are deterministic across runs. `read/tools_artifacts` and `read/tools_empty` were
+recorded from the candidate as well; they are candidate snapshots (manifest
 `recordedFrom: "candidate"`), not oracle-parity evidence.
 
 Local usage-ledger and Kiri `--user` contract (2026-12-16): a local launch now creates
@@ -584,8 +624,9 @@ read-write bind mount of that directory at `/audit` and
 passes `--user 1000:1000` (or `LIMES_LAUNCHER_USER`) to the agent for podman and docker,
 and now for Kiri too; Kiri remains root-equivalent. The three regenerated goldens record
 the new `audit/` tree entry and the podman/docker runtime argv with these mounts, env and
-flags; the Kiri argv change shows up in the advisory `local_delete` runtime diff because
-that golden was left untouched.
+flags; the Kiri argv change was an advisory `local_delete` runtime diff until that golden
+was re-recorded for `console.db` on 2026-12-21 (it now carries the current Kiri argv and the
+`audit/` tree entry).
 
 History: the multi-user removal deleted `cases_multiuser.py` (10 cases), its
 `golden/multiuser/` files, and `startup/jwt_secret_floor_divergence`;
@@ -600,7 +641,8 @@ count dropped from 8 to 5 at that point (later candidate tool-env changes brough
 the `launcher/local_create_idempotent` case then took it to **42**, and
 `write/messages_idempotent` to **43**: 35 `oracle` + 8 `candidate`, with `recordedFrom`
 recorded per manifest entry and the new transcripts candidate-recorded rather than
-oracle-captured.
+oracle-captured. The `console.db` re-record on 2026-12-21 (22 cases, 17 of them previously
+`oracle`) moved the store to 18 `oracle` + 25 `candidate`.
 
 ## Adding a case
 

@@ -46,17 +46,31 @@
                 "apiVersion": "v1",
                 "kind": "Pod",
                 "metadata": {
+                  "name": "limes-pod-create-fail",
                   "labels": {
                     "app.kubernetes.io/name": "limes",
-                    "limes/managed-by": "console",
-                    "limes/session": "pod-create-fail"
-                  },
-                  "name": "limes-pod-create-fail"
+                    "limes/session": "pod-create-fail",
+                    "limes/managed-by": "console"
+                  }
                 },
                 "spec": {
+                  "restartPolicy": "Never",
+                  "shareProcessNamespace": false,
                   "automountServiceAccountToken": false,
+                  "securityContext": {
+                    "runAsNonRoot": true,
+                    "runAsUser": 1000,
+                    "runAsGroup": 1000,
+                    "fsGroup": 1000,
+                    "seccompProfile": {
+                      "type": "RuntimeDefault"
+                    }
+                  },
                   "containers": [
                     {
+                      "name": "agent",
+                      "image": "limes:test",
+                      "imagePullPolicy": "IfNotPresent",
                       "command": [
                         "/usr/local/bin/limes-entrypoint",
                         "run",
@@ -100,72 +114,92 @@
                         {
                           "name": "LIMES_HUMAN_DIR",
                           "value": "/human"
+                        },
+                        {
+                          "name": "LIMES_MCP_SESSION_TOKEN",
+                          "value": "<TOKEN>"
+                        },
+                        {
+                          "name": "LIMES_TOOL_GRANTS",
+                          "value": "{\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}"
+                        },
+                        {
+                          "name": "LIMES_ALLOW_SHELL",
+                          "value": "0"
+                        },
+                        {
+                          "name": "LIMES_ALLOW_FORGE",
+                          "value": "0"
+                        },
+                        {
+                          "name": "LIMES_ALLOW_NETWORK",
+                          "value": "0"
                         }
                       ],
-                      "image": "limes:test",
-                      "imagePullPolicy": "IfNotPresent",
-                      "name": "agent",
-                      "resources": {
-                        "limits": {
-                          "cpu": "2",
-                          "memory": "2Gi"
-                        },
-                        "requests": {
-                          "cpu": "250m",
-                          "memory": "256Mi"
-                        }
-                      },
                       "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 1000,
                         "allowPrivilegeEscalation": false,
+                        "readOnlyRootFilesystem": true,
                         "capabilities": {
                           "drop": [
                             "ALL"
                           ]
                         },
-                        "readOnlyRootFilesystem": true,
-                        "runAsNonRoot": true,
-                        "runAsUser": 1000,
                         "seccompProfile": {
                           "type": "RuntimeDefault"
                         }
                       },
+                      "resources": {
+                        "requests": {
+                          "cpu": "250m",
+                          "memory": "256Mi"
+                        },
+                        "limits": {
+                          "cpu": "2",
+                          "memory": "2Gi"
+                        }
+                      },
                       "volumeMounts": [
                         {
-                          "mountPath": "/work",
                           "name": "workspace",
+                          "mountPath": "/work",
                           "readOnly": true
                         },
                         {
-                          "mountPath": "/state",
-                          "name": "state"
+                          "name": "state",
+                          "mountPath": "/state"
                         },
                         {
-                          "mountPath": "/human",
                           "name": "human",
+                          "mountPath": "/human",
                           "readOnly": true,
                           "subPath": "pod-create-fail"
                         },
                         {
-                          "mountPath": "/tmp",
-                          "name": "tmp"
+                          "name": "tmp",
+                          "mountPath": "/tmp"
                         },
                         {
-                          "mountPath": "/session",
-                          "name": "session"
+                          "name": "session",
+                          "mountPath": "/session"
                         },
                         {
-                          "mountPath": "/skills",
                           "name": "skills",
+                          "mountPath": "/skills",
                           "readOnly": true
                         },
                         {
-                          "mountPath": "/mcp",
                           "name": "mcp",
+                          "mountPath": "/mcp",
                           "readOnly": true
                         }
                       ]
                     },
                     {
+                      "name": "gateway",
+                      "image": "limes:test",
+                      "imagePullPolicy": "IfNotPresent",
                       "command": [
                         "/usr/local/bin/limes-llm-gateway"
                       ],
@@ -174,8 +208,8 @@
                           "name": "LIMES_API_KEY",
                           "valueFrom": {
                             "secretKeyRef": {
-                              "key": "provider-key",
-                              "name": "limes-credentials"
+                              "name": "limes-credentials",
+                              "key": "provider-key"
                             }
                           }
                         },
@@ -188,6 +222,14 @@
                           "value": "operator"
                         },
                         {
+                          "name": "LIMES_MCP_SESSION_TOKEN",
+                          "value": "<TOKEN>"
+                        },
+                        {
+                          "name": "LIMES_SESSION_ID",
+                          "value": "pod-create-fail"
+                        },
+                        {
                           "name": "LIMES_GATEWAY_EXIT_FILE",
                           "value": "/session/agent.done"
                         },
@@ -196,80 +238,66 @@
                           "value": "/audit/usage.jsonl"
                         }
                       ],
-                      "image": "limes:test",
-                      "imagePullPolicy": "IfNotPresent",
-                      "name": "gateway",
-                      "resources": {
-                        "limits": {
-                          "cpu": "250m",
-                          "memory": "128Mi"
-                        },
-                        "requests": {
-                          "cpu": "50m",
-                          "memory": "32Mi"
-                        }
-                      },
                       "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 1000,
                         "allowPrivilegeEscalation": false,
+                        "readOnlyRootFilesystem": true,
                         "capabilities": {
                           "drop": [
                             "ALL"
                           ]
                         },
-                        "readOnlyRootFilesystem": true,
-                        "runAsNonRoot": true,
-                        "runAsUser": 1000,
                         "seccompProfile": {
                           "type": "RuntimeDefault"
                         }
                       },
+                      "resources": {
+                        "requests": {
+                          "cpu": "50m",
+                          "memory": "32Mi"
+                        },
+                        "limits": {
+                          "cpu": "250m",
+                          "memory": "128Mi"
+                        }
+                      },
                       "volumeMounts": [
                         {
-                          "mountPath": "/tmp",
-                          "name": "tmp"
+                          "name": "tmp",
+                          "mountPath": "/tmp"
                         },
                         {
-                          "mountPath": "/session",
-                          "name": "session"
+                          "name": "session",
+                          "mountPath": "/session"
                         },
                         {
-                          "mountPath": "/audit",
-                          "name": "audit"
+                          "name": "audit",
+                          "mountPath": "/audit"
                         }
                       ]
                     }
                   ],
-                  "restartPolicy": "Never",
-                  "securityContext": {
-                    "fsGroup": 1000,
-                    "runAsGroup": 1000,
-                    "runAsNonRoot": true,
-                    "runAsUser": 1000,
-                    "seccompProfile": {
-                      "type": "RuntimeDefault"
-                    }
-                  },
-                  "shareProcessNamespace": false,
                   "volumes": [
                     {
-                      "emptyDir": {},
-                      "name": "workspace"
+                      "name": "workspace",
+                      "emptyDir": {}
                     },
                     {
-                      "emptyDir": {},
-                      "name": "state"
+                      "name": "state",
+                      "emptyDir": {}
                     },
                     {
-                      "emptyDir": {},
-                      "name": "tmp"
+                      "name": "tmp",
+                      "emptyDir": {}
                     },
                     {
-                      "emptyDir": {},
-                      "name": "session"
+                      "name": "session",
+                      "emptyDir": {}
                     },
                     {
-                      "emptyDir": {},
-                      "name": "audit"
+                      "name": "audit",
+                      "emptyDir": {}
                     },
                     {
                       "name": "human",
@@ -278,12 +306,12 @@
                       }
                     },
                     {
-                      "emptyDir": {},
-                      "name": "skills"
+                      "name": "skills",
+                      "emptyDir": {}
                     },
                     {
-                      "emptyDir": {},
-                      "name": "mcp"
+                      "name": "mcp",
+                      "emptyDir": {}
                     }
                   ]
                 }
@@ -310,17 +338,31 @@
             "apiVersion": "v1",
             "kind": "Pod",
             "metadata": {
+              "name": "limes-pod-create-fail",
               "labels": {
                 "app.kubernetes.io/name": "limes",
-                "limes/managed-by": "console",
-                "limes/session": "pod-create-fail"
-              },
-              "name": "limes-pod-create-fail"
+                "limes/session": "pod-create-fail",
+                "limes/managed-by": "console"
+              }
             },
             "spec": {
+              "restartPolicy": "Never",
+              "shareProcessNamespace": false,
               "automountServiceAccountToken": false,
+              "securityContext": {
+                "runAsNonRoot": true,
+                "runAsUser": 1000,
+                "runAsGroup": 1000,
+                "fsGroup": 1000,
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              },
               "containers": [
                 {
+                  "name": "agent",
+                  "image": "limes:test",
+                  "imagePullPolicy": "IfNotPresent",
                   "command": [
                     "/usr/local/bin/limes-entrypoint",
                     "run",
@@ -364,72 +406,92 @@
                     {
                       "name": "LIMES_HUMAN_DIR",
                       "value": "/human"
+                    },
+                    {
+                      "name": "LIMES_MCP_SESSION_TOKEN",
+                      "value": "<TOKEN>"
+                    },
+                    {
+                      "name": "LIMES_TOOL_GRANTS",
+                      "value": "{\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_SHELL",
+                      "value": "0"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_FORGE",
+                      "value": "0"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_NETWORK",
+                      "value": "0"
                     }
                   ],
-                  "image": "limes:test",
-                  "imagePullPolicy": "IfNotPresent",
-                  "name": "agent",
-                  "resources": {
-                    "limits": {
-                      "cpu": "2",
-                      "memory": "2Gi"
-                    },
-                    "requests": {
-                      "cpu": "250m",
-                      "memory": "256Mi"
-                    }
-                  },
                   "securityContext": {
+                    "runAsNonRoot": true,
+                    "runAsUser": 1000,
                     "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
                     "capabilities": {
                       "drop": [
                         "ALL"
                       ]
                     },
-                    "readOnlyRootFilesystem": true,
-                    "runAsNonRoot": true,
-                    "runAsUser": 1000,
                     "seccompProfile": {
                       "type": "RuntimeDefault"
                     }
                   },
+                  "resources": {
+                    "requests": {
+                      "cpu": "250m",
+                      "memory": "256Mi"
+                    },
+                    "limits": {
+                      "cpu": "2",
+                      "memory": "2Gi"
+                    }
+                  },
                   "volumeMounts": [
                     {
-                      "mountPath": "/work",
                       "name": "workspace",
+                      "mountPath": "/work",
                       "readOnly": true
                     },
                     {
-                      "mountPath": "/state",
-                      "name": "state"
+                      "name": "state",
+                      "mountPath": "/state"
                     },
                     {
-                      "mountPath": "/human",
                       "name": "human",
+                      "mountPath": "/human",
                       "readOnly": true,
                       "subPath": "pod-create-fail"
                     },
                     {
-                      "mountPath": "/tmp",
-                      "name": "tmp"
+                      "name": "tmp",
+                      "mountPath": "/tmp"
                     },
                     {
-                      "mountPath": "/session",
-                      "name": "session"
+                      "name": "session",
+                      "mountPath": "/session"
                     },
                     {
-                      "mountPath": "/skills",
                       "name": "skills",
+                      "mountPath": "/skills",
                       "readOnly": true
                     },
                     {
-                      "mountPath": "/mcp",
                       "name": "mcp",
+                      "mountPath": "/mcp",
                       "readOnly": true
                     }
                   ]
                 },
                 {
+                  "name": "gateway",
+                  "image": "limes:test",
+                  "imagePullPolicy": "IfNotPresent",
                   "command": [
                     "/usr/local/bin/limes-llm-gateway"
                   ],
@@ -438,8 +500,8 @@
                       "name": "LIMES_API_KEY",
                       "valueFrom": {
                         "secretKeyRef": {
-                          "key": "provider-key",
-                          "name": "limes-credentials"
+                          "name": "limes-credentials",
+                          "key": "provider-key"
                         }
                       }
                     },
@@ -452,6 +514,14 @@
                       "value": "operator"
                     },
                     {
+                      "name": "LIMES_MCP_SESSION_TOKEN",
+                      "value": "<TOKEN>"
+                    },
+                    {
+                      "name": "LIMES_SESSION_ID",
+                      "value": "pod-create-fail"
+                    },
+                    {
                       "name": "LIMES_GATEWAY_EXIT_FILE",
                       "value": "/session/agent.done"
                     },
@@ -460,80 +530,66 @@
                       "value": "/audit/usage.jsonl"
                     }
                   ],
-                  "image": "limes:test",
-                  "imagePullPolicy": "IfNotPresent",
-                  "name": "gateway",
-                  "resources": {
-                    "limits": {
-                      "cpu": "250m",
-                      "memory": "128Mi"
-                    },
-                    "requests": {
-                      "cpu": "50m",
-                      "memory": "32Mi"
-                    }
-                  },
                   "securityContext": {
+                    "runAsNonRoot": true,
+                    "runAsUser": 1000,
                     "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
                     "capabilities": {
                       "drop": [
                         "ALL"
                       ]
                     },
-                    "readOnlyRootFilesystem": true,
-                    "runAsNonRoot": true,
-                    "runAsUser": 1000,
                     "seccompProfile": {
                       "type": "RuntimeDefault"
                     }
                   },
+                  "resources": {
+                    "requests": {
+                      "cpu": "50m",
+                      "memory": "32Mi"
+                    },
+                    "limits": {
+                      "cpu": "250m",
+                      "memory": "128Mi"
+                    }
+                  },
                   "volumeMounts": [
                     {
-                      "mountPath": "/tmp",
-                      "name": "tmp"
+                      "name": "tmp",
+                      "mountPath": "/tmp"
                     },
                     {
-                      "mountPath": "/session",
-                      "name": "session"
+                      "name": "session",
+                      "mountPath": "/session"
                     },
                     {
-                      "mountPath": "/audit",
-                      "name": "audit"
+                      "name": "audit",
+                      "mountPath": "/audit"
                     }
                   ]
                 }
               ],
-              "restartPolicy": "Never",
-              "securityContext": {
-                "fsGroup": 1000,
-                "runAsGroup": 1000,
-                "runAsNonRoot": true,
-                "runAsUser": 1000,
-                "seccompProfile": {
-                  "type": "RuntimeDefault"
-                }
-              },
-              "shareProcessNamespace": false,
               "volumes": [
                 {
-                  "emptyDir": {},
-                  "name": "workspace"
+                  "name": "workspace",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "state"
+                  "name": "state",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "tmp"
+                  "name": "tmp",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "session"
+                  "name": "session",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "audit"
+                  "name": "audit",
+                  "emptyDir": {}
                 },
                 {
                   "name": "human",
@@ -542,12 +598,12 @@
                   }
                 },
                 {
-                  "emptyDir": {},
-                  "name": "skills"
+                  "name": "skills",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "mcp"
+                  "name": "mcp",
+                  "emptyDir": {}
                 }
               ]
             }
@@ -566,17 +622,31 @@
             "apiVersion": "v1",
             "kind": "Pod",
             "metadata": {
+              "name": "limes-pod-ok",
               "labels": {
                 "app.kubernetes.io/name": "limes",
-                "limes/managed-by": "console",
-                "limes/session": "pod-ok"
-              },
-              "name": "limes-pod-ok"
+                "limes/session": "pod-ok",
+                "limes/managed-by": "console"
+              }
             },
             "spec": {
+              "restartPolicy": "Never",
+              "shareProcessNamespace": false,
               "automountServiceAccountToken": false,
+              "securityContext": {
+                "runAsNonRoot": true,
+                "runAsUser": 1000,
+                "runAsGroup": 1000,
+                "fsGroup": 1000,
+                "seccompProfile": {
+                  "type": "RuntimeDefault"
+                }
+              },
               "containers": [
                 {
+                  "name": "agent",
+                  "image": "limes:test",
+                  "imagePullPolicy": "IfNotPresent",
                   "command": [
                     "/usr/local/bin/limes-entrypoint",
                     "run",
@@ -620,72 +690,92 @@
                     {
                       "name": "LIMES_HUMAN_DIR",
                       "value": "/human"
+                    },
+                    {
+                      "name": "LIMES_MCP_SESSION_TOKEN",
+                      "value": "<TOKEN>"
+                    },
+                    {
+                      "name": "LIMES_TOOL_GRANTS",
+                      "value": "{\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_SHELL",
+                      "value": "0"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_FORGE",
+                      "value": "0"
+                    },
+                    {
+                      "name": "LIMES_ALLOW_NETWORK",
+                      "value": "0"
                     }
                   ],
-                  "image": "limes:test",
-                  "imagePullPolicy": "IfNotPresent",
-                  "name": "agent",
-                  "resources": {
-                    "limits": {
-                      "cpu": "2",
-                      "memory": "2Gi"
-                    },
-                    "requests": {
-                      "cpu": "250m",
-                      "memory": "256Mi"
-                    }
-                  },
                   "securityContext": {
+                    "runAsNonRoot": true,
+                    "runAsUser": 1000,
                     "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
                     "capabilities": {
                       "drop": [
                         "ALL"
                       ]
                     },
-                    "readOnlyRootFilesystem": true,
-                    "runAsNonRoot": true,
-                    "runAsUser": 1000,
                     "seccompProfile": {
                       "type": "RuntimeDefault"
                     }
                   },
+                  "resources": {
+                    "requests": {
+                      "cpu": "250m",
+                      "memory": "256Mi"
+                    },
+                    "limits": {
+                      "cpu": "2",
+                      "memory": "2Gi"
+                    }
+                  },
                   "volumeMounts": [
                     {
-                      "mountPath": "/work",
                       "name": "workspace",
+                      "mountPath": "/work",
                       "readOnly": true
                     },
                     {
-                      "mountPath": "/state",
-                      "name": "state"
+                      "name": "state",
+                      "mountPath": "/state"
                     },
                     {
-                      "mountPath": "/human",
                       "name": "human",
+                      "mountPath": "/human",
                       "readOnly": true,
                       "subPath": "pod-ok"
                     },
                     {
-                      "mountPath": "/tmp",
-                      "name": "tmp"
+                      "name": "tmp",
+                      "mountPath": "/tmp"
                     },
                     {
-                      "mountPath": "/session",
-                      "name": "session"
+                      "name": "session",
+                      "mountPath": "/session"
                     },
                     {
-                      "mountPath": "/skills",
                       "name": "skills",
+                      "mountPath": "/skills",
                       "readOnly": true
                     },
                     {
-                      "mountPath": "/mcp",
                       "name": "mcp",
+                      "mountPath": "/mcp",
                       "readOnly": true
                     }
                   ]
                 },
                 {
+                  "name": "gateway",
+                  "image": "limes:test",
+                  "imagePullPolicy": "IfNotPresent",
                   "command": [
                     "/usr/local/bin/limes-llm-gateway"
                   ],
@@ -694,8 +784,8 @@
                       "name": "LIMES_API_KEY",
                       "valueFrom": {
                         "secretKeyRef": {
-                          "key": "provider-key",
-                          "name": "limes-credentials"
+                          "name": "limes-credentials",
+                          "key": "provider-key"
                         }
                       }
                     },
@@ -708,6 +798,14 @@
                       "value": "operator"
                     },
                     {
+                      "name": "LIMES_MCP_SESSION_TOKEN",
+                      "value": "<TOKEN>"
+                    },
+                    {
+                      "name": "LIMES_SESSION_ID",
+                      "value": "pod-ok"
+                    },
+                    {
                       "name": "LIMES_GATEWAY_EXIT_FILE",
                       "value": "/session/agent.done"
                     },
@@ -716,80 +814,66 @@
                       "value": "/audit/usage.jsonl"
                     }
                   ],
-                  "image": "limes:test",
-                  "imagePullPolicy": "IfNotPresent",
-                  "name": "gateway",
-                  "resources": {
-                    "limits": {
-                      "cpu": "250m",
-                      "memory": "128Mi"
-                    },
-                    "requests": {
-                      "cpu": "50m",
-                      "memory": "32Mi"
-                    }
-                  },
                   "securityContext": {
+                    "runAsNonRoot": true,
+                    "runAsUser": 1000,
                     "allowPrivilegeEscalation": false,
+                    "readOnlyRootFilesystem": true,
                     "capabilities": {
                       "drop": [
                         "ALL"
                       ]
                     },
-                    "readOnlyRootFilesystem": true,
-                    "runAsNonRoot": true,
-                    "runAsUser": 1000,
                     "seccompProfile": {
                       "type": "RuntimeDefault"
                     }
                   },
+                  "resources": {
+                    "requests": {
+                      "cpu": "50m",
+                      "memory": "32Mi"
+                    },
+                    "limits": {
+                      "cpu": "250m",
+                      "memory": "128Mi"
+                    }
+                  },
                   "volumeMounts": [
                     {
-                      "mountPath": "/tmp",
-                      "name": "tmp"
+                      "name": "tmp",
+                      "mountPath": "/tmp"
                     },
                     {
-                      "mountPath": "/session",
-                      "name": "session"
+                      "name": "session",
+                      "mountPath": "/session"
                     },
                     {
-                      "mountPath": "/audit",
-                      "name": "audit"
+                      "name": "audit",
+                      "mountPath": "/audit"
                     }
                   ]
                 }
               ],
-              "restartPolicy": "Never",
-              "securityContext": {
-                "fsGroup": 1000,
-                "runAsGroup": 1000,
-                "runAsNonRoot": true,
-                "runAsUser": 1000,
-                "seccompProfile": {
-                  "type": "RuntimeDefault"
-                }
-              },
-              "shareProcessNamespace": false,
               "volumes": [
                 {
-                  "emptyDir": {},
-                  "name": "workspace"
+                  "name": "workspace",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "state"
+                  "name": "state",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "tmp"
+                  "name": "tmp",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "session"
+                  "name": "session",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "audit"
+                  "name": "audit",
+                  "emptyDir": {}
                 },
                 {
                   "name": "human",
@@ -798,12 +882,12 @@
                   }
                 },
                 {
-                  "emptyDir": {},
-                  "name": "skills"
+                  "name": "skills",
+                  "emptyDir": {}
                 },
                 {
-                  "emptyDir": {},
-                  "name": "mcp"
+                  "name": "mcp",
+                  "emptyDir": {}
                 }
               ]
             }
@@ -812,46 +896,50 @@
       ]
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "pod-create-fail",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "pod-ok",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "pod-ok",
-          "backend": "k8s",
-          "task": "works",
-          "containers": [
-            "limes-pod-ok"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": null,
-            "api_style": null
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "pod-ok",
+            "backend": "k8s",
+            "task": "works",
+            "containers": [
+              "limes-pod-ok"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": null,
+              "api_style": null
+            },
+            "human_claim": "claim-a"
+          }
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "pod-create-fail",
+            "ok": false
           },
-          "human_claim": "claim-a"
-        }
-      ]
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "pod-ok",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      }
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "human/",
       "human/pod-create-fail/",
-      "human/pod-ok/",
-      "launches.jsonl"
+      "human/pod-ok/"
     ]
   }
 }

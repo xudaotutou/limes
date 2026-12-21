@@ -1,0 +1,278 @@
+///|
+/// Shared helpers for the `console/db` whitebox suite: temp state roots, raw access to the
+/// open handle for assertion queries, and small row/JSON builders.
+
+///|
+#borrow(path)
+extern "C" fn test_file_mode_ffi(path : Bytes) -> Int32 = "limes_db_test_file_mode"
+
+///|
+#borrow(path)
+extern "C" fn test_open_readonly_ffi(path : Bytes) -> Int64 = "limes_db_test_open_readonly"
+
+///|
+fn check(condition : Bool, message : String) -> Unit raise {
+  if !condition {
+    fail(message)
+  }
+}
+
+///|
+fn temp_root(tag : String) -> String {
+  let base = "/tmp/limes-db-" + tag + "-" + @env.now().to_string()
+  let mut path = base
+  let mut suffix = 0
+  while @fs.path_exists(path) {
+    suffix += 1
+    path = base + "-" + suffix.to_string()
+  }
+  path
+}
+
+///|
+fn make_home(tag : String) -> String raise {
+  let path = temp_root(tag)
+  match ensure_dir_all(path) {
+    Ok(_) => ()
+    Err(error) => fail("could not create " + path + ": " + error)
+  }
+  path
+}
+
+///|
+fn remove_tree(path : String) -> Unit {
+  match current_kind(path) {
+    @fs.Directory => {
+      let names : Array[String] = @fs.read_dir(path).to_owned() catch {
+        _ => []
+      }
+      for name in names {
+        remove_tree(join_path(path, name))
+      }
+      @fs.remove_dir(path) catch {
+        _ => ()
+      }
+    }
+    @fs.Unknown => ()
+    _ => @fs.remove_file(path) catch { _ => () }
+  }
+}
+
+///|
+fn write_file(path : String, text : String) -> Unit raise {
+  let parent = parent_dir(path)
+  if parent.length() > 0 && parent != "." {
+    match ensure_dir_all(parent) {
+      Ok(_) => ()
+      Err(error) => fail("could not create " + parent + ": " + error)
+    }
+  }
+  @fs.write_string_to_file(path, text) catch {
+    @fs.IOError(message) => fail("could not write " + path + ": " + message)
+  }
+}
+
+///|
+fn exists(path : String) -> Bool {
+  @fs.path_exists(path)
+}
+
+///|
+/// Open the raw handle at `path` (creating the file), for setting up fixtures or asking
+/// assertion queries.
+fn raw_open_path(path : String) -> Int64 raise {
+  match open_raw(path) {
+    Ok(handle) => handle
+    Err(error) => fail(error)
+  }
+}
+
+///|
+fn raw_close(handle : Int64) -> Unit {
+  raw_close_ffi(handle)
+}
+
+///|
+fn raw_exec_ok(handle : Int64, sql : String) -> Unit raise {
+  match exec_sql(handle, sql) {
+    Ok(_) => ()
+    Err(error) => fail("exec failed for " + sql + ": " + error)
+  }
+}
+
+///|
+fn raw_exec_error(handle : Int64, sql : String) -> String {
+  match exec_sql(handle, sql) {
+    Ok(_) => ""
+    Err(error) => error
+  }
+}
+
+///|
+fn raw_text(handle : Int64, sql : String) -> Array[String] raise {
+  match query_text_column(handle, sql, []) {
+    Ok(values) => values
+    Err(error) => fail("query failed for " + sql + ": " + error)
+  }
+}
+
+///|
+fn raw_text_bind(
+  handle : Int64,
+  sql : String,
+  binds : Array[Bind],
+) -> Array[String] raise {
+  match query_text_column(handle, sql, binds) {
+    Ok(values) => values
+    Err(error) => fail("query failed for " + sql + ": " + error)
+  }
+}
+
+///|
+fn raw_int(handle : Int64, sql : String) -> Array[Int64] raise {
+  match query_int_column(handle, sql, []) {
+    Ok(values) => values
+    Err(error) => fail("query failed for " + sql + ": " + error)
+  }
+}
+
+///|
+fn raw_text_one(handle : Int64, sql : String) -> String raise {
+  let values = raw_text(handle, sql)
+  if values.length() != 1 {
+    fail(
+      "expected one row from " + sql + ", got " + values.length().to_string(),
+    )
+  }
+  values[0]
+}
+
+///|
+fn raw_int_one(handle : Int64, sql : String) -> Int64 raise {
+  let values = raw_int(handle, sql)
+  if values.length() != 1 {
+    fail(
+      "expected one row from " + sql + ", got " + values.length().to_string(),
+    )
+  }
+  values[0]
+}
+
+///|
+fn file_mode(path : String) -> Int32 {
+  test_file_mode_ffi(@utf8.encode(path))
+}
+
+///|
+fn read_only_open(path : String) -> Int64 {
+  test_open_readonly_ffi(@utf8.encode(path))
+}
+
+///|
+fn open_ok(home : String) -> ControlDb raise {
+  match open_control_db(home) {
+    Ok(db) => db
+    Err(error) => fail("open_control_db failed: " + error)
+  }
+}
+
+///|
+fn open_err(home : String) -> String raise {
+  match open_control_db(home) {
+    Ok(db) => {
+      db.close()
+      fail("open_control_db should have failed for " + home)
+    }
+    Err(error) => error
+  }
+}
+
+///|
+/// A minimal valid launch record JSON line (the full record shape the launcher writes).
+fn launch_json(ts : Int64, session : String, request_id : String?) -> String {
+  let base = "{\"ts\":" +
+    ts.to_string() +
+    ",\"session\":\"" +
+    session +
+    "\",\"backend\":\"local\",\"task\":\"task\",\"containers\":[\"c1\"]"
+  match request_id {
+    Some(value) => base + ",\"request_id\":\"" + value + "\"}"
+    None => base + "}"
+  }
+}
+
+///|
+fn source_row(
+  session : String,
+  hex_digit : String,
+  name : String,
+  created_at : Int64,
+) -> SourceRow {
+  {
+    id: "src_" + hex_digit.repeat(24),
+    session,
+    kind: "upload",
+    title: name,
+    path: "sources/" + name,
+    bytes: 3L,
+    sha256: "a".repeat(64),
+    original_name: name,
+    created_at,
+  }
+}
+
+///|
+fn artifact_row(
+  session : String,
+  hex_digit : String,
+  path : String,
+  from : String,
+  created_at : Int64,
+) -> ArtifactRow {
+  {
+    id: "art_" + hex_digit.repeat(24),
+    session,
+    title: path,
+    path,
+    bytes: 4L,
+    sha256: "b".repeat(64),
+    from,
+    created_at,
+  }
+}
+
+///|
+fn has_trigger(handle : Int64, name : String) -> Bool raise {
+  let rows = raw_text_bind(
+    handle,
+    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+    [Bind::Text(name)],
+  )
+  rows.length() == 1
+}
+
+///|
+fn[T] expect_some(value : T?, what : String) -> T raise {
+  match value {
+    Some(text) => text
+    None => fail("expected Some for " + what)
+  }
+}
+
+///|
+fn[T] expect_none(value : T?, what : String) -> Unit raise {
+  match value {
+    None => ()
+    Some(_) => fail("expected None for " + what)
+  }
+}
+
+///|
+fn contains_value(values : Array[String], target : String) -> Bool {
+  for value in values {
+    if value == target {
+      return true
+    }
+  }
+  false
+}

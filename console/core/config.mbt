@@ -308,7 +308,7 @@ pub fn LauncherBackend::as_str(self : LauncherBackend) -> String {
 
 ///|
 /// Which container runtime a local launch speaks to. The runtime's CLI shape is the only
-/// thing that differs; SessionHandle.backend and launches.jsonl.backend stay "local" for all
+/// thing that differs; SessionHandle.backend and the launch record's backend stay "local" for all
 /// three. It mirrors console/launcher's RuntimeProfile so the server can map field by field.
 #derive(Eq, Debug)
 pub(all) enum RuntimeProfile {

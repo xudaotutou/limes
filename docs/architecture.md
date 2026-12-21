@@ -275,11 +275,11 @@ process lives in the `limes-console:dev` container.
 | where | what runs / lives | does not |
 |---|---|---|
 | host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down` on Linux, `tools/limes-launcher` on Windows/Kiri), state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server |
-| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the session file store under `/state` (upload staging, host-only `files/<session>/sources.json`, artifact snapshots) through `console/launcher` | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
+| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the control-plane store `console.db` (SQLite WAL: launches, audit, file-facts metadata) through `console/db`, and the file store under `/state` (upload staging, `files/<session>/` snapshot blobs) through `console/launcher` | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
 | session agent container/Pod | `limes` + the agent component + the model's commands; no provider key | read the console's `/config`, the gateway's lease, or the usage ledger |
 | session gateway container (same network namespace as the agent) | `limes-llm-gateway`; leases the provider/MCP credential from the console (`http://limes-console:18991` on the socket path); writes only its usage ledger (`/audit`) | run a command or read the transcript/workspace |
 | operator-managed toolhost (optional) | `limes-toolhost:dev` on `limes-console-net`; serves Wasm artifacts over MCP | hold a key or compiler; be published on a public interface |
-| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod, console Service as the internal lease URL; with `LIMES_LAUNCHER_STATE_PVC` the console and Pods share the session-storage claim (`/state/workspaces` + `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`) | run the console on a node's host process; without the claim, file sources are off |
+| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod, console Service as the internal lease URL; with `LIMES_LAUNCHER_STATE_PVC` the console and Pods share the session-storage claim (`/state/workspaces` + `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`); `console.db` and snapshot blobs stay on the console's own `limes-console-state` PVC, not the shared claim | run the console on a node's host process; without the claim, file sources are off; the DB is single-node/single-replica in Phase 1 |
 | legacy host-CLI launcher | `serve` with `LIMES_LAUNCHER=local\|kiri\|docker\|podman`: the console process launches containers through the runtime CLI on the host | be a deployment shape; kept for compatibility and tests |
 
 **The launcher seam** is "create session containers/Pods through an API". A single host uses
@@ -318,36 +318,42 @@ objects, all under the session state root:
 
 | object | where | written by | read by |
 |---|---|---|---|
-| **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata in host-owned `<home>/files/<session>/sources.json` | console `launcher` workspace helper, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
+| **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata rows in host-owned `<home>/console.db` (`file_sessions`, `sources`) | console `launcher` workspace helper + `console/db`, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
 | **Workspace** | `<home>/ephemeral/<session>/work` + `workspace.diff` | the host (`limes`) and, through it, the agent | the console read-only (bounded tree, preview, download) |
-| **Artifacts** | host-owned `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` + `<home>/files/<session>/artifacts.json` | console `launcher` workspace helper, copying from the work copy/seed | the console read-only (list, preview, download) |
+| **Artifacts** | metadata rows in host-owned `<home>/console.db` (`artifacts`); snapshot bytes in host-owned `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` | console `launcher` workspace helper + `console/db`, copying from the work copy/seed | the console read-only (list, preview, download) |
 
-**Host file facts are host-owned.** `sources.json`, `artifacts.json` and artifact snapshots
-live under `<home>/files/<session>/`, not in the agent-writable session record. On the local
-socket path the agent's `/state` bind is read-only — it can read `files/` but not modify it; on
-Kubernetes `files/` stays on the console's own `/state` PVC (`limes-console-state`) and is not
-on the shared claim the session Pod mounts, so the Pod does not see it. The console resolves
-the session first (its `sessions/<id>` directory or a launch record) before serving file
-routes; `files/` is not a standalone store, and snapshotting `outputs/` also requires the
-`sessions/<id>` directory.
+**Host file facts are host-owned.** The metadata lives in `console.db` (`file_sessions`,
+`sources`, `artifacts`) and the snapshot bytes under `<home>/files/<session>/artifacts/`;
+neither is in the agent-writable session record. On the local socket path the agent's `/state`
+bind is read-only — it can read them but not modify them; on Kubernetes both stay on the
+console's own `/state` PVC (`limes-console-state`) and are not on the shared claim the session
+Pod mounts, so the Pod does not see them. The console resolves the session first (its
+`sessions/<id>` directory or a launch row in `console.db`) before serving file routes; the
+facts are not a standalone store, and snapshotting `outputs/` also requires the `sessions/<id>`
+directory. Legacy `files/<session>/{sources,artifacts}.json` are imported once and renamed
+`.imported`.
 
 **Materialize before launch.** `POST /api/sessions` may carry
 `sources: [{"kind":"upload","upload_id":"…"}]` (P0 accepts only uploads). The server handler
 resolves the session id, validates the staged uploads and materializes the seed
-(`workspaces/<session>/sources/…`) and `files/<session>/sources.json` **before** it calls
+(`workspaces/<session>/sources/…`) plus the source rows in `console.db` **before** it calls
 `launcher.start`, so no container or Pod ever sees a half-written seed; on success it deletes the consumed staging
-uploads and records `attach`, on failure it rolls the seed back and keeps the staging for
-retry. `launcher.start` then continues unchanged: it copies the read-only seed into
+uploads and records `attach`, on failure it rolls the seed and DB rows back and keeps the
+staging for retry. `launcher.start` then continues unchanged: it copies the read-only seed into
 `ephemeral/<session>/work` and mounts the seed read-only at `/work`. The same `workspace.diff`
 the runtime writes is what the console shows as the diff.
 
-**Writes stay in `console/launcher`; `console/server` stays read-only.** The file store is
-`console/launcher/files.mbt` in the existing launcher package; the server's upload handler
-streams request bytes into it through `upload_append`, and every other route only reads.
-`scripts/check-console-security.sh` needs no new write allow-list exception and there is no
-sixth console package. `console/core` config is unchanged: the `FileLimits` are parsed from the
-console process environment in the launcher. Uploads are the one body that bypasses the 64 KiB
-JSON reader (raw bytes streamed to staging); `POST /api/sessions` still uses the JSON reader.
+**Writes stay behind the console's store modules; `console/server` stays read-only.** The file
+store is `console/launcher/files.mbt` in the launcher package; the structured control-plane
+store is `console/db` (SQLite WAL, the sixth console package — see the next section). The
+server's upload handler streams request bytes into the launcher through `upload_append`, and
+every other route only reads; launch/audit/file-fact writes go through `console/db` from the
+launcher and core. `scripts/check-console-security.sh` allow-lists `console/db` for the legacy
+`.imported` renames and excludes the vendored SQLite amalgamation; no other write exception or
+extra package is added. `console/core` config is unchanged: the `FileLimits` are parsed from
+the console process environment in the launcher. Uploads are the one body that bypasses the
+64 KiB JSON reader (raw bytes streamed to staging); `POST /api/sessions` still uses the JSON
+reader.
 
 **Preview and download security.** The browser is same-origin with the bearer token, so a
 preview must never execute uploaded content on the console origin. Inline preview is limited to
@@ -376,15 +382,75 @@ reports `{"files": <bool>, "host_bridge": null}`.
 session-storage claim. With `LIMES_LAUNCHER_STATE_PVC` set, the console mounts the claim at
 `/state/workspaces` and `/state/ephemeral` (plus its existing `/state/sessions`), and the session
 Pod's `workspace` volume is that claim with `/work` from `subPath: workspaces/<session>`
-(read-only). The host file facts under `$LIMES_HOME/files/<session>/` stay on the console's own
-`/state` PVC and are not shared with the Pod. Without the claim the Pod keeps `emptyDir`,
-`GET /api/host` reports `files: false`, and
+(read-only). `console.db` (+`-wal`/`-shm`) and the snapshot blobs under
+`$LIMES_HOME/files/<session>/` stay on the console's own `/state` PVC (`limes-console-state`)
+and are not shared with the Pod; the DB also needs a local POSIX filesystem for WAL, so it
+cannot move to an NFS/RWX claim, and K8s remains single-node for it in Phase 1. Without the
+claim the Pod keeps `emptyDir`, `GET /api/host` reports `files: false`, and
 uploads or a create with `sources` are refused with 400 and a clear message (on K8s without the
 claim; the legacy local launcher also reports `files: false` and refuses with 400, while the
 read-only `none` launcher keeps its 501 for create). Multi-node clusters need an RWX claim; the
 shipped single-node overlays use hostPath. The full operator story is
 [local-first](local-first.md#files-and-outputs); the decision is
 [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md).
+
+
+## Storage and trust domains: SQLite WAL plus files
+
+Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) gives the console a
+structured control-plane store while keeping the session, gateway and byte stores on files.
+The split is by **trust domain and writer**, not by convenience:
+
+| domain | where | writer | why there |
+|---|---|---|---|
+| **console control plane** | `<home>/console.db` (+ `-wal`/`-shm`), SQLite WAL, `0600` | `console/db` (C SQLite) via `console/core` and `console/launcher`; legacy importer once | launches, `request_id` idempotency, quota/retention inputs, `console_audit`, `file_sessions`/`sources`/`artifacts` metadata; queries and transactions belong in a DB |
+| **session record** | `sessions/<id>/` | the session process (`limes`); the agent may write its own record | still files in Phase 1; the model owns its transcript, and two readers (`crates/session`, `console/session`) already share this layout; Phase 2 is `session.db` |
+| **gateway ledger** | `audit/usage.jsonl` | the gateway, hash-chained | separate evidence chain outside the agent; Phase 2 is `usage.db` |
+| **file blobs / human side / MCP** | `files/<id>/artifacts/`, `uploads/`, `workspaces/`, `ephemeral/`, `human/`, MCP registry + catalog, config/keys, tool artifacts | console launcher / host / operator / gateway as before | bytes belong in files; MCP is an operator-edited registry plus an agent-read derived catalog; keys are never in a DB |
+
+`console.db` holds: `meta` (migration flags), `launches` (exact `record_json` plus indexed
+`ts`/`session`/`request_id`; append-only triggers), `console_audit` (append-only),
+`file_sessions`, `sources` and `artifacts` (mutable, replaced transactionally). `request_id` is
+not unique because stop copies repeat it; replay selects the newest row. Schema version is
+`user_version = 1`; future migrations move by version.
+
+**WAL and durability.** On every open: `journal_mode=WAL` (verified; a filesystem that refuses
+WAL is a clear startup error, never a silent fallback), `synchronous=FULL`,
+`foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`. WAL needs a **local POSIX
+filesystem**: the state root cannot be NFS/SMB/RWX, and on Windows/Kiri it must be a WSL
+ext4/Kiri volume, not a DrvFs bind mount. WAL gives concurrent readers with one writer; the
+console remains single-replica. On Kubernetes the DB is on the console's own `limes-console-state`
+PVC, not the shared session-storage claim, so K8s stays single-node in Phase 1; multi-node/HA
+is Phase 3 (Postgres), not a shared WAL file.
+
+**Ownership and write reach.** `console/db` is the sixth console package and the only package
+that touches SQLite: it owns the vendored, pinned SQLite 3.55.0 amalgamation (single native
+stub TU, static link), the schema, migrations and the one-time legacy importer; all DB writes
+go through it. `console/server` remains read-only; `console/launcher` and `console/core` call
+the DB; `scripts/check-console-security.sh` allow-lists `console/db` for the `.imported`
+renames and excludes the vendored SQLite source, and `console/core/audit.mbt` no longer writes
+a file. The console package count is six (`src`, `server`, `core`, `launcher`, `session`,
+`db`) and the tracked interface count is eighteen.
+
+The DB is host-owned and outside the agent's write reach: locally the agent binds `/state`
+read-only and only `sessions/<id>/` + `ephemeral/<id>/` read-write; on K8s the DB is on the
+console's own PVC and never mounted into a session Pod. Session records still live in
+`sessions/<id>/` and remain model-writable as before; the Freehand "host facts are host-owned"
+rule holds because the console's facts are in the DB/snapshots, not in the agent-writable
+record.
+
+**Legacy migration.** On first open, one `BEGIN IMMEDIATE` transaction imports
+`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json`, skipping
+torn/malformed entries, then best-effort renames each consumed file to `<name>.imported`
+(warning only on rename failure); `meta['legacy_imported']='1'` prevents re-import. New
+sessions never write those files. A failed import rolls back and leaves the flag unset; rollback
+to the old file-based console is manual (restore a pre-migration backup / rename `.imported`
+files back with the console stopped). `console.db` backups use SQLite's `.backup`/`VACUUM INTO`,
+or stop-and-copy DB + `-wal`/`-shm` together; never copy only the DB while it runs.
+
+**Phase 2/3.** Per-session `session.db` and gateway `usage.db` are Phase 2. Postgres for
+multi-node/HA is Phase 3. Phase 1 changes none of the session readers, the usage chain, the MCP
+files or the provider-key boundary.
 
 ## The control plane: three doors, one data model
 
@@ -412,8 +478,11 @@ which harness ran it and which loop approached each delegated subtask: `meta.jso
 delegated task. The API exposes both (`subtasks` on the session detail) and the browser renders
 them, so a choice the model made at delegation time is visible without reading the transcript.
 
-**One data model.** A session is a directory (`$LIMES_HOME/sessions/<id>/`) and one process
-owns it at a time (`flock`). Two readers *display* it: Rust `limes-session` serves the
+**One data model.** A session is still a directory (`$LIMES_HOME/sessions/<id>/`) and one
+process owns it at a time (`flock`); the console's own control-plane facts (launches,
+idempotency, audit, file-facts metadata) live beside it in `<home>/console.db` (Phase 1 of
+ADR 0032), and session records move to a per-session `session.db` only in Phase 2. Two readers
+*display* the session directory: Rust `limes-session` serves the
 terminal door and `limes watch`; MoonBit `console/session` serves the console API and browser
 timeline. Both parse the same small layout, so a change to the displayed format is a change
 in two readers plus the host's writer-side parser (`crates/host/src/sessions.rs`), which
@@ -445,8 +514,9 @@ person).
 | `log/live-command.txt` (only while a single foreground command runs) | the host | `limes watch` | no — best-effort display tail, removed when the command ends |
 | `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
 | `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
-| `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped, the operator label, and the file actions (`attach`, `artifact_pin`, `artifact_download`) |
-| `files/<session>/sources.json`, `files/<session>/artifacts.json`, `files/<session>/artifacts/<id>/…` | the console's launcher (`console/launcher/files.mbt`) | the console only — host-owned, outside the agent-writable `sessions/<session>/`; the agent can read `files/` read-only on the local `/state` bind and cannot see it on the K8s shared claim | yes — the console's record of what was attached/pinned; never injected into the model's context |
+| `console.db` → `launches`, `console_audit` (append-only); `file_sessions`, `sources`, `artifacts` (mutable) | `console/db` (called by `console/launcher` and `console/core`); the one-time legacy importer | the console only — `0600`, host-owned, outside the agent-writable `sessions/<id>/`; the agent can read `console.db` read-only locally and cannot see it on the K8s shared claim | yes — what the console started/stopped, the operator label, audit rows, and file facts (`attach`, `artifact_pin`, `artifact_download`); never injected into the model's context |
+| `files/<session>/artifacts/<id>/…` (snapshot blobs; legacy `*.json.imported` markers) | the console's launcher (`console/launcher/files.mbt`) | the console only — host-owned, outside the agent-writable `sessions/<session>/`; the agent can read `files/` read-only on the local `/state` bind and cannot see it on the K8s shared claim | snapshot bytes of what was kept; never injected into the model's context |
+| `launches.jsonl`, `console-audit.jsonl`, `files/<session>/{sources,artifacts}.json` | legacy only — imported once into `console.db` on first open, then renamed `.imported` | the console importer only; never written by new sessions | inert old inputs after import; not the live store |
 | `workspaces/<session>/sources/…` | the console's launcher (`console/launcher/files.mbt`), before launch | the console read-only; the agent sees it only through the read-only seed at `/work` | the materialized seed bytes — read-only to the agent |
 | `uploads/<upload-id>/…` | the console's launcher (staged by the server's upload stream) | the console only; TTL-swept | staging only — never a source until the session is created |
 

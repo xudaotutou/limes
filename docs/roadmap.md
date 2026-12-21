@@ -211,7 +211,8 @@ in the copy-on-write workspace, and deliverables come back as artifacts. **P0 sh
 
 - **two-step streaming uploads** (`POST /api/uploads` → `PUT /api/uploads/{id}/content`)
   staged under `<home>/uploads/`, materialized before launch into the read-only seed
-  `workspaces/<session>/sources/` with host-owned `files/<session>/sources.json`; consumed
+  `workspaces/<session>/sources/` with host-owned `files/<session>/sources.json` (later moved
+  into `console.db`; snapshot blobs stay files — see the SQLite section below); consumed
   staging is cleaned after a
   successful launch, and a launch failure rolls the seed back and keeps staging for retry;
 - **workspace and diff views**: the bounded `GET …/workspace` tree,
@@ -243,7 +244,8 @@ read-only to the agent; K8s keeps `files/` on the console's own PVC, not the sha
 and shell consent became explicit (attaching files never ticks **Run commands**; the person
 ticks it and Create is blocked until they do; removing the last file resets it). The durable
 rules from that review are the **Freehand check** in
-[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md).
+[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md). The file-facts metadata
+was later moved into `console.db` (next section); snapshot bytes stayed files.
 
 **What remains:** P1 Git sources and projects (console-side `git` clone with a console-side
 token, repo mode, worktrees/projects, diff/patch/PR export), mid-session human files on
@@ -253,9 +255,57 @@ bridge for native folder pick and "Save to folder" (`GET /api/host` carries
 mid-session source changes in P0; a tool-first file path needs a workspace-files MCP
 capability with enforced `fsRead`/`fsWrite`, not a typed import.
 
+
+## SQLite WAL control-plane store: Phase 1 `console.db` (2026-12-21)
+
+The console's structured control-plane facts moved from JSON/JSONL files into one SQLite WAL
+database, `<home>/console.db` — **Phase 1** of
+[ADR 0032](adr/0032-sqlite-wal-control-plane-store.md). **Shipped 2026-12-21:**
+
+- **`console.db` (SQLite WAL, `0600`)** holds `launches` (exact `record_json` + indexed
+  `ts`/`session`/`request_id`; append-only triggers), `console_audit` (append-only),
+  `file_sessions`/`sources`/`artifacts` (file-facts metadata, transactionally replaced) and
+  `meta`; schema version `user_version = 1`; `journal_mode=WAL` verified (no fallback),
+  `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`.
+  `request_id` is not unique (stop copies repeat it; replay uses the newest row).
+- **New sixth console package `console/db`** (eighteen tracked interfaces): vendored, pinned
+  SQLite 3.55.0 amalgamation compiled through a single native-stub TU and linked statically;
+  it owns the schema, migrations and the one-time legacy importer. `console/launcher` and
+  `console/core` call it; `console/server` stays read-only; `scripts/check-console-security.sh`
+  allow-lists `console/db` for the `.imported` renames and excludes the vendored source.
+- **Legacy import:** first open imports `launches.jsonl`, `console-audit.jsonl` and
+  `files/<session>/{sources,artifacts}.json` in one `BEGIN IMMEDIATE` transaction (torn or
+  malformed entries skipped), sets `legacy_imported`, and renames consumed files
+  `<name>.imported` best-effort (warning only). New sessions do not write those files. There
+  is no automatic downgrade; rollback is manual (restore a backup / rename `.imported` files
+  back with the console stopped).
+- **Kubernetes and WAL:** `console.db` (+ `-wal`/`-shm`) lives on the console's own
+  `limes-console-state` PVC, not on the shared session-records claim; WAL needs a local POSIX
+  filesystem, so the DB is not on NFS/SMB/RWX and K8s stays single-node in Phase 1. On
+  Windows/Kiri the state root must be a WSL ext4/Kiri volume, not a Windows DrvFs mount.
+  The console remains one replica.
+- **What stays files:** artifact snapshot blobs, upload staging, the seed, ephemeral/diff,
+  session records (`sessions/<id>/`), the gateway usage ledger (`audit/usage.jsonl`),
+  transcripts, the human inbox, the MCP registry + catalog, config/keys and tool artifacts.
+- **Evidence:** `console/db` tests (schema/triggers/WAL/APIs/legacy import), caller and server
+  tests, candidate-recorded goldens re-recorded for the DB-backed store and `console.db` error
+  text (still 43 cases), the
+  container smoke's DB assertions (0600, WAL, rows, no legacy JSON, snapshots stay files), the
+  static `just moon-console-musl` link, and deploy parity; no live Docker/K8s DB run is
+  recorded from this tree yet.
+
+**What remains:** **Phase 2** — per-session `session.db` and gateway `usage.db`, with their
+import/migration from the session files and usage ledger. **Phase 3** — Postgres (or another
+server DB) for multi-node/HA, backups/failover and the shared-store seam; K8s stays
+local-first, single-node until then. Also open: Windows/Kiri WAL beyond WSL ext4, and
+first-party DB inspect/backup/prune tooling; a `console.db` on NFS/RWX or one physical DB for
+all trust domains stays rejected.
+
 ## What is next
 
-The **session file I/O P0 shipped** on 2026-12-21 (item 10 below); its P1 Git/projects, P2
+The **control-plane SQLite store shipped Phase 1** on 2026-12-21 (item 11 below); Phase 2
+(`session.db`, `usage.db`) and Phase 3 (Postgres for multi-node/HA) are the follow-on. The
+**session file I/O P0 shipped** on 2026-12-21 (item 10 below); its P1 Git/projects, P2
 host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
 on 2026-12-20 (item 1); what remains there is operator-managed deployment work, not a missing
 join in the loop. The **local sandbox**
@@ -368,10 +418,22 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     loopback host bridge in the Linux `limes-console` and Windows `tools/limes-launcher` for
     native folder pick/snapshot and "Save to folder". **P3:** connectors and object storage.
     Deliberately not in those phases either: host mounts as the primary UX, live bidirectional
-    sync, a sixth console package or a sixth guest import — file sessions stay shell sessions
-    until an operator-installed workspace-files MCP capability with enforced
-    `fsRead`/`fsWrite` lands ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
-    [limitations](limitations.md)).
+    sync, a sixth guest import — file sessions stay shell sessions until an operator-installed
+    workspace-files MCP capability with enforced `fsRead`/`fsWrite` lands
+    ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
+    [limitations](limitations.md)). (For file I/O there is still no extra package; the later
+    SQLite work added `console/db` as the deliberate sixth console package — ADR 0032.)
+11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres).** Phase 1 shipped
+    2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
+    launches, `request_id` idempotency, quota/retention inputs, the console audit trail and
+    file-facts metadata. **Phase 2:** per-session `session.db` and gateway `usage.db` —
+    migrating the session record and the hash-chained usage ledger into their own trust-domain
+    databases, with import/migration and the same WAL/local-FS constraints. **Phase 3:**
+    Postgres (or another server DB) for multi-node/HA Kubernetes, shared-store backups and
+    failover; K8s stays local-first and single-node until then. Also open: Windows/Kiri WAL on
+    volumes beyond WSL ext4, and a first-party DB inspect/backup/prune command. Deliberately
+    not in any phase: one physical database for all trust domains, a WAL DB on NFS/RWX, or a
+    DB service in the local-first path.
 
 ### Deferred, adopt later
 

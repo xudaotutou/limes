@@ -353,44 +353,48 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "idem-alpha",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "idem-alpha",
-          "backend": "local",
-          "task": "tidy the build",
-          "containers": [
-            "limes-idem-alpha",
-            "limes-idem-alpha-gateway"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": null,
-            "api_style": null
-          },
-          "request_id": "req-1"
-        }
-      ],
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "idem-alpha",
+            "backend": "local",
+            "task": "tidy the build",
+            "containers": [
+              "limes-idem-alpha",
+              "limes-idem-alpha-gateway"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": null,
+              "api_style": null
+            },
+            "request_id": "req-1"
+          }
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "idem-alpha",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
       "sessions/idem-alpha/owner": "operator\n"
     },
     "tree": [
       "audit/",
-      "console-audit.jsonl",
+      "console.db",
       "ephemeral/",
       "ephemeral/idem-alpha/",
       "human/",
       "human/idem-alpha/",
-      "launches.jsonl",
       "provider.key",
       "sessions/",
       "sessions/idem-alpha/",

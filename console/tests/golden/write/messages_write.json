@@ -166,50 +166,56 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "bare",
-          "ok": true
-        }
-      ],
+      "console.db": {
+        "launches": [],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "bare",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "sessions/bare/transcript.json": [
         {
           "role": "system",
@@ -304,7 +310,7 @@
       ]
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "sessions/",
       "sessions/bare/",
       "sessions/bare/human/",

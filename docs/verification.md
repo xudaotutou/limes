@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1203 shell checks + 252 Rust tests + 516 MoonBit tests, all offline
+just check   # 1203 shell checks + 252 Rust tests + 542 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -248,27 +248,30 @@ sections below say what each suite covers, not how many lines it prints.
   (accept/reject: `..`, `.`, absolute, backslash, colon, NUL/control, over-long and over-deep
   paths), `FileLimits` parsing and bad-env errors, upload
   begin/append/finish/hash-mismatch/size-mismatch/oversize/expiry/delete/prune, source
-  validation (count/total/duplicate/expired), materialize + `sources.json` + duplicate-target
-  refusal + rollback, the **host-only `files/<session>/` layout** (P0.1: facts are written
-  under `files/<session>/`, never under the agent-writable `sessions/<session>/`; decoys in
-  the session dir are ignored; the console resolves a session (record or launch record) before
-  file routes and snapshotting requires the session record directory; rollback removes the
-  `files/` dir it created), the bounded workspace tree (work copy vs seed, truncation,
+  validation (count/total/duplicate/expired), materialize + source rows in `console.db` (no
+  `sources.json` written for new sessions) + duplicate-target refusal + rollback, the
+  **host-owned layout** (metadata in `console.db` `file_sessions`/`sources`/`artifacts`;
+  snapshot blobs under `files/<session>/artifacts/`; never under the agent-writable
+  `sessions/<session>/`; decoys in the session dir are ignored; the console resolves a session
+  (record or launch record) before file routes and snapshotting requires the session record
+  directory; rollback removes the `files/` dir it created), the bounded workspace tree (work copy vs seed, truncation,
   heavy-dir skipping, symlink refusal), previews (text allowlist, raster magic,
   unsupported-type and oversize markers), download, diff read, artifact
   snapshot/pin/idempotency/replace/limits and the not-running rule, and the K8s manifest's
   workspace volume with and without `state_pvc`.
   The server tests cover the new routes: auth-before-404/405, `PUT` allowed only for upload
   content, upload streaming that bypasses the 64 KiB JSON reader, hash/size/unknown-id errors,
-  create-with-sources (tool-first refusal, materialized seed + `sources.json`, consumed
+  create-with-sources (tool-first refusal, materialized seed + DB source rows, consumed
   staging, `request_id` replay not re-materializing, launch-failure rollback with staging
   kept), sources list/download, workspace tree/file/HEAD/preview/download/415/413/404 and
   traversal, diff 404, lazy artifact snapshot, pin 200/201, artifact download with its
   `artifact_download` audit row, preview, the `/api/host` capability (socket true, K8s
   with/without `state_pvc`, no launcher false) and the `attach`/`artifact_pin`/
-  `artifact_download` audit rows. The 43-case golden harness is unchanged: the tool-first
-  `launcher/local_create_idempotent` case keeps `fsWrite: false` because `allow_shell` is
-  false there. The UI wire test exercises the New form's attach/upload flow and **explicit
+  `artifact_download` rows in `console_audit`. The 43-case golden harness stays 43 cases;
+  cases whose transcripts observed the legacy JSONL store/error text are re-recorded from the
+  candidate for the `console.db` representation (still 43 cases), and the tool-first
+  `launcher/local_create_idempotent` case keeps `fsWrite: false`
+  because `allow_shell` is false there. The UI wire test exercises the New form's attach/upload flow and **explicit
   shell consent** (P0.1: attaching files never ticks or locks **Run commands**; Create is
   disabled and Ctrl/⌘+Enter refused with a hint until the person ticks it; removing the last
   file resets it to off; no `/api/uploads` or `/api/sessions` request is sent without the
@@ -279,14 +282,38 @@ sections below say what each suite covers, not how many lines it prints.
   `Authorization` header. The CI-only container smoke adds a **files phase**: upload a file
   and a nested name, `GET /api/host` reports `files: true`, create a shell session with
   `sources` from a mock model that writes `outputs/report.md`, verify the seed and the
-  host-only `files/<id>/sources.json` on the host (and that nothing landed under
-  `sessions/<id>/`), the agent's `/state` + `/work` mounts, list sources and download their
-  bytes, check the workspace and diff, the lazy artifact (host-only under `files/<id>/`) and
-  its preview/download, a pinned workspace file, a traversal refusal, and a tool-first
-  session with sources refused (400, no containers); `down` leaves the seed and host-only
-  facts in place. What is not covered here: a recorded live file run on
-  Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); Git sources and
-  projects, `/human/files`, `record_artifact`, the host bridge and connectors (P1/P2/P3).
+  DB source rows (and that nothing landed under `sessions/<id>/`; legacy JSON absent or
+  `.imported`), the agent's `/state` + `/work` mounts, list sources and download their bytes,
+  check the workspace and diff, the lazy artifact (DB rows + snapshot blobs under
+  `files/<id>/artifacts/`) and its preview/download, a pinned workspace file, a traversal
+  refusal, and a tool-first session with sources refused (400, no containers); `down` leaves
+  the DB rows, seed and snapshot blobs in place. What is not covered here: a recorded live
+  file run on Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); Git
+  sources and projects, `/human/files`, `record_artifact`, the host bridge and connectors
+  (P1/P2/P3).
+
+- **The SQLite control-plane store (Phase 1: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
+  the `console/db` package tests cover schema v1/`user_version`, the `meta` flag, WAL
+  verification (a refused WAL is a clear error, never a silent fallback), append-only triggers
+  on `launches`/`console_audit`, launch append/current/all/find-by-`request_id`/log ordering
+  (including repeated `request_id` from stop copies and newest-row replay), audit append/list
+  order and `ok` encoding, transactional `file_sessions`/`sources`/`artifacts` save/list/
+  delete/get and ordering, and the one-time legacy import (torn/malformed lines and entries
+  skipped, `.imported` rename and warning, flag prevents re-import, a fresh DB sets the flag, a
+  failed import returns an error and leaves the DB unmarked). Caller tests cover `console/core`
+  audit and `console/launcher` launch records/file facts through `console/db`, rollback/retry
+  and decoys in the agent record; server tests cover the `console.db` error text; the golden
+  harness reads `launches`/`console_audit` rows through the DB and its re-recorded cases change
+  only the DB-backed store/error representation (43 cases). The container smoke asserts `$STATE/console.db`
+  exists at mode `0600` with WAL active (`-wal`/`-shm`), launches/audit/file-fact rows are in
+  the DB, no legacy `launches.jsonl`/`console-audit.jsonl`/`files/<id>/{sources,artifacts}.json`
+  is written for new sessions, snapshots remain under `files/<id>/artifacts/`, a refused
+  create leaves no rows/seed, and `down` leaves the DB and snapshots. `just moon-console-musl`
+  proves the static binary links the vendored SQLite, and deploy parity covers the console's own
+  `limes-console-state` volume and the shared-claim mounts, with the manifests/README pinning
+  `console.db` to the own PVC (not the shared claim). Not covered here: a live Docker/Podman/K8s
+  DB run; WAL on Windows/Kiri DrvFs (unsupported); Phase 2 `session.db`/`usage.db`; Phase 3
+  Postgres/multi-node/HA.
 
 - **The credential-gateway ledger**: one line per forwarded call in both provider
   shapes, a failure line with the status and no tokens, a discovery or health call that
@@ -329,9 +356,9 @@ sections below say what each suite covers, not how many lines it prints.
   the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
   native target: request/response shapes, routes, the ledger line and config; the console
-  module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`)
-  cover the API, token authentication, session reader, launcher and the containerized
-  bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
+  module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
+  `db`) cover the API, token authentication, session reader, launcher, the SQLite store and
+  the containerized bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
 - **LLM provider management**: `tests/provider_lease_tests.sh` starts a real console with
   a provider registry and secret file, a real gateway with no provider key and a mock
@@ -370,20 +397,21 @@ sections below say what each suite covers, not how many lines it prints.
   container refusal), and the health-wait/rollback/`down` flow. The legacy host-CLI
   launcher's `setup`/`start` tests remain.
   The package tests are in `console/src`, `console/core`, `console/session`,
-  `console/launcher` and
-  `console/server` and run in `just moon-test`. `just moon-console-smoke` drives the built
+  `console/launcher`, `console/server` and `console/db` and run in `just moon-test`. `just moon-console-smoke` drives the built
   binary over loopback (fail-closed startup, port 0, auth-before-404, static/traversal, the
   64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
   `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
-  a process, only allow-listed modules write files, and MoonBack is imported only by
-  `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
+  a process, only allow-listed modules write files (`console/db` is allow-listed for SQLite
+  and the legacy `.imported` renames; the vendored `sqlite3.c` is excluded from the source
+  scan), and MoonBack is imported only by `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
-  against `console/tests/golden/` — 35 normalised transcripts captured from the Rust console
-  before it was removed and eight recorded from the candidate (`startup/startup_fail_closed`
-  after the single-operator change, the three `local_create*` launcher cases after the
-  local-audit/Kiri `--user` change, the two `tools_*` cases for `GET /api/tools`,
-  `launcher/local_create_idempotent` for the control-plane `request_id`, and
-  `write/messages_idempotent` for the human-channel `request_id`)
+  against `console/tests/golden/` — 18 normalised transcripts captured from the Rust console
+  before it was removed and 25 recorded from the candidate (the eight earlier candidate cases —
+  `startup/startup_fail_closed` after the single-operator change, the three `local_create*`
+  launcher cases after the local-audit/Kiri `--user` change, the two `tools_*` cases for
+  `GET /api/tools`, `launcher/local_create_idempotent` for the control-plane `request_id`,
+  and `write/messages_idempotent` for the human-channel `request_id` — plus the 17 re-recorded
+  on 2026-12-21 for the DB-backed store and `console.db` error text)
   (`just moon-console-golden` / `console/tests/run.sh --golden`).
   That launcher case also pins `POST /api/sessions` idempotency: a duplicate `request_id`
   returns the original session with `replayed: true` and starts nothing, while a different

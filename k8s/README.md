@@ -10,6 +10,9 @@ hostPath volumes with an RWX backend (see
 [Session storage](#session-storage-single-node-hostpath)). With the component installed,
 file sources are available (`GET /api/host` reports `files: true`); the default
 `deploy/console.yaml` leaves them off (see [Files and outputs](#files-and-outputs-file-sources)).
+The console's launch/audit/file-facts database (`console.db`, SQLite WAL) and artifact
+snapshots live on the console's own `limes-console-state` PVC, not on the shared claim (see
+[Control-plane database](#control-plane-database-consoledb)).
 
 ```sh
 # after the host directories, Namespace and the two Secrets below exist:
@@ -81,7 +84,11 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 A missing host directory does not stop the console from starting (its own `/state` is the
 `limes-console-state` claim), but session Pods then fail to write their record and ledger,
 and the console cannot write a human inbox — see
-[Session storage](#session-storage-single-node-hostpath). A missing Secret does not fail
+[Session storage](#session-storage-single-node-hostpath). `console.db` and the artifact
+snapshots are not in those host directories: they live on the console's own
+`limes-console-state` PVC, so the host-directory step does not cover them — see
+[Control-plane database](#control-plane-database-consoledb) for their backup guidance. A
+missing Secret does not fail
 this command either: it leaves the console Pod in `CreateContainerConfigError` (or a session
 Pod in the same state), which is why the order matters. `limes-credentials` is only
 referenced — the console hands the Secret *name* to each session Pod's gateway, it never
@@ -115,12 +122,12 @@ session, seed and working-copy paths are each the same directory the session Pod
 ledger has the same shape: the gateway writes `<claim>/usage.jsonl`, read at
 `/state/audit/usage.jsonl`.
 
-The host-only file facts are the exception: `sources.json`, `artifacts.json` and the artifact
-snapshots (`artifacts/<artifact-id>/<relpath>`) live under the console's own
-`/state/files/<session>/` on `limes-console-state`, **not** on the shared session-records
-claim. The session Pod never mounts `/state/files`, so the agent/model cannot rewrite the
-facts; only the seed (`workspaces/<session>`) and the work copy/diff (`ephemeral/<session>`)
-need to be shared.
+The host-only file facts are the exception: their metadata lives in `console.db` and the
+artifact snapshots under `/state/files/<session>/artifacts/<artifact-id>/<relpath>`, both on
+the console's own `limes-console-state` volume, **not** on the shared session-records claim.
+The session Pod never mounts that volume (`files/` or `console.db`), so the agent/model cannot
+rewrite the facts; only the seed (`workspaces/<session>`) and the work copy/diff
+(`ephemeral/<session>`) need to be shared.
 
 The human channel has the opposite shape: the console mounts the claim **root** at
 `/state/human` (no subPath) and writes `$LIMES_HOME/human/<session>/inbox.jsonl`, while each
@@ -151,6 +158,11 @@ copy. The launcher variables, mount paths, `subPath: sessions`, `subPath: worksp
 same. File sources require that RWX claim: the session Pod's `/work` is
 `workspaces/<session>` on the same claim the console writes.
 
+The console's own `console.db` is a separate constraint: SQLite WAL needs a local POSIX
+filesystem, so it stays on the RWO `limes-console-state` PVC and must never be moved to the
+RWX/NFS claim. This install is single-node only; multi-node/HA needs the Phase 2 store
+(Postgres), not this SQLite database on a shared volume.
+
 **Host directories.** A hostPath is mounted exactly as the node has it — `fsGroup` is ignored
 — and both writers run as uid 1000. Create the directories `1000:1000` mode `0777` first (the
 `install -d` command above; on Kiri, `kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777
@@ -180,16 +192,19 @@ things line up to make that work:
   sessions`). The console materializes the seed at
   `<home>/workspaces/<session>/sources/<relpath>` before launch; the host copies that seed
   to `<home>/ephemeral/<session>/work`, where the agent writes and the host records
-  `workspace.diff`. The host-only file facts live under `<home>/files/<session>/` on the
-  console's own `limes-console-state` volume: `sources.json`, `artifacts.json` and artifact
-  snapshots at `files/<session>/artifacts/<artifact-id>/<relpath>`. The session Pod never
-  mounts `files/`, so the agent cannot rewrite them.
+  `workspace.diff`. The host-only file-facts metadata (file mode, sources, artifacts) is
+  written to `console.db` on the console's own `limes-console-state` volume; only the artifact
+  snapshot bytes remain files, at `files/<session>/artifacts/<artifact-id>/<relpath>`. The
+  session Pod never mounts that volume, so the agent cannot rewrite the facts; new sessions
+  write no `sources.json`/`artifacts.json` (legacy ones are imported once — see
+  [Control-plane database](#control-plane-database-consoledb)).
 - The `limes-session-records` host directory is writable by uid 1000 (the rule above), so the
   console can write `workspaces/` and `ephemeral/` and each session Pod can write its
   `sessions/<id>` record, its `/state` and its `/work`. `workspaces/` and `ephemeral/` are
   subdirectories of the same host directory; no extra host directory is needed for the shared
-  seed and work copy. The console also writes host-only `files/` under `/state` on its own
-  volume, which is neither a hostPath nor mounted into session Pods.
+  seed and work copy. The console's own `/state` volume (`limes-console-state`) holds
+  `console.db` and the artifact snapshot bytes under `files/`; it is neither a hostPath nor
+  mounted into session Pods.
 
 With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
 offers attaching files and the session Files view. A file session must be created with
@@ -198,9 +213,9 @@ is refused with 400 before any Pod is created). Sources are fixed at creation an
 injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
 belong under `<workdir>/outputs/`. Sources and artifact snapshots are not pruned by
 retention: the source seed lives on the `session-records` claim (10Gi in the component),
-while the host-only facts (including artifact snapshots) live on `limes-console-state` (1Gi
-by default in `deploy/console.yaml`). Budget and back up both; Kubernetes does not back up
-the three host directories.
+while `console.db` and the artifact snapshots under `files/` live on `limes-console-state`
+(1Gi by default in `deploy/console.yaml`). Budget and back up both; Kubernetes does not back
+up the three host directories or the console state PVC.
 
 The default `deploy/console.yaml` (without this component or the Kiri patch) has no
 `LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
@@ -209,6 +224,41 @@ with `sources` is refused before any session starts. Sessions without files work
 before. On a multi-node cluster, replace the hostPath PVs with an RWX backend as described
 above and keep the same claim names and mount/subPath shape: file sources need every session
 Pod to see the console's seed and work copy, which RWO or node-local storage cannot do.
+
+### Control-plane database (`console.db`)
+
+The console's launch log, console audit log and file-facts metadata live in a SQLite database
+at `<home>/console.db` (SQLite WAL; `console.db-wal`/`console.db-shm` are transient sidecars
+that exist while a connection is open) on the console's own `/state` PVC
+(`limes-console-state`), not on the shared
+`session-records` claim and not in a session Pod:
+
+| table | holds |
+|---|---|
+| `launches` | every launch record (append-only, including stop-marked copies); `record_json` is the exact record JSON |
+| `console_audit` | one row per control action (`launch`, `stop`, `message`, `attach`, `artifact_pin`, `artifact_download`): `ts, user, action, session, ok` |
+| `file_sessions`, `sources`, `artifacts` | file mode, attached-source metadata and artifact metadata; artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
+
+`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
+legacy names only: the first open of a fresh database imports them once and renames each file
+to `<name>.imported` (a malformed line is skipped, not fatal). After that they are inert, and
+new sessions write no JSON facts. `files/<session>/` is still used for artifact snapshot
+bytes and stays on `limes-console-state` alongside the database.
+
+The database file is created mode 0600 with `journal_mode=WAL` (the open fails clearly if the
+filesystem refuses WAL), `synchronous=FULL` and `busy_timeout=5000`. **WAL needs a local POSIX
+filesystem**: the single-node local-path/hostPath storage here qualifies; NFS, RWX claims and
+other network filesystems do not. That is one more reason this install is **single-node
+only**; multi-node/HA needs the Phase 2 store (Postgres), not this SQLite database on a shared
+volume. On Windows/Kiri the console state root must be on a WSL ext4 or Kiri volume that
+supports WAL — never a Windows DrvFs bind mount.
+
+**Backups.** A running WAL database cannot be backed up by copying only `console.db`. Use
+SQLite's own copy (`sqlite3 /state/console.db ".backup '/backup/console.db'"` or
+`VACUUM INTO`), or stop the console and copy `console.db` **together with** its `-wal`/`-shm`
+files when they are present, consistently. Copy `files/<session>/artifacts/...` alongside the database, because the
+`artifacts` rows reference those snapshot blobs. `limes-console-state` is a PVC, not a backup;
+Kubernetes does not back it up.
 
 ## In-cluster Magpie vs outside
 
@@ -261,7 +311,9 @@ component for a multi-node RWX swap):
   reports `files: false`); on a multi-node cluster replace the
   component's PV/PVC definitions with an RWX backend as described in
   [Session storage](#session-storage-single-node-hostpath) (file sources need that claim).
-  The namespace move below also
+  `console.db` and the artifact snapshots stay on the console's own `limes-console-state`
+  PVC; do not move the database to an RWX/NFS volume (SQLite WAL needs a local POSIX
+  filesystem). The namespace move below also
   moves the three storage PVCs, because kustomize's namespace transformer rewrites namespaced
   objects (the PVs are cluster-scoped and keep their names).
 - **Namespace.** The base installs into `limes`. Kustomize can move namespaced objects but
@@ -294,9 +346,9 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `launches.jsonl`, the
-console audit log, host-only file facts under `files/<session>/` and disposable workspace
-copies), the three storage objects
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` with its
+`-wal`/`-shm` files for launches, console audit and file facts, artifact snapshots under
+`files/<session>/artifacts/`, and disposable workspace copies), the three storage objects
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
 `storageClassName: ""`, reclaim `Retain`; the PVs are cluster-scoped and the claims are bound
@@ -307,9 +359,9 @@ by `volumeName`), and `Deployment/limes-console` (one replica, `ClusterIP` `Serv
 `/state/audit` and `human-channels` at `/state/human`, as described in
 [Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
 the `session-records` claim also holds the file-source `workspaces/` and `ephemeral/`
-directories, so file sources are enabled by the same install; the host-only facts under
-`files/<session>/` (sources.json, artifacts.json, artifact snapshots) stay on
-`limes-console-state`.
+directories, so file sources are enabled by the same install; `console.db` and the artifact
+snapshot bytes under `files/<session>/artifacts/` stay on `limes-console-state` (not on the
+claim), and `console.db` needs that local POSIX volume (single-node; HA is Phase 2).
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -325,7 +377,8 @@ kubectl --context <context> -n limes port-forward svc/limes-console 18991:18991
 ```
 
 The browser asks for the token once and keeps it in `sessionStorage`. The console is
-single-replica by design: `launches.jsonl` is a local append-only file on the PVC.
+single-replica by design: `console.db` is a local SQLite WAL database (single writer) on the
+PVC, and WAL needs a local POSIX filesystem.
 
 The standalone Pod, when you do want one (the image must be reachable; the overlay's
 `images:` values do not apply here):
@@ -338,11 +391,11 @@ kubectl --context <context> logs -f limes-session -c agent
 ## Upgrades and removal
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
-the console patch is re-merged, the PVCs (and therefore `launches.jsonl` and the host-only
-file facts under `files/` in `limes-console-state`, plus the shared session records,
-file-source workspaces/working copies, usage ledger and human channels) are kept, the PVs and
-their host directories are untouched, and the Secrets are untouched because no kustomization
-defines them. Session Pods already launched keep running.
+the console patch is re-merged, the PVCs (and therefore `console.db` with its `-wal`/`-shm`
+files and the artifact snapshots under `files/` in `limes-console-state`, plus the shared
+session records, file-source workspaces/working copies, usage ledger and human channels) are
+kept, the PVs and their host directories are untouched, and the Secrets are untouched because
+no kustomization defines them. Session Pods already launched keep running.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
@@ -356,17 +409,20 @@ PVs use reclaim policy `Retain`, and Kubernetes never deletes a `hostPath` direc
 and human channels under
 `/var/lib/limes/session-records`, `/var/lib/limes/usage-ledger` and
 `/var/lib/limes/human-channels` survive on the node**, so a later apply recreates the same
-PV/PVC names and picks up the existing data. The console's own `launches.jsonl`, console
-audit log, host-only file facts under `files/<session>/` (including artifact snapshots) and
+PV/PVC names and picks up the existing data. The console's own `console.db` (launches,
+console audit, file facts), the artifact snapshots under `files/<session>/artifacts/` and
 disposable workspaces live on `limes-console-state`, whose claim does go with the namespace:
-copy `/state` out first if that record or the artifacts matter. To delete the shared records
+back up the database with `.backup`/`VACUUM INTO` (or a consistent DB+WAL/SHM copy) and copy
+the snapshot files first if that record or the artifacts matter. To delete the shared records
 too, remove the host directories on the node by hand (`sudo rm -rf
 /var/lib/limes/session-records /var/lib/limes/usage-ledger
 /var/lib/limes/human-channels`, or `kiri exec ...` on Kiri).
 
 `hostPath` is not a security boundary and not a backup: a privileged or hostPID Pod on the
 node can read every session record and human message, and nothing backs those directories
-up. Copy or snapshot them if the records matter (see
+up. `limes-console-state` (with `console.db` and the artifact snapshots) is not backed up by
+Kubernetes either — use SQLite's `.backup`/`VACUUM INTO` plus a copy of the snapshots.
+Copy or snapshot the shared directories if the records matter (see
 [Session storage](#session-storage-single-node-hostpath)).
 
 ## Checking it here

@@ -223,14 +223,18 @@ async test "socket: start creates two labelled containers with key only in gatew
     (@fs.read_text(join_path(workdir, "seed.txt")) catch { _ => "" }) == "seed",
     "workspace seed was copied into the ephemeral workdir",
   )
-  let launches = @fs.read_text(
-    join_path(join_path(root, "state"), "launches.jsonl"),
-  ) catch {
-    _ => fail("launch record should exist")
+  let state_home = join_path(root, "state")
+  let rows = db_launch_lines(state_home)
+  let mut found_launch = false
+  for row in rows {
+    if row.contains("\"session\":\"socket-test-1\"") {
+      found_launch = true
+    }
   }
+  check(found_launch, "launch row appended to console.db")
   check(
-    launches.contains("\"session\":\"socket-test-1\""),
-    "launch record appended",
+    !@fs.exists(join_path(state_home, "launches.jsonl")),
+    "no legacy launches.jsonl written",
   )
   @fs.remove(join_path(root, "provider.key")) catch {
     _ => ()

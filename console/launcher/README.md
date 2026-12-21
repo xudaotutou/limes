@@ -2,18 +2,19 @@
 
 The console's launcher package in MoonBit: the socket launcher over the Docker-compatible
 Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local container runtimes
-(podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, append-only launch
-records, the per-session owner file, the human channel, runtime probes, and failure
-diagnostics.
+(podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, launch records in
+`<home>/console.db`, the per-session owner file, the human channel, the session file store,
+runtime probes, and failure diagnostics.
 The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
 the behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
 local gateway's usage-ledger mount and root-console directory ownership).
 
 It is a single package `limes/console/launcher` (folder `console/launcher/`) with no dependency on
-`console/core`, `console/server` or `console/session`, so it can be tested and used on its own.
-`console/server` is the only MoonBack contact; this package only uses MoonBit core
-(`async/process`, `async/fs`, `json`, `env`).
+`console/core`, `console/server` or `console/session` (it calls `limes/console/db` for launch
+records and file-fact metadata), so it can be tested and used on its own.
+`console/server` is the only MoonBack contact; this package uses MoonBit core
+(`async/process`, `async/fs`, `json`, `env`) plus `limes/console/db`.
 
 ## Files
 
@@ -32,7 +33,8 @@ It is a single package `limes/console/launcher` (folder `console/launcher/`) wit
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
 | `k8s.mbt` | `K8sLauncher`: kubectl create/get/delete/events, key source, human PVC |
-| `records.mbt` | `launches.jsonl` append/read/stop markers, owner file, human channel |
+| `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
+| `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
 | `*_wbtest.mbt` | 67 whitebox tests (pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges) |
@@ -118,14 +120,17 @@ kubectl that cannot run/answer, a missing Pod or a foreign Pod returns `Ok(None)
 
 ### Launch records, owner, human channel
 
-All are async fs functions; call these instead of hand-writing `launches.jsonl`:
+Launch records are **sync** `console/db` calls (they append to/read the `launches` table in
+`<home>/console.db`); the owner-file and human-channel helpers are **async** fs functions.
+Call these instead of hand-writing `launches.jsonl` (legacy-only: imported once on first open
+and renamed `launches.jsonl.imported`; new sessions never write it):
 
 ```moonbit
-pub async fn append_launch(home, record : LaunchRecord) -> Result[Unit, String]
-pub async fn read_launch(home, session) -> Result[LaunchRecord?, String]
-pub async fn find_by_request_id(home, request_id) -> Result[LaunchRecord?, String]
-pub async fn read_launches(home) -> Result[Map[String, LaunchRecord], String]
-pub async fn record_stop(home, record) -> Result[Unit, String]
+pub fn append_launch(home, record : LaunchRecord) -> Result[Unit, String]
+pub fn read_launch(home, session) -> Result[LaunchRecord?, String]
+pub fn find_by_request_id(home, request_id) -> Result[LaunchRecord?, String]
+pub fn read_launches(home) -> Result[Map[String, LaunchRecord], String]
+pub fn record_stop(home, record) -> Result[Unit, String]
 pub async fn read_owner_file(state_dir) -> String?
 pub async fn write_owner_if_absent(state_dir, owner) -> Result[Unit, String]
 pub async fn append_human(dir, text) -> Result[Unit, String]
@@ -135,18 +140,20 @@ pub fn human_dir(home, session) -> String
 
 `LaunchRecord` fields: `ts : Int64`, `session`, `backend`, `task`, `containers`,
 `owner?`, `model_endpoint?` (`api_base?`, `api_style?`), `human_claim?`, `stopped_at?`,
-`runtime?`, `request_id?`. On disk this package writes the **Rust serde shape and order**:
-`ts`, `session`, `backend`, `task`, `containers`, then optional fields in the order
-`owner`, `model_endpoint` (`api_base` then `api_style`, nulls preserved), `human_claim`,
-`stopped_at`, `request_id`. `runtime` is parsed if a record carries it but is **not written**
-by a launch, so `launches.jsonl` matches the Rust oracle; the local profile lives in the
-in-memory `SessionHandle.runtime` only. `request_id` is the client's intake key, recorded
-verbatim only when it supplied one (ADR 0025); `find_by_request_id` reads
-`launches.jsonl` newest-first for the replay path, and a stop-marked copy keeps the key
-because it copies the record. A torn/non-JSON line is skipped, a missing file means no
-records. `SessionHandle::to_json` emits `{session, backend, containers}` (Rust shape);
-`runtime` stays an in-memory field. `ModelEndpoint::to_json`/`LaunchRecord::to_json` are also
-available for callers that build their own JSON.
+`runtime?`, `request_id?`. In `launches.record_json` this package writes the **Rust serde
+shape and order**: `ts`, `session`, `backend`, `task`, `containers`, then optional fields in
+the order `owner`, `model_endpoint` (`api_base` then `api_style`, nulls preserved),
+`human_claim`, `stopped_at`, `request_id`. `runtime` is parsed if a record carries it but is
+**not written** by a launch, so the stored record matches the Rust oracle; the local profile
+lives in the in-memory `SessionHandle.runtime` only. `request_id` is the client's intake key,
+recorded verbatim only when it supplied one (ADR 0025); the `launches.request_id` column is
+indexed but **not unique** (a stop-marked copy repeats it), and `find_by_request_id` reads the
+newest row (`ORDER BY seq DESC`) for the replay path. The table is append-only (triggers reject
+`UPDATE`/`DELETE`), records are validated before insert, and legacy torn/non-JSON lines are
+skipped by the one-time import; a missing DB means no records. `SessionHandle::to_json` emits
+`{session, backend, containers}` (Rust shape); `runtime` stays an in-memory field.
+`ModelEndpoint::to_json`/`LaunchRecord::to_json` are also available for callers that build
+their own JSON.
 
 `human_dir(home, session)` is `<home>/human/<session>`; `append_human` writes one line to
 `inbox.jsonl`, creating the directory. `write_owner_if_absent` creates `<session>/owner`
@@ -277,7 +284,8 @@ environment, so there is one config source of truth.
 
 ## Runtime profiles, argv and the new knobs
 
-- `SessionHandle.backend` and `launches.jsonl.backend` stay exactly `local` or `k8s`.
+- `SessionHandle.backend` and the launch record's `backend` (in `launches.record_json`) stay
+  exactly `local` or `k8s`.
 - Hardening (both containers): `--cap-drop=ALL`, `--security-opt`, `--pids-limit=256`,
   `--memory=1g`, `--cpus=1`, `--read-only`, `--tmpfs /tmp:rw,size=64m`.
   Podman adds `--userns=keep-id` and uses `no-new-privileges`; Docker/Kiri omit
@@ -418,8 +426,9 @@ Command: `moon test --target native console/launcher` (from the repository root;
   bounded events and best-effort behavior, human PVC.
 - `probe_wbtest.mbt`: Podman probe, missing image, Kiri info fallback, engine/version
   failures, missing command, timeout.
-- `records_wbtest.mbt`: append-only `launches.jsonl`, torn lines, Rust serde order,
-  stop markers, owner file, human channel.
+- `records_wbtest.mbt`: append-only `launches` rows in `console.db` (newest-wins, stop
+  markers, `request_id` replay ordering, invalid-record rejection, legacy import), Rust serde
+  order, owner file, human channel.
 - `launcher_wbtest.mbt`: Noop, `launcher_from_config` for Local/K8s, 501 text.
 
 ### Contract harness (black-box golden contract)
@@ -432,28 +441,22 @@ console/tests/run.sh --golden --candidate-bin build/console/limes-console
 ```
 
 - Full golden suite (`console/tests/run.sh --golden --candidate-bin build/console/limes-console`):
-  **43/43 pass, 12 with runtime-protocol advisory, 0 failed** on 2026-12-19 (the 39 cases
-  after the 2026-12-16 golden refresh, the two `read/tools_*` cases, the
-  `launcher/local_create_idempotent` control-plane `request_id` case, and
-  `write/messages_idempotent` for the human-channel `request_id` — [ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)).
-  The launcher group is 10/10: `local_create`, `local_create_docker`,
-  `local_create_generated_id` and `local_create_idempotent` match their refreshed goldens
-  exactly (the only API delta in the first three was the new `audit/` home-tree entry; their
-  runtime argv now records the gateway's audit mount + `LIMES_AUDIT_FILE` and the agent's
-  `--user 1000:1000`), while `readonly_501` passes clean and `local_create_validation`,
-  `local_create_conflicts`, `local_start_failures`, `local_delete` and `local_status_view`
-  pass with advisory runtime-protocol differences. `local_delete` is the only advisory case
-  that exercises Kiri, so its runtime diff includes the new Kiri `--user` argument alongside
-  the launcher's preflight differences. `--strict-runtime-protocol` fails exactly those 5
-  (expected while the MoonBit launcher keeps its preflight) and passes
-  `local_create_idempotent`, which shows the replay adds no runtime call at all.
-- @@BT@@k8s@@BT@@ group: **8/8 pass** (k8s_create_and_manage, k8s_human_claim_rules,
-  k8s_no_human_inline, k8s_key_secret, k8s_human_subpath_failure, k8s_create_failure,
-  k8s_key_file_missing, k8s_diagnostics).
+  **43/43 pass, 0 runtime-protocol advisory, 0 failed** on 2026-12-21 after the DB-backed
+  re-record, and `--strict-runtime-protocol` passes 43/43 (the 2026-12-19 run passed 43/43
+  with 12 advisory diffs; re-recording the 22 cases affected by `console.db` refreshed those
+  baselines to the current candidate). The launcher group is 10/10 and the
+  `@@BT@@k8s@@BT@@` group 8/8. The golden store holds 43 cases: 18 oracle-captured and 25
+  candidate-recorded — the eight earlier candidate cases plus the 17 oracle-captured cases
+  re-recorded on 2026-12-21 for the `console.db` launch/audit rows and error text
+  ([ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md)); the four K8s goldens were
+  re-recorded a second time after the harness began normalising the random K8s MCP session
+  token env value. See `console/README.md` and `console/tests/README.md` for the composition
+  and the DB snapshot representation.
 
 The harness was built as a black-box oracle comparison by the contract-tests task; the
-filesystem/API parity includes @@BT@@launches.jsonl@@BT@@ lines, owner files, human inboxes and error
-shapes. @@BT@@rust_io_detail@@BT@@ maps MoonBit OS errors to Rust's @@BT@@No such file or directory (os error 2)@@BT@@
+filesystem/API parity includes DB-backed launch and audit rows (`console.db`), owner files,
+human inboxes and error shapes (legacy `launches.jsonl`/`console-audit.jsonl` are import-only
+and `.imported` markers are inert). @@BT@@rust_io_detail@@BT@@ maps MoonBit OS errors to Rust's @@BT@@No such file or directory (os error 2)@@BT@@
 and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both consoles surface.
 
 ## Known gaps / limits

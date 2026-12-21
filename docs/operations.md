@@ -400,47 +400,55 @@ The files live in the same session state root as the record:
 
 ```text
 $LIMES_HOME/
+  console.db (+ -wal, -shm)                        SQLite WAL: launches, console_audit,
+                                                   file_sessions/sources/artifacts metadata
   uploads/<upload-id>/meta.json, blob              staging before create (TTL, default 1 h)
-  files/<session>/sources.json                     attached sources (metadata + provenance)
-  files/<session>/artifacts.json                   artifact metadata (immutable entries)
-  files/<session>/artifacts/<artifact-id>/<relpath>  snapshots of outputs/ and pinned files
+  files/<session>/artifacts/<artifact-id>/<relpath>  snapshot blobs of outputs/ and pinned files
+  files/<session>/*.json.imported                  legacy metadata imported once (inert)
   sessions/<session>/                              the session record (meta, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>           materialized read-only seed
   ephemeral/<session>/work/                        working copy (retention-pruned)
   ephemeral/<session>/workspace.diff               host-written diff
 ```
 
-**Host file facts are host-owned (P0.1).** `sources.json`, `artifacts.json` and the artifact
-snapshots live under `<home>/files/<session>/`, never in the agent-writable
-`<home>/sessions/<session>/`. On the local socket path the agent's `/state` bind is read-only,
-so it can read `files/` but cannot modify it; on Kubernetes `files/` stays on the console's
-own `/state` PVC (`limes-console-state`) and is **not** on the shared session-storage claim the
-session Pod mounts, so the Pod does not see it. `sessions/<session>/` remains the session
-record and is model-writable as before (the existing `meta.json`/`exec.jsonl` caveat). The
-console resolves the session first (its `sessions/<id>` directory or a launch record) before
-serving file routes; `files/` is not a standalone store, and snapshotting `outputs/` also
-requires the `sessions/<id>` directory.
+**File facts: metadata in `console.db`, snapshot bytes in `files/` (ADR 0032 Phase 1).**
+`sources`/`artifacts` metadata are rows in `console.db` (`file_sessions`, `sources`,
+`artifacts`), not `files/<session>/{sources,artifacts}.json`; snapshot blobs stay under
+`<home>/files/<session>/artifacts/`. Both are host-owned: on the local socket path the agent's
+`/state` bind is read-only, so it can read them but not modify them; on Kubernetes both stay
+on the console's own `/state` PVC (`limes-console-state`) and are **not** on the shared
+session-storage claim the session Pod mounts, so the Pod does not see them. The DB file is
+`0600`; the agent cannot write it or its `-wal`/`-shm`. `<home>/sessions/<session>/` remains the
+session record and is model-writable as before (the existing `meta.json`/`exec.jsonl` caveat).
+The console resolves the session first (its `sessions/<id>` directory or a launch row in
+`console.db`) before serving file routes; the facts are not a standalone store, and
+snapshotting `outputs/` also requires the `sessions/<id>` directory. Legacy
+`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
+imported once on first open and renamed `.imported`; new sessions do not write them.
 
 - **Create with files.** Browser/API: `POST /api/uploads` (`{name, size, sha256?}`),
   `PUT /api/uploads/{id}/content` (raw `application/octet-stream`, streamed in chunks — the one
   upload path that bypasses the 64 KiB JSON reader), then `POST /api/sessions` with
   `sources: [{"kind":"upload","upload_id":"…"}]` and `allow_shell: true`. The handler
-  materializes the seed and host-owned `files/<session>/sources.json` **before** the launcher
-  creates any container/Pod,
-  deletes consumed staging after success and rolls the seed back on launch failure. Only
+  materializes the seed and saves the session's source metadata to `console.db`
+  (`file_sessions` + `sources`) **before** the launcher creates any container/Pod,
+  deletes consumed staging after success and rolls the seed and DB rows back on launch
+  failure. Only
   `kind: "upload"` is accepted in P0; `git` is P1; the P2 host bridge is not present
   (`GET /api/host` returns `{"files": <bool>, "host_bridge": null}`).
 - **Read and keep.** `GET /api/sessions/{id}/sources` and `…/sources/{sid}/content`; the
   bounded `GET …/workspace` tree and `GET …/workspace/file?path=…[&download=1]`; `GET …/diff`;
-  `GET …/artifacts` (snapshots `outputs/` lazily when the session is not running),
-  `POST …/artifacts` (pin any workspace file as `from: "pinned"`), `GET …/artifacts/{aid}` and
-  `…/preview`. Previews are UTF-8 text or raster images only; HTML/SVG are served as source
-  text and PDFs/Office files are download-only. All routes require the bearer token and keep
-  auth-before-404/405.
-- **Audit actions.** `console-audit.jsonl` (already the launch/message/stop trail) now also
-  records `attach` (session created with sources), `artifact_pin` (a file pinned) and
-  `artifact_download` (an artifact downloaded), each with the session id and success, like
-  stop/delete; never file bytes or tokens. Source downloads and previews are not audited in P0.
+  `GET …/artifacts` (reads `artifacts` rows; snapshots `outputs/` lazily into
+  `files/<id>/artifacts/` when the session is not running), `POST …/artifacts` (pin any
+  workspace file as `from: "pinned"`), `GET …/artifacts/{aid}` and `…/preview`. Previews are
+  UTF-8 text or raster images only; HTML/SVG are served as source text and PDFs/Office files
+  are download-only. All routes require the bearer token and keep auth-before-404/405.
+- **Audit actions.** The console audit trail is now the `console_audit` table in
+  `console.db` (append-only; the old `console-audit.jsonl` is imported once and renamed
+  `.imported`). It holds launch/message/stop plus `attach` (session created with sources),
+  `artifact_pin` (a file pinned) and `artifact_download` (an artifact downloaded), each with
+  the session id and success, like stop/delete; never file bytes or tokens. Source downloads
+  and previews are not audited in P0.
 - **Shell requirement.** File sessions require `allow_shell: true`; a tool-first session with
   `sources` is refused with 400 naming the grant. Shell consent is explicit in the UI (P0.1):
   attaching files never ticks **Run commands**; the person ticks it and Create is blocked
@@ -462,29 +470,106 @@ requires the `sessions/<id>` directory.
   the console at `/state/workspaces` (subPath `workspaces`) and `/state/ephemeral` (subPath
   `ephemeral`), alongside `/state/sessions`). The session Pod's `workspace` volume becomes a
   `persistentVolumeClaim` for that claim with the agent's `/work` from
-  `subPath: workspaces/<session>` (read-only). The host file facts under
-  `$LIMES_HOME/files/<session>/` stay on the console's own `/state` PVC and are not shared
-  with the Pod. Without the claim the Pod keeps `emptyDir`, the console reports `files: false`,
-  and uploads or a create with `sources` are refused with 400 and
+  `subPath: workspaces/<session>` (read-only). `console.db` (+`-wal`/`-shm`) and the snapshot
+  blobs under `$LIMES_HOME/files/<session>/` stay on the console's own `/state` PVC
+  (`limes-console-state`) and are not shared with the Pod. The DB also needs a local POSIX
+  filesystem for WAL, so it must not be on an NFS/RWX claim; `deploy/console.yaml` alone
+  leaves `console.db` on the console's own `limes-console-state` PVC, and K8s stays
+  single-node in Phase 1. Without the shared claim the Pod keeps `emptyDir`, the console
+  reports `files: false`, and uploads or a create with `sources` are refused with 400 and
   a clear message (the read-only `none` launcher keeps its 501 for create);
-  multi-node clusters need an RWX storage class (the shipped single-node overlays use
-  hostPath). See [k8s/README.md](../k8s/README.md) for the manifest detail.
-- **Backup and storage growth.** The host file facts (`files/<id>/sources.json`,
-  `artifacts.json`, `artifacts/`), the seed (`workspaces/<session>/sources/`) and the session
-  record (`sessions/<id>/`) persist and grow with sessions. **Retention prunes only
-  `ephemeral/`** — sources and artifact snapshots are not pruned, and upload staging is removed
-  by the upload TTL sweep (opportunistic, when a new upload begins) or
-  `DELETE /api/uploads/{id}`. Back up `files/`, `workspaces/` and `sessions/` together (and
-  `uploads/` only if pending staging matters); on Kubernetes that means the console's own
-  `/state` PVC (for `files/`) **and** the shared session-records claim. Automated pruning of
-  sources/artifacts is future work.
+  multi-node clusters need an RWX storage class for the seed/work-copy claim (the shipped
+  single-node overlays use hostPath), while multi-node/HA for the control-plane DB itself is
+  Phase 3 of ADR 0032 (Postgres). See [k8s/README.md](../k8s/README.md) for the manifest
+  detail.
+- **Backup and storage growth.** `console.db` (+`-wal`/`-shm`; launches, idempotency,
+  console audit, file-fact metadata), the snapshot blobs (`files/<id>/artifacts/`), the seed
+  (`workspaces/<session>/sources/`) and the session record (`sessions/<id>/`) persist and grow
+  with sessions. **Retention prunes only `ephemeral/`** — sources and artifact snapshots are
+  not pruned, and upload staging is removed by the upload TTL sweep (opportunistic, when a new
+  upload begins) or `DELETE /api/uploads/{id}`. Back up `console.db` (SQLite `.backup` /
+  `VACUUM INTO`, or stop and copy DB + `-wal`/`-shm` together), `files/`, `workspaces/` and
+  `sessions/` together (and `uploads/` only if pending staging matters); on Kubernetes that
+  means the console's own `/state` PVC (DB + snapshots) **and** the shared session-records
+  claim. Automated pruning of sources/artifacts is future work.
 - **Deletion.** `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed,
-  `files/<id>/sources.json`, `files/<id>/artifacts.json`, snapshots); `ephemeral/` goes with
-  retention. Listing
-  `outputs/` after the session stops, or pinning a file (**Keep as output**), snapshots it before
-  retention can prune the working copy.
+  snapshot blobs) and the DB rows: `launches`/`console_audit` are append-only, file-fact rows
+  stay until a rollback or a future explicit pruning; `ephemeral/` goes with retention.
+  Listing `outputs/` after the session stops, or pinning a file (**Keep as output**), snapshots
+  it before retention can prune the working copy.
 - **Visibility.** The console is single-operator: anyone holding the token can read every
-  source and artifact under the console's home; there are no per-file ACLs or share links.
+  launch/audit row in `console.db` and every source/artifact under the console's home; there
+  are no per-file ACLs or share links. Backups of `console.db` are as sensitive as the session
+  records and audit ledger.
+
+
+## Console state store: SQLite WAL
+
+Since 2026-12-21 (Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) the
+console's structured control-plane facts live in `<home>/console.db` (SQLite WAL), created
+`0600`:
+
+| table | holds | notes |
+|---|---|---|
+| `launches` | launch records, newest launch per session, `request_id` idempotency, quota/retention inputs | append-only (`seq`, `ts`, `session`, `request_id`, `record_json`); `request_id` is not unique (stop copies repeat it; replay uses the newest row); `record_json` is the exact launch-record JSON |
+| `console_audit` | console audit rows (`ts, user, action, session, ok`) | append-only; the old `console-audit.jsonl` rows plus `attach`/`artifact_pin`/`artifact_download` |
+| `file_sessions`, `sources`, `artifacts` | file-facts metadata (attached sources, artifact entries) | mutable, replaced transactionally; snapshot bytes are still files under `files/<session>/artifacts/` |
+| `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 1` |
+
+On every open the console sets `journal_mode=WAL` (verified; if the filesystem refuses WAL the
+console fails with a clear error and does not fall back), `synchronous=FULL`,
+`foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`. `launches` and
+`console_audit` reject `UPDATE`/`DELETE` through triggers. `console.db-wal` and
+`console.db-shm` live beside the DB and are part of its state.
+
+**What stays a file in Phase 1:** `sessions/<id>/` records, `audit/usage.jsonl` (gateway
+ledger), `memory/transcript.json`, `human/<session>/inbox.jsonl`, `workspaces/` seed,
+`ephemeral/` working copies and diff, `files/<session>/artifacts/` snapshot blobs, the MCP
+registry and catalog, `config.json`/`provider.key`/MCP secrets and tool artifacts. No provider
+key or MCP secret enters the DB.
+
+**Ownership and security.** `console/db` (the sixth console package, linked statically with the
+vendored SQLite amalgamation) is the only writer; its legacy importer does the one-time file
+import. `console/launcher` and `console/core` call it; `console/server` stays read-only.
+The DB is `0600` under `<home>`, host-owned and outside the agent's write reach (local `/state`
+is read-only for the agent; on K8s the DB is on the console's own PVC and the Pod never sees
+it). It is not encrypted and there are no per-user ACLs: the token holder can read every row,
+and backups must be protected like session records and the audit ledger. `DELETE`/stop/rollback
+errors and warnings name `<home>/console.db` where they used to name `launches.jsonl`.
+
+**Legacy import (once).** On first open, a single `BEGIN IMMEDIATE` transaction imports
+`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json`, skipping
+torn/malformed entries like the old readers. A `legacy_imported` flag in `meta` prevents
+re-import; consumed files are best-effort renamed `<name>.imported` (a rename failure is a
+warning, not an import failure), and `.imported` files are inert. A fresh DB with no legacy
+files just sets the flag. An import failure returns the error and leaves the DB unmarked for a
+retry. New sessions never write the legacy files. Rollback is manual: stop the console, restore
+a pre-migration backup (or remove the DB and rename `.imported` files back), and run the old
+binary; there is no automatic down-migration. See
+[local-first](local-first.md#console-state-store-sqlite-wal) for the operator walkthrough.
+
+**Backup and restore.** Use SQLite's online backup (`sqlite3 <home>/console.db ".backup
+/path/console.db"` or `VACUUM INTO`), or stop the console and copy `console.db` together with
+`console.db-wal` and `console.db-shm` (never only `console.db` while it runs). Restore with the
+console stopped and put the backup (and its `-wal`/`-shm` if copied) back at
+`<home>/console.db`. Keep snapshot blobs, seeds and session records in the same backup set.
+On Kubernetes `console.db` + snapshots are on the console's own `limes-console-state` PVC,
+which is deleted with its namespace/PVC; back it up separately from the shared session-records
+claim.
+
+**Retention, quotas and deletion.** The per-operator session quota and retention inputs are
+read from `launches`; the audit view reads `console_audit`. Retention still prunes only
+`ephemeral/`. `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files and DB
+rows (launch/audit rows are append-only; file-fact rows persist); upload staging is swept by
+TTL; sources/artifacts are not pruned by retention. A future retention extension may prune old
+audit/launch rows or file facts explicitly; Phase 1 has no automated DB pruning.
+
+**Kubernetes and Windows/Kiri.** On K8s the DB (and its `-wal`/`-shm`) is on the console's own
+`/state` PVC (`limes-console-state`), not on the shared session-records claim; the shared claim
+carries `sessions/`, `workspaces/` and `ephemeral/` for session Pods. WAL needs a local POSIX
+filesystem, so the console DB must not be on NFS/SMB/RWX; K8s is single-node in Phase 1, and
+multi-node/HA is Phase 3 of ADR 0032 (Postgres). On Windows/Kiri the state root must be a WSL
+ext4/Kiri volume, not a Windows DrvFs path; WAL refusal is a clear startup error.
 
 ## Harnesses: what a run may load, and what it records
 
@@ -813,10 +898,11 @@ does not verify). They are a snapshot of facts, not a plan: the journal remains 
 truth.
 
 The console's `POST /api/sessions` accepts an optional `request_id` (1–128 bytes). The id is
-stored with the launch record in `launches.jsonl`; a duplicate returns the original session
-with `"replayed": true` and starts nothing. This deduplicates sequential retries of our own
-API — it is not exactly-once for external effects, and two simultaneous requests are not
-serialised (the console is single-operator). A new intent needs a new id.
+stored with the launch record in `console.db` (`launches.request_id`); a duplicate returns the
+newest launch row for that id as the original session with `"replayed": true` and starts
+nothing. This deduplicates sequential retries of our own API — it is not exactly-once for
+external effects, and two simultaneous requests are not serialised (the console is
+single-operator). A new intent needs a new id.
 
 ## The Wasm tool loop: build, serve, register, call
 

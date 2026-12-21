@@ -1,6 +1,7 @@
 ///|
-/// The launcher's own evidence: `launches.jsonl` append/read/stop markers, the
-/// per-session owner file, and the human channel outside the model-writable directory.
+/// The launcher's own evidence: launch-record append/read/stop markers in
+/// `<home>/console.db` (`launches`), the per-session owner file, and the human channel
+/// outside the model-writable directory.
 
 ///|
 /// The host directory of one session's human channel: `<home>/human/<session>`.
@@ -109,35 +110,22 @@ pub async fn read_owner_file(state_dir : String) -> String? {
 }
 
 ///|
-/// Append one launch record. The file is append-only and never rewritten; a failed
-/// append is fatal to the start and the caller rolls the runtime back.
-pub async fn append_launch(
+/// Append one launch record to the `launches` table in `<home>/console.db`. The table is
+/// append-only and existing rows are never rewritten; a failed append is fatal to the
+/// start and the caller rolls the runtime back. `console/db` creates the home directory
+/// when it is missing.
+pub fn append_launch(
   home : String,
   record : LaunchRecord,
 ) -> Result[Unit, String] {
-  let created = try {
-    @fs.mkdir(home, recursive=true, allow_existing=true)
-    true
-  } catch {
-    error => return Err("could not create \{home}: \{error}")
-  }
-  if !created {
-    return Err("could not create \{home}")
-  }
-  let path = join_path(home, launches_file)
-  let line = record.to_json_string()
-  try {
-    @fs.write_text(path, line + "\n", append=true, create_mode=OpenOrCreate)
-    Ok(())
-  } catch {
-    error => Err("could not append to \{path}: \{error}")
-  }
+  @db.append_launch(home, record.to_json_string())
 }
 
 ///|
 /// Append a stop-marked copy of the newest launch record for a session; the original
-/// line is untouched. This is the only way a stop touches `launches.jsonl`.
-pub async fn record_stop(
+/// row is untouched. This is the only way a stop writes to the `launches` table. The
+/// stop copy repeats `request_id`, so retries still find the launch.
+pub fn record_stop(
   home : String,
   record : LaunchRecord,
 ) -> Result[Unit, String] {
@@ -265,85 +253,46 @@ pub fn parse_launch_record(line : String) -> LaunchRecord? {
 }
 
 ///|
-/// Read `launches.jsonl` lines, skipping unparseable ones (a torn append must not hide
-/// an earlier record). A missing file is "no lines", not an error.
-async fn read_launch_lines(home : String) -> Result[Array[String], String] {
-  let path = join_path(home, launches_file)
-  if !path_exists(path) {
-    return Ok([])
-  }
-  let text = @fs.read_text(path) catch {
-    error => return Err("could not read \{path}: \{error}")
-  }
-  let lines : Array[String] = []
-  for part in text.split("\n") {
-    let line = part.to_owned()
-    // Rust's `lines()` strips a trailing CR from CRLF files.
-    let line = match line.strip_suffix("\r") {
-      Some(value) => value.to_owned()
-      None => line
-    }
-    if line.length() > 0 {
-      lines.push(line)
-    }
-  }
-  Ok(lines)
-}
-
-///|
 /// The newest launch record for a session, if this console ever started it.
-pub async fn read_launch(
+pub fn read_launch(
   home : String,
   session : String,
 ) -> Result[LaunchRecord?, String] {
-  let lines = match read_launch_lines(home) {
+  let line = match @db.current_launch_json(home, session) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let mut index = lines.length() - 1
-  while index >= 0 {
-    match parse_launch_record(lines[index]) {
-      Some(record) => if record.session == session { return Ok(Some(record)) }
-      None => ()
-    }
-    index -= 1
+  match line {
+    Some(text) => Ok(parse_launch_record(text))
+    None => Ok(None)
   }
-  Ok(None)
 }
 
 ///|
 /// The newest launch record carrying a client request id, if this console ever recorded
-/// one. Newest-first like `read_launch`, so a later stop-marked copy of the same launch
-/// (identical handle fields) is the record a retry sees. Unparseable lines are skipped.
-pub async fn find_by_request_id(
+/// one. Newest like `read_launch`, so a later stop-marked copy of the same launch
+/// (identical handle fields) is the record a retry sees.
+pub fn find_by_request_id(
   home : String,
   request_id : String,
 ) -> Result[LaunchRecord?, String] {
-  let lines = match read_launch_lines(home) {
+  let line = match @db.find_launch_json_by_request_id(home, request_id) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let mut index = lines.length() - 1
-  while index >= 0 {
-    match parse_launch_record(lines[index]) {
-      Some(record) =>
-        match record.request_id {
-          Some(value) => if value == request_id { return Ok(Some(record)) }
-          None => ()
-        }
-      None => ()
-    }
-    index -= 1
+  match line {
+    Some(text) => Ok(parse_launch_record(text))
+    None => Ok(None)
   }
-  Ok(None)
 }
 
 ///|
-/// Every session's newest launch record, keyed by session id.
-pub async fn read_launches(
+/// Every session's newest launch record, keyed by session id. Unparseable records are
+/// skipped.
+pub fn read_launches(
   home : String,
 ) -> Result[Map[String, LaunchRecord], String] {
-  let lines = match read_launch_lines(home) {
+  let lines = match @db.current_launches_json(home) {
     Ok(value) => value
     Err(error) => return Err(error)
   }

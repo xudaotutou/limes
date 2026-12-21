@@ -11,15 +11,20 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 
 ## Status
 
-Feature-complete: the API (including the P0 session file surface), the containerized
-`setup`/`start`/`down` host bootstrap, the env-driven `serve` and the golden black-box
-contract are implemented, and `just console*` / the console Containerfiles build this module.
-The 43-case contract runs against a checked-in golden store: 35 transcripts captured from the
-Rust console before it was removed, plus eight recorded from the MoonBit candidate —
-`startup/startup_fail_closed` after the single-operator change, the three `local_create*`
-launcher cases after the local usage-ledger/Kiri `--user` change, the two `tools_*` cases
-for the tool-artifact metadata, `launcher/local_create_idempotent` for the control-plane
-`request_id` intake, and `write/messages_idempotent` for the human-channel `request_id`. The manifest records each case's `recordedFrom` provenance and
+Feature-complete: the API (including the P0 session file surface), the SQLite WAL
+control-plane store (Phase 1, `console.db`), the containerized `setup`/`start`/`down` host
+bootstrap, the env-driven `serve` and the golden black-box contract are implemented, and
+`just console*` / the console Containerfiles build this module.
+The 43-case contract runs against a checked-in golden store: 18 transcripts captured from the
+Rust console before it was removed, plus 25 recorded from the MoonBit candidate — the eight
+earlier candidate cases (`startup/startup_fail_closed` after the single-operator change, the
+three `local_create*` launcher cases after the local usage-ledger/Kiri `--user` change, the
+two `tools_*` cases for the tool-artifact metadata, `launcher/local_create_idempotent` for the
+control-plane `request_id` intake, and `write/messages_idempotent` for the human-channel
+`request_id`) and the 17 re-recorded for the DB-backed store and `console.db` error text
+(`read/sessions_launch_only_list`, `write/messages_write`, `write/messages_limits`,
+`write/stop_soft`, the five remaining launcher cases and the eight `k8s/*` cases). The manifest
+records each case's `recordedFrom` provenance and
 `--record-golden` (explicit case selection) records new or intentionally changed cases from the
 candidate ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)). Nothing here depends on
 that console.
@@ -27,33 +32,33 @@ that console.
 | package | owns | state |
 |---|---|---|
 | `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve` | complete |
-| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, `/api/host`) — reads from launcher, streams bytes into it, writes no files | complete |
-| `console/core/` | config, ids, token authentication, console audit (including `attach`, `artifact_pin`, `artifact_download`), quota, retention | complete |
-| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records, labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, artifact snapshot/pin/preview/download) | complete |
+| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, `/api/host`) — reads from launcher/`db`, streams bytes into launcher, writes no files or DB rows | complete |
+| `console/core/` | config, ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention | complete |
+| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
-| `console/tests/` | black-box 43-case contract harness, fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
+| `console/db/` | **sixth package**: vendored, pinned SQLite 3.55.0 amalgamation (`sqlite3.c`/`.h`) + `native.c` native-stub TU, schema v1/migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources`/`artifacts` APIs; the only SQLite user; statically linked into the console binary | complete |
+| `console/tests/` | black-box 43-case contract harness (DB-backed: reads `console.db` for launches/audit), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
 
-Contract state measured on 2026-12-19: **43/43 golden harness cases pass**
-(`just moon-console-golden`), with launcher cases carrying runtime-protocol advisory
-differences: the MoonBit launcher performs the new preflight — inspect both names before
-running, image inspect/pull — which is recorded as runtime protocol and is advisory rather
-than a semantic difference; API, filesystem and semantic checks are strict. The golden store
-holds 43 normalised transcripts: 35 captured from the Rust oracle before it was removed and
-eight recorded from the MoonBit candidate (the single-operator and local-audit/Kiri changes,
-the two tool-artifact metadata cases, the control-plane `request_id` case and the
-human-channel `request_id` case), with
-`recordedFrom` provenance per case in the manifest; the suite runs in candidate-only golden
-mode. Package tests: core 59, session 41, launcher 84,
-server 45, src 72; `just moon-test` runs them (with the rest of the workspace), or `just
-console-test` for the console packages only.
+Contract state last measured on 2026-12-21, after the DB-backed re-record:
+**43/43 golden harness cases pass**, and `--strict-runtime-protocol` also passes 43/43
+(0 advisory runtime-protocol diffs; the 12 earlier advisory baselines were refreshed when the
+22 cases affected by `console.db` were re-recorded from the candidate). API, filesystem and
+semantic checks are strict; future launcher preflight/tool-env changes remain advisory unless
+`--strict-runtime-protocol` is passed. The golden store holds 43 normalised transcripts: 18
+captured from the Rust oracle before it was removed and 25 recorded from the MoonBit
+candidate (the eight earlier candidate cases plus the 17 oracle-captured cases re-recorded on
+2026-12-21 for the DB-backed store and `console.db` error text), with `recordedFrom`
+provenance per case in the manifest; the suite runs in candidate-only golden mode. Package
+tests: core 59, session 41, launcher 87, server 45, src 72, db 23; `just moon-test` runs them
+(with the rest of the workspace), or `just console-test` for the console packages only.
 
 ## Build and test
 
 All commands go through `just` (`just` is the only build front-end; there is no Makefile):
 
 ```sh
-just moon-check             # type-check the four-module MoonBit workspace (--deny-warn)
-just moon-test              # every MoonBit module: kernel, gateway, UI and console
+just moon-check             # type-check the six-module MoonBit workspace (--deny-warn)
+just moon-test              # every MoonBit module: kernel, gateway, UI, console, edge and forge
 just console-check          # type-check the console packages only
 just console-test           # run the console packages' tests only
 just moon-console           # build build/console/limes-console (native); alias: just console
@@ -157,37 +162,89 @@ name remains accepted as an alias for `socket`.
 Every flag and error is documented in [docs/local-first.md](../docs/local-first.md). The
 command contract is the help text in `console/src/cli.mbt`.
 
+## Control-plane store: `console.db`
+
+Phase 1 of [ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md) moves the console's
+structured control-plane facts into SQLite WAL. `console/db` (the sixth package) owns the
+vendored, pinned SQLite 3.55.0 amalgamation (`native.c` native-stub TU), schema v1, migrations
+and the legacy importer; `console/launcher` and `console/core` call it; `console/server`
+remains read-only. `scripts/check-console-security.sh` allow-lists `console/db/*` for the
+`.imported` renames and excludes vendored `sqlite3.c` from the source scan.
+
+Tables (schema `user_version = 1`):
+
+- `meta(key, value)` — migration flags (`legacy_imported`).
+- `launches(seq, ts, session, request_id, record_json)` — append-only (triggers reject
+  `UPDATE`/`DELETE`); indexes on `(session, seq)` and `(request_id, seq) WHERE request_id IS
+  NOT NULL`. `record_json` is the exact launch-record JSON; `request_id` is not unique (stop
+  copies repeat it; replay selects the newest row).
+- `console_audit(seq, ts, user, action, session, ok)` — append-only; replaces
+  `console-audit.jsonl` and holds launch/message/stop plus `attach`, `artifact_pin`,
+  `artifact_download`.
+- `file_sessions(session, mode)`, `sources(...)`, `artifacts(...)` — file-facts metadata
+  replacing `files/<session>/sources.json` and `artifacts.json`; snapshot bytes stay files
+  under `files/<session>/artifacts/`.
+
+The DB file is `<home>/console.db`, created `0600`; `console.db-wal` and `console.db-shm` sit
+beside it. On every open: `journal_mode=WAL` verified (a filesystem that refuses WAL is a
+clear error; no fallback), `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`,
+`wal_autocheckpoint=1000`. WAL needs a local POSIX filesystem (no NFS/SMB/RWX; Windows/Kiri
+state root on a WSL ext4/Kiri volume, not DrvFs), so the console is one replica and K8s is
+single-node in Phase 1; on K8s the DB is on the console's own `limes-console-state` PVC, not
+on the shared session-records claim. Backups: SQLite `.backup`/`VACUUM INTO`, or stop the
+console and copy DB **with** `-wal`/`-shm`. Legacy `launches.jsonl`, `console-audit.jsonl` and
+`files/<session>/{sources,artifacts}.json` are imported once on first open (`BEGIN IMMEDIATE`,
+torn/malformed entries skipped) and renamed `<name>.imported` best-effort; a rename failure is
+a warning; the flag prevents re-import; a failed import returns the error and leaves the DB
+unmarked. New sessions never write the legacy files. Rollback is manual (restore a backup, or
+remove the DB and rename `.imported` files back, with the console stopped); there is no
+automatic down-migration.
+
+What stays files in Phase 1: artifact snapshot blobs, upload staging, the seed, ephemeral/diff,
+`sessions/<id>/` records, `audit/usage.jsonl`, transcripts and human inbox, MCP registry +
+catalog, config/keys and tool artifacts. `session.db`/`usage.db` are Phase 2; Postgres for
+multi-node/HA is Phase 3. The full rules and limits are in
+[docs/local-first.md](../docs/local-first.md#console-state-store-sqlite-wal),
+[docs/operations.md](../docs/operations.md#console-state-store-sqlite-wal) and
+[docs/limitations.md](../docs/limitations.md). `just moon-console-musl` proves the static
+SQLite link; error text that used to name `launches.jsonl` now names `console.db`.
+
 ## Session files: uploads, sources, artifacts
 
 P0/P0.1 of [ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md) adds
 the session file store. Writes stay in `console/launcher/files.mbt`; `console/server` streams
 uploads into it and reads everything else; `console/core` config is unchanged (`FileLimits`
-parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher).
+parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher). Since ADR 0032
+Phase 1, the file-facts **metadata** is in `console.db` (`file_sessions`, `sources`,
+`artifacts`); snapshot bytes remain files, and the legacy JSON files are import-only.
 
-- **Write ownership.** `console/launcher/files.mbt` is the only writer: upload staging under
-  `<home>/uploads/<upload-id>/` (`meta.json`, `blob`), seed materialization
-  (`<home>/workspaces/<session>/sources/…`), and **host-only file facts** under
-  `<home>/files/<session>/` (`sources.json`, `artifacts.json`, artifact snapshots at
-  `artifacts/<id>/…`). The file facts are deliberately outside the agent-writable
-  `<home>/sessions/<session>/` record (P0.1): on the local socket path the agent's `/state`
-  bind is read-only, so it can read `files/` but not modify it; on Kubernetes `files/` is on
-  the console's own `/state` PVC (`limes-console-state`), not on the shared claim the session
-  Pod mounts, so the Pod does not see it. `sessions/<session>/` keeps the session record and
-  remains model-writable as before. The server's upload handler calls `upload_append`; every
-  other route only reads, and reads/pins/downloads still require a resolvable session
-  (record or launch record). There is **no new write allow-list exception** in
-  `scripts/check-console-security.sh` and **no sixth console package**.
+- **Write ownership.** `console/launcher/files.mbt` writes the file-store bytes: upload
+  staging under `<home>/uploads/<upload-id>/` (`meta.json`, `blob`), seed materialization
+  (`<home>/workspaces/<session>/sources/…`), and snapshot blobs under
+  `<home>/files/<session>/artifacts/<id>/…`. `console/db` writes the metadata rows
+  (`file_sessions`, `sources`, `artifacts`) — the only DB writer besides its legacy importer.
+  Both are host-owned and deliberately outside the agent-writable `<home>/sessions/<session>/`
+  record: on the local socket path the agent's `/state` bind is read-only, so it can read
+  them but not modify them; on Kubernetes both stay on the console's own `/state` PVC
+  (`limes-console-state`), not on the shared claim the session Pod mounts, so the Pod does not
+  see them. `sessions/<session>/` keeps the session record and remains model-writable as
+  before. The server's upload handler calls `upload_append`; every other route only reads,
+  and reads/pins/downloads still require a resolvable session (record or launch record).
+  `scripts/check-console-security.sh` allow-lists `console/db` for SQLite and `.imported`
+  renames; there is no extra write exception, and the file store added no package (the SQLite
+  store is its own deliberate sixth package, `console/db`).
 - **Create with files.** `POST /api/sessions` accepts optional
   `sources: [{"kind":"upload","upload_id":"…"}]`; only uploads are accepted in P0 (a `git`
   source is 400 naming P1), and sources require `allow_shell: true` (400 otherwise). The UI
   makes shell consent explicit (P0.1): attaching files never ticks or locks **Run commands**;
   the person ticks it, Create is disabled with a hint (and Ctrl/⌘+Enter is refused) until
   they do, and removing the last file resets it to off. The handler resolves the session id,
-  validates the staged uploads, materializes the seed and host-owned `files/<session>/sources.json`
-  **before** `launcher.start`, passes `session: Some(id)`, then cleans consumed staging and
-  records `attach`; on launch failure it rolls the seed (and `files/<session>/` it created)
-  back best-effort, records `attach` ok=false and keeps staging for retry. `request_id` replay
-  returns the original session without re-materializing.
+  validates the staged uploads, materializes the seed and saves the source rows in
+  `console.db` (`file_sessions` + `sources`) **before** `launcher.start`, passes
+  `session: Some(id)`, then cleans consumed staging and records `attach` in `console_audit`;
+  on launch failure it rolls the seed and the DB rows it created back best-effort, records
+  `attach` ok=false and keeps staging for retry. `request_id` replay reads the newest launch
+  row for that id from `console.db` and returns the original session without re-materializing.
 - **Upload streaming exception.** `PUT /api/uploads/{id}/content` is the one request body
   that bypasses the 64 KiB JSON reader: it streams raw bytes (`application/octet-stream` or
   absent; 415 for another content type) in chunks into `upload_append`, enforces the declared
@@ -205,28 +262,30 @@ parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher).
 - **Read surface.** Bounded `GET …/workspace` tree (`{session, root, running, diff, entries,
   skipped, truncated}`) and `GET …/workspace/file?path=…[&download=1]` (normalized path, no
   symlink following, 415 unsupported preview, 413 over `LIMES_MAX_PREVIEW_BYTES`),
-  `GET …/sources` (`{session, sources}`) + `…/sources/{sid}/content`, `GET …/diff`
+  `GET …/sources` (`{session, sources}`; from `console.db` `sources`) + `…/sources/{sid}/content`, `GET …/diff`
   (`text/plain; charset=utf-8` or 404 JSON if absent), `GET/POST …/artifacts`
-  (`{session, artifacts}`; lazy snapshot of `outputs/` when the session is not running; pin
-  returns `201 {artifact, created:true}` / `200 {artifact, created:false}`),
+  (`{session, artifacts}`; rows from `console.db`, lazy snapshot of `outputs/` into
+  `files/<id>/artifacts/` when the session is not running; pin returns
+  `201 {artifact, created:true}` / `200 {artifact, created:false}`),
   `GET …/artifacts/{aid}` and `…/preview`. A session counts as **not running** when its launch
-  record has `stopped_at` or `sessions/<id>/meta.json` status is terminal (`done`, `failed`,
-  `cancelled`, `interrupted`). Downloads are `Content-Disposition: attachment`
+  row in `console.db` has `stopped_at` or `sessions/<id>/meta.json` status is terminal (`done`,
+  `failed`, `cancelled`, `interrupted`). Downloads are `Content-Disposition: attachment`
   (percent-encoded `filename*`) with `X-Content-Type-Options: nosniff`; previews are
   `text/plain; charset=utf-8` or raster images only (magic-byte checked); HTML/SVG are source
   text, PDFs/Office files download-only. IDs are `up_`/`src_`/`art_` + 24 lowercase hex;
   a malformed id is 400. `created_at`/`expires_at`/`mtime` are numeric Unix seconds.
-- **Audit.** `console-audit.jsonl` adds `attach`, `artifact_pin` and `artifact_download`
-  (session id + success; never bytes or tokens). An artifact download `GET` audits
-  `artifact_download` with `ok` true/false; `HEAD` is metadata only and writes no audit row.
-  Source downloads and source/artifact previews are not audited.
+- **Audit.** The `console_audit` table in `console.db` (append-only; legacy
+  `console-audit.jsonl` imported once) adds `attach`, `artifact_pin` and `artifact_download`
+  to launch/message/stop (session id + success; never bytes or tokens). An artifact download
+  `GET` audits `artifact_download` with `ok` true/false; `HEAD` is metadata only and writes no
+  audit row. Source downloads and source/artifact previews are not audited.
 
 | method and path | handler notes |
 |---|---|
 | `POST /api/uploads` | JSON `{name, size, sha256?}` → 201 `{upload_id, name, size, expires_at}`; 400 when `files` is false |
 | `PUT /api/uploads/{id}/content` | raw streamed bytes → 200 UploadInfo `{upload_id, name, size, bytes, state, sha256, created_at, expires_at}`; 413 over size/limit, 415 wrong content type, 409 already complete, 404 unknown id |
 | `DELETE /api/uploads/{id}` | drop staging only (idempotent) → 204 empty |
-| `GET /api/sessions/{id}/sources` | `{session, sources}` from `sources.json`; no bytes |
+| `GET /api/sessions/{id}/sources` | `{session, sources}` from `console.db` `sources`; no bytes |
 | `GET /api/sessions/{id}/sources/{sid}/content` | attachment from the seed; not audited |
 | `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries[], skipped[], truncated}` |
 | `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | preview or attachment; GET/HEAD |
@@ -262,7 +321,8 @@ not forward them yet.
   content).
 - `POST /api/sessions` accepts an optional opaque `request_id` (1–128 bytes, refused with 400
   when blank, oversized or not a string). The id is stored verbatim with the launch record in
-  `launches.jsonl`, so repeating the same request returns the first result — `201` with the
+  `console.db` (`launches.request_id`; replay uses the newest row), so repeating the same
+  request returns the first result — `201` with the
   original `session`/`backend`/`containers` plus `"replayed": true` — without starting
   anything, writing a second launch record or consulting quotas. A first-time response carries
   no `replayed` field; a new intent on the same session id is still a `409`. Deduplication
@@ -286,16 +346,23 @@ not forward them yet.
   (`LIMES_CONSOLE_TOKEN`) and operator label (`LIMES_CONSOLE_TOKEN_USER`, default
   `operator`); quotas, retention, audit and launcher variables; removed
   authentication-mode variables are ignored.
-- Session files: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl` (with the
-  sibling `requests.jsonl` intake sidecar), `log/tasks/index.jsonl`, `exec.jsonl`,
-  `host.pid`/`.lock`; for file sessions the **host-only** facts under `files/<session>/`
-  (`sources.json`, `artifacts.json`, `artifacts/<artifact-id>/…`), with the seed under
-  `workspaces/<session>/sources/` and upload staging under `uploads/<upload-id>/`; plus
-  `launches.jsonl`, `console-audit.jsonl`, `usage.jsonl`.
+- Session files and control-plane store: `sessions/<session>/` record files — `meta.json`,
+  `memory/transcript.json`, `human/inbox.jsonl` (with the sibling `requests.jsonl` intake
+  sidecar), `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`/`.lock`; `console.db` (+
+  `-wal`/`-shm`; tables `launches`, `console_audit`, `file_sessions`, `sources`, `artifacts`,
+  `meta`); snapshot blobs under `files/<session>/artifacts/<artifact-id>/…`; the seed under
+  `workspaces/<session>/sources/`; upload staging under `uploads/<upload-id>/`; plus
+  `usage.jsonl` and `mcp/catalog.json`. Legacy-only (imported once, then `.imported`):
+  `launches.jsonl`, `console-audit.jsonl`, `files/<session>/{sources,artifacts}.json` —
+  never the live store for new sessions. `console.db` is `0600`, WAL verified, and errors
+  that used to name `launches.jsonl` now name `console.db`.
 - Security: the provider key never enters argv, the agent environment or logs; `serve` never
   prints the environment token, while `start` prints its freshly generated token exactly once
   and no token is written to disk; only the allow-listed files are written, and the session
-  file store's writes all go through `console/launcher/files.mbt` under the state root;
+  file store's writes all go through `console/launcher/files.mbt` under the state root; the
+  control-plane DB's writes all go through `console/db` (allow-listed for SQLite and the
+  `.imported` renames; vendored `sqlite3.c` excluded from the scan), it is `0600` and
+  host-owned outside the agent's write reach, and `console/server` opens no DB write;
   uploads stream raw bytes past the 64 KiB JSON cap, every other body stays capped; previews
   never execute uploaded content on the console origin (UTF-8 text as
   `text/plain; charset=utf-8`, raster images only; HTML/SVG as source text; everything else
@@ -307,8 +374,9 @@ not forward them yet.
   SIGUSR1; Kubernetes returns 501); token comparisons are constant-time. Owner fields are
   attribution for the operator: there is no per-user visibility filter and no administrator-only
   gate, so every session under the home is visible to the token holder.
-- `SessionHandle.backend` and `launches.jsonl.backend` stay `local` or `k8s`;
-  `LIMES_LAUNCHER=socket` (alias `kiri-socket`) is the single-host launcher backend, and
+- `SessionHandle.backend` and the launch record's `backend` (in `launches.record_json`) stay
+  `local` or `k8s`; `LIMES_LAUNCHER=socket` (alias `kiri-socket`) is the single-host launcher
+  backend, and
   `LIMES_LAUNCHER=kiri|docker|podman|local` is the legacy host-CLI local runtime profile.
 - `scripts/check-console-security.sh` enforces the module boundaries: provider key names
   live only in `console/launcher`, `console/src`, the console provider control plane
@@ -372,17 +440,27 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   Podman supported; all pass `--user <LIMES_LAUNCHER_USER>` (default `1000:1000`; verified on
   Kiri 0.3.3 with `1000:1000` and `0:0`). Kiri remains root-equivalent, so Kiri-launched
   agents are treated as downweighted.
-- **Session file store in `console/launcher`, not a sixth package.** Uploads, sources,
-  workspace reads and artifact snapshots are written only by `console/launcher/files.mbt`
-  under the state root; the server streams upload bytes in and reads everything else out, so
-  the write allow-list and the five-package/17-interface list do not change. Materialization
-  happens in the `POST /api/sessions` handler before `launcher.start`, with the session id
-  resolved first; file sessions require `allow_shell: true`, granted only by the person's
-  explicit **Run commands** tick (attaching files never selects it, P0.1), and
-  `fsWrite = allow_shell` ([ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)).
-  Host file facts live host-owned under `<home>/files/<session>/`; on K8s they stay on the
+- **Session file store stays in `console/launcher`; the SQLite store is the deliberate sixth
+  package.** Uploads, sources, workspace reads and snapshot blobs are written only by
+  `console/launcher/files.mbt` under the state root; the server streams upload bytes in and
+  reads everything else out. Materialization happens in the `POST /api/sessions` handler
+  before `launcher.start`, with the session id resolved first; file sessions require
+  `allow_shell: true`, granted only by the person's explicit **Run commands** tick (attaching
+  files never selects it, P0.1), and `fsWrite = allow_shell`
+  ([ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)). Host file
+  facts = `console.db` rows + `files/<session>/artifacts/` blobs; on K8s both stay on the
   console's own PVC while file sources need `LIMES_LAUNCHER_STATE_PVC`; `GET /api/host` reports
   `files` and `host_bridge: null` (P2 bridge, P1 Git/projects, P3 connectors pending).
+- **SQLite WAL `console.db` for the control-plane facts (Phase 1, ADR 0032).** `console/db`
+  is the sixth console package (eighteen tracked interfaces) and the only SQLite user; it owns
+  the vendored, pinned SQLite 3.55.0 amalgamation, schema v1, migrations and the one-time
+  legacy importer. `console/core` audit and `console/launcher` launch/file facts go through
+  it; `console/server` stays read-only. WAL requires a local POSIX filesystem and one writer,
+  so the console is one replica and K8s is single-node in Phase 1; the DB and snapshots are on
+  the console's own `limes-console-state` PVC, not the shared claim. Session records, usage
+  ledger, MCP registry/catalog, config/keys and tool artifacts stay files; `session.db`/
+  `usage.db` are Phase 2 and Postgres for multi-node/HA is Phase 3
+  ([ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md)).
 
 ## MoonBack findings (0.9.0)
 
@@ -422,19 +500,31 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
 
 ## Known gaps / limits
 
-- **Session file I/O is P0/P0.1, covered offline and in the CI Docker smoke, not
-  live-recorded.** The file store, routes, upload streaming, previews, traversal, limits,
-  audit rows, host-only `files/<session>/` layout, explicit shell consent and K8s manifest
-  shapes are covered by console/UI package tests; the UI wire test covers the file controls
-  and the consent lock; the CI-only `tests/console_container_tests.sh` has a files phase. A
-  live Docker/Podman/Kubernetes file run has not been recorded from this tree. Not in P0:
-  host mounts, live folder sync, the native folder bridge (P2, `GET /api/host` returns
+- **Session file I/O is P0/P0.1 plus ADR 0032 metadata, covered offline and in the CI Docker
+  smoke, not live-recorded.** The file store, routes, upload streaming, previews, traversal,
+  limits, audit rows, host-owned layout (`console.db` metadata + `files/<session>/artifacts/`
+  snapshot blobs), explicit shell consent and K8s manifest shapes are covered by console/UI
+  package tests; the UI wire test covers the file controls and the consent lock; the CI-only
+  `tests/console_container_tests.sh` has a files phase asserting the DB rows/blobs. A live
+  Docker/Podman/Kubernetes file run has not been recorded from this tree. Not in P0: host
+  mounts, live folder sync, the native folder bridge (P2, `GET /api/host` returns
   `host_bridge: null`), Git sources/projects (P1; plus mid-session `/human/files` and optional
   `record_artifact`), connectors (P3), mid-session source changes, rich/PDF previews, and
   automated pruning of sources/artifacts (retention prunes only `ephemeral/`). Session records
   under `sessions/<id>/` remain model-writable as before; the file facts do not. Windows/Kiri
   `tools/limes-launcher` does not forward the file-limit env vars yet. See
   [docs/limitations.md](../docs/limitations.md).
+- **The control-plane store is Phase 1 (`console.db`) only.** Session records and the usage
+  ledger are still files (`session.db`/`usage.db` are Phase 2); Postgres and multi-node/HA are
+  Phase 3, and K8s is single-node with one console replica. WAL needs a local POSIX filesystem
+  (no NFS/SMB/RWX; Windows/Kiri state root must be a WSL ext4/Kiri volume, not DrvFs).
+  Legacy import is one-time, forward-only and renames consumed files `.imported`; rollback is
+  manual; backups of `console.db` (`.backup`/`VACUUM INTO`, or stop and copy DB + `-wal`/`-shm`)
+  are the operator's job, and the DB/launch/audit history does not survive a namespace/PVC
+  delete. No automated DB pruning or inspect/backup command exists yet. MCP registry/catalog,
+  config/keys and tool artifacts stay files; no secrets enter the DB.
+  `console/db` vendors SQLite 3.55.0 and is a sixth package/eighteenth interface; the static
+  console binary grows accordingly. See [docs/limitations.md](../docs/limitations.md).
 - **Real-runtime coverage predates the containerized console.** The recorded real-runtime
   evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 control plane (non-root
   `setup`/`start`, root with default `1000:1000` and `0:0`, image HTTPS gateway smoke) and the

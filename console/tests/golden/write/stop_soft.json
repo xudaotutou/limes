@@ -69,43 +69,49 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "demo",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "demo",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "demo",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "demo",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "demo",
-          "ok": false
-        }
-      ],
+      "console.db": {
+        "launches": [],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "demo",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "demo",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "demo",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "demo",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "demo",
+            "ok": false
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "sessions/demo/meta.json": {
         "session": "demo",
         "task": "tidy the build",
@@ -172,7 +178,7 @@
       ]
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "sessions/",
       "sessions/demo/",
       "sessions/demo/host.pid",

@@ -78,7 +78,12 @@ optional way to shrink a local-only install. `up` never pulls images.
 
 A flag wins over its environment fallback. Paths may be absolute Windows paths
 (`C:\...`, `E:\...`, or `\wsl.localhost\<distro>\...`) or absolute paths in the
-selected WSL distro (`/home/you/...`); see *Path mapping* below.
+selected WSL distro (`/home/you/...`); see *Path mapping* below. **For the state directory,
+pick a WSL ext4/Kiri volume path** (`/home/you/.limes` or
+`\wsl.localhost\<distro>\home\you\.limes`): the `%USERPROFILE%\.limes` default maps
+to a Windows DrvFs mount under Kiri, which cannot host the console's SQLite WAL database
+`console.db`; the console fails at startup with a clear error rather than falling back. See
+*State directory* below.
 
 ## What `up` does
 
@@ -196,16 +201,33 @@ The state directory is mounted read-write at `/state`. Anything inside it is rea
 the console and by the state binds its sessions get; do not put unrelated files in it.
 The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
 state bind. Since ADR 0031 the state directory also holds the session file store — upload
-staging (`uploads/`), host-only file facts (`files/<session>/sources.json`,
-`artifacts.json`, artifact snapshots under `files/<session>/artifacts/`), materialized seeds
+staging (`uploads/`), snapshot blobs under `files/<session>/artifacts/`, materialized seeds
 (`workspaces/<session>/sources/`) and the session record (`sessions/<session>/`) — so the
 socket launcher reports `files: true` at `GET /api/host` and file sources work without extra
-mounts. The agent's `/state` bind is read-only, so it can read `files/<session>/` but cannot
-write the console's file facts; on the local path the facts are host-owned. The console's
-P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the operator
-label/quota/retention settings are not forwarded by `up` yet: they are read from the console
-container's environment, and `up` passes a fixed set (see *Environment passed to the console
-container*).
+mounts. Since ADR 0032 Phase 1 it also holds the console's SQLite WAL control-plane store,
+`console.db` (+ `-wal`/`-shm`), which carries launches, `request_id` idempotency, console
+audit and the file-facts metadata (`file_sessions`, `sources`, `artifacts`); the legacy
+`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
+imported once on first open and renamed `.imported`. The agent's `/state` bind is read-only,
+so it can read `console.db`/`files/` but cannot write them; the DB and file facts are
+host-owned.
+
+**WAL needs a WSL ext4/Kiri volume, not a Windows DrvFs bind mount.** SQLite WAL uses shared
+memory and POSIX file locking, so the state directory (mounted at `/state` in the console
+container) must live on a WSL ext4/Kiri volume, not on `/mnt/c/...` (the default
+`%USERPROFILE%\.limes` maps to DrvFs under Kiri and is not suitable). Pass a WSL-path
+`--state-dir`/`LIMES_HOME` (for example `/home/you/.limes` or
+`\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. If WAL is
+refused, the console fails at startup with a clear error naming the path; there is no fallback
+journal mode. Keep one console container per state root (single writer), and back up
+`console.db` with SQLite `.backup`/`VACUUM INTO`, or stop the console and copy the DB with
+`-wal`/`-shm` together — copying only the DB while it runs can lose committed transactions.
+The DB lives on the state directory, which is not backed up by this launcher; the state/DB
+rules are in [docs/local-first.md](../../docs/local-first.md#console-state-store-sqlite-wal).
+The console's P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the
+operator label/quota/retention settings are not forwarded by `up` yet: they are read from the
+console container's environment, and `up` passes a fixed set (see *Environment passed to the
+console container*).
 
 ## Talking to the Docker API
 

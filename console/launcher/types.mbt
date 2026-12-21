@@ -5,9 +5,6 @@
 // --- names the console contract pins ------------------------------------------------
 
 ///|
-pub let launches_file : String = "launches.jsonl"
-
-///|
 pub let owner_file : String = "owner"
 
 ///|
@@ -233,7 +230,7 @@ pub let max_session_id_len : Int32 = 128
 
 ///|
 /// Which container runtime a local launch speaks to. The runtime's CLI shape is the
-/// only thing that differs; `SessionHandle.backend` and `launches.jsonl.backend`
+/// only thing that differs; `SessionHandle.backend` and the launch record's `backend`
 /// stay `"local"` for all three.
 #derive(Eq, Debug)
 pub(all) enum RuntimeProfile {
@@ -777,8 +774,9 @@ pub fn ModelEndpoint::to_json_string(self : ModelEndpoint) -> String {
 }
 
 ///|
-/// One line of `$LIMES_HOME/launches.jsonl`: the console's record that it started a
-/// session. Optional fields are omitted when None, matching the Rust serde shape.
+/// One launch record (`launches.record_json` in `$LIMES_HOME/console.db`): the console's
+/// record that it started a session. Optional fields are omitted when None, matching the
+/// Rust serde shape.
 /// `runtime` is in-memory only and is never serialized.
 #derive(Eq, Debug)
 pub(all) struct LaunchRecord {
@@ -835,8 +833,9 @@ pub fn LaunchRecord::to_json(self : LaunchRecord) -> Json {
 ///|
 /// Serialize one launch record in the Rust serde field order (`ts`, `session`,
 /// `backend`, `task`, `containers`, then the optional fields) and omit unset
-/// optional fields. `append_launch` writes this exact line, so the append-only
-/// evidence is stable regardless of HashMap iteration order.
+/// optional fields. `append_launch` stores this exact JSON string as the row's
+/// `record_json`, so the append-only evidence is stable regardless of HashMap iteration
+/// order.
 pub fn LaunchRecord::to_json_string(self : LaunchRecord) -> String {
   let buf = StringBuilder()
   buf.write_string("{\"ts\":")

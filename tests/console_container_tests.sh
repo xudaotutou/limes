@@ -20,20 +20,27 @@
 #               stopped_early (the socket launcher sends SIGUSR1 to the agent container's
 #               PID 1). When the session network cannot reach the host mock, this phase is
 #               reported as a skip unless CONSOLE_CONTAINER_TESTS_REQUIRE=1.
-#   files       session file I/O (ADR 0031) on the socket launcher: `GET /api/host` reports
-#               files:true; two-step uploads (a text file and a nested `docs/note.txt`);
-#               a tool-first create with sources is refused (400, no containers, staging
-#               kept); a shell session with both sources materializes the seed and the
-#               host-only `files/<id>/sources.json`, launches with the seed at /work and
-#               writable session/ephemeral dirs, and the mock LLM writes
+#   database    the control-plane store: a legacy `launches.jsonl` + `console-audit.jsonl`
+#               seeded before the first start are imported once into `console.db` and renamed
+#               `.imported`; `console.db` is mode 0600, SQLite WAL (`journal_mode=wal`;
+#               `-wal`/`-shm` are transient sidecars), schema v1; `launches`,
+#               `console_audit`, `file_sessions`, `sources` and `artifacts` rows are read with
+#               Python sqlite3 (read-only while running, read-write after `down`). `down`
+#               keeps `console.db` plus the artifact snapshots.
+#   files       session file I/O (ADR 0031/0032) on the socket launcher: `GET /api/host`
+#               reports files:true; two-step uploads (a text file and a nested
+#               `docs/note.txt`); a tool-first create with sources is refused (400, no
+#               containers, staging kept); a shell session with both sources materializes
+#               the seed and the host-only file-fact rows in `console.db`, launches with the
+#               seed at /work and writable session/ephemeral dirs, and the mock LLM writes
 #               `outputs/report.md`; after the run `GET /workspace`
 #               shows the tree, `GET /diff` is a non-empty diff, `GET /artifacts` lazily
 #               snapshots the output (download + text/plain preview), `POST .../artifacts`
 #               pins `sources/docs/note.txt` (from:"pinned", idempotent), and a traversal
 #               `?path=../../etc/passwd` is refused. It shares the mock-LLM setup with soft
 #               stop and skips with it (REQUIRE=1 fails instead of skipping).
-#   down        `down` removes only the console container; state, launch records and the
-#               session directories remain, and a second `down` is a no-op
+#   down        `down` removes only the console container; state, `console.db`, artifact
+#               snapshots and the session directories remain, and a second `down` is a no-op
 #
 # Environment:
 #   CONSOLE_BIN     host static console binary (default build/console/limes-console)
@@ -224,6 +231,9 @@ SID_DUMMY="smoke-dummy-$$"
 SID_STOP="smoke-stop-$$"
 SID_FILES="smoke-files-$$"
 SID_REFUSED="smoke-refused-$$"
+SID_LEGACY="smoke-legacy-$$"
+ART_OUTPUT_ID=""
+PIN_ID=""
 SOFT_STOP_SKIPPED=0
 STOP_SESSION_CREATED=0
 FILES_SKIPPED=0
@@ -256,6 +266,15 @@ chmod 600 "$KEY_FILE"
 # An empty operator registry exercises the optional MCP mount and keeps /api/tools valid.
 printf '{"servers":[],"sessions":{}}\n' > "$REGISTRY"
 
+# Legacy seed for the first-start importer: one old-format launch record and one console
+# audit line. The console imports them into console.db on first open and renames both files
+# to *.imported; console.db's legacy_imported flag means a file dropped later would NOT be
+# imported, so these must exist before the first `start`.
+printf '{"ts":1766270000,"session":"%s","backend":"socket","task":"legacy launch record imported once","containers":["limes-%s"],"owner":null,"model_endpoint":null,"human_claim":null,"runtime":null,"request_id":null}\n' \
+  "$SID_LEGACY" "$SID_LEGACY" > "$STATE/launches.jsonl"
+printf '{"ts":1766270000,"user":"legacy-operator","action":"launch","session":"%s","ok":true}\n' \
+  "$SID_LEGACY" > "$STATE/console-audit.jsonl"
+
 STATE_REAL=$(readlink -f "$STATE")
 REGISTRY_REAL=$(readlink -f "$REGISTRY")
 read -r PORT MOCK_PORT FWD_PORT <<EOF
@@ -272,6 +291,7 @@ cat > "$TMP/assert.py" <<'PY'
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -621,6 +641,40 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def db_path():
+    return os.path.join(E("STATE_REAL"), "console.db")
+
+
+def db_file_mode(path):
+    return oct(os.stat(path).st_mode & 0o777)
+
+
+def db_open_ro():
+    """Read-only connection while the console runs (WAL + -shm exist). If a read-only URI
+    open fails (for example a missing -shm), fall back to a normal connection to the same
+    existing file; never create the database for a negative check."""
+    path = db_path()
+    if not os.path.isfile(path):
+        raise sqlite3.OperationalError("console.db is missing: " + path)
+    try:
+        conn = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=5.0)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return conn
+    except sqlite3.Error:
+        conn = sqlite3.connect(path, timeout=5.0)
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return conn
+
+
+def db_open_rw():
+    """Read-write connection after the console stopped: a WAL database whose -shm is gone
+    may refuse a mode=ro open. Call only once the file itself exists."""
+    conn = sqlite3.connect(db_path(), timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
 def non_empty_created(value):
     """created_at may be an ISO string or a unix-seconds integer; either is fine."""
     if isinstance(value, str):
@@ -657,11 +711,12 @@ def headers_are(label, hdr, content_type=None, disposition=None, length=None):
 
 
 def files_created():
-    """Host state + source API after a create-with-sources: seed, host-only
-    files/<id>/sources.json, staging consumed, refusal before any container/seed,
-    GET /sources and source downloads."""
+    """Host state + source API after a create-with-sources: seed, console.db file-fact rows
+    (no JSON facts), staging consumed, refusal before any container/seed/DB row, GET /sources
+    and source downloads."""
     sid = E("FILES_SID")
     state = E("STATE_REAL")
+    refused_sid = E("REFUSED_SID")
     text = read_bytes(E("FILES_TEXT"))
     nested = read_bytes(E("FILES_NESTED"))
     if text is None or nested is None:
@@ -674,39 +729,68 @@ def files_created():
     expect("files-created: host seed workspaces/<id>/sources/docs/note.txt matches the nested upload", seed_nested, nested)
 
     by_path = {}
-    sources_json = read_json(state + "/files/" + sid + "/sources.json")
-    if not isinstance(sources_json, dict):
-        bad("files-created: files/<id>/sources.json is missing or unreadable")
-    else:
-        expect("files-created: sources.json version is 1", sources_json.get("version"), 1)
-        expect("files-created: sources.json names the session", sources_json.get("session"), sid)
-        expect("files-created: sources.json mode is files", sources_json.get("mode"), "files")
-        entries = sources_json.get("sources") if isinstance(sources_json.get("sources"), list) else []
-        expect("files-created: sources.json lists two sources", len(entries), 2)
-        by_path = {s.get("path"): s for s in entries if isinstance(s, dict)}
+    db = db_open_ro()
+    try:
+        mode_rows = db.execute("SELECT mode FROM file_sessions WHERE session = ?", (sid,)).fetchall()
+        expect("files-created: console.db file_sessions mode is files", mode_rows, [("files",)])
+        cols = ("id", "kind", "title", "path", "bytes", "sha256", "original_name", "created_at")
+        rows = db.execute(
+            "SELECT id, kind, title, path, bytes, sha256, original_name, created_at "
+            "FROM sources WHERE session = ? ORDER BY rowid", (sid,)).fetchall()
+        expect("files-created: console.db sources lists two sources", len(rows), 2)
+        by_path = {row[3]: dict(zip(cols, row)) for row in rows}
         for rel, expected_bytes in (("sources/notes.txt", text), ("sources/docs/note.txt", nested)):
             entry = by_path.get(rel)
             if not isinstance(entry, dict):
-                bad("files-created: sources.json has no entry for " + rel)
+                bad("files-created: console.db sources has no row for " + rel)
                 continue
-            expect_true("files-created: sources.json entry %s has a src_<24 hex> id" % rel,
+            expect_true("files-created: console.db source %s has a src_<24 hex> id" % rel,
                         id_ok(entry.get("id"), "src"), "id=%r" % (entry.get("id"),))
-            expect("files-created: sources.json entry %s kind is upload" % rel, entry.get("kind"), "upload")
-            expect("files-created: sources.json entry %s bytes match" % rel, entry.get("bytes"), len(expected_bytes))
-            expect("files-created: sources.json entry %s sha256 matches" % rel, entry.get("sha256"), sha256_hex(expected_bytes))
-            expect("files-created: sources.json entry %s original_name" % rel, entry.get("original_name"), rel[len("sources/"):])
-            expect_true("files-created: sources.json entry %s has a title and created_at" % rel,
+            expect("files-created: console.db source %s kind is upload" % rel, entry.get("kind"), "upload")
+            expect("files-created: console.db source %s bytes match" % rel, entry.get("bytes"), len(expected_bytes))
+            expect("files-created: console.db source %s sha256 matches" % rel, entry.get("sha256"), sha256_hex(expected_bytes))
+            expect("files-created: console.db source %s original_name" % rel, entry.get("original_name"), rel[len("sources/"):])
+            expect_true("files-created: console.db source %s has a title and created_at" % rel,
                         isinstance(entry.get("title"), str) and len(entry["title"]) > 0
                         and non_empty_created(entry.get("created_at")),
                         "title=%r created_at=%r" % (entry.get("title"), entry.get("created_at")))
+        # The files create records a launch row and ok launch/attach audit rows.
+        launch_rows = db.execute(
+            "SELECT ts, request_id, record_json FROM launches WHERE session = ? ORDER BY seq",
+            (sid,)).fetchall()
+        expect_true("files-created: console.db launches records the files session launch",
+                    len(launch_rows) >= 1 and all(isinstance(r[2], str) and sid in r[2] for r in launch_rows),
+                    "rows=%r" % ([(r[0], r[1]) for r in launch_rows],))
+        if launch_rows:
+            record = json.loads(launch_rows[-1][2])
+            expect("files-created: the launch record_json names the session and task",
+                   (record.get("session"), record.get("task")), (sid, E("FILES_TASK")))
+            expect_true("files-created: the launch row carries a positive unix ts",
+                        isinstance(launch_rows[-1][0], int) and launch_rows[-1][0] > 0,
+                        "ts=%r" % (launch_rows[-1][0],))
+        audit_rows = db.execute(
+            "SELECT action, ok FROM console_audit WHERE session = ? ORDER BY seq", (sid,)).fetchall()
+        expect_true("files-created: console_audit records ok launch and attach for the files session",
+                    ("launch", 1) in audit_rows and ("attach", 1) in audit_rows,
+                    "rows=%r" % (audit_rows,))
+        # A refused tool-first create leaves no file-fact rows for that session.
+        expect("files-created: the refused create left no file_sessions row",
+               db.execute("SELECT COUNT(*) FROM file_sessions WHERE session = ?", (refused_sid,)).fetchone()[0], 0)
+        expect("files-created: the refused create left no sources rows",
+               db.execute("SELECT COUNT(*) FROM sources WHERE session = ?", (refused_sid,)).fetchone()[0], 0)
+    finally:
+        db.close()
 
-    # The file facts are host-only: the console reads them under /state/files/<id>/ on its
-    # own state volume, never from the session directory a session Pod can write.
-    expect_true("files-created: sources.json is host-only under files/<id>/ (not under sessions/<id>/)",
-                os.path.exists(state + "/files/" + sid + "/sources.json")
-                and not os.path.exists(state + "/sessions/" + sid + "/sources.json"),
-                "files=%r sessions=%r" % (os.path.exists(state + "/files/" + sid + "/sources.json"),
-                                          os.path.exists(state + "/sessions/" + sid + "/sources.json")))
+    # Facts are host-only in console.db: no legacy JSON facts are written, and nothing lands
+    # in the session directory a session Pod can write.
+    facts_dir = state + "/files/" + sid
+    legacy_paths = (facts_dir + "/sources.json", facts_dir + "/artifacts.json",
+                    state + "/sessions/" + sid + "/sources.json",
+                    state + "/sessions/" + sid + "/artifacts.json",
+                    state + "/sessions/" + sid + "/artifacts")
+    expect_true("files-created: no JSON file facts under files/<id>/ or sessions/<id>/ (facts are in console.db)",
+                not any(os.path.exists(p) for p in legacy_paths),
+                "present: %r" % ([p for p in legacy_paths if os.path.exists(p)],))
 
     # A successful create consumes the staging directories.
     for upload_var in ("UPLOAD_TEXT_ID", "UPLOAD_NESTED_ID"):
@@ -717,25 +801,25 @@ def files_created():
                         "still at " + state + "/uploads/" + uid)
 
     # Tool-first + sources: refused with an allow_shell explanation, before any container,
-    # seed or sources.json.
+    # seed, DB row or JSON fact.
     refused = read_json(E("FILES_REFUSED_JSON"))
     msg = refused.get("error") if isinstance(refused, dict) else None
     expect_true("files-created: the refused tool-first create explains allow_shell",
                 isinstance(msg, str) and "allow_shell" in msg, "error=%r" % (msg,))
-    refused_sid = E("REFUSED_SID")
     expect_true("files-created: the refused create left no workspace seed",
                 not os.path.exists(state + "/workspaces/" + refused_sid),
                 state + "/workspaces/" + refused_sid + " exists")
-    expect_true("files-created: the refused create left no sources.json (files/<id>/ or sessions/<id>/)",
-                not os.path.exists(state + "/files/" + refused_sid + "/sources.json")
-                and not os.path.exists(state + "/sessions/" + refused_sid + "/sources.json"),
-                state + "/files/" + refused_sid + "/sources.json or "
-                + state + "/sessions/" + refused_sid + "/sources.json exists")
+    refused_facts = (state + "/files/" + refused_sid + "/sources.json",
+                     state + "/files/" + refused_sid + "/artifacts.json",
+                     state + "/sessions/" + refused_sid + "/sources.json")
+    expect_true("files-created: the refused create left no JSON facts under files/<id>/ or sessions/<id>/",
+                not any(os.path.exists(p) for p in refused_facts),
+                "present: %r" % ([p for p in refused_facts if os.path.exists(p)],))
     for name in ("limes-" + refused_sid, "limes-" + refused_sid + "-gateway"):
         expect_true("files-created: the refused create started no container " + name,
                     inspect(name) is None, "container exists")
 
-    # GET /sources: the same set as sources.json, no bytes.
+    # GET /sources: the same set as console.db, no bytes.
     listing = read_json(E("FILES_SOURCES_JSON"))
     if not isinstance(listing, dict):
         bad("files-created: GET /sources body is missing or unreadable")
@@ -752,7 +836,7 @@ def files_created():
             expect("files-created: GET /sources entry %s bytes match" % rel, entry.get("bytes"), len(expected_bytes))
             expect("files-created: GET /sources entry %s sha256 matches" % rel, entry.get("sha256"), sha256_hex(expected_bytes))
             expect("files-created: GET /sources entry %s original_name" % rel, entry.get("original_name"), rel[len("sources/"):])
-            expect_true("files-created: GET /sources entry %s id matches sources.json" % rel,
+            expect_true("files-created: GET /sources entry %s id matches console.db" % rel,
                         isinstance(entry.get("id"), str) and isinstance(by_path.get(rel), dict)
                         and entry.get("id") == by_path[rel].get("id"), "id=%r" % (entry.get("id"),))
 
@@ -904,21 +988,56 @@ def files_finished():
                len([a for a in items2 if isinstance(a, dict) and a.get("from") == "outputs"
                     and a.get("path") == "outputs/report.md"]), 1)
 
-    # Artifact facts (metadata + snapshots) are host-only on the console's state volume,
-    # not in the session directory a session Pod can write.
+    # File-fact rows live in console.db; artifact snapshot bytes remain files under
+    # files/<id>/artifacts/<artifact-id>/<relpath>. No legacy JSON facts, and nothing in the
+    # session directory a session Pod can write.
     facts_dir = state + "/files/" + sid
     out_aid = E("ART_OUTPUT_ID")
-    snapshot_ok = bool(out_aid) and os.path.isfile(
-        facts_dir + "/artifacts/" + out_aid + "/outputs/report.md")
-    expect_true("files-finished: artifacts.json and snapshots are host-only under files/<id>/ (not under sessions/<id>/)",
-                os.path.isfile(facts_dir + "/artifacts.json")
-                and snapshot_ok
-                and not os.path.exists(state + "/sessions/" + sid + "/artifacts.json")
-                and not os.path.exists(state + "/sessions/" + sid + "/artifacts"),
-                "files artifacts.json=%r snapshot=%r sessions facts=%r" % (
-                    os.path.isfile(facts_dir + "/artifacts.json"), snapshot_ok,
-                    (os.path.exists(state + "/sessions/" + sid + "/artifacts.json"),
-                     os.path.exists(state + "/sessions/" + sid + "/artifacts"))))
+    pin_aid = E("PIN_ID")
+    out_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/report.md"
+    pin_snapshot = facts_dir + "/artifacts/" + pin_aid + "/sources/docs/note.txt"
+    db = db_open_ro()
+    try:
+        cols = ("id", "title", "path", "bytes", "sha256", "from", "created_at")
+        rows = db.execute(
+            'SELECT id, title, path, bytes, sha256, "from", created_at FROM artifacts '
+            "WHERE session = ? ORDER BY created_at, id", (sid,)).fetchall()
+        db_artifacts = [dict(zip(cols, row)) for row in rows]
+        expect("files-finished: console.db artifacts lists two rows", len(db_artifacts), 2)
+        by_from = {a["from"]: a for a in db_artifacts}
+        out_row = by_from.get("outputs", {})
+        expect("files-finished: console.db outputs artifact is outputs/report.md with the API id",
+               (out_row.get("id"), out_row.get("path")), (out_aid, "outputs/report.md"))
+        expect("files-finished: console.db outputs artifact bytes/sha256 match the report",
+               (out_row.get("bytes"), out_row.get("sha256")), (len(report), sha256_hex(report)))
+        pin_row = by_from.get("pinned", {})
+        expect("files-finished: console.db pinned artifact is sources/docs/note.txt with the API id",
+               (pin_row.get("id"), pin_row.get("path")), (pin_aid, "sources/docs/note.txt"))
+        expect("files-finished: console.db pinned artifact bytes/sha256 match the nested source",
+               (pin_row.get("bytes"), pin_row.get("sha256")), (len(nested), sha256_hex(nested)))
+        expect("files-finished: console.db file_sessions mode is still files",
+               db.execute("SELECT mode FROM file_sessions WHERE session = ?", (sid,)).fetchall(), [("files",)])
+        expect("files-finished: console.db still lists two sources",
+               db.execute("SELECT COUNT(*) FROM sources WHERE session = ?", (sid,)).fetchone()[0], 2)
+        audit_rows = db.execute(
+            "SELECT action, ok FROM console_audit WHERE session = ? ORDER BY seq", (sid,)).fetchall()
+        expect_true("files-finished: console_audit records ok artifact_pin and artifact_download rows",
+                    ("artifact_pin", 1) in audit_rows
+                    and sum(1 for a in audit_rows if a == ("artifact_download", 1)) >= 2,
+                    "rows=%r" % (audit_rows,))
+    finally:
+        db.close()
+    legacy_present = [p for p in (
+        facts_dir + "/sources.json", facts_dir + "/artifacts.json",
+        state + "/sessions/" + sid + "/sources.json",
+        state + "/sessions/" + sid + "/artifacts.json",
+        state + "/sessions/" + sid + "/artifacts") if os.path.exists(p)]
+    expect_true("files-finished: snapshot files exist under files/<id>/artifacts/ and no JSON facts exist",
+                os.path.isfile(out_snapshot) and read_bytes(out_snapshot) == report
+                and os.path.isfile(pin_snapshot) and read_bytes(pin_snapshot) == nested
+                and not legacy_present,
+                "snapshots=%r/%r legacy-present=%r" % (
+                    os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot), legacy_present))
 
     body = read_bytes(E("FILES_ARTIFACT_PIN_BIN"))
     expect("files-finished: downloaded pinned artifact matches sources/docs/note.txt", body, nested)
@@ -943,6 +1062,171 @@ def files_finished():
         sys.exit(1)
 
 
+def db_base():
+    """First-start database state: console.db WAL/0600/schema, and the seeded legacy
+    launches.jsonl + console-audit.jsonl imported once and renamed .imported."""
+    state = E("STATE_REAL")
+    path = state + "/console.db"
+    legacy_sid = E("LEGACY_SID")
+    expect_true("db-base: console.db exists under the console home", os.path.isfile(path), path)
+    if not os.path.isfile(path):
+        sys.exit(1)
+    expect("db-base: console.db mode is 0600", db_file_mode(path), "0o600")
+    db = db_open_ro()
+    try:
+        expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        expect("db-base: PRAGMA user_version is 1", db.execute("PRAGMA user_version").fetchone()[0], 1)
+        expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts exist",
+                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts"} <= tables,
+                    "tables=%r" % (sorted(tables),))
+        meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
+        expect("db-base: meta.legacy_imported is 1", meta.get("legacy_imported"), "1")
+
+        legacy_line = ""
+        try:
+            legacy_line = open(state + "/launches.jsonl.imported", encoding="utf-8").read().strip()
+        except OSError:
+            legacy_line = ""
+        launch_rows = db.execute(
+            "SELECT ts, session, request_id, record_json FROM launches WHERE session = ? ORDER BY seq",
+            (legacy_sid,)).fetchall()
+        expect("db-base: legacy launches.jsonl imported as one launches row", len(launch_rows), 1)
+        if launch_rows:
+            ts, sess, rid, rec = launch_rows[0]
+            expect("db-base: imported launch row keeps the exact record_json and extracted session/request_id",
+                   (sess, rid, rec), (legacy_sid, None, legacy_line))
+            expect_true("db-base: imported launch ts is a positive unix timestamp",
+                        isinstance(ts, int) and ts > 0, "ts=%r" % (ts,))
+        audit_rows = db.execute(
+            "SELECT ts, user, action, session, ok FROM console_audit WHERE session = ? ORDER BY seq",
+            (legacy_sid,)).fetchall()
+        expect("db-base: legacy console-audit.jsonl imported as one console_audit row",
+               [(r[1], r[2], r[3], r[4]) for r in audit_rows],
+               [("legacy-operator", "launch", legacy_sid, 1)])
+    finally:
+        db.close()
+    expect_true("db-base: legacy launches.jsonl and console-audit.jsonl are renamed .imported",
+                not os.path.exists(state + "/launches.jsonl")
+                and os.path.isfile(state + "/launches.jsonl.imported")
+                and not os.path.exists(state + "/console-audit.jsonl")
+                and os.path.isfile(state + "/console-audit.jsonl.imported"),
+                "launches=%r/%r audit=%r/%r" % (
+                    os.path.exists(state + "/launches.jsonl"),
+                    os.path.isfile(state + "/launches.jsonl.imported"),
+                    os.path.exists(state + "/console-audit.jsonl"),
+                    os.path.isfile(state + "/console-audit.jsonl.imported")))
+    if fails:
+        sys.exit(1)
+
+
+def db_down():
+    """After `down`: console.db persisted with launches/audit/file facts, artifact snapshots
+    remain, and no legacy JSON or agent-writable facts exist."""
+    state = E("STATE_REAL")
+    path = state + "/console.db"
+    expect_true("db-down: console.db remains after down", os.path.isfile(path), path)
+    if not os.path.isfile(path):
+        sys.exit(1)
+    expect("db-down: console.db mode is 0600", db_file_mode(path), "0o600")
+    files_created = E("FILES_CREATED") == "1"
+    stop_created = E("STOP_SESSION_CREATED") == "1"
+    sessions = {
+        "legacy": E("SID_LEGACY"),
+        "dummy": E("SID_DUMMY"),
+    }
+    if stop_created:
+        sessions["soft-stop"] = E("SID_STOP")
+    if files_created:
+        sessions["files"] = E("SID_FILES")
+    fid = E("SID_FILES")
+    refused = E("REFUSED_SID")
+    db = db_open_rw()
+    try:
+        expect("db-down: PRAGMA journal_mode is still wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        expect("db-down: PRAGMA integrity_check is ok after shutdown", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        missing = [name for name, sid in sessions.items()
+                   if db.execute("SELECT COUNT(*) FROM launches WHERE session = ?", (sid,)).fetchone()[0] < 1]
+        expect("db-down: launches still records the legacy and dummy sessions (and soft-stop/files when run)",
+               missing, [])
+        stop_missing = []
+        for name, sid in sessions.items():
+            if name == "legacy":
+                continue
+            rows = db.execute("SELECT record_json FROM launches WHERE session = ? ORDER BY seq",
+                              (sid,)).fetchall()
+            stopped = False
+            for (text,) in rows:
+                try:
+                    stopped = stopped or isinstance(json.loads(text).get("stopped_at"), int)
+                except Exception:
+                    pass
+            if not stopped:
+                stop_missing.append(name)
+        expect("db-down: launches kept a stop-marked copy for every started session (dummy and any soft-stop/files)",
+               stop_missing, [])
+        audit = db.execute("SELECT user, action, session, ok FROM console_audit ORDER BY seq").fetchall()
+        def has(action, session):
+            return any(a[1] == action and a[2] == session and a[3] == 1 for a in audit)
+        expect("db-down: console_audit has ok launch rows for every started session",
+               [name for name, sid in sessions.items() if not has("launch", sid)], [])
+        expect("db-down: console_audit has ok stop rows for the dummy and any soft-stop/files sessions",
+               [name for name, sid in sessions.items() if name != "legacy" and not has("stop", sid)], [])
+        if files_created:
+            expect("db-down: console_audit has ok attach, artifact_pin and artifact_download rows for the files session",
+                   [a for a in ("attach", "artifact_pin", "artifact_download") if not has(a, fid)], [])
+            expect("db-down: file_sessions keeps files mode for the files session",
+                   db.execute("SELECT mode FROM file_sessions WHERE session = ?", (fid,)).fetchall(), [("files",)])
+            expect("db-down: sources still lists two rows for the files session",
+                   db.execute("SELECT COUNT(*) FROM sources WHERE session = ?", (fid,)).fetchone()[0], 2)
+            expect("db-down: artifacts still lists two rows for the files session",
+                   db.execute("SELECT COUNT(*) FROM artifacts WHERE session = ?", (fid,)).fetchone()[0], 2)
+        refused_rows = sum(db.execute("SELECT COUNT(*) FROM " + t + " WHERE session = ?", (refused,)).fetchone()[0]
+                           for t in ("file_sessions", "sources", "artifacts"))
+        expect("db-down: the refused create left no file-fact rows", refused_rows, 0)
+    finally:
+        db.close()
+
+    primal = read_bytes(path) or b""
+    wal = read_bytes(path + "-wal")
+    if wal:
+        primal += wal
+    key = E("DUMMY_KEY").encode()
+    expect_true("db-down: console.db (and any -wal) never contains the provider key", key not in primal,
+                "provider key bytes found in console.db")
+
+    out_aid = E("ART_OUTPUT_ID")
+    pin_aid = E("PIN_ID")
+    facts_dir = state + "/files/" + fid
+    legacy_candidates = [
+        state + "/launches.jsonl", state + "/console-audit.jsonl",
+    ]
+    if files_created:
+        legacy_candidates += [
+            facts_dir + "/sources.json", facts_dir + "/artifacts.json",
+            state + "/sessions/" + fid + "/sources.json",
+            state + "/sessions/" + fid + "/artifacts.json",
+            state + "/sessions/" + fid + "/artifacts",
+        ]
+    legacy_present = [p for p in legacy_candidates if os.path.exists(p)]
+    expect_true("db-down: no legacy JSON files or agent-writable facts exist; the legacy seeds stay .imported",
+                not legacy_present
+                and os.path.isfile(state + "/launches.jsonl.imported")
+                and os.path.isfile(state + "/console-audit.jsonl.imported"),
+                "present=%r imported=%r/%r" % (
+                    legacy_present, os.path.isfile(state + "/launches.jsonl.imported"),
+                    os.path.isfile(state + "/console-audit.jsonl.imported")))
+    if files_created:
+        out_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/report.md"
+        pin_snapshot = facts_dir + "/artifacts/" + pin_aid + "/sources/docs/note.txt"
+        expect_true("db-down: artifact snapshot files remain under files/<id>/artifacts/",
+                    os.path.isfile(out_snapshot) and os.path.isfile(pin_snapshot),
+                    "snapshots=%r/%r" % (os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot)))
+    if fails:
+        sys.exit(1)
+
+
 if sys.argv[1] == "console":
     console()
 elif sys.argv[1] == "session":
@@ -951,6 +1235,10 @@ elif sys.argv[1] == "files-created":
     files_created()
 elif sys.argv[1] == "files-finished":
     files_finished()
+elif sys.argv[1] == "db-base":
+    db_base()
+elif sys.argv[1] == "db-down":
+    db_down()
 else:
     sys.stderr.write("unknown assertion mode: %s\n" % sys.argv[1])
     sys.exit(2)
@@ -1170,16 +1458,28 @@ print_files_diagnostics() {
     find "$STATE/ephemeral/$SID_FILES/work" -maxdepth 3 2>/dev/null >&2 || true
   fi
   if [ -d "$STATE/files/$SID_FILES" ]; then
-    printf -- '--- host-only file facts (files/<id>/) ---\n' >&2
-    find "$STATE/files/$SID_FILES" -maxdepth 3 2>/dev/null >&2 || true
-    if [ -f "$STATE/files/$SID_FILES/sources.json" ]; then
-      printf -- '--- sources.json ---\n' >&2
-      cat "$STATE/files/$SID_FILES/sources.json" >&2 || true
-    fi
-    if [ -f "$STATE/files/$SID_FILES/artifacts.json" ]; then
-      printf -- '--- artifacts.json ---\n' >&2
-      cat "$STATE/files/$SID_FILES/artifacts.json" >&2 || true
-    fi
+    printf -- '--- artifact snapshots (files/<id>/) ---\n' >&2
+    find "$STATE/files/$SID_FILES" -maxdepth 4 2>/dev/null >&2 || true
+  fi
+  if [ -f "$STATE/console.db" ]; then
+    printf -- '--- console.db file-fact rows (read-only) ---\n' >&2
+    python3 - "$STATE/console.db" "$SID_FILES" <<'PYDB'
+import sqlite3
+import sys
+try:
+    try:
+        conn = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=5.0)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+    except sqlite3.Error:
+        conn = sqlite3.connect(sys.argv[1], timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    for table in ("file_sessions", "sources", "artifacts", "launches", "console_audit"):
+        rows = conn.execute("SELECT * FROM " + table + " WHERE session = ?", (sys.argv[2],)).fetchall()
+        print("%s: %r" % (table, rows[-5:]))
+    conn.close()
+except Exception as exc:
+    print("could not read console.db: %s" % exc)
+PYDB
   fi
 }
 
@@ -1354,7 +1654,7 @@ PY
   fi
 
   export FILES_SID="$SID_FILES" REFUSED_SID="$SID_REFUSED" FILES_TEXT FILES_NESTED \
-    UPLOAD_TEXT_ID UPLOAD_NESTED_ID \
+    FILES_TASK UPLOAD_TEXT_ID UPLOAD_NESTED_ID \
     FILES_SOURCES_JSON="$TMP/files-sources.json" \
     FILES_SOURCE_TEXT_BIN="$TMP/files-source-text.bin" \
     FILES_SOURCE_TEXT_HDR="$TMP/files-source-text.hdr" \
@@ -1635,6 +1935,12 @@ fi
 check "the first session directory lives under the host state root" "yes" \
   "$([ -d "$STATE/sessions/$SID_DUMMY" ] && echo yes || echo no)"
 
+# The first launch wrote console.db, so this is the first stable point to assert the
+# database: WAL/0600/schema while the console runs, and the seeded legacy launches/audit
+# imported once and renamed .imported.
+export LEGACY_SID="$SID_LEGACY"
+run_checks python3 "$TMP/assert.py" db-base
+
 # ---------------------------------------------------------------- soft stop --------------
 echo "== soft stop: mock LLM session -> POST /stop -> command exit 130 =="
 
@@ -1872,20 +2178,11 @@ else
   bad "down removed the console container"
 fi
 check "down left the state root in place" "yes" "$([ -d "$STATE" ] && echo yes || echo no)"
-check "down left the launch record in place" "yes" \
-  "$([ -f "$STATE/launches.jsonl" ] && echo yes || echo no)"
-if [ -f "$STATE/launches.jsonl" ]; then
-  if grep -q -F "$SID_DUMMY" "$STATE/launches.jsonl"; then
-    ok "launches.jsonl still records the deleted session"
-  else
-    bad "launches.jsonl still records the deleted session"
-  fi
-  if grep -q -F "$DUMMY_KEY" "$STATE/launches.jsonl"; then
-    bad "launches.jsonl never contains the provider key"
-  else
-    ok "launches.jsonl never contains the provider key"
-  fi
-fi
+check "down left the control-plane database (console.db) in place" "yes" \
+  "$([ -f "$STATE/console.db" ] && echo yes || echo no)"
+export SID_DUMMY SID_STOP SID_FILES SID_LEGACY REFUSED_SID="$SID_REFUSED" ART_OUTPUT_ID PIN_ID \
+  STOP_SESSION_CREATED FILES_CREATED
+run_checks python3 "$TMP/assert.py" db-down
 check "down left the first session directory in place" "yes" \
   "$([ -d "$STATE/sessions/$SID_DUMMY" ] && echo yes || echo no)"
 if [ "$STOP_SESSION_CREATED" = "1" ]; then
@@ -1893,12 +2190,13 @@ if [ "$STOP_SESSION_CREATED" = "1" ]; then
     "$([ -d "$STATE/sessions/$SID_STOP" ] && echo yes || echo no)"
 fi
 if [ "$FILES_CREATED" = "1" ]; then
-  check "down left the files session's seed and host-only file facts (files/<id>/ sources.json, artifacts.json, snapshots) in place" "yes" \
+  check "down left the files session's seed and artifact snapshots (files/<id>/artifacts/) in place" "yes" \
     "$([ -f "$STATE/workspaces/$SID_FILES/sources/notes.txt" ] &&
        [ -f "$STATE/workspaces/$SID_FILES/sources/docs/note.txt" ] &&
-       [ -f "$STATE/files/$SID_FILES/sources.json" ] &&
-       [ -f "$STATE/files/$SID_FILES/artifacts.json" ] &&
-       [ -d "$STATE/files/$SID_FILES/artifacts" ] && echo yes || echo no)"
+       [ -f "$STATE/files/$SID_FILES/artifacts/$ART_OUTPUT_ID/outputs/report.md" ] &&
+       [ -f "$STATE/files/$SID_FILES/artifacts/$PIN_ID/sources/docs/note.txt" ] &&
+       [ ! -e "$STATE/files/$SID_FILES/sources.json" ] &&
+       [ ! -e "$STATE/files/$SID_FILES/artifacts.json" ] && echo yes || echo no)"
 fi
 check "down left config.json + provider.key in place" "yes" \
   "$([ -f "$CONFIG/config.json" ] && [ -f "$CONFIG/provider.key" ] && echo yes || echo no)"

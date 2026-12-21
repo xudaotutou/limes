@@ -249,3 +249,14 @@ never a side effect of attaching a file. The `fsRead`/`fsWrite` alignment and th
 five-import/no-`tools` rules above are unchanged; [ADR 0031](0031-session-file-io-sources-workspace-artifacts.md)
 records the P0.1 host-owned `files/` layout (host file facts are not in the agent-writable
 session record) and the durable Freehand check.
+
+## Update (2026-12-21): file-facts metadata in `console.db` (Phase 1 of ADR 0032)
+
+The grants and the five-import/no-`tools` decisions above are unchanged. The host-owned
+file-facts metadata that ADR 0031/P0.1 described (`sources.json`, `artifacts.json`) now lives
+in `<home>/console.db` (`file_sessions`, `sources`, `artifacts`) per Phase 1 of
+[ADR 0032](0032-sqlite-wal-control-plane-store.md); artifact snapshots and the seed remain
+files. The DB is host-owned and outside the agent's write reach, so the P0.1 "host facts are
+host-owned" rule and the shell requirement (`allow_shell: true`; explicit Run commands
+consent) stand. `console/db` is the deliberate sixth console package; the five guest imports
+and the tool bridge are untouched.

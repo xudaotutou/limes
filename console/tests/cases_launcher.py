@@ -189,8 +189,8 @@ def readonly_501(ctx):
     ctx.delete("delete read-only traversal", "/api/sessions/..%2fetc", token=TOKEN, expect_status=501)
     capture = _capture(ctx)
     ctx.check(lambda: _local_calls(capture) == [], "read-only deployment must run no runtime")
-    ctx.check(lambda: ctx.read("launches.jsonl") is None, "read-only deployment writes no launch record")
-    ctx.check(lambda: ctx.read("console-audit.jsonl") is None, "read-only deployment writes no audit")
+    ctx.check(lambda: ctx.db_count("launches") == 0, "read-only deployment writes no launch record")
+    ctx.check(lambda: ctx.db_count("console_audit") == 0, "read-only deployment writes no audit")
     ctx.check(lambda: ctx.read("sessions/cli-session/meta.json") is not None, "fixture intact")
 
 
@@ -475,7 +475,7 @@ def local_create_validation(ctx):
         )
     capture = _capture(ctx)
     ctx.check(lambda: _runs(capture) == [], "no invalid create ran a container")
-    ctx.check(lambda: ctx.read("launches.jsonl") is None, "no invalid create wrote a launch record")
+    ctx.check(lambda: ctx.db_count("launches") == 0, "no invalid create wrote a launch record")
     long_id = "s" * 128
     ctx.post_json(
         "valid 128-byte id",
@@ -791,7 +791,7 @@ def local_delete(ctx):
         "/api/sessions/by-hand",
         token=TOKEN,
         expect_status=409,
-        expect_error_contains=["was not started by this console", "launches.jsonl"],
+        expect_error_contains=["was not started by this console", "console.db"],
     )
     ctx.delete(
         "delete nonexistent",
@@ -1342,7 +1342,7 @@ def k8s_human_subpath_failure(ctx):
     capture = _capture(ctx)
     ctx.observe_runtime("runtime after subpath failure")
     ctx.check(lambda: _kubectl(capture) == [], "no kubectl call when the human subPath cannot be created")
-    ctx.check(lambda: ctx.read("launches.jsonl") is None, "no launch record written")
+    ctx.check(lambda: ctx.db_count("launches") == 0, "no launch record written")
 
 
 @case(
@@ -1366,7 +1366,7 @@ def k8s_create_failure(ctx):
     creates = _kubectl_of(capture, "create")
     ctx.check(lambda: len(creates) == 1, "kubectl create was attempted once")
     ctx.check(lambda: _kubectl_of(capture, "delete") == [], "a failed create has nothing to delete")
-    ctx.check(lambda: ctx.read("launches.jsonl") is None, "no launch record on failed create")
+    ctx.check(lambda: ctx.db_count("launches") == 0, "no launch record on failed create")
     ctx.check(lambda: ctx.path("human/pod-create-fail").is_dir(), "human subPath is prepared before create")
     ctx.fake.clear_flag("create-fails")
     ctx.post_json(
@@ -1398,7 +1398,7 @@ def k8s_key_file_missing(ctx):
     capture = _capture(ctx)
     ctx.observe_runtime("runtime after missing key")
     ctx.check(lambda: _kubectl(capture) == [], "no kubectl call without a key")
-    ctx.check(lambda: ctx.read("launches.jsonl") is None, "no launch record without a key")
+    ctx.check(lambda: ctx.db_count("launches") == 0, "no launch record without a key")
     ctx.check(lambda: ctx.path("human/pod-key-fail").is_dir(), "human subPath prepared before the key is read")
 
 

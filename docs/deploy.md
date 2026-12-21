@@ -826,8 +826,11 @@ URL/token) or the legacy `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE`
   and the minimal Role (create/get/delete Pods in one namespace). It defines no Secret: both
   `limes-console-token` and `limes-credentials` must already exist (see below). It needs an
   image that contains the console and `kubectl`; the workspace image does not.
-- The console is **single-replica by design**: `launches.jsonl` (which sessions it started
-  and the operator label) lives on its own volume, so two replicas would have two answers.
+- The console is **single-replica by design**: `console.db` (launches, `request_id`
+  idempotency, console audit, file-facts metadata) lives on its own volume and is a SQLite
+  WAL database (single writer), so two replicas would have two answers and cannot share one
+  DB. Multi-node/HA is Phase 3 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)
+  (Postgres).
 - **The console image.** `deploy/container/Containerfile.console` is runtime-only: it copies
   the static MoonBit console (`build/console/limes-console`, built by
   `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`.
@@ -903,15 +906,18 @@ mounts of the session-records claim, a `/state/audit` mount and a `/state/human`
 claim root). Without it, session Pods use `emptyDir`, the console cannot see their records
 after the Pod ends, messages do not work, and file sources are off (`GET /api/host` reports
 `files: false`; uploads and a create with `sources` are refused with 400 and a clear message).
-The host-only file facts (`sources.json`, `artifacts.json`, artifact snapshots) are not on
-that shared claim: they stay on the console's own `/state` PVC (`limes-console-state`, from
-`deploy/console.yaml`) under `$LIMES_HOME/files/<session>/`, so the session Pod never sees
-them. The claim names, host paths and shape are shared with the validated Kiri single-node
-design (`scripts/kiri-session-storage.ps1`); apply one path, not both.
+The console's control-plane store and host-only file facts are not on that shared claim:
+`console.db` (+ `-wal`/`-shm`; launches, idempotency, audit, file-facts metadata) and the
+artifact snapshot blobs under `$LIMES_HOME/files/<session>/artifacts/` stay on the console's
+own `/state` PVC (`limes-console-state`, from `deploy/console.yaml`), so the session Pod never
+sees them. Because WAL needs a local POSIX filesystem, `console.db` must not be placed on an
+NFS/SMB/RWX claim; K8s stays single-node for the console DB in Phase 1. The claim names, host
+paths and shape are shared with the validated Kiri single-node design
+(`scripts/kiri-session-storage.ps1`); apply one path, not both.
 
 | variable | console mount | session Pod mount | purpose |
 |---|---|---|---|
-| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/`; host-only file facts (`files/<session>/`) stay on the console's own `limes-console-state` PVC, not on this claim |
+| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/`; `console.db` and snapshot blobs (`files/<session>/artifacts/`) stay on the console's own `limes-console-state` PVC, not on this claim |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
 | `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages: console writes `<home>/human/<session>/inbox.jsonl`, host reads `/human/inbox.jsonl` |
 
@@ -922,12 +928,30 @@ UI disables messaging, while the rest of the console keeps working. **File sourc
 `LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
 mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
 so the seed the console writes is the seed the Pod reads, and the host writes its working
-copy to `ephemeral/<session>/work`. The host-only file facts under `$LIMES_HOME/files/` are
-on the console's own `limes-console-state` PVC, independent of the shared claim.
+copy to `ephemeral/<session>/work`. `console.db` (+ `-wal`/`-shm`) and the snapshot blobs
+under `$LIMES_HOME/files/` are on the console's own `limes-console-state` PVC, independent of
+the shared claim; the DB is not on the RWX claim and K8s stays single-node for it in Phase 1.
 `deploy/console.yaml` alone leaves the claim unset and
 file sources off; the component's `console-patch.yaml` is what turns them on. See
-[Files and outputs](local-first.md#files-and-outputs) for the operator flow and
-[k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for the mount detail.
+[Files and outputs](local-first.md#files-and-outputs) for the operator flow,
+[Console state store](local-first.md#console-state-store-sqlite-wal) for the DB/WAL/backup
+rules, and [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for the mount
+detail.
+
+**Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`)
+holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`), upload staging, the file-store
+snapshot blobs and the console's other state. On the first start after the upgrade, the console
+imports any legacy `launches.jsonl`, `console-audit.jsonl` and
+`files/<session>/{sources,artifacts}.json` into `console.db` once and renames consumed files
+`<name>.imported` (inert; a rename failure is only a warning). Back up the DB with SQLite's
+`.backup`/`VACUUM INTO` or stop the console and copy `console.db` **with** `-wal`/`-shm`;
+copying only `console.db` while it runs can lose committed transactions. The DB lives on the
+console's PVC, which is deleted with the namespace/PVC — back it up separately from the
+hostPath session-records directories (session records and work copies survive on the node;
+`console.db`, snapshots, launch/audit history and file facts do not). WAL needs a local POSIX
+filesystem; do not move the console's `/state` to an RWX/NFS claim. See
+[ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) and
+[operations](operations.md#console-state-store-sqlite-wal).
 
 The order is: host directories first, then Namespace and both Secrets, then one command. A
 `hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and
@@ -953,7 +977,9 @@ cluster, replace the three PVs/PVCs with a ReadWriteMany backend under the same 
 patch's env/mounts, the `subPath: sessions`, `subPath: workspaces` and `subPath: ephemeral`
 shapes and the human channel's claim-root/`subPath: <session>` shape unchanged — file sources
 on multi-node need that RWX claim for the same reason. The host directories stay the same
-three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`.
+three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`. The console's
+own `limes-console-state` PVC (holding `console.db` + snapshots) stays node-local; multi-node
+and HA for the control-plane DB are Phase 3 (Postgres), not a shared WAL file.
 [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
 recipe, the host-directory failure mode, and the note that a hostPath is neither a security
 boundary nor a backup.
@@ -976,11 +1002,12 @@ namespace change also needs the `Namespace` object renamed, and
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
 kustomization deletes the state PVCs (including the console's `limes-console-state`, which
-holds the host-only file facts `files/<session>/`), the three storage PVCs and their PVs, and
+holds `console.db` with launches/idempotency/audit/file-fact metadata and the snapshot blobs
+`files/<session>/artifacts/`), the three storage PVCs and their PVs, and
 the namespace, but Kubernetes never deletes a `hostPath` directory — the session records
 (including file-source seeds and working copies), usage ledger and human channels survive on
-the node (copy or snapshot them if they matter). Back up `limes-console-state` separately if
-the file facts matter; they do not survive the namespace deletion.
+the node (copy or snapshot them if they matter). Back up `limes-console-state` separately: the
+DB, launch/audit history, file facts and snapshots do not survive the namespace deletion.
 
 ## podman, no cluster
 

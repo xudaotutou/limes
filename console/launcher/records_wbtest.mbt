@@ -1,9 +1,10 @@
 ///|
-/// Launch-record, owner-file and human-channel tests: append-only records, stop
-/// markers, torn-line tolerance, owner never overwritten, and one-line human appends.
+/// Launch-record, owner-file and human-channel tests: append-only DB rows, stop
+/// markers, legacy/torn-line tolerance, owner never overwritten, and one-line human
+/// appends.
 
 ///|
-async test "records: append-only launch records, newest wins, torn lines skipped" {
+async test "records: launch rows are append-only, newest wins, legacy torn lines skipped" {
   let root = @fs.tmpdir(prefix="limes-launcher-records")
   let record = LaunchRecord::{
     ts: 1796971891,
@@ -42,28 +43,30 @@ async test "records: append-only launch records, newest wins, torn lines skipped
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  // A torn/garbage line between records must not hide the earlier one.
-  let path = join_path(root, launches_file)
-  let text = @fs.read_text(path) catch { _ => "" }
-  @fs.write_text(path, text + "not-a-json-line\n")
-  @fs.write_text(
-    path,
-    text + "not-a-json-line\n" + "{\"ts\":1,\"session\":\"torn\"}\n",
+  // The launch records live in console.db; the legacy JSONL file is not written.
+  check(
+    @fs.exists(join_path(root, @db.control_db_file)),
+    "console.db exists under the home",
+  )
+  check(
+    !@fs.exists(join_path(root, "launches.jsonl")),
+    "launches.jsonl is not written",
+  )
+  let rows = db_launch_lines(root)
+  @debug.assert_eq(rows.length(), 2)
+  // The stored record JSON is in Rust serde order, with the endpoint object in its order.
+  check(
+    rows[0].has_prefix(
+      "{\"ts\":1796971891,\"session\":\"1a2b3c-abcdef\",\"backend\":\"local\",\"task\":\"tidy the build\",\"containers\":[\"limes-1a2b3c-abcdef\",\"limes-1a2b3c-abcdef-gateway\"],\"owner\":\"alice\",\"model_endpoint\":{\"api_base\":\"http://magpie.limes.svc.cluster.local:8080/v1\",\"api_style\":\"anthropic\"}}",
+    ),
+    "launch record order matches Rust serde: " + rows[0],
   )
   let latest = match read_launch(root, "1a2b3c-abcdef") {
     Ok(Some(value)) => value
-    Ok(None) => fail("record missing after torn lines")
+    Ok(None) => fail("record missing")
     Err(error) => fail(error)
   }
   @debug.assert_eq(latest, record)
-  // The appended line is in Rust serde order, with the endpoint object in its order.
-  let raw = @fs.read_text(join_path(root, launches_file)) catch { _ => "" }
-  check(
-    raw.has_prefix(
-      "{\"ts\":1796971891,\"session\":\"1a2b3c-abcdef\",\"backend\":\"local\",\"task\":\"tidy the build\",\"containers\":[\"limes-1a2b3c-abcdef\",\"limes-1a2b3c-abcdef-gateway\"],\"owner\":\"alice\",\"model_endpoint\":{\"api_base\":\"http://magpie.limes.svc.cluster.local:8080/v1\",\"api_style\":\"anthropic\"}}",
-    ),
-    "launch record line order matches Rust serde: " + raw,
-  )
   match read_launch(root, "never-started") {
     Ok(None) => ()
     _ => fail("unknown session must have no record")
@@ -74,21 +77,56 @@ async test "records: append-only launch records, newest wins, torn lines skipped
   }
   @debug.assert_eq(all.length(), 2)
   @debug.assert_eq(all.get("second-1"), Some(second))
-  // A missing home is "no records", not an error.
+  // A missing home is "no records", not an error (and writes no launch row).
   let missing_root = join_path(root, "missing")
   match read_launch(missing_root, "x") {
     Ok(None) => ()
-    _ => fail("missing file must read as no record")
+    _ => fail("missing DB must read as no record")
   }
   match read_launches(missing_root) {
     Ok(value) => @debug.assert_eq(value.length(), 0)
     Err(error) => fail(error)
   }
+  @debug.assert_eq(db_launch_lines(missing_root).length(), 0)
+
+  // Legacy launches.jsonl: imported once, valid lines kept, torn/garbage lines skipped,
+  // and the consumed file is renamed `.imported`.
+  let legacy_root = join_path(root, "legacy")
+  @fs.mkdir(legacy_root, recursive=true, allow_existing=true)
+  @fs.write_text(
+    join_path(legacy_root, "launches.jsonl"),
+    record.to_json_string() +
+    "\n" +
+    "not-a-json-line\n" +
+    "{\"ts\":1,\"session\":\"torn\"}\n",
+  )
+  let imported = match read_launch(legacy_root, "1a2b3c-abcdef") {
+    Ok(Some(value)) => value
+    Ok(None) => fail("legacy record not imported")
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(imported, record)
+  check(
+    !@fs.exists(join_path(legacy_root, "launches.jsonl")),
+    "legacy launches.jsonl renamed after import",
+  )
+  check(
+    @fs.exists(join_path(legacy_root, "launches.jsonl.imported")),
+    "legacy launches.jsonl.imported kept as inert evidence",
+  )
+  // The valid line plus the row with ts/session (parseable for indexing) are in the DB;
+  // garbage is skipped. `read_launches` skips the torn record that cannot parse.
+  @debug.assert_eq(db_launch_lines(legacy_root).length(), 2)
+  let legacy_all = match read_launches(legacy_root) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(legacy_all.length(), 1)
   cleanup(root)
 }
 
 ///|
-async test "records: stop marker appends a copy and the newest line wins" {
+async test "records: stop marker appends a copy and the newest row wins" {
   let root = @fs.tmpdir(prefix="limes-launcher-stopmark")
   let record = LaunchRecord::{
     ts: 1796971891,
@@ -114,18 +152,11 @@ async test "records: stop marker appends a copy and the newest line wins" {
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  let text = @fs.read_text(join_path(root, launches_file)) catch { _ => "" }
-  let lines : Array[String] = []
-  for line in text.split("\n") {
-    let owned = line.to_owned()
-    if owned.length() > 0 {
-      lines.push(owned)
-    }
-  }
-  @debug.assert_eq(lines.length(), 2)
-  let first = match parse_launch_record(lines[0]) {
+  let rows = db_launch_lines(root)
+  @debug.assert_eq(rows.length(), 2)
+  let first = match parse_launch_record(rows[0]) {
     Some(value) => value
-    None => fail("original line must stay parseable")
+    None => fail("original row must stay parseable")
   }
   @debug.assert_eq(first, record)
   let latest = match read_launch(root, "stop-check") {
@@ -133,7 +164,7 @@ async test "records: stop marker appends a copy and the newest line wins" {
     Ok(None) => fail("stopped record missing")
     Err(error) => fail(error)
   }
-  check(latest.stopped_at is Some(_), "newest line carries stopped_at")
+  check(latest.stopped_at is Some(_), "newest row carries stopped_at")
   @debug.assert_eq(latest.ts, record.ts)
   @debug.assert_eq(latest.session, record.session)
   @debug.assert_eq(latest.backend, record.backend)
@@ -166,9 +197,12 @@ async test "records: stop marker appends a copy and the newest line wins" {
     None => fail("no second stop time")
   }
   check(after >= before, "later stop marker is not older")
-  let text2 = @fs.read_text(join_path(root, launches_file)) catch { _ => "" }
-  let count = text2.split("\n").to_array().length()
-  @debug.assert_eq(count, 4) // 3 records + trailing empty piece
+  // Three rows are present; the `launches` table's append-only triggers refuse rewrites.
+  @debug.assert_eq(db_launch_lines(root).length(), 3)
+  check(
+    !@fs.exists(join_path(root, "launches.jsonl")),
+    "stop markers are rows in console.db, not a JSONL append",
+  )
   // A home that cannot be written (a file) is an error for record_stop.
   let file_home = join_path(root, "not-a-directory")
   @fs.write_text(file_home, "x")
@@ -176,6 +210,60 @@ async test "records: stop marker appends a copy and the newest line wins" {
     record_stop(file_home, record) is Err(_),
     "record_stop on a file home errors",
   )
+  cleanup(root)
+}
+
+///|
+async test "records: stop copy repeats request_id and find_by_request_id sees the newest copy" {
+  let root = @fs.tmpdir(prefix="limes-launcher-request-id")
+  let record = LaunchRecord::{
+    ts: 1796971900,
+    session: "idem-1",
+    backend: "local",
+    task: "repeat me",
+    containers: ["limes-idem-1"],
+    owner: Some("alice"),
+    model_endpoint: None,
+    human_claim: None,
+    stopped_at: None,
+    runtime: None,
+    request_id: Some("req-42"),
+  }
+  match append_launch(root, record) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let first = match find_by_request_id(root, "req-42") {
+    Ok(Some(value)) => value
+    Ok(None) => fail("request id not found")
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(first, record)
+  match record_stop(root, record) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let newest = match find_by_request_id(root, "req-42") {
+    Ok(Some(value)) => value
+    Ok(None) => fail("stopped request id not found")
+    Err(error) => fail(error)
+  }
+  check(newest.stopped_at is Some(_), "newest copy is the stop copy")
+  @debug.assert_eq(newest.request_id, Some("req-42"))
+  @debug.assert_eq(newest.session, "idem-1")
+  // Both rows repeat the request id, so the index finds either copy.
+  let rows = db_launch_lines(root)
+  @debug.assert_eq(rows.length(), 2)
+  for row in rows {
+    check(
+      row.contains("\"request_id\":\"req-42\""),
+      "row repeats request_id: " + row,
+    )
+  }
+  match find_by_request_id(root, "no-such-request") {
+    Ok(None) => ()
+    _ => fail("unknown request id must not match")
+  }
   cleanup(root)
 }
 

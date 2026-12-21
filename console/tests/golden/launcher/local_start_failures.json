@@ -63,10 +63,53 @@
             "podman": [
               {
                 "args": [
+                  "image",
+                  "inspect",
+                  "limes:test"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "image",
+                  "inspect",
+                  "limes:test"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-agent-fails"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-agent-fails-gateway"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-gateway-fails"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
+                  "limes-gateway-fails-gateway"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
                   "rm",
                   "-f",
-                  "limes-gateway-fails",
-                  "limes-gateway-fails-gateway"
+                  "742c9648b814e57781a0666dfd7b76b0e49c2a3c148ad95a1f77a265aaf9abad"
                 ],
                 "key_in_env": false
               },
@@ -76,6 +119,8 @@
                   "-d",
                   "--name",
                   "limes-agent-fails",
+                  "--user",
+                  "1000:1000",
                   "--userns=keep-id",
                   "--cap-drop=ALL",
                   "--security-opt",
@@ -86,6 +131,12 @@
                   "--read-only",
                   "--tmpfs",
                   "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=agent-fails",
+                  "--label",
+                  "limes/managed-by=console",
                   "-v",
                   "<HOME>/workspaces/agent-fails:/work:ro,z",
                   "-v",
@@ -108,6 +159,18 @@
                   "LIMES_EPHEMERAL=1",
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
                   "limes:test",
                   "run",
                   "--session",
@@ -122,6 +185,8 @@
                   "-d",
                   "--name",
                   "limes-gateway-fails",
+                  "--user",
+                  "1000:1000",
                   "--userns=keep-id",
                   "--cap-drop=ALL",
                   "--security-opt",
@@ -132,6 +197,12 @@
                   "--read-only",
                   "--tmpfs",
                   "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=gateway-fails",
+                  "--label",
+                  "limes/managed-by=console",
                   "-v",
                   "<HOME>/workspaces/gateway-fails:/work:ro,z",
                   "-v",
@@ -154,6 +225,18 @@
                   "LIMES_EPHEMERAL=1",
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
                   "limes:test",
                   "run",
                   "--session",
@@ -178,13 +261,27 @@
                   "--read-only",
                   "--tmpfs",
                   "/tmp:rw,size=64m",
+                  "--label",
+                  "app.kubernetes.io/name=limes",
+                  "--label",
+                  "limes/session=gateway-fails",
+                  "--label",
+                  "limes/managed-by=console",
                   "--network=container:limes-gateway-fails",
+                  "-v",
+                  "<HOME>/audit:/audit:z",
                   "-e",
                   "LIMES_API_KEY",
                   "-e",
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
                   "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_SESSION_ID=gateway-fails",
+                  "-e",
+                  "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
                   "/usr/local/bin/limes-llm-gateway",
                   "limes:test"
@@ -203,10 +300,75 @@
         "podman": [
           {
             "args": [
+              "image",
+              "inspect",
+              "limes:test"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "image",
+              "inspect",
+              "limes:test"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "image",
+              "inspect",
+              "limes:test"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-agent-fails"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-agent-fails-gateway"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-gateway-fails"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-gateway-fails-gateway"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-ok-after"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-ok-after-gateway"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
               "rm",
               "-f",
-              "limes-gateway-fails",
-              "limes-gateway-fails-gateway"
+              "742c9648b814e57781a0666dfd7b76b0e49c2a3c148ad95a1f77a265aaf9abad"
             ],
             "key_in_env": false
           },
@@ -216,6 +378,8 @@
               "-d",
               "--name",
               "limes-agent-fails",
+              "--user",
+              "1000:1000",
               "--userns=keep-id",
               "--cap-drop=ALL",
               "--security-opt",
@@ -226,6 +390,12 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=agent-fails",
+              "--label",
+              "limes/managed-by=console",
               "-v",
               "<HOME>/workspaces/agent-fails:/work:ro,z",
               "-v",
@@ -248,6 +418,18 @@
               "LIMES_EPHEMERAL=1",
               "-e",
               "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -262,6 +444,8 @@
               "-d",
               "--name",
               "limes-gateway-fails",
+              "--user",
+              "1000:1000",
               "--userns=keep-id",
               "--cap-drop=ALL",
               "--security-opt",
@@ -272,6 +456,12 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=gateway-fails",
+              "--label",
+              "limes/managed-by=console",
               "-v",
               "<HOME>/workspaces/gateway-fails:/work:ro,z",
               "-v",
@@ -294,6 +484,18 @@
               "LIMES_EPHEMERAL=1",
               "-e",
               "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -318,13 +520,27 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=gateway-fails",
+              "--label",
+              "limes/managed-by=console",
               "--network=container:limes-gateway-fails",
+              "-v",
+              "<HOME>/audit:/audit:z",
               "-e",
               "LIMES_API_KEY",
               "-e",
               "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
               "-e",
               "LIMES_LEDGER_OWNER=operator",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=gateway-fails",
+              "-e",
+              "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
               "limes:test"
@@ -337,6 +553,8 @@
               "-d",
               "--name",
               "limes-ok-after",
+              "--user",
+              "1000:1000",
               "--userns=keep-id",
               "--cap-drop=ALL",
               "--security-opt",
@@ -347,6 +565,12 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=ok-after",
+              "--label",
+              "limes/managed-by=console",
               "-v",
               "<HOME>/workspaces/ok-after:/work:ro,z",
               "-v",
@@ -369,6 +593,18 @@
               "LIMES_EPHEMERAL=1",
               "-e",
               "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -393,13 +629,27 @@
               "--read-only",
               "--tmpfs",
               "/tmp:rw,size=64m",
+              "--label",
+              "app.kubernetes.io/name=limes",
+              "--label",
+              "limes/session=ok-after",
+              "--label",
+              "limes/managed-by=console",
               "--network=container:limes-ok-after",
+              "-v",
+              "<HOME>/audit:/audit:z",
               "-e",
               "LIMES_API_KEY",
               "-e",
               "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
               "-e",
               "LIMES_LEDGER_OWNER=operator",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=ok-after",
+              "-e",
+              "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
               "limes:test"
@@ -411,60 +661,65 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "no-key",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "empty-key",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "agent-fails",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "gateway-fails",
-          "ok": false
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "ok-after",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "ok-after",
-          "backend": "local",
-          "task": "works now",
-          "containers": [
-            "limes-ok-after",
-            "limes-ok-after-gateway"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": null,
-            "api_style": null
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "ok-after",
+            "backend": "local",
+            "task": "works now",
+            "containers": [
+              "limes-ok-after",
+              "limes-ok-after-gateway"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": null,
+              "api_style": null
+            }
           }
-        }
-      ],
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "no-key",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "empty-key",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "agent-fails",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "gateway-fails",
+            "ok": false
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "ok-after",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
       "sessions/agent-fails/owner": "operator\n",
       "sessions/empty-key/owner": "operator\n",
@@ -473,7 +728,8 @@
       "sessions/ok-after/owner": "operator\n"
     },
     "tree": [
-      "console-audit.jsonl",
+      "audit/",
+      "console.db",
       "ephemeral/",
       "ephemeral/agent-fails/",
       "ephemeral/empty-key/",
@@ -486,7 +742,6 @@
       "human/gateway-fails/",
       "human/no-key/",
       "human/ok-after/",
-      "launches.jsonl",
       "provider.key",
       "sessions/",
       "sessions/agent-fails/",

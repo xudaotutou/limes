@@ -48,10 +48,11 @@ spec:
             # workspaces/<session> subPath, read-only), so mount those subdirectories at the
             # matching /state paths. Together with LIMES_LAUNCHER_STATE_PVC these two mounts
             # are what enable file sources (GET /api/host reports files:true); without them
-            # the file APIs are unavailable and the UI hides attach/Files. The host-only file
-            # facts (sources.json, artifacts.json, snapshots under /state/files/<id>/) stay on
-            # the console's own state volume, not on this claim, and are never mounted into a
-            # session Pod.
+            # the file APIs are unavailable and the UI hides attach/Files. File-facts metadata
+            # lives in /state/console.db and artifact snapshots under /state/files/<id>/artifacts/;
+            # both stay on the console's own state volume (SQLite WAL needs a local POSIX FS,
+            # never this RWX/NFS claim) and are never mounted into a session Pod. Legacy
+            # files/<id>/{sources,artifacts}.json are imported once and renamed .imported.
             - { name: session-records, mountPath: /state/workspaces, subPath: workspaces }
             - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }
             # Same shape for the ledger: the gateway writes <audit claim>/usage.jsonl and the

@@ -44,22 +44,26 @@
 #   above (the console patch adds them). With LIMES_LAUNCHER_STATE_PVC set and both mounts
 #   present, GET /api/host reports files:true; the console writes the seed under
 #   <claim>/workspaces/<id>/sources/ and reads the work copy and workspace.diff under
-#   <claim>/ephemeral/<id>. The host-only file facts (sources.json, artifacts.json and
-#   artifact snapshots under files/<id>/artifacts/<artifact-id>/<relpath>) live under the
-#   console's own /state/files/<id>/ on limes-console-state, not on this claim, and are never
-#   mounted into a session Pod, so the agent cannot rewrite them. Without
+#   <claim>/ephemeral/<id>. The host-only file-facts metadata is in the console's
+#   /state/console.db and the artifact snapshots are under /state/files/<id>/artifacts/<artifact-id>/<relpath>;
+#   both live on limes-console-state, not on this claim, and are never mounted into a session
+#   Pod, so the agent cannot rewrite them. console.db is SQLite WAL and needs that local POSIX
+#   volume (never the RWX/NFS claim); back it up with sqlite3 ".backup"/"VACUUM INTO" (or a
+#   consistent DB+WAL/SHM copy) together with the files/ snapshots. Without
 #   the claim the default deploy/console.yaml reports files:false and the UI hides attach
 #   and Files; a session with sources is refused. A file session must be created with
 #   allow_shell: true (sources are read with shell commands; tool-first sessions stay
 #   tool-only). Sources and artifact snapshots are not pruned by retention: the seed is on
-#   the session-records claim, the facts and snapshots on the console's state volume; budget
-#   and back up both. Multi-node needs an RWX backend (same recipe as
+#   the session-records claim, while console.db and the snapshots are on the console's state
+#   volume; budget and back up both. Multi-node needs an RWX backend (same recipe as
 #   below): keep the claim names and the /state/workspaces, /state/ephemeral and Pod /work
 #   subPath shapes.
 #
-#   The console keeps its existing `limes-console-state` PVC for its own files
-#   (launches.jsonl, console-audit.jsonl, host-only file facts under files/<id>/) and gains
-#   five extra mounts on top of it:
+#   The console keeps its existing `limes-console-state` PVC for its own files: console.db
+#   (+ -wal/-shm) with launches/console audit/file-facts metadata, artifact snapshots under
+#   files/<id>/artifacts/, and disposable workspace copies. Legacy launches.jsonl,
+#   console-audit.jsonl and files/<id>/{sources,artifacts}.json are imported once and renamed
+#   .imported. It gains five extra mounts on top of it:
 #   sessions, workspaces and ephemeral from session-records, audit from usage-ledger and
 #   human from human-channels.
 #
@@ -81,7 +85,8 @@
 #     different, empty directory, and its record is invisible to the console again. This
 #     overlay is correct only while the cluster has a single node (`kubectl get nodes`).
 #   * Two consoles must never share a hostPath claim either; this keeps the manifest's
-#     one-replica rule (a launch record is a local append-only file).
+#     one-replica rule (the launch/audit/file-facts store is a local SQLite WAL database on
+#     the console's RWO PVC; WAL needs a local POSIX filesystem).
 #   * Multi-node needs a real RWX backend — NFS (`nfs-subdir-external-provisioner`), CephFS,
 #     Longhorn RWX, or EFS/azurefile in a cloud — and then these three PVs and PVCs are
 #     deleted, the hostPath directories cleaned, and the StorageClass set on the claims

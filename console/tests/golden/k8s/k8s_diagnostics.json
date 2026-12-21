@@ -596,31 +596,37 @@
       ]
     },
     "files": {
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "pod-fail",
-          "backend": "k8s",
-          "task": "failing pod",
-          "containers": [
-            "limes-pod-fail"
-          ],
-          "owner": "operator"
-        },
-        {
-          "ts": "<TS>",
-          "session": "pod-foreign",
-          "backend": "k8s",
-          "task": "foreign pod",
-          "containers": [
-            "limes-pod-foreign"
-          ],
-          "owner": "operator"
-        }
-      ]
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "pod-fail",
+            "backend": "k8s",
+            "task": "failing pod",
+            "containers": [
+              "limes-pod-fail"
+            ],
+            "owner": "operator"
+          },
+          {
+            "ts": "<TS>",
+            "session": "pod-foreign",
+            "backend": "k8s",
+            "task": "foreign pod",
+            "containers": [
+              "limes-pod-foreign"
+            ],
+            "owner": "operator"
+          }
+        ],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      }
     },
     "tree": [
-      "launches.jsonl"
+      "console.db"
     ]
   }
 }

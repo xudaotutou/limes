@@ -23,7 +23,8 @@ INTERFACES := \
   "gateway/src/pkg.generated.mbti ui/src/pkg.generated.mbti " + \
   "console/src/pkg.generated.mbti console/server/pkg.generated.mbti " + \
   "console/core/pkg.generated.mbti console/launcher/pkg.generated.mbti " + \
-  "console/session/pkg.generated.mbti edge/src/pkg.generated.mbti " + \
+  "console/session/pkg.generated.mbti console/db/pkg.generated.mbti " + \
+  "edge/src/pkg.generated.mbti " + \
   "forge/src/pkg.generated.mbti"
 DIST := BUILD + "/components"
 FIXTURES := BUILD + "/fixtures"
@@ -173,25 +174,25 @@ moon-test:
 # format first-party MoonBit sources
 moon-fmt:
     {{MOON}} fmt kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
         edge/src forge/src
 
 # check MoonBit formatting
 moon-fmt-check:
     status=0; \
     {{MOON}} fmt --check kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
         edge/src forge/src || status=1; \
     exit $status
 
-# The public interface of each module as `pkg.generated.mbti`, on its own backend. The fifteen
+# The public interface of each module as `pkg.generated.mbti`, on its own backend. The eighteen
 # first-party files are tracked: `moon-info-check` (in `check`) fails when the checked-in
 # interface no longer matches the sources, so an API change is reviewed instead of slipping in.
 # After an intentional API change: `just moon-info-update`, then commit the .mbti files.
 # regenerate tracked pkg.generated.mbti interfaces
 moon-info:
     {{MOON}} info kernel/src kernel/loop kernel/agent kernel/harnesses \
-        gateway/src ui/src console/src console/server console/core console/launcher console/session \
+        gateway/src ui/src console/src console/server console/core console/launcher console/session console/db \
         edge/src forge/src
 
 # regenerate and stage the .mbti interfaces
@@ -434,7 +435,8 @@ session-test:
 # It is a read-mostly JSON API over the same session records the host uses, plus the static
 # UI. It holds no provider key and refuses to start without a console token. The implementation
 # is split into console/src (executable: serve, setup, start), console/server (the only
-# MoonBack contact), console/core, console/launcher and console/session; see console/README.md.
+# MoonBack contact), console/core, console/launcher, console/session and console/db (SQLite
+# control-plane store); see console/README.md.
 # build the release console binary (alias of moon-console)
 console: moon-console
 
@@ -442,7 +444,7 @@ console: moon-console
 # executable. `just moon-check` checks the whole MoonBit workspace instead.
 # type-check the console packages
 console-check:
-    {{MOON}} check --deny-warn --target native console/src console/server console/core console/launcher console/session
+    {{MOON}} check --deny-warn --target native console/src console/server console/core console/launcher console/session console/db
 
 # A debug executable for running the service by hand.
 # build a debug console binary
@@ -454,7 +456,7 @@ console-dev:
 # gateway, UI and console); this is the console-only inner loop.
 # run the console package tests
 console-test:
-    {{MOON}} test --target native --deny-warn console/src console/server console/core console/launcher console/session
+    {{MOON}} test --target native --deny-warn console/src console/server console/core console/launcher console/session console/db
 
 # The shipping static Linux console binary (alias of moon-console-musl).
 # build the static Linux console binary

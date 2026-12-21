@@ -30,23 +30,32 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     launches.jsonl         the console's append-only launch record; its `owner` field is
-#                            the single operator attribution (ownerless CLI sessions show null)
-#     console-audit.jsonl    one line per control action: {ts, user, action, session, ok}
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store: launches (append-only
+#                            launch records; its `owner` field is the single operator
+#                            attribution, ownerless CLI sessions show null), console_audit
+#                            (who asked for what), and the file-facts metadata
+#                            (file_sessions, sources, artifacts)
 #     sessions/<id>/         session records the host/Pod writes (meta.json, transcript,
 #                            exec.jsonl, ...); the session Pod mounts this directory
-#     files/<id>/            host-only file facts: sources.json, artifacts.json and artifact
-#                            snapshots (files/<id>/artifacts/<artifact-id>/<relpath>), written
-#                            only by the console on its own /state volume and never mounted
-#                            into a session Pod, so the agent cannot rewrite them
+#     files/<id>/            host-only artifact snapshot bytes
+#                            (files/<id>/artifacts/<artifact-id>/<relpath>); the metadata is
+#                            in console.db. Written only by the console on its own /state
+#                            volume and never mounted into a session Pod, so the agent cannot
+#                            rewrite them
 #     workspaces/<id>/       the read-only seed (sources/<relpath>) the session Pod mounts
 #                            at /work; from the shared session-records claim
 #     ephemeral/<id>/        the working copy and workspace.diff; from that same claim
 #     uploads/<upload-id>/   staged uploads while a person composes a session
-#   The two log files are written outside every directory a session Pod can write. The
-#   workspaces/ and ephemeral/ entries need the file-source mounts and
-#   LIMES_LAUNCHER_STATE_PVC described below; files/ stays on the console's own state
-#   volume (the `state` mount below). The spend quota
+#   Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
+#   imported once on first open and renamed .imported; new sessions write only console.db and
+#   snapshot files. console.db and files/ are written outside every directory a session Pod
+#   can write. console.db needs a local POSIX filesystem (SQLite WAL): keep it on this RWO
+#   PVC, never on the shared RWX/NFS claim; the install is single-node only (multi-node/HA is
+#   Phase 2/Postgres). Back it up with sqlite3 ".backup" or "VACUUM INTO" (or stop the console
+#   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots;
+#   never copy only console.db while the console runs. The workspaces/ and ephemeral/ entries
+#   need the file-source mounts and LIMES_LAUNCHER_STATE_PVC described below; files/ and
+#   console.db stay on the console's own state volume (the `state` mount below). The spend quota
 #   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
 #   $LIMES_HOME/audit/usage.jsonl), which is the gateway's ledger: because each session Pod
 #   keeps its own emptyDir ledger, a collector must ship those ledgers to this path before
@@ -75,18 +84,19 @@
 #   the console at /state/workspaces (subPath: workspaces) and /state/ephemeral (subPath:
 #   ephemeral). The session Pod's /work is that claim's workspaces/<session> subPath
 #   (read-only), so the console writes the seed where the Pod reads it and reads the work
-#   copy/diff where the host writes it. The host-only file facts (sources.json, artifacts.json
-#   and artifact snapshots under /state/files/<session>/) stay on the console's own state
-#   volume and are never mounted into a session Pod, so the agent cannot rewrite them; only
-#   the seed and work copy are shared. With the claim and both mounts, GET /api/host reports
+#   copy/diff where the host writes it. The host-only file-facts metadata is in console.db and
+#   the artifact snapshots are under /state/files/<session>/artifacts/<artifact-id>/<relpath>,
+#   both on the console's own state volume and never mounted into a session Pod, so the agent
+#   cannot rewrite them; only the seed and work copy are shared. With the claim and both
+#   mounts, GET /api/host reports
 #   files:true and the UI offers attach/Files; without them (this manifest's default) file
 #   sources are off: GET /api/host reports files:false, the UI hides attach and Files, and a
 #   session created with sources is refused. A file session must be created with
 #   allow_shell: true (sources are read with shell commands; tool-first sessions stay
 #   tool-only). Both the env and the mounts are commented examples below; the Kustomize
 #   overlays and the Kiri single-node patch enable them. Sources and artifact snapshots are
-#   not pruned by retention: the source seed is on the claim, the facts and artifact
-#   snapshots are on the console's state volume; budget and back up both.
+#   not pruned by retention: the source seed is on the claim, while console.db and the
+#   artifact snapshots are on the console's state volume; budget and back up both.
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
@@ -113,10 +123,11 @@
 #   kubectl uses the in-cluster ServiceAccount automatically (no kubeconfig, no KUBECONFIG).
 #
 # What is deliberately single-replica
-#   A launch record lives in $LIMES_HOME/launches.jsonl on the console's own volume. Two
-#   consoles would each believe they own different sessions; this Deployment therefore runs
-#   one replica with a ReadWriteOnce volume. Scaling out needs a shared record (or moving the
-#   record into the cluster), which is future work.
+#   The launch record, console audit log and file-facts metadata live in $LIMES_HOME/console.db
+#   (SQLite WAL) on the console's own RWO volume. Two consoles would each believe they own
+#   different sessions, and SQLite WAL needs a local POSIX filesystem (not NFS/RWX). This
+#   Deployment therefore runs one replica with a ReadWriteOnce volume. Scaling out needs the
+#   Phase 2 store (Postgres); HA is not part of Phase 1.
 #
 # Verify without a cluster: kubeconform -strict deploy/console.yaml
 ---
@@ -161,21 +172,29 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: launches.jsonl (the evidence a DELETE needs, and the authority for
-# a session's owner), console-audit.jsonl (who asked for what), an optional audit/usage.jsonl
-# for the spend quota, and ephemeral/ workspace copies for retention. Session Pods keep their
+# The console's own state: console.db (+ transient -wal/-shm) for launches (the evidence a DELETE needs,
+# and the authority for a session's owner), console audit (who asked for what) and file-facts
+# metadata; artifact snapshots under files/<session>/artifacts/; an optional audit/usage.jsonl
+# for the spend quota; and ephemeral/ workspace copies for retention. Session Pods keep their
 # records and ledgers on their own volumes unless LIMES_LAUNCHER_STATE_PVC /
 # LIMES_LAUNCHER_AUDIT_PVC name shared RWX claims; the Kustomize overlays and the Kiri
-# single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md).
+# single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md). Legacy
+# launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are imported once
+# and renamed .imported. SQLite WAL needs a local POSIX filesystem: keep console.db on this
+# PVC, not on the shared RWX claim; back it up with .backup/VACUUM INTO (or a consistent
+# DB+WAL/SHM copy) together with the files/ snapshots.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: limes-console-state
   namespace: limes
 spec:
+  # SQLite WAL needs a local POSIX filesystem: keep this ReadWriteOnce local-path claim
+  # for console.db (never NFS/SMB/RWX). Multi-node/HA needs the Phase 3 Postgres store.
   accessModes: ["ReadWriteOnce"]
   resources:
     requests:
+      # console.db plus artifact snapshots under files/<session>/artifacts/ grow here.
       storage: 1Gi
 ---
 apiVersion: apps/v1
@@ -186,7 +205,8 @@ metadata:
   labels:
     app: limes-console
 spec:
-  # One replica: the launch record is a local append-only file (see above).
+  # One replica: the launch/audit/file-facts store is a local SQLite WAL database on the
+  # RWO PVC (see above); WAL needs a local POSIX filesystem, so it cannot scale out on RWX.
   replicas: 1
   selector:
     matchLabels:
@@ -241,7 +261,8 @@ spec:
             # - { name: LIMES_RETENTION_DAYS, value: "30" }
             # Listen on the Pod address; the Service is the only way in from outside.
             - { name: LIMES_CONSOLE_LISTEN, value: "0.0.0.0:18991" }
-            # launches.jsonl lives here. The sessions themselves live in their Pods.
+            # console.db (launches, audit, file facts) and files/ snapshots live here. The
+            # sessions themselves live in their Pods.
             - { name: LIMES_HOME, value: "/state" }
             - { name: LIMES_UI_DIST, value: "/ui" }
             # kubectl resolves its in-cluster config from the ServiceAccount token; HOME is
@@ -309,9 +330,9 @@ spec:
             # Optional file sources: mount the shared session-records claim's workspaces/ and
             # ephemeral/ subdirectories at the matching /state paths and set
             # LIMES_LAUNCHER_STATE_PVC above. The console then writes the seed the session
-            # Pod reads at /work and reads the work copy and diff. The host-only file facts
-            # (sources.json, artifacts.json, snapshots) stay under /state/files/<id>/ on the
-            # console's own state volume, not on this claim. Without these two mounts (or the
+            # Pod reads at /work and reads the work copy and diff. The file-facts metadata is
+            # in console.db and artifact snapshots stay under /state/files/<id>/artifacts/, both
+            # on the console's own state volume, not on this claim. Without these two mounts (or the
             # claim) GET /api/host reports files:false and the file APIs are unavailable. The
             # Kustomize overlays and the Kiri single-node patch enable them; the same claim is
             # mounted at /state/sessions there as well.

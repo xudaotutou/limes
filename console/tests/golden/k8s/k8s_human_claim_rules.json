@@ -352,69 +352,73 @@
       ]
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "pod-match",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "pod-match",
-          "backend": "k8s",
-          "task": "matching claim",
-          "containers": [
-            "limes-pod-match"
-          ],
-          "owner": "operator",
-          "human_claim": "claim-b"
-        },
-        {
-          "ts": "<TS>",
-          "session": "pod-mismatch",
-          "backend": "k8s",
-          "task": "mismatched claim",
-          "containers": [
-            "limes-pod-mismatch"
-          ],
-          "owner": "operator",
-          "human_claim": "claim-a"
-        },
-        {
-          "ts": "<TS>",
-          "session": "pod-legacy",
-          "backend": "k8s",
-          "task": "legacy record",
-          "containers": [
-            "limes-pod-legacy"
-          ],
-          "owner": "operator"
-        },
-        {
-          "ts": "<TS>",
-          "session": "pod-stopped",
-          "backend": "k8s",
-          "task": "stopped pod",
-          "containers": [
-            "limes-pod-stopped"
-          ],
-          "owner": "operator",
-          "human_claim": "claim-b",
-          "stopped_at": "<TS>"
-        }
-      ],
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "pod-match",
+            "backend": "k8s",
+            "task": "matching claim",
+            "containers": [
+              "limes-pod-match"
+            ],
+            "owner": "operator",
+            "human_claim": "claim-b"
+          },
+          {
+            "ts": "<TS>",
+            "session": "pod-mismatch",
+            "backend": "k8s",
+            "task": "mismatched claim",
+            "containers": [
+              "limes-pod-mismatch"
+            ],
+            "owner": "operator",
+            "human_claim": "claim-a"
+          },
+          {
+            "ts": "<TS>",
+            "session": "pod-legacy",
+            "backend": "k8s",
+            "task": "legacy record",
+            "containers": [
+              "limes-pod-legacy"
+            ],
+            "owner": "operator"
+          },
+          {
+            "ts": "<TS>",
+            "session": "pod-stopped",
+            "backend": "k8s",
+            "task": "stopped pod",
+            "containers": [
+              "limes-pod-stopped"
+            ],
+            "owner": "operator",
+            "human_claim": "claim-b",
+            "stopped_at": "<TS>"
+          }
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "pod-match",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "human/pod-match/inbox.jsonl": "seeded hello\n"
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "human/",
       "human/pod-match/",
-      "human/pod-match/inbox.jsonl",
-      "launches.jsonl"
+      "human/pod-match/inbox.jsonl"
     ]
   }
 }

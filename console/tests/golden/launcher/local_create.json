@@ -169,7 +169,19 @@
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
                   "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
                   "LIMES_MODEL=test-model",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
                   "limes:test",
                   "run",
                   "--session",
@@ -213,6 +225,10 @@
                   "LIMES_API_STYLE=anthropic",
                   "-e",
                   "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_SESSION_ID=local-alpha",
                   "-e",
                   "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
@@ -328,7 +344,19 @@
               "-e",
               "LIMES_HUMAN_DIR=/human",
               "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
               "LIMES_MODEL=test-model",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -373,6 +401,10 @@
               "-e",
               "LIMES_LEDGER_OWNER=operator",
               "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=local-alpha",
+              "-e",
               "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
@@ -385,59 +417,63 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "local-alpha",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "local-alpha",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "stop",
-          "session": "local-alpha",
-          "ok": false
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "local-alpha",
-          "backend": "local",
-          "task": "tidy the build",
-          "containers": [
-            "limes-local-alpha",
-            "limes-local-alpha-gateway"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
-            "api_style": "anthropic"
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "local-alpha",
+            "backend": "local",
+            "task": "tidy the build",
+            "containers": [
+              "limes-local-alpha",
+              "limes-local-alpha-gateway"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
+              "api_style": "anthropic"
+            }
           }
-        }
-      ],
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "local-alpha",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "local-alpha",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "stop",
+            "session": "local-alpha",
+            "ok": false
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
       "human/local-alpha/inbox.jsonl": "hello local\n",
       "sessions/local-alpha/owner": "operator\n"
     },
     "tree": [
       "audit/",
-      "console-audit.jsonl",
+      "console.db",
       "ephemeral/",
       "ephemeral/local-alpha/",
       "human/",
       "human/local-alpha/",
       "human/local-alpha/inbox.jsonl",
-      "launches.jsonl",
       "provider.key",
       "sessions/",
       "sessions/local-alpha/",

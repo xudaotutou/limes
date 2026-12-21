@@ -31,10 +31,13 @@
 #     <claim>/ephemeral/<session>/; the session Pod's /work is the claim's
 #     workspaces/<session> subPath (read-only). With the component installed,
 #     GET /api/host reports files:true; deploy/console.yaml alone leaves file sources off
-#     (files:false). The host-only file facts (sources.json, artifacts.json and artifact
-#     snapshots under files/<session>/) are not on the claim: they stay under the console's
-#     /state/files/ on limes-console-state and are never mounted into a session Pod, so the
-#     agent cannot rewrite them; only the seed and work copy are shared.
+#     (files:false). File-facts metadata lives in /state/console.db and artifact snapshots
+#     under /state/files/<session>/artifacts/; both stay on limes-console-state (not on the
+#     claim, never mounted into a session Pod, so the agent cannot rewrite them), and only
+#     the seed and work copy are shared. console.db is SQLite WAL and needs a local POSIX
+#     filesystem: keep it on the console's RWO state PVC, never on the RWX/NFS claim; the
+#     install is single-node only (multi-node/HA is Phase 2/Postgres). Back it up with
+#     sqlite3 ".backup"/"VACUUM INTO" (or a consistent DB+WAL/SHM copy) plus the snapshots.
 #
 # Same names and shape as the validated Kiri single-node design in
 # deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two

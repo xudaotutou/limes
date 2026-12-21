@@ -4,12 +4,14 @@
 ///
 /// Everything here writes only under the console's `<home>` (`uploads/`, `files/`,
 /// `workspaces/`), reads `ephemeral/` read-only, never spawns a process and never names
-/// a provider key. Host file facts (`sources.json`, `artifacts.json` and artifact
-/// snapshots) live in host-only `<home>/files/<session>/`, outside the agent-writable
-/// session record directory `<home>/sessions/<session>/` (which this module only reads
-/// for `meta.json` and launch scoping). The HTTP server streams upload bytes into this
-/// module and reads files back; all byte writes stay in `console/launcher` (see
-/// `scripts/check-console-security.sh`).
+/// a provider key. Host file facts (the `file_sessions`, `sources` and `artifacts` rows
+/// in `<home>/console.db`, plus artifact snapshots under `<home>/files/<session>/`)
+/// live outside the agent-writable session record directory
+/// `<home>/sessions/<session>/` (which this module only reads for `meta.json` and launch
+/// scoping). The legacy `<home>/files/<session>/{sources,artifacts}.json` files are
+/// imported once by `console/db` and never written here. The HTTP server streams upload
+/// bytes into this module and reads files back; all byte writes stay in
+/// `console/launcher` (see `scripts/check-console-security.sh`).
 ///
 /// Error markers (stable prefixes; helpers at the bottom):
 /// - `invalid path: ` — bad relative path (400)
@@ -487,7 +489,7 @@ pub(all) struct SourceRequest {
 }
 
 ///|
-/// One attached source as recorded in `sources.json` and returned by `GET /sources`.
+/// One attached source as recorded in the `sources` table and returned by `GET /sources`.
 /// `path` is workspace-relative (`sources/<relpath>`); `original_name` is the
 /// normalized upload name.
 #derive(Eq, Debug)
@@ -798,201 +800,72 @@ fn parse_upload_meta(text : String) -> Result[UploadMeta, String] {
 }
 
 ///|
-fn parse_source_entry(item : Json, index : Int32) -> Result[Source, String] {
-  let map = match item {
-    Object(fields) => fields
-    _ => return Err("source entry \{index} is not a JSON object")
+/// Convert one `sources` row into a `Source`, re-validating the id and path before
+/// anything derives a file path from them (a tampered DB must not escape the seed).
+fn source_from_row(row : @db.SourceRow) -> Result[Source, String] {
+  if !is_valid_source_id(row.id) {
+    return Err("source row has an invalid id " + debug_quote(row.id))
   }
-  let what = "source entry \{index}"
-  let id = match field_string(map, "id", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let kind = match field_string(map, "kind", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let title = match field_string(map, "title", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let path = match field_string(map, "path", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let bytes = match field_int64(map, "bytes", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let sha256 = match field_string(map, "sha256", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let original_name = match field_string(map, "original_name", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let created_at = match field_int64(map, "created_at", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  // Metadata is launcher-owned, but validate the id and path again before anything
-  // derives a file path from them (a tampered sources.json must not escape the seed).
-  if !is_valid_source_id(id) {
-    return Err("\{what} has an invalid id \{debug_quote(id)}")
-  }
-  match normalize_relative_path(path) {
+  match normalize_relative_path(row.path) {
     Ok(_) => ()
-    Err(_) => return Err("\{what} has an invalid path \{debug_quote(path)}")
+    Err(_) =>
+      return Err("source row has an invalid path " + debug_quote(row.path))
   }
-  if !path.has_prefix(files_sources_dir + "/") {
+  if !row.path.has_prefix(files_sources_dir + "/") {
     return Err(
-      "\{what} path \{debug_quote(path)} is not under the seed's sources directory",
+      "source row path " +
+      debug_quote(row.path) +
+      " is not under the seed's sources directory",
     )
   }
   Ok(Source::{
-    id,
-    kind,
-    title,
-    path,
-    bytes,
-    sha256,
-    original_name,
-    created_at,
+    id: row.id,
+    kind: row.kind,
+    title: row.title,
+    path: row.path,
+    bytes: row.bytes,
+    sha256: row.sha256,
+    original_name: row.original_name,
+    created_at: row.created_at,
   })
 }
 
 ///|
-fn parse_sources_doc(text : String) -> Result[Array[Source], String] {
-  let parsed = @json.parse(text) catch {
-    error => return Err("invalid JSON: \{error}")
+/// Convert one `artifacts` row into an `Artifact`, re-validating the id and path before
+/// anything derives a snapshot path from them (a tampered DB must not escape the store).
+fn artifact_from_row(row : @db.ArtifactRow) -> Result[Artifact, String] {
+  if !is_valid_artifact_id(row.id) {
+    return Err("artifact row has an invalid id " + debug_quote(row.id))
   }
-  let map = match parsed {
-    Object(fields) => fields
-    _ => return Err("sources metadata is not a JSON object")
+  match normalize_relative_path(row.path) {
+    Ok(_) => ()
+    Err(_) =>
+      return Err("artifact row has an invalid path " + debug_quote(row.path))
   }
-  let items = match map.get("sources") {
-    Some(Array(values)) => values
-    _ => return Err("sources metadata has no \"sources\" array")
-  }
-  let sources : Array[Source] = []
-  let mut index = 0
-  for item in items {
-    match parse_source_entry(item, index) {
-      Ok(source) => sources.push(source)
-      Err(error) => return Err(error)
-    }
-    index += 1
-  }
-  Ok(sources)
-}
-
-///|
-fn sources_doc_to_json(
-  session : String,
-  mode : String,
-  sources : Array[Source],
-) -> Json {
-  let items : Array[Json] = []
-  for source in sources {
-    items.push(source.to_json())
-  }
-  Json::object({
-    "version": json_int(1),
-    "session": Json::string(session),
-    "mode": Json::string(mode),
-    "sources": Json::array(items),
-  })
-}
-
-///|
-fn parse_artifact_entry(item : Json, index : Int32) -> Result[Artifact, String] {
-  let map = match item {
-    Object(fields) => fields
-    _ => return Err("artifact entry \{index} is not a JSON object")
-  }
-  let what = "artifact entry \{index}"
-  let id = match field_string(map, "id", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let title = match field_string(map, "title", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let path = match field_string(map, "path", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let bytes = match field_int64(map, "bytes", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let sha256 = match field_string(map, "sha256", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let from = match field_string(map, "from", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  let created_at = match field_int64(map, "created_at", what) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  if from != "outputs" && from != "pinned" {
+  if row.from != "outputs" && row.from != "pinned" {
     return Err(
-      "artifact entry \{index} has an unknown from value \{debug_quote(from)}",
+      "artifact row has an unknown from value " + debug_quote(row.from),
     )
   }
-  // Artifact ids and paths become filesystem components in `artifacts/<id>/<path>`;
-  // re-validate them so a tampered artifacts.json can never escape the store.
-  if !is_valid_artifact_id(id) {
-    return Err("\{what} has an invalid id \{debug_quote(id)}")
-  }
-  match normalize_relative_path(path) {
-    Ok(_) => ()
-    Err(_) => return Err("\{what} has an invalid path \{debug_quote(path)}")
-  }
-  Ok(Artifact::{ id, title, path, bytes, sha256, from, created_at, })
-}
-
-///|
-fn parse_artifacts_doc(text : String) -> Result[Array[Artifact], String] {
-  let parsed = @json.parse(text) catch {
-    error => return Err("invalid JSON: \{error}")
-  }
-  let map = match parsed {
-    Object(fields) => fields
-    _ => return Err("artifact metadata is not a JSON object")
-  }
-  let items = match map.get("artifacts") {
-    Some(Array(values)) => values
-    _ => return Err("artifact metadata has no \"artifacts\" array")
-  }
-  let artifacts : Array[Artifact] = []
-  let mut index = 0
-  for item in items {
-    match parse_artifact_entry(item, index) {
-      Ok(artifact) => artifacts.push(artifact)
-      Err(error) => return Err(error)
-    }
-    index += 1
-  }
-  Ok(artifacts)
-}
-
-///|
-fn artifacts_doc_to_json(session : String, artifacts : Array[Artifact]) -> Json {
-  let items : Array[Json] = []
-  for artifact in artifacts {
-    items.push(artifact.to_json())
-  }
-  Json::object({
-    "version": json_int(1),
-    "session": Json::string(session),
-    "artifacts": Json::array(items),
+  Ok(Artifact::{
+    id: row.id,
+    title: row.title,
+    path: row.path,
+    bytes: row.bytes,
+    sha256: row.sha256,
+    from: row.from,
+    created_at: row.created_at,
   })
+}
+
+///|
+/// Open `<home>/console.db` for a file-facts operation, prefixing any open error with
+/// the caller's message.
+fn open_facts_db(home : String, what : String) -> Result[@db.ControlDb, String] {
+  match @db.open_control_db(home) {
+    Ok(value) => Ok(value)
+    Err(error) => Err(what + ": " + error)
+  }
 }
 
 // --- path constants and low-level file helpers ----------------------------------------
@@ -1001,10 +874,12 @@ fn artifacts_doc_to_json(session : String, artifacts : Array[Artifact]) -> Json 
 pub let files_uploads_dir : String = "uploads"
 
 ///|
-/// Root of host-only per-session file facts: `<home>/files/<session>/` holds
-/// `sources.json`, `artifacts.json` and `artifacts/<artifact-id>/...`. It is deliberately
-/// outside the agent-writable `<home>/sessions/<session>/` record directory (Freehand: the
-/// agent must not be able to rewrite the console's record of attached/published files).
+/// Root of host-only per-session file state: `<home>/files/<session>/` holds the
+/// artifact snapshot bytes (`artifacts/<artifact-id>/...`). File metadata (sources and
+/// artifacts rows) lives in `<home>/console.db`; the old `sources.json`/`artifacts.json`
+/// files under here are legacy-import-only. It is deliberately outside the
+/// agent-writable `<home>/sessions/<session>/` record directory (Freehand: the agent must
+/// not be able to rewrite the console's record of attached/published files).
 pub let files_root_dir : String = "files"
 
 ///|
@@ -1023,9 +898,13 @@ pub let files_ephemeral_dir : String = "ephemeral"
 pub let files_artifacts_dir : String = "artifacts"
 
 ///|
+/// Legacy pre-SQLite sources metadata file name, imported once by `console/db` and never
+/// written for new sessions.
 pub let files_sources_meta : String = "sources.json"
 
 ///|
+/// Legacy pre-SQLite artifacts metadata file name, imported once by `console/db` and
+/// never written for new sessions.
 pub let files_artifacts_meta : String = "artifacts.json"
 
 ///|
@@ -1078,9 +957,10 @@ fn session_dir_path(home : String, session : String) -> String {
 }
 
 ///|
-/// The host-only per-session file-facts directory: `<home>/files/<session>/`. Holds
-/// `sources.json`, `artifacts.json` and `artifacts/<artifact-id>/<relpath>`; created with
-/// mode 0700 and never shared with the session record directory.
+/// The host-only per-session file-state directory: `<home>/files/<session>/`. Holds the
+/// artifact snapshots `artifacts/<artifact-id>/<relpath>` (legacy `sources.json` /
+/// `artifacts.json` may remain as `.imported` after migration); created with mode 0700
+/// and never shared with the session record directory.
 pub fn files_session_dir_path(home : String, session : String) -> String {
   join_path(join_path(home, files_root_dir), session)
 }
@@ -1119,18 +999,6 @@ fn diff_file_path(home : String, session : String) -> String {
 /// `<home>/files/<session>/artifacts/` — the immutable artifact snapshot root.
 fn artifacts_root(home : String, session : String) -> String {
   join_path(files_session_dir_path(home, session), files_artifacts_dir)
-}
-
-///|
-/// `<home>/files/<session>/artifacts.json` — host-only artifact metadata.
-fn artifacts_meta_path(home : String, session : String) -> String {
-  join_path(files_session_dir_path(home, session), files_artifacts_meta)
-}
-
-///|
-/// `<home>/files/<session>/sources.json` — host-only attached-source metadata.
-fn sources_meta_path(home : String, session : String) -> String {
-  join_path(files_session_dir_path(home, session), files_sources_meta)
 }
 
 ///|
@@ -2114,12 +1982,12 @@ async fn prune_empty_files_dirs(home : String, session : String) -> Unit {
 
 ///|
 /// Materialize the requested sources into the session seed before launch:
-/// `<home>/workspaces/<session>/sources/<relpath>`, metadata in host-only
-/// `<home>/files/<session>/sources.json` and returned as `Source` values. The session
-/// record directory `<home>/sessions/<session>/` is neither created nor written here;
-/// host file facts live outside the agent-writable record directory. Refuses a session
-/// that already has `sources.json`, a workspace seed that exists and is not empty,
-/// duplicate names, and uploads that changed after finish. On failure any
+/// `<home>/workspaces/<session>/sources/<relpath>`, metadata rows in the `file_sessions`
+/// and `sources` tables of `<home>/console.db`, and returned as `Source` values. The
+/// session record directory `<home>/sessions/<session>/` is neither created nor written
+/// here; host file facts live outside the agent-writable record directory. Refuses a
+/// session that already has a `file_sessions` row, a workspace seed that exists and is
+/// not empty, duplicate names, and uploads that changed after finish. On failure any
 /// directories/files this call created are removed again. Staging uploads are NOT
 /// deleted here; `cleanup_uploads` runs after a successful launch and the server calls
 /// `rollback_materialized_sources` when launch fails.
@@ -2138,11 +2006,19 @@ pub async fn materialize_sources(
     Err(error) => return Err(error)
   }
   let files_dir = files_session_dir_path(home, session)
-  let sources_meta = sources_meta_path(home, session)
   let seed = seed_dir(home, session)
   let seed_sources = join_path(seed, files_sources_dir)
-  let sources_meta_exists = @fs.exists(sources_meta) catch { _ => false }
-  if sources_meta_exists {
+  let db = match open_facts_db(home, "could not read sources metadata") {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  defer db.close()
+  let already_has_sources = match db.file_facts_mode(session) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(error) => return Err("could not read sources metadata: " + error)
+  }
+  if already_has_sources {
     return Err(
       conflict_prefix +
       "session " +
@@ -2190,17 +2066,13 @@ pub async fn materialize_sources(
       Ok(_) => ()
       Err(error) => return Err(error)
     }
-    match
-      write_text_private_atomic(
-        sources_meta,
-        sources_doc_to_json(session, "empty", []).stringify(),
-      ) {
+    match db.save_sources(session, "empty", []) {
       Ok(_) => Ok([])
       Err(error) => {
         if !files_existed {
           remove_dir_best_effort(files_dir)
         }
-        Err(error)
+        Err("could not save sources metadata: " + error)
       }
     }
   } else {
@@ -2296,17 +2168,27 @@ pub async fn materialize_sources(
         return Err(error)
       }
     }
-    match
-      write_text_private_atomic(
-        sources_meta,
-        sources_doc_to_json(session, "files", sources).stringify(),
-      ) {
+    let rows : Array[@db.SourceRow] = []
+    for source in sources {
+      rows.push(@db.SourceRow::{
+        id: source.id,
+        session,
+        kind: source.kind,
+        title: source.title,
+        path: source.path,
+        bytes: source.bytes,
+        sha256: source.sha256,
+        original_name: source.original_name,
+        created_at: source.created_at,
+      })
+    }
+    match db.save_sources(session, "files", rows) {
       Ok(_) => Ok(sources)
       Err(error) => {
         materialize_cleanup(
           files_dir, files_existed, seed, seed_sources, created_workspace,
         )
-        Err(error)
+        Err("could not save sources metadata: " + error)
       }
     }
   }
@@ -2333,12 +2215,12 @@ pub async fn cleanup_uploads(
 }
 
 ///|
-/// Best-effort rollback after a failed launch: remove host-only
-/// `<home>/files/<session>/sources.json`, remove `<home>/files/<session>/` when it is
-/// then empty (artifacts, if any, are kept), and remove the seed directory this create
+/// Best-effort rollback after a failed launch: delete the session's `sources` and
+/// `file_sessions` rows, remove `<home>/files/<session>/` when it is then empty
+/// (artifact snapshots, if any, are kept), and remove the seed directory this create
 /// materialized (or just `<seed>/sources` when the workspace already existed). Missing
-/// paths are ignored, so a retry that reuses the session id works; the session record
-/// directory `<home>/sessions/<session>/` is untouched.
+/// paths/rows are ignored, so a retry that reuses the session id works; the session
+/// record directory `<home>/sessions/<session>/` is untouched.
 pub async fn rollback_materialized_sources(
   home : String,
   session : String,
@@ -2350,9 +2232,15 @@ pub async fn rollback_materialized_sources(
   }
   let errors : Array[String] = []
   let files_dir = files_session_dir_path(home, session)
-  let sources_meta = sources_meta_path(home, session)
-  @fs.remove(sources_meta, allow_missing=true) catch {
-    error => errors.push("could not remove sources.json: " + error.to_string())
+  match open_facts_db(home, "could not remove sources metadata") {
+    Ok(db) => {
+      defer db.close()
+      match db.delete_sources(session) {
+        Ok(_) => ()
+        Err(error) => errors.push("could not remove sources metadata: " + error)
+      }
+    }
+    Err(error) => errors.push(error)
   }
   if path_is_dir(files_dir) {
     let remaining = @fs.readdir(files_dir, sort=true) catch {
@@ -2387,9 +2275,9 @@ pub async fn rollback_materialized_sources(
 }
 
 ///|
-/// Read a session's attached sources from host-only
-/// `<home>/files/<session>/sources.json`; `[]` when the file is absent.
-pub async fn session_sources(
+/// Read a session's attached sources from the `sources` table; `[]` when the session has
+/// no rows.
+pub fn session_sources(
   home : String,
   session : String,
 ) -> Result[Array[Source], String] {
@@ -2397,22 +2285,23 @@ pub async fn session_sources(
     Err(error) => return Err("invalid session id: " + error)
     Ok(_) => ()
   }
-  let path = sources_meta_path(home, session)
-  let exists = @fs.exists(path) catch { _ => false }
-  if !exists {
-    return Ok([])
+  let db = match open_facts_db(home, "could not read sources metadata") {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  let text = @fs.read_text(path) catch {
-    error =>
-      return Err(
-        "could not read sources metadata \{debug_quote(path)}: \{error.to_string()}",
-      )
+  defer db.close()
+  let rows = match db.list_sources(session) {
+    Ok(value) => value
+    Err(error) => return Err("could not read sources metadata: " + error)
   }
-  match parse_sources_doc(text) {
-    Ok(sources) => Ok(sources)
-    Err(error) =>
-      Err("could not read sources metadata \{debug_quote(path)}: \{error}")
+  let sources : Array[Source] = []
+  for row in rows {
+    match source_from_row(row) {
+      Ok(source) => sources.push(source)
+      Err(error) => return Err("could not read sources metadata: " + error)
+    }
   }
+  Ok(sources)
 }
 
 ///|
@@ -2439,8 +2328,8 @@ async fn resolve_source_file(
 
 ///|
 /// The absolute seed path of a source, or `None` when the id is unknown/invalid or the
-/// seed file is missing. The caller supplies only the id; the path comes from
-/// `sources.json` and is validated again here.
+/// seed file is missing. The caller supplies only the id; the path comes from the
+/// `sources` table and is validated again here.
 pub async fn source_path(
   home : String,
   session : String,
@@ -3201,29 +3090,28 @@ fn artifact_compare(left : Artifact, right : Artifact) -> Int32 {
 }
 
 ///|
-async fn load_artifacts(
+fn load_artifacts(
   home : String,
   session : String,
 ) -> Result[Array[Artifact], String] {
-  let path = artifacts_meta_path(home, session)
-  let exists = @fs.exists(path) catch { _ => false }
-  if !exists {
-    return Ok([])
+  let db = match open_facts_db(home, "could not read artifact metadata") {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  let text = @fs.read_text(path) catch {
-    error =>
-      return Err(
-        "could not read artifact metadata \{debug_quote(path)}: \{error.to_string()}",
-      )
+  defer db.close()
+  let rows = match db.list_artifacts(session) {
+    Ok(value) => value
+    Err(error) => return Err("could not read artifact metadata: " + error)
   }
-  match parse_artifacts_doc(text) {
-    Ok(artifacts) => {
-      artifacts.sort_by(artifact_compare)
-      Ok(artifacts)
+  let artifacts : Array[Artifact] = []
+  for row in rows {
+    match artifact_from_row(row) {
+      Ok(artifact) => artifacts.push(artifact)
+      Err(error) => return Err("could not read artifact metadata: " + error)
     }
-    Err(error) =>
-      Err("could not read artifact metadata \{debug_quote(path)}: \{error}")
   }
+  artifacts.sort_by(artifact_compare)
+  Ok(artifacts)
 }
 
 ///|
@@ -3353,15 +3241,16 @@ async fn collect_output_files(
 ///|
 /// Snapshot the session's deliverables. Only a session that is not running is
 /// snapshotted; a running session returns its current artifacts unchanged. The session
-/// record directory `<home>/sessions/<session>/` is only checked for scope; metadata and
-/// snapshots are written under host-only `<home>/files/<session>/` (`artifacts.json` and
-/// `artifacts/<artifact-id>/<workspace-relative path>`). When the session is not running,
-/// every regular file under `<work>/outputs/` becomes an `from: "outputs"` artifact
-/// (same path + same sha keeps the existing entry; a changed file gets a new artifact id
-/// and replaces the entry and old snapshot; a removed output keeps its old snapshot as
-/// history). Existing pinned artifacts are preserved. `artifacts.json` is written
-/// atomically and ordered by `created_at`, then `id`. `limits.max_artifact_bytes` and
-/// `limits.max_artifacts` are enforced (per-file byte limit and total count).
+/// record directory `<home>/sessions/<session>/` is only checked for scope; metadata rows
+/// are written to the `artifacts` table in `<home>/console.db` and snapshot bytes under
+/// host-only `<home>/files/<session>/artifacts/<artifact-id>/<workspace-relative path>`.
+/// When the session is not running, every regular file under `<work>/outputs/` becomes
+/// an `from: "outputs"` artifact (same path + same sha keeps the existing entry; a
+/// changed file gets a new artifact id and replaces the entry and old snapshot; a removed
+/// output keeps its old snapshot as history). Existing pinned artifacts are preserved.
+/// The artifact rows are saved in one transaction and ordered by `created_at`, then `id`.
+/// `limits.max_artifact_bytes` and `limits.max_artifacts` are enforced (per-file byte
+/// limit and total count).
 pub async fn snapshot_outputs(
   home : String,
   session : String,
@@ -3594,18 +3483,41 @@ pub async fn snapshot_outputs(
           return Err(error)
         }
       }
-      match
-        write_text_private_atomic(
-          artifacts_meta_path(home, session),
-          artifacts_doc_to_json(session, updated).stringify(),
-        ) {
+      let rows : Array[@db.ArtifactRow] = []
+      for artifact in updated {
+        rows.push(@db.ArtifactRow::{
+          id: artifact.id,
+          session,
+          title: artifact.title,
+          path: artifact.path,
+          bytes: artifact.bytes,
+          sha256: artifact.sha256,
+          from: artifact.from,
+          created_at: artifact.created_at,
+        })
+      }
+      let save_result = match
+        open_facts_db(home, "could not write artifact metadata") {
+        Ok(db) => {
+          defer db.close()
+          db.save_artifacts(session, rows)
+        }
+        Err(error) => Err(error)
+      }
+      match save_result {
         Ok(_) => ()
         Err(error) => {
           for id in created_ids {
             remove_dir_best_effort(join_path(artifacts_root_dir, id))
           }
           prune_empty_files_dirs(home, session)
-          return Err(error)
+          return Err(
+            if error.has_prefix("could not write artifact metadata") {
+              error
+            } else {
+              "could not write artifact metadata: " + error
+            },
+          )
         }
       }
       for id in old_ids_to_delete {
@@ -3617,9 +3529,9 @@ pub async fn snapshot_outputs(
 }
 
 ///|
-/// List a session's artifacts without snapshotting (`JSON` metadata only). Returns `[]`
-/// when `artifacts.json` is absent; the order is `created_at`, then `id`.
-pub async fn list_artifacts(
+/// List a session's artifacts without snapshotting (metadata rows only). Returns `[]`
+/// when the session has no artifact rows; the order is `created_at`, then `id`.
+pub fn list_artifacts(
   home : String,
   session : String,
 ) -> Result[Array[Artifact], String] {
@@ -3632,7 +3544,7 @@ pub async fn list_artifacts(
 
 ///|
 /// One artifact's metadata, or `None` for an unknown/invalid id.
-pub async fn artifact_info(
+pub fn artifact_info(
   home : String,
   session : String,
   artifact_id : String,
@@ -3644,16 +3556,23 @@ pub async fn artifact_info(
   if !is_valid_artifact_id(artifact_id) {
     return Ok(None)
   }
-  let artifacts = match load_artifacts(home, session) {
+  let db = match open_facts_db(home, "could not read artifact metadata") {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  for artifact in artifacts {
-    if artifact.id == artifact_id {
-      return Ok(Some(artifact))
-    }
+  defer db.close()
+  let row = match db.get_artifact(session, artifact_id) {
+    Ok(value) => value
+    Err(error) => return Err("could not read artifact metadata: " + error)
   }
-  Ok(None)
+  match row {
+    Some(value) =>
+      match artifact_from_row(value) {
+        Ok(artifact) => Ok(Some(artifact))
+        Err(error) => Err("could not read artifact metadata: " + error)
+      }
+    None => Ok(None)
+  }
 }
 
 ///|
@@ -3687,9 +3606,9 @@ async fn resolve_artifact_file(
 /// `from: "pinned"` and the workspace-relative path as given. The session record
 /// directory is neither required nor created. Same path + same sha returns the existing
 /// artifact with `created = false`; a changed file gets a new id and replaces the old
-/// pinned entry for that path (the old snapshot directory is removed after
-/// `artifacts.json` is written). Enforces `limits.max_artifact_bytes` and
-/// `limits.max_artifacts`. Returns `(artifact, created)`.
+/// pinned entry for that path (the old snapshot directory is removed after the artifact
+/// rows are saved). Enforces `limits.max_artifact_bytes` and `limits.max_artifacts`.
+/// Returns `(artifact, created)`.
 pub async fn pin_artifact(
   home : String,
   session : String,
@@ -3854,16 +3773,39 @@ pub async fn pin_artifact(
       return Err(error)
     }
   }
-  match
-    write_text_private_atomic(
-      artifacts_meta_path(home, session),
-      artifacts_doc_to_json(session, updated).stringify(),
-    ) {
+  let rows : Array[@db.ArtifactRow] = []
+  for item in updated {
+    rows.push(@db.ArtifactRow::{
+      id: item.id,
+      session,
+      title: item.title,
+      path: item.path,
+      bytes: item.bytes,
+      sha256: item.sha256,
+      from: item.from,
+      created_at: item.created_at,
+    })
+  }
+  let save_result = match
+    open_facts_db(home, "could not write artifact metadata") {
+    Ok(db) => {
+      defer db.close()
+      db.save_artifacts(session, rows)
+    }
+    Err(error) => Err(error)
+  }
+  match save_result {
     Ok(_) => ()
     Err(error) => {
       remove_dir_best_effort(join_path(artifacts_root_dir, id))
       prune_empty_files_dirs(home, session)
-      return Err(error)
+      return Err(
+        if error.has_prefix("could not write artifact metadata") {
+          error
+        } else {
+          "could not write artifact metadata: " + error
+        },
+      )
     }
   }
   match previous {

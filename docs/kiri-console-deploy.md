@@ -253,7 +253,7 @@ Deploying the image is not enough for a useful console: with `deploy/console.yam
 session Pod gets `emptyDir` for `/state` and `/audit`, and the human channel has no shared
 claim, so the record dies with the Pod, the console's `GET /api/sessions` is permanently `[]`,
 messages do not work, and file sources are off (`GET /api/host` reports `files: false`).
-Five facts make that the case:
+Six facts make that the case:
 
 - the console reads `$LIMES_HOME/sessions/<id>/` (`console/session`, `LIMES_HOME=/state`);
 - a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
@@ -264,10 +264,14 @@ Five facts make that the case:
   (the same claim's `workspaces/<session>` subPath) and the console's view of
   `ephemeral/<session>/` on one filesystem, so the shared session-storage claim is also what
   enables file I/O (ADR 0031);
-- the **host-only file facts** (`files/<session>/sources.json`, `artifacts.json`, snapshots)
-  do not belong on that claim: the console keeps them on its own `/state` PVC, so a session
-  Pod never mounts or sees `files/` and the agent cannot rewrite the console's record
-  (P0.1).
+- the **host-only file facts** do not belong on that claim: `sources`/`artifacts` metadata
+  are rows in `console.db` and snapshot bytes are under `files/<session>/artifacts/`; the
+  console keeps both on its own `/state` PVC, so a session Pod never mounts or sees them and
+  the agent cannot rewrite the console's record (P0.1, ADR 0032);
+- the console's **SQLite WAL database** `console.db` (launches, idempotency, audit, file-facts
+  metadata) is also on the console's own `/state` PVC, never on the shared claim: WAL needs a
+  local POSIX filesystem, so it cannot live on the RWX/NFS claim; K8s stays single-node for
+  the DB in Phase 1.
 
 All of these are only visible at once if they are the same directory on both sides, which needs
 ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
@@ -294,9 +298,17 @@ claim at `/state/human`. The `/state/workspaces` and `/state/ephemeral` mounts a
 file sources on: the launcher sees `LIMES_LAUNCHER_STATE_PVC`, gives each session Pod `/work`
 from the claim's `workspaces/<session>` subPath (read-only), the console materializes the
 seed under `<home>/workspaces/<session>/sources/` before launch, and the host writes its
-working copy and diff under `<home>/ephemeral/<session>/`. The host-only file facts
-(`<home>/files/<session>/`) stay on the console's own `/state` PVC, not on the shared
-session-records claim; the session Pod has no `files/` directory. `scripts/kiri-deploy-console.ps1`
+working copy and diff under `<home>/ephemeral/<session>/`. `console.db` (+ `-wal`/`-shm`) and
+the snapshot blobs under `<home>/files/<session>/artifacts/` stay on the console's own
+`/state` PVC (`limes-console-state`), not on the shared session-records claim; the session Pod
+has no `console.db` or `files/` directory. On the first start after the upgrade the console
+imports any legacy `launches.jsonl`, `console-audit.jsonl` and
+`files/<session>/{sources,artifacts}.json` once into `console.db` and renames consumed files
+`<name>.imported` (inert). Because WAL needs a local POSIX filesystem, do not move the
+console's `/state` to an RWX/NFS claim; back up `console.db` with SQLite `.backup`/`VACUUM INTO`
+or stop the console and copy the DB with `-wal`/`-shm` together (the PVC is deleted with the
+namespace, so back it up separately from the hostPath session-records directories).
+`scripts/kiri-deploy-console.ps1`
 only updates the image and Deployment; it does not configure storage. Messages work only when
 the human claim is configured and mounted on both sides; when it is not, the console's
 message API still refuses and the UI disables messaging, while the rest of the console keeps
@@ -338,9 +350,19 @@ its 501 for create).
    `LIMES_LAUNCHER_STATE_PVC` flag alone still reports `files: true` at `GET /api/host` but the
    seed and work copy are not visible to the console; without the flag the Pod keeps
    `emptyDir`, `files` is false, and uploads or a create with `sources` are refused with 400.
-   The host-only facts (`files/<session>/`) stay on the console Deployment's own
-   `/state` PVC (`limes-console-state`), not on this claim; the Pod never mounts them. Keep
-   the `/state/sessions`, `/state/workspaces` and `/state/ephemeral` mounts together.
+   The host-only facts (`console.db` and the `files/<session>/artifacts/` snapshot blobs)
+   stay on the console Deployment's own `/state` PVC (`limes-console-state`), not on this
+   claim; the Pod never mounts them. Keep the `/state/sessions`, `/state/workspaces` and
+   `/state/ephemeral` mounts together.
+5. **`console.db` stays on the console's own PVC, separate from the shared claim.** The
+   console's `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`),
+   the snapshot blobs, `uploads/` and the rest of the console state; the session-records claim
+   is mounted only at `/state/sessions`, `/state/workspaces` and `/state/ephemeral`. WAL needs
+   a local POSIX filesystem: `limes-console-state` must stay node-local (not NFS/RWX), the
+   console stays one replica, and multi-node/HA for the control-plane DB is Phase 3 of
+   ADR 0032 (Postgres). Back up the DB with `.backup`/`VACUUM INTO` or stop the console and
+   copy `console.db` with `-wal`/`-shm`; a kustomize/namespace delete removes
+   `limes-console-state` and with it the DB and snapshots.
 
 ### Single-node boundary
 
@@ -356,6 +378,8 @@ Longhorn RWX, or a cloud file service). Delete the three PVs/PVCs and this overl
 claims at that StorageClass instead, and keep the `subPath` mounts (`sessions`, `workspaces`,
 `ephemeral`), the human channel's claim-root/`subPath: <session>` shape and the launcher
 variables — those do not change; file sources need that RWX claim so every session Pod sees
-the console's seed and work copy. Do not
-put two console replicas on a shared claim: the launch record is a local append-only file,
-which is why `deploy/console.yaml` pins one replica.
+the console's seed and work copy. Do not put the console's `limes-console-state` (and its
+`console.db`) on that RWX backend: WAL needs a local POSIX filesystem, so multi-node/HA of the
+control-plane store is Phase 3 of ADR 0032 (Postgres), and K8s stays single-node for the DB.
+Do not put two console replicas on a shared claim either: `console.db` is a single-writer WAL
+database on the console's node-local PVC, which is why `deploy/console.yaml` pins one replica.

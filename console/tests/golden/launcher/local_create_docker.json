@@ -126,6 +126,18 @@
                   "LIMES_EPHEMERAL=1",
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
                   "limes:test",
                   "run",
                   "--session",
@@ -164,6 +176,10 @@
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
                   "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_SESSION_ID=local-docker",
                   "-e",
                   "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
@@ -263,6 +279,18 @@
               "LIMES_EPHEMERAL=1",
               "-e",
               "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -302,6 +330,10 @@
               "-e",
               "LIMES_LEDGER_OWNER=operator",
               "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=local-docker",
+              "-e",
               "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
@@ -314,43 +346,47 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "local-docker",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "local-docker",
-          "backend": "local",
-          "task": "docker task",
-          "containers": [
-            "limes-local-docker",
-            "limes-local-docker-gateway"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": null,
-            "api_style": null
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "local-docker",
+            "backend": "local",
+            "task": "docker task",
+            "containers": [
+              "limes-local-docker",
+              "limes-local-docker-gateway"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": null,
+              "api_style": null
+            }
           }
-        }
-      ],
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "local-docker",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
       "sessions/local-docker/owner": "operator\n"
     },
     "tree": [
       "audit/",
-      "console-audit.jsonl",
+      "console.db",
       "ephemeral/",
       "ephemeral/local-docker/",
       "human/",
       "human/local-docker/",
-      "launches.jsonl",
       "provider.key",
       "sessions/",
       "sessions/local-docker/",

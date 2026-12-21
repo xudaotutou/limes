@@ -497,3 +497,89 @@ fn array_has(values : Array[String], needle : String) -> Bool {
   }
   false
 }
+
+// --- control DB test helpers ----------------------------------------------------------
+
+///|
+/// True when `<home>/console.db` exists. Never opens the DB, so a negative check does not
+/// create it.
+async fn control_db_exists(home : String) -> Bool {
+  @fs.exists(join_path(home, @db.control_db_file)) catch {
+    _ => false
+  }
+}
+
+///|
+/// Every `launches` row in append order (`[]` when the DB does not exist; never creates
+/// the DB).
+async fn db_launch_lines(home : String) -> Array[String] {
+  if !control_db_exists(home) {
+    return []
+  }
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => fail("could not open the control DB: " + error)
+  }
+  defer db.close()
+  match db.launch_log_json() {
+    Ok(lines) => lines
+    Err(error) => fail("could not read the launch rows: " + error)
+  }
+}
+
+///|
+/// The session's `file_sessions` mode, if it has a row.
+fn db_facts_mode(home : String, session : String) -> String? raise {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => fail("could not open the control DB: " + error)
+  }
+  defer db.close()
+  match db.file_facts_mode(session) {
+    Ok(mode) => mode
+    Err(error) => fail("could not read the file facts mode: " + error)
+  }
+}
+
+///|
+/// The session's `sources` rows in insertion order.
+fn db_source_rows(
+  home : String,
+  session : String,
+) -> Array[@db.SourceRow] raise {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => fail("could not open the control DB: " + error)
+  }
+  defer db.close()
+  match db.list_sources(session) {
+    Ok(rows) => rows
+    Err(error) => fail("could not read the source rows: " + error)
+  }
+}
+
+///|
+/// The session's `artifacts` rows in `created_at`, `id` order.
+fn db_artifact_rows(
+  home : String,
+  session : String,
+) -> Array[@db.ArtifactRow] raise {
+  let db = match @db.open_control_db(home) {
+    Ok(value) => value
+    Err(error) => fail("could not open the control DB: " + error)
+  }
+  defer db.close()
+  match db.list_artifacts(session) {
+    Ok(rows) => rows
+    Err(error) => fail("could not read the artifact rows: " + error)
+  }
+}
+
+///|
+#cfg(not(platform="windows"))
+async fn stat_mode(path : String) -> String? {
+  match run_program("stat", ["-c", "%a", path], filtered_env(), None, None) {
+    Ok(output) if output.exit_code == 0 => Some(output.stdout.trim().to_owned())
+    _ => None
+  }
+}

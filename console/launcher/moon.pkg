@@ -1,4 +1,5 @@
 import {
+  "limes/console/db",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",

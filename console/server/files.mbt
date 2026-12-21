@@ -686,7 +686,8 @@ async fn handle_upload_delete(
 }
 
 ///|
-/// `GET /api/sessions/{id}/sources` — the attached sources from `sources.json` (no bytes).
+/// `GET /api/sessions/{id}/sources` — the attached sources from the `sources` table
+/// (via `console/launcher`) (no bytes).
 async fn handle_sources_list(
   state : ServerState,
   req : @moonback.Request,

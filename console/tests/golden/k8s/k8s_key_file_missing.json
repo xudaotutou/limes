@@ -29,18 +29,24 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "pod-key-fail",
-          "ok": false
-        }
-      ]
+      "console.db": {
+        "launches": [],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "pod-key-fail",
+            "ok": false
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      }
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "human/",
       "human/pod-key-fail/"
     ]

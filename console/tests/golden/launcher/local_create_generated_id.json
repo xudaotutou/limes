@@ -194,6 +194,18 @@
                   "LIMES_EPHEMERAL=1",
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+                  "-e",
+                  "LIMES_ALLOW_SHELL=0",
+                  "-e",
+                  "LIMES_ALLOW_FORGE=0",
+                  "-e",
+                  "LIMES_ALLOW_NETWORK=0",
                   "limes:test",
                   "run",
                   "--session",
@@ -233,6 +245,10 @@
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
                   "LIMES_LEDGER_OWNER=operator",
+                  "-e",
+                  "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+                  "-e",
+                  "LIMES_SESSION_ID=<SESSION_ID>",
                   "-e",
                   "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
@@ -347,6 +363,18 @@
               "LIMES_EPHEMERAL=1",
               "-e",
               "LIMES_HUMAN_DIR=/human",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_TOOL_GRANTS={\"tools\":true,\"shell\":false,\"forge\":false,\"fsRead\":true,\"fsWrite\":false,\"network\":false,\"subagents\":false}",
+              "-e",
+              "LIMES_ALLOW_SHELL=0",
+              "-e",
+              "LIMES_ALLOW_FORGE=0",
+              "-e",
+              "LIMES_ALLOW_NETWORK=0",
               "limes:test",
               "run",
               "--session",
@@ -387,6 +415,10 @@
               "-e",
               "LIMES_LEDGER_OWNER=operator",
               "-e",
+              "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
+              "-e",
+              "LIMES_SESSION_ID=<SESSION_ID>",
+              "-e",
               "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
@@ -399,52 +431,56 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "launch",
-          "session": "<SESSION_ID>",
-          "ok": true
-        },
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "<SESSION_ID>",
-          "ok": true
-        }
-      ],
-      "launches.jsonl": [
-        {
-          "ts": "<TS>",
-          "session": "<SESSION_ID>",
-          "backend": "local",
-          "task": "generated id task",
-          "containers": [
-            "limes-<SESSION_ID>",
-            "limes-<SESSION_ID>-gateway"
-          ],
-          "owner": "operator",
-          "model_endpoint": {
-            "api_base": null,
-            "api_style": null
+      "console.db": {
+        "launches": [
+          {
+            "ts": "<TS>",
+            "session": "<SESSION_ID>",
+            "backend": "local",
+            "task": "generated id task",
+            "containers": [
+              "limes-<SESSION_ID>",
+              "limes-<SESSION_ID>-gateway"
+            ],
+            "owner": "operator",
+            "model_endpoint": {
+              "api_base": null,
+              "api_style": null
+            }
           }
-        }
-      ],
+        ],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "launch",
+            "session": "<SESSION_ID>",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "<SESSION_ID>",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
       "human/<SESSION_ID>/inbox.jsonl": "hello generated\n",
       "sessions/<SESSION_ID>/owner": "operator\n"
     },
     "tree": [
       "audit/",
-      "console-audit.jsonl",
+      "console.db",
       "ephemeral/",
       "ephemeral/<SESSION_ID>/",
       "human/",
       "human/<SESSION_ID>/",
       "human/<SESSION_ID>/inbox.jsonl",
-      "launches.jsonl",
       "provider.key",
       "sessions/",
       "sessions/<SESSION_ID>/",

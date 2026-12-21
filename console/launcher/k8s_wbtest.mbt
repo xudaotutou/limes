@@ -179,7 +179,7 @@ async test "k8s start: Pod manifest on stdin, key only on gateway, namespace and
       )
     }
   }
-  // Launch record shares launches.jsonl and names the Pod.
+  // The launch row lives in console.db and names the Pod.
   let record = match read_launch(home, id) {
     Ok(Some(value)) => value
     Ok(None) => fail("launch record missing")
@@ -191,8 +191,16 @@ async test "k8s start: Pod manifest on stdin, key only on gateway, namespace and
   @debug.assert_eq(record.owner, Some("alice"))
   @debug.assert_eq(record.human_claim, None)
   @debug.assert_eq(record.runtime, None)
-  let raw = @fs.read_text(join_path(home, launches_file)) catch { _ => "" }
-  check(!raw.contains(key), "key leaked into launches.jsonl")
+  let rows = db_launch_lines(home)
+  @debug.assert_eq(rows.length(), 1)
+  check(
+    !rows.join("\n").contains(key),
+    "key leaked into console.db launch rows",
+  )
+  check(
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl written",
+  )
   cleanup(fake.root)
 }
 
@@ -273,9 +281,10 @@ async test "k8s start: create failure writes no record; startup validates kubect
     Err(error) => error
   }
   check(error.contains("could not create Pod"), "error context: \{error}")
+  @debug.assert_eq(db_launch_lines(home).length(), 0)
   check(
-    !@fs.exists(join_path(home, launches_file)),
-    "no record on create failure",
+    !@fs.exists(join_path(home, "launches.jsonl")),
+    "no legacy launches.jsonl on create failure",
   )
   @debug.assert_eq(calls_with(fake, "create").length(), 1)
   // Startup refuses a missing kubectl with an actionable message.
@@ -768,9 +777,10 @@ async test "k8s human PVC: creates subPath dir, records claim, mounts shared cla
     "names the variable: \{error}",
   )
   @debug.assert_eq(calls_with(blocked_fake, "create").length(), 0)
+  @debug.assert_eq(db_launch_lines(blocked_home).length(), 0)
   check(
-    !@fs.exists(join_path(blocked_home, launches_file)),
-    "no record for failed human setup",
+    !@fs.exists(join_path(blocked_home, "launches.jsonl")),
+    "no legacy launches.jsonl for failed human setup",
   )
   cleanup(fake.root)
   cleanup(blocked_fake.root)

@@ -1084,7 +1084,21 @@ def _spawn_sleep(argv0: str, seconds: str = "60"):
     return proc
 
 
+# The append-only launch and console-audit logs moved into <home>/console.db
+# (SQLite WAL).  Seeding still goes through the legacy JSONL files before
+# startup, and the console's one-time importer consumes them; reads come from
+# the DB tables.  The helper keeps its historical name so the case bodies read
+# the same, and dispatches the two legacy log names to their DB tables.
+_LEGACY_LOG_TABLES = {
+    "launches.jsonl": "launches",
+    "console-audit.jsonl": "console_audit",
+}
+
+
 def _wait_jsonl_rows(ctx, rel: str):
+    table = _LEGACY_LOG_TABLES.get(rel)
+    if table is not None:
+        return ctx.db_rows(table)
     text = ctx.read(rel) or ""
     rows = []
     for line in text.splitlines():

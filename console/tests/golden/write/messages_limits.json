@@ -67,15 +67,21 @@
       "kubectl": []
     },
     "files": {
-      "console-audit.jsonl": [
-        {
-          "ts": "<TS>",
-          "user": "operator",
-          "action": "message",
-          "session": "demo",
-          "ok": true
-        }
-      ],
+      "console.db": {
+        "launches": [],
+        "console_audit": [
+          {
+            "ts": "<TS>",
+            "user": "operator",
+            "action": "message",
+            "session": "demo",
+            "ok": true
+          }
+        ],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": []
+      },
       "sessions/demo/meta.json": {
         "session": "demo",
         "task": "tidy the build",
@@ -143,7 +149,7 @@
       ]
     },
     "tree": [
-      "console-audit.jsonl",
+      "console.db",
       "sessions/",
       "sessions/demo/",
       "sessions/demo/human/",

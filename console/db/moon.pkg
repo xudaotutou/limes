@@ -1,0 +1,15 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/x/fs",
+}
+
+import {
+  "moonbitlang/core/env",
+} for "wbtest"
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "native.c" ],
+)

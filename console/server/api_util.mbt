@@ -39,15 +39,13 @@ fn started_sort_seconds(started : String) -> UInt64 {
 
 ///|
 /// Every session's newest launch record. Unreadable is "no records", the fail-closed answer.
-async fn launch_records(
-  state : ServerState,
-) -> Map[String, @launcher.LaunchRecord] {
+fn launch_records(state : ServerState) -> Map[String, @launcher.LaunchRecord] {
   match @launcher.read_launches(state.config.home) {
     Ok(records) => records
     Err(error) => {
       eprintln(
         "limes-console: warning: could not read the launch record (" +
-        @core.join_path(state.config.home, @launcher.launches_file) +
+        @db.control_db_path(state.config.home) +
         "); treating every session as unowned: " +
         error,
       )

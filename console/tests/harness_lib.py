@@ -30,6 +30,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,33 @@ OLD_MTIME = 1700000000  # 2023-11-14, far older than any retention threshold use
 FIXED_TS = 1700000100
 
 FAKE_PROVIDER_KEY = "sk-contract-test-do-not-leak-4f2b"
+
+# --- structured store (console.db) --------------------------------------------------------
+# Phase 1 moved launches, console audit rows and file-fact metadata out of
+# append-only JSONL files into <home>/console.db (SQLite WAL).  Launch and
+# audit seeding still writes the legacy files before startup, so the cases
+# exercise the one-time legacy import; assertions read the DB through the
+# helpers below.  In the transcript the DB is represented logically as
+# files["console.db"] (and the tree entry) only when it holds rows, mirroring
+# the old append-only files that did not exist until something was written;
+# the physical SQLite file and its transient WAL/SHM sidecars are not compared.
+CONTROL_DB_FILE = "console.db"
+CONTROL_DB_TABLES = ("launches", "console_audit", "file_sessions", "sources", "artifacts")
+CONTROL_DB_SIDECAR_BASENAMES = frozenset(
+    {CONTROL_DB_FILE + suffix for suffix in ("-wal", "-shm", "-journal")}
+)
+# Legacy JSON files renamed by the one-time importer are inert migration
+# residue: the DB rows are the contract; if a legacy file were left un-renamed
+# it would still show up in the transcript and fail the golden.
+LEGACY_IMPORTED_BASENAMES = frozenset(
+    {
+        "launches.jsonl.imported",
+        "console-audit.jsonl.imported",
+        "sources.json.imported",
+        "artifacts.json.imported",
+    }
+)
+LEGACY_LAUNCHES_FILE = "launches.jsonl"
 
 # --- fixture texts (mirroring crates/console/tests/common/mod.rs) ------------------------
 
@@ -127,6 +155,194 @@ def now_seconds() -> int:
 
 def compact_json(value) -> str:
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+# --- console.db readers -------------------------------------------------------------------
+
+def _checked_control_table(table: str) -> str:
+    if table not in CONTROL_DB_TABLES:
+        raise ValueError(
+            f"unknown console.db table {table!r}; expected one of {', '.join(CONTROL_DB_TABLES)}"
+        )
+    return table
+
+
+def _open_control_db(path: Path) -> sqlite3.Connection:
+    """Open an existing console.db for reading without creating it.
+
+    A read-only URI cannot create the WAL/SHM sidecars; while the console holds
+    the DB open they exist and the read-only connection sees committed WAL
+    rows.  If the read-only open fails (for example a missing -shm), fall back
+    to a normal connection to the same existing file; callers check
+    `path.is_file()` first, so this never creates a DB on a negative check.
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=5.0)
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+    except sqlite3.Error:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        conn = sqlite3.connect(str(path), timeout=5.0)
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+
+def _control_db_rows(conn: sqlite3.Connection, table: str):
+    """Read one logical table, in the order the old JSONL/file readers used."""
+    if table == "launches":
+        # record_json is the exact launch-record JSON line.
+        rows = conn.execute("SELECT record_json FROM launches ORDER BY seq ASC").fetchall()
+        out = []
+        for (record_json,) in rows:
+            try:
+                out.append(json.loads(record_json))
+            except Exception:
+                out.append({"_raw": record_json})
+        return out
+    if table == "console_audit":
+        rows = conn.execute(
+            "SELECT ts, user, action, session, ok FROM console_audit ORDER BY seq ASC"
+        ).fetchall()
+        return [
+            {"ts": ts, "user": user, "action": action, "session": session, "ok": bool(ok)}
+            for ts, user, action, session, ok in rows
+        ]
+    if table == "file_sessions":
+        rows = conn.execute("SELECT session, mode FROM file_sessions ORDER BY session ASC").fetchall()
+        return [{"session": session, "mode": mode} for session, mode in rows]
+    if table == "sources":
+        rows = conn.execute(
+            "SELECT id, session, kind, title, path, bytes, sha256, original_name, created_at "
+            "FROM sources ORDER BY rowid ASC"
+        ).fetchall()
+        columns = (
+            "id",
+            "session",
+            "kind",
+            "title",
+            "path",
+            "bytes",
+            "sha256",
+            "original_name",
+            "created_at",
+        )
+        return [dict(zip(columns, row)) for row in rows]
+    if table == "artifacts":
+        rows = conn.execute(
+            'SELECT id, session, title, path, bytes, sha256, "from", created_at '
+            "FROM artifacts ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+        columns = ("id", "session", "title", "path", "bytes", "sha256", "from", "created_at")
+        return [dict(zip(columns, row)) for row in rows]
+    raise ValueError(f"unknown console.db table {table!r}")
+
+
+def read_control_db_table(home, table: str):
+    """Rows of one console.db table; a missing DB file (or table) reads as []."""
+    _checked_control_table(table)
+    path = Path(home) / CONTROL_DB_FILE
+    if not path.is_file():
+        return []
+    conn = _open_control_db(path)
+    try:
+        try:
+            return _control_db_rows(conn, table)
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return []
+            raise
+    finally:
+        conn.close()
+
+
+def count_control_db_table(home, table: str) -> int:
+    """Row count for one console.db table; a missing DB file (or table) is 0."""
+    _checked_control_table(table)
+    path = Path(home) / CONTROL_DB_FILE
+    if not path.is_file():
+        return 0
+    conn = _open_control_db(path)
+    try:
+        try:
+            row = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+        except sqlite3.OperationalError as error:
+            if "no such table" in str(error).lower():
+                return 0
+            raise
+        return int(row[0]) if row is not None else 0
+    finally:
+        conn.close()
+
+
+def control_db_legacy_imported(home) -> bool:
+    """True when console.db exists and its one-time legacy importer has run."""
+    path = Path(home) / CONTROL_DB_FILE
+    if not path.is_file():
+        return False
+    conn = _open_control_db(path)
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'legacy_imported'").fetchone()
+        return row is not None and row[0] == "1"
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
+
+
+def insert_control_db_launch(home, record: dict) -> None:
+    """Insert one launch row directly, for fixture seeding after the one-time import.
+
+    A legacy ``launches.jsonl`` append after the importer has already run is
+    inert (the importer is guarded by ``meta['legacy_imported']``), so a
+    mid-scenario fixture that needs a new launch record writes the same row the
+    console's append would: ``record_json`` is the exact record JSON and
+    ``ts``/``session``/``request_id`` are the extracted index columns.
+    """
+    ts = record.get("ts")
+    session = record.get("session")
+    if not isinstance(ts, int) or isinstance(ts, bool) or not isinstance(session, str):
+        raise ValueError("launch record needs integer ts and string session")
+    request_id = record.get("request_id")
+    if not isinstance(request_id, str):
+        request_id = None
+    path = Path(home) / CONTROL_DB_FILE
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(
+            "INSERT INTO launches (ts, session, request_id, record_json) VALUES (?, ?, ?, ?)",
+            (ts, session, request_id, compact_json(record)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def snapshot_control_db(home) -> dict:
+    """All logical console.db tables ({} when the DB file does not exist)."""
+    path = Path(home) / CONTROL_DB_FILE
+    if not path.is_file():
+        return {}
+    conn = _open_control_db(path)
+    try:
+        out = {}
+        for table in CONTROL_DB_TABLES:
+            try:
+                out[table] = _control_db_rows(conn, table)
+            except sqlite3.OperationalError as error:
+                if "no such table" in str(error).lower():
+                    out[table] = []
+                else:
+                    raise
+        return out
+    finally:
+        conn.close()
 
 
 # --- DNS names (mirroring launcher.rs pod_name / session_label_value) ---------------------
@@ -1009,7 +1225,11 @@ ADDR_RE = re.compile(r"\b(127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\]):\d{1,5}\b")
 # and passes it in the agent/gateway argv. Its presence is the launcher evidence; its
 # value is not.
 MCP_SESSION_TOKEN_RE = re.compile(r"(LIMES_MCP_SESSION_TOKEN=)[0-9a-f]{64}")
-TIMESTAMP_KEYS = {"ts", "stopped_at"}
+# K8s Pod manifests carry the same per-launch token as a name/value env entry
+# rather than `NAME=value` argv, so the regex above cannot see it.
+MCP_SESSION_TOKEN_ENV_NAME = "LIMES_MCP_SESSION_TOKEN"
+MCP_SESSION_TOKEN_HEX_RE = re.compile(r"[0-9a-f]{64}")
+TIMESTAMP_KEYS = {"ts", "stopped_at", "created_at"}
 VOLATILE_KEYS = {"cutoff": "<CUTOFF>", "age_days": "<AGE_DAYS>"}
 
 
@@ -1066,7 +1286,15 @@ def normalize_value(value, home: Path):
                 # deliberately excluded from the parity comparison.
                 continue
             else:
-                out[key] = normalize_value(item, home)
+                normalized = normalize_value(item, home)
+                if (
+                    key == "value"
+                    and value.get("name") == MCP_SESSION_TOKEN_ENV_NAME
+                    and isinstance(normalized, str)
+                    and MCP_SESSION_TOKEN_HEX_RE.fullmatch(normalized)
+                ):
+                    normalized = "<TOKEN>"
+                out[key] = normalized
         return out
     return value
 
@@ -1088,7 +1316,14 @@ def normalize_files(raw_files: dict, home: Path) -> dict:
     out = {}
     for rel, content in raw_files.items():
         nrel = normalize_string(rel, home)
-        if rel.endswith(".jsonl"):
+        if rel == CONTROL_DB_FILE:
+            # The transcript holds the logical tables as a JSON document, not
+            # the SQLite bytes; normalise its timestamps like the old JSONL.
+            try:
+                out[nrel] = normalize_value(json.loads(content), home)
+            except Exception:
+                out[nrel] = normalize_string(content, home)
+        elif rel.endswith(".jsonl"):
             parsed = _parse_jsonl(content)
             out[nrel] = normalize_value(parsed, home) if parsed is not None else normalize_string(content, home)
         elif rel.endswith(".json"):
@@ -1296,6 +1531,15 @@ class Side:
         except FileNotFoundError:
             return None
 
+    # -- structured store helpers ----------------------------------------------------------
+    def db_rows(self, table: str):
+        """Rows of one console.db table (missing DB -> []); never creates the DB."""
+        return read_control_db_table(self.home, table)
+
+    def db_count(self, table: str) -> int:
+        """Row count for one console.db table (missing DB -> 0); never creates the DB."""
+        return count_control_db_table(self.home, table)
+
     def write_session(
         self,
         session_id: str,
@@ -1321,7 +1565,19 @@ class Side:
         self.write("audit/usage.jsonl", text)
 
     def append_launch(self, record: dict) -> None:
-        path = self.home / "launches.jsonl"
+        """Seed one launch record for a scenario.
+
+        Before the console has opened console.db, this writes the legacy
+        ``launches.jsonl``: the console's one-time importer consumes it at
+        startup, so seeding through the old file exercises migration on every
+        launch case.  If the console has already imported (the flag is set), a
+        legacy append would be inert, so a mid-scenario fixture inserts the
+        same row the console's append would write into the ``launches`` table.
+        """
+        if control_db_legacy_imported(self.home):
+            insert_control_db_launch(self.home, record)
+            return
+        path = self.home / LEGACY_LAUNCHES_FILE
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(existing + compact_json(record) + "\n", encoding="utf-8")
@@ -1824,6 +2080,11 @@ class Side:
     def _snapshot(self) -> None:
         tree: list[str] = []
         files: dict[str, str] = {}
+        # Read the structured store before walking: console.db is captured as
+        # its logical tables (only when it has rows) instead of SQLite bytes,
+        # and its transient WAL/SHM sidecars are not part of the transcript.
+        db_dump = snapshot_control_db(self.home)
+        db_has_rows = any(db_dump.get(table) for table in CONTROL_DB_TABLES)
         for dirpath, dirnames, filenames in os.walk(self.home, followlinks=False):
             dirnames.sort()
             filenames.sort()
@@ -1842,9 +2103,19 @@ class Side:
                 tree.append(child + "/")
             for filename in filenames:
                 rel = os.path.join(rel_dir, filename) if rel_dir else filename
-                if os.path.basename(rel) in IGNORED_FILE_BASENAMES:
+                basename = os.path.basename(rel)
+                if basename in IGNORED_FILE_BASENAMES:
                     # host.pid names a live process and therefore differs per side.
                     tree.append(rel)
+                    continue
+                if basename in CONTROL_DB_SIDECAR_BASENAMES or basename in LEGACY_IMPORTED_BASENAMES:
+                    # Transient SQLite state and inert renamed legacy files are
+                    # not part of the logical contract.
+                    continue
+                if rel == CONTROL_DB_FILE:
+                    if db_has_rows:
+                        tree.append(rel)
+                        files[rel] = compact_json(db_dump)
                     continue
                 path = os.path.join(dirpath, filename)
                 try:
