@@ -1089,21 +1089,22 @@ async test "create with sources materializes the seed, requires shell, and repla
     assert_true(notes_staged)
 
     // Unknown kind, unknown upload, malformed upload id, missing upload_id and a
-    // pending upload are all 400s; nothing starts.
-    let git = request_ok(
+    // pending upload are all 400s; nothing starts. (P1b supports "upload" and "git"; an
+    // unknown kind names both.)
+    let unsupported = request_ok(
       port,
       "POST",
       "/api/sessions",
       token,
       Some("application/json"),
       Some(
-        "{\"task\":\"read\",\"session\":\"files-git\",\"allow_shell\":true,\"sources\":[{\"kind\":\"git\",\"url\":\"https://example.com/x.git\"}]}",
+        "{\"task\":\"read\",\"session\":\"files-svn\",\"allow_shell\":true,\"sources\":[{\"kind\":\"svn\",\"url\":\"https://example.com/x\"}]}",
       ),
     )
-    assert_eq(git.status, 400, msg=git.body)
+    assert_eq(unsupported.status, 400, msg=unsupported.body)
     assert_eq(
-      files_error(git),
-      "sources kind \"git\" is not supported yet; P1 adds repositories",
+      files_error(unsupported),
+      "sources[0]: sources kind \"svn\" is not supported; use \"upload\" or \"git\"",
     )
     let unknown = request_ok(
       port,

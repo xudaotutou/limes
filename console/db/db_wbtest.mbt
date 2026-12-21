@@ -1,7 +1,7 @@
 ///|
-/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v2 and
-/// migrations, append-only triggers, launches, audit, file facts, human files, one-shot
-/// helpers and persistence across reopen.
+/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v3 and
+/// migrations, append-only triggers, launches, audit, file facts, human files, git
+/// sources, projects, one-shot helpers and persistence across reopen.
 
 ///|
 test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
@@ -18,7 +18,7 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
   assert_eq(raw_int_one(db.handle, "PRAGMA busy_timeout"), 5000L)
   assert_eq(raw_int_one(db.handle, "PRAGMA wal_autocheckpoint"), 1000L)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
   // WAL side files exist while the console holds the database open and inherit the
   // database's 0600 mode (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
@@ -46,7 +46,7 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   // Reopen: same schema version, rows persist, WAL still verified.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 3L)
   assert_eq(raw_text_one(db2.handle, "PRAGMA journal_mode"), "wal")
   let log = match db2.launch_log_json() {
     Ok(values) => values
@@ -65,11 +65,11 @@ test "db: an existing database file with broader permissions is tightened to 060
   let db = open_ok(home)
   defer db.close()
   assert_eq(file_mode(path), 0o600)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
 }
 
 ///|
-test "db: schema v2 has the contract tables, indexes, CHECKs and append-only triggers" {
+test "db: schema v3 has the contract tables, indexes, CHECKs and append-only triggers" {
   let home = make_home("schema")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -81,13 +81,17 @@ test "db: schema v2 has the contract tables, indexes, CHECKs and append-only tri
   for
     expected in [
       "artifacts", "console_audit", "file_sessions", "human_files", "launches", "meta",
-      "sources",
+      "projects", "sources",
     ] {
     check(contains_value(tables, expected), "missing table " + expected)
   }
   check(
     !contains_value(tables, "artifacts_v1_old"),
     "v1 artifacts table left behind",
+  )
+  check(
+    !contains_value(tables, "file_sessions_v2_old"),
+    "v2 file_sessions table left behind",
   )
   let indexes = raw_text(
     db.handle,
@@ -118,7 +122,7 @@ test "db: schema v2 has the contract tables, indexes, CHECKs and append-only tri
   assert_eq(columns[2], "session")
   assert_eq(columns[3], "request_id")
   assert_eq(columns[4], "record_json")
-  // sources and artifacts columns (artifacts quotes "from")
+  // artifacts columns (quotes "from") and the v2 CHECK
   let artifact_columns = raw_text(
     db.handle,
     "SELECT name FROM pragma_table_info('artifacts') ORDER BY cid",
@@ -128,7 +132,6 @@ test "db: schema v2 has the contract tables, indexes, CHECKs and append-only tri
   assert_eq(artifact_columns[1], "session")
   assert_eq(artifact_columns[6], "from")
   assert_eq(artifact_columns[7], "created_at")
-  // The artifacts CHECK is rebuilt to admit "declared".
   let artifacts_sql = raw_text_one(
     db.handle,
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'artifacts'",
@@ -149,6 +152,54 @@ test "db: schema v2 has the contract tables, indexes, CHECKs and append-only tri
   assert_eq(human_columns[3], "bytes")
   assert_eq(human_columns[4], "sha256")
   assert_eq(human_columns[5], "created_at")
+  // sources columns: the v1 nine plus v3's nullable git columns, appended in this order.
+  let source_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('sources') ORDER BY cid",
+  )
+  assert_eq(source_columns.length(), 12)
+  assert_eq(source_columns[0], "id")
+  assert_eq(source_columns[1], "session")
+  assert_eq(source_columns[2], "kind")
+  assert_eq(source_columns[3], "title")
+  assert_eq(source_columns[4], "path")
+  assert_eq(source_columns[5], "bytes")
+  assert_eq(source_columns[6], "sha256")
+  assert_eq(source_columns[7], "original_name")
+  assert_eq(source_columns[8], "created_at")
+  assert_eq(source_columns[9], "url")
+  assert_eq(source_columns[10], "ref")
+  assert_eq(source_columns[11], "commit")
+  // file_sessions CHECK admits the P1b repo mode.
+  let file_sessions_sql = raw_text_one(
+    db.handle,
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'file_sessions'",
+  )
+  check(
+    file_sessions_sql.contains("'repo'"),
+    "file_sessions CHECK should allow repo: " + file_sessions_sql,
+  )
+  let bad_mode = raw_exec_error(
+    db.handle,
+    "INSERT INTO file_sessions(session, mode) VALUES ('bad', 'bogus')",
+  )
+  check(
+    bad_mode.contains("CHECK"),
+    "file_sessions should reject bad mode: " + bad_mode,
+  )
+  // projects columns, in contract order
+  let project_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('projects') ORDER BY cid",
+  )
+  assert_eq(project_columns.length(), 7)
+  assert_eq(project_columns[0], "id")
+  assert_eq(project_columns[1], "name")
+  assert_eq(project_columns[2], "repo_url")
+  assert_eq(project_columns[3], "ref")
+  assert_eq(project_columns[4], "instructions")
+  assert_eq(project_columns[5], "created_at")
+  assert_eq(project_columns[6], "updated_at")
 }
 
 ///|
@@ -157,7 +208,7 @@ test "db: a newer schema version is refused and left untouched" {
   defer remove_tree(home)
   let path = control_db_path(home)
   let raw = raw_open_path(path)
-  raw_exec_ok(raw, "PRAGMA user_version = 3")
+  raw_exec_ok(raw, "PRAGMA user_version = 4")
   raw_close(raw)
   let error = open_err(home)
   check(
@@ -165,16 +216,16 @@ test "db: a newer schema version is refused and left untouched" {
     "error should mention the newer version: " + error,
   )
   check(
-    error.contains("(v2)"),
+    error.contains("(v3)"),
     "error should name the supported version: " + error,
   )
   let raw2 = raw_open_path(path)
-  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 3L)
+  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 4L)
   raw_close(raw2)
 }
 
 ///|
-test "db: a version-0 database with tables already present is brought to v2" {
+test "db: a version-0 database with tables already present is brought to v3" {
   let home = make_home("migration-zero")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -184,16 +235,21 @@ test "db: a version-0 database with tables already present is brought to v2" {
   raw_close(raw)
   let db = open_ok(home)
   defer db.close()
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
-  // v1 ran (idempotently) and then v2 migrated the artifacts table / added human_files.
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
+  // v1 ran (idempotently), then v2 (artifacts/human_files) and v3 (git columns/repo
+  // mode/projects) migrated the existing tables.
   let tables = raw_text(
     db.handle,
     "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
   )
-  check(
-    contains_value(tables, "human_files"),
-    "v2 human_files table should exist",
+  for expected in ["human_files", "projects"] {
+    check(contains_value(tables, expected), expected + " should exist")
+  }
+  let source_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('sources') ORDER BY cid",
   )
+  assert_eq(source_columns.length(), 12)
   let log = match db.launch_log_json() {
     Ok(values) => values
     Err(error) => fail(error)
@@ -865,8 +921,8 @@ test "db: open fails clearly for a home that is a file, a directory db and a cor
 }
 
 ///|
-test "db: a v1 database migrates to v2 preserving rows and admitting declared and human files" {
-  let home = make_home("migration-v1-v2")
+test "db: a v1 database migrates to v3 preserving rows and admitting declared, human files, git and projects" {
+  let home = make_home("migration-v1-v3")
   defer remove_tree(home)
   let path = control_db_path(home)
   let src_a = "src_" + "a".repeat(24)
@@ -920,9 +976,9 @@ test "db: a v1 database migrates to v2 preserving rows and admitting declared an
   )
   raw_close(raw)
 
-  // The first open runs only the v1→v2 step, in place.
+  // The first open runs the v1→v2 and v2→v3 steps in place.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
   // Every v1 row survived.
   let log = match db.launch_log_json() {
     Ok(values) => values
@@ -948,6 +1004,10 @@ test "db: a v1 database migrates to v2 preserving rows and admitting declared an
   }
   assert_eq(sources.length(), 1)
   assert_eq(sources[0].id, src_a)
+  // The v3 git columns are NULL on rows that existed before the migration.
+  expect_none(sources[0].url, "legacy source url")
+  expect_none(sources[0].ref, "legacy source ref")
+  expect_none(sources[0].commit, "legacy source commit")
   let artifacts = match db.list_artifacts("s1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -971,8 +1031,16 @@ test "db: a v1 database migrates to v2 preserving rows and admitting declared an
     "human_files should exist after migration",
   )
   check(
+    contains_value(tables, "projects"),
+    "projects should exist after migration",
+  )
+  check(
     !contains_value(tables, "artifacts_v1_old"),
     "artifacts_v1_old should be dropped",
+  )
+  check(
+    !contains_value(tables, "file_sessions_v2_old"),
+    "file_sessions_v2_old should be dropped",
   )
   let indexes = raw_text(
     db.handle,
@@ -1035,10 +1103,10 @@ test "db: a v1 database migrates to v2 preserving rows and admitting declared an
   assert_eq(humans.length(), 1)
   assert_eq(humans[0].id, human.id)
   db.close()
-  // Reopen: still v2, rows persist, and no second migration/rebuild happens.
+  // Reopen: still v3, rows persist, and no second migration/rebuild happens.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 3L)
   let artifacts2 = match db2.list_artifacts("s1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -1232,4 +1300,757 @@ test "db: declared artifacts save, list and get like outputs and pinned" {
   }
   assert_eq(after.length(), 1)
   assert_eq(after[0].id, b.id)
+}
+
+///|
+test "db: a v2 database migrates to v3 preserving rows and admitting repo mode, git sources and projects" {
+  let home = make_home("migration-v2-v3")
+  defer remove_tree(home)
+  let path = control_db_path(home)
+  let src_a = "src_" + "a".repeat(24)
+  let art_a = "art_" + "a".repeat(24)
+  let art_b = "art_" + "b".repeat(24)
+  let art_d = "art_" + "d".repeat(24)
+  let hf_a = "hf_" + "a".repeat(24)
+  let launch_line = launch_json(10L, "s1", Some("req-1"))
+  // Build a real Phase 2 (schema v2) database: v1 + v2 scripts, user_version=2, rows in
+  // the v2 tables (sources without git columns, file_sessions limited to files/empty).
+  let raw = raw_open_path(path)
+  raw_exec_ok(raw, schema_v1_sql)
+  raw_exec_ok(raw, schema_v2_sql)
+  raw_exec_ok(raw, "PRAGMA user_version = 2")
+  raw_exec_ok(
+    raw,
+    "INSERT INTO launches(ts, session, request_id, record_json) VALUES (10, 's1', 'req-1', '" +
+    launch_line +
+    "')",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO console_audit(ts, user, action, session, ok) VALUES (11, 'alice', 'launch', 's1', 1)",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO file_sessions(session, mode) VALUES ('s1', 'files')",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO file_sessions(session, mode) VALUES ('s2', 'empty')",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO sources(id, session, kind, title, path, bytes, sha256, original_name, created_at) VALUES ('" +
+    src_a +
+    "', 's1', 'upload', 'a.txt', 'sources/a.txt', 3, 'h', 'a.txt', 100)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('" +
+    art_b +
+    "', 's1', 'B', 'outputs/b.txt', 5, 'h', 'pinned', 10)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('" +
+    art_a +
+    "', 's1', 'A', 'outputs/a.txt', 4, 'h', 'outputs', 20)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('" +
+    art_d +
+    "', 's1', 'D', 'analysis/data.csv', 6, 'h', 'declared', 30)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO human_files(id, session, name, bytes, sha256, created_at) VALUES ('" +
+    hf_a +
+    "', 's1', 'note.txt', 5, 'h', 100)",
+  )
+  // Pre-migration shape: v2 file_sessions CHECK rejects "repo", sources has 9 columns and
+  // projects does not exist yet.
+  let v2_repo = raw_exec_error(
+    raw, "INSERT INTO file_sessions(session, mode) VALUES ('r1', 'repo')",
+  )
+  check(v2_repo.contains("CHECK"), "v2 should reject repo mode: " + v2_repo)
+  let source_columns_before = raw_text(
+    raw, "SELECT name FROM pragma_table_info('sources') ORDER BY cid",
+  )
+  assert_eq(source_columns_before.length(), 9)
+  let tables_before = raw_text(
+    raw, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+  )
+  check(
+    !contains_value(tables_before, "projects"),
+    "v2 should not have projects yet",
+  )
+  raw_close(raw)
+
+  // First open runs only the v2→v3 step.
+  let db = open_ok(home)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
+  // Every v2 row survived the migration.
+  let log = match db.launch_log_json() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(log.length(), 1)
+  assert_eq(log[0], launch_line)
+  let audits = match db.list_audit() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(audits.length(), 1)
+  assert_eq(audits[0].user, "alice")
+  let s1_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(s1_mode, "s1 mode"), "files")
+  let s2_mode = match db.file_facts_mode("s2") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(s2_mode, "s2 mode"), "empty")
+  let sources = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(sources.length(), 1)
+  assert_eq(sources[0].id, src_a)
+  expect_none(sources[0].url, "migrated source url")
+  expect_none(sources[0].ref, "migrated source ref")
+  expect_none(sources[0].commit, "migrated source commit")
+  let artifacts = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(artifacts.length(), 3)
+  assert_eq(artifacts[0].id, art_b)
+  assert_eq(artifacts[0].from, "pinned")
+  assert_eq(artifacts[1].id, art_a)
+  assert_eq(artifacts[1].from, "outputs")
+  assert_eq(artifacts[2].id, art_d)
+  assert_eq(artifacts[2].from, "declared")
+  let humans = match db.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(humans.length(), 1)
+  assert_eq(humans[0].id, hf_a)
+  assert_eq(humans[0].name, "note.txt")
+  // Schema v3 pieces: projects table, 12 source columns, rebuilt file_sessions CHECK, no
+  // old tables left behind.
+  let tables = raw_text(
+    db.handle,
+    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+  )
+  check(
+    contains_value(tables, "projects"),
+    "projects should exist after migration",
+  )
+  check(
+    !contains_value(tables, "file_sessions_v2_old"),
+    "file_sessions_v2_old should be dropped",
+  )
+  check(
+    !contains_value(tables, "artifacts_v1_old"),
+    "artifacts_v1_old should be dropped",
+  )
+  let source_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('sources') ORDER BY cid",
+  )
+  assert_eq(source_columns.length(), 12)
+  assert_eq(source_columns[9], "url")
+  assert_eq(source_columns[10], "ref")
+  assert_eq(source_columns[11], "commit")
+  let file_sessions_sql = raw_text_one(
+    db.handle,
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'file_sessions'",
+  )
+  check(
+    file_sessions_sql.contains("'repo'"),
+    "rebuilt file_sessions should allow repo: " + file_sessions_sql,
+  )
+  let bad_mode = raw_exec_error(
+    db.handle,
+    "INSERT INTO file_sessions(session, mode) VALUES ('bad', 'git')",
+  )
+  check(
+    bad_mode.contains("CHECK"),
+    "rebuilt file_sessions should still reject bad modes: " + bad_mode,
+  )
+  // A repo mode + git source row is accepted after the migration.
+  let git = git_source_row(
+    "r1",
+    "1",
+    "https://example.com/repo.git",
+    Some("main"),
+    commit_sha("a"),
+    300L,
+  )
+  match db.save_sources("r1", "repo", [git]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let r1_mode = match db.file_facts_mode("r1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(r1_mode, "r1 mode"), "repo")
+  let git_rows = match db.list_sources("r1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(git_rows.length(), 1)
+  assert_eq(git_rows[0].kind, "git")
+  assert_eq(git_rows[0].path, "")
+  assert_eq(git_rows[0].bytes, 0L)
+  assert_eq(git_rows[0].sha256, "")
+  assert_eq(git_rows[0].original_name, "https://example.com/repo.git")
+  assert_eq(git_rows[0].url, Some("https://example.com/repo.git"))
+  assert_eq(git_rows[0].ref, Some("main"))
+  assert_eq(git_rows[0].commit, Some(commit_sha("a")))
+  // The projects table is usable after the migration.
+  let project = project_row(
+    "a",
+    "Alpha",
+    "https://example.com/alpha.git",
+    Some("main"),
+    "do the thing",
+    300L,
+    300L,
+  )
+  match db.insert_project(project) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let fetched = match db.get_project(project.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(fetched, "project").name, "Alpha")
+  db.close()
+  // Reopen: still v3, the new repo source and project persist.
+  let db2 = open_ok(home)
+  defer db2.close()
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 3L)
+  let git_rows2 = match db2.list_sources("r1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(git_rows2.length(), 1)
+  assert_eq(git_rows2[0].commit, Some(commit_sha("a")))
+  let projects2 = match db2.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(projects2.length(), 1)
+  assert_eq(projects2[0].id, project.id)
+}
+
+///|
+test "db: save_sources enforces the files/empty/repo source matrix" {
+  let home = make_home("source-matrix")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  defer db.close()
+  let upload = source_row("s1", "a", "a.txt", 100L)
+  let upload2 = source_row("s1", "b", "b.txt", 101L)
+  let git = git_source_row(
+    "s1",
+    "c",
+    "https://example.com/repo.git",
+    Some("main"),
+    commit_sha("a"),
+    200L,
+  )
+  let git2 = git_source_row(
+    "s1",
+    "d",
+    "file:///tmp/repo",
+    None,
+    commit_sha("b"),
+    201L,
+  )
+  // files: uploads only, git columns NULL, paths under sources/.
+  match db.save_sources("s1", "files", [upload, upload2]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let files_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(files_mode, "files mode"), "files")
+  let uploads = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(uploads.length(), 2)
+  assert_eq(uploads[0].kind, "upload")
+  assert_eq(uploads[0].path, "sources/a.txt")
+  expect_none(uploads[0].url, "upload url")
+  expect_none(uploads[0].ref, "upload ref")
+  expect_none(uploads[0].commit, "upload commit")
+  assert_eq(uploads[1].id, upload2.id)
+  // Invalid modes.
+  expect_save_error(db, "s1", "bogus", [], "mode must be")
+  expect_save_error(db, "s1", "git", [], "mode must be")
+  // files: a git row, git columns on an upload, or a bad path are all rejected.
+  expect_save_error(db, "s1", "files", [git], "git repository")
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, url: Some("https://example.com/x"), }],
+    "must not carry url/ref/commit",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, ref: Some("main"), }],
+    "must not carry url/ref/commit",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, commit: Some(commit_sha("a")), }],
+    "must not carry url/ref/commit",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, path: "a.txt", }],
+    "under \"sources/\"",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, path: "sources/../a.txt", }],
+    "under \"sources/\"",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "files",
+    [{ ..upload, session: "s2", }],
+    "belongs to session",
+  )
+  // empty: no rows at all.
+  expect_save_error(db, "s1", "empty", [upload], "takes no source rows")
+  // repo: exactly one consistent git row, no uploads.
+  expect_save_error(db, "s1", "repo", [], "requires exactly one git source row")
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [git, git2],
+    "requires exactly one git source row",
+  )
+  expect_save_error(db, "s1", "repo", [upload], "has kind \"upload\"")
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [git, upload],
+    "requires exactly one git source row",
+  )
+  expect_save_error(db, "s1", "repo", [{ ..git, url: None, }], "non-empty url")
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, url: Some(""), }],
+    "non-empty url",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, original_name: "other", }],
+    "original_name must equal its url",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, path: "sources/x", }],
+    "must have path \"\"",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, bytes: 1L, }],
+    "must have bytes 0",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, sha256: "x", }],
+    "must have sha256 \"\"",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, ref: Some(""), }],
+    "ref must be null or non-empty",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, commit: None, }],
+    "commit must be 40 lowercase hex",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, commit: Some("a".repeat(39)), }],
+    "commit must be 40 lowercase hex",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, commit: Some("A".repeat(40)), }],
+    "commit must be 40 lowercase hex",
+  )
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, commit: Some("g".repeat(40)), }],
+    "commit must be 40 lowercase hex",
+  )
+  // None of the rejected saves changed the stored files-mode rows.
+  let still_files = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(still_files.length(), 2)
+  assert_eq(still_files[0].id, upload.id)
+  let still_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(still_mode, "mode after rejects"), "files")
+  // Valid repo rows: one git source, ref optional, and no uploads mixed in.
+  match db.save_sources("s1", "repo", [git]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let repo_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(repo_mode, "repo mode"), "repo")
+  let repo_rows = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(repo_rows.length(), 1)
+  assert_eq(repo_rows[0].id, git.id)
+  assert_eq(repo_rows[0].kind, "git")
+  assert_eq(repo_rows[0].title, "repo")
+  assert_eq(repo_rows[0].path, "")
+  assert_eq(repo_rows[0].bytes, 0L)
+  assert_eq(repo_rows[0].sha256, "")
+  assert_eq(repo_rows[0].original_name, "https://example.com/repo.git")
+  assert_eq(repo_rows[0].created_at, 200L)
+  assert_eq(repo_rows[0].url, Some("https://example.com/repo.git"))
+  assert_eq(repo_rows[0].ref, Some("main"))
+  assert_eq(repo_rows[0].commit, Some(commit_sha("a")))
+  // A rejected repo save leaves the valid repo row intact.
+  expect_save_error(
+    db,
+    "s1",
+    "repo",
+    [{ ..git, commit: Some("short"), }],
+    "commit must be 40 lowercase hex",
+  )
+  let after_reject = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after_reject.length(), 1)
+  assert_eq(after_reject[0].id, git.id)
+  // A repo row with no ref stores NULL and reads back None.
+  match db.save_sources("s1", "repo", [git2]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let no_ref = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(no_ref.length(), 1)
+  assert_eq(no_ref[0].id, git2.id)
+  assert_eq(no_ref[0].url, Some("file:///tmp/repo"))
+  expect_none(no_ref[0].ref, "git ref None")
+  assert_eq(no_ref[0].commit, Some(commit_sha("b")))
+  // empty: replaces the repo row and mode with an empty file session.
+  match db.save_sources("s1", "empty", []) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let empty_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(empty_mode, "empty mode"), "empty")
+  let empty_rows = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(empty_rows.length(), 0)
+  // delete_sources clears a repo mode/source too.
+  match db.save_sources("s1", "repo", [git]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  match db.delete_sources("s1") {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let deleted_mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(deleted_mode, "mode after delete_sources")
+  let deleted_rows = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(deleted_rows.length(), 0)
+}
+
+///|
+test "db: projects insert, list by created_at DESC then id, update and delete" {
+  let home = make_home("projects")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  let p1 = project_row(
+    "a",
+    "Alpha",
+    "https://example.com/alpha.git",
+    Some("main"),
+    "instructions A",
+    100L,
+    100L,
+  )
+  let p2 = project_row(
+    "b",
+    "Beta",
+    "https://example.com/beta.git",
+    None,
+    "",
+    200L,
+    200L,
+  )
+  let p3 = project_row(
+    "c",
+    "Gamma",
+    "file:///tmp/gamma.git",
+    Some("refs/heads/dev"),
+    "instructions C",
+    100L,
+    100L,
+  )
+  let empty = match db.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(empty.length(), 0)
+  for row in [p1, p2, p3] {
+    match db.insert_project(row) {
+      Ok(_) => ()
+      Err(error) => fail(error)
+    }
+  }
+  // created_at DESC, then id ASC: p2 (200), then p1/p3 (100, "a" before "c").
+  let listed = match db.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(listed.length(), 3)
+  assert_eq(listed[0].id, p2.id)
+  assert_eq(listed[0].name, "Beta")
+  assert_eq(listed[0].ref, None)
+  assert_eq(listed[0].instructions, "")
+  assert_eq(listed[1].id, p1.id)
+  assert_eq(listed[1].name, "Alpha")
+  assert_eq(listed[1].repo_url, "https://example.com/alpha.git")
+  assert_eq(listed[1].ref, Some("main"))
+  assert_eq(listed[1].instructions, "instructions A")
+  assert_eq(listed[1].created_at, 100L)
+  assert_eq(listed[1].updated_at, 100L)
+  assert_eq(listed[2].id, p3.id)
+  assert_eq(listed[2].ref, Some("refs/heads/dev"))
+  // get_project by id, missing -> None.
+  let fetched = match db.get_project(p1.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  match fetched {
+    Some(row) => {
+      assert_eq(row.id, p1.id)
+      assert_eq(row.name, "Alpha")
+      assert_eq(row.ref, Some("main"))
+    }
+    None => fail("get_project should find the row")
+  }
+  let missing_get = match db.get_project("prj_" + "f".repeat(24)) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(missing_get, "unknown project")
+  // Duplicate id is rejected.
+  match
+    db.insert_project(
+      project_row(
+        "a",
+        "Duplicate",
+        "https://example.com/dup.git",
+        None,
+        "",
+        1L,
+        1L,
+      ),
+    ) {
+    Ok(_) => fail("duplicate project id should be rejected")
+    Err(error) => {
+      check(
+        error.has_prefix("could not insert the project: "),
+        "duplicate project prefix: " + error,
+      )
+      check(error.contains("UNIQUE"), "duplicate project detail: " + error)
+    }
+  }
+  let after_dup = match db.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after_dup.length(), 3)
+  // update_project replaces mutable fields, preserves created_at from the stored row, and
+  // returns the updated row.
+  let update_input : ProjectRow = {
+    id: p1.id,
+    name: "Alpha 2",
+    repo_url: "https://example.com/alpha2.git",
+    ref: None,
+    instructions: "new instructions",
+    created_at: 999L, // must be ignored: the original created_at is preserved
+    updated_at: 300L,
+  }
+  let updated = match db.update_project(update_input) {
+    Ok(row) => row
+    Err(error) => fail(error)
+  }
+  assert_eq(updated.id, p1.id)
+  assert_eq(updated.name, "Alpha 2")
+  assert_eq(updated.repo_url, "https://example.com/alpha2.git")
+  assert_eq(updated.ref, None)
+  assert_eq(updated.instructions, "new instructions")
+  assert_eq(updated.created_at, 100L)
+  assert_eq(updated.updated_at, 300L)
+  let refetched = match db.get_project(p1.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  match refetched {
+    Some(row) => {
+      assert_eq(row.name, "Alpha 2")
+      assert_eq(row.created_at, 100L)
+      assert_eq(row.updated_at, 300L)
+    }
+    None => fail("updated project should still exist")
+  }
+  // Ordering is by created_at (not updated_at): p1 stays between p2 and p3.
+  let after_update = match db.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after_update.length(), 3)
+  assert_eq(after_update[0].id, p2.id)
+  assert_eq(after_update[1].id, p1.id)
+  assert_eq(after_update[2].id, p3.id)
+  // Updating a missing project is an error and never inserts.
+  let ghost = project_row(
+    "f",
+    "Ghost",
+    "https://example.com/ghost.git",
+    None,
+    "",
+    1L,
+    1L,
+  )
+  match db.update_project(ghost) {
+    Ok(_) => fail("updating a missing project should fail")
+    Err(error) => {
+      check(
+        error.has_prefix("could not update the project: "),
+        "missing update prefix: " + error,
+      )
+      check(error.contains("does not exist"), "missing update detail: " + error)
+    }
+  }
+  let ghost_get = match db.get_project(ghost.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(ghost_get, "ghost project after failed update")
+  // delete_project reports whether a row was removed.
+  match db.delete_project(p2.id) {
+    Ok(true) => ()
+    Ok(false) => fail("deleting an existing project should return true")
+    Err(error) => fail(error)
+  }
+  let p2_get = match db.get_project(p2.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(p2_get, "deleted project")
+  match db.delete_project(p2.id) {
+    Ok(false) => ()
+    Ok(true) => fail("deleting the same project twice should return false")
+    Err(error) => fail(error)
+  }
+  match db.delete_project("prj_" + "e".repeat(24)) {
+    Ok(false) => ()
+    Ok(true) => fail("deleting a missing project should return false")
+    Err(error) => fail(error)
+  }
+  let after_delete = match db.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after_delete.length(), 2)
+  assert_eq(after_delete[0].id, p1.id)
+  assert_eq(after_delete[1].id, p3.id)
+  db.close()
+  // Persistence across reopen: projects and their updates/deletes survive; user_version 3.
+  let db2 = open_ok(home)
+  defer db2.close()
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 3L)
+  let persisted = match db2.list_projects() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(persisted.length(), 2)
+  assert_eq(persisted[0].id, p1.id)
+  assert_eq(persisted[0].name, "Alpha 2")
+  assert_eq(persisted[0].updated_at, 300L)
+  assert_eq(persisted[1].id, p3.id)
+  let p2_after = match db2.get_project(p2.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(p2_after, "deleted project after reopen")
 }

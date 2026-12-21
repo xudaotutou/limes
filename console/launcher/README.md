@@ -3,9 +3,9 @@
 The console's launcher package in MoonBit: the socket launcher over the Docker-compatible
 Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local container runtimes
 (podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, launch records in
-`<home>/console.db`, the per-session owner file, the human channel (messages and P1a human
-files), the session file store (including the model-declared artifact manifest), runtime
-probes, and failure diagnostics.
+`<home>/console.db`, the per-session owner file, the human channel (messages, P1a human files
+and P1b `project.md`), the session file store (including the model-declared artifact manifest),
+P1b Git repository sources/Projects/push, runtime probes, and failure diagnostics.
 The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
 the behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
@@ -37,6 +37,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`, `from` ∈ `outputs`/`pinned`/`declared`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
 | `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0644` blob in `0755` human dirs so the agent can read it, pre-existing human-dir mode preserved, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
+| `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → sibling `git.token` of the provider key → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
@@ -212,6 +213,63 @@ gets a new id and removes the old snapshot, and paths no longer output/declared 
 artifact as history; pinned artifacts are always kept. Snapshot bytes remain under
 `files/<session>/artifacts/<artifact-id>/<workspace-relative path>`; there is no MCP
 `record_artifact` tool or new binary (the toolhost has no workspace mount).
+
+### Git sources, Projects and push (P1b)
+
+```moonbit
+pub async fn materialize_repo_source(home, session, url, ref?, limits : FileLimits) -> Result[GitSource, String]
+pub async fn materialize_project_source(home, session, project_id, limits : FileLimits) -> Result[(GitSource, @db.ProjectRow), String]
+pub async fn rollback_repo_source(home, session) -> Result[Unit, String]
+pub async fn push_session_branch(home, session, branch?) -> Result[PushResult, String]
+pub fn validate_git_url(url) -> Result[String, String]
+pub fn validate_git_ref(ref) -> Result[String?, String]
+pub fn is_git_clone_failure / is_git_input_error / is_git_no_source / is_git_no_changes /
+       is_git_push_running / is_git_workdir_gone / is_git_push_failure(String) -> Bool
+pub let git_token_var / git_token_file_var / git_username_var / git_username_default /
+        git_timeout_ms / git_not_available_message
+```
+
+**Token and child env.** `resolve_git_token` (private) reads `LIMES_GIT_TOKEN` (non-empty,
+trimmed), then `LIMES_GIT_TOKEN_FILE` (explicit; missing/unreadable/empty → error), then the
+sibling `git.token` of `LIMES_PROVIDER_KEY_FILE` (absent → anonymous; unreadable → error),
+else anonymous. `LIMES_GIT_USERNAME` defaults to `x-access-token`. `run_git` calls `git` with
+a filtered environment (plus the token/username, `GIT_TERMINAL_PROMPT=0`,
+`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a static credential helper reading
+`LIMES_GIT_TOKEN` from the child env); `filtered_env` excludes `LIMES_GIT_TOKEN` and
+`LIMES_GIT_TOKEN_FILE` from every session child env, and all error/stderr details are redacted
+(`<redacted>`). The token is never in argv, logs, `console.db`, source rows, launch records,
+the gateway or the agent env. `git` is a console-image dependency;
+`ensure_git_available` fails with `git is not available in this console image; repository
+sources need git` when missing.
+
+**Clone (`materialize_repo_source`).** Validates session/url/ref; requires a fresh
+`file_facts` state (no existing source mode) and empty seed; a commit-like ref (`7–40` hex) does
+`git clone --no-checkout` then detached checkout of the resolved commit, any other ref does
+`git clone --depth 1` with optional `--branch`; `rev-parse HEAD` must yield a 40-lowercase-hex
+commit; the whole seed (including `.git`) must fit `limits.max_session_source_bytes`; one
+`file_sessions.mode="repo"` + `sources` Git row (`url`, `ref?`, `commit`, `path=""`,
+`bytes=0`, `sha256=""`, `original_name=url`) is saved. Timeout is `git_timeout_ms` (120 s).
+Failures remove the seed and rows; a clone/input/auth failure is an input/clone error (server
+maps to 400), a size failure is `too_large`, a non-empty seed/mode is a conflict (409).
+
+**Projects (`materialize_project_source`).** Looks up the project (missing → `not found:
+project "<id>"`), clones its `repo_url`/`ref` through `materialize_repo_source`, and, when
+`instructions` is non-empty, writes it verbatim to `<home>/human/<session>/project.md` via a
+temp file + rename (`0644`, human dirs `0755`, a pre-existing human-dir mode preserved) before
+launch. A `project.md` write failure rolls the seed/source row back. There is no live shared
+checkout; the session seeds its own clone.
+
+**Push (`push_session_branch`).** Requires a finished repo session with a working copy
+(`ephemeral/<session>/work`); loads the Git source row (URL + base commit) and resolves the
+branch (default `limes/<session>`; 1–200 bytes of `[A-Za-z0-9._/-]`, no leading `-`/`/`, no
+`..`/`//`, no `.lock` or `refs/` prefix). It stages all changes (`git add -A`), commits if
+staged (author `Limes <agent@localhost>`, message `limes: session <id>`), refuses when `HEAD`
+equals the base commit (`no changes to push: session "<id>" has no commits or working-tree
+changes beyond <base>`), and runs `git push <url> HEAD:refs/heads/<branch>` **without force**
+with the same token/env/redaction/timeout. The seed, `workspace.diff` and source row are not
+changed. Errors: no repo, running, missing work copy, no changes, or a redacted `push failed for
+branch "<branch>": …`; `PushResult { session, branch, commit, pushed }`. No PR/`gh`, SSH,
+force push or model push.
 
 ### Probes (shared with setup)
 
@@ -434,6 +492,11 @@ environment, so there is one config source of truth.
 - **ETXTBSY retry**: exec'ing a runtime that is momentarily open for writing retries up
   to 10 times at 10 ms (the Rust launcher's busy-binary behavior), so concurrent test
   scripts or an in-place runtime upgrade do not turn into bogus failures.
+- **P1b repository/Projects/push**: repo seeds (including `.git`) are cloned into
+  `<home>/workspaces/<session>/`; `project.md` is written to
+  `<home>/human/<session>/project.md` (`0644`/`0755`); push commits/stages only the ephemeral
+  work copy and pushes to the source row's remote with the console-side token. The launcher
+  never logs or returns the token; the token is filtered out of session child envs.
 - **Human channel**: local sessions create `<home>/human/<session>` and mount it read-only
   at `/human`; K8s with `LIMES_LAUNCHER_HUMAN_PVC` creates the subPath directory before
   `kubectl create` and mounts the claim read-only at `/human` with `subPath: <session>`; the
@@ -490,6 +553,12 @@ Command: `moon test --target native console/launcher` (from the repository root;
   rollback, host-owned layout, snapshot/pin, **P1a human files** (running-session/conflict/
   limit/staging/rollback/no-message/`0755`-dirs/`0644`-files checks) and the **declared-manifest snapshot**
   (tolerant parse, title/duplicate/path rules, replace/add/history/limits).
+- `git_wbtest.mbt` (and related): token resolution order (`LIMES_GIT_TOKEN`, `_FILE`
+  missing/unreadable/empty, config-dir sibling, anonymous) and redaction/session-env filtering,
+  URL/ref/branch validation (allowed schemes, SSH/userinfo/leading `-`, traversal/`..`/`//`/
+  `.lock`), commit-like ref full clone vs branch/tag shallow clone, seed size/rollback,
+  project materialization and `project.md` (content/mode/rollback), push defaults/no-changes/
+  running/missing work copy/no-force/failure, and `git` unavailable.
 - `launcher_wbtest.mbt`: Noop, `launcher_from_config` for Local/K8s, 501 text.
 
 ### Contract harness (black-box golden contract)
@@ -525,9 +594,12 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
 - **P1a human files and declared artifacts are P1a-only**: human files need a running session,
   have no delete/rename/overwrite, and are reachable by the agent only through shell (the five
   imports have no file read); `record_artifact` is a model-written manifest, not an MCP tool
-  (a call form remains future), and Git/Projects/export are P1b. Real K8s human-file attach
-  and declared snapshots rely on the shared human claim and console PVC; no live
-  Docker/Podman/K8s run is recorded from this tree.
+  (a call form remains future). **P1b Git/Projects/push** are also deliberately narrow: no SSH
+  remotes, PR creation/`gh`, force push, zip bundle, live project checkouts or multi-repo
+  sessions; push is a person action on a finished repo session's work copy; `git` is in the
+  console image and needs egress + a console-side token; `project.md` is operator input, not
+  prompt-injected. Real K8s human-file/project/repo runs rely on the human/shared claims and
+  console PVC; no live Docker/Podman/K8s run is recorded from this tree.
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

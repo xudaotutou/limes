@@ -146,7 +146,7 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_LAUNCHER_PROFILE` | `kiri` |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
 | `LIMES_LAUNCHER_HOST_HOME` | daemon-visible path of the state bind source |
-| `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
+| `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` (sibling `/config/git.token`, if present, is the P1b Git token) |
 | `LIMES_LAUNCHER_IMAGE` | the session image (`--session-image`, default `limes:dev`) |
 | `LIMES_LAUNCHER_API_BASE` | optional provider base for launched sessions (`--api-base`, e.g. `http://host.docker.internal:3425/v1`) |
 | `LIMES_LAUNCHER_API_STYLE` | optional wire style (`--api-style`: `openai`, `anthropic`, `auto`) |
@@ -200,9 +200,17 @@ sources from it.
 The state directory is mounted read-write at `/state`. Anything inside it is reachable by
 the console and by the state binds its sessions get; do not put unrelated files in it.
 The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
-state bind. Since ADR 0031 the state directory also holds the session file store — upload
-staging (`uploads/`), snapshot blobs under `files/<session>/artifacts/`, materialized seeds
-(`workspaces/<session>/sources/`) and the session record (`sessions/<session>/`) — so the
+state bind. For P1b HTTPS Git remotes, **`git.token`** (`0600`) goes beside `provider.key` in
+the config directory: the directory is mounted read-only at `/config`, and the console
+launcher reads `/config/git.token` as the sibling of `LIMES_PROVIDER_KEY_FILE`. The token is
+then used only for `git` clone/push children (never argv/logs/DB/sources/session env). `up`
+passes a fixed environment and does not forward `LIMES_GIT_TOKEN`/`LIMES_GIT_TOKEN_FILE` (or
+`LIMES_GIT_USERNAME`); use the config-dir file on this path, or a hand-run console/K8s
+environment for the env/file forms. Put `git.token` in the config dir, never the state dir.
+Since ADR 0031 the state directory also holds the session file store — upload staging
+(`uploads/`), snapshot blobs under `files/<session>/artifacts/`, upload seeds
+(`workspaces/<session>/sources/`), P1b repository seeds (`workspaces/<session>/` including
+`.git`), and the session record (`sessions/<session>/`) — so the
 socket launcher reports `files: true` at `GET /api/host` and file sources work without extra
 mounts. Since ADR 0032 Phase 1 it also holds the console's SQLite WAL control-plane store,
 `console.db` (+ `-wal`/`-shm`), which carries launches, `request_id` idempotency, console
@@ -277,6 +285,9 @@ Layout:
 - The console has no TLS. `up` binds the published port to `127.0.0.1` only; put a TLS
   proxy in front if you change that.
 - The provider key is only bind-mounted read-only at `/config` in the console container.
+- P1b: the console image carries `git` and clone/push run in the console container with the
+  config-dir `git.token`; the Git token never reaches a session container. `git` is not in the
+  agent image.
   Agent/gateway session containers never receive that mount; the state directory is the
   only directory whose subdirectories become session bind sources.
 - `up` never pulls images, never touches containers without the three labels, and removes

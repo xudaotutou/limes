@@ -167,8 +167,9 @@ session-records claim. Session Pods never see `console.db`.
 ### 4. Schema v1
 
 > **Update:** schema v2 (2026-12-21) adds `human_files` and widens `artifacts.from` to include
-> `declared`; see the schema v2 update block at the end. The v1 shape below is the baseline the
-> v1→v2 migration preserves.
+> `declared`; schema v3 (2026-12-21) adds Git source columns, `file_sessions.mode='repo'` and
+> the `projects` table. See the schema v2 and v3 update blocks at the end; the v1 shape below
+> is the baseline those migrations preserve.
 
 `schema v1` is owned by `console/db` and versioned by `PRAGMA user_version = 1`; later
 migrations are by version, never by reinterpreting an existing table. It contains:
@@ -451,3 +452,88 @@ waits for the mock agent to read it and declare an artifact, and asserts `human_
 the host file, `from: "declared"`, `human_file` audit and persistence after `down`. Phase 2
 (`session.db`/`usage.db`) and Phase 3 (Postgres) remain pending; Git/Projects/export are P1b,
 not part of this schema change.
+
+## Update (2026-12-21): schema v3 — Git sources, Projects and repository mode
+
+P1b of [ADR 0031](0031-session-file-io-sources-workspace-artifacts.md) adds repository sources,
+Projects and person-initiated push, and bumps `console.db` to **schema v3**
+(`PRAGMA user_version = 3`). It is an additive migration on the same database: v2 rows are
+preserved, the legacy importer is unchanged, and a fresh DB runs v1 → v2 → v3 and ends at v3.
+
+**What v3 adds.**
+
+- `sources` gains nullable `url TEXT`, `ref TEXT`, `commit TEXT` (`ALTER TABLE sources ADD
+  COLUMN`). Upload rows keep them `NULL`; a Git row is `kind = 'git'`, `path = ''`,
+  `bytes = 0`, `sha256 = ''`, `original_name = url`, `url` = the sanitized repository URL,
+  `ref` = the requested ref or `NULL`, `commit` = the resolved 40-lowercase-hex commit, id
+  `src_<24 hex>`; exactly one row for a repository session. `save_sources` validates the
+  invariant: mode `files` → uploads only; `empty` → no rows; `repo` → exactly one Git row with
+  a non-empty URL, 40-hex lowercase commit and no upload-only fields, while uploads carry no
+  Git columns. `UNIQUE(session, path)` still holds (`path = ''` is unique per session).
+- `file_sessions` is rebuilt so `mode` is `CHECK (mode IN ('files','empty','repo'))`; rows are
+  copied. One source mode per session: `files` (uploads), `repo` (one Git repository) or
+  `empty`.
+- `projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_url TEXT NOT NULL, ref TEXT,
+  instructions TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`.
+  `id` is `prj_<24 hex>`; `ref` is `NULL` when none; `instructions` may be empty; timestamps are
+  Unix seconds. There is **no foreign key** from sessions: a session's `project_id` lives in
+  its launch record (`launches.record_json`), so deleting a project never rewrites or orphans
+  historical sessions — they keep their own repo source, seed and launch record.
+- Four new audit actions bring `console_audit` to **eleven**: `launch`, `stop`, `message`,
+  `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`, `project_create`,
+  `project_update`, `project_delete`. `git_push` records success/failure (never the token or
+  URL credentials); project actions record create/update/delete success and failures after
+  validation, as the table's other store actions do.
+
+**Migration v2 → v3 (on open, forward-only).** `console/db` applies it inside the same
+`BEGIN IMMEDIATE` migration runner: `ALTER TABLE sources` adds the three nullable columns,
+`file_sessions` is rebuilt with the wider mode CHECK (rows copied), `projects` is created, and
+`user_version = 3` is recorded together with the step. A crash or error rolls the step back and
+leaves the DB at v2. Existing v2 rows (launches, audit, file sessions, sources, human files,
+artifacts) are kept; legacy imports get `NULL` Git columns. A v2 DB migrates on first open by
+the v3 binary; a fresh DB ends at v3; a DB written by a newer console is refused as before, and
+an older console (v2 or v1) refuses a v3 DB (no downgrade). Keep a pre-upgrade backup if you
+may need to run an older binary; restore it with the console stopped.
+
+**Data classes and ownership.**
+
+- `projects` are operator-authored records in `console.db`: the name, repository URL, optional
+  ref and instructions. They are console-owned (on the console's own `limes-console-state`
+  PVC on K8s, `0600` DB) and outside the agent's write reach. The `/api/projects` handlers in
+  `console/server` are the one place the server writes the DB: project rows through
+  `console/db` (and their audit rows through `console/core`); the server still writes no files
+  and no launch/audit/file-fact/human-file rows.
+- A Git source row is host-owned metadata; the repository bytes (including `.git`) live in the
+  session seed at `<home>/workspaces/<session>/` (on the shared `limes-session-records` claim
+  on K8s, like file seeds), not in the DB. The resolved `commit` is evidence of what was
+  cloned; a push never changes the row or the seed.
+- `project.md` is written unconditionally to `<home>/human/<session>/project.md` (`0644` in
+  `0755` dirs, like human files); on K8s it is on the human claim only when that claim is
+  configured, and the Pod sees it at `/human/project.md` only when the claim is shared — a
+  project session still starts and works without it (no separate refusal; instructions are
+  silently not delivered). It is operator-authored environment input, not a prompt
+  injection and not a DB row; deleting the project does not remove it from existing sessions.
+- The Git token never enters `console.db`, launch records, sources, the gateway or the agent
+  environment. It lives in the console's secret path (`LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE`,
+  or the config-dir `git.token` sibling of `provider.key`); only the launcher reads it, only
+  into the `git` child environment, and error strings are redacted.
+
+**Retention, backup and audit.** `projects` rows and Git source rows are part of `console.db`:
+back them up with the DB (SQLite `.backup`/`VACUUM INTO`, or stop and copy DB + `-wal`/`-shm`).
+The seed (including `.git`), `workspace.diff` and remote branches are **not** in the DB: back up
+`workspaces/` with the rest of the state, and remember a pushed branch lives in the remote.
+`DELETE /api/sessions/{id}` keeps the seed and DB rows; `DELETE /api/projects/{id}` removes only
+the project row and touches no session, seed, `project.md` or remote branch. Retention still
+prunes only `ephemeral/`; no new automated pruning is added.
+
+**Evidence (P1b).** `console/db` tests cover the v2→v3 migration (rows preserved, `mode='repo'`,
+Git columns, `projects` table), fresh-v3 creation, Git/source validation and Projects CRUD;
+launcher tests cover token resolution/redaction, URL/ref/branch validation, clone (branch/tag
+shallow vs commit full), push, project materialization and rollback; server tests cover the
+Git/project create extensions, `/api/projects` CRUD, `/export/patch`, `/push` statuses and the
+eleven audit actions; the 43-case golden harness stays 43 cases (Projects/Git/push/patch are not
+golden cases); the container smoke creates a repo session from a local bare repository, exports
+a patch, pushes a branch, creates a project session and asserts DB v3 rows, `project.md`,
+`.git`, audit rows and persistence after `down`. An older console refuses v3; schema
+compatibility is forward-only. P2 host bridge, P3 connectors, SSH remotes, PR creation and a zip
+artifact bundle remain future (ADR 0031 P1b update).

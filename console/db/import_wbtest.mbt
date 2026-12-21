@@ -362,6 +362,10 @@ test "import: legacy file facts import valid sources/artifacts, skip bad entries
   assert_eq(sources[0].created_at, 100L)
   assert_eq(sources[1].id, src_b)
   assert_eq(sources[1].path, "sources/b.txt")
+  // Legacy source rows are uploads: the schema v3 git columns stay NULL.
+  expect_none(sources[0].url, "legacy source url")
+  expect_none(sources[0].ref, "legacy source ref")
+  expect_none(sources[0].commit, "legacy source commit")
   let mode = match db.file_facts_mode("s1") {
     Ok(value) => value
     Err(error) => fail(error)

@@ -88,16 +88,21 @@ fn optional_bool_field(
 }
 
 ///|
-/// One entry of the optional `sources` array of `POST /api/sessions`. P0 accepts only
-/// `kind: "upload"`; the shape is parsed before replay/validation so a malformed request
-/// is still a 400, while the unknown-kind refusal waits for the request to be a real
-/// create.
+/// One entry of the optional `sources` array of `POST /api/sessions`: an uploaded file
+/// (`kind: "upload"`, `upload_id`) or a git repository (`kind: "git"`, `url`, `ref?`).
+/// The shape is parsed before replay/validation so a malformed request is still a 400,
+/// while semantic checks (unknown kind, mixed uploads+git, URL/ref validation, project
+/// existence) wait for the request to be a real create.
 priv struct CreateSource {
+  kind : String
   upload_id : String?
+  url : String?
+  ref : String?
 }
 
 ///|
-/// The parsed `POST /api/sessions` body (existing fields plus the P0 `sources`).
+/// The parsed `POST /api/sessions` body (existing fields plus P1a/P1b `sources` and
+/// `project_id`).
 priv struct CreatePayload {
   task : String
   session : String?
@@ -105,6 +110,7 @@ priv struct CreatePayload {
   allow_shell : Bool
   allow_forge : Bool
   request_id : String?
+  project_id : String?
   sources : Array[CreateSource]
 }
 
@@ -153,6 +159,11 @@ fn extract_create_payload(
         Ok(value) => value
         Err(error) => return Err(error)
       }
+      let project_id = match
+        optional_string_field(fields, "project_id", prefix) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
       let sources : Array[CreateSource] = match fields.get("sources") {
         None | Some(@json.Json::Null) => []
         Some(@json.Json::Array(items)) => {
@@ -183,17 +194,6 @@ fn extract_create_payload(
                       ),
                     )
                 }
-                if kind != "upload" {
-                  // P0 accepts uploaded files only; a repository source is P1.
-                  return Err(
-                    api_error(
-                      400,
-                      "sources kind " +
-                      rust_quote(kind) +
-                      " is not supported yet; P1 adds repositories",
-                    ),
-                  )
-                }
                 let upload_id = match entry.get("upload_id") {
                   None | Some(@json.Json::Null) => None
                   Some(@json.Json::String(value)) => Some(value)
@@ -207,7 +207,33 @@ fn extract_create_payload(
                       ),
                     )
                 }
-                out.push(CreateSource::{ upload_id, })
+                let url = match entry.get("url") {
+                  None | Some(@json.Json::Null) => None
+                  Some(@json.Json::String(value)) => Some(value)
+                  Some(_) =>
+                    return Err(
+                      api_reject(
+                        prefix,
+                        "Failed to deserialize the JSON body into the target type: " +
+                        at +
+                        ".url: invalid type, expected a string",
+                      ),
+                    )
+                }
+                let ref : String? = match entry.get("ref") {
+                  None | Some(@json.Json::Null) => None
+                  Some(@json.Json::String(value)) => Some(value)
+                  Some(_) =>
+                    return Err(
+                      api_reject(
+                        prefix,
+                        "Failed to deserialize the JSON body into the target type: " +
+                        at +
+                        ".ref: invalid type, expected a string",
+                      ),
+                    )
+                }
+                out.push(CreateSource::{ kind, upload_id, url, ref, })
               }
               _ =>
                 return Err(
@@ -237,6 +263,7 @@ fn extract_create_payload(
         allow_shell,
         allow_forge,
         request_id,
+        project_id,
         sources,
       })
     }
@@ -391,6 +418,154 @@ async fn prepare_source_requests(
 const SOURCES_NEED_SHELL : String = "files are read through shell commands; create the session with \"allow_shell\": true (the console's \"Run commands\" toggle) or remove the files"
 
 ///|
+/// The source mode a create request resolves to after replay and semantic validation:
+/// plain (no seed), uploads, one git repository, or a project.
+priv enum CreateSourceMode {
+  SourceNone
+  SourceUploads(Array[@launcher.SourceRequest])
+  SourceGit(String, String?)
+  SourceProject(@db.ProjectRow)
+}
+
+///|
+/// Map a repository/project materialization error. Invalid URLs/refs, clone/auth/remote
+/// failures and a missing project are 400; seed conflicts are 409; seed-size limits are
+/// 413; missing git, token-file configuration and DB/human-channel failures are 500.
+fn map_repo_materialize_error(error : String) -> ApiError {
+  if @launcher.is_too_large_error(error) {
+    api_error(413, error)
+  } else if @launcher.is_conflict_error(error) {
+    api_error(409, error)
+  } else if @launcher.is_git_input_error(error) ||
+    @launcher.is_git_clone_failure(error) ||
+    @launcher.is_not_found_error(error) {
+    api_error(400, error)
+  } else {
+    api_error(500, "could not materialize the repository source: " + error)
+  }
+}
+
+///|
+/// Validate the source-bearing part of a create request after replay: `project_id` and
+/// `sources` are mutually exclusive; a source is either uploads or exactly one git
+/// repository (mixed uploads+git is refused); a git URL/ref and the project are validated
+/// before any capability or filesystem work. Uploads, git and projects all require the
+/// files capability and explicit shell consent (the same tool-first refusal). Returns the
+/// resolved mode; nothing is materialized here.
+async fn resolve_create_source_mode(
+  state : ServerState,
+  sources : Array[CreateSource],
+  project_id : String?,
+  allow_shell : Bool,
+) -> Result[CreateSourceMode, ApiError] {
+  let home = state.config.home
+  match (project_id, sources.length() > 0) {
+    (Some(_), true) =>
+      return Err(
+        api_error(
+          400, "project_id cannot be combined with sources; create the session from a project or from sources, not both",
+        ),
+      )
+    (Some(id), false) => {
+      let project = match load_project(home, id) {
+        Ok(Some(value)) => value
+        Ok(None) =>
+          return Err(
+            api_error(400, "project " + rust_quote(id) + " does not exist"),
+          )
+        Err(error) =>
+          return Err(api_error(500, "could not read the project: " + error))
+      }
+      if !files_available(state.config) {
+        return Err(api_error(400, files_unavailable_message(state.config)))
+      }
+      if !allow_shell {
+        return Err(api_error(400, SOURCES_NEED_SHELL))
+      }
+      Ok(SourceProject(project))
+    }
+    (None, false) => Ok(SourceNone)
+    (None, true) => {
+      let uploads : Array[CreateSource] = []
+      let git_sources : Array[CreateSource] = []
+      let mut index = 0
+      for source in sources {
+        let at = "sources[" + index.to_string() + "]"
+        if source.kind == "upload" {
+          uploads.push(source)
+        } else if source.kind == "git" {
+          git_sources.push(source)
+        } else {
+          return Err(
+            api_error(
+              400,
+              at +
+              ": sources kind " +
+              rust_quote(source.kind) +
+              " is not supported; use \"upload\" or \"git\"",
+            ),
+          )
+        }
+        index += 1
+      }
+      if uploads.length() > 0 && git_sources.length() > 0 {
+        return Err(
+          api_error(
+            400, "sources cannot mix a git repository with uploads; use one repository or uploads",
+          ),
+        )
+      }
+      if git_sources.length() > 1 {
+        return Err(
+          api_error(
+            400,
+            "sources may contain at most one git repository; got " +
+            git_sources.length().to_string(),
+          ),
+        )
+      }
+      if !files_available(state.config) {
+        return Err(api_error(400, files_unavailable_message(state.config)))
+      }
+      if !allow_shell {
+        return Err(api_error(400, SOURCES_NEED_SHELL))
+      }
+      if git_sources.length() == 1 {
+        let source = git_sources[0]
+        let raw_url = match source.url {
+          Some(value) => value
+          None =>
+            return Err(
+              api_error(
+                400, "sources[0]: a git source needs a \"url\" string (the repository URL)",
+              ),
+            )
+        }
+        let url = match @launcher.validate_git_url(raw_url) {
+          Ok(value) => value
+          Err(error) => return Err(api_error(400, error))
+        }
+        let ref : String? = match source.ref {
+          Some(value) =>
+            match @launcher.validate_git_ref(value) {
+              Ok(normalized) => normalized
+              Err(error) => return Err(api_error(400, error))
+            }
+          None => None
+        }
+        Ok(SourceGit(url, ref))
+      } else {
+        let requests = match prepare_source_requests(state, uploads) {
+          Ok(value) => value
+          Err(error) => return Err(error)
+        }
+        Ok(SourceUploads(requests))
+      }
+    }
+  }
+}
+
+///|
 /// `GET /api/sessions` — every session plus launch-only records, newest first.
 async fn handle_list(state : ServerState) -> Result[ApiReply, ApiError] {
   let records = launch_records(state)
@@ -405,15 +580,23 @@ async fn handle_list(state : ServerState) -> Result[ApiReply, ApiError] {
     } else {
       info.meta.status
     }
-    let row = Json::object({
+    let row : Map[String, @json.Json] = {
       "session": Json::string(id),
       "status": Json::string(status),
       "turns": json_u64(info.meta.turns),
       "cost_usd": json_cost(info.meta.cost_usd),
       "task": Json::string(info.meta.task),
       "owner": json_opt_string(owner),
-    })
-    rows.push((started_sort_seconds(info.meta.started), id, row))
+    }
+    match records.get(id) {
+      Some(record) =>
+        match record.project_id {
+          Some(project_id) => row["project_id"] = Json::string(project_id)
+          None => ()
+        }
+      None => ()
+    }
+    rows.push((started_sort_seconds(info.meta.started), id, Json::object(row)))
   }
   // Launch records whose session has no meta.json yet: the record — not a directory — is
   // what makes a launch visible, and a tampered non-id session string is skipped.
@@ -449,15 +632,21 @@ async fn handle_list(state : ServerState) -> Result[ApiReply, ApiError] {
   })
   for record in extra {
     let (status, _diagnostics) = launched_view(state, record)
-    let row = Json::object({
+    let row : Map[String, @json.Json] = {
       "session": Json::string(record.session),
       "status": Json::string(status),
       "turns": json_u64(0UL),
       "cost_usd": json_cost(0.0),
       "task": Json::string(record.task),
       "owner": json_opt_string(record.owner),
-    })
-    rows.push((record.ts.reinterpret_as_uint64(), record.session, row))
+    }
+    match record.project_id {
+      Some(project_id) => row["project_id"] = Json::string(project_id)
+      None => ()
+    }
+    rows.push(
+      (record.ts.reinterpret_as_uint64(), record.session, Json::object(row)),
+    )
   }
   rows.sort_by((left, right) => {
     let order = right.0.compare(left.0)
@@ -556,6 +745,10 @@ async fn handle_detail(
         Some(value) => fields["diagnostics"] = value.to_json()
         None => ()
       }
+      match record.project_id {
+        Some(project_id) => fields["project_id"] = Json::string(project_id)
+        None => ()
+      }
       Ok(reply(200, Json::object(fields)))
     }
     None => {
@@ -615,6 +808,14 @@ async fn handle_detail(
         Some(value) => fields["diagnostics"] = value.to_json()
         None => ()
       }
+      match record_opt {
+        Some(record) =>
+          match record.project_id {
+            Some(project_id) => fields["project_id"] = Json::string(project_id)
+            None => ()
+          }
+        None => ()
+      }
       Ok(reply(200, Json::object(fields)))
     }
   }
@@ -645,6 +846,7 @@ async fn handle_create(
   let allow_shell = payload.allow_shell
   let allow_forge = payload.allow_forge
   let request_id = payload.request_id
+  let project_id = payload.project_id
   let sources = payload.sources
   // A repeat of an intake request that this console already accepted is answered from
   // its launch record before quota, validation or any start: the session exists, so
@@ -708,30 +910,28 @@ async fn handle_create(
       }
     None => ()
   }
-  // A file session needs the shared state root to put the seed at the session reads it,
-  // and shell access to read it at all. Both are refused before any upload is consumed,
-  // the seed is materialized or a container starts; the uploads stay staged for a retry.
-  if sources.length() > 0 {
-    if !files_available(state.config) {
-      return Err(api_error(400, files_unavailable_message(state.config)))
-    }
-    if !allow_shell {
-      return Err(api_error(400, SOURCES_NEED_SHELL))
-    }
+  // Resolve and validate the source mode after replay and the existing create checks:
+  // uploads, one git repository, or one project (mutually exclusive); URL/ref/project
+  // validation comes before any capability or filesystem work. Git/project sessions require
+  // the same files capability and explicit shell consent as file sessions.
+  let mode = match
+    resolve_create_source_mode(state, sources, project_id, allow_shell) {
+    Ok(value) => value
+    Err(error) => return Err(error)
   }
-  let requests : Array[@launcher.SourceRequest] = if sources.length() > 0 {
-    match prepare_source_requests(state, sources) {
-      Ok(value) => value
-      Err(error) => return Err(error)
-    }
-  } else {
-    []
+  let requests : Array[@launcher.SourceRequest] = match mode {
+    SourceUploads(value) => value
+    _ => []
   }
-  // A session with sources resolves its id before materializing: the seed is written under
-  // workspaces/<session>/sources before the launcher starts anything, and the session that
-  // starts must be the one the seed was written for. Without sources the launcher keeps
-  // generating an omitted id as before.
-  let resolved_session : String? = if requests.length() > 0 {
+  let has_seed = match mode {
+    SourceNone => false
+    _ => true
+  }
+  // A session with a seed resolves its id before materializing: the seed and source rows
+  // are written under the resolved id before the launcher starts anything, and the
+  // session that starts must be the one the seed was written for. Without a seed the
+  // launcher keeps generating an omitted id as before.
+  let resolved_session : String? = if has_seed {
     Some(
       match session {
         Some(id) => id
@@ -743,36 +943,98 @@ async fn handle_create(
   }
   let home = state.config.home
   let mut created_workspace = false
-  if requests.length() > 0 {
-    let session_id = match resolved_session {
-      Some(id) => id
-      None => ""
-    }
-    let workspace_dir = @core.join_path(
-      @core.join_path(home, "workspaces"),
-      session_id,
-    )
-    created_workspace = !path_is_directory(workspace_dir)
-    let limits = match file_limits() {
-      Ok(value) => value
-      Err(error) => return Err(error)
-    }
-    match @launcher.materialize_sources(home, session_id, requests, limits) {
-      Ok(_) => ()
-      Err(error) => {
-        let _ = @launcher.rollback_materialized_sources(
-          home, session_id, created_workspace,
-        )
-        @core.record(
-          home,
-          identity.user,
-          @core.ACTION_ATTACH,
-          session_id,
-          false,
-        )
-        return Err(map_materialize_error(error))
+  match mode {
+    SourceNone => ()
+    SourceUploads(_) => {
+      let session_id = match resolved_session {
+        Some(id) => id
+        None => ""
+      }
+      let workspace_dir = @core.join_path(
+        @core.join_path(home, "workspaces"),
+        session_id,
+      )
+      created_workspace = !path_is_directory(workspace_dir)
+      let limits = match file_limits() {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      match @launcher.materialize_sources(home, session_id, requests, limits) {
+        Ok(_) => ()
+        Err(error) => {
+          let _ = @launcher.rollback_materialized_sources(
+            home, session_id, created_workspace,
+          )
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_ATTACH,
+            session_id,
+            false,
+          )
+          return Err(map_materialize_error(error))
+        }
       }
     }
+    SourceGit(url, ref) => {
+      let session_id = match resolved_session {
+        Some(id) => id
+        None => ""
+      }
+      let limits = match file_limits() {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      match
+        @launcher.materialize_repo_source(home, session_id, url, ref, limits) {
+        Ok(_) => ()
+        Err(error) => {
+          let _ = @launcher.rollback_repo_source(home, session_id)
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_ATTACH,
+            session_id,
+            false,
+          )
+          return Err(map_repo_materialize_error(error))
+        }
+      }
+    }
+    SourceProject(project) => {
+      let session_id = match resolved_session {
+        Some(id) => id
+        None => ""
+      }
+      let limits = match file_limits() {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      match
+        @launcher.materialize_project_source(
+          home,
+          session_id,
+          project.id,
+          limits,
+        ) {
+        Ok(_) => ()
+        Err(error) => {
+          let _ = @launcher.rollback_repo_source(home, session_id)
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_ATTACH,
+            session_id,
+            false,
+          )
+          return Err(map_repo_materialize_error(error))
+        }
+      }
+    }
+  }
+  let recorded_project_id : String? = match mode {
+    SourceProject(project) => Some(project.id)
+    _ => None
   }
   let spec = @launcher.SessionSpec::{
     task,
@@ -792,6 +1054,7 @@ async fn handle_create(
       grants
     },
     request_id,
+    project_id: recorded_project_id,
   }
   let requested = session
   // The launched session mounts <home>/mcp/catalog.json; pick up a registry change first so
@@ -831,20 +1094,39 @@ async fn handle_create(
           handle.session,
           true,
         )
+      } else if has_seed {
+        // A git repository or project seed is recorded as attached too (no staging to
+        // consume; the repo row/project.md stay until the session is deleted, as with
+        // uploads).
+        @core.record(
+          home,
+          identity.user,
+          @core.ACTION_ATTACH,
+          handle.session,
+          true,
+        )
       }
       Ok(reply(201, session_handle_json(handle)))
     }
     Err(error) => {
-      if requests.length() > 0 {
+      if has_seed {
         let session_id = match resolved_session {
           Some(id) => id
           None => ""
         }
-        // Keep the staging uploads for a retry, but remove the seed materialized for the
-        // session that never started.
-        let _ = @launcher.rollback_materialized_sources(
-          home, session_id, created_workspace,
-        )
+        match mode {
+          // Keep the staging uploads for a retry, but remove the seed materialized for
+          // the session that never started.
+          SourceUploads(_) => {
+            let _ = @launcher.rollback_materialized_sources(
+              home, session_id, created_workspace,
+            )
+          }
+          SourceGit(_, _) | SourceProject(_) => {
+            let _ = @launcher.rollback_repo_source(home, session_id)
+          }
+          SourceNone => ()
+        }
         @core.record(
           home,
           identity.user,

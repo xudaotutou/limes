@@ -28,6 +28,22 @@
 #               `file_sessions`, `sources`, `artifacts` and `human_files` rows are read with
 #               Python sqlite3 (read-only while running, read-write after `down`). `down`
 #               keeps `console.db`, the human file and the artifact snapshots.
+#   repo        Git repository sources, Projects, patch export and push (P1b) on the same
+#               mock-LLM console: a bare repo fixture under `$STATE/git-fixtures/repo.git` is
+#               seeded on `main`; a repo session (`sources:[{kind:"git",url:"file:///state/..."}]`,
+#               allow_shell) clones it, the mock agent edits `README.md` and adds `new-file.txt`;
+#               assertions cover the seed (incl. `.git`), `/work` read-only and agent env (no
+#               git token), `GET /sources` git entry (kind/url/commit/title, no download) and
+#               `GET /sources/<id>/content` 400, `user_version=3`/`projects` table/`repo` mode,
+#               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`, 404
+#               when no diff), `POST .../push {branch:"smoke-branch"}` (200 branch/commit,
+#               idempotent re-push, 400 bad branch, 409 no-changes and non-repo), verified on
+#               the host with `git -C <bare>`; Projects CRUD/validation/404 and a project
+#               session that reads `/human/project.md` into `outputs/project-report.md`, pushes
+#               its default `limes/<id>` branch, and survives project delete. A local
+#               `git.token` sentinel exercises the token path and must never appear in
+#               `$STATE`, the DB, sources, logs or the agent/gateway env; `down` keeps repo
+#               seeds, the bare remote branches, project rows and `project.md`.
 #   files       session file I/O (ADR 0031/0032 + P1a) on the socket launcher: `GET /api/host`
 #               reports files:true; two-step uploads (a text file and a nested
 #               `docs/note.txt`); a tool-first create with sources is refused (400, no
@@ -246,11 +262,30 @@ ART_OUTPUT_ID=""
 PIN_ID=""
 HUMAN_FILE_ID=""
 FILES_HUMAN_NOTE=""
+SID_REPO="smoke-repo-$$"
+SID_REPO_NOOP="smoke-repo-noop-$$"
+SID_REPO_BAD="smoke-repo-bad-$$"
+SID_PROJECT="smoke-project-$$"
 SOFT_STOP_SKIPPED=0
 STOP_SESSION_CREATED=0
 FILES_SKIPPED=0
 FILES_RAN=0
 FILES_CREATED=0
+REPO_SKIPPED=0
+REPO_RAN=0
+REPO_CREATED=0
+PROJECT_CREATED=0
+REPO_BARE_DIR=""
+REPO_URL=""
+REPO_SEED_COMMIT=""
+REPO_PUSH_COMMIT=""
+REPO_PROJECT_PUSH_COMMIT=""
+REPO_SOURCE_ID=""
+PROJECT_SOURCE_ID=""
+PROJECT_ID=""
+PROJECT_KEEP_ID=""
+PROJECT_INSTRUCTIONS=""
+GIT_TOKEN_SENTINEL=""
 FILES_AGENT="limes-$SID_FILES"
 FILES_GATEWAY="limes-$SID_FILES-gateway"
 
@@ -1120,6 +1155,463 @@ def files_finished():
         sys.exit(1)
 
 
+def git_out(args, cwd=None):
+    proc = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True,
+                          env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"})
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def git_show(bare, rev_path):
+    code, out, _ = git_out(["-C", bare, "show", rev_path])
+    return out.encode() if code == 0 else None
+
+
+def repo_session():
+    """The repo/project session's containers: /work read-only seed, writable work copy,
+    read-only human channel, uid 1000, and no git token in the agent/gateway environment."""
+    sid = E("REPO_SID")
+    state_real = E("STATE_REAL")
+    agent = inspect("limes-" + sid)
+    gateway = inspect("limes-" + sid + "-gateway")
+    expect_true("repo-session: agent and gateway containers exist for " + sid,
+                agent is not None and gateway is not None,
+                "agent=%r gateway=%r" % (agent is not None, gateway is not None))
+    if agent is None or gateway is None:
+        sys.exit(1)
+    check_mount("repo-session: agent mount workspace seed at /work read-only", agent, "/work",
+                state_real + "/workspaces/" + sid, False)
+    check_mount("repo-session: agent mount state root at /state read-only", agent, "/state",
+                state_real, False)
+    check_mount("repo-session: agent mount ephemeral directory writable", agent,
+                "/state/ephemeral/" + sid, state_real + "/ephemeral/" + sid, True)
+    check_mount("repo-session: agent mount human channel at /human read-only", agent, "/human",
+                state_real + "/human/" + sid, False)
+    expect("repo-session: agent runs as LIMES_LAUNCHER_USER (root bootstrap default)",
+           cfg(agent).get("User"), "1000:1000")
+    sentinel = E("GIT_TOKEN_SENTINEL")
+    for label, obj in (("agent", agent), ("gateway", gateway)):
+        env = env_of(obj)
+        forbidden = [k for k in ("LIMES_GIT_TOKEN", "LIMES_GIT_TOKEN_FILE") if k in env]
+        expect_true("repo-session: %s env has no git token variables" % label,
+                    not forbidden, "found " + ",".join(forbidden))
+        leaks = [k for k, v in env.items() if sentinel and sentinel in v]
+        expect_true("repo-session: %s env never contains the git token sentinel" % label,
+                    not leaks, "found in " + ",".join(leaks))
+    if fails:
+        sys.exit(1)
+
+
+def repo_finished():
+    """After the repo session and its pushes: seed/work contents, diff, export patch, push
+    result, remote branch verified with host git, no-changes/no-repo push refusals, DB v3
+    git rows and audit."""
+    sid = E("REPO_SID")
+    noop_sid = E("REPO_NOOP_SID")
+    project_sid = E("PROJECT_SID")
+    state = E("STATE_REAL")
+    bare = E("REPO_BARE_DIR")
+    url = E("REPO_URL")
+    seed_commit = E("REPO_SEED_COMMIT")
+    push_commit = E("REPO_PUSH_COMMIT")
+    project_push_commit = E("REPO_PROJECT_PUSH_COMMIT")
+    source_id = E("REPO_SOURCE_ID")
+    project_source_id = E("PROJECT_SOURCE_ID")
+    project_id = E("PROJECT_ID")
+    keep_id = E("PROJECT_KEEP_ID")
+    sentinel = E("GIT_TOKEN_SENTINEL")
+
+    seed = state + "/workspaces/" + sid
+    work = state + "/ephemeral/" + sid + "/work"
+    seed_readme = b"# Smoke repository\n"
+    seed_app = b"seed app line\n"
+    edit_line = b"edited by the smoke agent\n"
+    added_line = b"added by the smoke agent\n"
+
+    # Seed: the clone (with .git) is unchanged by the agent and by push.
+    expect("repo-finished: the seed README.md is the original commit's content",
+           read_bytes(seed + "/README.md"), seed_readme)
+    expect("repo-finished: the seed app.txt is the original commit's content",
+           read_bytes(seed + "/app.txt"), seed_app)
+    expect_true("repo-finished: the seed contains .git (a real clone on the shared claim)",
+                os.path.isdir(seed + "/.git") and os.path.isfile(seed + "/.git/HEAD"),
+                "seed=" + seed)
+    expect_true("repo-finished: the seed has no agent-added new-file.txt",
+                not os.path.exists(seed + "/new-file.txt"), "seed contains new-file.txt")
+
+    # Work copy: the mock agent's edits, plus the commit push created (clean afterwards).
+    expect("repo-finished: the work-copy README.md has the appended edit",
+           read_bytes(work + "/README.md"), seed_readme + edit_line)
+    expect("repo-finished: the work-copy new-file.txt has the added content",
+           read_bytes(work + "/new-file.txt"), added_line)
+    expect("repo-finished: the work-copy app.txt is unchanged", read_bytes(work + "/app.txt"), seed_app)
+    expect_true("repo-finished: the work copy also contains .git", os.path.isdir(work + "/.git"),
+                "work=" + work)
+    code, head, _ = git_out(["-C", work, "rev-parse", "HEAD"])
+    expect("repo-finished: the work-copy HEAD is the pushed commit", head.strip() if code == 0 else "", push_commit)
+    code, status, _ = git_out(["-C", work, "status", "--porcelain"])
+    expect("repo-finished: push committed the work-copy changes (clean status)", status.strip() if code == 0 else "?", "")
+    code, ident, _ = git_out(["-C", work, "log", "-1", "--format=%an|%ae|%s"])
+    expect("repo-finished: push used author Limes <agent@localhost> and the session message",
+           ident.strip() if code == 0 else "", "Limes|agent@localhost|limes: session " + sid)
+
+    # Diff and export patch: the same host-written diff, served as limes-<id>.patch.
+    diff = read_bytes(E("REPO_DIFF_BIN")) or b""
+    host_diff = read_bytes(state + "/ephemeral/" + sid + "/workspace.diff") or b""
+    expect_true("repo-finished: GET /diff is non-empty and names the edited and added files",
+                len(diff) > 0 and b"README.md" in diff and edit_line in diff and added_line in diff,
+                "diff=%r" % (diff[:160],))
+    expect_true("repo-finished: GET /diff is the host workspace.diff", diff == host_diff, "diff differs")
+    expect_true("repo-finished: workspace.diff excludes .git", b".git/" not in diff, "diff mentions .git/")
+    patch = read_bytes(E("REPO_PATCH_BIN")) or b""
+    expect_true("repo-finished: export/patch returns the workspace.diff bytes containing the change",
+                patch == host_diff and edit_line in patch and added_line in patch,
+                "patch=%r" % (patch[:160],))
+    patch_hdr = read_headers(E("REPO_PATCH_HDR"))
+    headers_are("repo-finished: export/patch is a text attachment with nosniff",
+                patch_hdr, content_type="text/plain; charset=utf-8",
+                disposition="attachment", length=len(host_diff))
+    expect_true("repo-finished: export/patch's attachment names limes-<id>.patch",
+                "limes-%s.patch" % sid in str(patch_hdr.get("content-disposition", "")),
+                repr(patch_hdr.get("content-disposition")))
+    head_hdr = read_headers(E("REPO_PATCH_HEAD_HDR"))
+    expect("repo-finished: HEAD export/patch body is empty", read_bytes(E("REPO_PATCH_HEAD_BIN")), b"")
+    expect("repo-finished: HEAD export/patch carries the same attachment headers",
+           (head_hdr.get("content-type"), head_hdr.get("content-disposition"),
+            str(head_hdr.get("content-length")), head_hdr.get("x-content-type-options")),
+           ("text/plain; charset=utf-8", patch_hdr.get("content-disposition"),
+            str(len(host_diff)), "nosniff"))
+
+    # Push response and the remote branch (verified with host git).
+    push = read_json(E("REPO_PUSH_JSON"))
+    if not isinstance(push, dict):
+        bad("repo-finished: push response is missing or unreadable")
+        push = {}
+    expect("repo-finished: push response names the session", push.get("session"), sid)
+    expect("repo-finished: push response names the branch", push.get("branch"), "smoke-branch")
+    expect("repo-finished: push response reports pushed:true", push.get("pushed"), True)
+    expect_true("repo-finished: push response commit is 40-hex",
+                isinstance(push.get("commit"), str) and len(push["commit"]) == 40
+                and all(c in "0123456789abcdef" for c in push["commit"]),
+                "commit=%r" % (push.get("commit"),))
+    expect("repo-finished: push response commit is the remote branch commit", push.get("commit"), push_commit)
+    push2 = read_json(E("REPO_PUSH2_JSON"))
+    expect("repo-finished: the repeated push returns the same commit",
+           push2.get("commit") if isinstance(push2, dict) else None, push_commit)
+
+    code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/smoke-branch"])
+    expect("repo-finished: the bare remote has refs/heads/smoke-branch at the pushed commit",
+           out.strip() if code == 0 else "", push_commit)
+    code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/smoke-branch^"])
+    expect("repo-finished: the pushed commit's parent is the cloned base commit",
+           out.strip() if code == 0 else "", seed_commit)
+    expect("repo-finished: the remote README.md on smoke-branch has the edit",
+           git_show(bare, "smoke-branch:README.md"), seed_readme + edit_line)
+    expect("repo-finished: the remote new-file.txt on smoke-branch has the added content",
+           git_show(bare, "smoke-branch:new-file.txt"), added_line)
+    expect("repo-finished: the remote app.txt on smoke-branch is unchanged",
+           git_show(bare, "smoke-branch:app.txt"), seed_app)
+    code, ident, _ = git_out(["-C", bare, "log", "-1", "--format=%an|%ae|%s", "smoke-branch"])
+    expect("repo-finished: the pushed commit is authored by Limes <agent@localhost>",
+           ident.strip() if code == 0 else "", "Limes|agent@localhost|limes: session " + sid)
+    code, tree, _ = git_out(["-C", bare, "ls-tree", "-r", "--name-only", "smoke-branch"])
+    expect_true("repo-finished: the pushed branch never tracks .git",
+                code == 0 and ".git" not in [p for p in tree.splitlines()],
+                "tree=%r" % (tree.splitlines()[:12],))
+    code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/main"])
+    expect("repo-finished: pushing smoke-branch did not move the remote main branch",
+           out.strip() if code == 0 else "", seed_commit)
+
+    # No-changes repo session: 404 patch, 409 push, no branch created.
+    noop_patch = read_json(E("REPO_NOOP_PATCH_JSON"))
+    expect_true("repo-finished: export/patch with no diff answers 404 naming the missing diff",
+                isinstance(noop_patch, dict)
+                and "no diff has been written" in (noop_patch.get("error") or ""),
+                repr(noop_patch)[:200])
+    noop_push = read_json(E("REPO_NOOP_PUSH_JSON"))
+    expect_true("repo-finished: pushing a repo session with no changes answers 409 'no changes to push'",
+                isinstance(noop_push, dict)
+                and "no changes to push" in (noop_push.get("error") or ""),
+                repr(noop_push)[:200])
+    code, _, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/limes/" + noop_sid])
+    expect("repo-finished: the no-changes session created no remote branch",
+           "absent" if code != 0 else "present", "absent")
+
+    # Project session: default branch limes/<sid> and its report on the remote.
+    project_push = read_json(E("PROJECT_PUSH_JSON"))
+    if not isinstance(project_push, dict):
+        bad("repo-finished: project push response is missing or unreadable")
+        project_push = {}
+    expect("repo-finished: project push names the session", project_push.get("session"), project_sid)
+    expect("repo-finished: project push uses the default branch limes/<session>",
+           project_push.get("branch"), "limes/" + project_sid)
+    expect("repo-finished: project push returns pushed:true", project_push.get("pushed"), True)
+    expect("repo-finished: project push commit is the remote branch commit",
+           project_push.get("commit"), project_push_commit)
+    code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/limes/" + project_sid])
+    expect("repo-finished: the bare remote has refs/heads/limes/<project-session>",
+           out.strip() if code == 0 else "", project_push_commit)
+    report = git_show(bare, "limes/" + project_sid + ":outputs/project-report.md") or b""
+    expect_true("repo-finished: the pushed project branch contains the report built from project.md",
+                E("PROJECT_INSTRUCTIONS").encode() in report and report.startswith(b"# Project report\n\n"),
+                "report=%r" % (report[:120],))
+    expect("repo-finished: the pushed project branch keeps the cloned README.md",
+           git_show(bare, "limes/" + project_sid + ":README.md"), seed_readme)
+    code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/main"])
+    expect("repo-finished: pushing the project branch did not move remote main",
+           out.strip() if code == 0 else "", seed_commit)
+
+    # DB v3: repo mode, git source rows, projects row (the kept one), launch project_id, audit.
+    db = db_open_ro()
+    try:
+        expect("repo-finished: PRAGMA user_version is 3", db.execute("PRAGMA user_version").fetchone()[0], 3)
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        expect_true("repo-finished: schema has a projects table", "projects" in tables, "tables=%r" % (sorted(tables),))
+        modes = dict(db.execute("SELECT session, mode FROM file_sessions").fetchall())
+        expect("repo-finished: the repo session is file_sessions.mode='repo'", modes.get(sid), "repo")
+        expect("repo-finished: the no-changes repo session is mode='repo'", modes.get(noop_sid), "repo")
+        expect("repo-finished: the project session is mode='repo'", modes.get(project_sid), "repo")
+        expect("repo-finished: the files session stays mode='files'", modes.get(E("SID_FILES")), "files")
+
+        cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
+        expect_true("repo-finished: sources has url/ref/commit columns",
+                    {"url", "ref", "commit"} <= cols, "columns=%r" % (sorted(cols),))
+        rows = db.execute(
+            'SELECT id, kind, title, path, bytes, sha256, original_name, url, ref, "commit" '
+            "FROM sources WHERE session = ? ORDER BY rowid", (sid,)).fetchall()
+        expect("repo-finished: the repo session has exactly one git source row", len(rows), 1)
+        if rows:
+            rid, kind, title, path, nbytes, sha, original, rurl, ref, commit = rows[0]
+            expect("repo-finished: the git row is kind/url/path/bytes/sha/original_name",
+                   (kind, rurl, path, nbytes, sha, original),
+                   ("git", url, "", 0, "", url))
+            expect("repo-finished: the git row title is the repo basename", title, "repo")
+            expect("repo-finished: the git row has no requested ref (NULL)", ref, None)
+            expect("repo-finished: the git row commit is the cloned 40-hex commit", commit, seed_commit)
+            expect("repo-finished: the git row id is the API source id", rid, source_id)
+
+        prows = db.execute(
+            "SELECT id, kind, url, ref, \"commit\" FROM sources WHERE session = ? ORDER BY rowid",
+            (project_sid,)).fetchall()
+        expect("repo-finished: the project session has one git source row", len(prows), 1)
+        if prows:
+            pid_, pkind, purl, pref, pcommit = prows[0]
+            expect("repo-finished: the project git row carries url/ref/commit",
+                   (pid_, pkind, purl, pref, pcommit),
+                   (project_source_id, "git", url, "main", seed_commit))
+
+        launches = {r[0]: r[1] for r in db.execute("SELECT session, record_json FROM launches").fetchall()}
+        expect_true("repo-finished: the repo session has a launch record", sid in launches, "missing")
+        expect_true("repo-finished: the project session has a launch record", project_sid in launches, "missing")
+        try:
+            repo_rec = json.loads(launches.get(sid, "{}"))
+            proj_rec = json.loads(launches.get(project_sid, "{}"))
+        except Exception:
+            repo_rec, proj_rec = {}, {}
+        expect_true("repo-finished: the repo launch record has no project_id",
+                    not repo_rec.get("project_id"), "project_id=%r" % (repo_rec.get("project_id"),))
+        expect("repo-finished: the project launch record carries project_id",
+               proj_rec.get("project_id"), project_id)
+
+        projects = db.execute(
+            "SELECT id, name, repo_url, ref, instructions FROM projects ORDER BY created_at DESC, id ASC"
+        ).fetchall()
+        expect("repo-finished: the deleted project is gone and the kept project remains", len(projects), 1)
+        if projects:
+            kid, kname, kurl, kref, kinstr = projects[0]
+            expect("repo-finished: the kept project row is intact",
+                   (kid, kname, kurl, kref, kinstr),
+                   (keep_id, "Smoke kept project", url, None, "Kept for the down check."))
+
+        audit = db.execute(
+            "SELECT action, session, ok FROM console_audit ORDER BY seq").fetchall()
+        ok_push = [a for a in audit if a == ("git_push", sid, 1)]
+        noop_push_rows = [a for a in audit if a == ("git_push", noop_sid, 0)]
+        nonrepo_push_rows = [a for a in audit if a == ("git_push", E("SID_FILES"), 0)]
+        expect_true("repo-finished: git_push ok rows for the repo session (first push + repeat)",
+                    len(ok_push) >= 2, "rows=%r" % (ok_push,))
+        expect_true("repo-finished: the project default push is audited git_push ok",
+                    ("git_push", project_sid, 1) in audit, "audit=%r" % (audit,))
+        expect_true("repo-finished: the no-changes push is audited git_push ok=false",
+                    len(noop_push_rows) >= 1, "audit=%r" % (audit,))
+        expect_true("repo-finished: the non-repo (files) push is audited git_push ok=false",
+                    len(nonrepo_push_rows) >= 1, "audit=%r" % (audit,))
+        expect_true("repo-finished: git_push is never audited for bad-branch body validation",
+                    not any(a[0] == "git_push" and a[1] == sid and a[2] == 0 for a in audit),
+                    "unexpected failed git_push for " + sid)
+        expect_true("repo-finished: export/patch is unaudited (no export action rows)",
+                    not any(a[0] in ("export", "export_patch", "patch") for a in audit),
+                    "audit=%r" % (audit,))
+        expect("repo-finished: project_create ok rows (main + kept)",
+               len([a for a in audit if a[0] == "project_create" and a[2] == 1]), 2)
+        expect_true("repo-finished: project_update ok row",
+                    any(a[0] == "project_update" and a[2] == 1 for a in audit), "audit=%r" % (audit,))
+        expect_true("repo-finished: project_delete ok and failed rows",
+                    any(a[0] == "project_delete" and a[2] == 1 for a in audit)
+                    and any(a[0] == "project_delete" and a[2] == 0 for a in audit),
+                    "audit=%r" % (audit,))
+
+        # The token sentinel must not be stored in the DB (or its WAL).
+        raw = read_bytes(state + "/console.db") or b""
+        raw += read_bytes(state + "/console.db-wal") or b""
+        expect_true("repo-finished: the git token sentinel is never stored in console.db",
+                    sentinel and sentinel.encode() not in raw, "sentinel found in the DB")
+    finally:
+        db.close()
+    if fails:
+        sys.exit(1)
+
+
+def repo_projects():
+    """Projects CRUD/validation shapes, update timestamps, the project session's project.md
+    and report, and the post-delete state."""
+    sid = E("PROJECT_SID")
+    project_id = E("PROJECT_ID")
+    keep_id = E("PROJECT_KEEP_ID")
+    url = E("REPO_URL")
+    instructions = E("PROJECT_INSTRUCTIONS")
+    state = E("STATE_REAL")
+    sentinel = E("GIT_TOKEN_SENTINEL")
+
+    def project_of(path):
+        data = read_json(path)
+        return data.get("project") if isinstance(data, dict) else None
+
+    created = project_of(E("PROJECT_CREATED_JSON")) or {}
+    expect("repo-projects: created project id is prj_<24 hex>", created.get("id"), project_id)
+    expect("repo-projects: created project name/repo_url/ref/instructions",
+           (created.get("name"), created.get("repo_url"), created.get("ref"), created.get("instructions")),
+           ("Smoke project", url, "main", instructions))
+    created_at = created.get("created_at")
+    expect_true("repo-projects: created_at is a positive int",
+                isinstance(created_at, int) and created_at > 0, repr(created_at))
+
+    updated = project_of(E("PROJECT_UPDATED_JSON")) or {}
+    expect("repo-projects: updated project keeps the id and replaces the name",
+           (updated.get("id"), updated.get("name")), (project_id, "Smoke project updated"))
+    expect("repo-projects: updated project keeps repo_url/ref/instructions",
+           (updated.get("repo_url"), updated.get("ref"), updated.get("instructions")),
+           (url, "main", instructions))
+    expect("repo-projects: update preserves created_at", updated.get("created_at"), created_at)
+    expect_true("repo-projects: update sets updated_at >= created_at",
+                isinstance(updated.get("updated_at"), int) and updated["updated_at"] >= created_at,
+                "updated_at=%r" % (updated.get("updated_at"),))
+
+    listing = read_json(E("PROJECT_LIST_JSON"))
+    items = (listing.get("projects") if isinstance(listing, dict) else []) or []
+    expect("repo-projects: GET /api/projects lists both projects", len(items), 2)
+    by_id = {p.get("id"): p for p in items if isinstance(p, dict)}
+    expect_true("repo-projects: the list has the updated project and the kept project",
+                project_id in by_id and keep_id in by_id, "ids=%r" % (list(by_id),))
+    expect("repo-projects: the kept project has ref null and its instructions",
+           (by_id.get(keep_id, {}).get("ref"), by_id.get(keep_id, {}).get("instructions")),
+           (None, "Kept for the down check."))
+
+    fetched = project_of(E("PROJECT_GET_JSON")) or {}
+    expect("repo-projects: GET /api/projects/<id> returns the updated project",
+           (fetched.get("id"), fetched.get("name")), (project_id, "Smoke project updated"))
+
+    session = read_json(E("PROJECT_SESSION_JSON"))
+    if not isinstance(session, dict):
+        bad("repo-projects: GET /api/sessions/<project session> is unreadable")
+        session = {}
+    expect("repo-projects: the project session reports its project_id", session.get("project_id"), project_id)
+
+    sessions_list = read_json(E("SESSIONS_LIST_JSON"))
+    slist = sessions_list if isinstance(sessions_list, list) else (
+        sessions_list.get("sessions") if isinstance(sessions_list, dict) else [])
+    slist = slist if isinstance(slist, list) else []
+    sby_id = {(s.get("session") or s.get("id")): s for s in slist if isinstance(s, dict)}
+    expect("repo-projects: the sessions list includes the project session with project_id",
+           sby_id.get(sid, {}).get("project_id"), project_id)
+    expect_true("repo-projects: the sessions list has no project_id for the repo session",
+                not sby_id.get(E("REPO_SID"), {}).get("project_id"),
+                "repo session list entry=%r" % (sby_id.get(E("REPO_SID")),))
+    expect_true("repo-projects: the project session is in the sessions list", sid in sby_id,
+                "ids=%r" % (list(sby_id),))
+
+    # project.md on the human channel: verbatim instructions, readable by a different-uid agent.
+    project_md = state + "/human/" + sid + "/project.md"
+    expect("repo-projects: human/<id>/project.md holds the instructions verbatim",
+           read_bytes(project_md), instructions.encode())
+    try:
+        md_mode = oct(os.stat(project_md).st_mode & 0o777)
+        md_dir_mode = os.stat(state + "/human/" + sid).st_mode & 0o777
+    except OSError:
+        md_mode = "missing"
+        md_dir_mode = 0
+    expect("repo-projects: project.md is 0644 (agent-readable)", md_mode, "0o644")
+    expect_true("repo-projects: the human channel dir is other-readable/traversable",
+                (md_dir_mode & 0o005) == 0o005, "mode=%s" % oct(md_dir_mode))
+    expect_true("repo-projects: project.md is not copied into the seed",
+                not os.path.exists(state + "/workspaces/" + sid + "/project.md"),
+                "seed contains project.md")
+
+    report = read_bytes(state + "/ephemeral/" + sid + "/work/outputs/project-report.md") or b""
+    expect("repo-projects: the agent read /human/project.md into outputs/project-report.md",
+           report, b"# Project report\n\n" + instructions.encode())
+    expect_true("repo-projects: project.md never carries the git token sentinel",
+                not (sentinel and sentinel.encode() in (read_bytes(project_md) or b"")),
+                "sentinel found in project.md")
+
+    # Project session sources: one git row with ref main, commit = clone commit.
+    src = read_json(E("PROJECT_SOURCES_JSON"))
+    sources = (src.get("sources") if isinstance(src, dict) else []) or []
+    expect("repo-projects: the project session lists one git source", len(sources), 1)
+    entry = sources[0] if sources else {}
+    expect("repo-projects: the project git source is kind git with ref main and the clone commit",
+           (entry.get("kind"), entry.get("ref"), entry.get("commit"), entry.get("url"),
+            entry.get("path"), entry.get("bytes"), entry.get("sha256"), entry.get("original_name")),
+           ("git", "main", E("REPO_SEED_COMMIT"), url, "", 0, "", url))
+    expect("repo-projects: the project git source id is the API id", entry.get("id"), E("PROJECT_SOURCE_ID"))
+
+    # Kept project is still readable; deleted project is gone from the list.
+    keep = project_of(E("PROJECT_KEEP_GET_JSON")) or {}
+    expect("repo-projects: the kept project is still readable after the delete",
+           (keep.get("id"), keep.get("name")), (keep_id, "Smoke kept project"))
+    after = read_json(E("PROJECT_LIST_AFTER_DELETE_JSON"))
+    aitems = (after.get("projects") if isinstance(after, dict) else []) or []
+    expect("repo-projects: the projects list after delete has only the kept project",
+           [p.get("id") for p in aitems if isinstance(p, dict)], [keep_id])
+
+    # The deleted project's session keeps project.md, seed, git source row and launch project_id.
+    expect_true("repo-projects: after the project delete the session seed (with .git) and project.md remain",
+                os.path.isdir(state + "/workspaces/" + sid + "/.git")
+                and os.path.isfile(project_md)
+                and os.path.isfile(state + "/workspaces/" + sid + "/README.md"),
+                "seed/project.md missing")
+    db = db_open_ro()
+    try:
+        expect("repo-projects: console.db no longer has the deleted project",
+               db.execute("SELECT COUNT(*) FROM projects WHERE id = ?", (project_id,)).fetchone()[0], 0)
+        expect("repo-projects: console.db still has the kept project row",
+               db.execute("SELECT COUNT(*) FROM projects WHERE id = ?", (keep_id,)).fetchone()[0], 1)
+        expect("repo-projects: the project session's git source row remains after the project delete",
+               db.execute("SELECT COUNT(*) FROM sources WHERE session = ? AND kind = 'git'", (sid,)).fetchone()[0], 1)
+        rec = db.execute("SELECT record_json FROM launches WHERE session = ? ORDER BY seq DESC LIMIT 1",
+                         (sid,)).fetchone()
+        try:
+            launch = json.loads(rec[0]) if rec else {}
+        except Exception:
+            launch = {}
+        expect("repo-projects: the launch record still carries project_id after the project delete",
+               launch.get("project_id"), project_id)
+        audit = db.execute("SELECT action, ok FROM console_audit ORDER BY seq").fetchall()
+        expect_true("repo-projects: audit has project_create ok x2, project_update ok, project_delete ok + failed",
+                    sum(1 for a in audit if a == ("project_create", 1)) >= 2
+                    and ("project_update", 1) in audit
+                    and ("project_delete", 1) in audit
+                    and ("project_delete", 0) in audit,
+                    "audit=%r" % (audit,))
+        raw = read_bytes(state + "/console.db") or b""
+        raw += read_bytes(state + "/console.db-wal") or b""
+        expect_true("repo-projects: the git token sentinel is never stored in console.db",
+                    sentinel and sentinel.encode() not in raw, "sentinel found in the DB")
+    finally:
+        db.close()
+    if fails:
+        sys.exit(1)
+
+
 def db_base():
     """First-start database state: console.db WAL/0600/schema, and the seeded legacy
     launches.jsonl + console-audit.jsonl imported once and renamed .imported."""
@@ -1133,12 +1625,24 @@ def db_base():
     db = db_open_ro()
     try:
         expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-        expect("db-base: PRAGMA user_version is 2 (schema v2)", db.execute("PRAGMA user_version").fetchone()[0], 2)
+        expect("db-base: PRAGMA user_version is 3 (schema v3)", db.execute("PRAGMA user_version").fetchone()[0], 3)
         expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files exist",
-                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files"} <= tables,
+        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files, projects exist",
+                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files", "projects"} <= tables,
                     "tables=%r" % (sorted(tables),))
+        source_cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
+        expect_true("db-base: sources has the v3 nullable url/ref/commit columns",
+                    {"url", "ref", "commit"} <= source_cols, "columns=%r" % (sorted(source_cols),))
+        fs_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='file_sessions'").fetchone()
+        expect_true("db-base: file_sessions mode CHECK allows files, empty and repo",
+                    fs_sql is not None and all(m in fs_sql[0] for m in ("'files'", "'empty'", "'repo'")),
+                    "sql=%r" % (fs_sql[0] if fs_sql else None,))
+        project_cols = [r[1] for r in db.execute("PRAGMA table_info(projects)")]
+        expect("db-base: projects columns are id, name, repo_url, ref, instructions, created_at, updated_at",
+               project_cols, ["id", "name", "repo_url", "ref", "instructions", "created_at", "updated_at"])
+        expect("db-base: projects is empty before any project is created",
+               db.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 0)
         meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
         expect("db-base: meta.legacy_imported is 1", meta.get("legacy_imported"), "1")
 
@@ -1180,9 +1684,10 @@ def db_base():
 
 
 def db_down():
-    """After `down`: console.db (v2) persisted with launches/audit/file facts/human_files,
-    declared+pinned artifact snapshots and the human file remain, and no legacy JSON or
-    agent-writable facts exist."""
+    """After `down`: console.db (v3) persisted with launches/audit/file facts/human_files/
+    projects and git source rows, declared+pinned snapshots and the human file remain, repo
+    seeds + project.md + bare remote branches remain, and no legacy JSON or agent-writable
+    facts or git token exist."""
     state = E("STATE_REAL")
     path = state + "/console.db"
     expect_true("db-down: console.db remains after down", os.path.isfile(path), path)
@@ -1199,8 +1704,14 @@ def db_down():
         sessions["soft-stop"] = E("SID_STOP")
     if files_created:
         sessions["files"] = E("SID_FILES")
+    repo_created = E("REPO_CREATED") == "1"
+    if repo_created:
+        sessions["repo"] = E("REPO_SID")
+        sessions["repo-noop"] = E("REPO_NOOP_SID")
+        sessions["project"] = E("PROJECT_SID")
     fid = E("SID_FILES")
     refused = E("REFUSED_SID")
+    bad_repo = E("REPO_BAD_SID")
     db = db_open_rw()
     try:
         expect("db-down: PRAGMA journal_mode is still wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
@@ -1258,9 +1769,67 @@ def db_down():
                        (hid, hname, hsession), (E("HUMAN_FILE_ID"), "human-note.txt", fid))
                 expect("db-down: human_files row bytes/sha256 match the operator's file",
                        (hbytes, hsha), (len(human_fixture), sha256_hex(human_fixture)))
+        if repo_created:
+            repo_sid = E("REPO_SID")
+            noop_sid = E("REPO_NOOP_SID")
+            project_sid = E("PROJECT_SID")
+            expect("db-down: file_sessions kept repo mode for the repo, no-changes and project sessions",
+                   [db.execute("SELECT mode FROM file_sessions WHERE session = ?", (s,)).fetchall()
+                    for s in (repo_sid, noop_sid, project_sid)], [[("repo",)], [("repo",)], [("repo",)]])
+            git_rows = db.execute(
+                'SELECT session, url, ref, "commit", path, bytes, sha256, original_name FROM sources '
+                "WHERE kind = 'git' ORDER BY session").fetchall()
+            by_session = {r[0]: r for r in git_rows}
+            expect("db-down: git sources kept one row each for repo, no-changes and project sessions",
+                   sorted(by_session), sorted([repo_sid, noop_sid, project_sid]))
+            repo_row = by_session.get(repo_sid, (None,) * 8)
+            expect("db-down: the repo git row keeps url/commit and no ref",
+                   (repo_row[1], repo_row[2], repo_row[3], repo_row[4], repo_row[5], repo_row[6], repo_row[7]),
+                   (E("REPO_URL"), None, E("REPO_SEED_COMMIT"), "", 0, "", E("REPO_URL")))
+            proj_row = by_session.get(project_sid, (None,) * 8)
+            expect("db-down: the project git row keeps ref main and the clone commit",
+                   (proj_row[1], proj_row[2], proj_row[3]),
+                   (E("REPO_URL"), "main", E("REPO_SEED_COMMIT")))
+            expect("db-down: the repo sessions have no upload source rows",
+                   db.execute("SELECT COUNT(*) FROM sources WHERE session IN (?, ?, ?) AND path != ''",
+                              (repo_sid, noop_sid, project_sid)).fetchone()[0], 0)
+            projects = db.execute(
+                "SELECT id, name, repo_url, ref, instructions FROM projects ORDER BY created_at DESC, id ASC"
+            ).fetchall()
+            expect("db-down: projects kept the kept project row (the deleted one stays gone)",
+                   projects, [(E("PROJECT_KEEP_ID"), "Smoke kept project", E("REPO_URL"), None,
+                               "Kept for the down check.")])
+            launch_recs = {r[0]: r[1] for r in db.execute(
+                "SELECT session, record_json FROM launches WHERE session IN (?, ?, ?)",
+                (repo_sid, noop_sid, project_sid)).fetchall()}
+            try:
+                proj_launch = json.loads(launch_recs.get(project_sid, "{}"))
+            except Exception:
+                proj_launch = {}
+            expect("db-down: the project launch record still carries project_id",
+                   proj_launch.get("project_id"), E("PROJECT_ID"))
+            audit_all = db.execute("SELECT action, session, ok FROM console_audit ORDER BY seq").fetchall()
+            expect_true("db-down: audit kept git_push ok (repo pushes + project default) and failed rows",
+                        len([a for a in audit_all if a[0] == "git_push" and a[2] == 1]) >= 3
+                        and len([a for a in audit_all if a[0] == "git_push" and a[2] == 0]) >= 2,
+                        "audit=%r" % ([a for a in audit_all if a[0] == "git_push"],))
+            expect_true("db-down: audit kept project_create/update/delete rows",
+                        len([a for a in audit_all if a[0] == "project_create" and a[2] == 1]) >= 2
+                        and any(a[0] == "project_update" and a[2] == 1 for a in audit_all)
+                        and any(a[0] == "project_delete" and a[2] == 1 for a in audit_all)
+                        and any(a[0] == "project_delete" and a[2] == 0 for a in audit_all),
+                        "audit=%r" % ([a for a in audit_all if a[0].startswith("project_")],))
+            sentinel = E("GIT_TOKEN_SENTINEL").encode()
+            raw = read_bytes(path) or b""
+            raw += read_bytes(path + "-wal") or b""
+            expect_true("db-down: the git token sentinel is never stored in console.db",
+                        sentinel and sentinel not in raw, "sentinel found in the DB")
         refused_rows = sum(db.execute("SELECT COUNT(*) FROM " + t + " WHERE session = ?", (refused,)).fetchone()[0]
                            for t in ("file_sessions", "sources", "artifacts", "human_files"))
         expect("db-down: the refused create left no file-fact or human_files rows", refused_rows, 0)
+        bad_repo_rows = sum(db.execute("SELECT COUNT(*) FROM " + t + " WHERE session = ?", (bad_repo,)).fetchone()[0]
+                            for t in ("file_sessions", "sources", "artifacts", "human_files"))
+        expect("db-down: the refused repo/project creates left no rows", bad_repo_rows, 0)
     finally:
         db.close()
 
@@ -1293,6 +1862,55 @@ def db_down():
                 "present=%r imported=%r/%r" % (
                     legacy_present, os.path.isfile(state + "/launches.jsonl.imported"),
                     os.path.isfile(state + "/console-audit.jsonl.imported")))
+    if repo_created:
+        repo_sid = E("REPO_SID")
+        noop_sid = E("REPO_NOOP_SID")
+        project_sid = E("PROJECT_SID")
+        bare = E("REPO_BARE_DIR")
+        seed_readme = b"# Smoke repository\n"
+        seed_app = b"seed app line\n"
+        edit_line = b"edited by the smoke agent\n"
+        added_line = b"added by the smoke agent\n"
+        seed = state + "/workspaces/" + repo_sid
+        expect("db-down: the repo seed, with .git, persists unchanged after down",
+               (read_bytes(seed + "/README.md"), read_bytes(seed + "/app.txt"), os.path.isdir(seed + "/.git")),
+               (seed_readme, seed_app, True))
+        work = state + "/ephemeral/" + repo_sid + "/work"
+        expect("db-down: the repo work copy keeps the edits and the push commit",
+               (read_bytes(work + "/README.md"), read_bytes(work + "/new-file.txt"), os.path.isdir(work + "/.git")),
+               (seed_readme + edit_line, added_line, True))
+        expect_true("db-down: the no-changes repo seed still has .git and no agent file",
+                    os.path.isdir(state + "/workspaces/" + noop_sid + "/.git")
+                    and not os.path.exists(state + "/workspaces/" + noop_sid + "/new-file.txt"),
+                    "no-changes seed incomplete")
+        expect_true("db-down: the project seed has .git and README.md; project.md persists at human/<id>/project.md",
+                    os.path.isdir(state + "/workspaces/" + project_sid + "/.git")
+                    and os.path.isfile(state + "/workspaces/" + project_sid + "/README.md")
+                    and read_bytes(state + "/human/" + project_sid + "/project.md") == E("PROJECT_INSTRUCTIONS").encode(),
+                    "project seed/project.md missing")
+        expect("db-down: the project report stays in the work copy",
+               read_bytes(state + "/ephemeral/" + project_sid + "/work/outputs/project-report.md"),
+               b"# Project report\n\n" + E("PROJECT_INSTRUCTIONS").encode())
+        code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/smoke-branch"])
+        expect("db-down: the bare remote keeps smoke-branch at the pushed commit",
+               out.strip() if code == 0 else "", E("REPO_PUSH_COMMIT"))
+        expect("db-down: the bare remote smoke-branch README.md keeps the edit",
+               git_show(bare, "smoke-branch:README.md"), seed_readme + edit_line)
+        expect("db-down: the bare remote smoke-branch new-file.txt keeps the added file",
+               git_show(bare, "smoke-branch:new-file.txt"), added_line)
+        code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/limes/" + project_sid])
+        expect("db-down: the bare remote keeps the project's default branch",
+               out.strip() if code == 0 else "", E("REPO_PROJECT_PUSH_COMMIT"))
+        expect_true("db-down: the project branch report contains project.md's instructions",
+                    E("PROJECT_INSTRUCTIONS").encode() in (git_show(bare, "limes/" + project_sid + ":outputs/project-report.md") or b""),
+                    "project report missing from remote")
+        code, out, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/main"])
+        expect("db-down: remote main is still the seed commit", out.strip() if code == 0 else "", E("REPO_SEED_COMMIT"))
+        code, _, _ = git_out(["-C", bare, "rev-parse", "--verify", "refs/heads/limes/" + noop_sid])
+        expect("db-down: the no-changes session never created a remote branch",
+               "absent" if code != 0 else "present", "absent")
+        expect("db-down: the bare repo fixture survives under git-fixtures/",
+               os.path.isdir(bare + "/objects"), True)
     if files_created:
         out_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/report.md"
         pin_snapshot = facts_dir + "/artifacts/" + pin_aid + "/sources/docs/note.txt"
@@ -1321,6 +1939,12 @@ elif sys.argv[1] == "files-created":
     files_created()
 elif sys.argv[1] == "files-finished":
     files_finished()
+elif sys.argv[1] == "repo-session":
+    repo_session()
+elif sys.argv[1] == "repo-finished":
+    repo_finished()
+elif sys.argv[1] == "repo-projects":
+    repo_projects()
 elif sys.argv[1] == "db-base":
     db_base()
 elif sys.argv[1] == "db-down":
@@ -1532,6 +2156,16 @@ files_skip() {
   FILES_SKIPPED=1
   if [ "$REQUIRE" = "1" ]; then
     bad "files phase could not run: $1"
+  fi
+}
+
+# The repo phase needs host `git` (to seed and verify the bare fixture) and the same mock
+# console as the files phase; without git it is skipped (and fails when REQUIRE=1).
+repo_skip() {
+  printf 'skip repo phase: %s\n' "$1"
+  REPO_SKIPPED=1
+  if [ "$REQUIRE" = "1" ]; then
+    bad "repo/project phase could not run: $1"
   fi
 }
 
@@ -2048,6 +2682,10 @@ PY
     FILES_TRAVERSAL_JSON="$TMP/files-traversal.json"
   run_checks python3 "$TMP/assert.py" files-finished
 
+  # A files session is not a repo session: pushing it is refused (P1b) and audited false.
+  api POST "/api/sessions/$SID_FILES/push" '{}'
+  check "POST .../push on a non-repo (files) session answers 409" "409" "$API_CODE"
+
   # Remove the files session's containers (its seed and host-only file facts under
   # files/<id>/ stay on the host for the `down` assertions below).
   api DELETE "/api/sessions/$SID_FILES"
@@ -2057,6 +2695,457 @@ PY
   else
     bad "DELETE removed the files session's agent and gateway containers"
   fi
+}
+
+# ---------------------------------------------------------------- repo/projects phase ----
+# Print redacted logs and on-host state when a repo/project session or assertion fails.
+print_repo_diagnostics() {
+  for name in "limes-$SID_REPO" "limes-$SID_REPO-gateway" "limes-$SID_PROJECT" "limes-$SID_PROJECT-gateway"; do
+    printf -- '--- %s logs (tail) ---\n' "$name" >&2
+    docker logs --tail 40 "$name" 2>&1 | redact >&2 || true
+  done
+  for sid in "$SID_REPO" "$SID_REPO_NOOP" "$SID_PROJECT"; do
+    if [ -f "$STATE/sessions/$sid/exec.jsonl" ]; then
+      printf -- '--- sessions/%s/exec.jsonl ---\n' "$sid" >&2
+      tail -c 2000 "$STATE/sessions/$sid/exec.jsonl" >&2 || true
+    fi
+    if [ -d "$STATE/ephemeral/$sid/work" ]; then
+      printf -- '--- ephemeral/%s/work tree ---\n' "$sid" >&2
+      find "$STATE/ephemeral/$sid/work" -maxdepth 2 -not -path '*/.git/*' 2>/dev/null >&2 || true
+    fi
+  done
+  if [ -n "$REPO_BARE_DIR" ] && [ -d "$REPO_BARE_DIR" ]; then
+    printf -- '--- bare remote refs ---\n' >&2
+    git -C "$REPO_BARE_DIR" for-each-ref --format='%(refname) %(objectname:short)' 2>&1 >&2 || true
+  fi
+  if [ -f "$STATE/console.db" ]; then
+    printf -- '--- console db (projects, git sources, audit) ---\n' >&2
+    python3 - "$STATE/console.db" <<'PY' >&2 || true
+import sqlite3
+import sys
+try:
+    db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=5.0)
+    for title, sql in (
+        ("projects", "SELECT id, name, repo_url, ref, updated_at FROM projects ORDER BY created_at DESC, id ASC"),
+        ("git sources", "SELECT id, session, kind, url, ref, \"commit\" FROM sources WHERE kind = 'git' ORDER BY rowid"),
+        ("audit", "SELECT action, session, ok FROM console_audit WHERE action IN ('git_push', 'project_create', 'project_update', 'project_delete') ORDER BY seq"),
+    ):
+        print("[" + title + "]")
+        for row in db.execute(sql).fetchall():
+            print("  " + repr(row))
+    db.close()
+except Exception as exc:
+    print("could not read console.db:", exc)
+PY
+  fi
+}
+
+repo_phase() {
+  REPO_RAN=1
+  REPO_TASK="edit the repo and add a file"
+  PROJECT_TASK="read project instructions and write a report"
+  PROJECT_INSTRUCTIONS="Project instructions: keep changes small and write outputs/project-report.md."
+  REPO_BARE_DIR="$STATE/git-fixtures/repo.git"
+  REPO_URL="file:///state/git-fixtures/repo.git"
+  GIT_TOKEN_SENTINEL="limes-git-smoke-token-$$"
+  echo "== repo: git source, Projects, patch export and push =="
+
+  if ! command -v git >/dev/null 2>&1; then
+    repo_skip "host git is missing (the smoke seeds and verifies a bare repository fixture)"
+    return 0
+  fi
+
+  # --- bare repo fixture under the host state dir (visible at /state in the console) ---
+  mkdir -p "$STATE/git-fixtures"
+  if git init --bare -q "$REPO_BARE_DIR" &&
+     git -C "$REPO_BARE_DIR" symbolic-ref HEAD refs/heads/main; then
+    ok "created the bare git fixture under <state>/git-fixtures/repo.git"
+  else
+    bad "created the bare git fixture under <state>/git-fixtures/repo.git"
+    return 0
+  fi
+  REPO_SEED_WORK="$TMP/git-seed-work"
+  rm -rf "$REPO_SEED_WORK"
+  mkdir -p "$REPO_SEED_WORK"
+  if ( cd "$REPO_SEED_WORK" &&
+       git init -q &&
+       git config user.name "Limes Smoke" &&
+       git config user.email "smoke@localhost" &&
+       printf '# Smoke repository\n' > README.md &&
+       printf 'seed app line\n' > app.txt &&
+       git add -A &&
+       git commit -q -m "seed commit" &&
+       git branch -M main &&
+       git remote add origin "$REPO_BARE_DIR" &&
+       git push -q origin main ); then
+    REPO_SEED_COMMIT=$(git -C "$REPO_SEED_WORK" rev-parse HEAD)
+    ok "seeded the bare repo fixture with README.md/app.txt on main"
+  else
+    bad "seeded the bare repo fixture with README.md/app.txt on main"
+    return 0
+  fi
+  chmod -R a+rwX "$STATE/git-fixtures" 2>/dev/null || true
+
+  # A local token beside provider.key exercises the console-side token path (file:// needs
+  # no token): the sentinel must never appear under the state dir, in the DB, sources,
+  # launch records, logs or an agent/gateway env.
+  printf '%s\n' "$GIT_TOKEN_SENTINEL" > "$CONFIG/git.token"
+  chmod 600 "$CONFIG/git.token"
+
+  # --- validation: bad git URL / bad project / empty project name are refused early ---
+  api POST /api/sessions "$(printf '{"task":"%s","session":"%s","allow_shell":true,"sources":[{"kind":"git","url":"ssh://git@example.com/repo.git"}]}' "$REPO_TASK" "$SID_REPO_BAD")"
+  check "POST /api/sessions with an ssh:// git source answers 400" "400" "$API_CODE"
+  api POST /api/projects '{"name":"Bad project","repo_url":"ssh://git@example.com/repo.git"}'
+  check "POST /api/projects with an ssh:// repo_url answers 400" "400" "$API_CODE"
+  api POST /api/projects '{"name":"","repo_url":"file:///state/git-fixtures/repo.git"}'
+  check "POST /api/projects with an empty name answers 400" "400" "$API_CODE"
+
+  # --- repo session: clone, edit tracked file, add a file ---
+  api POST /api/sessions "$(printf '{"task":"%s","session":"%s","allow_shell":true,"sources":[{"kind":"git","url":"%s"}]}' "$REPO_TASK" "$SID_REPO" "$REPO_URL")"
+  check "POST /api/sessions (repo source) answers 201" "201" "$API_CODE"
+  if [ "$API_CODE" != "201" ]; then
+    printf 'POST repo session body: %s\n' "$(head -c 700 "$TMP/api.json" 2>/dev/null || true)" >&2
+    return 0
+  fi
+  REPO_CREATED=1
+  TRACKED_CONTAINERS="$TRACKED_CONTAINERS limes-$SID_REPO limes-$SID_REPO-gateway"
+
+  repo_running=1
+  repo_i=0
+  while [ "$repo_i" -lt 240 ]; do
+    api GET "/api/sessions/$SID_REPO"
+    if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+      repo_running=0
+      break
+    fi
+    repo_i=$((repo_i + 1))
+    sleep 0.25
+  done
+  if [ "$repo_running" = "0" ]; then
+    ok "the mock-LLM repo session finished"
+  else
+    print_repo_diagnostics
+    bad "the mock-LLM repo session finished within 60s"
+  fi
+  repo_work=0
+  repo_j=0
+  while [ "$repo_j" -lt 100 ]; do
+    if [ -f "$STATE/ephemeral/$SID_REPO/work/new-file.txt" ] &&
+       grep -q 'edited by the smoke agent' "$STATE/ephemeral/$SID_REPO/work/README.md" 2>/dev/null &&
+       [ -s "$STATE/ephemeral/$SID_REPO/workspace.diff" ]; then
+      repo_work=1
+      break
+    fi
+    repo_j=$((repo_j + 1))
+    sleep 0.25
+  done
+  if [ "$repo_work" = "1" ]; then
+    ok "the mock-LLM repo session edited README.md, added new-file.txt and wrote workspace.diff"
+  else
+    print_repo_diagnostics
+    bad "the mock-LLM repo session edited README.md, added new-file.txt and wrote workspace.diff within 25s"
+  fi
+
+  REPO_SID="$SID_REPO" run_checks python3 "$TMP/assert.py" repo-session
+
+  api GET "/api/sessions/$SID_REPO/sources"
+  cp "$TMP/api.json" "$TMP/repo-sources.json" 2>/dev/null || true
+  check "GET /sources (repo session) answers 200" "200" "$API_CODE"
+  REPO_SOURCE_ID=$(source_id_for "")
+  check "GET /sources (repo session) returns a src_<24 hex> git source id" "yes" \
+    "$(is_hex_id "$REPO_SOURCE_ID" src 24)"
+  if [ "$(is_hex_id "$REPO_SOURCE_ID" src 24)" = "yes" ]; then
+    api_raw GET "/api/sessions/$SID_REPO/sources/$REPO_SOURCE_ID/content" \
+      "$TMP/repo-source-content.bin" -D "$TMP/repo-source-content.hdr"
+    check "GET /sources/<git-id>/content answers 400" "400" "$API_CODE"
+    if grep -qF 'is a git repository, not a downloadable file' "$TMP/repo-source-content.bin" 2>/dev/null; then
+      ok "GET /sources/<git-id>/content says a git source is not a downloadable file"
+    else
+      bad "GET /sources/<git-id>/content says a git source is not a downloadable file"
+    fi
+  else
+    bad "the git source content check was skipped (no source id)"
+  fi
+
+  api_raw GET "/api/sessions/$SID_REPO/diff" "$TMP/repo-diff.bin" -D "$TMP/repo-diff.hdr"
+  check "GET /diff (repo session) answers 200" "200" "$API_CODE"
+  api_raw GET "/api/sessions/$SID_REPO/export/patch" "$TMP/repo-patch.bin" -D "$TMP/repo-patch.hdr"
+  check "GET .../export/patch answers 200" "200" "$API_CODE"
+  api_raw HEAD "/api/sessions/$SID_REPO/export/patch" "$TMP/repo-patch-head.bin" -D "$TMP/repo-patch-head.hdr"
+  check "HEAD .../export/patch answers 200" "200" "$API_CODE"
+
+  # --- push: the person action pushes the finished session's branch to the bare remote ---
+  REPO_DIFF_SHA_BEFORE=$(sha256sum "$STATE/ephemeral/$SID_REPO/workspace.diff" 2>/dev/null | cut -d' ' -f1)
+  api POST "/api/sessions/$SID_REPO/push" '{"branch":"smoke-branch"}'
+  cp "$TMP/api.json" "$TMP/repo-push.json" 2>/dev/null || true
+  if [ "$API_CODE" != "200" ]; then
+    bad "POST .../push {branch:smoke-branch} answers 200 (got $API_CODE)"
+    printf 'POST push body: %s\n' "$(head -c 700 "$TMP/api.json" 2>/dev/null || true)" >&2
+  else
+    ok "POST /api/sessions/<repo id>/push {branch:smoke-branch} answers 200"
+  fi
+  REPO_PUSH_COMMIT=$(api_field commit)
+  check "the push response names the session" "$SID_REPO" "$(api_field session)"
+  check "the push response names the branch" "smoke-branch" "$(api_field branch)"
+  check "the push response reports pushed:true" "true" "$(api_field pushed)"
+  check "the push response carries a 40-hex commit" "yes" "$(is_hex "$REPO_PUSH_COMMIT" 40)"
+
+  api POST "/api/sessions/$SID_REPO/push" '{"branch":"smoke-branch"}'
+  cp "$TMP/api.json" "$TMP/repo-push2.json" 2>/dev/null || true
+  check "pushing the same branch again answers 200 (idempotent)" "200" "$API_CODE"
+  check "the repeated push reports the same commit" "$REPO_PUSH_COMMIT" "$(api_field commit)"
+
+  api POST "/api/sessions/$SID_REPO/push" '{"branch":"refs/heads/nope"}'
+  cp "$TMP/api.json" "$TMP/repo-bad-branch.json" 2>/dev/null || true
+  check "push with a branch starting refs/ answers 400" "400" "$API_CODE"
+
+  check "pushing the branch did not change workspace.diff" "$REPO_DIFF_SHA_BEFORE" \
+    "$(sha256sum "$STATE/ephemeral/$SID_REPO/workspace.diff" 2>/dev/null | cut -d' ' -f1)"
+  check "the bare remote now has refs/heads/smoke-branch at the pushed commit" "$REPO_PUSH_COMMIT" \
+    "$(git -C "$REPO_BARE_DIR" rev-parse --verify refs/heads/smoke-branch 2>/dev/null || true)"
+
+  # --- a repo session with no changes: export patch 404 and push 409 (no remote branch) ---
+  api POST /api/sessions "$(printf '{"task":"do nothing","session":"%s","allow_shell":true,"sources":[{"kind":"git","url":"%s"}]}' "$SID_REPO_NOOP" "$REPO_URL")"
+  check "POST /api/sessions (repo source, no changes) answers 201" "201" "$API_CODE"
+  if [ "$API_CODE" = "201" ]; then
+    TRACKED_CONTAINERS="$TRACKED_CONTAINERS limes-$SID_REPO_NOOP limes-$SID_REPO_NOOP-gateway"
+    noop_running=1
+    noop_i=0
+    while [ "$noop_i" -lt 240 ]; do
+      api GET "/api/sessions/$SID_REPO_NOOP"
+      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+        noop_running=0
+        break
+      fi
+      noop_i=$((noop_i + 1))
+      sleep 0.25
+    done
+    if [ "$noop_running" = "0" ]; then
+      ok "the no-changes repo session finished"
+    else
+      print_repo_diagnostics
+      bad "the no-changes repo session finished within 60s"
+    fi
+    api_raw GET "/api/sessions/$SID_REPO_NOOP/export/patch" "$TMP/repo-noop-patch.json" -D "$TMP/repo-noop-patch.hdr"
+    check "GET .../export/patch with no diff answers 404" "404" "$API_CODE"
+    api POST "/api/sessions/$SID_REPO_NOOP/push" '{}'
+    cp "$TMP/api.json" "$TMP/repo-noop-push.json" 2>/dev/null || true
+    check "push on a repo session with no changes answers 409" "409" "$API_CODE"
+    check "no remote branch was created for the no-changes session" "no" \
+      "$(git -C "$REPO_BARE_DIR" rev-parse --verify "refs/heads/limes/$SID_REPO_NOOP" >/dev/null 2>&1 && echo yes || echo no)"
+  else
+    bad "the no-changes repo session could not be created"
+  fi
+
+  # --- Projects: validation, create, update, list, get, session, default push, delete ---
+  api POST /api/projects "$(printf '{"name":"Smoke project","repo_url":"%s","ref":"main","instructions":"%s"}' "$REPO_URL" "$PROJECT_INSTRUCTIONS")"
+  cp "$TMP/api.json" "$TMP/project-created.json" 2>/dev/null || true
+  check "POST /api/projects answers 201" "201" "$API_CODE"
+  PROJECT_ID=$(api_field project.id)
+  if [ "$API_CODE" = "201" ]; then
+    ok "POST /api/projects returns a project"
+  else
+    bad "POST /api/projects returns a project"
+    printf 'POST project body: %s\n' "$(head -c 700 "$TMP/api.json" 2>/dev/null || true)" >&2
+  fi
+  check "the project id is a prj_<24 hex> id" "yes" "$(is_hex_id "$PROJECT_ID" prj 24)"
+  check "the created project keeps its name" "Smoke project" "$(api_field project.name)"
+  check "the created project keeps its repo_url" "$REPO_URL" "$(api_field project.repo_url)"
+  check "the created project keeps its ref" "main" "$(api_field project.ref)"
+  check "the created project keeps its instructions" "$PROJECT_INSTRUCTIONS" "$(api_field project.instructions)"
+
+  api POST /api/projects "$(printf '{"name":"Smoke kept project","repo_url":"%s","instructions":"Kept for the down check."}' "$REPO_URL")"
+  cp "$TMP/api.json" "$TMP/project-keep.json" 2>/dev/null || true
+  check "POST /api/projects (second, no ref) answers 201" "201" "$API_CODE"
+  PROJECT_KEEP_ID=$(api_field project.id)
+  check "the second project id is a prj_<24 hex> id" "yes" "$(is_hex_id "$PROJECT_KEEP_ID" prj 24)"
+  check "a project without a ref reports ref:null" "null" "$(api_field project.ref)"
+
+  api GET /api/projects
+  cp "$TMP/api.json" "$TMP/project-list.json" 2>/dev/null || true
+  check "GET /api/projects answers 200" "200" "$API_CODE"
+  check "GET /api/projects lists two projects" "2" "$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+print(len(data.get("projects") or []))
+PY
+)"
+
+  api GET "/api/projects/$PROJECT_ID"
+  cp "$TMP/api.json" "$TMP/project-get.json" 2>/dev/null || true
+  check "GET /api/projects/<id> answers 200" "200" "$API_CODE"
+  check "GET /api/projects/<id> returns the project" "$PROJECT_ID" "$(api_field project.id)"
+
+  api PUT "/api/projects/$PROJECT_ID" "$(printf '{"name":"Smoke project updated","repo_url":"%s","ref":"main","instructions":"%s"}' "$REPO_URL" "$PROJECT_INSTRUCTIONS")"
+  cp "$TMP/api.json" "$TMP/project-updated.json" 2>/dev/null || true
+  check "PUT /api/projects/<id> answers 200" "200" "$API_CODE"
+  check "PUT /api/projects/<id> replaces the name" "Smoke project updated" "$(api_field project.name)"
+  check "PUT /api/projects/<id> keeps the instructions" "$PROJECT_INSTRUCTIONS" "$(api_field project.instructions)"
+
+  api GET "/api/projects/prj_000000000000000000000000"
+  check "GET /api/projects/<missing> answers 404" "404" "$API_CODE"
+  api PUT "/api/projects/prj_000000000000000000000000" '{"name":"x","repo_url":"file:///state/git-fixtures/repo.git"}'
+  check "PUT /api/projects/<missing> answers 404" "404" "$API_CODE"
+  api DELETE "/api/projects/prj_000000000000000000000000"
+  check "DELETE /api/projects/<missing> answers 404" "404" "$API_CODE"
+
+  api POST /api/sessions "$(printf '{"task":"%s","session":"%s","project_id":"prj_000000000000000000000000","allow_shell":true}' "$PROJECT_TASK" "$SID_REPO_BAD")"
+  check "POST /api/sessions with an unknown project_id answers 400" "400" "$API_CODE"
+  api POST /api/sessions "$(printf '{"task":"%s","session":"%s","project_id":"%s","allow_shell":true,"sources":[{"kind":"git","url":"%s"}]}' "$PROJECT_TASK" "$SID_REPO_BAD" "$PROJECT_ID" "$REPO_URL")"
+  check "POST /api/sessions with project_id and sources together answers 400" "400" "$API_CODE"
+
+  api POST /api/sessions "$(printf '{"task":"%s","session":"%s","project_id":"%s","allow_shell":true}' "$PROJECT_TASK" "$SID_PROJECT" "$PROJECT_ID")"
+  check "POST /api/sessions (project_id) answers 201" "201" "$API_CODE"
+  if [ "$API_CODE" != "201" ]; then
+    printf 'POST project session body: %s\n' "$(head -c 700 "$TMP/api.json" 2>/dev/null || true)" >&2
+    print_repo_diagnostics
+  else
+    PROJECT_CREATED=1
+    TRACKED_CONTAINERS="$TRACKED_CONTAINERS limes-$SID_PROJECT limes-$SID_PROJECT-gateway"
+    proj_running=1
+    proj_i=0
+    while [ "$proj_i" -lt 240 ]; do
+      api GET "/api/sessions/$SID_PROJECT"
+      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+        proj_running=0
+        break
+      fi
+      proj_i=$((proj_i + 1))
+      sleep 0.25
+    done
+    if [ "$proj_running" = "0" ]; then
+      ok "the mock-LLM project session finished"
+    else
+      print_repo_diagnostics
+      bad "the mock-LLM project session finished within 60s"
+    fi
+    proj_work=0
+    proj_j=0
+    while [ "$proj_j" -lt 100 ]; do
+      if [ -f "$STATE/ephemeral/$SID_PROJECT/work/outputs/project-report.md" ] &&
+         [ -s "$STATE/ephemeral/$SID_PROJECT/workspace.diff" ]; then
+        proj_work=1
+        break
+      fi
+      proj_j=$((proj_j + 1))
+      sleep 0.25
+    done
+    if [ "$proj_work" = "1" ]; then
+      ok "the mock-LLM project session read /human/project.md into outputs/project-report.md and wrote workspace.diff"
+    else
+      print_repo_diagnostics
+      bad "the mock-LLM project session read /human/project.md into outputs/project-report.md and wrote workspace.diff within 25s"
+    fi
+
+    REPO_SID="$SID_PROJECT" run_checks python3 "$TMP/assert.py" repo-session
+
+    api GET "/api/sessions/$SID_PROJECT"
+    cp "$TMP/api.json" "$TMP/project-session.json" 2>/dev/null || true
+    check "GET /api/sessions/<project session> answers 200" "200" "$API_CODE"
+    check "GET /api/sessions/<project session> reports project_id" "$PROJECT_ID" "$(api_field project_id)"
+    api GET "/api/sessions"
+    cp "$TMP/api.json" "$TMP/sessions-list.json" 2>/dev/null || true
+    check "GET /api/sessions answers 200" "200" "$API_CODE"
+
+    api GET "/api/sessions/$SID_PROJECT/sources"
+    cp "$TMP/api.json" "$TMP/project-sources.json" 2>/dev/null || true
+    check "GET /sources (project session) answers 200" "200" "$API_CODE"
+    PROJECT_SOURCE_ID=$(source_id_for "")
+    check "GET /sources (project session) returns a src_<24 hex> git source id" "yes" \
+      "$(is_hex_id "$PROJECT_SOURCE_ID" src 24)"
+
+    api POST "/api/sessions/$SID_PROJECT/push" '{}'
+    cp "$TMP/api.json" "$TMP/project-push.json" 2>/dev/null || true
+    if [ "$API_CODE" != "200" ]; then
+      bad "POST .../push {} on the project session answers 200 (got $API_CODE)"
+      printf 'POST project push body: %s\n' "$(head -c 700 "$TMP/api.json" 2>/dev/null || true)" >&2
+    else
+      ok "POST /api/sessions/<project id>/push {} answers 200"
+    fi
+    REPO_PROJECT_PUSH_COMMIT=$(api_field commit)
+    check "the default push branch is limes/<session>" "limes/$SID_PROJECT" "$(api_field branch)"
+    check "the default push commit is 40-hex" "yes" "$(is_hex "$REPO_PROJECT_PUSH_COMMIT" 40)"
+    check "the bare remote has refs/heads/limes/<project-session> at the pushed commit" "$REPO_PROJECT_PUSH_COMMIT" \
+      "$(git -C "$REPO_BARE_DIR" rev-parse --verify "refs/heads/limes/$SID_PROJECT" 2>/dev/null || true)"
+
+    # Deleting the project leaves the running/finished session, its seed, project.md and source rows alone.
+    api DELETE "/api/projects/$PROJECT_ID"
+    check "DELETE /api/projects/<id> answers 204" "204" "$API_CODE"
+    api GET "/api/projects/$PROJECT_ID"
+    check "GET /api/projects/<deleted> answers 404" "404" "$API_CODE"
+    api DELETE "/api/projects/$PROJECT_ID"
+    check "deleting an already-deleted project answers 404" "404" "$API_CODE"
+    api GET "/api/projects"
+    cp "$TMP/api.json" "$TMP/project-list-after-delete.json" 2>/dev/null || true
+    check "GET /api/projects after delete lists one project" "1" "$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+print(len(data.get("projects") or []))
+PY
+)"
+    api GET "/api/projects/$PROJECT_KEEP_ID"
+    cp "$TMP/api.json" "$TMP/project-keep-get.json" 2>/dev/null || true
+    check "GET /api/projects/<kept id> after the delete answers 200" "200" "$API_CODE"
+    check "the kept project is still the same id" "$PROJECT_KEEP_ID" "$(api_field project.id)"
+    api GET "/api/sessions/$SID_PROJECT"
+    check "GET /api/sessions/<project session> after the project delete answers 200" "200" "$API_CODE"
+    check "the session still reports its deleted project_id" "$PROJECT_ID" "$(api_field project_id)"
+    check "deleting the project kept the session's seed, repo and project.md" "yes" \
+      "$([ -f "$STATE/workspaces/$SID_PROJECT/README.md" ] &&
+         [ -d "$STATE/workspaces/$SID_PROJECT/.git" ] &&
+         [ -f "$STATE/human/$SID_PROJECT/project.md" ] && echo yes || echo no)"
+  fi
+
+  export REPO_SID="$SID_REPO" REPO_NOOP_SID="$SID_REPO_NOOP" PROJECT_SID="$SID_PROJECT" \
+    REPO_BARE_DIR REPO_URL REPO_SEED_COMMIT REPO_PUSH_COMMIT REPO_PROJECT_PUSH_COMMIT \
+    REPO_SOURCE_ID PROJECT_SOURCE_ID PROJECT_ID PROJECT_KEEP_ID PROJECT_INSTRUCTIONS \
+    GIT_TOKEN_SENTINEL REPO_CREATED PROJECT_CREATED \
+    REPO_SOURCES_JSON="$TMP/repo-sources.json" \
+    REPO_SOURCE_CONTENT_BIN="$TMP/repo-source-content.bin" \
+    REPO_DIFF_BIN="$TMP/repo-diff.bin" REPO_DIFF_HDR="$TMP/repo-diff.hdr" \
+    REPO_PATCH_BIN="$TMP/repo-patch.bin" REPO_PATCH_HDR="$TMP/repo-patch.hdr" \
+    REPO_PATCH_HEAD_BIN="$TMP/repo-patch-head.bin" REPO_PATCH_HEAD_HDR="$TMP/repo-patch-head.hdr" \
+    REPO_PUSH_JSON="$TMP/repo-push.json" REPO_PUSH2_JSON="$TMP/repo-push2.json" \
+    REPO_BAD_BRANCH_JSON="$TMP/repo-bad-branch.json" \
+    REPO_NOOP_PATCH_JSON="$TMP/repo-noop-patch.json" REPO_NOOP_PUSH_JSON="$TMP/repo-noop-push.json" \
+    PROJECT_CREATED_JSON="$TMP/project-created.json" \
+    PROJECT_UPDATED_JSON="$TMP/project-updated.json" \
+    PROJECT_GET_JSON="$TMP/project-get.json" \
+    PROJECT_LIST_JSON="$TMP/project-list.json" \
+    PROJECT_LIST_AFTER_DELETE_JSON="$TMP/project-list-after-delete.json" \
+    PROJECT_KEEP_GET_JSON="$TMP/project-keep-get.json" \
+    PROJECT_SESSION_JSON="$TMP/project-session.json" \
+    SESSIONS_LIST_JSON="$TMP/sessions-list.json" \
+    PROJECT_SOURCES_JSON="$TMP/project-sources.json" \
+    PROJECT_PUSH_JSON="$TMP/project-push.json"
+  run_checks python3 "$TMP/assert.py" repo-finished
+  run_checks python3 "$TMP/assert.py" repo-projects
+
+  # Remove the repo/project sessions' containers; their seeds, project.md, git sources and the
+  # bare remote branches stay on the host for the `down` assertions.
+  for sid in "$SID_REPO" "$SID_REPO_NOOP" "$SID_PROJECT"; do
+    api DELETE "/api/sessions/$sid"
+    check "DELETE /api/sessions/$sid answers 200" "200" "$API_CODE"
+    if wait_gone "limes-$sid" && wait_gone "limes-$sid-gateway"; then
+      ok "DELETE removed the $sid agent and gateway containers"
+    else
+      bad "DELETE removed the $sid agent and gateway containers"
+    fi
+  done
+  check "DELETE kept the repo seeds and the project's project.md" "yes" \
+    "$([ -d "$STATE/workspaces/$SID_REPO/.git" ] &&
+       [ -f "$STATE/human/$SID_PROJECT/project.md" ] &&
+       [ -d "$REPO_BARE_DIR" ] && echo yes || echo no)"
 }
 
 # ---------------------------------------------------------------- setup + first start -----
@@ -2282,6 +3371,11 @@ PY
 {"action":"done","summary":"stopped by a human"}
 @key=write outputs/report.md and finish {"action":"exec","shell":"i=0; while [ ! -f /human/files/human-note.txt ] && [ \"$i\" -lt 100 ]; do i=$((i+1)); sleep 0.1; done; mkdir -p outputs && { printf '# Smoke report\\n\\n'; cat /human/files/human-note.txt 2>/dev/null || printf 'human note missing\\n'; } > outputs/report.md && printf '{\"version\":1,\"artifacts\":[{\"path\":\"outputs/report.md\",\"title\":\"Smoke report\"}]}\\n' > outputs/artifacts.json","timeout_s":60}
 @key=write outputs/report.md and finish {"action":"done","summary":"wrote outputs/report.md with the human note"}
+@key=edit the repo and add a file {"action":"exec","shell":"printf 'edited by the smoke agent\\n' >> README.md && printf 'added by the smoke agent\\n' > new-file.txt","timeout_s":60}
+@key=edit the repo and add a file {"action":"done","summary":"edited README.md and added new-file.txt"}
+@key=read project instructions and write a report {"action":"exec","shell":"mkdir -p outputs && { printf '# Project report\\n\\n'; cat /human/project.md; } > outputs/project-report.md","timeout_s":60}
+@key=read project instructions and write a report {"action":"done","summary":"wrote outputs/project-report.md from /human/project.md"}
+@key=do nothing {"action":"done","summary":"nothing to do"}
 MOCK
 
   python3 "$ROOT/tests/mock_llm.py" "$MOCK_PORT" "$MOCK_REPLIES" >"$TMP/mock.log" 2>&1 &
@@ -2403,6 +3497,8 @@ PY
     # The files phase shares this restarted mock-LLM console; it runs after soft stop so a
     # soft-stop problem cannot mask the file assertions (and vice versa).
     files_phase
+    # Repo/Projects phase: same mock console, host git fixture under $STATE/git-fixtures.
+    repo_phase
   fi
 fi
 
@@ -2432,7 +3528,11 @@ check "down left the state root in place" "yes" "$([ -d "$STATE" ] && echo yes |
 check "down left the control-plane database (console.db) in place" "yes" \
   "$([ -f "$STATE/console.db" ] && echo yes || echo no)"
 export SID_DUMMY SID_STOP SID_FILES SID_LEGACY REFUSED_SID="$SID_REFUSED" ART_OUTPUT_ID PIN_ID \
-  HUMAN_FILE_ID FILES_HUMAN_NOTE STOP_SESSION_CREATED FILES_CREATED
+  HUMAN_FILE_ID FILES_HUMAN_NOTE STOP_SESSION_CREATED FILES_CREATED \
+  REPO_SID="$SID_REPO" REPO_NOOP_SID="$SID_REPO_NOOP" PROJECT_SID="$SID_PROJECT" \
+  REPO_BARE_DIR REPO_URL REPO_SEED_COMMIT REPO_PUSH_COMMIT REPO_PROJECT_PUSH_COMMIT \
+  REPO_SOURCE_ID PROJECT_SOURCE_ID PROJECT_ID PROJECT_KEEP_ID PROJECT_INSTRUCTIONS \
+  GIT_TOKEN_SENTINEL REPO_CREATED PROJECT_CREATED REPO_BAD_SID="$SID_REPO_BAD"
 run_checks python3 "$TMP/assert.py" db-down
 check "down left the first session directory in place" "yes" \
   "$([ -d "$STATE/sessions/$SID_DUMMY" ] && echo yes || echo no)"
@@ -2450,6 +3550,19 @@ if [ "$FILES_CREATED" = "1" ]; then
        [ ! -e "$STATE/files/$SID_FILES/artifacts/$ART_OUTPUT_ID/outputs/artifacts.json" ] &&
        [ ! -e "$STATE/files/$SID_FILES/sources.json" ] &&
        [ ! -e "$STATE/files/$SID_FILES/artifacts.json" ] && echo yes || echo no)"
+fi
+if [ "$REPO_CREATED" = "1" ]; then
+  check "down left the repo session's seed with .git, the bare remote branches, project.md and the kept project row in place" "yes" \
+    "$([ -f "$STATE/workspaces/$SID_REPO/README.md" ] &&
+       [ -f "$STATE/workspaces/$SID_REPO/app.txt" ] &&
+       [ -d "$STATE/workspaces/$SID_REPO/.git" ] &&
+       [ -f "$STATE/workspaces/$SID_PROJECT/.git/HEAD" ] &&
+       [ -f "$STATE/human/$SID_PROJECT/project.md" ] &&
+       [ "$(git -C "$REPO_BARE_DIR" rev-parse --verify refs/heads/smoke-branch 2>/dev/null)" = "$REPO_PUSH_COMMIT" ] &&
+       [ "$(git -C "$REPO_BARE_DIR" rev-parse --verify refs/heads/limes/$SID_PROJECT 2>/dev/null)" = "$REPO_PROJECT_PUSH_COMMIT" ] &&
+       [ -d "$REPO_BARE_DIR" ] && echo yes || echo no)"
+  check "down kept the git token file in the config dir (never under state) and out of the state tree" "yes" \
+    "$([ -f "$CONFIG/git.token" ] && ! grep -r -q -F "$GIT_TOKEN_SENTINEL" "$STATE" 2>/dev/null && echo yes || echo no)"
 fi
 check "down left config.json + provider.key in place" "yes" \
   "$([ -f "$CONFIG/config.json" ] && [ -f "$CONFIG/provider.key" ] && echo yes || echo no)"

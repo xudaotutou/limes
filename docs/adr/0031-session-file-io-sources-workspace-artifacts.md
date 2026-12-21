@@ -855,9 +855,188 @@ remain **P1b**; the Git image/token decisions are P1b, not part of P1a. P2 (host
   `human_files` row/file, the `from: "declared"` report title, the `human_file` audit row and
   persistence after `down`. The container smoke now has a **P1a files phase** in CI Docker;
   no live Docker/Podman/Kubernetes run is recorded from this tree.
-- **P1b remains:** Git as a first-class source and Projects — console-side `git`, repository
-  mode/worktrees/projects, diff/patch/push/branch/PR export, and the Git image/token
-  decisions. **P2** host bridge, **P3** connectors, and a tool-first workspace-files
-  capability / MCP `record_artifact` call form remain future. Schema v2 details are in the
-  ADR 0032 update block; Phase 2 (`session.db`/`usage.db`) and Phase 3 (Postgres) are
-  unchanged.
+- **P1b shipped as the next increment** (see the P1b update block below): Git repository
+  sources, Projects, patch export and person-initiated push, with git in the console image and
+  schema v3. **P2** host bridge, **P3** connectors, PR creation/SSH/force push/a zip bundle,
+  and a tool-first workspace-files capability / MCP `record_artifact` call form remain future.
+  Phase 2 (`session.db`/`usage.db`) and Phase 3 (Postgres) are unchanged.
+
+
+## Update (2026-12-21): P1b — Git repository sources, Projects, patch export and push
+
+P1b shipped on 2026-12-21 as the **last ADR 0031 phase** for file I/O: repository sources,
+Projects, patch download and person-initiated push. P2 (the local-only host bridge) and P3
+(connectors) remain; PR creation, SSH remotes, force push and a zip artifact bundle are future
+increments, not part of P1b. It also bumps `console.db` to schema v3 (ADR 0032 v3 update).
+
+### Git as a source: a console control-plane dependency
+
+- **`git` lives in the console image, not in the agent or the toolhost.** It is a
+  control-plane dependency used by `console/launcher` to clone a seed and push a branch — not a
+  model tool, not a Wasm tool, not a sixth import, and not a new agent binary. The host, WIT,
+  gateway and toolhost are unchanged; this is why the earlier "git in the console image"
+  decision was taken (recommended Git path).
+- **One source mode per session.** A session is `files` (uploaded sources), `repo` (exactly
+  one Git repository) or `empty`. Mixing uploads with a Git source, or using a project with
+  explicit sources, is refused with 400. A repository session requires `allow_shell: true`
+  (it is still a shell session — the agent reads the seed through `work.execute`), the file
+  capability and the same K8s shared-claim rule as file sources. The seed is the repository at
+  `<home>/workspaces/<session>/` (the repo root, not `sources/`); `.git` is copied by the host
+  into the ephemeral copy and **excluded from `workspace.diff`** (already true in
+  `crates/host/src/workspace.rs`), so the diff is the reviewable change set, not git metadata.
+  There is no live shared checkout; every session gets its own seed.
+- **Clone path and bounds.** `materialize_repo_source` validates the session/URL/ref, refuses an
+  existing file-facts mode or non-empty seed, clones with a 120 s timeout, resolves `HEAD` to a
+  40-lowercase-hex commit, verifies the whole seed (all files including `.git`) is within
+  `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB default), and saves the row in `console.db`. A
+  commit-like ref (`7–40` hex) does a full `--no-checkout` clone and detached checkout of that
+  commit; any other ref does a shallow `--depth 1` clone (`--branch <ref>` when given). A clone,
+  auth, remote or size failure rolls back the seed and staging; a DB failure removes the seed;
+  a launch failure rolls the repo seed/DB row back best-effort. There is no `.git` size
+  exemption. The HTTP mapping is: invalid URL/ref and clone/auth/remote/missing-project errors
+  are **400**, a seed-size overrun is **413**, a non-empty seed or existing mode is **409**, and
+  missing `git`, a configured token-file error or a DB/human-channel failure is **500**.
+- **URLs and refs.** URLs are trimmed, 1–2048 bytes, no control/whitespace, and only
+  `https://`, `http://` (local/dev) or `file://` (local/offline/tests) are accepted. `ssh://`,
+  `git@host:path` and other schemes are rejected; there are no SSH keys in the image.
+  Credentials in the URL (`userinfo`/`@` in the authority) and a leading `-` are rejected; the
+  error points at the console-side token secret instead. A ref is optional (≤200 bytes): a
+  7–40 hex commit means full clone + checkout, otherwise a branch/tag name (`refs/heads/...`
+  allowed; no whitespace/control, no leading `-`, no `..`, no `//`, not ending `.lock`) means
+  shallow clone. A push branch is 1–200 bytes of `[A-Za-z0-9._/-]` with the same traversal and
+  `.lock`/`refs/` rules (default `limes/<session>`).
+- **Token resolution and the credential boundary (unchanged in kind).** The token is
+  console-side only and is never in argv, logs, `console.db`, source rows, launch records, the
+  gateway or the agent environment. Resolution order:
+  1. `LIMES_GIT_TOKEN` (non-empty, trimmed);
+  2. `LIMES_GIT_TOKEN_FILE` (explicit file; missing/unreadable/empty → clear error);
+  3. when `LIMES_PROVIDER_KEY_FILE` is set, the sibling `git.token` in its directory (for the
+     local bootstrap, `/config/git.token` beside `/config/provider.key`); absent → anonymous;
+     unreadable → error;
+  4. otherwise anonymous (public clone).
+  `LIMES_GIT_USERNAME` defaults to `x-access-token` (override for GitLab `oauth2`, etc.). On
+  the containerized local bootstrap `start` mounts the config dir read-only at `/config` and
+  does not forward `LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE` or `LIMES_GIT_USERNAME` from the
+  host env, so `/config/git.token` is the local default and the default username applies; the
+  env/file forms and a custom username are for `serve`, Kubernetes or a hand-run console. The
+  git child gets a filtered environment plus the token/username (`GIT_TERMINAL_PROMPT=0`,
+  `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), with a static `credential.helper`
+  that reads the token from the child environment only; `LIMES_GIT_TOKEN`/`LIMES_GIT_TOKEN_FILE`
+  are excluded from every filtered child env (so no session container inherits them), and the
+  token is redacted (`<redacted>`) from any stderr/error string. No provider key or MCP secret is
+  involved; the gateway is unchanged (ADR 0003).
+- **Sources API.** `GET /api/sessions/{id}/sources` includes a Git entry
+  `{id, kind:"git", title, path:"", bytes:0, sha256:"", original_name:url, url, ref?, commit,
+  created_at}` (uploads are unchanged, without the Git keys). `…/sources/{sid}/content` for a
+  Git source is 400 `source "<sid>" is a git repository, not a downloadable file`; there is no
+  file download for a repository. The source row's `commit` is the resolved commit; the row has
+  no token.
+
+### Projects: a repo plus operator instructions
+
+- **Record.** A project is a persistent `{id, name, repo_url, ref?, instructions}` row in
+  `console.db` (`projects`, schema v3), created/updated/deleted through `/api/projects`
+  (`GET/POST /api/projects`, `GET/PUT/DELETE /api/projects/{id}`, exact routes, token auth,
+  405/401 as elsewhere). `name` is trimmed, 1–100 bytes, no control; `repo_url` follows the Git
+  URL rules; `ref` follows the ref rules; `instructions` is an optional string up to 16,384
+  bytes (empty allowed, default empty). `id` is `prj_<24 hex>`; `created_at`/`updated_at` are
+  Unix seconds. A project is not a live checkout or a shared workspace: it is a template.
+- **Use.** `POST /api/sessions` accepts `project_id` (mutually exclusive with `sources`; an
+  unknown id is 400 `project "<id>" does not exist`). The session's repo source comes from the
+  project's `repo_url`/`ref`; `project_id` is recorded in the launch record (and shown in
+  session list/detail JSON) but **not as a DB foreign key**; the session clones its own seed.
+  When the project's `instructions` are non-empty they are written verbatim to
+  `<home>/human/<session>/project.md` (`0644` in `0755` dirs) on the console state root, or
+  on the human claim when it is configured; the Pod sees the file only when the human claim is
+  shared (a project session still starts and works without it; no separate refusal —
+  instructions are silently not delivered). The agent reads them read-only at
+  `/human/project.md`. Instructions are **operator-authored
+  environment input**, not injected into the model's prompt and not a model-writable file; the
+  human remains the source authority and the model decides whether to read the file.
+- **Delete semantics.** `DELETE /api/projects/{id}` removes only the project row; existing
+  sessions keep their repo source, seed, launch record `project_id` and `project.md`; remote
+  branches are untouched. Deleting a project does not cancel or rewrite history.
+- **Audit.** `project_create`, `project_update`, `project_delete` are actions 9–11 (with
+  `git_push`), each recording success/failure with the actor and (where applicable) the project
+  id; never a token or instruction contents.
+
+**The one write exception:** `/api/projects` is the only place `console/server` writes the DB —
+project rows through `console/db`, with project audit rows through `console/core`. The server
+still writes no files and no launch/audit/file-fact/human-file rows; its other routes remain
+read-only. (P0's "HTTP server is read-only" rule stays for every other surface.) `git.mbt`
+remains the only code that writes repo seeds/`project.md`/pushes.
+
+### Export: the patch
+
+`workspace.diff` is the reviewable unit. `GET/HEAD /api/sessions/{id}/export/patch` returns the
+host-written diff as an attachment: `Content-Type: text/plain; charset=utf-8`,
+`Content-Disposition: attachment; filename="limes-<id>.patch"`, `X-Content-Type-Options:
+nosniff`; 404 if no diff has been written yet (`no diff has been written for session "<id>"
+yet`), 413 when the stored diff exceeds the 16 MiB diff read bound; HEAD is metadata only; both
+are unaudited. It is the same diff the Diff tab shows, not
+a git patch (`git diff` output); the artifact bundle stays individual artifact downloads — a
+zip bundle is future. The UI exposes **Download patch** (bearer fetch → blob download).
+
+### Push: a person action
+
+- **What it does.** `POST /api/sessions/{id}/push` with optional `{"branch":"…"}` is a
+  person-initiated action on a finished repo session. The launcher reads the session's Git
+  source row (remote URL + base commit), requires the session record and working copy
+  (`ephemeral/<session>/work`), verifies the session is not running, and — in that work copy —
+  stages all changes (`git add -A`); if anything is staged it commits with author
+  `Limes <agent@localhost>` and message `limes: session <id>`. It then pushes
+  `HEAD:refs/heads/<branch>` to the repo source's remote URL **without force**, with the same
+  token/env/timeout rules as clone. It does not touch the seed, `workspace.diff` or the source
+  row; a commit in the disposable work copy is allowed.
+- **Defaults and errors.** Default branch `limes/<session>`; default commit message
+  `limes: session <id>`. If `HEAD` equals the source row's base commit (no commits or staged
+  changes beyond the base), it refuses with 409 `no changes to push: session "<id>" has no
+  commits or working-tree changes beyond <base>`. A non-repo session is 409 `session "<id>" has
+  no git repository source`; a running session is 409 `session "<id>" is still running: stop it
+  before pushing`; a missing working copy is 409 `the working copy for session "<id>" is gone;
+  nothing to push`; a remote/auth/push failure is **409** with redacted detail
+  (`push failed for branch "<branch>": …`), not a 500. Invalid body/branch is 400; missing
+  `git`, a configured token-file error or an internal failure is 500. Success is
+  `200 {session, branch, commit, pushed:true}`. `git_push` is one of the eleven audit actions
+  (P1b adds four; true on success, false after auth/scope on failed attempts, never the token).
+- **Not in P1b.** No force push, no PR creation (`gh`/provider APIs), no GitHub App or
+  multi-provider auth, no SSH, no branch protection/base-branch selection beyond `HEAD` and the
+  `limes/<session>` default, no push of artifacts/human files, no automatic push. The push is
+  always a person action; the model cannot push.
+
+### Freehand check and evidence
+
+- **The human is the authority for what enters and what leaves.** The person chooses a repo,
+  ref or project and a token; the model cannot add a repo, change the remote or push. Project
+  instructions are an operator-authored environment file at `/human/project.md` (like the human
+  channel), not prompt injection, not policy in the host, and not authoritative over the repo
+  or task. The model decides what to read and what to change; the person reviews the patch and
+  pushes.
+- **Host records facts are host-owned.** Git source rows, project rows and the launch record's
+  `project_id` live in `console.db`; the seed/repo bytes live under `workspaces/`; the resolved
+  commit is recorded. The token is not a fact the DB or sources ever hold. The work copy is
+  disposable; the remote branch is the export.
+- **Limits are bounds, not policy.** URL/ref/branch/length/seed/timeout limits reject with
+  clear errors and redacted detail; they never silently truncate a repo or push a partial
+  state; no force.
+- **The credential boundary is unchanged.** The Git token is console-side, enters only the
+  `git` child env, is excluded from every filtered child env, and never reaches the agent,
+  gateway, logs, DB or sources. SSH keys are not added to the image. The gateway remains the
+  only model-credential holder.
+- **Evidence.** `console/db` tests cover v2→v3 migration, `repo` mode, Git columns, Projects
+  CRUD/order/validation; launcher tests cover token resolution/redaction, URL/ref/branch
+  validation, branch-shallow vs commit-full clone, seed size/rollback, push (default branch,
+  no-changes, failure, no force) and project materialization/`project.md`; server tests cover
+  Git/project create, `/api/projects` CRUD, `/export/patch`, `/push` statuses and all eleven
+  audit actions; the UI wire/unit tests cover New-form repository/project modes and consent,
+  Projects view, git source row, Download patch, Push branch and the project tag button. The
+  **43-case golden harness stays 43 cases** (repository/Projects/push/patch are not golden
+  cases; `project_id` is omitted when absent so existing transcripts stay identical). The
+  container smoke creates a bare repo, runs a repo session, exports and pushes a branch,
+  creates a project-backed session with `project.md`, and asserts DB v3/audit/persistence;
+  `git` is in the console image (size note in deploy/README). No live Docker/Podman/K8s run is
+  recorded from this tree.
+- **What remains:** P2 host bridge, P3 connectors; PR creation/`gh`, SSH remotes, force push,
+  a zip artifact bundle, project live/shared checkouts, multi-repo sessions, GitHub App/token
+  rotation, and a workspace-files MCP capability remain future. Phase 2 (`session.db`/
+  `usage.db`) and Phase 3 (Postgres) are unchanged.

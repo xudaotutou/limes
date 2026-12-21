@@ -67,7 +67,10 @@ The host entry must run from a checkout (there are no installers or signed binar
 
 ### The console image
 
-The default image for this path is the unified `limes-console:dev` (`just console-image`):
+The default image for this path is the unified `limes-console:dev` (`just console-image`),
+which carries `git` for P1b repository sources (clone/push run in the console container, never
+in the agent; the agent images still have no git; clone/push need egress to the Git remote):
+
 the static MoonBit console + the UI + `curl` (the socket backend speaks HTTP over the Kiri
 Unix socket) + `kubectl` for the K8s launcher. The optional slim build
 `limes-console-kiri:dev` is the same console without `kubectl` (`WITH_KUBECTL=0`):
@@ -301,21 +304,32 @@ path under Kiri and is **not** suitable. Give `--state-dir` (or `LIMES_HOME`) a 
 inside the WSL distro's ext4 rootfs (for example `/home/you/.limes`, passed as a WSL path or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. If WAL is refused,
 the console fails at startup with a clear error naming the path; there is no fallback journal
-mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v2** (P1a adds
-`human_files` and `artifacts.from = 'declared'`; a v1 DB migrates on open, rows preserved; an
-older console refuses a v2 DB, so take a backup before upgrading if you may need the old
+mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v3** (P1a adds
+`human_files` and `artifacts.from = 'declared'`; P1b adds Git columns on `sources`,
+`file_sessions.mode='repo'` and `projects`; a v1/v2 DB migrates on open, rows preserved; an
+older console refuses a newer DB, so take a backup before upgrading if you may need the old
 binary). The agent's `/state` bind is read-only, so it can read but not write the DB, the
 `files/<session>/` snapshot blobs or the human channel; human files live under
 `<home>/human/<session>/files/` (dirs `0755`/files `0644` so the agent can read them even as a
 different uid under the root bootstrap; not secret) and are read-only at `/human/files/…` in
-the agent. The DB is
+the agent. P1b repository/project seeds clone into `<home>/workspaces/<session>/` (including
+`.git`); a project's instructions are written to `<home>/human/<session>/project.md` and read
+at `/human/project.md`. For HTTPS Git remotes, put **`git.token`** (`0600`) in the config dir
+beside `provider.key`: the Kiri entry and `limes-console start` mount the config dir read-only
+at `/config` and pick up `/config/git.token`, while neither forwards `LIMES_GIT_TOKEN`,
+`LIMES_GIT_TOKEN_FILE` or `LIMES_GIT_USERNAME` from the host env (use a hand-run console or
+Kubernetes for those, or for a non-default username). The token is console-side only and never
+in the DB, sources, logs or the agent. Projects and Git source rows are in
+`console.db` (schema v3). The DB is
 one replica only — do not run two consoles against the same state root. Legacy
 `launches.jsonl`/`console-audit.jsonl`/`files/<s>/sources.json`/`artifacts.json` are imported
 once on first open and renamed `.imported`; back up `console.db` with SQLite `.backup`/`VACUUM
 INTO`, or stop the console and copy DB + `-wal`/`-shm` together (copying only the DB while it
-runs can lose committed transactions), and include `files/`, `workspaces/`, `human/` (human
-files) and `sessions/` in the backup set. A `human_files` row and its human-channel bytes must
-be restored together.
+runs can lose committed transactions), and include `files/`, `workspaces/` (upload and repo
+seeds, `.git`), `human/` (human files and `project.md`) and `sessions/` in the backup set. A
+`human_files` row and its human-channel bytes must be restored together; `projects`/Git rows
+are in the DB, pushed branches live in the remote, and `git.token` in the config dir is a
+separate secret.
 
 ## Socket discovery and overrides
 

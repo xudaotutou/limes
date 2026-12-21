@@ -120,6 +120,7 @@ async test "socket: start creates two labelled containers with key only in gatew
   )
   let spec = SessionSpec::new("a socket-launched task")
   spec.session = Some("socket-test-1")
+  spec.project_id = Some("prj_" + "a".repeat(24))
   let handle = match launcher.start(spec) {
     Ok(value) => value
     Err(error) => fail("start failed: \{error}")
@@ -229,6 +230,10 @@ async test "socket: start creates two labelled containers with key only in gatew
   for row in rows {
     if row.contains("\"session\":\"socket-test-1\"") {
       found_launch = true
+      check(
+        row.contains("\"project_id\":\"prj_" + "a".repeat(24) + "\""),
+        "launch row carries project_id: " + row,
+      )
     }
   }
   check(found_launch, "launch row appended to console.db")

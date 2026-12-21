@@ -468,3 +468,291 @@ test "human_attach_unavailable: explicit reasons for each disabled state" {
     _ => fail("expected parsed session details")
   }
 }
+
+///|
+test "source modes: files, repository and project are one mode, one shell grant" {
+  // Exactly one selected mode; the controls clear each other, and the count lets the submit
+  // guards refuse a mixed state defensively.
+  assert_eq(source_mode(true, false, false), "files")
+  assert_eq(source_mode(false, true, false), "repo")
+  assert_eq(source_mode(false, false, true), "project")
+  assert_eq(source_mode(false, false, false), "none")
+  // Files win the label when a mixed state somehow exists, but the count is > 1.
+  assert_eq(source_mode(true, true, true), "files")
+  assert_eq(source_mode_count(false, false, false), 0)
+  assert_eq(source_mode_count(true, false, false), 1)
+  assert_eq(source_mode_count(false, true, false), 1)
+  assert_eq(source_mode_count(false, false, true), 1)
+  assert_eq(source_mode_count(true, true, false), 2)
+  assert_eq(source_mode_count(true, false, true), 2)
+  assert_eq(source_mode_count(false, true, true), 2)
+  assert_eq(source_mode_count(true, true, true), 3)
+  assert_true(source_selected(true, false, false))
+  assert_true(source_selected(false, true, false))
+  assert_true(source_selected(false, false, true))
+  assert_false(source_selected(false, false, false))
+  // Whitespace is not a repository URL; a real URL (https, http, file) is.
+  assert_false(repo_source_selected(""))
+  assert_false(repo_source_selected("   "))
+  assert_true(repo_source_selected("https://example.com/o/r.git"))
+  assert_true(repo_source_selected("  file:///tmp/r.git  "))
+  // Every source mode needs the explicit tick; none of them auto-ticks.
+  assert_true(source_needs_shell_grant(true, false))
+  assert_false(source_needs_shell_grant(true, true))
+  assert_false(source_needs_shell_grant(false, false))
+  assert_true(mixed_sources_error().contains("Choose one source per session"))
+}
+
+///|
+test "source shell hints and consent errors name the right source" {
+  // Repo blocked: asks for the tick or clearing the repository (not "remove the files").
+  let repo_blocked = source_shell_hint("repo", false)
+  assert_true(
+    repo_blocked.contains("A repository is read through shell commands"),
+  )
+  assert_true(repo_blocked.contains("tick Run commands to continue"))
+  assert_true(repo_blocked.contains("clear the repository"))
+  let repo_on = source_shell_hint("repo", true)
+  assert_true(repo_on.contains("Run commands is on"))
+  assert_true(repo_on.contains("repository"))
+  assert_false(repo_on.contains("tick Run commands to continue"))
+  // Project blocked: names the project and the cloned repository.
+  let project_blocked = source_shell_hint("project", false)
+  assert_true(project_blocked.contains("A project clones its repository"))
+  assert_true(project_blocked.contains("tick Run commands to continue"))
+  assert_true(project_blocked.contains("clear the project"))
+  let project_on = source_shell_hint("project", true)
+  assert_true(project_on.contains("Run commands is on"))
+  assert_true(project_on.contains("project"))
+  // Files keep the existing copy; no source keeps the off-by-default copy.
+  assert_eq(source_shell_hint("files", false), shell_hint_for(true, false))
+  assert_eq(source_shell_hint("files", true), shell_hint_for(true, true))
+  assert_eq(source_shell_hint("none", false), shell_hint_for(false, false))
+  // The form error shown for a blocked Ctrl+Enter names the source's way out.
+  assert_true(
+    source_shell_consent_error("repo").contains("clear the repository"),
+  )
+  assert_true(
+    source_shell_consent_error("project").contains("clear the project"),
+  )
+  assert_eq(source_shell_consent_error("files"), shell_consent_error())
+}
+
+///|
+test "new_session_body: repository and project sources, one mode per body" {
+  // Repository without a ref: a git source with url only (no ref key).
+  let plain_repo = parse_json(
+    new_session_body(
+      "fix the bug",
+      allow_shell=true,
+      repo_url="https://example.com/o/r.git",
+    ),
+  )
+  assert_eq(json_string(plain_repo, "task"), "fix the bug")
+  assert_eq(json_bool(plain_repo, "allow_shell"), true)
+  assert_true(json_field(plain_repo, "project_id") is Null)
+  match json_field(plain_repo, "sources") {
+    Array(items) => {
+      assert_eq(items.length(), 1)
+      assert_eq(json_string(items[0], "kind"), "git")
+      assert_eq(json_string(items[0], "url"), "https://example.com/o/r.git")
+      assert_true(json_field(items[0], "ref") is Null)
+      assert_true(json_field(items[0], "upload_id") is Null)
+    }
+    _ => fail("expected a git sources array")
+  }
+  // Repository with a ref: `ref` is present.
+  let ref_repo = parse_json(
+    new_session_body(
+      "fix",
+      allow_shell=true,
+      repo_url="https://example.com/o/r.git",
+      repo_ref="v1.2.3",
+    ),
+  )
+  match json_field(ref_repo, "sources") {
+    Array(items) => {
+      assert_eq(json_string(items[0], "kind"), "git")
+      assert_eq(json_string(items[0], "ref"), "v1.2.3")
+    }
+    _ => fail("expected a git sources array")
+  }
+  // A project session sends `project_id` and no `sources` (the server clones the project's
+  // repository itself). A passed upload list is ignored because the caller sends one mode.
+  let project = parse_json(
+    new_session_body(
+      "do it",
+      allow_shell=true,
+      sources=["up_1"],
+      project_id="prj_abc",
+    ),
+  )
+  assert_eq(json_string(project, "project_id"), "prj_abc")
+  assert_true(json_field(project, "sources") is Null)
+  // Uploads keep their exact shape (files mode unchanged).
+  let uploads = parse_json(
+    new_session_body("read", allow_shell=true, sources=["up_1", "up_2"]),
+  )
+  match json_field(uploads, "sources") {
+    Array(items) => {
+      assert_eq(items.length(), 2)
+      assert_eq(json_string(items[0], "kind"), "upload")
+      assert_eq(json_string(items[0], "upload_id"), "up_1")
+      assert_true(json_field(items[0], "url") is Null)
+    }
+    _ => fail("expected an upload sources array")
+  }
+  // A plain task body stays exactly {"task":...}, and a repo/project body never carries
+  // allow_shell:false.
+  assert_eq(new_session_body("plain"), "{\"task\":\"plain\"}")
+  assert_true(
+    json_field(
+      parse_json(new_session_body("x", repo_url="https://e/x")),
+      "allow_shell",
+    )
+    is Null,
+  )
+  // URL/ref strings are escaped like every other JSON string.
+  let escaped = parse_json(
+    new_session_body(
+      "t",
+      allow_shell=true,
+      repo_url="https://e/x?a=\"b\"",
+      repo_ref="a\"b",
+    ),
+  )
+  match json_field(escaped, "sources") {
+    Array(items) => {
+      assert_eq(json_string(items[0], "url"), "https://e/x?a=\"b\"")
+      assert_eq(json_string(items[0], "ref"), "a\"b")
+    }
+    _ => fail("expected a git sources array")
+  }
+}
+
+///|
+test "git sources: parse fields and detect a repository source" {
+  let list = parse_sources(
+    "{\"session\":\"s1\",\"sources\":[{\"id\":\"src_git\",\"kind\":\"git\"," +
+    "\"title\":\"owner/repo\",\"path\":\"\",\"bytes\":0,\"sha256\":\"\"," +
+    "\"original_name\":\"https://example.com/o/r.git\"," +
+    "\"url\":\"https://example.com/o/r.git\",\"ref\":\"main\"," +
+    "\"commit\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"created_at\":1797811200}]}",
+  )
+  assert_eq(list.length(), 1)
+  assert_eq(list[0].kind, "git")
+  assert_eq(list[0].title, "owner/repo")
+  assert_eq(list[0].path, "")
+  assert_eq(list[0].bytes, 0.0)
+  assert_eq(list[0].url, "https://example.com/o/r.git")
+  assert_eq(list[0].git_ref, "main")
+  assert_eq(list[0].commit, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  assert_true(has_git_source_in(list))
+  // A git row without a ref parses with ""; uploads have empty git fields and are not a repo.
+  let no_ref = parse_sources(
+    "[{\"id\":\"src_g\",\"kind\":\"git\",\"title\":\"r\",\"url\":\"file:///r.git\"}]",
+  )
+  assert_eq(no_ref[0].git_ref, "")
+  assert_eq(no_ref[0].commit, "")
+  let uploads = parse_sources(
+    "[{\"id\":\"src_u\",\"kind\":\"upload\",\"title\":\"a.txt\",\"path\":\"sources/a.txt\",\"bytes\":3}]",
+  )
+  assert_eq(uploads[0].url, "")
+  assert_eq(uploads[0].git_ref, "")
+  assert_eq(uploads[0].commit, "")
+  assert_false(has_git_source_in(uploads))
+  assert_false(has_git_source_in([]))
+  assert_true(has_git_source_in(no_ref))
+}
+
+///|
+test "projects: body, parse, excerpt, label and timestamps" {
+  // ref is omitted when blank; instructions are always sent (may be empty).
+  assert_eq(
+    project_body("demo", "https://example.com/o/r.git", "", "read README"),
+    "{\"name\":\"demo\",\"repo_url\":\"https://example.com/o/r.git\",\"instructions\":\"read README\"}",
+  )
+  let with_ref = parse_json(
+    project_body("demo", "https://example.com/o/r.git", "main", ""),
+  )
+  assert_eq(json_string(with_ref, "name"), "demo")
+  assert_eq(json_string(with_ref, "repo_url"), "https://example.com/o/r.git")
+  assert_eq(json_string(with_ref, "ref"), "main")
+  assert_eq(json_string(with_ref, "instructions"), "")
+  assert_eq(
+    project_body("a\"b", "https://e/x", "", "line1\nline2"),
+    "{\"name\":\"a\\\"b\",\"repo_url\":\"https://e/x\",\"instructions\":\"line1\\nline2\"}",
+  )
+
+  let projects = parse_projects(
+    "{\"projects\":[{\"id\":\"prj_1\",\"name\":\"Alpha\",\"repo_url\":\"https://e/a.git\"," +
+    "\"ref\":\"main\",\"instructions\":\"Do the thing\",\"created_at\":1797811320," +
+    "\"updated_at\":1797811380},{\"id\":\"prj_2\",\"name\":\"Beta\"," +
+    "\"repo_url\":\"file:///b.git\",\"ref\":null,\"instructions\":\"\",\"created_at\":0," +
+    "\"updated_at\":0}]}",
+  )
+  assert_eq(projects.length(), 2)
+  assert_eq(projects[0].id, "prj_1")
+  assert_eq(projects[0].name, "Alpha")
+  assert_eq(projects[0].repo_url, "https://e/a.git")
+  assert_eq(projects[0].git_ref, "main")
+  assert_eq(projects[0].instructions, "Do the thing")
+  assert_eq(projects[0].created_at, "2026-12-21 00:02 UTC")
+  assert_eq(projects[0].updated_at, "2026-12-21 00:03 UTC")
+  assert_eq(projects[1].git_ref, "")
+  assert_eq(projects[1].created_at, "1970-01-01 00:00 UTC")
+  // Bare array and tolerant rows: missing/mistyped fields default; malformed bodies are empty.
+  let bare = parse_projects("[{\"id\":\"prj_3\",\"name\":\"Gamma\"}]")
+  assert_eq(bare.length(), 1)
+  assert_eq(bare[0].repo_url, "")
+  assert_eq(bare[0].updated_at, "")
+  assert_eq(parse_projects("{\"projects\":\"none\"}").length(), 0)
+  assert_eq(parse_projects("not json").length(), 0)
+
+  // Label matching and fallback: a deleted/unknown project still identifies the session by id.
+  assert_eq(project_label(projects, "prj_1"), "Alpha")
+  assert_eq(project_label(projects, "prj_missing"), "prj_missing")
+  assert_eq(project_label([], "prj_1"), "prj_1")
+
+  // Excerpt: short text unchanged, long text cut at 120 chars plus an ellipsis, blank stays blank.
+  assert_eq(project_excerpt("  short  "), "short")
+  assert_eq(project_excerpt(""), "")
+  let long = "x".repeat(200)
+  let cut = project_excerpt(long)
+  assert_eq(cut.length(), 121)
+  assert_true(cut.has_suffix("…"))
+}
+
+///|
+test "push helpers: body, default branch and disabled reasons" {
+  // Blank branch sends {} so the server defaults to limes/<session>; a typed branch is sent.
+  assert_eq(push_body(""), "{}")
+  assert_eq(push_body("feature/x"), "{\"branch\":\"feature/x\"}")
+  assert_eq(json_string(parse_json(push_body("a\"b")), "branch"), "a\"b")
+  // Push is only for a finished repo session with loaded sources.
+  assert_eq(push_unavailable_reason(false, true, true), "")
+  assert_true(
+    push_unavailable_reason(true, true, true).contains("still running"),
+  )
+  assert_true(push_unavailable_reason(false, false, true).contains("Loading"))
+  assert_true(
+    push_unavailable_reason(false, true, false).contains(
+      "no git repository source",
+    ),
+  )
+  // A running non-repo session reports running first (a person must stop it either way).
+  assert_true(
+    push_unavailable_reason(true, true, false).contains("still running"),
+  )
+}
+
+///|
+test "time_field_text: a chosen timestamp field, numeric or string" {
+  let row = parse_json(
+    "{\"created_at\":1797811320,\"updated_at\":\"2026-12-21T00:02:00Z\"}",
+  )
+  assert_eq(time_field_text(row, "created_at"), "2026-12-21 00:02 UTC")
+  assert_eq(time_field_text(row, "updated_at"), "2026-12-21T00:02:00Z")
+  assert_eq(time_field_text(row, "missing"), "")
+  assert_eq(time_field_text(parse_json("[]"), "created_at"), "")
+}

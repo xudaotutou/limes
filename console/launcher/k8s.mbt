@@ -338,6 +338,7 @@ pub async fn K8sLauncher::start(
     stopped_at: None,
     runtime: None,
     request_id: spec.request_id,
+    project_id: spec.project_id,
   }
   match append_launch(self.home, record) {
     Err(error) => {

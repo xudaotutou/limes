@@ -16,6 +16,8 @@ type HumanStaged
 
 type PreviewState
 
+type ProjectInfo
+
 type SessionDetail
 
 type SessionInfo

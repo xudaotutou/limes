@@ -30,13 +30,15 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v2: launches
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v3: launches
 #                            (append-only launch records; its `owner` field is the single
 #                            operator attribution, ownerless CLI sessions show null),
 #                            console_audit (who asked for what), file_facts metadata
 #                            (file_sessions, sources, artifacts; artifacts.from is
-#                            outputs|pinned|declared), and human_files (human files attached to
-#                            a running session). A v1 database migrates on first open.
+#                            outputs|pinned|declared; git source rows carry url/ref/commit),
+#                            human_files (human files attached to a running session), and
+#                            projects (persistent repo/instructions records). A v1/v2
+#                            database migrates on first open.
 #     sessions/<id>/         session records the host/Pod writes (meta.json, transcript,
 #                            exec.jsonl, ...); the session Pod mounts this directory
 #     files/<id>/            host-only artifact snapshot bytes for outputs, declared
@@ -45,11 +47,13 @@
 #                            in console.db. Written only by the console on its own /state
 #                            volume and never mounted into a session Pod, so the agent cannot
 #                            rewrite them
-#     human/<id>/            from the shared human-channels claim: inbox.jsonl (messages) and
+#     human/<id>/            from the shared human-channels claim: inbox.jsonl (messages),
 #                            files/<relpath> (human files attached to a running session; the
-#                            agent reads them read-only at /human/files/<relpath>)
-#     workspaces/<id>/       the read-only seed (sources/<relpath>) the session Pod mounts
-#                            at /work; from the shared session-records claim
+#                            agent reads them read-only at /human/files/<relpath>) and
+#                            project.md (project instructions; read-only at /human/project.md)
+#     workspaces/<id>/       the read-only seed the session Pod mounts at /work: uploads under
+#                            sources/<relpath>, or a cloned repository (including .git) for
+#                            repo/project sessions; from the shared session-records claim
 #     ephemeral/<id>/        the working copy and workspace.diff; from that same claim
 #     uploads/<upload-id>/   staged uploads while a person composes a session
 #   Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
@@ -122,10 +126,43 @@
 #   never an artifact). Snapshot blobs stay under /state/files/<id>/artifacts/ on the
 #   console's own state volume; human pins remain from:"pinned". Both the env and the mounts
 #   are commented examples below; the Kustomize overlays and the Kiri single-node patch
-#   enable them. Sources, human files and artifact snapshots are not pruned by retention: the
-#   source seed is on the session-records claim, human files on the human-channels claim,
-#   while console.db and the artifact snapshots are on the console's state volume; budget and
-#   back up all of them.
+#   enable them.
+#   Repository sources and Projects (P1b): a session can instead be created from one git
+#   repository (sources:[{"kind":"git","url":"https://...","ref":"main"}]) or from a Project
+#   ({project_id}); the launcher clones the repo into workspaces/<id> (including .git) on the
+#   session-records claim, records one git source row (url/ref/commit; path "", bytes 0) and
+#   sets file_sessions.mode="repo". Uploads and a git source cannot be mixed, and the seed
+#   size (including .git) is bounded by the source limit. Project instructions are written to
+#   /state/human/<id>/project.md (0644 in 0755 dirs) on the human-channels claim, read-only
+#   at /human/project.md in the Pod (so the Pod needs the human claim to see them); projects
+#   themselves live in console.db (`projects`, prj_<24hex>). The patch export
+#   (GET/HEAD /api/sessions/<id>/export/patch) serves workspace.diff as limes-<id>.patch;
+#   push (POST /api/sessions/<id>/push) is a person action that commits any uncommitted
+#   work-copy changes and pushes HEAD:refs/heads/<branch> (default limes/<id>) to the repo
+#   remote from this console Pod (non-force; no PR). https remotes therefore need console
+#   egress; file:// remotes only work where the path exists on this node.
+#   Sources, human files, project.md and artifact snapshots are not pruned by retention: the
+#   source seed (uploads or cloned repo) is on the session-records claim, human files and
+#   project.md on the human-channels claim, while console.db (including projects) and the
+#   artifact snapshots are on the console's state volume; budget and back up all of them.
+#
+# Git repository sources, Projects, patch export and push (optional token)
+#   The console image carries git (a control-plane dependency, not a model tool) and runs
+#   clone/push in the console Pod. The git token is a console-side runtime secret: never in
+#   the image, this manifest, a URL, console.db, the sources table, logs, error text
+#   (redacted), audit rows or any agent container. Supply it in one of these ways
+#   (resolution order: env, explicit file, then the config-dir sibling):
+#     1. LIMES_GIT_TOKEN from a Secret (secretKeyRef to e.g. limes-git-token, key token;
+#        commented example below). Create that Secret out of band, like the other two;
+#     2. a Secret file mounted read-only in the console at /secure/git.token and
+#        LIMES_GIT_TOKEN_FILE=/secure/git.token (commented examples below);
+#     3. locally/Kiri, git.token beside provider.key (/config/git.token, 0600): read
+#        automatically when LIMES_PROVIDER_KEY_FILE is set and no explicit token/file is set.
+#   Anonymous https://, http:// (local dev) and file:// remotes need no token. SSH remotes
+#   are not supported in P1b (no keys in the image). LIMES_GIT_USERNAME overrides the
+#   username (default x-access-token; e.g. oauth2 for GitLab). Remote clone/push runs from
+#   the console Pod, so https remotes need console egress; a git token Secret is not part of
+#   this manifest, so re-applying never overwrites it.
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
@@ -144,16 +181,19 @@
 #
 # The console image
 #   deploy/container/Containerfile.console: the static MoonBit console binary
-#   (build/console/limes-console) plus build/ui and kubectl, which is the backend's whole
-#   interface. `just console-image` builds the binary, the UI and then the image:
+#   (build/console/limes-console) plus build/ui, curl, git and kubectl, which is the
+#   backend's whole interface. git is a control-plane dependency for repository sources and
+#   push (clone/push run in the console Pod; it is not a model tool); it adds to the image
+#   size and is also in the Kiri-slim WITH_KUBECTL=0 image. `just console-image` builds the
+#   binary, the UI and then the image:
 #
 #     podman build -t limes-console:dev -f deploy/container/Containerfile.console .
 #
 #   kubectl uses the in-cluster ServiceAccount automatically (no kubeconfig, no KUBECONFIG).
 #
 # What is deliberately single-replica
-#   The launch record, console audit log, file-facts metadata and human_files live in
-#   $LIMES_HOME/console.db (SQLite WAL, schema v2) on the console's own RWO volume. Two
+#   The launch record, console audit log, file-facts metadata, human_files and projects live
+#   in $LIMES_HOME/console.db (SQLite WAL, schema v3) on the console's own RWO volume. Two
 #   consoles would each believe they own
 #   different sessions, and SQLite WAL needs a local POSIX filesystem (not NFS/RWX). This
 #   Deployment therefore runs one replica with a ReadWriteOnce volume. Scaling out needs the
@@ -202,21 +242,22 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: console.db (+ transient -wal/-shm), schema v2, for launches (the
+# The console's own state: console.db (+ transient -wal/-shm), schema v3, for launches (the
 # evidence a DELETE needs, and the authority for a session's owner), console audit (who asked
-# for what), file-facts metadata and human_files; artifact snapshots under
+# for what), file-facts metadata, human_files and projects; artifact snapshots under
 # files/<session>/artifacts/ (outputs, declared, pinned); an optional audit/usage.jsonl for
 # the spend quota; and ephemeral/ workspace copies for retention. Session Pods keep their
 # records and ledgers on their own volumes unless LIMES_LAUNCHER_STATE_PVC /
 # LIMES_LAUNCHER_AUDIT_PVC name shared RWX claims; the Kustomize overlays and the Kiri
 # single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md). Human
-# files (and inbox messages) live on the human-channels host directory, not on this PVC.
-# Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
-# imported once and renamed .imported. A v1 database migrates to v2 on first open; an older
-# console refuses v2, so back up before upgrading/downgrading. SQLite WAL needs a local POSIX
-# filesystem: keep console.db on this PVC, not on the shared RWX claim; back it up with
-# .backup/VACUUM INTO (or a consistent DB+WAL/SHM copy) together with the files/ snapshots and
-# the human-channels host directory.
+# files, inbox messages and project.md live on the human-channels host directory; repo seeds
+# (workspaces/<id>, incl. .git) live on the session-records claim; none of those are on this
+# PVC. Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
+# imported once and renamed .imported. A v1/v2 database migrates to v3 on first open; an
+# older console refuses v2/v3, so back up before upgrading/downgrading. SQLite WAL needs a
+# local POSIX filesystem: keep console.db on this PVC, not on the shared RWX claim; back it up
+# with .backup/VACUUM INTO (or a consistent DB+WAL/SHM copy) together with the files/
+# snapshots and the human-channels host directory.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -344,6 +385,17 @@ spec:
             # It must be writable by uid 1000 and readable by session Pods. Without it the
             # console's message API still refuses and the UI disables messaging.
             # - { name: LIMES_LAUNCHER_HUMAN_PVC, value: "limes-human-channels" }
+            # Repository sources and push (optional): the image carries git and clone/push
+            # run in this Pod. Supply a token for private remotes as a mounted Secret file or
+            # from a Secret; never put it in a URL or the image. Anonymous/file remotes need
+            # none. LIMES_GIT_USERNAME overrides the username (default x-access-token).
+            # - { name: LIMES_GIT_TOKEN_FILE, value: "/secure/git.token" }
+            # - name: LIMES_GIT_TOKEN
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: limes-git-token
+            #       key: token
+            # - { name: LIMES_GIT_USERNAME, value: "x-access-token" }
             # - { name: LIMES_LAUNCHER_CPU_REQUEST, value: "250m" }
             # - { name: LIMES_LAUNCHER_CPU_LIMIT, value: "2" }
             # - { name: LIMES_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }
@@ -374,10 +426,16 @@ spec:
             # - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }
             # Optional human channel: mount the shared claim at the claim ROOT (no subPath)
             # and set LIMES_LAUNCHER_HUMAN_PVC above. The console writes
-            # /state/human/<session>/inbox.jsonl and /state/human/<session>/files/... (human
-            # files attached to a running session); each session Pod reads /human/inbox.jsonl
-            # and /human/files/... from the same claim.
+            # /state/human/<session>/inbox.jsonl, /state/human/<session>/files/... (human
+            # files) and /state/human/<session>/project.md (project instructions); each
+            # session Pod reads /human/inbox.jsonl, /human/files/... and /human/project.md
+            # from the same claim. Without LIMES_LAUNCHER_HUMAN_PVC a project's instructions
+            # stay in the console's own /state/human and the Pod does not see them.
             # - { name: human-channels, mountPath: /state/human }
+            # Optional git token Secret file (see LIMES_GIT_TOKEN_FILE above), mounted only
+            # into the console, read-only, never into a session Pod. Create the Secret out
+            # of band (like limes-credentials); it is not part of this manifest.
+            # - { name: git-token, mountPath: /secure, readOnly: true }
             # kubectl wants a writable /tmp on some paths; the root filesystem is read-only.
             - { name: tmp, mountPath: /tmp }
       volumes:
@@ -395,6 +453,12 @@ spec:
         # - name: human-channels
         #   persistentVolumeClaim:
         #     claimName: limes-human-channels
+        # Optional git token Secret file for LIMES_GIT_TOKEN_FILE (mounted at /secure in
+        # the console container only; create the Secret out of band).
+        # - name: git-token
+        #   secret:
+        #     secretName: limes-git-token
+        #     items: [{ key: token, path: git.token }]
         - name: tmp
           emptyDir: {}
 ---

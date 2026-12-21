@@ -50,6 +50,7 @@ using @element {
   text,
   label,
   img,
+  jsx,
   render_to,
   events,
   attr_static,
@@ -123,6 +124,9 @@ struct SessionDetail {
   /// `model: <base> (<style>)` for a console-launched session whose launch record carries an
   /// endpoint; "" when the console did not launch it or the record predates the field.
   endpoint : String
+  /// P1b: the saved project a session was created from ("" for sessions without one, or a
+  /// console that omits the field). Shown as a tag in the detail pane.
+  project_id : String
   /// Whether the API sent a failure-diagnostic block (a failed Kubernetes Pod or a local
   /// non-zero exit). The arrays below are already bounded by the console (at most 10 events).
   has_diagnostics : Bool
@@ -225,6 +229,28 @@ struct App {
   human_batch_attached : Ref[Int32]
   human_batch_last : Ref[String]
   human_batch_error : Ref[String]
+  /// P1b: New-session repository/project source modes (mutually exclusive with attached files).
+  /// The URL/ref are Refs (typing does not repaint); `new_repo_selected` flips only when the URL
+  /// becomes non-empty/empty so the source hint, Create state and project select repaint.
+  new_repo_url : Ref[String]
+  new_repo_ref : Ref[String]
+  new_repo_selected : @resource.Signal[Bool]
+  new_project : @resource.Signal[String]
+  /// The Projects view and its records; `project_*` are the create form's drafts (Refs).
+  show_projects : @resource.Signal[Bool]
+  projects : @resource.Signal[Array[ProjectInfo]]
+  projects_loaded : @resource.Signal[Bool]
+  projects_loading : @resource.Signal[Bool]
+  projects_error : @resource.Signal[String]
+  project_name : Ref[String]
+  project_url : Ref[String]
+  project_ref : Ref[String]
+  project_instructions : Ref[String]
+  project_saving : @resource.Signal[Bool]
+  /// P1b repo actions in the Files view: the optional push branch draft and in-flight flags.
+  push_branch : Ref[String]
+  pushing : @resource.Signal[Bool]
+  patch_exporting : @resource.Signal[Bool]
   /// The session Files view (Sources | Workspace | Outputs | Diff). `files_session` is the id
   /// whose data may be applied — a late answer for a session the person already left is
   /// dropped — and `files_tab_user` records whether the person chose a tab, so an empty
@@ -630,6 +656,7 @@ fn parse_detail(body : String) -> SessionDetail? {
         stop_command,
         stop_session,
         endpoint: endpoint_text(data),
+        project_id: json_string(data, "project_id"),
         has_diagnostics,
         failure_header: if has_diagnostics {
           failure_header_text(diagnostics)
@@ -717,6 +744,7 @@ fn same_detail(left : SessionDetail, right : SessionDetail) -> Bool {
   left.stop_command == right.stop_command &&
   left.stop_session == right.stop_session &&
   left.endpoint == right.endpoint &&
+  left.project_id == right.project_id &&
   left.has_diagnostics == right.has_diagnostics &&
   left.failure_header == right.failure_header &&
   same_subtasks(left.subtasks, right.subtasks) &&
@@ -900,13 +928,20 @@ fn message_body(text : String) -> String {
 /// The JSON body of `POST /api/sessions`: the task, plus `model` only when the person gave
 /// one (a blank field omits the key, leaving the console's deployment default in charge).
 /// `allow_shell` is sent only when true (off by default, so a plain task body stays exactly
-/// `{"task":"…"}`); `sources` is sent only when files are attached and names each staged upload.
-/// The id is optional on the wire and the form has no field for it (the console picks the id).
+/// `{"task":"…"}`).
+///
+/// The source fields are mutually exclusive (the form keeps one mode): a `project_id` sends the
+/// project only; a `repo_url` sends `sources:[{kind:"git",url,ref?}]` (ref omitted when blank);
+/// otherwise `sources` names staged upload ids. The id is optional on the wire and the form has
+/// no field for it (the console picks the id).
 fn new_session_body(
   task : String,
   model~ : String = "",
   allow_shell~ : Bool = false,
   sources~ : Array[String] = [],
+  repo_url~ : String = "",
+  repo_ref~ : String = "",
+  project_id~ : String = "",
 ) -> String {
   let entries : Array[(String, Json)] = [("task", Json::string(task))]
   if model != "" {
@@ -915,7 +950,20 @@ fn new_session_body(
   if allow_shell {
     entries.push(("allow_shell", Json::boolean(true)))
   }
-  if sources.length() > 0 {
+  if project_id != "" {
+    // A project session names only the project: the server clones its repository and writes its
+    // instructions to /human/project.md. No `sources` key.
+    entries.push(("project_id", Json::string(project_id)))
+  } else if repo_url != "" {
+    let row : Array[(String, Json)] = [
+      ("kind", Json::string("git")),
+      ("url", Json::string(repo_url)),
+    ]
+    if repo_ref != "" {
+      row.push(("ref", Json::string(repo_ref)))
+    }
+    entries.push(("sources", Json::array([Json::object(Map::Map(row))])))
+  } else if sources.length() > 0 {
     let rows : Array[Json] = []
     for upload_id in sources {
       let row : Array[(String, Json)] = [
@@ -1000,6 +1048,7 @@ fn App::disconnect(self : App) -> Unit {
   self.close_files()
   self.clear_files_data()
   self.reset_human_state()
+  self.reset_projects_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1030,6 +1079,7 @@ fn App::reject_token(self : App) -> Unit {
   self.close_files()
   self.clear_files_data()
   self.reset_human_state()
+  self.reset_projects_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1050,6 +1100,7 @@ fn App::load_sessions(self : App) -> Unit {
   // File sources are gated by `GET /api/host`; fetching it with the list means a reconnect or
   // Retry re-reads the capability too, and nothing file-related is called before it answers.
   self.load_host()
+  self.load_projects()
   request(
     "GET",
     "/api/sessions",
@@ -1189,9 +1240,11 @@ fn App::select(self : App, id : String) -> Unit {
   self.stop_polling()
   // A pending "Confirm delete?" belongs to the session that was selected before.
   self.reset_delete()
-  // Picking a session leaves the Tool artifacts panel for that session's detail; the tools
-  // state (and any in-flight load) is kept, so reopening the panel does not refetch.
+  // Picking a session leaves the Tool artifacts panel / Projects view for that session's
+  // detail; the tools state (and any in-flight load) is kept, so reopening the panel does not
+  // refetch.
   self.show_tools.set(false)
+  self.show_projects.set(false)
   // The Files view belongs to the previous session: close it and forget its data, so a late
   // answer for the old id cannot appear under the new selection.
   self.close_files()
@@ -1606,11 +1659,18 @@ fn App::open_new(self : App) -> Unit {
   self.focus_after.val = "new-task"
   self.new_task.val = ""
   self.new_model.val = ""
+  self.new_repo_url.val = ""
+  self.new_repo_ref.val = ""
+  self.new_repo_selected.set(false)
+  self.new_project.set("")
   self.staged.set([])
   self.upload_progress.set("")
   self.new_allow_shell.set(false)
   self.creating.set(false)
   self.new_open.set(true)
+  // The Project select is filled from the projects loaded on connect and refreshed by the
+  // Projects view (open, Refresh, create/delete); opening the form itself makes no request, so
+  // an expired token only surfaces on an actual action.
   self.clear_notice()
 }
 
@@ -1651,15 +1711,27 @@ fn App::create_new(self : App) -> Unit {
     return
   }
   let staged = self.staged.get()
+  let repo_url = self.new_repo_url.val.trim().to_owned()
+  let repo_selected = repo_source_selected(repo_url)
+  let project_selected = self.new_project.get() != ""
+  let files_selected = staged.length() > 0
+  if source_mode_count(files_selected, repo_selected, project_selected) > 1 {
+    self.notice.set(mixed_sources_error())
+    return
+  }
+  let mode = source_mode(files_selected, repo_selected, project_selected)
+  let has_source = source_selected(
+    files_selected, repo_selected, project_selected,
+  )
+  if source_needs_shell_grant(has_source, self.effective_allow_shell()) {
+    self.notice.set(source_shell_consent_error(mode))
+    return
+  }
   let mut needs_upload = false
   for item in staged {
     if !(item.state == "uploaded" && item.upload_id != "") {
       needs_upload = true
     }
-  }
-  if files_need_shell_grant(staged.length() > 0, self.effective_allow_shell()) {
-    self.notice.set(shell_consent_error())
-    return
   }
   self.creating.set(true)
   self.clear_notice()
@@ -1859,8 +1931,9 @@ fn App::toggle_tools(self : App) -> Unit {
     self.show_tools.set(false)
     return
   }
-  // Tools and Files share the right pane; opening one closes the other.
+  // Tools, Files and Projects share the right pane; opening one closes the others.
   self.close_files()
+  self.show_projects.set(false)
   self.show_tools.set(true)
   if !self.tools_loaded.get() {
     self.load_tools()
@@ -2298,15 +2371,37 @@ fn new_session_zone(app : App) -> DomNode {
     } else {
       "Create"
     }
-    // Files attached without a ticked Run commands cannot be submitted: attaching files never
-    // grants shell. The button is disabled with the reason in its title, and `create_new`
-    // re-checks the same condition for Ctrl/⌘+Enter and reports the form error.
-    let shell_blocked = files_need_shell_grant(
-      app.staged.get().length() > 0,
+    // Any source (files, repository or project) without a ticked Run commands cannot be
+    // submitted: selecting a source never grants shell. The button is disabled with the reason
+    // in its title, and `create_new` re-checks the same conditions for Ctrl/⌘+Enter and reports
+    // the form error. `mixed` is a defensive state the controls keep from happening.
+    let staged_count = app.staged.get().length()
+    let repo_selected = app.new_repo_selected.get()
+    let project_selected = app.new_project.get() != ""
+    let mode = source_mode(staged_count > 0, repo_selected, project_selected)
+    let mixed = source_mode_count(
+        staged_count > 0,
+        repo_selected,
+        project_selected,
+      ) >
+      1
+    let has_source = source_selected(
+      staged_count > 0,
+      repo_selected,
+      project_selected,
+    )
+    let shell_blocked = source_needs_shell_grant(
+      has_source,
       app.new_allow_shell.get(),
     )
-    let create_disabled = creating || shell_blocked
-    let create_title = if shell_blocked { shell_consent_error() } else { "" }
+    let create_disabled = creating || shell_blocked || mixed
+    let create_title = if mixed {
+      mixed_sources_error()
+    } else if shell_blocked {
+      source_shell_consent_error(mode)
+    } else {
+      ""
+    }
     let form_children : Array[DomNode] = []
     form_children.push(
       textarea(
@@ -2583,6 +2678,10 @@ fn detail_view(app : App) -> DomNode {
     let confirming = app.confirm_delete.get()
     let deleting = app.deleting.get()
     let meta = app.meta.get()
+    let project_id = match meta {
+      Some(loaded) => loaded.project_id
+      None => ""
+    }
     let stop_session_reason = match meta {
       Some(loaded) => stop_session_unavailable(loaded)
       None => ""
@@ -2628,6 +2727,25 @@ fn detail_view(app : App) -> DomNode {
         ],
       ],
     )
+    // P1b: a session created from a saved project shows its name (or the id when the project
+    // is not loaded / was deleted) as a link into the Projects view.
+    if project_id != "" {
+      body.push(
+        p(class="meta project-tag") <| [
+          button(
+            id="project-tag",
+            class="project-link",
+            dyn_attrs=[
+              ("title", attr_static("Open Projects")),
+              ("data-project-id", attr_static(project_id)),
+            ],
+            on=events().click(fn(_) { app.open_projects() }),
+          ) <| [
+            text("project: " + project_label(app.projects.get(), project_id)),
+          ],
+        ],
+      )
+    }
     // File sources are a capability of the console, not of the session: say why the Files
     // control is off once `/api/host` has answered no.
     if !app.host_files.get() {
@@ -3161,6 +3279,9 @@ fn main_view(app : App) -> DomNode {
     // Files replaces the detail/composer the same way Tools does; the session list, the
     // connection banner and the notice stay around it.
     right.push(files_view(app))
+  } else if app.show_projects.get() {
+    // Projects replaces the detail/composer too; the sidebar stays selectable beside it.
+    right.push(projects_view(app))
   } else {
     right.push(detail_view(app))
     right.push(say_bar(app))
@@ -3200,6 +3321,20 @@ fn main_view(app : App) -> DomNode {
         on=events().click(fn(_) { app.toggle_tools() }),
       ) <| [
         text(label),
+      ],
+      // Projects sits beside Tools in the sidebar; opening it keeps the list visible.
+      button(
+        id="projects-toggle",
+        class="tools-toggle projects-toggle",
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_projects.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_projects() }),
+      ) <| [
+        text("Projects"),
       ],
       button(
         id="disconnect",
@@ -3253,6 +3388,23 @@ fn main {
         human_batch_attached: Ref(0),
         human_batch_last: Ref(""),
         human_batch_error: Ref(""),
+        new_repo_url: Ref(""),
+        new_repo_ref: Ref(""),
+        new_repo_selected: signal(false),
+        new_project: signal(""),
+        show_projects: signal(false),
+        projects: signal([]),
+        projects_loaded: signal(false),
+        projects_loading: signal(false),
+        projects_error: signal(""),
+        project_name: Ref(""),
+        project_url: Ref(""),
+        project_ref: Ref(""),
+        project_instructions: Ref(""),
+        project_saving: signal(false),
+        push_branch: Ref(""),
+        pushing: signal(false),
+        patch_exporting: signal(false),
         show_files: signal(false),
         files_tab: signal("sources"),
         files_session: signal(""),

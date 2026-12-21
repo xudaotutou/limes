@@ -22,3 +22,5 @@ options(
     "moonbitlang/core/async/process",
   ],
 )
+
+warnings = "-reserved_keyword"

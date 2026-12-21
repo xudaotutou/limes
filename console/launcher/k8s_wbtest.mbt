@@ -96,6 +96,7 @@ async test "k8s start: Pod manifest on stdin, key only on gateway, namespace and
   let spec = SessionSpec::new("tidy the build")
   spec.model = Some("test-model")
   spec.owner = Some("alice")
+  spec.project_id = Some("prj_" + "a".repeat(24))
   let handle = match launcher.start(spec) {
     Ok(value) => value
     Err(error) => fail("start failed: \{error}")
@@ -189,6 +190,7 @@ async test "k8s start: Pod manifest on stdin, key only on gateway, namespace and
   @debug.assert_eq(record.task, "tidy the build")
   @debug.assert_eq(record.containers, [pod])
   @debug.assert_eq(record.owner, Some("alice"))
+  @debug.assert_eq(record.project_id, Some("prj_" + "a".repeat(24)))
   @debug.assert_eq(record.human_claim, None)
   @debug.assert_eq(record.runtime, None)
   let rows = db_launch_lines(home)

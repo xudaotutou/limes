@@ -35,10 +35,13 @@
 #   /var/lib/limes/human-channels   -> claim limes-human-channels  -> console /state/human
 #                                      (claim root, no subPath) and each session Pod /human
 #                                      read-only with subPath: <session>. The console writes
-#                                      <home>/human/<session>/inbox.jsonl (messages) and
-#                                      <home>/human/<session>/files/<relpath> (human files);
-#                                      the host reads /human/inbox.jsonl and the agent reads
-#                                      /human/files/<relpath>. The claim must be writable by
+#                                      <home>/human/<session>/inbox.jsonl (messages),
+#                                      <home>/human/<session>/files/<relpath> (human files)
+#                                      and <home>/human/<session>/project.md (project
+#                                      instructions, read-only at /human/project.md); the host
+#                                      reads /human/inbox.jsonl and the agent reads
+#                                      /human/files/<relpath> and /human/project.md. The claim
+#                                      must be writable by
 #                                      uid 1000 and readable by the session Pods; the
 #                                      human-channels host directory holds the inbox and files/.
 #                                      Human files are 0644 in 0755 dirs (pre-existing dir mode
@@ -65,18 +68,35 @@
 #   outputs entry; the manifest itself is never an artifact). Human files attached to a
 #   running session are written to the human-channels claim under
 #   <home>/human/<id>/files/<relpath> and read-only at /human/files/<relpath>; they are not
-#   sources and are refused without the human claim. Sources, human files and artifact
-#   snapshots are not pruned by retention: the seed is on the session-records claim, human
-#   files on the human-channels claim, while console.db and the snapshots are on the console's
-#   state volume; budget and back up all of them. Multi-node needs an RWX backend (same recipe as
+#   sources and are refused without the human claim.
+#   Repository sources and Projects (P1b): a session can instead be created from one git
+#   repository (sources:[{"kind":"git","url":"https://...","ref":"main"}]) or a Project
+#   ({project_id}); the launcher clones the repo into <claim>/workspaces/<id> (including .git),
+#   records a git source row (url/ref/commit; path "", bytes 0) and sets file_sessions.mode
+#   "repo"; uploads and git cannot be mixed. Project instructions are written to
+#   <home>/human/<id>/project.md (0644 in 0755 dirs) on the human-channels claim and read at
+#   /human/project.md in the Pod (the Pod needs the human claim to see them); projects live
+#   in console.db (`projects`, prj_<24hex>). GET/HEAD .../export/patch serves workspace.diff
+#   as limes-<id>.patch; POST .../push is a person action that commits uncommitted work-copy
+#   changes and pushes HEAD:refs/heads/<branch> (default limes/<id>) to the repo remote from
+#   the console Pod (non-force, no PR): https remotes need console egress, file:// remotes
+#   only work where the path exists on this node. The console image carries git; the git
+#   token is an optional console-side secret (LIMES_GIT_TOKEN_FILE from a mounted Secret,
+#   LIMES_GIT_TOKEN from a Secret, or local /config/git.token), never in the image, manifests,
+#   DB, sources, logs or agent env. Sources, human files, project.md and artifact
+#   snapshots are not pruned by retention: the seed (uploads or cloned repo) is on the
+#   session-records claim, human files and project.md on the human-channels claim, while
+#   console.db (including projects) and the snapshots are on the console's state volume;
+#   budget and back up all of them. Multi-node needs an RWX backend (same recipe as
 #   below): keep the claim names and the /state/workspaces, /state/ephemeral and Pod /work
 #   subPath shapes.
 #
 #   The console keeps its existing `limes-console-state` PVC for its own files: console.db
-#   (+ transient -wal/-shm), schema v2, with launches/console audit/file-facts/human_files
-#   metadata, artifact snapshots (outputs, declared, pinned) under files/<id>/artifacts/, and
-#   disposable workspace copies. A v1 database migrates to v2 on first open; an older console
-#   refuses v2 (back up before upgrading/downgrading). Legacy launches.jsonl,
+#   (+ transient -wal/-shm), schema v3, with launches/console audit/file-facts/human_files/
+#   projects metadata, artifact snapshots (outputs, declared, pinned) under
+#   files/<id>/artifacts/, and disposable workspace copies. A v1/v2 database migrates to v3
+#   on first open; an older console refuses v2/v3 (back up before upgrading/downgrading).
+#   Legacy launches.jsonl,
 #   console-audit.jsonl and files/<id>/{sources,artifacts}.json are imported once and renamed
 #   .imported. It gains five extra mounts on top of it:
 #   sessions, workspaces and ephemeral from session-records, audit from usage-ledger and

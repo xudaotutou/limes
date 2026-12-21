@@ -10,9 +10,9 @@ Linux host bootstrap for it, and single-host sessions are created through the Do
 | | |
 |---|---|
 | version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
-| checks | **1203** offline shell checks, **252** Rust tests and **583** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| checks | **1203** offline shell checks, **252** Rust tests and **617** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the Node launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev`, `limes:code-moonbit`, and the containerized console + socket launcher (`just console-container-test`); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
-| images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI (the Consolefiles copy `build/console/limes-console` + `build/ui`). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
+| images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI + `git` (the Consolefiles copy `build/console/limes-console` + `build/ui`; P1b repository sources use the console image's git; the agent image stays git-free). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -41,24 +41,34 @@ Limes turns that into an architecture:
   files** for a running session — attached from the message composer, read-only at
   `/human/files/<name>` in the agent (not sources; no auto-message; no delete) — and
   **model-declared artifacts** through the optional model-written `outputs/artifacts.json`
-  manifest (`from: "declared"`; `record_artifact` as a manifest, not an MCP tool). Host-owned
-  file facts live in `console.db` (`file_sessions`, `sources`, `human_files`, `artifacts` rows;
-  schema v2) with snapshot blobs under `files/<session>/artifacts/` and human-file bytes on
-  the human channel (`human/<session>/files/`), not in the agent-writable session record. A
-  file session is a shell session: the person must
-  explicitly tick **Run commands** (`allow_shell`); attaching files never grants shell. There
-  are no host mounts and no live sync, and Git sources/projects (P1b), the native folder
-  bridge (P2) and connectors (P3) remain pending (P0/P0.1/P1a of
+  manifest (`from: "declared"`; `record_artifact` as a manifest, not an MCP tool). **P1b** adds
+  **Git repository sources** (the console image carries `git` as a control-plane dependency;
+  clone/push run in the launcher with a console-side token; URLs are `https`/`http`/`file`
+  only, no SSH), **Projects** (persistent `{name, repo_url, ref?, instructions}` templates;
+  instructions are written to `/human/project.md`, operator-authored and not prompt-injected;
+  on K8s the Pod sees them only when the human claim is shared),
+  **patch export** (`GET /api/sessions/{id}/export/patch` → `limes-<id>.patch`) and
+  **person-initiated push** (`POST /api/sessions/{id}/push` → branch `limes/<session>` by
+  default, no force). Host-owned file facts live in `console.db` (`file_sessions`, `sources`,
+  `human_files`, `artifacts`, `projects` rows; schema v3) with snapshot blobs under
+  `files/<session>/artifacts/`, repo seeds (including `.git`) under `workspaces/<session>/`,
+  and human-file bytes/`project.md` on the human channel, not in the agent-writable session
+  record. A file/repo/project session is a shell session: the person must
+  explicitly tick **Run commands** (`allow_shell`); attaching files or choosing a repo/project
+  never grants shell. There is no host mount and no live sync; the native folder bridge (P2)
+  and connectors (P3) remain pending, as do PR creation, SSH, force push and a zip bundle
+  (P0/P0.1/P1a/P1b of
   [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md));
 - the console is a MoonBit module on [MoonBack 0.9.0](https://github.com/moonbitlang/moonback)
   (`console/`, ADR [0010](docs/adr/0010-moonbit-console.md)): it serves the browser UI, reads
   the session files and starts sessions through a launcher, and owns the LLM provider
   registry and its credential lease. Its structured control-plane facts (launches,
   `request_id` idempotency, quota/retention inputs, console audit, file-facts metadata) live
-  in one SQLite WAL database, `<home>/console.db` (schema v2), through the sixth console
+  in one SQLite WAL database, `<home>/console.db` (schema v3), through the sixth console
   package `console/db` ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md), Phase 1 +
-  P1a schema v2); session records, the gateway usage ledger, transcripts, the human channel
-  (`inbox.jsonl` and human files), artifact snapshots and the MCP registry/catalog stay files. It replaced the earlier Rust console, which served
+  P1a/P1b schema v2/v3); session records, the gateway usage ledger, transcripts, the human
+  channel (`inbox.jsonl`, human files, `project.md`), repo seeds, artifact snapshots, the MCP
+  registry/catalog and the Git token (`git.token`/env) stay files/secrets. It replaced the earlier Rust console, which served
   as the behaviour oracle during the port and is no longer in the tree; the Rust host,
   `crates/session`, `limes-mcp` and `limes-audit` stay.
 
@@ -119,19 +129,21 @@ shape. The console and every session's agent + gateway containers share the priv
 
 **Where things live.** State defaults to `$LIMES_HOME`, else `~/.limes`
 (`%USERPROFILE%\.limes` on Windows): `console.db` (+ `-wal`/`-shm`; SQLite WAL control-plane
-store, schema v2: launches, idempotency, console audit, file-facts and `human_files` metadata),
-`sessions/` (the session record), `files/` (host-only artifact snapshot blobs; legacy
-`.imported` markers), `ephemeral/`, `human/` (`<session>/inbox.jsonl` and P1a
-`<session>/files/`), `workspaces/`, `uploads/` staging, `audit/usage.jsonl`, and
-`mcp/catalog.json` when an MCP registry is configured; `launches.jsonl`/`console-audit.jsonl`
-are legacy import inputs only (`*.imported` after the one-time import). The DB needs a local
-POSIX filesystem (WAL); back it up with SQLite `.backup`/`VACUUM INTO` or stop the console and
-copy DB + `-wal`/`-shm`, and include the human channel (`human/`) and snapshot blobs in the same
-backup set.
+store, schema v3: launches, idempotency, console audit, file-facts/`human_files`/`projects`
+metadata and Git source rows), `sessions/` (the session record), `files/` (host-only artifact
+snapshot blobs; legacy `.imported` markers), `ephemeral/`, `human/` (`<session>/inbox.jsonl`,
+P1a `<session>/files/`, P1b `<session>/project.md`), `workspaces/` (upload seeds under
+`sources/`; a repo session's clone and `.git` at the seed root), `uploads/` staging,
+`audit/usage.jsonl`, and `mcp/catalog.json` when an MCP registry is configured;
+`launches.jsonl`/`console-audit.jsonl` are legacy import inputs only (`*.imported` after the
+one-time import). The DB needs a local POSIX filesystem (WAL); back it up with SQLite
+`.backup`/`VACUUM INTO` or stop the console and copy DB + `-wal`/`-shm`, and include the human
+channel (`human/`), repo seeds and snapshot blobs in the same backup set; pushed branches live
+in the remote.
 Config defaults to
 `~/.config/limes` (`%APPDATA%\limes` on Windows): `config.json` (`runtime`, `command`,
-`image`, `console_image`, `socket`, `ui_dist`, `listen`) and `provider.key` (both `0600`,
-config dir `0700`). They are separate on purpose: the console container mounts state at
+`image`, `console_image`, `socket`, `ui_dist`, `listen`), `provider.key` and (for HTTPS Git
+remotes) `git.token` (all `0600`, config dir `0700`). They are separate on purpose: the console container mounts state at
 `/state` read-write and the config dir read-only at `/config`, and a session agent gets only
 its own state, workspace seed and human channel — never the key directory.
 
@@ -148,18 +160,34 @@ read-only `/human/files/<name>` in the agent; not sources, no auto-message, no d
 share the source limits and need a running session (and the human claim on K8s). Human-channel
 dirs are `0755` and files `0644` so the agent can read them even as a different uid under the
 root bootstrap (`inbox.jsonl` is `0644` too); the mount stays read-only, the launcher is the
-only writer, and the files are not secret. File sessions
-need `allow_shell`:
-the **Run commands** toggle is off by default and attaching files does not tick it — the
-person ticks it and Create is blocked until they do (P0.1 explicit consent); the launcher's
-grant records `fsWrite = allow_shell`. The **Files** view shows Sources / Workspace / Outputs /
-Diff with safe previews and bearer-header downloads. On Kubernetes file sources need the
-shared session-storage claim (`LIMES_LAUNCHER_STATE_PVC`); human files need the human claim
-(`limes-human-channels`), while `console.db` (schema v2) and snapshot blobs stay on the
-console's own `/state` PVC, not the shared claim; the DB needs a local POSIX filesystem (WAL,
-single replica). `GET /api/host` reports `files` and `host_bridge: null` (the native folder
-bridge is P2; Git/projects P1b; connectors P3). The operator walkthrough is
-[Files and outputs](docs/local-first.md#files-and-outputs) and
+only writer, and the files are not secret. **P1b** adds **Repository** and **Project** source
+modes in the New form (mutually exclusive with files and with each other): a repository is
+cloned into the seed root (`.git` copied to the work copy, excluded from `workspace.diff`) by
+the console image's `git` with a console-side token (`LIMES_GIT_TOKEN` /
+`LIMES_GIT_TOKEN_FILE` / config-dir `git.token`; `LIMES_GIT_USERNAME`, default
+`x-access-token`; never argv/logs/DB/sources/agent env; `https`/`http`/`file` only, no SSH);
+a Project selects a saved repo+ref+instructions template and writes non-empty instructions to
+`/human/project.md` (operator-authored, not prompt-injected; no live shared checkout). The
+**Projects** view lists, creates, deletes and uses templates (no edit form; `PUT` is API-only);
+a Git source row shows URL/ref/resolved commit; the
+Files view adds **Download patch** (`GET …/export/patch` → `limes-<id>.patch`) and **Push
+branch** (`POST …/push`, default `limes/<session>`, person action, no force). File/repo/project
+sessions need `allow_shell`:
+the **Run commands** toggle is off by default and attaching files or choosing a repo/project
+does not tick it — the person ticks it and Create is blocked until they do (P0.1/P1b explicit
+consent); the launcher's grant records `fsWrite = allow_shell`. The **Files** view shows
+Sources / Workspace / Outputs / Diff with safe previews and bearer-header downloads. On
+Kubernetes file sources and repo/project seeds need the shared session-storage claim
+(`LIMES_LAUNCHER_STATE_PVC`). Human-file attach and messages need the human claim
+(`limes-human-channels`; 501 when the launch record's `human_claim` is missing/mismatched);
+`project.md` is written on the human channel and reaches the Pod only when that claim is
+shared — without it the session still starts and works, but the agent does not see the file
+(no separate refusal). `console.db` (schema v3) and snapshot blobs stay on the console's own
+`/state` PVC, not the shared claim; the DB needs a local POSIX filesystem (WAL, single
+replica). `GET /api/host` reports `files` and `host_bridge: null` (the native folder
+bridge is P2; connectors P3). The operator walkthrough is
+[Files and outputs](docs/local-first.md#files-and-outputs),
+[Repository sources](docs/local-first.md#repository-sources-git-p1b) and
 [Console state store](docs/local-first.md#console-state-store-sqlite-wal).
 
 **Before you expose it.** `start` publishes the console on `127.0.0.1` only and the console
@@ -412,7 +440,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1203 shell checks, 252 Rust tests and 583 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1203 shell checks, 252 Rust tests and 617 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -508,20 +536,29 @@ A short list; each line names the document that argues it.
   registered tool artifacts (name, version, digests, permissions, visibility, allowlist), and
   `limes watch`/`say`/`stop` for a terminal with no service at all; `watch` follows the
   timeline and tails a running command's live output.
-- **Files in and out** — attach uploaded files to a new session, add **human files** to a
+- **Files in and out** — attach uploaded files to a new session, choose a **Git repository**
+  or a **Project** (the console image carries `git`; clone/push run in the launcher with a
+  console-side token; `https`/`http`/`file` URLs only, no SSH), add **human files** to a
   running session from the composer (read-only `/human/files/<name>` in the agent; `0755`
   dirs/`0644` files so a different-uid agent can read them; no auto-message, no delete; not
-  secret), read Sources / Workspace / Outputs / Diff, safely preview or
-  download files, and keep deliverables by writing `outputs/`, pinning a file (**Keep as
-  output**) or declaring them in the optional model-written `outputs/artifacts.json` manifest
-  (`from: "declared"`); artifacts are snapshotted host-owned under `files/<session>/` so they
-  outlive `ephemeral/`. File sessions require `allow_shell`, which the person ticks explicitly
-  (attaching files never does); K8s needs the shared session-storage claim
-  (`LIMES_LAUNCHER_STATE_PVC`) for sources and the human claim (`LIMES_LAUNCHER_HUMAN_PVC`) for
-  human files, while file facts and `console.db` (schema v2) stay on the console's own PVC,
-  reported with `host_bridge: null` via `GET /api/host` (P0/P0.1/P1a of
-  [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md); P1b Git/projects,
-  P2 host bridge, P3 connectors pending).
+  secret), read Sources / Workspace / Outputs / Diff, safely preview or download files, export
+  the diff as `limes-<id>.patch`, push a branch as a person (`POST …/push`, default
+  `limes/<session>`, no force; `git_push` audit, no PR/`gh` yet), and keep deliverables by
+  writing `outputs/`, pinning a file (**Keep as output**) or declaring them in the optional
+  model-written `outputs/artifacts.json` manifest (`from: "declared"`); artifacts are
+  snapshotted host-owned under `files/<session>/` so they outlive `ephemeral/`. A Project's
+  instructions are written to `/human/project.md` (operator-authored, not prompt-injected;
+  no live shared checkout; deleting a project leaves sessions untouched). File/repo/project
+  sessions require `allow_shell`, which the person ticks explicitly (attaching/choosing never
+  does); K8s needs the shared session-storage claim (`LIMES_LAUNCHER_STATE_PVC`) for sources and
+  repo seeds. Human-file attach and messages need the human claim (`LIMES_LAUNCHER_HUMAN_PVC`;
+  501 when the launch record's `human_claim` is missing/mismatched), and `project.md` reaches
+  the Pod only when that claim is shared — without it a project session still starts and works,
+  but the agent does not see the file (no separate refusal). File facts, projects and
+  `console.db` (schema v3) stay on the console's own PVC, reported with `host_bridge: null`
+  via `GET /api/host` (P0/P0.1/P1a/P1b of
+  [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md); P2 host bridge, P3
+  connectors pending).
 - **A single-operator console** — one shared bearer token (`LIMES_CONSOLE_TOKEN`)
   authenticates every `/api/*` request; `LIMES_CONSOLE_TOKEN_USER` (default `operator`)
   labels the operator. Owner fields on launches, audit rows, quotas and the gateway ledger are
@@ -548,7 +585,7 @@ A short list; each line names the document that argues it.
   executes artifacts), both built by `just` and CI's packaging job. The local containerized
   console + socket launcher is checked by `just console-container-test` in CI (Docker
   only; not in `just check`).
-- **Measured, not asserted** — 1203 offline shell checks, 252 Rust tests and 583 MoonBit tests in `just check`, a
+- **Measured, not asserted** — 1203 offline shell checks, 252 Rust tests and 617 MoonBit tests in `just check`, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -558,11 +595,11 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, **Files and outputs** (attach flow, **human files on `/human/files`**, `sources/`/`outputs/`/Keep, **declared artifacts via `outputs/artifacts.json`**, Sources/Workspace/Outputs/Diff, safe previews, shell requirement, limits, storage/retention, K8s shared + human claims, `/api/host`), **Console state store `console.db`** (SQLite WAL, schema v2/migration, legacy import, backups, WAL filesystem/replica limits), the Tools operator recipe (toolhost on the network, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
+| [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, **Files and outputs** (attach flow, **Git repository sources**, **Projects**/`project.md`, **human files on `/human/files`**, **declared artifacts via `outputs/artifacts.json`**, **patch export** and **push**, `sources/`/`outputs/`/Keep, Sources/Workspace/Outputs/Diff, safe previews, shell requirement, limits, storage/retention, K8s shared + human claims, `/api/host`), **Console state store `console.db`** (SQLite WAL, schema v3/migration, legacy import, backups, WAL filesystem/replica limits), the Tools operator recipe (toolhost on the network, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
 | [Console on Windows and Kiri](docs/kiri-local.md) | the same containerized shape on Windows/Kiri: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, default `limes-console:dev` image, soft stop, MCP network, limits |
 | [Deploying](docs/deploy.md) | the unified shape (socket launcher vs Kubernetes), Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image, `limes-toolhost` service image and `limes-console:dev` console image; toolhost on `limes-console-net` |
-| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, **session files and outputs** (state-root layout, create-with-files, human files/`human_files`, declared manifest, seven audit actions `attach`/`artifact_pin`/`artifact_download`/`human_file`, limits, K8s storage prerequisites, backup/growth, deletion), **console state store `console.db`** (tables, WAL/pragmas, **schema v2/migration**, ownership, legacy import, backup/restore, retention/quota from the DB, K8s/Windows), the credential gateway, the Wasm tool loop (`limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
-| [The console](console/README.md) | the MoonBit control plane: six packages including `console/db`, API (including the session-file routes: uploads, sources, human files, workspace, diff, artifacts, `/api/host`), `console.db` tables/WAL/schema v2/legacy import, human files and the declared-artifact manifest, launcher backends, file-store and DB write ownership, the streaming-upload exception, single-operator token authentication, what it refuses |
+| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, **session files and outputs** (state-root layout, create-with-files, Git repo sources/`repo` mode, Projects/`project.md`, human files/`human_files`, declared manifest, patch export, person-initiated push, **eleven audit actions** `attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, token setup, limits, K8s storage prerequisites, backup/growth, deletion), **console state store `console.db`** (tables, WAL/pragmas, **schema v3/migration**, ownership, legacy import, backup/restore, retention/quota from the DB, K8s/Windows), the credential gateway, the Wasm tool loop (`limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
+| [The console](console/README.md) | the MoonBit control plane: six packages including `console/db`, API (including the session-file routes: uploads, sources, human files, workspace, diff, artifacts, `/api/host`, `/api/projects`, `/export/patch`, `/push`), `console.db` tables/WAL/schema v3/legacy import, human files, Git sources/Projects/`project.md`/token boundary, the declared-artifact manifest, launcher backends, file-store and DB write ownership, the streaming-upload exception, single-operator token authentication, what it refuses |
 | [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
 | [The optional edge](edge/README.md) | MoonBit protocol adapters: OpenAI/Anthropic, ACP, A2A and Agent Skills over the console's existing session API; no loop policy moves outward |
 | [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
@@ -597,7 +634,7 @@ A short list; each line names the document that argues it.
 | [Development](docs/development.md) | the build loop, the toolchains, and the repository layout |
 | [MoonBit ecosystem](docs/moonbit-ecosystem.md) | survey snapshot 2026-12-19: what the ecosystem offers, what Limes already takes from it, which components a community package could replace, and which are boundaries |
 | [Console on kiri](docs/kiri-console-deploy.md) | building the UI and the MoonBit console image, importing into a local k3s, and the single-node session-storage caveat |
-| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime, Wasm tools closed loop with no typed `tools` import, containerized console and socket launcher, session file I/O (sources, workspace, artifacts; accepted 2026-12-21; P0 shipped, P0.1 host-owned file facts + explicit shell consent, P1a human files on `/human/files` + model-declared `outputs/artifacts.json` + schema v2; P1b Git/projects, P2 host bridge, P3 connectors pending), SQLite WAL as the structured store: per-trust-domain DBs (Phase 1 `console.db` accepted/shipped 2026-12-21, schema v2 from P1a; Phase 2 `session.db`/`usage.db` and Phase 3 Postgres/multi-node pending) |
+| [ADRs](docs/adr/) | kernel boundary, Rust host, credential gateway, execution boundary, security posture, console control plane, tools/verification, harness selection, sandbox split, MoonBit console, single-operator console, Kiri socket, MCP gateway, tool artifacts/toolhost, lightweight gateway, console-owned provider management, toolhost lifecycle, OCI distribution, durable journal, lease/reaper, MoonBit-first language policy, session-reader contract, candidate-recorded goldens, durable facts from mainstream engines, streaming observations (deferred on upstream readiness, then implemented), Wasm workloads deferred for a mature OSS runtime, Wasm tools closed loop with no typed `tools` import, containerized console and socket launcher, session file I/O (sources, workspace, artifacts; accepted 2026-12-21; P0 shipped, P0.1 host-owned file facts + explicit shell consent, P1a human files on `/human/files` + model-declared `outputs/artifacts.json` + schema v2, P1b Git repository sources + Projects + patch export + push + schema v3 — the last ADR 0031 phase; P2 host bridge, P3 connectors and PR/SSH/force/zip future), SQLite WAL as the structured store: per-trust-domain DBs (Phase 1 `console.db` accepted/shipped 2026-12-21, schema v2 from P1a and v3 from P1b; Phase 2 `session.db`/`usage.db` and Phase 3 Postgres/multi-node pending) |
 
 **Historical**
 

@@ -675,6 +675,9 @@ pub(all) struct SessionSpec {
   /// no key was supplied; the value is recorded verbatim (never trimmed or judged)
   /// in the launch record so a repeated request can find its first result.
   mut request_id : String?
+  /// The project a repo session is created from (P1b), when it uses one; carried into
+  /// the launch record and omitted from JSON when None.
+  mut project_id : String?
 }
 
 ///|
@@ -689,6 +692,7 @@ pub impl Default for SessionSpec with fn default() -> SessionSpec {
     session_token: "",
     grants: SessionGrants::new(),
     request_id: None,
+    project_id: None,
   }
 }
 
@@ -704,6 +708,7 @@ pub fn SessionSpec::new(task : String) -> SessionSpec {
     session_token: "",
     grants: SessionGrants::new(),
     request_id: None,
+    project_id: None,
   }
 }
 
@@ -793,6 +798,9 @@ pub(all) struct LaunchRecord {
   /// The client's `request_id` for the launch, verbatim, when it supplied one. It is
   /// evidence for control-plane deduplication, not a judgment about the session.
   request_id : String?
+  /// The project a repo session was created from (P1b), when it used one. Optional and
+  /// omitted from the JSON when None so pre-P1b launch records stay identical.
+  project_id : String?
 }
 
 ///|
@@ -825,6 +833,10 @@ pub fn LaunchRecord::to_json(self : LaunchRecord) -> Json {
   }
   match self.request_id {
     Some(request_id) => fields.set("request_id", Json::string(request_id))
+    None => ()
+  }
+  match self.project_id {
+    Some(project_id) => fields.set("project_id", Json::string(project_id))
     None => ()
   }
   Json::object(fields)
@@ -884,6 +896,13 @@ pub fn LaunchRecord::to_json_string(self : LaunchRecord) -> String {
     Some(request_id) => {
       buf.write_string(",\"request_id\":")
       buf.write_string(Json::string(request_id).stringify())
+    }
+    None => ()
+  }
+  match self.project_id {
+    Some(project_id) => {
+      buf.write_string(",\"project_id\":")
+      buf.write_string(Json::string(project_id).stringify())
     }
     None => ()
   }

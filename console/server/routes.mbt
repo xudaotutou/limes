@@ -7,8 +7,9 @@
 /// afterwards. The rules mirror axum 0.8:
 ///
 /// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
-///   `/api/uploads`, the three `/sessions/{id}/{events,messages,stop}` routes and the
-///   session file routes (`sources`, `workspace`, `diff`, `artifacts`, `human-files`)
+///   `/api/projects`, `/api/projects/{id}`, `/api/uploads`, the
+///   `/sessions/{id}/{events,messages,stop}` routes and the session file/P1b routes
+///   (`sources`, `workspace`, `diff`, `artifacts`, `human-files`, `export/patch`, `push`)
 ///   match exactly;
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
 /// - a session id segment may be empty only on the suffixed routes
@@ -30,6 +31,10 @@ priv enum RouteKind {
   SessionArtifactDetail
   SessionArtifactPreview
   SessionHumanFiles
+  SessionExportPatch
+  SessionPush
+  Projects
+  ProjectDetail
   Uploads
   UploadContent
   UploadDetail
@@ -165,6 +170,26 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
       allow: "GET,POST",
     })
   }
+  if suffix == "/export/patch" {
+    return Some({
+      kind: SessionExportPatch,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,HEAD",
+    })
+  }
+  if suffix == "/push" {
+    return Some({
+      kind: SessionPush,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "POST",
+    })
+  }
   // /sources/{sid}/content — the id is one segment, still percent-encoded here.
   if suffix.has_prefix("/sources/") && suffix.has_suffix("/content") {
     let start = 9
@@ -263,6 +288,22 @@ fn match_route(raw_path : String) -> RouteMatch {
             allow: "PUT",
           }
         }
+      }
+    }
+  }
+  if raw_path == "/api/projects" {
+    return route_match(Projects, "GET,POST")
+  }
+  if raw_path.has_prefix("/api/projects/") {
+    let rest = raw_path[14:].to_owned()
+    if rest.length() > 0 && !rest.contains("/") {
+      return {
+        kind: ProjectDetail,
+        raw_id: rest,
+        raw_sid: "",
+        raw_aid: "",
+        raw_tail: "",
+        allow: "GET,PUT,DELETE",
       }
     }
   }

@@ -324,6 +324,17 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t limes_db_column_text(int64_t stmt_handle,
   return limes_db_bytes((const char *)text, (int32_t)length);
 }
 
+// Is the column NULL? `moonbit_bytes_t` has no null value, so nullable TEXT columns need an
+// explicit check next to `limes_db_column_text` (NULL and "" are different values here).
+MOONBIT_FFI_EXPORT int32_t limes_db_column_is_null(int64_t stmt_handle,
+                                                   int32_t column) {
+  sqlite3_stmt *stmt = (sqlite3_stmt *)(intptr_t)stmt_handle;
+  if (stmt == NULL) {
+    return 1;
+  }
+  return sqlite3_column_type(stmt, column) == SQLITE_NULL ? 1 : 0;
+}
+
 // --- legacy importer support -----------------------------------------------------------
 
 // Atomic rename for the legacy `.imported` markers. x/fs exposes no rename; this is the

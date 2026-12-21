@@ -26,3 +26,5 @@ options(
     "moonbitlang/core/async/socket",
   ],
 )
+
+warnings = "-reserved_keyword"

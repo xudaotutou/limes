@@ -21,7 +21,9 @@
 /// The importer is deliberately frozen at the v1 readers' rules: it accepts only
 /// `from` values `outputs` and `pinned`, even though schema v2 allows `declared` for rows
 /// written by the new launcher. A legacy `artifacts.json` entry with `from: "declared"` is
-/// malformed as legacy input and is skipped like any other bad entry.
+/// malformed as legacy input and is skipped like any other bad entry. Legacy
+/// `sources.json` documents are uploads only; imported rows get NULL `url`/`ref`/`commit`
+/// (schema v3) and `file_sessions.mode` stays `files`/`empty` (never `repo`).
 
 ///|
 let legacy_launches_file : String = "launches.jsonl"
@@ -354,6 +356,10 @@ fn parse_legacy_source_entry(item : Json, session : String) -> SourceRow? {
     sha256,
     original_name,
     created_at,
+    // Legacy upload rows predate schema v3's Git columns; they stay NULL.
+    url: None,
+    ref: None,
+    commit: None,
   })
 }
 

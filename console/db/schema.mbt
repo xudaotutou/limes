@@ -4,16 +4,19 @@
 /// `user_version` is the schema version:
 ///   - 0 = a pristine file (no schema yet);
 ///   - 1 = Phase 1 schema (artifacts `from` in outputs|pinned, no `human_files`);
-///   - 2 = P1a schema (`artifacts.from` also allows `declared`; `human_files` table).
+///   - 2 = P1a schema (`artifacts.from` also allows `declared`; `human_files` table);
+///   - 3 = P1b schema (`sources` git columns `url`/`ref`/`commit`; `file_sessions.mode`
+///         also admits `repo`; `projects` table).
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
-/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 then v2, a v1 DB runs
-/// only the v1→v2 step, and a DB written by a newer console is refused instead of guessed
-/// at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a version-0 file with
-/// tables already present (a raw test fixture) is still brought to the current version.
+/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3, a v1 DB
+/// runs v2 then v3, a v2 DB runs only the v2→v3 step, and a DB written by a newer console
+/// is refused instead of guessed at. The v1 script is idempotent
+/// (`CREATE ... IF NOT EXISTS`), so a version-0 file with tables already present (a raw
+/// test fixture) is still brought to the current version.
 
 ///|
-let schema_version : Int64 = 2
+let schema_version : Int64 = 3
 
 ///|
 /// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
@@ -126,6 +129,37 @@ let schema_v2_sql : String =
   #|CREATE INDEX IF NOT EXISTS human_files_session ON human_files(session);
 
 ///|
+/// Migration v2→v3 (P1b): add the Git source columns to `sources`, rebuild `file_sessions`
+/// so its mode CHECK also admits `repo`, and add the `projects` table.
+///
+/// SQLite cannot widen a CHECK in place, so `file_sessions` is renamed aside, recreated
+/// with the new CHECK, copied, and the old table dropped — the same pattern as the v1→v2
+/// `artifacts` rebuild. Existing `sources` rows get NULL `url`/`ref`/`commit` (upload and
+/// legacy rows keep their meaning); existing `file_sessions` rows are `files`/`empty` and
+/// copy through unchanged. `projects` starts empty; the legacy importer is unchanged and
+/// never writes git columns.
+let schema_v3_sql : String =
+  #|ALTER TABLE sources ADD COLUMN url TEXT;
+  #|ALTER TABLE sources ADD COLUMN ref TEXT;
+  #|ALTER TABLE sources ADD COLUMN "commit" TEXT;
+  #|ALTER TABLE file_sessions RENAME TO file_sessions_v2_old;
+  #|CREATE TABLE file_sessions (
+  #|  session TEXT PRIMARY KEY,
+  #|  mode TEXT NOT NULL CHECK (mode IN ('files','empty','repo'))
+  #|);
+  #|INSERT INTO file_sessions(session, mode) SELECT session, mode FROM file_sessions_v2_old;
+  #|DROP TABLE file_sessions_v2_old;
+  #|CREATE TABLE IF NOT EXISTS projects (
+  #|  id TEXT PRIMARY KEY,
+  #|  name TEXT NOT NULL,
+  #|  repo_url TEXT NOT NULL,
+  #|  ref TEXT,
+  #|  instructions TEXT NOT NULL,
+  #|  created_at INTEGER NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
+
+///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
@@ -177,8 +211,8 @@ fn read_user_version(handle : Int64) -> Result[Int64, String] {
 ///|
 /// Bring the database to `schema_version` inside one `BEGIN IMMEDIATE` transaction, so two
 /// processes opening a fresh home serialize and only one runs the migration. Every step is
-/// applied in order: v0 → v1 → v2. The final version is recorded only together with the
-/// whole migration, so a crash or error leaves the previous version and schema intact.
+/// applied in order: v0 → v1 → v2 → v3. The final version is recorded only together with
+/// the whole migration, so a crash or error leaves the previous version and schema intact.
 fn migrate_schema(handle : Int64) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
@@ -226,6 +260,15 @@ fn migrate_schema(handle : Int64) -> Result[Unit, String] {
       Err(error) => {
         let _ = exec_sql(handle, "ROLLBACK")
         return Err("could not migrate the schema from v1 to v2: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  if version < 3 {
+    match exec_sql(handle, schema_v3_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v2 to v3: " + error)
       }
       Ok(_) => ()
     }

@@ -54,6 +54,9 @@ extern "C" fn raw_column_int64_ffi(stmt : Int64, column : Int32) -> Int64 = "lim
 extern "C" fn raw_column_text_ffi(stmt : Int64, column : Int32) -> Bytes = "limes_db_column_text"
 
 ///|
+extern "C" fn raw_column_is_null_ffi(stmt : Int64, column : Int32) -> Int32 = "limes_db_column_is_null"
+
+///|
 #borrow(from, to)
 extern "C" fn raw_rename_ffi(from : Bytes, to : Bytes) -> Bytes = "limes_db_rename"
 
@@ -69,6 +72,15 @@ priv enum Bind {
   Text(String)
   Int(Int64)
   Null
+}
+
+///|
+/// Bind a nullable string: `Some` as TEXT, `None` as SQL NULL.
+fn bind_opt(value : String?) -> Bind {
+  match value {
+    Some(text) => Bind::Text(text)
+    None => Bind::Null
+  }
 }
 
 ///|
@@ -128,6 +140,16 @@ fn column_text(stmt : Stmt, column : Int32) -> String {
 ///|
 fn column_int64(stmt : Stmt, column : Int32) -> Int64 {
   raw_column_int64_ffi(stmt.handle, column)
+}
+
+///|
+/// A nullable text column: SQL NULL is `None`, any non-NULL value (including "") is `Some`.
+fn column_text_opt(stmt : Stmt, column : Int32) -> String? {
+  if raw_column_is_null_ffi(stmt.handle, column) != 0 {
+    None
+  } else {
+    Some(column_text(stmt, column))
+  }
 }
 
 ///|

@@ -135,7 +135,11 @@ async fn dispatch(
     | SessionArtifacts
     | SessionArtifactDetail
     | SessionArtifactPreview
-    | SessionHumanFiles => true
+    | SessionHumanFiles
+    | SessionExportPatch
+    | SessionPush
+    | Projects
+    | ProjectDetail => true
     _ => false
   }
   if is_file_route {

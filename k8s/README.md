@@ -46,7 +46,7 @@ cycle. Keeping the base at `deploy/` and the overlays in `k8s/` is what makes pl
 `k8s/components/` is loaded the same way: its own files live inside its directory, and
 kustomize's component loader accepts it under the default root-only load restriction.
 
-## Before the apply: host directories, Namespace and the two Secrets
+## Before the apply: host directories, Namespace and the two Secrets (plus an optional git token)
 
 The console and the session Pods share three host directories through the storage component
 (session records — which also hold file-source `workspaces/` and `ephemeral/` — usage ledger
@@ -54,7 +54,10 @@ and human channels). A hostPath volume is not chowned by
 `fsGroup` the way a local-path claim is, so the directories must already exist and be
 writable by uid 1000 on the (single) node; that one rule also lets uid 1000 write seeds,
 working copies and sessions under `session-records`. Then create
-the Namespace and the two credentials. Neither credential is part of any kustomization here
+the Namespace and the two required credentials. A third, optional Secret carries a git token
+for repository sources/push (see [Git repository sources and push](#git-repository-sources-and-push)
+below); any of the three can also be supplied to the console as a mounted Secret file. None of
+these credentials is part of any kustomization here
 (there is no `Secret` object and no `secretGenerator` in `deploy/` or `k8s/`, so re-applying
 can never overwrite a real token or key). Do it in this order:
 
@@ -77,7 +80,12 @@ kubectl --context <context> -n limes create secret generic limes-console-token \
 kubectl --context <context> -n limes create secret generic limes-credentials \
   --from-file=provider-key=/secure/limes-provider-key
 
-# 4. the install
+# 4. (optional) a git token for private repository sources and push — any name/key works;
+#    it is only referenced, never part of the install (see "Git repository sources and push")
+kubectl --context <context> -n limes create secret generic limes-git-token \
+  --from-literal=token="$(secret-tool lookup service github-token)"
+
+# 5. the install
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
@@ -92,7 +100,41 @@ missing Secret does not fail
 this command either: it leaves the console Pod in `CreateContainerConfigError` (or a session
 Pod in the same state), which is why the order matters. `limes-credentials` is only
 referenced — the console hands the Secret *name* to each session Pod's gateway, it never
-reads the key.
+reads the key. A missing git token Secret only affects authenticated clone/push; anonymous
+and `file://` remotes keep working, and repo sessions fail with a clear error when the remote
+needs credentials.
+
+### Git repository sources and push
+
+The console image carries `git` (the runtime stage of both `Containerfile.console` and
+`Containerfile.console-image` installs it; the Kiri-slim `WITH_KUBECTL=0` image gets it too).
+The console's launcher clones a repository source into the session seed
+(`workspaces/<session>`, including `.git`, on the `session-records` claim) and pushes a
+finished session's branch to that repository remote from the console Pod — a **person
+action** (`POST /api/sessions/{id}/push`), never the model and never the session Pod. Push is
+a normal non-force push (`HEAD:refs/heads/<branch>`, default `limes/<session>`); there is no
+PR creation and no force push in P1b. The console Pod therefore needs network egress to an
+`https://` remote (see [Egress](#egress)); `file://` remotes only work on the single node
+where that path exists, so they are a local/offline/test shape.
+
+The git token is a **console-side runtime secret** and is never in the image, a manifest, a
+URL, `console.db`, the `sources` table, logs, errors (redacted), an audit row or any agent
+container. Supply it in one of these ways (resolution order: env, explicit file, then the
+config-dir sibling):
+
+1. `LIMES_GIT_TOKEN` from a Secret (`secretKeyRef`, e.g. the optional `limes-git-token`
+   Secret created above; only a commented example in `deploy/console.yaml`);
+2. a mounted Secret file in the console Pod and `LIMES_GIT_TOKEN_FILE=/secure/git.token`
+   (mount the Secret read-only at `/secure`; see the commented example in
+   `deploy/console.yaml`);
+3. on the local/Kiri path, `git.token` in the config directory beside `provider.key`
+   (`/config/git.token`, mode 0600); the console reads it automatically when
+   `LIMES_PROVIDER_KEY_FILE` is set and no explicit token/file is configured.
+
+`LIMES_GIT_USERNAME` overrides the username (default `x-access-token` for GitHub-style
+tokens; set `oauth2` for GitLab). SSH remotes (`git@host:...`, `ssh://`) are not supported in
+P1b — there are no keys in the image; only `https://`, `http://` (local dev) and `file://`
+URLs are accepted. Anonymous clones/pushes work without a token.
 
 ## Session storage (single-node hostPath)
 
@@ -227,6 +269,49 @@ things line up to make that work:
   `console.db` and the artifact snapshot bytes under `files/`; it is neither a hostPath nor
   mounted into session Pods.
 
+**Repository sources, Projects, patch export and push (P1b).** A session can be created from
+one git repository instead of uploaded sources (`POST /api/sessions` with
+`sources:[{"kind":"git","url":"https://…","ref":"main"}]`, `allow_shell: true`): the launcher
+clones it into the seed (`workspaces/<session>` on the `session-records` claim, including
+`.git`; `ref` optional — a commit-like ref is a full clone + detach, a branch/tag is a shallow
+`--depth 1` clone), records one `sources` row (`kind:"git"`, `url`, `ref`, resolved 40-hex
+`commit`, `path:""`, `bytes:0`, `sha256:""`), and sets `file_sessions.mode="repo"`. One source
+mode per session (`files`, `repo` or `empty`); mixing uploads and git or combining
+`sources` with `project_id` is refused (400). The seed size (all files including `.git`) is
+bounded by the source limit (128 MiB) and clone/push time out after 120 s. `.git` stays in the
+seed but is excluded from `workspace.diff`; the seed is read-only at `/work` in the session
+Pod.
+
+**Projects** are persistent `{name, repo_url, ref?, instructions}` records in the
+`projects` table of `console.db` (`prj_…`, `GET/POST /api/projects`,
+`GET/PUT/DELETE /api/projects/{id}`; audit `project_create`/`project_update`/
+`project_delete`). Creating a session with `{task, project_id, allow_shell: true}` clones the
+project's repo the same way (own seed per session, no live shared checkout) and, when the
+project has instructions, writes them verbatim to
+`<home>/human/<session>/project.md` (0644 in 0755 dirs) under the console's `<home>/human/`;
+when the human-channels claim is configured and shared, the Pod reads them read-only at
+`/human/project.md`. Without the shared human claim a project session is still created and
+runs, but the Pod cannot see `project.md` (there is no separate refusal; the instructions are
+silently not delivered). The launch record carries `project_id` and sessions show it. Deleting
+a project does not touch existing sessions, seeds or `project.md`.
+
+**Patch export** is `GET`/`HEAD /api/sessions/{id}/export/patch`: it returns the host-written
+`workspace.diff` as `text/plain; charset=utf-8`, `Content-Disposition: attachment;
+filename="limes-<id>.patch"`, `nosniff`; 404 when no diff exists; unaudited. Artifact bundles
+stay individual artifact downloads (a zip bundle is future).
+
+**Push** is the person action `POST /api/sessions/{id}/push` with an optional
+`{"branch":"…"}` (default `limes/<session>`; validated branch names only): the launcher, in
+the finished session's work copy, stages uncommitted changes (`add -A`), commits them when
+needed as `Limes <agent@localhost>` with message `limes: session <id>`, and pushes
+`HEAD:refs/heads/<branch>` to the repository source's remote URL without force. A missing
+git source, a still-running session, a missing work copy, a no-op push (HEAD equals the seed's
+base commit) and remote/auth failures are 409; invalid branch/body is 400; success is 200
+`{session, branch, commit, pushed:true}` and is audited `git_push` (failed attempts after
+auth/scope are audited `ok:false`). Push never changes the seed or `workspace.diff`. On K8s
+it runs from the console Pod against the remote URL, so an `https://` push needs console
+egress; the `file://` test shape only works where the path exists on that node.
+
 **Model-declared artifacts and human files (P1a).** The agent can declare deliverables by
 writing an optional manifest `outputs/artifacts.json` in its workspace copy
 (`{"version":1,"artifacts":[{"path":"outputs/report.md","title":"Final report"},{"path":"analysis/data.csv"}]}`).
@@ -255,11 +340,15 @@ session. A file session must be created with
 is refused with 400 before any Pod is created). Sources are fixed at creation and are not
 injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
 belong under `<workdir>/outputs/`. Sources and artifact snapshots are not pruned by
-retention: the source seed lives on the `session-records` claim (10Gi in the component),
-human files live on the `human-channels` claim, while `console.db` and the artifact snapshots
+retention: the source seed (upload `sources/` or a cloned repository with `.git`) lives on
+the `session-records` claim (10Gi in the component), human files and (when the human claim is
+configured) `project.md` live on the `human-channels` claim (without the claim, `project.md`
+is written on the console state root and the Pod cannot see it — a project session still
+starts; no separate refusal), while `console.db` (including `projects`) and the artifact snapshots
 under `files/` live on `limes-console-state` (1Gi by default in `deploy/console.yaml`). Budget
 and back up all of them; Kubernetes does not back up the three host directories or the
-console state PVC.
+console state PVC. Repository clones and push run in the console Pod, so the console image
+must carry `git` and the Pod needs egress for `https://` remotes.
 
 The default `deploy/console.yaml` (without this component or the Kiri patch) has no
 `LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
@@ -280,9 +369,10 @@ that exist while a connection is open) on the console's own `/state` PVC
 | table | holds |
 |---|---|
 | `launches` | every launch record (append-only, including stop-marked copies); `record_json` is the exact record JSON |
-| `console_audit` | one row per control action (`launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`): `ts, user, action, session, ok` |
-| `file_sessions`, `sources`, `artifacts` | file mode, attached-source metadata and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
+| `console_audit` | one row per control action (`launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`, `git_push`, `project_create`, `project_update`, `project_delete`): `ts, user, action, session, ok` |
+| `file_sessions`, `sources`, `artifacts` | file mode (`files`, `repo` or `empty`), source metadata (upload rows plus git rows with `url`/`ref`/`commit`; git rows have `path:""`, `bytes:0`, `sha256:""`) and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
 | `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
+| `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |
 
 `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
 legacy names only: the first open of a fresh database imports them once and renames each file
@@ -290,13 +380,14 @@ to `<name>.imported` (a malformed line is skipped, not fatal). After that they a
 new sessions write no JSON facts. `files/<session>/` is still used for artifact snapshot
 bytes and stays on `limes-console-state` alongside the database.
 
-**Schema v2 and migration.** A fresh database ends at `PRAGMA user_version = 2`. Opening a v1
-database migrates it in place on first open (inside the open transaction): it creates
-`human_files` and rebuilds `artifacts` so `from` also accepts `declared`; existing launches,
-audit rows, sources, pinned/outputs artifacts and snapshot blobs are preserved. An older
-console build refuses a v2 database, so back it up before downgrading. No manual step is
-needed on upgrade — the first console start against the existing `limes-console-state` PVC
-migrates it.
+**Schema v3 and migration.** A fresh database ends at `PRAGMA user_version = 3`. Opening an
+older database migrates it in place on first open (inside the open transaction): v1→v2 adds
+`human_files` and widens `artifacts.from` to `declared`; v2→v3 adds the nullable
+`sources.url`/`ref`/`commit` columns, rebuilds `file_sessions` so its mode also allows `repo`,
+and creates `projects`; existing launches, audit rows, upload sources, artifacts, human files
+and snapshot blobs are preserved (legacy/upload rows get NULL git columns). An older console
+build refuses a v2/v3 database, so back it up before downgrading. No manual step is needed on
+upgrade — the first console start against the existing `limes-console-state` PVC migrates it.
 
 The database file is created mode 0600 with `journal_mode=WAL` (the open fails clearly if the
 filesystem refuses WAL), `synchronous=FULL` and `busy_timeout=5000`. **WAL needs a local POSIX
@@ -310,9 +401,14 @@ supports WAL — never a Windows DrvFs bind mount.
 SQLite's own copy (`sqlite3 /state/console.db ".backup '/backup/console.db'"` or
 `VACUUM INTO`), or stop the console and copy `console.db` **together with** its `-wal`/`-shm`
 files when they are present, consistently. Copy `files/<session>/artifacts/...` alongside the database, because the
-`artifacts` rows reference those snapshot blobs. Human files live on the human-channels claim
-(`/var/lib/limes/human-channels/<session>/files/...`), so include that host directory in the
-backup too. `limes-console-state` is a PVC, not a backup; Kubernetes does not back it up.
+`artifacts` rows reference those snapshot blobs. Human files and (when the human claim is
+configured) `project.md` live on the human-channels claim
+(`/var/lib/limes/human-channels/<session>/files/...` and `.../<session>/project.md`); without
+that claim, `project.md` is on `limes-console-state` under `/state/human/<session>/` and the
+Pod cannot see it, and repository seeds live on the session-records claim
+(`workspaces/<session>`, including `.git`), so include both host directories in the backup
+too. `projects` rows are in `console.db` on `limes-console-state`. `limes-console-state` is a
+PVC, not a backup; Kubernetes does not back it up.
 
 ## In-cluster Magpie vs outside
 
@@ -400,9 +496,9 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v2
-with its transient `-wal`/`-shm` files for launches, console audit, file facts and
-`human_files`, artifact snapshots under `files/<session>/artifacts/` (outputs, declared and
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v3
+with its transient `-wal`/`-shm` files for launches, console audit, file facts, `human_files`
+and `projects`, artifact snapshots under `files/<session>/artifacts/` (outputs, declared and
 pinned), and disposable workspace copies), the three storage objects
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
@@ -414,10 +510,14 @@ by `volumeName`), and `Deployment/limes-console` (one replica, `ClusterIP` `Serv
 `/state/audit` and `human-channels` at `/state/human`, as described in
 [Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
 the `session-records` claim also holds the file-source `workspaces/` and `ephemeral/`
-directories, so file sources are enabled by the same install and human files/messages work
-through `limes-human-channels`; `console.db` and the artifact snapshot bytes under
-`files/<session>/artifacts/` stay on `limes-console-state` (not on the claim), and
-`console.db` needs that local POSIX volume (single-node; HA is Phase 2).
+directories, so file sources, repository seeds and human files/messages work through the
+claims (`workspaces/<session>` also holds the cloned repo with `.git`, and
+`human/<session>/project.md` holds project instructions); `console.db` (including `projects`)
+and the artifact snapshot bytes under `files/<session>/artifacts/` stay on
+`limes-console-state` (not on the claim), and `console.db` needs that local POSIX volume
+(single-node; HA is Phase 2). The console image carries `git` for repository clone/push; the
+git token, if any, is an out-of-band Secret referenced from the console env/mount only, never
+part of the install.
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -448,13 +548,14 @@ kubectl --context <context> logs -f limes-session -c agent
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
 the console patch is re-merged, the PVCs (and therefore `console.db` with its `-wal`/`-shm`
-files — migrated to schema v2 on the first start — and the artifact snapshots under `files/`
-in `limes-console-state`, plus the shared session records, file-source workspaces/working
-copies, usage ledger, and human messages/human files) are kept, the PVs and their host
-directories are untouched, and the Secrets are untouched because no kustomization defines
-them. Session Pods already launched keep running. Back up `console.db` and the snapshot blobs
-before upgrading in case you need to restore or downgrade; an older console refuses a v2
-database.
+files — migrated to schema v3 (v1→v2→v3) on the first start — and the artifact snapshots
+under `files/` in `limes-console-state`, plus the shared session records, file-source
+workspaces and cloned repository seeds/working copies, usage ledger, and human channels
+(messages, human files, `project.md`)) are kept, the PVs and their host directories are
+untouched, and the Secrets (including any git token Secret) are untouched because no
+kustomization defines them. Session Pods already launched keep running. Back up `console.db`
+and the snapshot blobs before upgrading in case you need to restore or downgrade; an older
+console refuses a v2/v3 database.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
@@ -465,7 +566,7 @@ Deployment, Service and RBAC, all four PVCs, and the three cluster-scoped
 `PersistentVolume` objects; the PVs can stay pending until their claims are released. The
 PVs use reclaim policy `Retain`, and Kubernetes never deletes a `hostPath` directory:
 **the session records (including file-source `workspaces/` and `ephemeral/`), usage ledger
-and human channel (inbox and human files) under
+and human channel (inbox, human files and `project.md`) under
 `/var/lib/limes/session-records`, `/var/lib/limes/usage-ledger` and
 `/var/lib/limes/human-channels` survive on the node**, so a later apply recreates the same
 PV/PVC names and picks up the existing data. The console's own `console.db` (launches,

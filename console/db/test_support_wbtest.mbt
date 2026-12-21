@@ -218,6 +218,62 @@ fn source_row(
     sha256: "a".repeat(64),
     original_name: name,
     created_at,
+    url: None,
+    ref: None,
+    commit: None,
+  }
+}
+
+///|
+/// A 40-lowercase-hex commit id made of one repeated hex digit (for git source rows).
+fn commit_sha(hex_digit : String) -> String {
+  hex_digit.repeat(40)
+}
+
+///|
+/// A valid git source row for `save_sources(..., "repo", [row])`.
+fn git_source_row(
+  session : String,
+  hex_digit : String,
+  url : String,
+  ref : String?,
+  commit : String,
+  created_at : Int64,
+) -> SourceRow {
+  {
+    id: "src_" + hex_digit.repeat(24),
+    session,
+    kind: "git",
+    title: "repo",
+    path: "",
+    bytes: 0L,
+    sha256: "",
+    original_name: url,
+    created_at,
+    url: Some(url),
+    ref,
+    commit: Some(commit),
+  }
+}
+
+///|
+fn project_row(
+  hex_digit : String,
+  name : String,
+  repo_url : String,
+  ref : String?,
+  instructions : String,
+  created_at : Int64,
+  updated_at : Int64,
+) -> ProjectRow {
+  {
+    id: "prj_" + hex_digit.repeat(24),
+    name,
+    repo_url,
+    ref,
+    instructions,
+    created_at,
+    updated_at,
   }
 }
 
@@ -292,5 +348,36 @@ fn human_row(
     bytes,
     sha256: "c".repeat(64),
     created_at,
+  }
+}
+
+///|
+/// Assert `save_sources` rejects the input with the `could not save sources: ` prefix and
+/// a message containing `needle`.
+fn expect_save_error(
+  db : ControlDb,
+  session : String,
+  mode : String,
+  rows : Array[SourceRow],
+  needle : String,
+) -> Unit raise {
+  match db.save_sources(session, mode, rows) {
+    Ok(_) =>
+      fail(
+        "save_sources should fail (expected " +
+        needle +
+        ") for mode " +
+        mode +
+        " with " +
+        rows.length().to_string() +
+        " rows",
+      )
+    Err(error) => {
+      check(
+        error.has_prefix("could not save sources: "),
+        "error prefix: " + error,
+      )
+      check(error.contains(needle), "expected [" + needle + "] in: " + error)
+    }
   }
 }

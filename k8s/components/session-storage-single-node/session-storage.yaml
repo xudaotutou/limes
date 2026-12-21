@@ -9,8 +9,9 @@
 # mount, and both overlays include this component by default.
 ---
 # The session record: the directory the console lists and the session Pod writes. It also
-# holds the file-source seeds (workspaces/<session>/sources/) and working copies
-# (ephemeral/<session>/), which is why the console mounts those subdirectories as well.
+# holds the session seeds (workspaces/<session>/sources/ for uploads, or a cloned repository
+# including .git for repo/project sessions) and working copies (ephemeral/<session>/), which
+# is why the console mounts those subdirectories as well.
 apiVersion: v1
 kind: PersistentVolume
 metadata:
@@ -67,10 +68,10 @@ spec:
       storage: 1Gi
   volumeName: limes-usage-ledger
 ---
-# Human messages and human files: the console writes <session>/inbox.jsonl and
-# <session>/files/<relpath> under this claim and each session Pod reads its own <session>
-# directory, mounted read-only at /human (so the agent sees /human/inbox.jsonl and
-# /human/files/<relpath>). Human files are 0644 in 0755 dirs (pre-existing human dir mode
+# Human messages, human files and project instructions: the console writes
+# <session>/inbox.jsonl, <session>/files/<relpath> and <session>/project.md under this claim
+# and each session Pod reads its own <session> directory, mounted read-only at /human (so the
+# agent sees /human/inbox.jsonl, /human/files/<relpath> and /human/project.md). Human files are 0644 in 0755 dirs (pre-existing human dir mode
 # preserved), readable by the agent even when its uid differs from the console's under the
 # root bootstrap; never private 0700/0600.
 apiVersion: v1

@@ -247,13 +247,12 @@ rules from that review are the **Freehand check** in
 [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md). The file-facts metadata
 was later moved into `console.db` (next section); snapshot bytes stayed files.
 
-**What remains:** **P1b** Git sources and projects (console-side `git` clone with a
-console-side token, repo mode, worktrees/projects, diff/patch/PR export, Git image/token
-decisions); P2 the local-only loopback host bridge for native folder pick and "Save to
+**What remains:** P2 the local-only loopback host bridge for native folder pick and "Save to
 folder" (`GET /api/host` carries `host_bridge: null` until then); P3 connectors. No host
-mounts, no live folder sync and no mid-session source changes in P0/P1a; a tool-first file
+mounts, no live folder sync and no mid-session source changes in P0/P1a/P1b; a tool-first file
 path needs a workspace-files MCP capability with enforced `fsRead`/`fsWrite`, not a typed
-import. **P1a** (human files and model-declared artifacts) shipped the same day, below.
+import. **P1a** (human files and model-declared artifacts) and **P1b** (Git sources, Projects,
+patch export and push) shipped the same day, below.
 
 
 ## SQLite WAL control-plane store: Phase 1 `console.db` (2026-12-21)
@@ -272,7 +271,8 @@ database, `<home>/console.db` — **Phase 1** of
 - **New sixth console package `console/db`** (eighteen tracked interfaces): vendored, pinned
   SQLite 3.55.0 amalgamation compiled through a single native-stub TU and linked statically;
   it owns the schema, migrations and the one-time legacy importer. `console/launcher` and
-  `console/core` call it; `console/server` stays read-only; `scripts/check-console-security.sh`
+  `console/core` call it; `console/server` writes no files (its `/api/projects` handlers write
+  project rows through `console/db`); `scripts/check-console-security.sh`
   allow-lists `console/db` for the `.imported` renames and excludes the vendored source.
 - **Legacy import:** first open imports `launches.jsonl`, `console-audit.jsonl` and
   `files/<session>/{sources,artifacts}.json` in one `BEGIN IMMEDIATE` transaction (torn or
@@ -347,16 +347,83 @@ toolhost or sources rules:
   reads it and declares `outputs/report.md` (`from: "declared"`), plus `human_file` audit and
   persistence. K8s/deploy tests stay 110 (human claim/Console PVC already cover it). No live
   Docker/Podman/Kubernetes run is recorded from this tree yet.
-- **Still pending:** **P1b** Git sources/Projects/export and Git image/token decisions; the
-  MCP `record_artifact` call form and a workspace-files capability (future); P2 host bridge; P3
-  connectors; Phase 2 `session.db`/`usage.db` and Phase 3 Postgres (below).
+- **Still pending after P1a:** P1b shipped in the next section; the MCP `record_artifact` call
+  form and a workspace-files capability remain future, as do P2 host bridge, P3 connectors, and
+  Phase 2 `session.db`/`usage.db` and Phase 3 Postgres (below).
+
+## Git sources, Projects, patch export and push: P1b (2026-12-21)
+
+**P1b** — the last ADR 0031 phase — shipped the same day alongside `console.db` schema v3
+(ADR 0031 P1b update; ADR 0032 schema v3 update). It adds repository sources, Projects, patch
+export and person-initiated push, and keeps the five imports, host/WIT, gateway and toolhost
+unchanged.
+
+- **Git source (repo mode).** `POST /api/sessions` accepts one
+  `sources:[{kind:"git", url, ref?}]` (or `project_id`); one source mode per session — uploads,
+  one repository, or one project; mixed upload+repo or project+sources is 400. A repo/project
+  session is still a shell session (`allow_shell: true`, explicit **Run commands** consent),
+  needs the files capability and, on K8s, the shared claim. The repository is cloned at the
+  seed root `<home>/workspaces/<session>/` (including `.git`, copied to the work copy and
+  excluded from `workspace.diff`); the DB stores one Git row (`url`, `ref?`, resolved 40-hex
+  `commit`, `path=""`, `bytes=0`, `sha256=""`) and `file_sessions.mode="repo"`. `git` is in the
+  **console image** as a control-plane dependency (not an agent/Wasm tool). URLs are
+  `https`/`http`/`file` only (no SSH, no credentials in the URL); refs are branch/tag (shallow
+  `--depth 1`) or 7–40 hex commit (full clone + detached checkout); clone timeout 120 s; the
+  whole seed including `.git` is capped by `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB). The
+  **token** is console-side only: `LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → sibling
+  `git.token` of `LIMES_PROVIDER_KEY_FILE` (config-dir `/config/git.token`, `0600`) →
+  anonymous; `LIMES_GIT_USERNAME` defaults to `x-access-token`; token only in the `git` child
+  env, never argv/logs/DB/sources/launch records/gateway/agent env, errors redacted, and
+  `LIMES_GIT_TOKEN[_FILE]` filtered from session children. `GET …/sources/{sid}/content` for a
+  Git source is 400 (it is the workspace, not a downloadable file).
+- **Projects.** Persistent `{id, name, repo_url, ref?, instructions}` rows in `console.db`
+  (`projects`, `prj_<24 hex>`), managed via `/api/projects` (the Projects view lists, creates,
+  deletes and uses them; no edit form in the UI); a session
+  created with `project_id` clones the project's repo/ref into its own seed and records
+  `project_id` in the launch record (not a DB FK). Non-empty instructions are written verbatim
+  to `<home>/human/<session>/project.md` (`0644`/`0755`, read-only `/human/project.md`; on K8s
+  the Pod sees it only when the human claim is shared — the session still starts without it):
+  operator-authored environment input, not prompt-injected. There is no live/shared checkout;
+  deleting a project removes only the project row and leaves existing sessions, seeds,
+  `project.md` and remote branches untouched. No source/repo mixes with a project.
+- **Export and push.** `GET/HEAD /api/sessions/{id}/export/patch` returns `workspace.diff` as
+  `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; 404 if no diff;
+  unaudited): the patch is the workspace diff, not `git format-patch`; a zip bundle is future.
+  `POST /api/sessions/{id}/push {branch?}` is a **person action** on a finished repo session:
+  stage all changes in `ephemeral/<session>/work`, commit if staged (author
+  `Limes <agent@localhost>`, message `limes: session <id>`), and push
+  `HEAD:refs/heads/<branch>` to the source remote **without force** (default branch
+  `limes/<session>`; timeout 120 s; same token/env/redaction). 409 for no Git source, running,
+  missing work copy, no changes beyond the base commit, or remote failure; 400 for bad
+  body/branch; `git_push` is the audit action. The seed, diff and source row are unchanged. No
+  PR creation/`gh`, force push, SSH, GitHub App auth or model-initiated push.
+- **Schema v3 and audit.** `sources` gains nullable `url`/`ref`/`commit`; `file_sessions` is
+  rebuilt for `mode='repo'`; `projects` is created; v2→v3 migration preserves rows, a fresh DB
+  ends at v3, an older console refuses v3, and the importer is unchanged. `console_audit` now
+  has eleven actions (adds `git_push`, `project_create`, `project_update`, `project_delete`).
+  Backups include `projects`/Git source rows (DB), repo seeds (`workspaces/`), `project.md`
+  (human channel), snapshots and session records; a pushed branch lives in the remote and
+  `git.token` is a separate secret.
+- **Evidence.** `console/db`, launcher, server and UI tests cover schema v3/Projects, token
+  resolution/redaction, URL/ref/branch validation, clone/push, project materialization/
+  `project.md`, `/api/projects`, `/export/patch`, `/push`, the eleven audit actions and the
+  New-form/Projects/git-source/patch/push UI flows. The 43-case golden harness stays 43 cases
+  (`project_id` is omitted when absent, so existing transcripts stay identical). The container
+  smoke creates a bare repo fixture, runs a repo session, exports and pushes a branch, creates
+  a project session with `project.md`, and asserts DB v3, audit rows and persistence after
+  `down`; `git` is in the console image. No live Docker/Podman/Kubernetes run is recorded from
+  this tree yet.
+- **Still pending:** P2 host bridge, P3 connectors; PR creation/`gh`, SSH remotes, force push,
+  a zip artifact bundle, live/shared project checkouts, multi-repo sessions, GitHub App auth and
+  a tool-first workspace-files capability. Phase 2 `session.db`/`usage.db` and Phase 3
+  Postgres remain below.
 
 ## What is next
 
 The **control-plane SQLite store shipped Phase 1** on 2026-12-21 (item 11 below); Phase 2
 (`session.db`, `usage.db`) and Phase 3 (Postgres for multi-node/HA) are the follow-on. The
-**session file I/O P0/P0.1/P1a shipped** on 2026-12-21 (item 10 below); its P1b
-Git/projects, P2 host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
+**session file I/O P0/P0.1/P1a/P1b shipped** on 2026-12-21 (item 10 below); P1b was the
+last ADR 0031 phase, so P2 host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
 on 2026-12-20 (item 1); what remains there is operator-managed deployment work, not a missing
 join in the loop. The **local sandbox**
 (item 2) is the active runtime track. The security stack of
@@ -458,17 +525,19 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
-10. **Session file I/O after P0 — P1a shipped; P1b Git/projects, then the host bridge, then connectors.**
+10. **Session file I/O after P0 — P1a/P1b shipped; then the host bridge, then connectors.**
     P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
     **P1a** shipped the same day: mid-session human files on `/human/files` and model-declared
     artifacts via the optional `outputs/artifacts.json` manifest (the `record_artifact` path
     realized as a model-written manifest, since the toolhost has no workspace mount), with
     `console.db` schema v2 (see [the P1a section](#human-files-declared-artifacts-and-schema-v2-p1a-2026-12-21)).
-    **P1b:** Git as a first-class source and projects — the console image carries `git`, the
-    clone runs on the console side with a console-side secret token, repo mode and
-    worktrees/projects get their own seeds, diff/artifact export is the review unit, and a
-    person-initiated push/branch/PR is the export; the Git image/token decisions are P1b; an
-    MCP `record_artifact` call form remains future. **P2:** the local-only
+    **P1b** shipped the same day: Git as a first-class source and Projects — the console image
+    carries `git`, clone/push run on the console side with a console-side token, repo mode and
+    Projects get their own seeds, patch export is the review unit, and a person-initiated push
+    to `limes/<session>` (no force) is the export; schema v3 and eleven audit actions (see
+    [the P1b section](#git-sources-projects-patch-export-and-push-p1b-2026-12-21)). PR
+    creation, SSH remotes, force push and a zip bundle remain future; an MCP
+    `record_artifact` call form remains future. **P2:** the local-only
     loopback host bridge in the Linux `limes-console` and Windows `tools/limes-launcher` for
     native folder pick/snapshot and "Save to folder". **P3:** connectors and object storage.
     Deliberately not in those phases either: host mounts as the primary UX, live bidirectional
@@ -480,8 +549,9 @@ and is listed under [Deliberately not built](#deliberately-not-built).
 11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres).** Phase 1 shipped
     2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
     launches, `request_id` idempotency, quota/retention inputs, the console audit trail and
-    file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`
-    (ADR 0032 schema v2 update). **Phase 2:** per-session `session.db` and gateway `usage.db` —
+    file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`, and
+    schema v3 adds Git source columns, `mode='repo'` and `projects` (ADR 0032 schema v2/v3
+    updates; eleven audit actions). **Phase 2:** per-session `session.db` and gateway `usage.db` —
     migrating the session record and the hash-chained usage ledger into their own trust-domain
     databases, with import/migration and the same WAL/local-FS constraints. **Phase 3:**
     Postgres (or another server DB) for multi-node/HA Kubernetes, shared-store backups and

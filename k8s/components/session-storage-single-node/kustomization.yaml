@@ -25,7 +25,9 @@
 #     /human with subPath: <session> in each session Pod, so the host reads
 #     /human/inbox.jsonl; for human files attached to a running session the console writes
 #     <home>/human/<session>/files/<relpath> and each session Pod reads
-#     /human/files/<relpath> from the same claim. The claim must be writable by console uid
+#     /human/files/<relpath> from the same claim; for a Project session it writes
+#     <home>/human/<session>/project.md, read at /human/project.md in the Pod (so the Pod
+#     needs the human claim to see project instructions). The claim must be writable by console uid
 #     1000 and readable by the session Pods. Human files are 0644 in 0755 dirs (a pre-existing
 #     human dir mode is preserved), agent-readable across uids under the root bootstrap;
 #     never private 0700/0600.
@@ -43,11 +45,18 @@
 #     outputs/artifacts.json in the work copy; the manifest itself is never an artifact.
 #     Human files live on the human-channels claim at <home>/human/<session>/files/<relpath>
 #     and are read-only at /human/files/<relpath>; they are not sources and need the human
-#     claim on K8s. console.db is SQLite WAL and needs a local POSIX filesystem: keep it on
-#     the console's RWO state PVC, never on the RWX/NFS claim; the install is single-node
-#     only (multi-node/HA is Phase 2/Postgres). A v1 database migrates to v2 on first open;
-#     an older console refuses v2. Back it up with sqlite3 ".backup"/"VACUUM INTO" (or a
-#     consistent DB+WAL/SHM copy) plus the snapshots and the human-channels host dir.
+#     claim on K8s. Repository sources (P1b) clone into <claim>/workspaces/<session> (including
+#     .git), so the Pod's read-only /work sees the repo; Projects live in console.db and their
+#     instructions go to <home>/human/<session>/project.md on the human claim. Patch export
+#     serves workspace.diff; push is a person action from the console Pod (needs git in the
+#     console image and console egress for https remotes; SSH not supported). The git token is
+#     an optional console-side secret (LIMES_GIT_TOKEN_FILE / LIMES_GIT_TOKEN from a Secret,
+#     or local /config/git.token), never part of this component. console.db is SQLite WAL
+#     and needs a local POSIX filesystem: keep it on the console's RWO state PVC, never on the
+#     RWX/NFS claim; the install is single-node only (multi-node/HA is Phase 2/Postgres). A
+#     v1/v2 database migrates to v3 on first open; an older console refuses v2/v3. Back it up
+#     with sqlite3 ".backup"/"VACUUM INTO" (or a consistent DB+WAL/SHM copy) plus the
+#     snapshots and the human-channels host dir.
 #
 # Same names and shape as the validated Kiri single-node design in
 # deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two

@@ -21,6 +21,7 @@ async test "records: launch rows are append-only, newest wins, legacy torn lines
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
   match append_launch(root, record) {
     Ok(_) => ()
@@ -38,6 +39,7 @@ async test "records: launch rows are append-only, newest wins, legacy torn lines
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
   match append_launch(root, second) {
     Ok(_) => ()
@@ -143,6 +145,7 @@ async test "records: stop marker appends a copy and the newest row wins" {
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
   match append_launch(root, record) {
     Ok(_) => ()
@@ -228,6 +231,7 @@ async test "records: stop copy repeats request_id and find_by_request_id sees th
     stopped_at: None,
     runtime: None,
     request_id: Some("req-42"),
+    project_id: None,
   }
   match append_launch(root, record) {
     Ok(_) => ()
@@ -336,5 +340,76 @@ async test "human: one line per append, append-only, directory ensured" {
   }
   let text2 = @fs.read_text(join_path(dir, "inbox.jsonl")) catch { _ => "" }
   @debug.assert_eq(text2, "use make -j4\nand then test\nthird\n")
+  cleanup(root)
+}
+
+///|
+async test "records: project_id is omitted when absent, roundtrips and is copied by record_stop" {
+  let root = @fs.tmpdir(prefix="limes-launcher-project-id")
+  let project_pid = "prj_" + "a".repeat(24)
+  let without = LaunchRecord::{
+    ts: 1,
+    session: "plain",
+    backend: "local",
+    task: "t",
+    containers: [],
+    owner: None,
+    model_endpoint: None,
+    human_claim: None,
+    stopped_at: None,
+    runtime: None,
+    request_id: None,
+    project_id: None,
+  }
+  check(
+    !without.to_json_string().contains("project_id"),
+    "a record without a project omits project_id: " + without.to_json_string(),
+  )
+  let with_project = LaunchRecord::{
+    ts: 2,
+    session: "project",
+    backend: "socket",
+    task: "t",
+    containers: ["c"],
+    owner: Some("alice"),
+    model_endpoint: None,
+    human_claim: None,
+    stopped_at: None,
+    runtime: None,
+    request_id: Some("req-p"),
+    project_id: Some(project_pid),
+  }
+  check(
+    with_project
+    .to_json_string()
+    .has_suffix("\"project_id\":\"" + project_pid + "\"}"),
+    "project_id is the last JSON field: " + with_project.to_json_string(),
+  )
+  match parse_launch_record(with_project.to_json_string()) {
+    Some(record) => @debug.assert_eq(record, with_project)
+    None => fail("a project record should parse")
+  }
+  match append_launch(root, with_project) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let stored = match read_launch(root, "project") {
+    Ok(Some(value)) => value
+    Ok(None) => fail("record missing")
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(stored.project_id, Some(project_pid))
+  match record_stop(root, stored) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let stopped = match read_launch(root, "project") {
+    Ok(Some(value)) => value
+    Ok(None) => fail("stop copy missing")
+    Err(error) => fail(error)
+  }
+  @debug.assert_eq(stopped.project_id, Some(project_pid))
+  @debug.assert_eq(stopped.request_id, Some("req-p"))
+  check(stopped.stopped_at is Some(_), "stop copy is newest")
   cleanup(root)
 }

@@ -370,7 +370,9 @@ pub fn filtered_env() -> Map[String, String] {
     let upper = key.to_upper()
     if upper == "LIMES_API_KEY" ||
       upper == "LIMES_CONSOLE_TOKEN" ||
-      upper == "LIMES_PROVIDER_KEY_FILE" {
+      upper == "LIMES_PROVIDER_KEY_FILE" ||
+      upper == "LIMES_GIT_TOKEN" ||
+      upper == "LIMES_GIT_TOKEN_FILE" {
       continue
     }
     filtered.set(key, value)

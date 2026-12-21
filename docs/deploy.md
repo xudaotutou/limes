@@ -399,8 +399,10 @@ vendored async runtime, which keeps its own Apache-2.0 copy, and wasmtime).
 
 ## A session that needs version control
 
-The shipping image has no `git` and no `jj`, so a session that needs local history runs a
-second image. `just image-toolbox` builds `limes:toolbox` (~63 MB, manual only — not part
+The shipping **agent** image has no `git` and no `jj`, so a session that needs local history
+runs a second image. (The **console** image is different: it carries `git` as a control-plane
+dependency for P1b repository sources and push — see below; the agent image still has no git
+and the console runs clone/push itself, never inside the session.) `just image-toolbox` builds `limes:toolbox` (~63 MB, manual only — not part
 of `just image`, `just check` or a release): it is built **from the shipped image**, so the
 runtime, entrypoint, uid and env are identical, with jj 0.48.0 added (static musl, tarball
 pinned by sha256), deliberately **no git**, and `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`
@@ -581,10 +583,11 @@ toolbox on a tree without starting a session at all:
 podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work limes:toolbox -lc 'jj status'
 ```
 
-Do not add a git binary or a credential to either image to make `push` work: the sandbox is a
-trust boundary, the console owns long-lived credentials and the gateway receives only a
-per-session lease or legacy key, so publishing is a platform step, not a capability inside
-the session.
+Do not add a git binary or a credential to either **agent/sandbox** image to make `push` work:
+the sandbox is a trust boundary, the console owns long-lived credentials (including P1b's Git
+token) and the gateway receives only a per-session lease or legacy key, so publishing is a
+platform step — P1b's person-initiated push from the console's work copy — not a capability
+inside the session.
 
 ## Compose: one host, one session
 
@@ -833,11 +836,15 @@ URL/token) or the legacy `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE`
   (Postgres).
 - **The console image.** `deploy/container/Containerfile.console` is runtime-only: it copies
   the static MoonBit console (`build/console/limes-console`, built by
-  `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`.
-  `Containerfile.console-image` is for hosts without a local static link (Windows/kiri): its
-  Debian builder stage installs the MoonBit toolchain, runs `moon update`, builds the static
-  console through `scripts/mooncc` (gcc `-static`) and copies that binary into the same
-  runtime stage; the UI is still the caller's `build/ui`. `just console-image` builds
+  `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`, and installs
+  `git` (plus `ca-certificates`/`curl`) for P1b repository sources and push — a console
+  control-plane dependency, not a model/agent tool. `Containerfile.console-image` is for hosts
+  without a local static link (Windows/kiri): its Debian builder stage installs the MoonBit
+  toolchain, runs `moon update`, builds the static console through `scripts/mooncc`
+  (gcc `-static`) and copies that binary into the same runtime stage, which also carries
+  `git`; the UI is still the caller's `build/ui`. The image therefore grows by the `git`
+  package; the console is the only image that gets git for clone/push (the agent/sandbox
+  images remain unchanged, and `limes-console-kiri:dev` carries git too for local Kiri). `just console-image` builds
   `limes-console:dev`; `just console-image-kiri` builds the same console without `kubectl`
   (`limes-console-kiri:dev`, an optional slim image); `just console-images` builds both from
   one static console build. `limes-console:dev` is the single image for both local and K8s
@@ -872,6 +879,16 @@ shows `limes-console-token`'s shape, but it is a template — never apply it ove
 Secret, because apply would replace the token with the placeholder. Creating the Secrets before
 the apply is the rule: a missing Secret leaves the console Pod or a session Pod in
 `CreateContainerConfigError`.
+
+**P1b Git token (optional).** For private HTTPS remotes, create a third Secret (e.g.
+`limes-git-token`, key `token`) and set it on the console Deployment: either mount it as a
+file (e.g. `/secure/git.token`) and set `LIMES_GIT_TOKEN_FILE=/secure/git.token`, or pass
+`LIMES_GIT_TOKEN` via `secretKeyRef`. The commented examples in `deploy/console.yaml` show
+both, plus the `/secure` mount; the base manifest ships neither, so public clones run
+anonymously. The token is a console-side runtime secret: never in the image, a manifest value,
+`console.db`, a source row or a session Pod env. SSH remotes are not supported (no keys in the
+image); clone/push need console egress to the remote (HTTPS/HTTP, `file://` only for local
+tests).
 
 The launcher's `LIMES_LAUNCHER_API_BASE` and `LIMES_LAUNCHER_API_STYLE` (`openai`, `anthropic`
 or `auto`, lower-case) become each session gateway container's `LIMES_API_BASE` and
@@ -917,23 +934,35 @@ paths and shape are shared with the validated Kiri single-node design
 
 | variable | console mount | session Pod mount | purpose |
 |---|---|---|---|
-| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/`; `console.db` and snapshot blobs (`files/<session>/artifacts/`) stay on the console's own `limes-console-state` PVC, not on this claim |
+| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources and P1b repository/project seeds** work (`GET /api/host` `files: true`) — the console materializes uploads under `workspaces/<session>/sources/` or clones a repo into `workspaces/<session>/` (including `.git`) and reads the work copy/diff from `ephemeral/<session>/`; `console.db` and snapshot blobs (`files/<session>/artifacts/`) stay on the console's own `limes-console-state` PVC, not on this claim |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
-| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages and P1a human files: console writes `<home>/human/<session>/inbox.jsonl` and `<home>/human/<session>/files/<relpath>`, host reads `/human/inbox.jsonl` and `/human/files/<relpath>`; `human_files` rows stay in `console.db` on the console's own PVC |
+| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages, P1a human files and P1b `project.md`: console writes `<home>/human/<session>/inbox.jsonl`, `<home>/human/<session>/files/<relpath>` and `<home>/human/<session>/project.md`; host reads `/human/inbox.jsonl`, `/human/files/<relpath>` and `/human/project.md`; when this claim is not shared the Pod sees human files/`project.md` only if they exist in its own mount (i.e. `project.md` is not delivered — the session still starts, no separate refusal); `human_files` rows stay in `console.db` on the console's own PVC |
 
 The human claim must be writable by console uid 1000 and readable by the session Pods.
-Messages and P1a human files work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and the
-claim is mounted on both sides; when it is unset or not mounted, the console's message API still refuses, human-file attach is refused (501 when the launch record's `human_claim` is
-missing/mismatched), and the UI disables messaging/home-file attach, while the rest of the
-console keeps working. Human-file bytes live on this claim at
+Messages and P1a human-file attach work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and
+the claim is mounted on both sides; when it is unset or not mounted, the console's
+message API still refuses, human-file attach is refused (501 when the launch record's
+`human_claim` is missing/mismatched), and the UI disables messaging/human-file attach, while
+the rest of the console keeps working. P1b `project.md` is written unconditionally under
+`<home>/human/<session>/`; it reaches the Pod only when the human claim is shared — without it
+a project session is still created and works, but the agent does not see `project.md` (there is
+no separate refusal; instructions are silently not delivered). Human-file bytes live on this claim at
 `<home>/human/<session>/files/<relpath>`; `human_files` rows are in `console.db` on the
 console's own PVC, so back up the DB and the human claim together. Human-channel directories
 are created `0755` and files `0644` (a pre-existing human directory's mode is preserved) so
 the Pod can read `/human/files/…` as its own uid; `inbox.jsonl` is `0644` for the same reason.
 The Pod's `/human` mount is read-only, the console is the only writer, and human files are not
-secret (readable by anything that can read the claim). Declared artifacts
-(`outputs/artifacts.json`) need no new storage: the manifest is read from the workspace copy
-and snapshot bytes stay under `<home>/files/<session>/artifacts/` on the console's own PVC. **File sources** need
+secret (readable by anything that can read the claim); `project.md` follows the same
+`0644`/`0755` rules. Declared artifacts (`outputs/artifacts.json`) need no new storage: the
+manifest is read from the workspace copy and snapshot bytes stay under
+`<home>/files/<session>/artifacts/` on the console's own PVC. **P1b repository/project
+sessions** need the shared session-records claim for their seed; `project.md` reaches the Pod
+only when the human claim is also shared (no separate refusal). The console image carries
+`git`, and clone/push need egress to the Git remote plus a token. On K8s use a
+Secret file (`LIMES_GIT_TOKEN_FILE`, e.g. mounted at `/secure/git.token`) or an env
+`LIMES_GIT_TOKEN` sourced from a Secret; `/config/git.token` (`0600`) beside
+`/config/provider.key` is the local-bootstrap path (the K8s console normally gets no provider
+key). Never put the token in a manifest, the DB, a source URL or a session Pod env. **File sources** need
 `LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
 mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
 so the seed the console writes is the seed the Pod reads, and the host writes its working
@@ -948,21 +977,25 @@ rules, and [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for 
 detail.
 
 **Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`)
-holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v2**), upload staging, the
-file-store snapshot blobs and the console's other state. On the first start after the upgrade,
+holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v3**), upload staging, the
+file-store snapshot blobs and the console's other state. Schema v3 adds nullable
+`sources.url/ref/commit`, `file_sessions.mode='repo'` and the `projects` table. On the first start after the upgrade,
 the console imports any legacy `launches.jsonl`, `console-audit.jsonl` and
 `files/<session>/{sources,artifacts}.json` into `console.db` once and renames consumed files
 `<name>.imported` (inert; a rename failure is only a warning). A v1 DB migrates to v2 on first
 open with rows preserved (`human_files` added; `artifacts.from` widened to include `declared`);
-a fresh DB ends at v2; an older console refuses a v2 DB, so take a pre-upgrade backup if you
-may need to run the old binary. The legacy importer is unchanged (it imports only
-`outputs`/`pinned` rows, never `declared`). Back up the DB with SQLite's `.backup`/`VACUUM INTO`
-or stop the console and copy `console.db` **with** `-wal`/`-shm`; copying only `console.db`
-while it runs can lose committed transactions. The DB lives on the console's PVC, which is
-deleted with the namespace/PVC — back it up separately from the hostPath session-records and
-human-channels directories (session records, work copies and human-file bytes survive on the
-node; `console.db`, snapshots, launch/audit history, `human_files` rows and file facts do not,
-and `human_files` rows must be restored with the human-channel files or they dangle). WAL needs
+a v2 DB migrates to v3 the same way (Git columns, `mode='repo'`, `projects`); a fresh DB ends
+at v3; an older console refuses a newer DB, so take a pre-upgrade backup if you may need to run
+the old binary. The legacy importer is unchanged (it imports only `outputs`/`pinned` rows,
+never `declared`; imported sources get `NULL` Git columns). Back up the DB with SQLite's
+`.backup`/`VACUUM INTO` or stop the console and copy `console.db` **with** `-wal`/`-shm`;
+copying only `console.db` while it runs can lose committed transactions. The DB lives on the
+console's PVC, which is deleted with the namespace/PVC — back it up separately from the
+hostPath session-records and human-channels directories (session records, repo seeds, work
+copies, human-file bytes and `project.md` survive on the node; `console.db` including
+`projects`/Git source rows, snapshots, launch/audit history, `human_files` rows and file facts
+do not, and `human_files` rows must be restored with the human-channel files or they dangle).
+Pushed branches live in the Git remote (not in any backup); `git.token` is a separate secret. WAL needs
 a local POSIX filesystem; do not move the console's `/state` to an RWX/NFS claim. See
 [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) and
 [operations](operations.md#console-state-store-sqlite-wal).
@@ -994,9 +1027,13 @@ on multi-node need that RWX claim for the same reason. The host directories stay
 three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`. The console's
 own `limes-console-state` PVC (holding `console.db` + snapshots) stays node-local; multi-node
 and HA for the control-plane DB are Phase 3 (Postgres), not a shared WAL file. The human claim
-(`limes-human-channels`) carries `inbox.jsonl` and P1a `files/` and keeps the claim-root/`subPath:
-<session>` shape; `human_files` rows stay in `console.db` on the console PVC. Declared
-artifacts need no new volume.
+(`limes-human-channels`) carries `inbox.jsonl`, P1a `files/` and P1b `project.md` and keeps the
+claim-root/`subPath: <session>` shape; `human_files` rows stay in `console.db` on the console
+PVC. P1b repo/project seeds (including `.git`) live on the shared `limes-session-records`
+claim; `projects`/Git source rows stay in `console.db` on the console PVC; declared artifacts
+need no new volume. The console image carries `git`; clone/push need egress from the console
+Pod to the Git remote (HTTPS/HTTP; `file://` only for local/test fixtures) and a token from a
+Secret file/env (or `/config/git.token` beside `provider.key` on the local bootstrap).
 [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
 recipe, the host-directory failure mode, and the note that a hostPath is neither a security
 boundary nor a backup.
@@ -1022,11 +1059,12 @@ kustomization deletes the state PVCs (including the console's `limes-console-sta
 holds `console.db` with launches/idempotency/audit/file-fact/`human_files` metadata and the
 snapshot blobs `files/<session>/artifacts/`), the three storage PVCs and their PVs, and
 the namespace, but Kubernetes never deletes a `hostPath` directory — the session records
-(including file-source seeds and working copies), usage ledger and human channels (including
-human-file bytes) survive on the node (copy or snapshot them if they matter). Back up
-`limes-console-state` and the human channel together: the DB, launch/audit history, file facts,
-`human_files` rows and snapshots do not survive the namespace deletion, and a DB restored
-without the human channel leaves dangling `human_files` rows.
+(including upload seeds, repo seeds/`.git` and working copies), usage ledger and human channels
+(including human-file bytes and `project.md`) survive on the node (copy or snapshot them if
+they matter). Back up `limes-console-state` and the human channel together: the DB (including
+`projects`/Git source rows), launch/audit history, file facts, `human_files` rows and snapshots
+do not survive the namespace deletion, and a DB restored without the human channel leaves
+dangling `human_files` rows. Pushed branches live in the remote, not in any PVC.
 
 ## podman, no cluster
 

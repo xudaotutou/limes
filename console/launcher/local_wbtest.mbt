@@ -12,6 +12,7 @@ async test "local start: runs agent then gateway, key only in gateway env, mount
   let launcher = local_launcher(settings, home)
   let spec = SessionSpec::new("tidy the build")
   spec.owner = Some("alice")
+  spec.project_id = Some("prj_" + "a".repeat(24))
   let handle = match launcher.start(spec) {
     Ok(value) => value
     Err(error) => fail("start failed: \{error}")
@@ -138,6 +139,7 @@ async test "local start: runs agent then gateway, key only in gateway env, mount
   @debug.assert_eq(record.task, "tidy the build")
   @debug.assert_eq(record.containers, ["limes-\{id}", "limes-\{id}-gateway"])
   @debug.assert_eq(record.owner, Some("alice"))
+  @debug.assert_eq(record.project_id, Some("prj_" + "a".repeat(24)))
   // The on-disk evidence keeps the Rust record shape; the profile stays in-memory.
   @debug.assert_eq(record.runtime, None)
   check(record.model_endpoint is Some(_), "endpoint recorded even when unset")

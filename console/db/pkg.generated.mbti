@@ -49,19 +49,24 @@ pub fn ControlDb::append_launch(Self, String) -> Result[Unit, String]
 pub fn ControlDb::close(Self) -> Unit
 pub fn ControlDb::current_launch_json(Self, String) -> Result[String?, String]
 pub fn ControlDb::current_launches_json(Self) -> Result[Array[String], String]
+pub fn ControlDb::delete_project(Self, String) -> Result[Bool, String]
 pub fn ControlDb::delete_sources(Self, String) -> Result[Unit, String]
 pub fn ControlDb::file_facts_mode(Self, String) -> Result[String?, String]
 pub fn ControlDb::find_launch_json_by_request_id(Self, String) -> Result[String?, String]
 pub fn ControlDb::get_artifact(Self, String, String) -> Result[ArtifactRow?, String]
 pub fn ControlDb::get_human_file(Self, String, String) -> Result[HumanFileRow?, String]
+pub fn ControlDb::get_project(Self, String) -> Result[ProjectRow?, String]
 pub fn ControlDb::insert_human_file(Self, HumanFileRow) -> Result[Unit, String]
+pub fn ControlDb::insert_project(Self, ProjectRow) -> Result[Unit, String]
 pub fn ControlDb::launch_log_json(Self) -> Result[Array[String], String]
 pub fn ControlDb::list_artifacts(Self, String) -> Result[Array[ArtifactRow], String]
 pub fn ControlDb::list_audit(Self) -> Result[Array[AuditRow], String]
 pub fn ControlDb::list_human_files(Self, String) -> Result[Array[HumanFileRow], String]
+pub fn ControlDb::list_projects(Self) -> Result[Array[ProjectRow], String]
 pub fn ControlDb::list_sources(Self, String) -> Result[Array[SourceRow], String]
 pub fn ControlDb::save_artifacts(Self, String, Array[ArtifactRow]) -> Result[Unit, String]
 pub fn ControlDb::save_sources(Self, String, String, Array[SourceRow]) -> Result[Unit, String]
+pub fn ControlDb::update_project(Self, ProjectRow) -> Result[ProjectRow, String]
 
 pub(all) struct HumanFileRow {
   id : String
@@ -70,6 +75,16 @@ pub(all) struct HumanFileRow {
   bytes : Int64
   sha256 : String
   created_at : Int64
+}
+
+pub(all) struct ProjectRow {
+  id : String
+  name : String
+  repo_url : String
+  ref : String?
+  instructions : String
+  created_at : Int64
+  updated_at : Int64
 }
 
 pub(all) struct SourceRow {
@@ -82,6 +97,9 @@ pub(all) struct SourceRow {
   sha256 : String
   original_name : String
   created_at : Int64
+  url : String?
+  ref : String?
+  commit : String?
 }
 
 // Type aliases

@@ -141,6 +141,7 @@ pub fn record_stop(
     stopped_at: Some(now_seconds()),
     runtime: record.runtime,
     request_id: record.request_id,
+    project_id: record.project_id,
   }
   append_launch(home, stopped)
 }
@@ -214,6 +215,10 @@ pub fn parse_launch_record(line : String) -> LaunchRecord? {
     Ok(value) => value
     Err(_) => return None
   }
+  let project_id = match opt_string_field(map, "project_id") {
+    Ok(value) => value
+    Err(_) => return None
+  }
   let model_endpoint = match map.get("model_endpoint") {
     None | Some(Null) => None
     Some(Object(fields)) => {
@@ -249,6 +254,7 @@ pub fn parse_launch_record(line : String) -> LaunchRecord? {
     stopped_at,
     runtime,
     request_id,
+    project_id,
   })
 }
 

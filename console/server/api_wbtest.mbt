@@ -1550,6 +1550,7 @@ fn test_launch_record(
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
 }
 

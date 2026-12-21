@@ -111,6 +111,7 @@ fn fh_ticket_for(session : String) -> LaunchRecord {
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
 }
 
@@ -130,6 +131,7 @@ fn fh_launch(home : String, session : String, stopped : Bool) -> Unit raise {
       stopped_at: Some(now_seconds()),
       runtime: record.runtime,
       request_id: record.request_id,
+      project_id: None,
     }
   } else {
     record
@@ -2716,9 +2718,10 @@ async test "files: artifact snapshot limit, DB facts, session decoys and tampere
     "tampered artifact_path error: " + path_error,
   )
 
-  // A tampered source row with an escaping path is rejected the same way.
+  // A tampered source row with an escaping path cannot even be saved: the DB's
+  // save_sources validation rejects an upload path outside "sources/".
   let bad_src_id = "src_" + "0".repeat(24)
-  match
+  let bad_path_save = match
     tamper.save_sources(session, "files", [
       @db.SourceRow::{
         id: bad_src_id,
@@ -2730,18 +2733,18 @@ async test "files: artifact snapshot limit, DB facts, session decoys and tampere
         sha256: sha256_hex(b"a"),
         original_name: "x",
         created_at: 1L,
+        url: None,
+        ref: None,
+        commit: None,
       },
     ]) {
-    Ok(_) => ()
-    Err(error) => fail("could not write a tampered source row: " + error)
-  }
-  let tampered_source = match session_sources(home, session) {
-    Ok(_) => fail("tampered source row should be rejected")
+    Ok(_) =>
+      fail("an upload source path outside sources/ must be rejected by the DB")
     Err(error) => error
   }
   check(
-    contains(tampered_source, "invalid path"),
-    "tampered source error: " + tampered_source,
+    contains(bad_path_save, "path must be a relative path under"),
+    "tampered source path save error: " + bad_path_save,
   )
 
   // A tampered source id is rejected too.
@@ -2757,6 +2760,9 @@ async test "files: artifact snapshot limit, DB facts, session decoys and tampere
         sha256: sha256_hex(b"a"),
         original_name: "a.txt",
         created_at: 1L,
+        url: None,
+        ref: None,
+        commit: None,
       },
     ]) {
     Ok(_) => ()

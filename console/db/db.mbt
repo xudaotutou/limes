@@ -1,13 +1,15 @@
 ///|
-/// The console's SQLite control-plane store (`<home>/console.db`, schema v2).
+/// The console's SQLite control-plane store (`<home>/console.db`, schema v3).
 ///
 /// Phase 1 moved the structured control-plane evidence out of loose JSON/JSONL files:
 /// launch records (including stop-marked copies), the console audit trail, and the host
-/// file facts (`file_sessions`, `sources`, `artifacts` metadata). P1a (schema v2) adds
-/// `human_files` (files a person attaches to a running session's human channel) and widens
+/// file facts (`file_sessions`, `sources`, `artifacts` metadata). P1a (schema v2) added
+/// `human_files` (files a person attaches to a running session's human channel) and widened
 /// `artifacts.from` to admit `declared` (model-declared `outputs/artifacts.json` snapshots).
-/// Artifact snapshot bytes, session records, the gateway usage ledger, config/keys and MCP
-/// files stay files. See ADR 0032 and the P1a contract.
+/// P1b (schema v3) adds the Git source columns (`sources.url/ref/commit`), the `repo`
+/// file-session mode, and `projects` (persistent repository/instructions records).
+/// Artifact snapshot bytes, repo seeds, session records, the gateway usage ledger,
+/// config/keys and MCP files stay files. See ADR 0032 and the P1a/P1b contracts.
 ///
 /// The DB file is created 0600, uses WAL (verified on every open; a filesystem that refuses
 /// WAL is a hard error, never a silent fallback to rollback), `synchronous=FULL`,
@@ -129,8 +131,9 @@ fn open_raw(path : String) -> Result[Int64, String] {
 ///|
 /// Open (creating if needed) the control-plane database at `<home>/console.db`: create
 /// `<home>` recursively, verify WAL is actually active, migrate the schema to the current
-/// version (v2; a fresh DB runs v1 then v2, a v1 DB runs only the v1→v2 step), and run the
-/// one-time legacy import. Any failure closes the handle and returns a clear error.
+/// version (v3; a fresh DB runs v1→v2→v3, a v2 DB runs only v2→v3, a v1 DB runs v2 then
+/// v3), and run the one-time legacy import. Any failure closes the handle and returns a
+/// clear error.
 pub fn open_control_db(home : String) -> Result[ControlDb, String] {
   match ensure_dir_all(home) {
     Err(error) => return Err("could not create " + home + ": " + error)
@@ -245,7 +248,7 @@ fn insert_audit_row(
 fn insert_source_row(handle : Int64, row : SourceRow) -> Result[Unit, String] {
   run_write(
     handle,
-    "INSERT INTO sources(id, session, kind, title, path, bytes, sha256, original_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO sources(id, session, kind, title, path, bytes, sha256, original_name, created_at, url, ref, \"commit\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       Bind::Text(row.id),
       Bind::Text(row.session),
@@ -256,8 +259,130 @@ fn insert_source_row(handle : Int64, row : SourceRow) -> Result[Unit, String] {
       Bind::Text(row.sha256),
       Bind::Text(row.original_name),
       Bind::Int(row.created_at),
+      bind_opt(row.url),
+      bind_opt(row.ref),
+      bind_opt(row.commit),
     ],
   )
+}
+
+///|
+/// True when `value` is exactly 40 lowercase hexadecimal characters (a resolved Git
+/// commit id, as the launcher records it).
+fn is_commit_sha(value : String) -> Bool {
+  if value.length() != 40 {
+    return false
+  }
+  for c in value {
+    let digit = c >= '0' && c <= '9'
+    let lower_hex = c >= 'a' && c <= 'f'
+    if !(digit || lower_hex) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Validate one source row against the session's mode. Returns an unprefixed message;
+/// `save_sources` adds `could not save sources: `.
+///
+/// The one-mode-per-session contract (P1b):
+///   - `files`: upload rows only — `url`/`ref`/`commit` NULL, `path` a relative path
+///     under `sources/`;
+///   - `empty`: no rows (checked by the caller);
+///   - `repo`: exactly one git row — `kind="git"`, `path=""`, `bytes=0`, `sha256=""`,
+///     `original_name=url`, non-empty `url`, optional non-empty `ref`, `commit` 40
+///     lowercase hex — and no uploads.
+fn validate_source_row(
+  session : String,
+  mode : String,
+  row : SourceRow,
+) -> Result[Unit, String] {
+  if row.session != session {
+    return Err(
+      "source " +
+      row.id +
+      " belongs to session " +
+      row.session +
+      ", not " +
+      session,
+    )
+  }
+  if row.kind == "git" {
+    if mode != "repo" {
+      return Err(
+        "mode \"" +
+        mode +
+        "\" accepts upload sources only; source " +
+        row.id +
+        " is a git repository",
+      )
+    }
+    if row.path != "" {
+      return Err(
+        "git source " +
+        row.id +
+        " must have path \"\", got \"" +
+        row.path +
+        "\"",
+      )
+    }
+    if row.bytes != 0L {
+      return Err("git source " + row.id + " must have bytes 0")
+    }
+    if row.sha256 != "" {
+      return Err("git source " + row.id + " must have sha256 \"\"")
+    }
+    let url = match row.url {
+      Some(value) => value
+      None => ""
+    }
+    if url.length() == 0 {
+      return Err("git source " + row.id + " must have a non-empty url")
+    }
+    if row.original_name != url {
+      return Err("git source " + row.id + " original_name must equal its url")
+    }
+    match row.ref {
+      Some(value) =>
+        if value.length() == 0 {
+          return Err("git source " + row.id + " ref must be null or non-empty")
+        }
+      None => ()
+    }
+    let commit = match row.commit {
+      Some(value) => value
+      None => ""
+    }
+    if !is_commit_sha(commit) {
+      return Err(
+        "git source " + row.id + " commit must be 40 lowercase hex characters",
+      )
+    }
+    Ok(())
+  } else {
+    if mode == "repo" {
+      return Err(
+        "mode \"repo\" requires exactly one git source row; source " +
+        row.id +
+        " has kind \"" +
+        row.kind +
+        "\"",
+      )
+    }
+    if row.url is Some(_) || row.ref is Some(_) || row.commit is Some(_) {
+      return Err("upload source " + row.id + " must not carry url/ref/commit")
+    }
+    if !is_valid_relative_path(row.path) || !row.path.has_prefix("sources/") {
+      return Err(
+        "upload source " +
+        row.id +
+        " path must be a relative path under \"sources/\"",
+      )
+    }
+    Ok(())
+  }
 }
 
 ///|
@@ -466,8 +591,11 @@ pub fn ControlDb::list_audit(
 // --- host file facts: file_sessions, sources, artifacts --------------------------------
 
 ///|
-/// One attached source as a `sources` row. `path` is workspace-relative (`sources/<rel>`);
-/// `original_name` is the normalized upload name.
+/// One attached source as a `sources` row. Upload rows have `path` under `sources/`,
+/// `original_name` the normalized upload name, and NULL `url`/`ref`/`commit`. A git source
+/// row (schema v3) has `kind = "git"`, `path = ""`, `bytes = 0`, `sha256 = ""`,
+/// `original_name = url`, a non-empty `url`, an optional `ref`, and `commit` = the resolved
+/// 40-lowercase-hex commit.
 pub(all) struct SourceRow {
   id : String
   session : String
@@ -478,6 +606,9 @@ pub(all) struct SourceRow {
   sha256 : String
   original_name : String
   created_at : Int64
+  url : String?
+  ref : String?
+  commit : String?
 }
 
 ///|
@@ -496,8 +627,8 @@ pub(all) struct ArtifactRow {
 }
 
 ///|
-/// The recorded file-facts mode (`"files"` or `"empty"`) for a session, or `None` when the
-/// session has no `file_sessions` row.
+/// The recorded file-facts mode (`"files"`, `"empty"` or `"repo"`) for a session, or `None`
+/// when the session has no `file_sessions` row.
 pub fn ControlDb::file_facts_mode(
   self : ControlDb,
   session : String,
@@ -519,7 +650,8 @@ pub fn ControlDb::file_facts_mode(
 }
 
 ///|
-/// A session's sources in insertion order (`rowid ASC`).
+/// A session's sources in insertion order (`rowid ASC`), including the nullable
+/// `url`/`ref`/`commit` git columns (`None` for upload and legacy rows).
 pub fn ControlDb::list_sources(
   self : ControlDb,
   session : String,
@@ -527,7 +659,7 @@ pub fn ControlDb::list_sources(
   let stmt = match
     prepare_stmt(
       self.handle,
-      "SELECT id, session, kind, title, path, bytes, sha256, original_name, created_at FROM sources WHERE session = ? ORDER BY rowid ASC",
+      "SELECT id, session, kind, title, path, bytes, sha256, original_name, created_at, url, ref, \"commit\" FROM sources WHERE session = ? ORDER BY rowid ASC",
     ) {
     Ok(value) => value
     Err(error) => return Err("could not read sources: " + error)
@@ -551,6 +683,9 @@ pub fn ControlDb::list_sources(
           sha256: column_text(stmt, 6),
           original_name: column_text(stmt, 7),
           created_at: column_int64(stmt, 8),
+          url: column_text_opt(stmt, 9),
+          ref: column_text_opt(stmt, 10),
+          commit: column_text_opt(stmt, 11),
         }
         rows.push(row)
       }
@@ -563,30 +698,39 @@ pub fn ControlDb::list_sources(
 
 ///|
 /// Replace a session's file facts in one transaction: upsert `file_sessions(session, mode)`,
-/// delete the session's old sources, then insert `rows` in order.
+/// delete the session's old sources, then insert `rows` in order. Validation runs before
+/// the transaction: `files` accepts upload rows only, `empty` takes no rows, `repo` takes
+/// exactly one consistent git row (see `validate_source_row`). Invalid input leaves the
+/// previous rows/mode untouched.
 pub fn ControlDb::save_sources(
   self : ControlDb,
   session : String,
   mode : String,
   rows : Array[SourceRow],
 ) -> Result[Unit, String] {
-  if mode != "files" && mode != "empty" {
+  if mode != "files" && mode != "empty" && mode != "repo" {
     return Err(
-      "could not save sources: mode must be \"files\" or \"empty\", got \"" +
+      "could not save sources: mode must be \"files\", \"empty\" or \"repo\", got \"" +
       mode +
       "\"",
     )
   }
+  if mode == "empty" && rows.length() > 0 {
+    return Err(
+      "could not save sources: mode \"empty\" takes no source rows, got " +
+      rows.length().to_string(),
+    )
+  }
+  if mode == "repo" && rows.length() != 1 {
+    return Err(
+      "could not save sources: mode \"repo\" requires exactly one git source row, got " +
+      rows.length().to_string(),
+    )
+  }
   for row in rows {
-    if row.session != session {
-      return Err(
-        "could not save sources: source " +
-        row.id +
-        " belongs to session " +
-        row.session +
-        ", not " +
-        session,
-      )
+    match validate_source_row(session, mode, row) {
+      Err(error) => return Err("could not save sources: " + error)
+      Ok(_) => ()
     }
   }
   in_transaction(self.handle, "could not save sources: ", () => {
@@ -875,6 +1019,170 @@ pub fn ControlDb::insert_human_file(
   match insert_human_file_row(self.handle, row) {
     Err(error) => Err("could not insert the human file: " + error)
     Ok(_) => Ok(())
+  }
+}
+
+// --- projects (P1b) --------------------------------------------------------------------
+
+///|
+/// A persistent Project record: a repository URL/ref plus operator instructions kept for
+/// reuse by new sessions. `id` is `prj_<24hex>` by convention (the server validates it;
+/// the DB keeps the id generic). `project_id` is carried in the launch record, not as a
+/// foreign key here. `ref` is optional (`None` = the repository's default branch).
+pub(all) struct ProjectRow {
+  id : String
+  name : String
+  repo_url : String
+  ref : String?
+  instructions : String
+  created_at : Int64
+  updated_at : Int64
+}
+
+///|
+/// Build a project row from the current statement's seven columns.
+fn project_from_stmt(stmt : Stmt) -> ProjectRow {
+  {
+    id: column_text(stmt, 0),
+    name: column_text(stmt, 1),
+    repo_url: column_text(stmt, 2),
+    ref: column_text_opt(stmt, 3),
+    instructions: column_text(stmt, 4),
+    created_at: column_int64(stmt, 5),
+    updated_at: column_int64(stmt, 6),
+  }
+}
+
+///|
+/// All projects, newest first: `created_at DESC, id ASC`.
+pub fn ControlDb::list_projects(
+  self : ControlDb,
+) -> Result[Array[ProjectRow], String] {
+  let stmt = match
+    prepare_stmt(
+      self.handle,
+      "SELECT id, name, repo_url, ref, instructions, created_at, updated_at FROM projects ORDER BY created_at DESC, id ASC",
+    ) {
+    Ok(value) => value
+    Err(error) => return Err("could not read projects: " + error)
+  }
+  defer finalize_stmt(stmt)
+  let rows : Array[ProjectRow] = []
+  while true {
+    match step_stmt(stmt) {
+      Ok(true) => rows.push(project_from_stmt(stmt))
+      Ok(false) => break
+      Err(error) => return Err("could not read projects: " + error)
+    }
+  }
+  Ok(rows)
+}
+
+///|
+/// One project by id, or `None`.
+pub fn ControlDb::get_project(
+  self : ControlDb,
+  id : String,
+) -> Result[ProjectRow?, String] {
+  let stmt = match
+    prepare_stmt(
+      self.handle,
+      "SELECT id, name, repo_url, ref, instructions, created_at, updated_at FROM projects WHERE id = ? LIMIT 1",
+    ) {
+    Ok(value) => value
+    Err(error) => return Err("could not read project: " + error)
+  }
+  defer finalize_stmt(stmt)
+  match bind_stmt(stmt, [Bind::Text(id)]) {
+    Err(error) => return Err("could not read project: " + error)
+    Ok(_) => ()
+  }
+  match step_stmt(stmt) {
+    Err(error) => Err("could not read project: " + error)
+    Ok(false) => Ok(None)
+    Ok(true) => Ok(Some(project_from_stmt(stmt)))
+  }
+}
+
+///|
+/// Insert a project. A duplicate `id` is rejected by the primary key and returned as an
+/// error; string validation (non-empty name/repo_url, ref/instructions rules) belongs to
+/// the API layer.
+pub fn ControlDb::insert_project(
+  self : ControlDb,
+  row : ProjectRow,
+) -> Result[Unit, String] {
+  match
+    run_write(
+      self.handle,
+      "INSERT INTO projects(id, name, repo_url, ref, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [
+        Bind::Text(row.id),
+        Bind::Text(row.name),
+        Bind::Text(row.repo_url),
+        bind_opt(row.ref),
+        Bind::Text(row.instructions),
+        Bind::Int(row.created_at),
+        Bind::Int(row.updated_at),
+      ],
+    ) {
+    Err(error) => Err("could not insert the project: " + error)
+    Ok(_) => Ok(())
+  }
+}
+
+///|
+/// Replace a project's mutable fields (`name`, `repo_url`, `ref`, `instructions`,
+/// `updated_at`) and return the row as stored. `created_at` is preserved from the original
+/// row. A missing project is an error (`does not exist`), never an insert.
+pub fn ControlDb::update_project(
+  self : ControlDb,
+  row : ProjectRow,
+) -> Result[ProjectRow, String] {
+  match
+    run_write(
+      self.handle,
+      "UPDATE projects SET name = ?, repo_url = ?, ref = ?, instructions = ?, updated_at = ? WHERE id = ?",
+      [
+        Bind::Text(row.name),
+        Bind::Text(row.repo_url),
+        bind_opt(row.ref),
+        Bind::Text(row.instructions),
+        Bind::Int(row.updated_at),
+        Bind::Text(row.id),
+      ],
+    ) {
+    Err(error) => Err("could not update the project: " + error)
+    Ok(_) =>
+      match self.get_project(row.id) {
+        Ok(Some(updated)) => Ok(updated)
+        Ok(None) =>
+          Err(
+            "could not update the project: project \"" +
+            row.id +
+            "\" does not exist",
+          )
+        Err(error) => Err("could not update the project: " + error)
+      }
+  }
+}
+
+///|
+/// Delete a project by id. Returns `true` when a row was removed and `false` when the id
+/// was already missing (not an error). Sessions, seeds and `project_id` launch records are
+/// untouched.
+pub fn ControlDb::delete_project(
+  self : ControlDb,
+  id : String,
+) -> Result[Bool, String] {
+  match
+    run_write(self.handle, "DELETE FROM projects WHERE id = ?", [Bind::Text(id)]) {
+    Err(error) => Err("could not delete the project: " + error)
+    Ok(_) =>
+      match query_int_column(self.handle, "SELECT changes()", []) {
+        Ok(values) => Ok(values.length() > 0 && values[0] > 0L)
+        Err(error) => Err("could not delete the project: " + error)
+      }
   }
 }
 

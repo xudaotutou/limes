@@ -4,7 +4,7 @@
 //
 // | store | written by | answers |
 // |---|---|---|
-// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file), when, against which session, and whether it worked |
+// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file, git_push, project_create, project_update, project_delete), when, against which session/project, and whether it worked |
 // | the gateway's usage.jsonl (audit docs) | the gateway | what a model call cost, hash-chained |
 //
 // They are complementary by construction: the console never sees a provider response and the
@@ -69,13 +69,31 @@ pub const ACTION_ARTIFACT_DOWNLOAD : String = "artifact_download"
 pub const ACTION_HUMAN_FILE : String = "human_file"
 
 ///|
+/// A session branch was pushed to its repository remote (POST /api/sessions/{id}/push).
+/// `ok` is false for a push attempt that failed after the session was in scope.
+pub const ACTION_GIT_PUSH : String = "git_push"
+
+///|
+/// A project record was created (POST /api/projects).
+pub const ACTION_PROJECT_CREATE : String = "project_create"
+
+///|
+/// A project record was replaced (PUT /api/projects/{id}).
+pub const ACTION_PROJECT_UPDATE : String = "project_update"
+
+///|
+/// A project record was deleted (DELETE /api/projects/{id}).
+pub const ACTION_PROJECT_DELETE : String = "project_delete"
+
+///|
 /// One audit entry: the pre-SQLite JSON line shape, kept for the pure serializer and tests.
 pub(all) struct ConsoleAuditEntry {
   /// Unix seconds when the action was recorded.
   ts : UInt64
   /// The authenticated user who asked for it.
   user : String
-  /// launch, stop, message, attach, artifact_pin, artifact_download or human_file.
+  /// One of the ACTION_* constants (launch, stop, message, attach, artifact_pin,
+  /// artifact_download, human_file, git_push, project_create/update/delete).
   action : String
   /// The session the action targeted.
   session : String

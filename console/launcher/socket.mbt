@@ -938,6 +938,7 @@ pub async fn SocketLauncher::start(
     stopped_at: None,
     runtime: None,
     request_id: spec.request_id,
+    project_id: spec.project_id,
   }
   match append_launch(self.home, record) {
     Err(error) => {
@@ -1050,6 +1051,7 @@ pub async fn SocketLauncher::continue_session(
     session_token: "",
     grants: SessionGrants::new(),
     request_id: None,
+    project_id: None,
   }
   self.start(spec)
 }

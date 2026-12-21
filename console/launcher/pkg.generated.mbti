@@ -2,6 +2,7 @@
 package "limes/console/launcher"
 
 import {
+  "limes/console/db",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
 }
@@ -181,6 +182,18 @@ pub let gateway_port : Int32
 
 pub fn generate_session_id() -> String
 
+pub let git_not_available_message : String
+
+pub let git_timeout_ms : Int32
+
+pub let git_token_file_var : String
+
+pub let git_token_var : String
+
+pub let git_username_default : String
+
+pub let git_username_var : String
+
 pub fn handle_for_backend(String, String) -> Result[SessionHandle, String]
 
 pub fn handle_for_session(String) -> Result[SessionHandle, String]
@@ -216,6 +229,22 @@ pub fn is_absolute_path(String, String) -> Bool
 pub fn is_conflict_error(String) -> Bool
 
 pub fn is_control_char(Char) -> Bool
+
+pub fn is_git_clone_failure(String) -> Bool
+
+pub fn is_git_commit_sha(String) -> Bool
+
+pub fn is_git_input_error(String) -> Bool
+
+pub fn is_git_no_changes(String) -> Bool
+
+pub fn is_git_no_source(String) -> Bool
+
+pub fn is_git_push_failure(String) -> Bool
+
+pub fn is_git_push_running(String) -> Bool
+
+pub fn is_git_workdir_gone(String) -> Bool
 
 pub fn is_human_file_not_running(String) -> Bool
 
@@ -351,6 +380,10 @@ pub let managed_by : String
 
 pub let managed_by_label : String
 
+pub async fn materialize_project_source(String, String, String, FileLimits) -> Result[(GitSource, @db.ProjectRow), String]
+
+pub async fn materialize_repo_source(String, String, String, String?, FileLimits) -> Result[GitSource, String]
+
 pub async fn materialize_sources(String, String, Array[SourceRequest], FileLimits) -> Result[Array[Source], String]
 
 pub let max_artifact_bytes_var : String
@@ -455,6 +488,8 @@ pub fn public_endpoint_base(String) -> String
 
 pub async fn pull_runtime_image(RuntimeProfile, String, String, timeout_ms? : Int32) -> Result[Unit, String]
 
+pub async fn push_session_branch(String, String, String?) -> Result[PushResult, String]
+
 pub fn random_id(String) -> String
 
 pub async fn read_diff(String, String) -> Result[String?, String]
@@ -482,6 +517,8 @@ pub fn resolve_local_profile(String) -> RuntimeProfile
 pub fn resolve_selinux(RuntimeProfile, SelinuxMode, String, Bool) -> Bool
 
 pub async fn rollback_materialized_sources(String, String, Bool) -> Result[Unit, String]
+
+pub async fn rollback_repo_source(String, String) -> Result[Unit, String]
 
 pub async fn run_checked(String, Array[String], Map[String, String], String?, Int32?) -> Result[Unit, String]
 
@@ -546,6 +583,12 @@ pub let upload_ttl_seconds_var : String
 pub fn valid_dns1123_label(String) -> Bool
 
 pub fn valid_dns1123_subdomain(String) -> Bool
+
+pub fn validate_branch(String) -> Result[String, String]
+
+pub fn validate_git_ref(String) -> Result[String?, String]
+
+pub fn validate_git_url(String) -> Result[String, String]
 
 pub fn validate_k8s_settings(LauncherSettings) -> Result[Unit, String]
 
@@ -647,6 +690,13 @@ pub(all) enum GatewayKeySource {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct GitSource {
+  url : String
+  ref : String?
+  commit : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct HumanFile {
   id : String
   name : String
@@ -688,6 +738,7 @@ pub(all) struct LaunchRecord {
   stopped_at : Int64?
   runtime : String?
   request_id : String?
+  project_id : String?
 }
 pub fn LaunchRecord::to_json(Self) -> @json.Json
 pub fn LaunchRecord::to_json_string(Self) -> String
@@ -800,6 +851,12 @@ pub fn PullPolicy::as_str(Self) -> String
 pub fn PullPolicy::from_name(String) -> Self?
 
 #derive(Eq, @debug.Debug)
+pub(all) struct PushResult {
+  branch : String
+  commit : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum RuntimeProfile {
   Podman
   Docker
@@ -859,6 +916,7 @@ pub(all) struct SessionSpec {
   mut session_token : String
   mut grants : SessionGrants
   mut request_id : String?
+  mut project_id : String?
 }
 pub fn SessionSpec::new(String) -> Self
 pub impl Default for SessionSpec
@@ -906,6 +964,9 @@ pub(all) struct Source {
   sha256 : String
   original_name : String
   created_at : Int64
+  url : String?
+  ref : String?
+  commit : String?
 }
 pub fn Source::to_json(Self) -> @json.Json
 

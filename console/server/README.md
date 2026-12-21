@@ -3,10 +3,12 @@
 The only package in the rewritten console that imports MoonBack. Every other console package
 (`console/core`, `console/session`, `console/launcher`, `console/db`) is HTTP-free, so the
 web framework is isolated to this boundary and could be replaced without touching the control
-plane's rules. The server stays read-only: launches, audit rows and file-facts metadata are
-written by `console/launcher`/`console/core` through `console/db`; it reads the launch/audit
-state back through the launcher (and uses `@db.control_db_path` only to name `<home>/console.db`
-in the stop-404 error).
+plane's rules. The server writes **no files** and no launch/file-fact/human-file rows: those
+are written by `console/launcher`/`console/core` through `console/db`; it reads the launch/
+audit state back through the launcher (and uses `@db.control_db_path` to name
+`<home>/console.db` in the stop-404 error). Its **one DB write** is P1b project CRUD:
+`projects.mbt` inserts/updates/deletes project rows through `console/db` for `/api/projects`
+(audited through `console/core`); every other route only reads.
 
 The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
 `auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
@@ -62,8 +64,9 @@ app registers one app-level middleware that:
    `/api/sessions/{id}`, `/api/sessions/{id}/{events,messages,stop}`, the session-file routes
    (`/api/uploads`, `/api/uploads/{id}`, `/api/uploads/{id}/content`, `sessions/{id}/sources*`,
    `sessions/{id}/human-files`, `sessions/{id}/workspace*`, `sessions/{id}/diff`,
-   `sessions/{id}/artifacts*`), `/api/host`, `/api/retention`, `/api/retention/prune`; everything
-   else is the static catch-all `/{*path}` (GET/HEAD only);
+   `sessions/{id}/artifacts*`, `sessions/{id}/export/patch`, `sessions/{id}/push`),
+   `/api/projects`, `/api/projects/{id}`, `/api/host`, `/api/retention`, `/api/retention/prune`;
+   everything else is the static catch-all `/{*path}` (GET/HEAD only);
 2. authenticates `/api/*` **before** method matching and before 404, using
    `@core.authenticate_request` on the raw path (`/api/health` and every path outside `/api/`
    are public; `/api/health/`, `/api`, `/api%2fnope` follow the oracle's exact rules). A
@@ -86,10 +89,14 @@ table.
 |---|---|---|
 | GET, HEAD | `/api/health` | public `{"ok":true}` |
 | GET | `/api/sessions` | all sessions + launch-only rows, newest first |
-| POST | `/api/sessions` | start via launcher; 201 handle; 501 when no launcher; 400/413/403/409/500 |
+| POST | `/api/sessions` | start via launcher; optional `sources` (uploads or one `{kind:"git",url,ref?}`) or `project_id` (one source mode; repo/project need `allow_shell` + files); 201 handle; 501 when no launcher; 400/413/403/409/500 |
 | GET | `/api/sessions/{id}` | meta + summary + owner/backend/capabilities + subtasks (+ endpoint/diagnostics) |
 | DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
+| GET, POST | `/api/projects` | list `{projects:[…]}` newest first; create `{name, repo_url, ref?, instructions?}` → 201 `{project}`; create audited `project_create` |
+| GET, PUT, DELETE | `/api/projects/{id}` | get `{project}`; full-replace → 200 `{project}`; delete → 204; unknown id 404 `no project with id "<id>"`; update/delete audited `project_update`/`project_delete` (204/404) |
+| GET, HEAD | `/api/sessions/{id}/export/patch` | `workspace.diff` as `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`); 404 `no diff has been written for session "<id>" yet`; unaudited |
+| POST | `/api/sessions/{id}/push` | person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 400 bad body/branch; 409 no Git source/running/missing work copy/no changes/remote failure (redacted); audits `git_push` true/false |
 | POST | `/api/sessions/{id}/messages` | validate one-line text, append to the human inbox, audit |
 | GET | `/api/sessions/{id}/human-files` | list attached human files `{session, files:[{id,name,path,bytes,sha256,created_at}]}` (`path` = `/human/files/<name>`), insertion order, unaudited; no running requirement (files persist) |
 | POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
@@ -98,14 +105,18 @@ table.
 | POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
 
-The session-file routes (uploads, sources, workspace, diff, artifacts, `/api/host`) keep
-auth-before-404/405 and their full status contract is in
-[console/README.md](../README.md#session-files-uploads-sources-artifacts) and
+The session-file routes (uploads, sources, human files, workspace, diff, artifacts,
+`/export/patch`, `/push`, `/api/host`) keep auth-before-404/405 and their full status contract
+is in [console/README.md](../README.md#session-files-uploads-sources-artifacts) and
 [docs/local-first.md](../../docs/local-first.md#files-and-outputs). P1a's artifact list
 snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json`
 (`from: "declared"`); human-file bytes are on the human channel (`0755` dirs/`0644` files so
 a different-uid agent can read them; the mount is read-only; not secret) and their rows in
-`console.db`; the server itself writes neither files nor DB rows.
+`console.db`; the server itself writes neither files nor launch/file-fact rows (its only DB
+write is project rows for `/api/projects` through `console/db`, audited). P1b's
+`/api/projects`, `/export/patch` and `/push` routes are in the table above; a Git source
+appears in `GET /sources` with `url`/`ref?`/`commit` and `…/content` is 400 (`… is a git
+repository, not a downloadable file`).
 
 There are no stubbed routes. `POST /api/echo` exists only in the `build_app` shim.
 
@@ -157,7 +168,11 @@ rejected before the body).
   `install_fake_podman`. P1a coverage in `files_wbtest.mbt` adds the `/human-files` GET/POST
   contract (auth/405/exact path, body validation, files-off 400, scope 404, K8s human-claim
   501, not-running/conflict 409, too-large 413, 201 shape/list order, `human_file` audit rule)
-  and the declared-artifact list path.
+  and the declared-artifact list path. P1b coverage adds `/api/projects` CRUD (validation,
+  `Allow`, 404, audit rows), create from `{kind:"git",...}`/`project_id` (one mode, unknown
+  project, URL/ref validation, grant/capability refusal, clone rollback, `project_id` in the
+  launch record), `GET/HEAD /export/patch`, `/push` (400/409/success/audit), the Git source
+  entry/content-400 and the eleven audit actions.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
 contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
@@ -183,8 +198,12 @@ group.
   `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
   SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
   handler wiring and the audit rows.
-- **P1a scope.** Human files and the `outputs/artifacts.json` manifest are not in the 43-case
-  golden harness (they are covered by package/UI tests and the container smoke). Human-file
-  attach requires a running session and writes no auto message; there is no delete/rename/
-  overwrite route. `record_artifact` is a model-written manifest, not an MCP tool or a server
-  route; Git/Projects/export are P1b.
+- **P1a/P1b scope.** Human files, the `outputs/artifacts.json` manifest, Projects, Git
+  sources, patch export and push are not in the 43-case golden harness (they are covered by
+  package/UI tests and the container smoke; `project_id` is omitted when absent so existing
+  transcripts stay identical). Human-file attach requires a running session and writes no
+  auto message; there is no delete/rename/overwrite route. `record_artifact` is a model-written
+  manifest, not an MCP tool or a server route. Git token resolution/clone/push live in
+  `console/launcher/git.mbt`; the server never handles the token or runs git. `/api/projects`
+  is the server's only DB write; it writes no files. No SSH, PR/`gh`, force push, zip bundle or
+  live project checkout in P1b.

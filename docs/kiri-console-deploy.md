@@ -99,6 +99,12 @@ The console module's MoonBack and `moonbitlang/x` dependencies come from the Moo
 there is no Rust crate tree, no rustup target and no Cargo layer in either console
 Containerfile.
 
+- The console image now carries **`git`** (P1b repository sources: clone/push run in the
+  console, never in the agent); the image grows by the package, and the agent images still
+  carry no git. Clone/push need egress from the console Pod to the Git remote (HTTPS/HTTP;
+  `file://` only for local tests) and a token from a Secret file/env on K8s (or
+  `/config/git.token` beside `provider.key` on the local bootstrap); the token is never in a
+  manifest, DB, source or Pod env of a session.
 - `deploy/container/Containerfile.console` is **runtime-only** (the `just console-image`
   path on Linux): it copies the host-built `build/console/limes-console` and `build/ui` into
   `alpine:3.20` with `kubectl`. The caller needs the MoonBit toolchain and a static C link,
@@ -271,13 +277,21 @@ Six facts make that the case:
   are rows in `console.db` and snapshot bytes are under `files/<session>/artifacts/`; the
   console keeps both on its own `/state` PVC, so a session Pod never mounts or sees them and
   the agent cannot rewrite the console's record (P0.1, ADR 0032);
-- the console's **SQLite WAL database** `console.db` (schema v2: launches, idempotency, audit,
-  file-facts and `human_files` metadata) is also on the console's own `/state` PVC, never on
-  the shared claim: WAL needs a local POSIX filesystem, so it cannot live on the RWX/NFS
-  claim; K8s stays single-node for the DB in Phase 1. The `human_files` rows are in the DB on
+- the console's **SQLite WAL database** `console.db` (schema v3: launches, idempotency, audit,
+  file-facts/`human_files` metadata, `projects` and Git source rows) is also on the console's
+  own `/state` PVC, never on the shared claim: WAL needs a local POSIX filesystem, so it
+  cannot live on the RWX/NFS claim; K8s stays single-node for the DB in Phase 1. The `human_files` rows are in the DB on
   the console PVC while their bytes are on the human claim — back up and restore the pair
   together. Declared-artifact rows/snapshot bytes stay on the console PVC (`files/`), with the
-  manifest read from the workspace copy.
+  manifest read from the workspace copy. Those six facts still hold with P1b: the console image
+  carries `git` (`Containerfile.console-image`); repository/project seeds (including `.git`)
+  live on the shared session-records claim; project instructions are written unconditionally to
+  `<home>/human/<session>/project.md` and reach the Pod only when the human claim is shared
+  (without it the project session still starts and works, but the agent does not see the file —
+  no separate refusal); `projects`/Git source rows are in `console.db` on the console PVC. Clone
+  and push run in the console container and need egress to the Git remote (HTTPS/HTTP;
+  `file://` only for local tests) and a token from a Secret file/env on K8s (or
+  `/config/git.token` beside `provider.key` on the local bootstrap).
 
 All of these are only visible at once if they are the same directory on both sides, which needs
 ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
@@ -340,8 +354,11 @@ its 501 for create).
    mounts `limes-human-channels` at `/state/human` with **no** subPath and writes
    `$LIMES_HOME/human/<session>/inbox.jsonl` and P1a `$LIMES_HOME/human/<session>/files/<relpath>`.
    The launcher mounts the same claim read-only at `/human` in each session Pod with `subPath:
-   <session>`, so the host reads `/human/inbox.jsonl` and `/human/files/<relpath>` (the console
-   writes the files; the Pod never writes the human claim). Human dirs/files are `0755`/`0644`
+   <session>`, so the host reads `/human/inbox.jsonl`, `/human/files/<relpath>` and (P1b)
+   `/human/project.md` (the console writes the files; the Pod never writes the human claim).
+   `project.md` is written even when the human claim is absent, but then it lands on the
+   console state root and the Pod does not see it: project sessions still start and work, with
+   no separate refusal (instructions silently not delivered). Human dirs/files are `0755`/`0644`
    (a pre-existing human-dir mode is preserved), matching `inbox.jsonl`'s `0644`, so a Pod
    running as a different uid can read them; the mount is read-only and the files are not
    secret. The claim must be writable by console uid 1000 and readable by session Pods.
@@ -350,14 +367,17 @@ its 501 for create).
    are in `console.db` on the console PVC. The script probes the console side by creating a
    directory under the node's `/var/lib/limes/human-channels` and asserting the console sees
    and can write `/state/human/<session>/`.
-3. **`console.db` schema v2 and backups.** A v1 database migrates on first open (rows
-   preserved; `human_files` added and `artifacts.from` widened to `declared`); a fresh DB ends
-   at v2; an older console refuses a v2 DB, so keep a pre-upgrade backup if you may need to
+3. **`console.db` schema v3 and backups.** A v1/v2 database migrates on first open (rows
+   preserved: v2 adds `human_files` and `artifacts.from = 'declared'`; v3 adds nullable Git
+   columns on `sources`, `file_sessions.mode='repo'` and the `projects` table); a fresh DB ends
+   at v3; an older console refuses a newer DB, so keep a pre-upgrade backup if you may need to
    run the old binary. Back up `console.db` + the snapshot blobs (console PVC) **and** the
-   human claim (`inbox.jsonl` + `files/`) together: restoring the DB without the human channel
-   leaves dangling `human_files` rows. `console.db` and snapshots are on
-   `limes-console-state`, human-file bytes on `limes-human-channels`, and seeds/work copies on
-   `limes-session-records`; the three claims are deleted separately.
+   human claim (`inbox.jsonl`, `files/` and `project.md`) together: restoring the DB without
+   the human channel leaves dangling `human_files` rows and missing instructions. `console.db`
+   and snapshots are on `limes-console-state`, human-file bytes/`project.md` on
+   `limes-human-channels`, and repo/upload seeds and work copies on `limes-session-records`;
+   the three claims are deleted separately. A pushed branch lives in the Git remote, and
+   `git.token` is a separate secret (neither is in a PVC/DB backup).
 4. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (the provisioner creates it
    `2777` owned by `0:1000`), a hostPath is mounted exactly as it is on the node. Both writers
    run as uid 1000, so the three directories must be created `1000:1000 0777` up front — the
@@ -400,11 +420,12 @@ Multi-node needs a real RWX backend (NFS via `nfs-subdir-external-provisioner`, 
 Longhorn RWX, or a cloud file service). Delete the three PVs/PVCs and this overlay, point the
 claims at that StorageClass instead, and keep the `subPath` mounts (`sessions`, `workspaces`,
 `ephemeral`), the human channel's claim-root/`subPath: <session>` shape and the launcher
-variables — those do not change; file sources need that RWX claim so every session Pod sees
-the console's seed and work copy, and human files need the human claim mounted the same way
-(the human claim's `subPath: <session>` shape is unchanged; `human_files` rows stay in
-`console.db` on the console PVC). Do not put the console's `limes-console-state` (and its
-`console.db`) on that RWX backend: WAL needs a local POSIX filesystem, so multi-node/HA of the
+variables — those do not change; file sources and P1b repository/project seeds need that RWX
+claim so every session Pod sees the console's seed and work copy, and human files/`project.md`
+need the human claim mounted the same way (the human claim's `subPath: <session>` shape is
+unchanged; `human_files` rows, `projects` and Git source rows stay in `console.db` on the
+console PVC). Do not put the console's `limes-console-state` (and its `console.db`) on that
+RWX backend: WAL needs a local POSIX filesystem, so multi-node/HA of the
 control-plane store is Phase 3 of ADR 0032 (Postgres), and K8s stays single-node for the DB.
 Do not put two console replicas on a shared claim either: `console.db` is a single-writer WAL
 database on the console's node-local PVC, which is why `deploy/console.yaml` pins one replica.

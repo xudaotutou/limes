@@ -238,6 +238,23 @@ let deferNextHumanFiles = false;
 let releaseHumanFiles = null;
 let deferNextUploadBegin = false;
 let releaseUploadBegin = null;
+// P1b: projects, patch export and push. `projectsList` is the saved-project store; the status
+// switches simulate refusals; `patchBySession` holds a workspace diff for export (absent → 404);
+// push answers come from `pushStatus`/`pushError` and default to branch `limes/<session>` at
+// `pushCommit`.
+let projectsList = [];
+let projectSeq = 0;
+let projectsStatus = 200;
+let deferNextProjectsGet = false;
+let releaseProjectsGet = null;
+let projectCreateStatus = 201;
+let projectCreateError = { error: "invalid project" };
+let projectDeleteStatus = 204;
+let projectDeleteError = { error: "could not delete the project" };
+const patchBySession = {};
+let pushStatus = 200;
+let pushError = { error: "push failed for branch" };
+let pushCommit = "a".repeat(40);
 let pinSeq = 0;
 const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const fileTexts = {
@@ -614,6 +631,93 @@ globalThis.fetch = async (url, init = {}) => {
   if (uploadDelete && method === "DELETE") {
     uploads.delete(decodeURIComponent(uploadDelete[1]));
     return respond(200, { ok: true });
+  }
+  // --- P1b: projects, patch export and push ---
+  if (pathOnly === "/api/projects" && (method === "GET" || method === "POST")) {
+    if (method === "GET") {
+      const reply = () => {
+        if (projectsStatus !== 200) {
+          return respond(projectsStatus, { error: "projects unavailable" });
+        }
+        return respond(200, { projects: projectsList });
+      };
+      if (deferNextProjectsGet) {
+        deferNextProjectsGet = false;
+        return await new Promise((resolve) => {
+          releaseProjectsGet = () => resolve(reply());
+        });
+      }
+      return reply();
+    }
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    if (projectCreateStatus !== 201) {
+      return respond(projectCreateStatus, projectCreateError);
+    }
+    projectSeq += 1;
+    const project = {
+      id: "prj_" + String(projectSeq).padStart(2, "0"),
+      name: body.name ?? "",
+      repo_url: body.repo_url ?? "",
+      ref: body.ref ?? null,
+      instructions: body.instructions ?? "",
+      created_at: 1797812000 + projectSeq,
+      updated_at: 1797812000 + projectSeq,
+    };
+    projectsList.push(project);
+    return respond(201, { project });
+  }
+  const projectItem = pathOnly.match(/^\/api\/projects\/([^/]+)$/);
+  if (projectItem) {
+    const pid = decodeURIComponent(projectItem[1]);
+    const index = projectsList.findIndex((project) => project.id === pid);
+    if (method === "GET") {
+      if (index < 0) {
+        return respond(404, { error: "no project " + pid });
+      }
+      return respond(200, { project: projectsList[index] });
+    }
+    if (method === "DELETE") {
+      if (projectDeleteStatus !== 204 && projectDeleteStatus !== 200) {
+        return respond(projectDeleteStatus, projectDeleteError);
+      }
+      if (index >= 0) {
+        projectsList.splice(index, 1);
+      }
+      return respond(204, "");
+    }
+  }
+  const patchExport = pathOnly.match(
+    /^\/api\/sessions\/([^/]+)\/export\/patch$/,
+  );
+  if (patchExport && method === "GET") {
+    const id = decodeURIComponent(patchExport[1]);
+    if (!(id in patchBySession)) {
+      return respond(404, {
+        error: 'no diff has been written for session "' + id + '" yet',
+      });
+    }
+    return respond(200, patchBySession[id]);
+  }
+  const pushBranch = pathOnly.match(/^\/api\/sessions\/([^/]+)\/push$/);
+  if (pushBranch && method === "POST") {
+    const id = decodeURIComponent(pushBranch[1]);
+    if (pushStatus !== 200) {
+      return respond(pushStatus, pushError);
+    }
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const branch = body.branch || "limes/" + id;
+    return respond(200, {
+      session: id,
+      branch,
+      commit: pushCommit,
+      pushed: true,
+    });
   }
   // P1a human files: GET lists the session's human channel; POST attaches a completed staging
   // upload by id (conflict on an existing name; success consumes the staging entry).
@@ -1891,6 +1995,21 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   releaseHumanFiles = null;
   deferNextUploadBegin = false;
   releaseUploadBegin = null;
+  projectsList = [];
+  projectSeq = 0;
+  projectsStatus = 200;
+  deferNextProjectsGet = false;
+  releaseProjectsGet = null;
+  projectCreateStatus = 201;
+  projectCreateError = { error: "invalid project" };
+  projectDeleteStatus = 204;
+  projectDeleteError = { error: "could not delete the project" };
+  for (const key of Object.keys(patchBySession)) {
+    delete patchBySession[key];
+  }
+  pushStatus = 200;
+  pushError = { error: "push failed for branch" };
+  pushCommit = "a".repeat(40);
   pinSeq = 0;
   sourcesBySession = defaultSources();
   workspaceBySession = defaultWorkspace();
@@ -3892,6 +4011,616 @@ unauthorized = false;
 await connect2();
 await wait(220);
 assert(q2("#human-staged") === null && q2("#human-zone") === null, "human 401: reconnecting starts with a clean composer");
+
+
+// ---------------------------------------------------------------------------------------
+// P1b: Git repository sources, Projects, patch export and push branch. The fake now serves
+// `/api/projects` (CRUD), `/api/sessions/{id}/export/patch` and `/api/sessions/{id}/push`;
+// `sourcesBySession` carries git source rows for the Sources tab; `detailOverrides` adds
+// `project_id` for the detail tag. `reset2` clears the project store, patch fixtures and push
+// status switches.
+// ---------------------------------------------------------------------------------------
+const projectFixture = (id, name, repo_url, ref, instructions) => ({
+  id,
+  name,
+  repo_url,
+  ref,
+  instructions,
+  created_at: 1797812000,
+  updated_at: 1797812000,
+});
+const selectProject = (id) => {
+  const select = q2("#new-project");
+  select.value = id;
+  select.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+// The Project select is filled from the projects loaded on connect / by the Projects view, so
+// a test that changes `projectsList` after `reset2` refreshes it through the view first.
+const loadProjectsFixture = async () => {
+  click2(q2("#projects-toggle"));
+  await wait(240);
+  click2(q2("#projects-close"));
+  await wait(120);
+};
+const projectPosts = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.url === "/api/projects" && call.method === "POST");
+const projectDeletes = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.method === "DELETE" && /^\/api\/projects\//.test(String(call.url)));
+const patchGets = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.method === "GET" && /\/export\/patch$/.test(String(call.url)));
+const pushPosts = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.method === "POST" && /\/push$/.test(String(call.url)));
+const gitSource = (overrides = {}) => ({
+  id: "src_git",
+  kind: "git",
+  title: "owner/repo",
+  path: "",
+  bytes: 0,
+  sha256: "",
+  original_name: "https://example.com/o/r.git",
+  url: "https://example.com/o/r.git",
+  ref: "main",
+  commit: "b".repeat(40),
+  created_at: 1797811200,
+  ...overrides,
+});
+
+// 1. New form: the repository fields and Project select render beside the file attach control.
+//    A repository URL alone does not tick Run commands: the hint names the repository, Create
+//    is disabled, a click and Ctrl/⌘+Enter post nothing, and the form state is kept. Ticking
+//    enables Create and sends `allow_shell:true` + `sources:[{kind:"git",url}]` (ref omitted
+//    when blank). With a ref, `ref` is included.
+await reset2([probeBase(), benchBase()]);
+click2(q2("#new-session"));
+await wait(220);
+assert(q2("#new-repo-url") !== null && q2("#new-repo-ref") !== null, "repo source: the New form has repository URL and ref inputs");
+assert(q2("#new-repo-url")?.tagName === "INPUT" && q2("#new-repo-ref")?.tagName === "INPUT", "repo source: the repository fields are text inputs");
+assert(q2("#new-project")?.tagName === "SELECT", "repo source: #new-project is a native select", q2("#new-project")?.tagName);
+assert(q2("#new-repo-hint") !== null && (q2("#new-repo-hint")?.textContent ?? "").includes("git token"), "repo source: a hint explains the clone and where credentials come from", q2("#new-repo-hint")?.textContent);
+assert((q2("#new-source-hint")?.textContent ?? "").includes("One source per session"), "repo source: the single-source hint is shown", q2("#new-source-hint")?.textContent);
+assert(q2("#new-files") !== null && q2("#new-allow-shell")?.checked === false, "repo source: the file flow stays and Run commands is still off by default");
+type2(q2("#new-task"), "fix the repo");
+type2(q2("#new-repo-url"), "https://example.com/o/r.git");
+await wait(140);
+assert(q2("#create-session")?.disabled === true, "repo consent: Create is disabled for a repository with an unticked Run commands");
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("A repository is read through shell commands") &&
+    (q2("#new-shell-hint")?.textContent ?? "").includes("tick Run commands to continue") &&
+    (q2("#new-shell-hint")?.textContent ?? "").includes("clear the repository"),
+  "repo consent: the hint explains the repository needs shell and asks for the tick",
+  q2("#new-shell-hint")?.textContent,
+);
+assert((q2("#create-session")?.getAttribute("title") ?? "").includes("clear the repository"), "repo consent: the disabled Create title gives the reason", q2("#create-session")?.getAttribute("title"));
+const repoBlockedMark = calls.length;
+click2(q2("#create-session"));
+await wait(160);
+assert(sessionPosts(repoBlockedMark).length === 0, "repo consent: clicking the disabled Create posts no session");
+q2("#new-task").dispatchEvent(
+  new dom2.window.KeyboardEvent("keydown", {
+    key: "Enter",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  }),
+);
+await wait(160);
+assert(sessionPosts(repoBlockedMark).length === 0, "repo consent: Ctrl+Enter with an unticked Run commands posts no session");
+assert(
+  (q2("#notice")?.textContent ?? "").includes("A repository is read through shell commands") &&
+    (q2("#notice")?.textContent ?? "").includes("tick Run commands to continue"),
+  "repo consent: a blocked submit explains the missing tick for the repository",
+  q2("#notice")?.textContent,
+);
+assert(q2("#new-task") !== null && q2("#new-task")?.value === "fix the repo" && q2("#new-repo-url")?.value === "https://example.com/o/r.git", "repo consent: the blocked submit keeps the form state");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(90);
+assert(q2("#create-session")?.disabled === false, "repo consent: ticking Run commands enables Create for the repository");
+assert((q2("#new-shell-hint")?.textContent ?? "").includes("Run commands is on"), "repo consent: the ticked hint says shell is on for the repository", q2("#new-shell-hint")?.textContent);
+const repoCreateMark = calls.length;
+click2(q2("#create-session"));
+await wait(350);
+const repoPosts = sessionPosts(repoCreateMark);
+assert(repoPosts.length === 1, "repo create: a session POST is sent after the tick");
+const repoBody = JSON.parse(repoPosts[0]?.init?.body ?? "{}");
+assert(repoBody.task === "fix the repo" && repoBody.allow_shell === true, "repo create: body carries the task and allow_shell:true", JSON.stringify(repoBody));
+assert(
+  Array.isArray(repoBody.sources) &&
+    repoBody.sources.length === 1 &&
+    repoBody.sources[0]?.kind === "git" &&
+    repoBody.sources[0]?.url === "https://example.com/o/r.git",
+  "repo create: sources holds one git entry with the typed URL",
+  JSON.stringify(repoBody.sources ?? null),
+);
+assert(!("ref" in (repoBody.sources?.[0] ?? {})) && !("project_id" in repoBody), "repo create: a blank ref and project_id are omitted", JSON.stringify(repoBody));
+assert(q2("#new-task") === null && q2("#new-repo-url") === null, "repo create: a 201 closes and clears the form");
+assert(q2("#notice")?.textContent === "started fresh", "repo create: the start confirmation is shown", q2("#notice")?.textContent);
+
+// With a ref: the git source carries `ref`; verify the body (a separate form/open).
+await reset2([probeBase(), benchBase()]);
+click2(q2("#new-session"));
+await wait(200);
+type2(q2("#new-task"), "tagged repo");
+type2(q2("#new-repo-url"), "file:///tmp/repo.git");
+type2(q2("#new-repo-ref"), "v1.2.3");
+await wait(120);
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(90);
+const refCreateMark = calls.length;
+click2(q2("#create-session"));
+await wait(350);
+const refBody = JSON.parse(sessionPosts(refCreateMark)[0]?.init?.body ?? "{}");
+assert(
+  refBody.sources?.[0]?.kind === "git" &&
+    refBody.sources[0].url === "file:///tmp/repo.git" &&
+    refBody.sources[0].ref === "v1.2.3",
+  "repo create: a typed ref is sent on the git source",
+  JSON.stringify(refBody.sources ?? null),
+);
+
+// 2. Source modes are mutually exclusive and clearing a source returns Run commands to off:
+//    attaching files clears a repository/project; typing a repository clears files and project;
+//    selecting a project clears the repository and files; clearing the project/URL resets the
+//    tick when no other source remains.
+await reset2([probeBase(), benchBase()]);
+projectsList = [
+  projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Do alpha"),
+];
+await loadProjectsFixture();
+click2(q2("#new-session"));
+await wait(220);
+assert(q2("#new-project")?.value === "", "mode: the project select starts on No project");
+pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
+await wait(100);
+assert(chipNames().join(",") === "notes.md", "mode: a file can be staged");
+type2(q2("#new-repo-url"), "https://example.com/o/r.git");
+await wait(140);
+assert(q2("#new-files-list") === null, "mode: typing a repository clears the attached files", String(q2("#new-files-list")));
+assert(q2("#new-project")?.value === "", "mode: typing a repository leaves the project select on No project");
+assert(q2("#new-allow-shell")?.checked === false && q2("#create-session")?.disabled === true, "mode: switching from files to a repository still needs the tick");
+type2(q2("#new-repo-url"), "");
+await wait(140);
+assert(q2("#create-session")?.disabled === false && q2("#new-allow-shell")?.checked === false, "mode: clearing the repository with no other source returns to off and enables Create");
+selectProject("prj_1");
+await wait(140);
+assert(q2("#new-project")?.value === "prj_1", "mode: a project can be selected");
+assert(q2("#new-repo-url")?.value === "", "mode: selecting a project clears the repository URL");
+assert(q2("#create-session")?.disabled === true && q2("#new-allow-shell")?.checked === false, "mode: selecting a project does not tick Run commands");
+assert((q2("#new-shell-hint")?.textContent ?? "").includes("A project clones its repository") && (q2("#new-shell-hint")?.textContent ?? "").includes("tick Run commands to continue"), "mode: the project hint asks for the tick", q2("#new-shell-hint")?.textContent);
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(90);
+assert(q2("#new-allow-shell")?.checked === true, "mode: the person can tick Run commands for a project");
+selectProject("");
+await wait(140);
+assert(q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false, "mode: clearing the project with no other source resets Run commands to off");
+assert(q2("#create-session")?.disabled === false, "mode: after clearing the project Create is enabled again");
+selectProject("prj_1");
+await wait(120);
+type2(q2("#new-repo-url"), "https://example.com/o/r.git");
+await wait(140);
+assert(q2("#new-project")?.value === "", "mode: typing a repository clears a selected project");
+assert(q2("#new-repo-url")?.value === "https://example.com/o/r.git", "mode: the typed repository stays after clearing the project");
+pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
+await wait(140);
+assert(q2("#new-repo-url")?.value === "", "mode: attaching files clears the repository URL");
+assert(q2("#new-project")?.value === "", "mode: attaching files keeps the project select empty");
+assert(chipNames().join(",") === "notes.md" && q2("#new-files-list") !== null, "mode: the attached file is staged after clearing the repository");
+
+// 3. Project session: the select lists the saved projects; choosing one shows the project hint,
+//    keeps Run commands unticked and sends `{project_id}` with no `sources`.
+await reset2([probeBase(), benchBase()]);
+projectsList = [
+  projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs"),
+  projectFixture("prj_2", "Beta", "file:///tmp/b.git", null, ""),
+];
+await loadProjectsFixture();
+click2(q2("#new-session"));
+await wait(240);
+const projectOptions = [...(q2("#new-project")?.options ?? [])].map((option) => ({
+  value: option.value,
+  text: option.textContent,
+}));
+assert(projectOptions.length === 3, "project source: the select lists No project plus the two saved projects", JSON.stringify(projectOptions));
+assert(projectOptions[0]?.value === "", "project source: the first option is the plain-session default");
+assert(
+  projectOptions[1]?.value === "prj_1" &&
+    projectOptions[1]?.text.includes("Alpha") &&
+    projectOptions[1]?.text.includes("https://example.com/o/a.git"),
+  "project source: an option shows the project name and repository",
+  JSON.stringify(projectOptions[1] ?? null),
+);
+selectProject("prj_1");
+await wait(140);
+assert((q2("#new-project-hint")?.textContent ?? "").includes("Alpha") && (q2("#new-project-hint")?.textContent ?? "").includes("/human/project.md"), "project source: the hint names the project and project.md", q2("#new-project-hint")?.textContent);
+assert(q2("#new-repo-url")?.value === "" && q2("#create-session")?.disabled === true, "project source: no repository URL and Create waits for the tick");
+type2(q2("#new-task"), "run the project");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(90);
+const projectCreateMark = calls.length;
+click2(q2("#create-session"));
+await wait(350);
+const projectBody = JSON.parse(sessionPosts(projectCreateMark)[0]?.init?.body ?? "{}");
+assert(projectBody.project_id === "prj_1" && projectBody.allow_shell === true, "project create: body carries project_id and allow_shell:true", JSON.stringify(projectBody));
+assert(!("sources" in projectBody), "project create: no sources key for a project session", JSON.stringify(projectBody));
+assert(q2("#new-task") === null, "project create: a 201 closes the form");
+
+// 4. Projects view: list cards (name, repo_url, ref, instructions excerpt, timestamps),
+//    "Use for new session" selects the project and opens New, and selecting a session closes it.
+await reset2([probeBase(), benchBase()]);
+projectsList = [
+  projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs carefully"),
+  projectFixture("prj_2", "Beta", "file:///tmp/b.git", null, ""),
+];
+assert(q2("#projects-toggle") !== null && q2("#projects-toggle")?.textContent === "Projects", "projects: the sidebar has a Projects toggle", q2("#projects-toggle")?.textContent);
+click2(q2("#projects-toggle"));
+await wait(280);
+assert(q2("#projects-view") !== null, "projects: the toggle opens #projects-view");
+assert(q2("#projects-toggle")?.getAttribute("aria-pressed") === "true", "projects: the toggle is pressed while open");
+assert(qa2("#projects .project-card").length === 2, "projects: the list renders both saved projects", String(qa2("#projects .project-card").length));
+assert(q2("#project-0")?.getAttribute("data-id") === "prj_1" && q2("#project-0")?.getAttribute("data-name") === "Alpha", "projects: a card carries its id and name");
+const alphaCard = q2("#project-0")?.textContent ?? "";
+assert(
+  alphaCard.includes("Alpha") &&
+    alphaCard.includes("https://example.com/o/a.git") &&
+    alphaCard.includes("ref main") &&
+    alphaCard.includes("Read the docs carefully") &&
+    alphaCard.includes("created 2026-12-21") &&
+    alphaCard.includes("updated 2026-12-21"),
+  "projects: a card shows name, repo URL, ref, instructions excerpt and timestamps",
+  alphaCard,
+);
+const betaCard = q2("#project-1")?.textContent ?? "";
+assert(betaCard.includes("Beta") && betaCard.includes("default branch") && betaCard.includes("No instructions"), "projects: a project without ref/instructions shows the defaults", betaCard);
+assert(q2("#project-use-0") !== null && q2("#project-delete-0") !== null, "projects: each card has Use and Delete actions");
+click2(q2("#project-use-0"));
+await wait(260);
+assert(q2("#projects-view") === null && q2("#new-task") !== null, "projects use: Use for new session opens the New form");
+assert(q2("#new-project")?.value === "prj_1", "projects use: the project is selected in the New form", q2("#new-project")?.value);
+assert(q2("#new-repo-url")?.value === "", "projects use: the repository URL is left empty for a project session");
+assert(q2("#create-session")?.disabled === true && q2("#new-allow-shell")?.checked === false, "projects use: Use does not tick Run commands");
+assert((q2("#new-project-hint")?.textContent ?? "").includes("Alpha"), "projects use: the project hint is shown", q2("#new-project-hint")?.textContent);
+click2(q2("#projects-toggle"));
+await wait(240);
+assert(q2("#projects-view") !== null, "projects: reopening while the New form is open still shows the view");
+click2(row2("probe"));
+await wait(160);
+assert(q2("#projects-view") === null, "projects: selecting a session closes the Projects view");
+
+// 5. Projects create/delete: Save posts `{name, repo_url, ref?, instructions}`; the list reloads;
+//    the form clears on success and is kept on error; Delete removes the record and reloads;
+//    deleting the project selected in the New form clears that selection and resets Run commands.
+await reset2([probeBase(), benchBase()]);
+projectsList = [];
+click2(q2("#projects-toggle"));
+await wait(240);
+assert(q2("#projects-empty") !== null && (q2("#projects-empty")?.textContent ?? "").includes("No projects yet"), "projects empty: the empty state is shown", q2("#projects-empty")?.textContent);
+assert(q2("#projects-error") === null && q2("#projects-loading") === null, "projects empty: no error/loading line");
+type2(q2("#project-name"), "Gamma");
+type2(q2("#project-url"), "https://example.com/o/g.git");
+type2(q2("#project-ref"), "dev");
+type2(q2("#project-instructions"), "Do gamma");
+const projectSaveMark = calls.length;
+click2(q2("#project-save"));
+await wait(320);
+const saveCall = projectPosts(projectSaveMark)[0];
+assert(saveCall !== undefined, "projects create: Save sends POST /api/projects");
+assert(saveCall?.init?.headers?.Authorization === "Bearer devtoken", "projects create: the request carries the bearer token");
+const saveBody = JSON.parse(saveCall?.init?.body ?? "{}");
+assert(
+  saveBody.name === "Gamma" &&
+    saveBody.repo_url === "https://example.com/o/g.git" &&
+    saveBody.ref === "dev" &&
+    saveBody.instructions === "Do gamma",
+  "projects create: the body carries name, repo_url, ref and instructions",
+  JSON.stringify(saveBody),
+);
+assert(qa2("#projects .project-card").length === 1 && (q2("#project-0")?.textContent ?? "").includes("Gamma"), "projects create: the list reloads with the new project");
+assert(q2("#notice")?.textContent === 'project "Gamma" created' && q2("#notice")?.classList.contains("ok") === true, "projects create: an ok notice announces the new project", q2("#notice")?.textContent);
+assert(
+  q2("#project-name")?.value === "" &&
+    q2("#project-url")?.value === "" &&
+    q2("#project-ref")?.value === "" &&
+    q2("#project-instructions")?.value === "",
+  "projects create: the form clears after success",
+);
+// Blank ref/instructions: ref is omitted and instructions defaults to "".
+type2(q2("#project-name"), "Delta");
+type2(q2("#project-url"), "file:///tmp/d.git");
+click2(q2("#project-save"));
+await wait(320);
+const secondBody = JSON.parse(projectPosts(projectSaveMark).slice(-1)[0]?.init?.body ?? "{}");
+assert(!("ref" in secondBody) && secondBody.instructions === "", "projects create: a blank ref is omitted and instructions default to empty", JSON.stringify(secondBody));
+assert(qa2("#projects .project-card").length === 2, "projects create: the second project is listed");
+// Error: keep the typed values and show the console's sentence; the list is unchanged.
+projectCreateStatus = 400;
+projectCreateError = { error: "repository URL must use https://, http:// or file://" };
+type2(q2("#project-name"), "Bad");
+type2(q2("#project-url"), "ssh://host/r.git");
+const projectErrMark = calls.length;
+click2(q2("#project-save"));
+await wait(280);
+assert(projectPosts(projectErrMark).length === 1, "projects create error: the create was attempted once");
+assert(
+  (q2("#notice")?.textContent ?? "").includes("HTTP 400") &&
+    (q2("#notice")?.textContent ?? "").includes("repository URL must use https://, http:// or file://"),
+  "projects create error: the console's sentence is shown with the status",
+  q2("#notice")?.textContent,
+);
+assert(qa2("#projects .project-card").length === 2, "projects create error: no card is added on a failed create");
+assert(q2("#project-name")?.value === "Bad" && q2("#project-url")?.value === "ssh://host/r.git", "projects create error: the form keeps the typed values");
+projectCreateStatus = 201;
+projectCreateError = { error: "invalid project" };
+// Delete the first project (Gamma): DELETE then reload.
+const firstProjectId = q2("#project-0")?.getAttribute("data-id") ?? "";
+const projectDeleteMark = calls.length;
+click2(q2("#project-delete-0"));
+await wait(320);
+const projectDeleteCalls = projectDeletes(projectDeleteMark);
+assert(
+  projectDeleteCalls.length === 1 && projectDeleteCalls[0]?.url === "/api/projects/" + firstProjectId,
+  "projects delete: DELETE /api/projects/{id} uses the card's project id",
+  JSON.stringify(projectDeleteCalls.map((call) => call.url)),
+);
+assert(projectDeleteCalls[0]?.init?.headers?.Authorization === "Bearer devtoken", "projects delete: the request carries the bearer token");
+assert(qa2("#projects .project-card").length === 1 && (q2("#project-0")?.textContent ?? "").includes("Delta"), "projects delete: the list reloads without the deleted project");
+assert(q2("#notice")?.textContent === 'project "Gamma" deleted' && q2("#notice")?.classList.contains("ok") === true, "projects delete: an ok notice announces the deletion", q2("#notice")?.textContent);
+// Deleting the project selected in the New form clears that selection and its Run commands tick.
+const remainingId = q2("#project-0")?.getAttribute("data-id") ?? "";
+click2(q2("#new-session"));
+await wait(220);
+selectProject(remainingId);
+await wait(120);
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(90);
+assert(q2("#new-project")?.value === remainingId && q2("#new-allow-shell")?.checked === true, "projects delete selected: the project is selected and ticked before deleting");
+// The Projects view stayed open while the New form opened in the sidebar; delete from it.
+const selectedDeleteMark = calls.length;
+click2(q2("#project-delete-0"));
+await wait(320);
+assert(projectDeletes(selectedDeleteMark).length === 1, "projects delete selected: the selected project is deleted");
+assert(q2("#projects-empty") !== null, "projects delete selected: the list is empty after deleting the last project", q2("#projects-empty")?.textContent);
+click2(q2("#projects-close"));
+await wait(140);
+assert(q2("#new-project")?.value === "", "projects delete selected: the New form's project selection is cleared", q2("#new-project")?.value);
+assert(q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false, "projects delete selected: Run commands resets to off when the only source is cleared");
+assert(q2("#create-session")?.disabled === false, "projects delete selected: Create is enabled again with no source");
+
+// 5c. Projects loading state: a pending GET shows the loading line while the header and create
+//     form stay usable; the list replaces it when the answer arrives.
+await reset2([probeBase(), benchBase()]);
+projectsList = [projectFixture("prj_l", "Loading", "file:///tmp/l.git", null, "")];
+deferNextProjectsGet = true;
+click2(q2("#projects-toggle"));
+await wait(160);
+assert(typeof releaseProjectsGet === "function", "projects loading: the GET is pending for the test");
+assert(q2("#projects-loading") !== null && q2("#projects") === null && q2("#projects-empty") === null, "projects loading: a pending GET shows the loading line");
+assert(q2("#projects-close") !== null && q2("#project-form") !== null, "projects loading: the header and create form stay usable");
+releaseProjectsGet();
+await wait(260);
+assert(q2("#projects-loading") === null && qa2("#projects .project-card").length === 1, "projects loading: the list replaces the loading line");
+assert((q2("#project-0")?.textContent ?? "").includes("Loading"), "projects loading: the loaded card is shown");
+
+// 6. Projects error/refresh and 401 handling.
+await reset2([probeBase(), benchBase()]);
+projectsStatus = 500;
+click2(q2("#projects-toggle"));
+await wait(240);
+assert(
+  (q2("#projects-error")?.textContent ?? "").includes("HTTP 500") &&
+    (q2("#projects-error")?.textContent ?? "").includes("projects unavailable"),
+  "projects error: the error line names the status and the console's sentence",
+  q2("#projects-error")?.textContent,
+);
+assert(q2("#projects-loading") === null && q2("#projects") === null, "projects error: no loading line or stale list is shown");
+projectsStatus = 200;
+projectsList = [projectFixture("prj_9", "Zeta", "file:///tmp/z.git", null, "")];
+click2(q2("#projects-refresh"));
+await wait(280);
+assert(q2("#projects-error") === null && qa2("#projects .project-card").length === 1, "projects refresh: Refresh clears the error and loads the list");
+assert((q2("#project-0")?.textContent ?? "").includes("Zeta"), "projects refresh: the refreshed card is shown");
+unauthorized = true;
+click2(q2("#projects-refresh"));
+await wait(220);
+assert(q2("#token-input") !== null, "projects 401: a 401 on a Projects request returns to the token form");
+assert(dom2.window.sessionStorage.getItem("limesToken") === null, "projects 401: the stale token was removed");
+unauthorized = false;
+await connect2();
+await wait(220);
+assert(q2("#projects-view") === null && q2("#token-input") === null, "projects 401: reconnecting starts clean with the Projects view closed");
+
+// 7. Git sources in the Files view: the Sources tab shows the repository title, URL, ref and
+//    resolved commit, with no download button (the clone is in the seed, not downloadable).
+await reset2([probeBase(), benchBase()]);
+sourcesBySession.probe = [gitSource()];
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(280);
+assert(activeTab().join(",") === "files-tab-sources", "git source: a non-empty source list opens on Sources");
+const gitRow = q2('#sources [data-source="src_git"]');
+assert(gitRow !== null && gitRow?.getAttribute("data-kind") === "git", "git source: the row carries data-kind=git");
+assert(gitRow?.getAttribute("data-url") === "https://example.com/o/r.git", "git source: the row exposes the repository URL");
+assert(gitRow?.getAttribute("data-ref") === "main", "git source: the row exposes the requested ref");
+assert(gitRow?.getAttribute("data-commit") === "b".repeat(40), "git source: the row exposes the resolved commit");
+const gitText = gitRow?.textContent ?? "";
+assert(
+  gitText.includes("owner/repo") &&
+    gitText.includes("https://example.com/o/r.git") &&
+    gitText.includes("ref main") &&
+    gitText.includes("commit " + "b".repeat(40)),
+  "git source: the card shows title, URL, ref and commit",
+  gitText,
+);
+assert(q2("#source-download-src_git") === null && gitRow?.querySelector("button") === null, "git source: there is no download button for a repository");
+
+// 8. Patch export: `GET /api/sessions/{id}/export/patch` with the bearer header becomes a blob
+//    download named `limes-<session>.patch`; a 404 is a notice and no download.
+await reset2([probeBase(), benchBase()]);
+patchBySession.probe = "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hello\n+hello world\n";
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(280);
+assert(q2("#export-patch") !== null && q2("#push-branch") !== null && q2("#push-branch-input") !== null, "repo actions: patch and push controls are in the Files view");
+downloads.length = 0;
+objectUrls.length = 0;
+const patchMark = calls.length;
+click2(q2("#export-patch"));
+await wait(280);
+const patchCall = patchGets(patchMark)[0];
+assert(patchCall !== undefined, "export patch: Download patch GETs /export/patch");
+assert(patchCall?.init?.headers?.Authorization === "Bearer devtoken", "export patch: the request carries the bearer token");
+assert(!String(patchCall?.url).includes("devtoken"), "export patch: the token is never in the URL");
+assert(downloads.length === 1 && downloads[0]?.download === "limes-probe.patch", "export patch: the blob downloads as limes-<session>.patch", JSON.stringify(downloads[0] ?? null));
+assert(String(downloads[0]?.href ?? "").startsWith("blob:") && objectUrls.includes(downloads[0]?.href), "export patch: the anchor points at a blob object URL");
+assert(q2("#notice")?.textContent === "", "export patch: success needs no notice", q2("#notice")?.textContent);
+delete patchBySession.probe;
+downloads.length = 0;
+const patch404Mark = calls.length;
+click2(q2("#export-patch"));
+await wait(260);
+assert(patchGets(patch404Mark).length === 1, "export patch 404: the request is sent");
+assert(downloads.length === 0, "export patch 404: no download is started");
+assert(
+  (q2("#notice")?.textContent ?? "").includes("no patch to export yet") &&
+    (q2("#notice")?.textContent ?? "").includes("no diff has been written for this session"),
+  "export patch 404: a notice explains there is no diff yet",
+  q2("#notice")?.textContent,
+);
+
+// 9. Push branch: default branch sends `{}` and gets `limes/<session>` back; a typed branch is
+//    sent; success shows the branch + commit and clears the input; a failure keeps the input
+//    and shows the API error. Push is disabled while running and for non-repo sessions.
+await reset2([probeBase(), benchBase()], { probe: { running: false, status: "done", summary: "done" } });
+sourcesBySession.probe = [gitSource()];
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(280);
+assert(q2("#push-branch")?.disabled === false && q2("#push-branch-input")?.disabled === false, "push: enabled for a finished repo session");
+assert(q2("#push-branch-input")?.getAttribute("placeholder") === "limes/<session>", "push: the branch input's placeholder is limes/<session>", q2("#push-branch-input")?.getAttribute("placeholder"));
+const pushDefaultMark = calls.length;
+click2(q2("#push-branch"));
+await wait(320);
+const pushDefault = pushPosts(pushDefaultMark)[0];
+assert(pushDefault?.url === "/api/sessions/probe/push" && pushDefault?.method === "POST", "push default: POST /api/sessions/{id}/push");
+assert(pushDefault?.init?.headers?.Authorization === "Bearer devtoken" && pushDefault?.init?.headers?.["Content-Type"] === "application/json", "push default: the request carries the bearer token and JSON content type");
+assert(pushDefault?.init?.body === "{}", "push default: a blank input sends an empty JSON object", pushDefault?.init?.body);
+assert(
+  q2("#notice")?.textContent === "pushed limes/probe at " + "a".repeat(40) &&
+    q2("#notice")?.classList.contains("ok") === true,
+  "push default: the ok notice names the pushed branch and commit",
+  q2("#notice")?.textContent,
+);
+assert(q2("#push-branch-input")?.value === "", "push default: the branch input clears on success", q2("#push-branch-input")?.value);
+type2(q2("#push-branch-input"), "feature/x");
+await wait(60);
+const pushCustomMark = calls.length;
+click2(q2("#push-branch"));
+await wait(320);
+const pushCustom = pushPosts(pushCustomMark)[0];
+assert(pushCustom?.init?.body === "{\"branch\":\"feature/x\"}", "push custom: the typed branch is sent", pushCustom?.init?.body);
+assert(q2("#notice")?.textContent === "pushed feature/x at " + "a".repeat(40), "push custom: the notice names the custom branch and commit", q2("#notice")?.textContent);
+assert(q2("#push-branch-input")?.value === "", "push custom: the input clears on success");
+pushStatus = 409;
+pushError = { error: 'push failed for branch "feature/y": remote rejected the update' };
+type2(q2("#push-branch-input"), "feature/y");
+await wait(60);
+const pushErrMark = calls.length;
+click2(q2("#push-branch"));
+await wait(320);
+assert(pushPosts(pushErrMark).length === 1, "push error: the push was attempted once");
+assert(
+  (q2("#notice")?.textContent ?? "").includes("HTTP 409") &&
+    (q2("#notice")?.textContent ?? "").includes("remote rejected the update"),
+  "push error: the notice shows the status and the API error",
+  q2("#notice")?.textContent,
+);
+assert(q2("#push-branch-input")?.value === "feature/y", "push error: the typed branch is kept for a retry", q2("#push-branch-input")?.value);
+assert(q2("#push-branch")?.disabled === false, "push error: the button is usable again after the failure");
+pushStatus = 200;
+pushError = { error: "push failed for branch" };
+
+// Running repo session: push disabled with the stop-first explanation, no request on click.
+await reset2([probeBase(), benchBase()]);
+sourcesBySession.probe = [gitSource()];
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(280);
+assert(q2("#push-branch")?.disabled === true && q2("#push-branch-input")?.disabled === true, "push running: disabled while the session is running");
+assert((q2("#push-branch")?.getAttribute("title") ?? "").includes("still running") && (q2("#push-branch")?.getAttribute("title") ?? "").includes("stop it before pushing"), "push running: the title explains to stop the session first", q2("#push-branch")?.getAttribute("title"));
+const runningPushMark = calls.length;
+click2(q2("#push-branch"));
+await wait(160);
+assert(pushPosts(runningPushMark).length === 0, "push running: a click sends no push request");
+
+// Non-repo finished session: push disabled with the no-repository explanation.
+await reset2([probeBase(), benchBase()], { probe: { running: false, status: "done" } });
+sourcesBySession.probe = [];
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(300);
+assert(q2("#push-branch")?.disabled === true, "push non-repo: disabled when the session has no git source");
+assert((q2("#push-branch")?.getAttribute("title") ?? "").includes("no git repository source"), "push non-repo: the title explains there is no repository", q2("#push-branch")?.getAttribute("title"));
+const nonRepoPushMark = calls.length;
+click2(q2("#push-branch"));
+await wait(160);
+assert(pushPosts(nonRepoPushMark).length === 0, "push non-repo: a click sends no push request");
+
+// 10. Session detail project tag: matches a loaded project by id, falls back to the id when the
+//     project is not loaded, opens the Projects view on click, and is absent without project_id.
+await reset2([probeBase(), benchBase()], {
+  probe: { running: false, status: "done", project_id: "prj_1" },
+  bench: { running: false, status: "done", project_id: "prj_gone" },
+});
+projectsList = [projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "")];
+click2(q2("#projects-toggle"));
+await wait(260);
+click2(q2("#projects-close"));
+await wait(120);
+click2(row2("probe"));
+await wait(200);
+assert(q2("#project-tag") !== null, "project tag: shown when the session carries project_id");
+assert((q2("#project-tag")?.textContent ?? "") === "project: Alpha", "project tag: matches the loaded project name", q2("#project-tag")?.textContent);
+assert(q2("#project-tag")?.getAttribute("data-project-id") === "prj_1", "project tag: carries the project id");
+click2(q2("#project-tag"));
+await wait(260);
+assert(q2("#projects-view") !== null && q2("#project-0") !== null, "project tag: clicking the tag opens the Projects view");
+assert((q2("#project-0")?.textContent ?? "").includes("Alpha"), "project tag: the Projects view lists the project");
+click2(q2("#projects-close"));
+await wait(120);
+click2(row2("bench"));
+await wait(200);
+assert((q2("#project-tag")?.textContent ?? "") === "project: prj_gone", "project tag: falls back to the project id when it is not loaded", q2("#project-tag")?.textContent);
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(160);
+assert(q2("#project-tag") === null, "project tag: hidden for a session without project_id");
+
+// 11. Files off: the repository/project source controls are hidden with the attach control and
+//     the explanation is shown; the Projects view still lists records but "Use for new session"
+//     is disabled because a project session needs the files capability.
+await reset2([probeBase(), benchBase()], {}, { hostFiles: false });
+projectsList = [projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "")];
+click2(q2("#new-session"));
+await wait(180);
+assert(
+  q2("#new-files") === null &&
+    q2("#new-repo-url") === null &&
+    q2("#new-repo-ref") === null &&
+    q2("#new-project") === null,
+  "files off: the attach, repository and project controls are hidden",
+);
+assert(q2("#new-files-unavailable") !== null, "files off: the New form shows the capability explanation");
+click2(q2("#cancel-new"));
+await wait(100);
+click2(q2("#projects-toggle"));
+await wait(280);
+assert(q2("#projects-view") !== null && qa2("#projects .project-card").length === 1, "files off: the Projects view still lists saved records");
+assert(q2("#project-use-0")?.disabled === true, "files off: Use for new session is disabled");
+assert(q2("#project-use-0")?.getAttribute("title") === UNAVAILABLE_FILES, "files off: the Use button's title explains the missing file capability", q2("#project-use-0")?.getAttribute("title"));
+assert(q2("#project-delete-0")?.disabled === false, "files off: project records can still be deleted");
 
 
 out("");

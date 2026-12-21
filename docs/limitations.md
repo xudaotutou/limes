@@ -390,12 +390,14 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   as the host uid:gid, adding the socket group on Docker/Kiri; Podman `keep-id` and non-1000
   host users are unit-tested, not live-verified. The legacy host-CLI launcher
   (`local`/`kiri`/`docker`/`podman`) stays for compatibility and tests only.
-- **Session file I/O is P0/P0.1/P1a — uploads, sources, human files, `outputs/`, declared
-  artifacts, pins, host-owned facts — with these limits.**
-  Since 2026-12-21 ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)) a
-  console session can be created with uploaded sources, receive human files while running,
-  work in the ephemeral copy, and keep deliverables as artifacts (including model-declared
-  ones from `outputs/artifacts.json`). What is deliberately absent or unproven:
+- **Session file I/O is P0/P0.1/P1a/P1b — uploads, Git repositories, Projects, human files,
+  `outputs/`, declared artifacts, pins, patch export/push, host-owned facts — with these
+  limits.** Since 2026-12-21
+  ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)) a console session can
+  be created with uploaded sources, a Git repository or a Project, receive human files while
+  running, work in the ephemeral copy, keep deliverables as artifacts (including
+  model-declared ones from `outputs/artifacts.json`), export a patch and — as a person — push
+  a branch. What is deliberately absent or unproven:
   - **File sessions require `allow_shell: true` — an explicit person consent.** The five
     imports have no file API; the agent reads and writes only through `work.execute`
     (`bash -lc`). Attaching files never ticks the UI's **Run commands** toggle: the person
@@ -407,11 +409,55 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     path would be an operator-installed **workspace-files MCP capability** with enforced
     `fsRead`/`fsWrite`, not a sixth import and not a harness-specific loophole; the shell
     requirement stands until that exists. P1a's `outputs/artifacts.json` manifest is a
-    model-written file, not a capability, and a tool-first session cannot read sources or
-    `/human/files/…` through the five imports.
+    model-written file, not a capability, and a tool-first session cannot read sources,
+    `/human/files/…` or `/human/project.md` through the five imports. Repository/project
+    sessions are shell sessions too (`allow_shell: true`); `git` is a console control-plane
+    dependency, not an agent/Wasm tool.
   - **Sources are fixed at creation.** There is no mid-session add/remove. The seed is
     materialized before launch; a materialization failure starts nothing, and a launch failure
     rolls the seed back and keeps staging for retry until TTL.
+  - **Repository sources and Projects are P1b, deliberately narrow.** One source mode per
+    session: uploads, exactly one Git repository, or one Project; mixed upload+repo and
+    project+sources are refused (400). The console image carries `git` as a control-plane
+    dependency (not a model tool); clone/push run in the launcher with a 120 s timeout, and
+    the whole seed (including `.git`) must fit `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB).
+    URLs accept only `https://`, `http://` and `file://` (local/offline/tests); **SSH
+    (`ssh://`, `git@host:path`) is not supported** (no keys in the image), nor are other
+    schemes, credentials in the URL (`user@host`), a leading `-`, or a multi-repository
+    session. A ref is a branch/tag (shallow `--depth 1`) or a 7–40 hex commit (full clone +
+    detached checkout), ≤200 bytes; ref validation rejects traversal, `//`, leading `-` and
+    `.lock`. The seed is the repo root under `workspaces/<session>/`; `.git` is copied to the
+    work copy and excluded from `workspace.diff`. A project is a persistent
+    `{name, repo_url, ref?, instructions}` template (`prj_<24 hex>`; name 1–100 bytes, no
+    control; instructions ≤16,384 bytes; `repo_url`/`ref` as above), managed through
+    `/api/projects` (and the Projects view, which lists/creates/deletes/uses; no edit form).
+    A project session clones its own seed and writes non-empty instructions to
+    `<home>/human/<session>/project.md` (`0644`/`0755`, read-only at `/human/project.md` when
+    the human claim is shared; without it the session still starts but the Pod cannot see the
+    file — no separate refusal); instructions are **operator-authored environment input, not
+    prompt injection**, are not stored in the DB and are not rewritten by the host. There is **no
+    live/shared project checkout**; `project_id` lives in the launch record, not a DB foreign
+    key, and **deleting a project** removes only the project row — existing sessions keep
+    their repo, seed, `project_id` and `project.md`, and remote branches are untouched.
+    Token resolution and redaction are described under the credential boundary below; the
+    token is never in argv/logs/DB/sources/launch records/gateway/agent env, and errors are
+    redacted. `file://` is only for local/offline tests and smoke fixtures.
+  - **Export is the patch; push is a person action; PR/force/SSH/bundle are not built.**
+    `GET/HEAD /api/sessions/{id}/export/patch` returns `workspace.diff` as
+    `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; 404 when no diff,
+    413 over the 16 MiB diff read bound; unaudited). It is the workspace diff, not a
+    `git format-patch`; a **zip artifact bundle**
+    is future (artifacts download individually). `POST /api/sessions/{id}/push {branch?}` is a
+    person action on a finished repo session: it stages changes in `ephemeral/<session>/work`,
+    commits them if staged (author `Limes <agent@localhost>`, message `limes: session <id>`),
+    and pushes `HEAD:refs/heads/<branch>` (default `limes/<session>`) **without force** to the
+    source row's remote; the seed/diff/source row are unchanged. It is 409 for a non-repo
+    session, a running session, a missing work copy, no changes beyond the base commit, or a
+    remote/auth/push failure; 400 for a bad body/branch; 500 for missing `git`, a configured
+    token-file error or an internal failure. There is **no force push, no PR
+    creation/`gh`/provider API, no GitHub App flow, no branch-protection/base-branch
+    selection, no SSH and no model-initiated push**; a work-copy commit in `ephemeral/` is
+    allowed and the remote branch is the durable result (not part of backups).
   - **Human files are not sources, and P1a is deliberately narrow.** A person can attach
     files to a **running** session on the human channel (`POST /api/uploads` → `PUT
     …/content` → `POST /api/sessions/{id}/human-files`; UI **Attach file** in the message
@@ -475,9 +521,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     `__pycache__`, `.jj` and symlinks). There is no rich document or in-browser PDF preview.
   - **Storage grows with sessions.** Seeds (`workspaces/<session>/sources/`), the snapshot
     blobs (`files/<session>/artifacts/`), the human channel (`human/<session>/`, including
-    `files/`), the `sources`/`artifacts`/`human_files` rows and the `launches`/`console_audit`
-    rows in `console.db` live in the state root and are **not pruned by retention** (only
-    `ephemeral/` is; upload staging is swept opportunistically when a new upload begins).
+    `files/`), the `sources`/`artifacts`/`human_files`/`projects` rows and the
+    `launches`/`console_audit` rows in `console.db` live in the state root and are **not pruned
+    by retention** (only `ephemeral/` is; upload staging is swept opportunistically when a new
+    upload begins). A repo seed (including `.git`) and a project's `project.md` persist with the
+    session; a pushed branch lives in the remote and `git.token` in the config dir is a separate
+    secret.
     `DELETE` removes containers/Pods and keeps the files and DB rows. `outputs/` is only
     snapshotted when the artifacts list is read after the session stops, or when a file is
     pinned/declared — listing/pinning before `DELETE`/retention is how a deliverable is kept.
@@ -488,50 +537,62 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     is future work, and there is no human-file delete in P1a.
   - **Uploads go through the console.** No multipart parser and no archive extraction: each
     file is one `POST /api/uploads` + one streamed `PUT` with per-file/per-session/count/TTL
-    limits; human files reuse the same staging. P0/P1a accept only `kind: "upload"` sources; a
-    `git` source is refused with 400 naming P1. Git sources and projects are **P1b**
-    (console-side `git` clone with a console-side token, worktrees/projects, PR/push export;
-    the Git image/token decision is P1b); connectors are P3.
+    limits; human files reuse the same staging. Sources accept uploads or one Git repository
+    (P1b); **P2** host bridge and **P3** connectors remain pending, as do SSH remotes, PR
+    creation, force push, a zip bundle, live project checkouts and multi-repo/GitHub App flows.
   - **Single-operator visibility and untrusted input.** Anyone holding the console token can
-    read every launch/audit row in `console.db` and every source, human file and artifact under
-    the home; there are no per-file ACLs or share links. Uploaded files and human files are
+    read every launch/audit row in `console.db`, every project, Git source row and repo seed,
+    and every source, human file, `project.md` and artifact under the home; there are no
+    per-file ACLs or share links. Uploaded files, human files and cloned repositories are
     untrusted input to the model (prompt injection, malicious scripts) — the same risk class as
     a model-run command, in a throwaway copy with no provider key. A declared manifest is
     model-authored data, never instructions; the console never treats it as authoritative.
-  - **Host file facts and human files are host-owned; session records remain model-writable
-    as before.** Since ADR 0032 Phase 1, the metadata lives in `console.db` (`file_sessions`,
-    `sources`, `human_files`, `artifacts`) and the snapshot bytes under
+    Project instructions are operator-authored and written to `project.md` as environment
+    input, never injected into the prompt or turned into host policy.
+  - **Host file facts, human files, repo seeds and Projects are host-owned; session records
+    remain model-writable as before.** The metadata lives in `console.db` (`file_sessions`,
+    `sources`, `human_files`, `artifacts`, `projects`) and the snapshot bytes under
     `<home>/files/<session>/artifacts/`; both are outside the agent-writable session directory.
+    A repo seed (including `.git`) is under `workspaces/<session>/` on the shared claim, and
+    `project.md` is on the human channel; neither is model-writable (mounts are read-only to
+    the agent). The Git token is never in the DB/sources/seed/agent env; it is a config-dir/
+    container secret.
     On the local socket path the agent's `/state` bind is read-only, so it can read them but
     not modify them; on Kubernetes both stay on the console's own `/state` PVC, not on the
     shared claim the Pod mounts, so the Pod does not see them. Human-file bytes live on the
     human channel (`human/<session>/files/`) and are read-only to the agent (`/human/files/…`);
-    on K8s they are on the human claim, with rows in `console.db` on the console PVC. The DB is
-    `0600` and the console re-validates every stored path (`sources/`, `artifacts/<id>/`,
-    `human/files/`; normalized, no symlinks or traversal). What remains: the session record
+    on K8s they are on the human claim, with rows in `console.db` on the console PVC; the same
+    applies to `project.md`. The DB is `0600` and the console re-validates every stored path
+    (`sources/`, `artifacts/<id>/`, `human/files/`; normalized, no symlinks or traversal). What remains: the session record
     under `<home>/sessions/<id>/` (including `meta.json`, `exec.jsonl` and the transcript) is
     still writable by the agent as it always was, so those files remain the host's word rather
     than tamper-proof evidence — the existing caveat, not a new one.
   - **Evidence.** The file store, routes, upload streaming, previews, traversal, limits,
     host-owned layout, explicit shell consent and K8s manifest shapes are covered offline by
     the console package tests and the UI wire/unit tests; P1a adds tests for the human-file
-    attach/list path, the declared-manifest snapshot and the seven audit actions, and the
+    attach/list path, the declared-manifest snapshot and the `human_file` audit, and P1b adds
+    tests for schema v3/Projects, token resolution/redaction, URL/ref/branch validation, Git
+    clone/push, project materialization/`project.md`, `/api/projects`, `/export/patch`,
+    `/push`, the four new audit actions and the UI repo/project/patch/push flows. The
     container smoke's files phase attaches a human file, waits for the mock agent to read
-    `/human/files/human-note.txt` and declare `outputs/report.md`, and asserts `from:
-    "declared"` plus persistence. The 43-case golden harness stays 43 cases (human files and
-    the manifest are not golden cases). No live Docker/Podman/Kubernetes file run is recorded
-    from this tree yet. **P1b** (Git sources, Projects, push/branch/PR export, Git image/token
-    decisions) is not built; the MCP `record_artifact` call form and a tool-first
-    workspace-files capability are future.
+    `/human/files/human-note.txt` and declare `outputs/report.md`, exports a patch, pushes a
+    branch to a local bare repo, creates a project session and asserts `project.md`, DB v3,
+    `git_push`/`project_*` audit and persistence after `down`; `git` is in the console image.
+    The 43-case golden harness stays 43 cases (human files, Projects, Git and push/patch are
+    not golden cases). No live Docker/Podman/Kubernetes run is recorded from this tree yet.
+    **P1b is the last ADR 0031 phase**; P2 host bridge, P3 connectors, PR creation/`gh`, SSH,
+    force push, a zip bundle, live project checkouts and an MCP `record_artifact` call form
+    remain future.
 
 - **The control-plane store is Phase 1 of ADR 0032 — one SQLite WAL database (`console.db`),
   with these limits.** Since 2026-12-21
   ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) launches, `request_id` idempotency,
   quota/retention inputs, console audit and file-facts metadata live in
   `<home>/console.db` (tables `launches`, `console_audit`, `file_sessions`, `sources`,
-  `human_files`, `artifacts`, `meta`; schema **v2** since P1a adds `human_files` and
-  `artifacts.from = 'declared'`); the old JSON/JSONL files are imported once and renamed
-  `.imported`.
+  `human_files`, `artifacts`, `projects`, `meta`; schema **v3**: P1a added `human_files` and
+  `artifacts.from = 'declared'`, P1b adds Git columns on `sources`, `mode='repo'` on
+  `file_sessions` and `projects`); the old JSON/JSONL files are imported once and renamed
+  `.imported`. An older console refuses a newer DB.
   What is deliberately out of scope or unproven:
   - **Phase 1 only.** Per-session `session.db` and gateway `usage.db` are **not** built:
     `sessions/<id>/` records and `audit/usage.jsonl` stay files. Postgres and multi-node/HA are
@@ -565,29 +626,37 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     the DB rows and snapshot files; retention still prunes only `ephemeral/`; launch/audit/
     file-fact pruning is future work. A first-party `limes-console db` inspect/backup command
     does not exist; use `sqlite3` and the documented copy procedure.
-  - **MCP, config, keys and tool artifacts stay files.** The MCP registry (operator-edited
-    input) and its derived catalog (agent-read, rewritten on hot reload), `config.json`,
-    `provider.key`, MCP secrets and tool artifacts are deliberately not DB rows in Phase 1; no
-    provider key or MCP secret enters `console.db`.
-  - **Schema v2 compatibility and migration.** `user_version = 2` adds `human_files` and
-    rebuilds `artifacts` so `from` allows `declared`; a v1 DB migrates on first open with rows
-    preserved, and a fresh DB ends at v2. An **older console refuses a v2 DB** (no guessing, no
-    downgrade), so keep a pre-upgrade backup if you may need to run the old binary; restoring
-    that backup is the only rollback. The legacy importer is unchanged (it imports only
-    `outputs`/`pinned` rows and never invents `declared` rows). Migration is forward-only, and
-    `human_files` rows and the human-channel bytes must be backed up/restored together; a DB
-    backup without the human channel leaves dangling rows (and vice versa).
+  - **MCP, config, keys, Git token and tool artifacts stay files.** The MCP registry
+    (operator-edited input) and its derived catalog (agent-read, rewritten on hot reload),
+    `config.json`, `provider.key`, MCP secrets, P1b `git.token`/`LIMES_GIT_TOKEN[_FILE]` and
+    tool artifacts are deliberately not DB rows; no provider key, MCP secret or Git token
+    enters `console.db`. The Git token also never enters sources, launch records, logs, argv or
+    a session environment.
+  - **Schema v3 compatibility and migration.** `user_version = 2` added `human_files` and
+    rebuilt `artifacts` so `from` allows `declared`; `user_version = 3` adds nullable
+    `sources.url/ref/commit`, rebuilds `file_sessions` so `mode` also allows `repo`, and
+    creates `projects`. A v1/v2 DB migrates on first open with rows preserved (imported
+    sources get `NULL` Git columns), and a fresh DB ends at v3. An **older console refuses a
+    newer DB** (no guessing, no downgrade), so keep a pre-upgrade backup if you may need to run
+    the old binary; restoring that backup is the only rollback. The legacy importer is
+    unchanged (it imports only `outputs`/`pinned` rows and never invents `declared` rows).
+    Migration is forward-only; `human_files` rows and their human-channel bytes must be
+    backed up/restored together, and `projects`/Git source rows, repo seeds, `project.md`,
+    snapshots, human files and remote branches are separate pieces (the remote branch and
+    `git.token` are not in the DB or backups).
   - **A vendored native library and a sixth package.** `console/db` carries a pinned SQLite
     3.55.0 amalgamation (single native-stub TU, static link) and is allow-listed for the
     `.imported` renames; the console package count is six and the tracked interface count
     eighteen. The static console binary grows by the linked SQLite code; `just
     moon-console-musl` and the console images must keep building. Future migrations are
     forward-only.
-  - **Evidence.** `console/db` tests (schema/triggers, WAL check, launch/audit/file-facts
-    APIs, legacy import once/torn/malformed/`.imported`), caller/server tests, re-recorded
-    DB-backed store representation (43 cases), the container smoke's `console.db` assertions and the static
-    musl link are the Phase 1 evidence; a live Docker/Podman/K8s DB run is still CI-only/not
-    recorded from this tree, and Windows/Kiri WAL on a WSL ext4/Kiri volume is unverified live.
+  - **Evidence.** `console/db` tests (schema/triggers/Projects/Git columns, v2→v3 migration,
+    `mode='repo'`, WAL check, launch/audit/file-facts APIs, legacy import
+    once/torn/malformed/`.imported`), caller/server tests, re-recorded DB-backed store
+    representation (43 cases), the container smoke's `console.db` assertions (v3, `projects`,
+    `repo` mode, `git_push`/`project_*` audit) and the static musl link are the evidence; a
+    live Docker/Podman/K8s DB run is still CI-only/not recorded from this tree, and
+    Windows/Kiri WAL on a WSL ext4/Kiri volume is unverified live.
     Error messages that name `console.db` and the move from JSONL entries to `console.db` rows
     changed the golden transcripts for those cases; the case count stays 43.
 - **Kiri is root-equivalent, and its boundary is not made strong by `--user`.** Kiri wraps a
@@ -821,8 +890,16 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   when it was launched with a shared `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts
   at `<home>/human` and the Pod mounts read-only at `/human` with `subPath: <session>`; without
   that claim `POST /messages` and `POST /human-files` return 501 and the UI disables Send and
-  Attach file. Human-file bytes live on that claim (`<session>/files/`), while `human_files`
-  rows stay in `console.db` on the console PVC; restore the pair together. Soft stop remains
+  Attach file. P1b project instructions (`project.md`) are written unconditionally under
+  `<home>/human/<session>/` when a project session starts; they reach the Pod only when the
+  same claim is shared — without it the session still starts and works, but the agent does not
+  see `project.md` (no separate refusal; instructions are silently not delivered). Human-file
+  bytes and `project.md` live on that claim (`<session>/files/`, `<session>/project.md`) when
+  it is configured, while `human_files` rows stay in `console.db` on the console PVC; restore
+  the pair together. P1b
+  repo seeds (including `.git`) live on the shared session-records claim, and the console
+  image carries `git`; clone/push need egress to the Git remote and a token from a Secret
+  file/env or `/config/git.token` (never a manifest/DB/source value). Soft stop remains
   501 for Pods (the host pid is in
   another PID namespace); single-host socket sessions do have soft stop through the Engine API
   (`kill?signal=SIGUSR1`, see [architecture](architecture.md#soft-stop-by-launcher)). For a

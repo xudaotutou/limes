@@ -495,8 +495,10 @@ pub(all) struct SourceRequest {
 
 ///|
 /// One attached source as recorded in the `sources` table and returned by `GET /sources`.
-/// `path` is workspace-relative (`sources/<relpath>`); `original_name` is the
-/// normalized upload name.
+/// Uploads have a workspace-relative `path` (`sources/<relpath>`) and `original_name` =
+/// the normalized upload name. A git repository source (`kind = "git"`) has `path = ""`,
+/// `bytes = 0`, `sha256 = ""`, `original_name = url`, and `url` plus the resolved `commit`
+/// (and `ref` when one was requested).
 #derive(Eq, Debug)
 pub(all) struct Source {
   id : String
@@ -507,11 +509,14 @@ pub(all) struct Source {
   sha256 : String
   original_name : String
   created_at : Int64
+  url : String?
+  ref : String?
+  commit : String?
 }
 
 ///|
 pub fn Source::to_json(self : Source) -> Json {
-  Json::object({
+  let fields : Map[String, Json] = {
     "id": Json::string(self.id),
     "kind": Json::string(self.kind),
     "title": Json::string(self.title),
@@ -520,7 +525,20 @@ pub fn Source::to_json(self : Source) -> Json {
     "sha256": Json::string(self.sha256),
     "original_name": Json::string(self.original_name),
     "created_at": json_int(self.created_at),
-  })
+  }
+  match self.url {
+    Some(url) => fields.set("url", Json::string(url))
+    None => ()
+  }
+  match self.ref {
+    Some(ref_value) => fields.set("ref", Json::string(ref_value))
+    None => ()
+  }
+  match self.commit {
+    Some(commit) => fields.set("commit", Json::string(commit))
+    None => ()
+  }
+  Json::object(fields)
 }
 
 ///|
@@ -811,6 +829,57 @@ fn source_from_row(row : @db.SourceRow) -> Result[Source, String] {
   if !is_valid_source_id(row.id) {
     return Err("source row has an invalid id " + debug_quote(row.id))
   }
+  if row.kind == "git" {
+    if row.path != "" || row.bytes != 0L || row.sha256 != "" {
+      return Err(
+        "git source row " +
+        debug_quote(row.id) +
+        " must have an empty path, zero bytes and an empty sha256",
+      )
+    }
+    let url = match row.url {
+      Some(value) => value
+      None => return Err("git source row has no repository URL")
+    }
+    match validate_git_url(url) {
+      Ok(_) => ()
+      Err(error) => return Err("git source row has an invalid URL: " + error)
+    }
+    let ref_value = match row.ref {
+      Some(value) =>
+        match validate_git_ref(value) {
+          Ok(Some(normalized)) => Some(normalized)
+          Ok(None) => None
+          Err(error) =>
+            return Err("git source row has an invalid ref: " + error)
+        }
+      None => None
+    }
+    let commit = match row.commit {
+      Some(value) => value
+      None => return Err("git source row has no resolved commit")
+    }
+    if !is_git_commit_sha(commit) {
+      return Err(
+        "git source row commit " +
+        debug_quote(commit) +
+        " must be 40 lowercase hex characters",
+      )
+    }
+    return Ok(Source::{
+      id: row.id,
+      kind: "git",
+      title: row.title,
+      path: "",
+      bytes: 0L,
+      sha256: "",
+      original_name: row.original_name,
+      created_at: row.created_at,
+      url: Some(url),
+      ref: ref_value,
+      commit: Some(commit),
+    })
+  }
   match normalize_relative_path(row.path) {
     Ok(_) => ()
     Err(_) =>
@@ -832,6 +901,9 @@ fn source_from_row(row : @db.SourceRow) -> Result[Source, String] {
     sha256: row.sha256,
     original_name: row.original_name,
     created_at: row.created_at,
+    url: None,
+    ref: None,
+    commit: None,
   })
 }
 
@@ -2016,6 +2088,9 @@ async fn write_materialized_sources(
       sha256: hash,
       original_name: relpath,
       created_at,
+      url: None,
+      ref: None,
+      commit: None,
     })
   }
   Ok(sources)
@@ -2101,18 +2176,20 @@ pub async fn materialize_sources(
     Err(error) => return Err(error)
   }
   defer db.close()
-  let already_has_sources = match db.file_facts_mode(session) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  let existing_mode = match db.file_facts_mode(session) {
+    Ok(value) => value
     Err(error) => return Err("could not read sources metadata: " + error)
   }
-  if already_has_sources {
-    return Err(
-      conflict_prefix +
-      "session " +
-      debug_quote(session) +
-      " already has attached sources",
-    )
+  match existing_mode {
+    Some(mode) => {
+      let suffix = if mode == "repo" {
+        " already has a repository source"
+      } else {
+        " already has attached sources"
+      }
+      return Err(conflict_prefix + "session " + debug_quote(session) + suffix)
+    }
+    None => ()
   }
   let seed_exists = @fs.exists(seed) catch { _ => false }
   let workspace_existed = try (
@@ -2219,6 +2296,9 @@ pub async fn materialize_sources(
         sha256: source.sha256,
         original_name: source.original_name,
         created_at: source.created_at,
+        url: None,
+        ref: None,
+        commit: None,
       })
     }
     match db.save_sources(session, "files", rows) {
@@ -2349,6 +2429,14 @@ async fn resolve_source_file(
   session : String,
   source : Source,
 ) -> Result[String, String] {
+  if source.kind == "git" {
+    return Err(
+      invalid_path_prefix +
+      "source " +
+      debug_quote(source.id) +
+      " is a git repository, not a downloadable file",
+    )
+  }
   let label = "source file " +
     debug_quote(source.path) +
     " in session " +
@@ -2394,6 +2482,14 @@ pub async fn source_path(
   let source = match found {
     Some(value) => value
     None => return Ok(None)
+  }
+  if source.kind == "git" {
+    return Err(
+      invalid_path_prefix +
+      "source " +
+      debug_quote(source_id) +
+      " is a git repository, not a downloadable file",
+    )
   }
   match resolve_source_file(home, session, source) {
     Ok(path) => Ok(Some(path))
@@ -2441,6 +2537,14 @@ pub async fn read_source_file(
         " in session " +
         debug_quote(session),
       )
+  }
+  if source.kind == "git" {
+    return Err(
+      invalid_path_prefix +
+      "source " +
+      debug_quote(source_id) +
+      " is a git repository, not a downloadable file",
+    )
   }
   let abs = match resolve_source_file(home, session, source) {
     Ok(value) => value

@@ -754,6 +754,16 @@ async fn handle_source_content(
         ),
       )
   }
+  if source.kind == "git" {
+    return Err(
+      api_error(
+        400,
+        "source " +
+        rust_quote(sid) +
+        " is a git repository, not a downloadable file",
+      ),
+    )
+  }
   let filename = basename_of(source.original_name)
   if req.meth is Head {
     // HEAD answers from metadata but still proves the seed file exists, so a missing
@@ -1507,6 +1517,216 @@ async fn handle_human_files_list(
 }
 
 ///|
+/// `GET,HEAD /api/sessions/{id}/export/patch` — download the host-written
+/// `workspace.diff` as `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment,
+/// nosniff). HEAD returns headers only; a missing diff is 404; unaudited.
+async fn handle_export_patch(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  id : String,
+) -> Result[Unit, ApiError] {
+  match require_session_file_scope(state, id) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let diff = match @launcher.read_diff(state.config.home, id) {
+    Ok(value) => value
+    Err(error) =>
+      if error.contains("too large") {
+        return Err(api_error(413, error))
+      } else {
+        return Err(
+          api_error(500, "could not read the workspace diff: " + error),
+        )
+      }
+  }
+  match diff {
+    Some(text) => {
+      let bytes = @utf8.encode(text)
+      let filename = "limes-" + id + ".patch"
+      let headers : Map[String, String] = {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": bytes.length().to_string(),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": attachment_disposition(filename),
+      }
+      let writer = res.respond(status=200, headers~)
+      if !(req.meth is Head) {
+        writer.write(bytes)
+      }
+      Ok(())
+    }
+    None =>
+      Err(
+        api_error(
+          404,
+          "no diff has been written for session " + rust_quote(id) + " yet",
+        ),
+      )
+  }
+}
+
+///|
+/// A quoted `Content-Disposition: attachment` header for a safe ASCII filename, falling
+/// back to the RFC 5987 `filename*` form when the name contains a quote, backslash,
+/// semicolon, control character or non-ASCII byte.
+fn attachment_disposition(filename : String) -> String {
+  let mut safe = filename.length() > 0
+  for c in filename {
+    let code = c.to_int()
+    if code < 0x20 || code > 0x7e || c == '"' || c == '\\' || c == ';' {
+      safe = false
+    }
+  }
+  if safe {
+    "attachment; filename=\"" + filename + "\""
+  } else {
+    content_disposition_header("attachment", filename)
+  }
+}
+
+///|
+/// Map a push error to the HTTP status the contract asks for: non-repo, running, gone
+/// workdir, no changes and remote/auth failures are 409; a bad branch is 400; token/git
+/// availability and internal failures are 500. The launcher has already redacted tokens
+/// from every message.
+fn map_push_error(error : String) -> ApiError {
+  if @launcher.is_git_no_source(error) ||
+    @launcher.is_git_push_running(error) ||
+    @launcher.is_git_workdir_gone(error) ||
+    @launcher.is_git_no_changes(error) ||
+    @launcher.is_git_push_failure(error) {
+    api_error(409, error)
+  } else if @launcher.is_git_input_error(error) {
+    api_error(400, error)
+  } else {
+    api_error(500, "could not push the branch: " + error)
+  }
+}
+
+///|
+/// `POST /api/sessions/{id}/push` — push a finished repository session's working copy to
+/// its source remote as `HEAD:refs/heads/<branch>` (no force; default branch
+/// `limes/<id>`). Body is a JSON object with an optional string `branch` (`{}` is the
+/// default). The launcher commits uncommitted work-copy changes as `Limes
+/// <agent@localhost>` with `limes: session <id>`; the seed, diff and human channel are
+/// untouched. Success returns 200 `{session, branch, commit, pushed: true}`. The attempt
+/// is audited as `git_push` (true on success, false after auth/scope for non-repo,
+/// running, gone-workdir, no-changes and remote/commit failures); body/branch validation
+/// and scope refusals happen before the attempt and are not audited.
+async fn handle_push(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  identity : @core.Identity,
+  id : String,
+) -> Result[Unit, ApiError] {
+  let prefix = "body must be a JSON object with an optional \"branch\" string"
+  let raw = match read_json_body(req, prefix) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let fields = match raw {
+    @json.Json::Object(fields) => fields
+    _ =>
+      return Err(
+        api_reject(
+          prefix, "Failed to deserialize the JSON body into the target type: expected a JSON object",
+        ),
+      )
+  }
+  let branch : String? = match fields.get("branch") {
+    None | Some(@json.Json::Null) => None
+    Some(@json.Json::String(value)) =>
+      match @launcher.validate_branch(value) {
+        Ok(normalized) => Some(normalized)
+        Err(error) => return Err(api_error(400, error))
+      }
+    Some(_) =>
+      return Err(
+        api_reject(
+          prefix, "Failed to deserialize the JSON body into the target type: branch: invalid type, expected a string",
+        ),
+      )
+  }
+  match require_session_file_scope(state, id) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let home = state.config.home
+  let sources = match @launcher.session_sources(home, id) {
+    Ok(value) => value
+    Err(error) => {
+      @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, false)
+      return Err(api_error(500, "could not read the session sources: " + error))
+    }
+  }
+  let mut has_git = false
+  for source in sources {
+    if source.kind == "git" {
+      has_git = true
+    }
+  }
+  if !has_git {
+    @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, false)
+    return Err(
+      api_error(
+        409,
+        "session " + rust_quote(id) + " has no git repository source",
+      ),
+    )
+  }
+  if @launcher.session_running(home, id) {
+    @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, false)
+    return Err(
+      api_error(
+        409,
+        "session " +
+        rust_quote(id) +
+        " is still running: stop it before pushing",
+      ),
+    )
+  }
+  let work = @core.join_path(
+    @core.join_path(@core.join_path(home, "ephemeral"), id),
+    "work",
+  )
+  if !path_is_directory(work) {
+    @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, false)
+    return Err(
+      api_error(
+        409,
+        "the working copy for session " +
+        rust_quote(id) +
+        " is gone; nothing to push",
+      ),
+    )
+  }
+  match @launcher.push_session_branch(home, id, branch) {
+    Ok(result) => {
+      @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, true)
+      send_json_value(
+        req,
+        res,
+        200,
+        Json::object({
+          "session": Json::string(id),
+          "branch": Json::string(result.branch),
+          "commit": Json::string(result.commit),
+          "pushed": Json::boolean(true),
+        }),
+      )
+      Ok(())
+    }
+    Err(error) => {
+      @core.record(home, identity.user, @core.ACTION_GIT_PUSH, id, false)
+      Err(map_push_error(error))
+    }
+  }
+}
+
+///|
 /// Dispatch one file-surface route after `dispatch` has authenticated the request and
 /// decoded the path parameters. Every handler writes its own response (JSON, raw bytes,
 /// text or 204) so streaming and HEAD work without buffering a reply object.
@@ -1544,6 +1764,20 @@ async fn handle_file_route(
         handle_human_files_attach(state, req, res, identity, id)
       } else {
         handle_human_files_list(state, req, res, id)
+      }
+    SessionExportPatch => handle_export_patch(state, req, res, id)
+    SessionPush => handle_push(state, req, res, identity, id)
+    Projects =>
+      if req.meth is @http.Post {
+        handle_project_create(state, req, res, identity)
+      } else {
+        handle_projects_list(state, req, res)
+      }
+    ProjectDetail =>
+      match req.meth {
+        @http.Put => handle_project_update(state, req, res, identity, id)
+        @http.Delete => handle_project_delete(state, req, res, identity, id)
+        _ => handle_project_get(state, req, res, id)
       }
     _ => Ok(())
   }

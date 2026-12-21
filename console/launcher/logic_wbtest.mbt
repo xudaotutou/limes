@@ -290,6 +290,7 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     session_token: "",
     grants: SessionGrants::new(),
     request_id: None,
+    project_id: None,
   }
   let agent = local_agent_arguments(
     settings, "1a2b3c-abcdef", "/srv/work", "/srv/home", "/srv/home/sessions/1a2b3c-abcdef",
@@ -1024,6 +1025,7 @@ test "records: model endpoint redaction and legacy launch-record parsing" {
     stopped_at: None,
     runtime: Some("kiri"),
     request_id: None,
+    project_id: None,
   }
   check(
     !with_runtime.to_json_string().contains("runtime"),
@@ -1057,6 +1059,7 @@ test "records: model endpoint redaction and legacy launch-record parsing" {
     stopped_at: None,
     runtime: None,
     request_id: None,
+    project_id: None,
   }
   let roundtrip = match parse_launch_record(full.to_json().stringify()) {
     Some(value) => value
@@ -1127,6 +1130,7 @@ test "k8s manifest: Pod shape, agent command, key only on the gateway, no env le
     session_token: "",
     grants: SessionGrants::new(),
     request_id: None,
+    project_id: None,
   }
   let manifest = match
     pod_manifest(

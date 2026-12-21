@@ -39,6 +39,11 @@ struct SourceInfo {
   bytes : Double
   original_name : String
   kind : String
+  /// P1b git sources: the sanitized repository URL, requested ref ("" when none) and resolved
+  /// 40-hex commit. Upload sources leave these empty.
+  url : String
+  git_ref : String
+  commit : String
 }
 
 ///|
@@ -130,8 +135,10 @@ fn shell_hint_for(files_attached : Bool, allow_shell : Bool) -> String {
 }
 
 ///|
-/// Whether the form is blocked because files need a shell grant the person has not ticked.
-/// Attaching files never grants shell on its own: it is an explicit operator decision.
+/// Whether the form is blocked because a selected source needs a shell grant the person has not
+/// ticked. Selecting files, a repository or a project never grants shell on its own: it is an
+/// explicit operator decision. (`source_needs_shell_grant` is the P1b name for the same test;
+/// this one stays for the files-only callers and tests.)
 fn files_need_shell_grant(files_attached : Bool, allow_shell : Bool) -> Bool {
   files_attached && !allow_shell
 }
@@ -267,15 +274,7 @@ fn pad4(value : Int64) -> String {
 /// A row's `created_at`: Unix seconds become `YYYY-MM-DD HH:MM UTC`; a string value (a newer
 /// console sending ISO-8601) is shown as sent, and anything else is blank.
 fn created_at_text(row : Json) -> String {
-  match row {
-    Object(m) =>
-      match m.get("created_at") {
-        Some(Number(n, ..)) => epoch_text(n.to_int64())
-        Some(String(s)) => s
-        _ => ""
-      }
-    _ => ""
-  }
+  time_field_text(row, "created_at")
 }
 
 ///|
@@ -348,6 +347,9 @@ fn parse_source_row(row : Json) -> SourceInfo {
     bytes: json_double(row, "bytes"),
     original_name: json_string(row, "original_name"),
     kind: json_string(row, "kind"),
+    url: json_string(row, "url"),
+    git_ref: json_string(row, "ref"),
+    commit: json_string(row, "commit"),
   }
 }
 
@@ -628,6 +630,15 @@ fn App::add_files(self : App, files : Array[@js.Any]) -> Unit {
   }
   if added {
     @resource.batch(fn() {
+      // Files are a source mode of their own: choosing files clears a repository/project.
+      if self.new_project.get() != "" {
+        self.new_project.set("")
+      }
+      if self.new_repo_url.val != "" || self.new_repo_selected.get() {
+        self.new_repo_url.val = ""
+        self.new_repo_ref.val = ""
+        self.new_repo_selected.set(false)
+      }
       self.staged.set(next)
       self.upload_progress.set("")
     })
@@ -707,9 +718,12 @@ fn App::remove_staged(self : App, index : Int32) -> Unit {
   }
   @resource.batch(fn() {
     self.staged.set(next)
-    // Fail-closed: removing the last attached file resets Run commands to off, so the next
-    // session starts from the default even if this one was ticked for the files.
-    if next.length() == 0 {
+    // Fail-closed: removing the last attached file resets Run commands to off when no other
+    // source is selected, so the next session starts from the default even if this one was
+    // ticked for its source.
+    if next.length() == 0 &&
+      !self.new_repo_selected.get() &&
+      self.new_project.get() == "" {
       self.new_allow_shell.set(false)
     }
   })
@@ -734,6 +748,10 @@ fn App::clear_new_form(self : App) -> Unit {
   self.new_open.set(false)
   self.new_task.val = ""
   self.new_model.val = ""
+  self.new_repo_url.val = ""
+  self.new_repo_ref.val = ""
+  self.new_repo_selected.set(false)
+  self.new_project.set("")
   self.staged.set([])
   self.upload_progress.set("")
   self.new_allow_shell.set(false)
@@ -871,11 +889,13 @@ fn App::upload_next(self : App, index : Int32) -> Unit {
 }
 
 ///|
-/// `POST /api/sessions` for the files path: the task, optional model, `allow_shell: true` (only
-/// when the person ticked Run commands) and `sources: [{kind:"upload", upload_id}]` for the
-/// attached files. Files without the tick are refused here before any request: attaching files
-/// never grants shell by itself. The server errors are shown in the console's own words; the
-/// form and its staged ids stay so Create can be pressed again.
+/// `POST /api/sessions` from the New form. One source mode at a time: a project sends
+/// `{project_id}` (no sources); a repository sends `sources:[{kind:"git",url,ref?}]`; attached
+/// files send `sources:[{kind:"upload",upload_id}]` after their staged uploads complete; a plain
+/// session sends just the task. Any source without the explicit Run commands tick is refused
+/// here before a request (selecting a source never grants shell), and a mixed state is refused
+/// defensively even though the controls clear each other. The server's errors are shown in its
+/// own words; the form and its staged ids stay so Create can be pressed again.
 fn App::submit_create(self : App) -> Unit {
   let token = self.token.get()
   if token == "" {
@@ -886,13 +906,36 @@ fn App::submit_create(self : App) -> Unit {
   let task = self.new_task.val.trim().to_owned()
   let model = self.new_model.val.trim().to_owned()
   let staged = self.staged.get()
+  let repo_url = self.new_repo_url.val.trim().to_owned()
+  let repo_ref = self.new_repo_ref.val.trim().to_owned()
+  let project_id = self.new_project.get()
+  let repo_selected = repo_source_selected(repo_url)
+  let project_selected = project_id != ""
+  let files_selected = staged.length() > 0
+  if source_mode_count(files_selected, repo_selected, project_selected) > 1 {
+    self.creating.set(false)
+    self.upload_progress.set("")
+    self.notice.set(mixed_sources_error())
+    return
+  }
+  let mode = source_mode(files_selected, repo_selected, project_selected)
+  let allow_shell = self.new_allow_shell.get()
+  if source_needs_shell_grant(
+      source_selected(files_selected, repo_selected, project_selected),
+      allow_shell,
+    ) {
+    self.creating.set(false)
+    self.upload_progress.set("")
+    self.notice.set(source_shell_consent_error(mode))
+    return
+  }
   let upload_ids : Array[String] = []
   for item in staged {
     if item.upload_id != "" {
       upload_ids.push(item.upload_id)
     }
   }
-  if staged.length() > 0 && upload_ids.length() != staged.length() {
+  if files_selected && upload_ids.length() != staged.length() {
     self.creating.set(false)
     self.upload_progress.set("")
     self.notice.set(
@@ -900,12 +943,12 @@ fn App::submit_create(self : App) -> Unit {
     )
     return
   }
-  let allow_shell = self.new_allow_shell.get()
-  if files_need_shell_grant(staged.length() > 0, allow_shell) {
-    self.creating.set(false)
-    self.upload_progress.set("")
-    self.notice.set(shell_consent_error())
-    return
+  let payload = if project_selected {
+    new_session_body(task, model~, allow_shell~, project_id~)
+  } else if repo_selected {
+    new_session_body(task, model~, allow_shell~, repo_url~, repo_ref~)
+  } else {
+    new_session_body(task, model~, allow_shell~, sources=upload_ids)
   }
   self.creating.set(true)
   self.upload_progress.set("")
@@ -913,7 +956,7 @@ fn App::submit_create(self : App) -> Unit {
     "POST",
     "/api/sessions",
     token,
-    Some(new_session_body(task, model~, allow_shell~, sources=upload_ids)),
+    Some(payload),
     fn(status, body) {
       self.creating.set(false)
       if status == 401 {
@@ -994,6 +1037,7 @@ fn App::clear_files_data(self : App) -> Unit {
   self.files_error.set("")
   self.files_loading.set(false)
   self.files_tab_user.val = false
+  self.reset_git_actions()
 }
 
 ///|
@@ -1034,6 +1078,7 @@ fn App::toggle_files(self : App) -> Unit {
   self.close_files()
   self.clear_files_data()
   self.show_tools.set(false)
+  self.show_projects.set(false)
   self.files_session.set(id)
   self.files_tab.set("sources")
   self.files_tab_user.val = false
@@ -1852,9 +1897,23 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
       ],
     )
   }
-  // The grant is the person's explicit decision: attaching files never ticks or locks the box.
+  // Repository URL/ref and the saved-project select: one source mode per session. All three
+  // need the files capability, so they are hidden with the attach control when files are off.
+  if app.host_files.get() {
+    for node in new_repo_project_zone(app) {
+      parts.push(node)
+    }
+  }
+  // The grant is the person's explicit decision: selecting any source never ticks or locks the
+  // box. Files, a repository and a project are all shell sessions and share the same gate.
   let checked = app.new_allow_shell.get()
-  let shell_blocked = files_need_shell_grant(files_attached, checked)
+  let repo_selected = app.new_repo_selected.get()
+  let project_selected = app.new_project.get() != ""
+  let mode = source_mode(files_attached, repo_selected, project_selected)
+  let has_source = source_selected(
+    files_attached, repo_selected, project_selected,
+  )
+  let shell_blocked = source_needs_shell_grant(has_source, checked)
   parts.push(
     div(class="shell-toggle") <| [
       input(
@@ -1863,7 +1922,7 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
         type_="checkbox",
         checked~,
         // While a create/upload is in flight the request owns the form; the box is otherwise
-        // always the person's to tick (attaching files never locks it).
+        // always the person's to tick (selecting a source never locks it).
         disabled=app.creating.get(),
         dyn_attrs=[("aria-label", attr_static("Run commands"))],
         on=events().change(fn(ev) {
@@ -1881,7 +1940,7 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
       id="new-shell-hint",
       class=if shell_blocked { "hint shell-needed" } else { "hint" },
     ) <| [
-      text(shell_hint_for(files_attached, checked)),
+      text(source_shell_hint(mode, checked)),
     ],
   )
   parts
@@ -1933,43 +1992,87 @@ fn sources_body(app : App) -> Array[DomNode] {
   }
   let rows : Array[DomNode] = []
   for source in list {
-    let title = if source.title != "" {
-      source.title
-    } else {
-      path_basename(source.path)
-    }
-    let shown = if title == "" { source.path } else { title }
-    rows.push(
-      li(
-        id="source-row-" + source.id,
-        class="source-row",
-        dyn_attrs=[
-          ("data-source", attr_static(source.id)),
-          ("data-path", attr_static(source.path)),
-          ("data-kind", attr_static(source.kind)),
-        ],
-      ) <| [
-        div(class="file-main") <| [
-          span(class="file-name") <| [
-            text(shown),
-          ],
-          span(class="file-meta") <| [
-            text(size_text(source.bytes) + " · " + source.path),
-          ],
-        ],
-        button(
-          id="source-download-" + source.id,
-          class="download",
+    if source.kind == "git" {
+      // A git source has no downloadable file: show the repo title, URL, requested ref and the
+      // resolved commit instead (the clone lives in the seed; a repo has no source bytes).
+      let shown = if source.title != "" {
+        source.title
+      } else if source.url != "" {
+        source.url
+      } else {
+        "repository"
+      }
+      rows.push(
+        li(
+          id="source-row-" + source.id,
+          class="source-row source-git",
           dyn_attrs=[
-            ("aria-label", attr_static("Download " + shown)),
             ("data-source", attr_static(source.id)),
+            ("data-kind", attr_static("git")),
+            ("data-url", attr_static(source.url)),
+            ("data-ref", attr_static(source.git_ref)),
+            ("data-commit", attr_static(source.commit)),
           ],
-          on=events().click(fn(_) { app.download_source(source) }),
         ) <| [
-          text("Download"),
+          div(class="file-main") <| [
+            span(class="file-name") <| [
+              text(shown),
+            ],
+            span(class="file-meta git-url") <| [
+              text(source.url),
+            ],
+            if source.git_ref != "" {
+              span(class="file-meta git-ref") <| [
+                text("ref " + source.git_ref),
+              ]
+            } else {
+              text("")
+            },
+            span(class="file-meta git-commit") <| [
+              text("commit " + source.commit),
+            ],
+          ],
         ],
-      ],
-    )
+      )
+    } else {
+      let title = if source.title != "" {
+        source.title
+      } else {
+        path_basename(source.path)
+      }
+      let shown = if title == "" { source.path } else { title }
+      rows.push(
+        li(
+          id="source-row-" + source.id,
+          class="source-row",
+          dyn_attrs=[
+            ("data-source", attr_static(source.id)),
+            ("data-path", attr_static(source.path)),
+            ("data-kind", attr_static(source.kind)),
+          ],
+        ) <| [
+          div(class="file-main") <| [
+            span(class="file-name") <| [
+              text(shown),
+            ],
+            span(class="file-meta") <| [
+              text(size_text(source.bytes) + " · " + source.path),
+            ],
+          ],
+          button(
+            id="source-download-" + source.id,
+            class="download",
+            dyn_attrs=[
+              ("aria-label", attr_static("Download " + shown)),
+              ("data-source", attr_static(source.id)),
+            ],
+            on=events().click(fn(_) { app.download_source(source) }),
+          ) <| [
+            text("Download"),
+          ],
+        ],
+      )
+    }
   }
   parts.push(ul(id="sources", class="file-list") <| rows)
   parts
@@ -2394,6 +2497,7 @@ fn files_view(app : App) -> DomNode {
       ],
     ],
   )
+  children.push(git_actions_row(app))
   children.push(
     div(class="files-tabs") <| [
       files_tab_button(app, "sources", "Sources"),
@@ -3145,6 +3249,1123 @@ fn human_files_view(app : App) -> DomNode {
 }
 
 // ---------------------------------------------------------------------------------------
+// P1b: Git repository sources, Projects, patch export and push branch.
+//
+// The New form's source mode is one of: attached files, a repository URL, or a saved project.
+// The controls clear each other (typing a repository clears a project and staged files,
+// choosing a project clears the repository and staged files, attaching files clears both), so
+// a create body never mixes them; the submit guards still refuse a mixed state defensively.
+// Repo and project sessions are shell sessions: the same explicit Run commands tick that files
+// need is required, nothing auto-ticks, and clearing the last source returns the tick to off.
+//
+// Projects are persistent records (GET/POST /api/projects, DELETE /api/projects/{id}); the
+// Projects view creates/uses/deletes them, and "Use for new session" fills the New form.
+// In a repo session the Files view renders the git source (no download), exports the workspace
+// diff as `limes-<session>.patch`, and pushes the finished work copy to a branch.
+// ---------------------------------------------------------------------------------------
+
+///|
+/// One saved project: a repository URL, an optional ref and instructions for the agent (the
+/// console writes the instructions to `/human/project.md` for sessions created from it).
+struct ProjectInfo {
+  id : String
+  name : String
+  repo_url : String
+  git_ref : String
+  instructions : String
+  created_at : String
+  updated_at : String
+}
+
+///|
+/// `POST /api/projects` body: `{name, repo_url, ref?, instructions}`. A blank ref is omitted so
+/// the server keeps "no ref" rather than an empty string.
+fn project_body(
+  name : String,
+  repo_url : String,
+  git_ref : String,
+  instructions : String,
+) -> String {
+  let entries : Array[(String, Json)] = [
+    ("name", Json::string(name)),
+    ("repo_url", Json::string(repo_url)),
+  ]
+  if git_ref != "" {
+    entries.push(("ref", Json::string(git_ref)))
+  }
+  entries.push(("instructions", Json::string(instructions)))
+  Json::object(Map::Map(entries)).stringify()
+}
+
+///|
+/// One `created_at`/`updated_at`-style field: Unix seconds become `YYYY-MM-DD HH:MM UTC`; a
+/// string value is shown as sent; anything else is blank.
+fn time_field_text(row : Json, key : String) -> String {
+  match row {
+    Object(m) =>
+      match m.get(key) {
+        Some(Number(n, ..)) => epoch_text(n.to_int64())
+        Some(String(s)) => s
+        _ => ""
+      }
+    _ => ""
+  }
+}
+
+///|
+/// One project row; missing or mistyped fields default so a partial answer still renders.
+fn parse_project_row(row : Json) -> ProjectInfo {
+  {
+    id: json_string(row, "id"),
+    name: json_string(row, "name"),
+    repo_url: json_string(row, "repo_url"),
+    git_ref: json_string(row, "ref"),
+    instructions: json_string(row, "instructions"),
+    created_at: time_field_text(row, "created_at"),
+    updated_at: time_field_text(row, "updated_at"),
+  }
+}
+
+///|
+/// `GET /api/projects`: `{projects: [...]}` (a bare array is tolerated).
+fn parse_projects(body : String) -> Array[ProjectInfo] {
+  let out : Array[ProjectInfo] = []
+  let data = parse_json(body)
+  let rows : Array[Json] = match data {
+    Array(items) => items
+    Object(_) =>
+      match json_field(data, "projects") {
+        Array(items) => items
+        _ => []
+      }
+    _ => []
+  }
+  for row in rows {
+    out.push(parse_project_row(row))
+  }
+  out
+}
+
+///|
+/// A short one-line excerpt of a project's instructions for the card (model/operator text is
+/// shown as plain text, never HTML). Empty stays empty; long text is cut with an ellipsis.
+fn project_excerpt(text : String) -> String {
+  let trimmed = text.trim().to_owned()
+  if trimmed.length() <= 120 {
+    trimmed
+  } else {
+    trimmed.clamped_view(end=120).to_owned() + "…"
+  }
+}
+
+///|
+/// The name to show for a project id: the loaded project's name when it matches, else the id
+/// itself (a deleted project or one not loaded yet still identifies the session).
+fn project_label(projects : Array[ProjectInfo], id : String) -> String {
+  for project in projects {
+    if project.id == id && project.name != "" {
+      return project.name
+    }
+  }
+  id
+}
+
+///|
+/// Which single source mode the New form is in: `"files"`, `"repo"`, `"project"` or `"none"`.
+fn source_mode(
+  files_attached : Bool,
+  repo_selected : Bool,
+  project_selected : Bool,
+) -> String {
+  if files_attached {
+    "files"
+  } else if repo_selected {
+    "repo"
+  } else if project_selected {
+    "project"
+  } else {
+    "none"
+  }
+}
+
+///|
+/// How many source modes are selected. The controls keep this at 0 or 1; more than one is the
+/// defensive mixed state the submit guards refuse.
+fn source_mode_count(
+  files_attached : Bool,
+  repo_selected : Bool,
+  project_selected : Bool,
+) -> Int32 {
+  (if files_attached { 1 } else { 0 }) +
+  (if repo_selected { 1 } else { 0 }) +
+  (if project_selected { 1 } else { 0 })
+}
+
+///|
+/// Whether any source mode is selected (all of them are shell sessions).
+fn source_selected(
+  files_attached : Bool,
+  repo_selected : Bool,
+  project_selected : Bool,
+) -> Bool {
+  files_attached || repo_selected || project_selected
+}
+
+///|
+/// Whether the form is blocked because a source is selected but Run commands is unticked.
+/// Selecting files, a repository or a project never ticks the box on its own.
+fn source_needs_shell_grant(has_source : Bool, allow_shell : Bool) -> Bool {
+  files_need_shell_grant(has_source, allow_shell)
+}
+
+///|
+/// Whether a repository URL makes the repo source mode active (whitespace alone is empty).
+fn repo_source_selected(url : String) -> Bool {
+  url.trim() != ""
+}
+
+///|
+/// The notice when a submit is tried while more than one source mode is selected. The controls
+/// clear each other, so this is only reachable defensively (or programmatically).
+fn mixed_sources_error() -> String {
+  "Choose one source per session: attached files, a repository, or a project. Clear the others and try again."
+}
+
+///|
+/// The form-error sentence when a repo/project Create is tried without the Run commands tick.
+fn source_shell_consent_error(mode : String) -> String {
+  if mode == "repo" {
+    "A repository is read through shell commands: tick Run commands to continue, or clear the repository."
+  } else if mode == "project" {
+    "A project is read through shell commands: tick Run commands to continue, or clear the project."
+  } else {
+    shell_consent_error()
+  }
+}
+
+///|
+/// The explanation under Run commands for the current source mode.
+fn source_shell_hint(mode : String, allow_shell : Bool) -> String {
+  if mode == "files" {
+    shell_hint_for(true, allow_shell)
+  } else if mode == "repo" {
+    if allow_shell {
+      "Run commands is on: the repository is read through shell commands; the agent works in a throwaway copy."
+    } else {
+      "A repository is read through shell commands; tick Run commands to continue, or clear the repository. The agent works in a throwaway copy."
+    }
+  } else if mode == "project" {
+    if allow_shell {
+      "Run commands is on: the project's repository is read through shell commands; the agent works in a throwaway copy."
+    } else {
+      "A project clones its repository and reads it through shell commands; tick Run commands to continue, or clear the project. The agent works in a throwaway copy."
+    }
+  } else {
+    shell_hint_for(false, allow_shell)
+  }
+}
+
+///|
+/// Whether the loaded sources include a git repository (a repo session can push a branch).
+fn has_git_source_in(sources : Array[SourceInfo]) -> Bool {
+  for source in sources {
+    if source.kind == "git" {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// `POST /api/sessions/{id}/push` body: `{branch}` when a branch was typed, else `{}` so the
+/// server applies its default `limes/<session>`.
+fn push_body(branch : String) -> String {
+  let entries : Array[(String, Json)] = []
+  if branch != "" {
+    entries.push(("branch", Json::string(branch)))
+  }
+  Json::object(Map::Map(entries)).stringify()
+}
+
+///|
+/// Why Push branch is unavailable for a loaded session, or "" when it is available. Pushing is a
+/// person action on a finished repo session: not while it runs, and only when a git source is
+/// loaded.
+fn push_unavailable_reason(
+  running : Bool,
+  sources_loaded : Bool,
+  has_repo : Bool,
+) -> String {
+  if running {
+    "This session is still running; stop it before pushing a branch."
+  } else if !sources_loaded {
+    "Loading the session's repository source…"
+  } else if !has_repo {
+    "This session has no git repository source to push to."
+  } else {
+    ""
+  }
+}
+
+///|
+/// Clear the New form's staged files (and their staging uploads) without closing the form.
+/// Used when the person switches the source mode to a repository or a project.
+fn App::clear_staged_files(self : App) -> Unit {
+  for item in self.staged.get() {
+    if item.upload_id != "" {
+      self.delete_upload(item.upload_id)
+    }
+  }
+  @resource.batch(fn() {
+    self.staged.set([])
+    self.upload_progress.set("")
+  })
+}
+
+///|
+/// The Repository URL input. Typing a non-empty URL switches the form to repo mode: staged files
+/// and any selected project are cleared (one source per session); the explicit Run commands tick
+/// is not touched while a source remains, but clearing the URL back to empty returns the tick to
+/// off when no other source is selected (fail-closed).
+fn App::set_repo_url(self : App, value : String) -> Unit {
+  self.new_repo_url.val = value
+  let selected = repo_source_selected(value)
+  let was = self.new_repo_selected.get()
+  if selected {
+    if self.new_project.get() != "" {
+      self.new_project.set("")
+    }
+    if self.staged.get().length() > 0 {
+      self.clear_staged_files()
+    }
+    if !was {
+      self.new_repo_selected.set(true)
+    }
+  } else {
+    if was {
+      self.new_repo_selected.set(false)
+    }
+    if self.staged.get().length() == 0 && self.new_project.get() == "" {
+      self.new_allow_shell.set(false)
+    }
+  }
+}
+
+///|
+fn App::set_repo_ref(self : App, value : String) -> Unit {
+  self.new_repo_ref.val = value
+}
+
+///|
+/// The Project select. Choosing a project switches the form to project mode: the repository
+/// URL/ref and staged files are cleared; clearing the selection back to "No project" returns
+/// Run commands to off when no other source remains.
+fn App::set_project_selection(self : App, id : String) -> Unit {
+  self.new_project.set(id)
+  if id != "" {
+    if self.new_repo_url.val != "" || self.new_repo_selected.get() {
+      self.new_repo_url.val = ""
+      self.new_repo_ref.val = ""
+      self.new_repo_selected.set(false)
+    }
+    if self.staged.get().length() > 0 {
+      self.clear_staged_files()
+    }
+  } else if self.staged.get().length() == 0 && !self.new_repo_selected.get() {
+    self.new_allow_shell.set(false)
+  }
+}
+
+///|
+/// "Use for new session": close the Projects view, open the New form, and select the project.
+/// The person still has to tick Run commands for the project's shell session.
+fn App::use_project(self : App, id : String) -> Unit {
+  if id == "" || !self.host_files.get() {
+    return
+  }
+  self.show_projects.set(false)
+  self.show_tools.set(false)
+  self.close_files()
+  self.clear_files_data()
+  self.open_new()
+  self.set_project_selection(id)
+  self.focus_after.val = "new-task"
+}
+
+///|
+/// Open the Projects view (closing Files/Tools, which share the right pane) and load the list.
+fn App::open_projects(self : App) -> Unit {
+  self.close_files()
+  self.show_tools.set(false)
+  self.show_projects.set(true)
+  self.load_projects()
+}
+
+///|
+/// The sidebar's Projects button.
+fn App::toggle_projects(self : App) -> Unit {
+  if self.show_projects.get() {
+    self.show_projects.set(false)
+    return
+  }
+  self.open_projects()
+}
+
+///|
+/// Forget the Projects view, its list and its create form (disconnect / token rejection).
+fn App::reset_projects_state(self : App) -> Unit {
+  self.show_projects.set(false)
+  self.projects.set([])
+  self.projects_loaded.set(false)
+  self.projects_loading.set(false)
+  self.projects_error.set("")
+  self.project_saving.set(false)
+  self.project_name.val = ""
+  self.project_url.val = ""
+  self.project_ref.val = ""
+  self.project_instructions.val = ""
+}
+
+///|
+/// Reset the per-session repo actions (push branch input, in-flight flags). Called when the
+/// selection changes and when file-view data is cleared.
+fn App::reset_git_actions(self : App) -> Unit {
+  self.push_branch.val = ""
+  self.pushing.set(false)
+  self.patch_exporting.set(false)
+}
+
+///|
+/// `GET /api/projects` — the saved projects (also feeds the New form's project select). A
+/// selected project that no longer exists is cleared; when it was the only source, Run commands
+/// returns to off. Failures stay in `projects_error` for the Projects view; the New form simply
+/// shows no extra options.
+fn App::load_projects(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.projects_loading.get() {
+    return
+  }
+  self.projects_loading.set(true)
+  self.projects_error.set("")
+  request(
+    "GET",
+    "/api/projects",
+    token,
+    None,
+    fn(status, body) {
+      if self.token.get() != token {
+        return
+      }
+      self.projects_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let list = parse_projects(body)
+        self.projects.set(list)
+        self.projects_loaded.set(true)
+        let selected = self.new_project.get()
+        if selected != "" {
+          let mut found = false
+          for project in list {
+            if project.id == selected {
+              found = true
+            }
+          }
+          if !found {
+            self.new_project.set("")
+            if self.staged.get().length() == 0 && !self.new_repo_selected.get() {
+              self.new_allow_shell.set(false)
+            }
+          }
+        }
+        return
+      }
+      self.projects_error.set(
+        "could not load projects (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.projects_loading.set(false)
+      self.projects_error.set("could not load projects: " + message)
+    },
+  )
+}
+
+///|
+/// `POST /api/projects` — create a project from the form. Success clears the form, reloads the
+/// list and says so; a refusal keeps the typed values and shows the console's sentence.
+fn App::create_project(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.project_saving.get() {
+    return
+  }
+  let name = self.project_name.val.trim().to_owned()
+  let url = self.project_url.val.trim().to_owned()
+  let git_ref = self.project_ref.val.trim().to_owned()
+  let instructions = self.project_instructions.val
+  if name == "" {
+    self.notice.set("Project name is required.")
+    return
+  }
+  if url == "" {
+    self.notice.set("Repository URL is required.")
+    return
+  }
+  self.project_saving.set(true)
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/projects",
+    token,
+    Some(project_body(name, url, git_ref, instructions)),
+    fn(status, body) {
+      self.project_saving.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 201 || status == 200 {
+        self.project_name.val = ""
+        self.project_url.val = ""
+        self.project_ref.val = ""
+        self.project_instructions.val = ""
+        self.say("project \"" + name + "\" created", ok=true)
+        self.load_projects()
+        return
+      }
+      self.notice.set(
+        "could not save the project (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      self.project_saving.set(false)
+      self.notice.set("could not save the project: " + message)
+    },
+  )
+}
+
+///|
+/// `DELETE /api/projects/{id}` — remove a project and reload the list. Sessions keep their own
+/// repo source and project id; only the saved record goes. If the deleted project was selected
+/// in the New form, that selection is cleared (and Run commands returns to off with no source).
+fn App::delete_project(self : App, project : ProjectInfo) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.project_saving.get() {
+    return
+  }
+  self.project_saving.set(true)
+  self.clear_notice()
+  request(
+    "DELETE",
+    "/api/projects/" + encode_component(project.id),
+    token,
+    None,
+    fn(status, body) {
+      self.project_saving.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 204 || status == 200 {
+        if self.new_project.get() == project.id {
+          self.new_project.set("")
+          if self.staged.get().length() == 0 && !self.new_repo_selected.get() {
+            self.new_allow_shell.set(false)
+          }
+        }
+        let label = if project.name != "" { project.name } else { project.id }
+        self.say("project \"" + label + "\" deleted", ok=true)
+        self.load_projects()
+        return
+      }
+      self.notice.set(
+        "could not delete the project (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      self.project_saving.set(false)
+      self.notice.set("could not delete the project: " + message)
+    },
+  )
+}
+
+///|
+/// `GET /api/sessions/{id}/export/patch` — download the host-written workspace diff as
+/// `limes-<id>.patch` through a blob URL (the bearer token stays in the header, never in a
+/// URL). A 404 is the normal "no diff yet" answer and is reported as such.
+fn App::export_patch(self : App) -> Unit {
+  let token = self.token.get()
+  let id = self.selected.get()
+  if token == "" || id == "" || self.patch_exporting.get() {
+    return
+  }
+  self.patch_exporting.set(true)
+  fetch_blob(
+    "/api/sessions/" + encode_component(id) + "/export/patch",
+    token,
+    fn(status, blob, body) {
+      self.patch_exporting.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        js_download_blob(blob, "limes-" + id + ".patch")
+        return
+      }
+      if status == 404 {
+        self.notice.set(
+          "no patch to export yet: no diff has been written for this session",
+        )
+        return
+      }
+      self.notice.set(
+        "could not export the patch (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      self.patch_exporting.set(false)
+      self.notice.set("could not export the patch: " + message)
+    },
+  )
+}
+
+///|
+/// `POST /api/sessions/{id}/push {branch?}` — a person action on a finished repo session. The
+/// branch input is optional: blank sends `{}` and lets the server default to `limes/<session>`.
+/// Success clears the input and shows the pushed branch + commit; a failure keeps whatever the
+/// person typed and shows the console's sentence.
+fn App::push_session(self : App) -> Unit {
+  let token = self.token.get()
+  let id = self.selected.get()
+  if token == "" || id == "" || self.pushing.get() {
+    return
+  }
+  let running = match self.meta.get() {
+    Some(loaded) => loaded.running
+    None => true
+  }
+  let reason = push_unavailable_reason(
+    running,
+    self.sources_loaded.get(),
+    has_git_source_in(self.sources.get()),
+  )
+  if reason != "" {
+    return
+  }
+  let branch = self.push_branch.val.trim().to_owned()
+  self.pushing.set(true)
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/sessions/" + encode_component(id) + "/push",
+    token,
+    Some(push_body(branch)),
+    fn(status, body) {
+      self.pushing.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if self.selected.get() != id {
+        return
+      }
+      if status == 200 {
+        let data = parse_json(body)
+        let response_branch = json_string(data, "branch")
+        let commit = json_string(data, "commit")
+        let shown_branch = if response_branch != "" {
+          response_branch
+        } else if branch != "" {
+          branch
+        } else {
+          "limes/" + id
+        }
+        let shown_commit = if commit != "" { commit } else { "?" }
+        self.push_branch.val = ""
+        self.say("pushed " + shown_branch + " at " + shown_commit, ok=true)
+        return
+      }
+      self.notice.set(
+        "could not push the branch (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      self.pushing.set(false)
+      if self.selected.get() != id {
+        return
+      }
+      self.notice.set("could not push the branch: " + message)
+    },
+  )
+}
+
+///|
+/// The Project `<select>`: a blank "No project" option plus one option per loaded project. The
+/// native `<select>` is built through `jsx` because luna has no select/option factory; its
+/// `change` handler lives on the wrapping row (change events bubble).
+fn project_select_node(app : App) -> DomNode {
+  let selected = app.new_project.get()
+  let options : Array[DomNode] = []
+  let blank_attrs = [("value", attr_static(""))]
+  if selected == "" {
+    blank_attrs.push(("selected", attr_static("selected")))
+  }
+  options.push(jsx("option", blank_attrs, [text("No project (plain session)")]))
+  for project in app.projects.get() {
+    let attrs = [("value", attr_static(project.id))]
+    if project.id == selected {
+      attrs.push(("selected", attr_static("selected")))
+    }
+    let label = if project.name != "" {
+      if project.repo_url != "" {
+        project.name + " — " + project.repo_url
+      } else {
+        project.name
+      }
+    } else {
+      project.repo_url
+    }
+    options.push(jsx("option", attrs, [text(label)]))
+  }
+  let attrs = [
+    ("id", attr_static("new-project")),
+    ("className", attr_static("new-project")),
+    ("aria-label", attr_static("Project for the new session")),
+  ]
+  jsx("select", attrs, options)
+}
+
+///|
+/// The New form's repository + project controls (plus the single-source hint). Rendered only
+/// when `/api/host` says file sources (uploads, git repos and projects all need the shared
+/// state root) are available; `files_attach_zone` shows the explanation otherwise.
+fn new_repo_project_zone(app : App) -> Array[DomNode] {
+  let parts : Array[DomNode] = []
+  parts.push(
+    p(id="new-source-hint", class="hint new-source-hint") <| [
+      text(
+        "One source per session: attached files, a repository, or a project.",
+      ),
+    ],
+  )
+  parts.push(
+    div(class="new-repo-row") <| [
+      label(for_="new-repo-url", class="new-source-label") <| [
+        text("Repository"),
+      ],
+      input(
+        id="new-repo-url",
+        class="new-repo-url",
+        type_="text",
+        placeholder="https://host/owner/repo.git",
+        value=app.new_repo_url.val,
+        dyn_attrs=[
+          ("aria-label", attr_static("Repository URL for the new session")),
+        ],
+        on=events()
+          .input(fn(ev) {
+            app.set_repo_url(ev.target().as_any()._get("value").to_string())
+          })
+          .keydown(fn(ev) {
+            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+              ev.preventDefault()
+              app.create_new()
+            }
+          }),
+      ),
+      input(
+        id="new-repo-ref",
+        class="new-repo-ref",
+        type_="text",
+        placeholder="branch, tag, or commit (optional)",
+        value=app.new_repo_ref.val,
+        dyn_attrs=[
+          ("aria-label", attr_static("Repository ref for the new session")),
+        ],
+        on=events()
+          .input(fn(ev) {
+            app.set_repo_ref(ev.target().as_any()._get("value").to_string())
+          })
+          .keydown(fn(ev) {
+            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+              ev.preventDefault()
+              app.create_new()
+            }
+          }),
+      ),
+    ],
+  )
+  parts.push(
+    p(id="new-repo-hint", class="hint") <| [
+      text(
+        "Cloned by the console before launch (https://, http:// or file://; no SSH). Credentials come from the console's git token, never typed here.",
+      ),
+    ],
+  )
+  parts.push(
+    div(
+      class="new-project-row",
+      on=events().change(fn(ev) {
+        let value = ev.target().as_any()._get("value").to_string()
+        app.set_project_selection(value)
+      }),
+    ) <| [
+      label(for_="new-project", class="new-source-label") <| [
+        text("Project"),
+      ],
+      project_select_node(app),
+    ],
+  )
+  let selected_project = app.new_project.get()
+  if selected_project != "" {
+    let name = project_label(app.projects.get(), selected_project)
+    parts.push(
+      p(id="new-project-hint", class="hint") <| [
+        text(
+          "Project " +
+          name +
+          ": its repository is cloned into the session and its instructions are written to /human/project.md.",
+        ),
+      ],
+    )
+  } else if app.projects_loaded.get() && app.projects.get().length() == 0 {
+    parts.push(
+      p(id="new-project-hint", class="hint") <| [
+        text("No projects yet — create one under Projects."),
+      ],
+    )
+  } else {
+    parts.push(text(""))
+  }
+  parts
+}
+
+///|
+/// The Files view's repo actions: Download patch (any session with a workspace diff) and Push
+/// branch (a finished session with a git source). Push is disabled with the reason in its title
+/// while the session runs, while its sources are loading, or for a non-repo session.
+fn git_actions_row(app : App) -> DomNode {
+  let selected = app.selected.get()
+  let has_git = has_git_source_in(app.sources.get())
+  let meta = app.meta.get()
+  let running = match meta {
+    Some(loaded) => loaded.running
+    None => true
+  }
+  let push_reason = match meta {
+    None => "Session details are still loading."
+    Some(_) =>
+      push_unavailable_reason(running, app.sources_loaded.get(), has_git)
+  }
+  let pushing = app.pushing.get()
+  let push_disabled = push_reason != "" || pushing
+  let push_title = if pushing {
+    "Pushing branch…"
+  } else if push_reason != "" {
+    push_reason
+  } else {
+    "Push the session's work copy to a branch on the source remote (no force)"
+  }
+  let exporting = app.patch_exporting.get()
+  let export_disabled = exporting
+  let export_title = if exporting {
+    "Exporting patch…"
+  } else {
+    "Download the workspace diff as limes-" + selected + ".patch"
+  }
+  div(id="git-actions", class="files-git-actions") <| [
+    button(
+      id="export-patch",
+      class="download",
+      disabled=export_disabled,
+      dyn_attrs=[
+        ("title", attr_static(export_title)),
+        ("aria-label", attr_static("Download patch")),
+      ],
+      on=events().click(fn(_) { app.export_patch() }),
+    ) <| [
+      text("Download patch"),
+    ],
+    input(
+      id="push-branch-input",
+      class="push-input",
+      type_="text",
+      placeholder="limes/<session>",
+      value=app.push_branch.val,
+      disabled=push_disabled,
+      dyn_attrs=[
+        ("aria-label", attr_static("Branch to push to")),
+        ("title", attr_static(push_title)),
+      ],
+      on=events()
+        .input(fn(ev) {
+          app.push_branch.val = ev.target().as_any()._get("value").to_string()
+        })
+        .keydown(fn(ev) {
+          if ev.key == "Enter" {
+            ev.preventDefault()
+            app.push_session()
+          }
+        }),
+    ),
+    button(
+      id="push-branch",
+      class="download push",
+      disabled=push_disabled,
+      dyn_attrs=[
+        ("title", attr_static(push_title)),
+        ("aria-label", attr_static("Push branch")),
+      ],
+      on=events().click(fn(_) { app.push_session() }),
+    ) <| [
+      text("Push branch"),
+    ],
+  ]
+}
+
+///|
+/// One project card: name, repository URL, ref, instructions excerpt, timestamps, and the Use /
+/// Delete actions. Every field is rendered as text.
+fn project_card(app : App, index : Int32, project : ProjectInfo) -> DomNode {
+  let saving = app.project_saving.get()
+  let shown_name = if project.name != "" { project.name } else { project.id }
+  let ref_text = if project.git_ref != "" {
+    "ref " + project.git_ref
+  } else {
+    "default branch"
+  }
+  let instructions = if project.instructions.trim() == "" {
+    "No instructions"
+  } else {
+    project_excerpt(project.instructions)
+  }
+  let use_title = if !app.host_files.get() {
+    files_unavailable_text()
+  } else if saving {
+    "Saving…"
+  } else {
+    "Open the New form with this project selected"
+  }
+  li(
+    id="project-" + index.to_string(),
+    class="project-card",
+    dyn_attrs=[
+      ("data-id", attr_static(project.id)),
+      ("data-name", attr_static(project.name)),
+    ],
+  ) <| [
+    div(class="project-head") <| [
+      span(class="project-name") <| [
+        text(shown_name),
+      ],
+      span(class="project-ref") <| [
+        text(ref_text),
+      ],
+    ],
+    span(class="file-meta project-url") <| [
+      text(project.repo_url),
+    ],
+    p(class="project-instructions") <| [
+      text(instructions),
+    ],
+    span(class="project-times") <| [
+      text(
+        "created " + project.created_at + " · updated " + project.updated_at,
+      ),
+    ],
+    div(class="project-actions") <| [
+      button(
+        id="project-use-" + index.to_string(),
+        class="download",
+        disabled=!app.host_files.get() || saving,
+        dyn_attrs=[("title", attr_static(use_title))],
+        on=events().click(fn(_) { app.use_project(project.id) }),
+      ) <| [
+        text("Use for new session"),
+      ],
+      button(
+        id="project-delete-" + index.to_string(),
+        class="delete",
+        disabled=saving,
+        dyn_attrs=[("title", attr_static("Delete this project record"))],
+        on=events().click(fn(_) { app.delete_project(project) }),
+      ) <| [
+        text("Delete"),
+      ],
+    ],
+  ]
+}
+
+///|
+/// The right pane's Projects view: header (Refresh/Close), loading/empty/error/list states and
+/// the create form. The session list, notice and connection banner stay around it.
+fn projects_view(app : App) -> DomNode {
+  let list = app.projects.get()
+  let loading = app.projects_loading.get()
+  let loaded = app.projects_loaded.get()
+  let error = app.projects_error.get()
+  let saving = app.project_saving.get()
+  let children : Array[DomNode] = []
+  children.push(
+    div(class="files-head") <| [
+      h2() <| [
+        text("Projects"),
+      ],
+      span(class="count") <| [
+        text(list.length().to_string()),
+      ],
+      div(class="files-actions") <| [
+        button(
+          id="projects-refresh",
+          class="cancel",
+          disabled=loading,
+          on=events().click(fn(_) { app.load_projects() }),
+        ) <| [
+          text("Refresh"),
+        ],
+        button(
+          id="projects-close",
+          class="cancel",
+          on=events().click(fn(_) { app.show_projects.set(false) }),
+        ) <| [
+          text("Close"),
+        ],
+      ],
+    ],
+  )
+  if error != "" {
+    children.push(
+      p(id="projects-error", class="notice") <| [
+        text(error),
+      ],
+    )
+  } else if loading && list.length() == 0 {
+    // Loading with nothing to show yet (first load, or a refresh after an empty/error state)
+    // shows the loading line; a refresh over an existing list keeps the list on screen.
+    children.push(
+      p(id="projects-loading", class="hint") <| [
+        text("Loading projects…"),
+      ],
+    )
+  } else if loaded && list.length() == 0 {
+    children.push(
+      p(id="projects-empty", class="hint") <| [
+        text(
+          "No projects yet. Create one below, or use a repository URL in a new session.",
+        ),
+      ],
+    )
+  } else if loaded {
+    let rows : Array[DomNode] = []
+    for i, project in list {
+      rows.push(project_card(app, i, project))
+    }
+    children.push(ul(id="projects", class="project-list") <| rows)
+  } else {
+    children.push(
+      p(id="projects-loading", class="hint") <| [
+        text("Loading projects…"),
+      ],
+    )
+  }
+  // Create form: name, repository URL, optional ref, optional instructions.
+  children.push(
+    div(id="project-form", class="project-form") <| [
+      p(class="project-form-title") <| [
+        text("New project"),
+      ],
+      input(
+        id="project-name",
+        class="project-field",
+        type_="text",
+        placeholder="Project name",
+        value=app.project_name.val,
+        dyn_attrs=[("aria-label", attr_static("Project name"))],
+        on=events().input(fn(ev) {
+          app.project_name.val = ev.target().as_any()._get("value").to_string()
+        }),
+      ),
+      input(
+        id="project-url",
+        class="project-field",
+        type_="text",
+        placeholder="https://host/owner/repo.git",
+        value=app.project_url.val,
+        dyn_attrs=[("aria-label", attr_static("Project repository URL"))],
+        on=events().input(fn(ev) {
+          app.project_url.val = ev.target().as_any()._get("value").to_string()
+        }),
+      ),
+      input(
+        id="project-ref",
+        class="project-field",
+        type_="text",
+        placeholder="Branch, tag, or commit (optional)",
+        value=app.project_ref.val,
+        dyn_attrs=[("aria-label", attr_static("Project ref (optional)"))],
+        on=events().input(fn(ev) {
+          app.project_ref.val = ev.target().as_any()._get("value").to_string()
+        }),
+      ),
+      textarea(
+        id="project-instructions",
+        class="project-field project-instructions-input",
+        placeholder="Instructions for the agent (optional) — written to /human/project.md",
+        dyn_attrs=[
+          ("aria-label", attr_static("Project instructions (optional)")),
+        ],
+        on=events().input(fn(ev) {
+          app.project_instructions.val = ev
+            .target()
+            .as_any()
+            ._get("value")
+            .to_string()
+        }),
+      ) <| [
+        text(app.project_instructions.val),
+      ],
+      div(class="project-form-actions") <| [
+        button(
+          id="project-save",
+          class="create",
+          disabled=saving,
+          on=events().click(fn(_) { app.create_project() }),
+        ) <| [
+          text(if saving { "Saving…" } else { "Save project" }),
+        ],
+      ],
+      p(class="hint") <| [
+        text(
+          "A project stores a repository and optional instructions. Every session created from it gets its own clone and its own copy of the instructions at /human/project.md.",
+        ),
+      ],
+    ],
+  )
+  section(id="projects-view", class="files-view projects-view") <| children
+}
+
+// ---------------------------------------------------------------------------------------
 // Styles: the page shell's stylesheet lives in `ui/site/index.html` (outside this package's
 // scope), so the file-I/O surface injects its own small block once at start-up.
 // ---------------------------------------------------------------------------------------
@@ -3204,6 +4425,24 @@ fn files_css() -> String {
     ".human-staged-actions .staged-remove{margin-left:0}", ".human-retry{flex:none;padding:2px 7px;border-radius:6px;border:1px solid var(--border-strong);background:var(--panel-2);color:var(--text-soft);font-size:11px;font-weight:600}",
     ".human-retry:hover:not(:disabled){background:var(--panel-3);color:var(--text)}",
     ".human-retry:disabled{opacity:.4}", ".human-file .file-meta{font-family:var(--mono);font-size:10.5px}",
+    ".new-source-hint{margin:0}", ".new-repo-row,.new-project-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}",
+    ".new-source-label{font-size:11px;color:var(--muted);flex:none;text-transform:uppercase;letter-spacing:.05em}",
+    ".new-repo-url,.new-repo-ref,.new-project{padding:8px 9px;background:var(--bg);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-size:12px;min-width:0}",
+    ".new-repo-url{flex:1 1 170px}", ".new-repo-ref{flex:1 1 110px}", ".new-project{flex:1 1 180px}",
+    ".source-git{border-color:var(--border-strong)}", ".git-url,.git-commit{font-family:var(--mono);font-size:10.5px}",
+    ".git-commit{color:var(--text-soft)}", ".files-git-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px}",
+    ".push-input{padding:5px 8px;border-radius:7px;border:1px solid var(--border-strong);background:var(--bg);color:var(--text);font-size:11.5px;min-width:150px;flex:1 1 170px;max-width:260px}",
+    ".push-input:disabled{opacity:.5}", ".project-list{display:flex;flex-direction:column;gap:8px;margin:0 0 14px}",
+    ".project-card{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--panel);min-width:0}",
+    ".project-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}", ".project-name{font-size:13px;font-weight:650;color:var(--text);overflow-wrap:anywhere}",
+    ".project-ref{font-size:10.5px;color:var(--muted);border:1px solid var(--border-strong);border-radius:999px;padding:1px 7px;flex:none}",
+    ".project-url{font-family:var(--mono);font-size:11px}", ".project-instructions{margin:2px 0 0;font-size:12px;color:var(--text-soft);overflow-wrap:anywhere;white-space:pre-wrap}",
+    ".project-times{font-size:10.5px;color:var(--faint)}", ".project-actions{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}",
+    ".project-form{display:flex;flex-direction:column;gap:7px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--panel);max-width:640px}",
+    ".project-form-title{margin:0;font-size:13px;font-weight:650}", ".project-field{padding:8px 9px;background:var(--bg);border:1px solid var(--border-strong);border-radius:8px;color:var(--text);font-size:12px;width:100%}",
+    ".project-instructions-input{min-height:70px;resize:vertical}", ".project-form-actions{display:flex;gap:6px}",
+    ".project-form .hint{margin:0}", ".project-tag{margin:0 0 6px}", ".project-link{padding:2px 8px;border-radius:999px;border:1px solid var(--border-strong);background:var(--panel-2);color:var(--text-soft);font-size:11px;font-weight:600}",
+    ".project-link:hover{background:var(--panel-3);color:var(--text)}",
   ].join("\n")
 }
 
