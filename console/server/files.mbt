@@ -1551,8 +1551,10 @@ async fn handle_export_patch(
         "X-Content-Type-Options": "nosniff",
         "Content-Disposition": attachment_disposition(filename),
       }
-      let writer = res.respond(status=200, headers~)
-      if !(req.meth is Head) {
+      if req.meth is Head {
+        res.send_void(status=200, headers~)
+      } else {
+        let writer = res.respond(status=200, headers~)
         writer.write(bytes)
       }
       Ok(())

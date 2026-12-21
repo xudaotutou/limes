@@ -1156,7 +1156,10 @@ def files_finished():
 
 
 def git_out(args, cwd=None):
-    proc = subprocess.run(["git"] + args, cwd=cwd, capture_output=True, text=True,
+    # Host-side verification only: the root smoke may read a work copy that the root
+    # bootstrap chowned to uid 1000, which git refuses as "dubious ownership" unless told
+    # otherwise. `-c safe.directory=*` is test-only and scoped to these verification calls.
+    proc = subprocess.run(["git", "-c", "safe.directory=*"] + args, cwd=cwd, capture_output=True, text=True,
                           env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"})
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -1506,8 +1509,8 @@ def repo_projects():
            (by_id.get(keep_id, {}).get("ref"), by_id.get(keep_id, {}).get("instructions")),
            (None, "Kept for the down check."))
 
-    fetched = project_of(E("PROJECT_GET_JSON")) or {}
-    expect("repo-projects: GET /api/projects/<id> returns the updated project",
+    fetched = project_of(E("PROJECT_GET_UPDATED_JSON")) or {}
+    expect("repo-projects: GET /api/projects/<id> after PUT returns the updated project",
            (fetched.get("id"), fetched.get("name")), (project_id, "Smoke project updated"))
 
     session = read_json(E("PROJECT_SESSION_JSON"))
@@ -2044,6 +2047,14 @@ is_positive_int() { # value
   esac
 }
 
+# Is a session status terminal (done/failed/cancelled/interrupted)? Prints "yes" or "no".
+is_terminal_status() { # status
+  case $1 in
+    done|failed|cancelled|interrupted) echo yes ;;
+    *) echo no ;;
+  esac
+}
+
 # Is the value a <prefix>_<hex> id of the given hex length? Prints "yes" or "no".
 is_hex_id() { # value prefix hex-length
   case $1 in
@@ -2081,6 +2092,21 @@ api_raw() { # method path outfile [curl args...]
   API_CODE=$(curl -sS --max-time 30 -o "$raw_out" -w '%{http_code}' \
     -X "$raw_method" -H "Authorization: Bearer $TOKEN" "$@" "$URL$raw_path") || raw_rc=$?
   if [ "$raw_rc" -ne 0 ]; then API_CODE=000; fi
+}
+
+# HEAD a path with curl's --head: it sends HEAD and stops after the response headers.
+# Do NOT use `-X HEAD`: that makes curl treat the reply like a GET and wait for the
+# Content-Length body, which hangs against any correct keep-alive server (the old smoke's
+# `api_raw HEAD` did exactly that). path outfile headerfile -> API_CODE; outfile is empty.
+api_head() { # path outfile headerfile
+  head_path=$1
+  head_out=$2
+  head_hdr=$3
+  head_rc=0
+  API_CODE=$(curl -sS --max-time 30 --head -D "$head_hdr" -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer $TOKEN" "$URL$head_path") || head_rc=$?
+  : > "$head_out"
+  if [ "$head_rc" -ne 0 ]; then API_CODE=000; fi
 }
 
 # Print the source id for a workspace-relative source path from $TMP/api.json (GET /sources).
@@ -2810,11 +2836,14 @@ repo_phase() {
   REPO_CREATED=1
   TRACKED_CONTAINERS="$TRACKED_CONTAINERS limes-$SID_REPO limes-$SID_REPO-gateway"
 
+  # `running` alone is lock-based and can read false before the host has launched the
+  # session; wait for the terminal metadata status too, then for the work artifacts below.
   repo_running=1
   repo_i=0
   while [ "$repo_i" -lt 240 ]; do
     api GET "/api/sessions/$SID_REPO"
-    if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+    if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ] &&
+       [ "$(is_terminal_status "$(api_field status)")" = "yes" ]; then
       repo_running=0
       break
     fi
@@ -2871,7 +2900,7 @@ repo_phase() {
   check "GET /diff (repo session) answers 200" "200" "$API_CODE"
   api_raw GET "/api/sessions/$SID_REPO/export/patch" "$TMP/repo-patch.bin" -D "$TMP/repo-patch.hdr"
   check "GET .../export/patch answers 200" "200" "$API_CODE"
-  api_raw HEAD "/api/sessions/$SID_REPO/export/patch" "$TMP/repo-patch-head.bin" -D "$TMP/repo-patch-head.hdr"
+  api_head "/api/sessions/$SID_REPO/export/patch" "$TMP/repo-patch-head.bin" "$TMP/repo-patch-head.hdr"
   check "HEAD .../export/patch answers 200" "200" "$API_CODE"
 
   # --- push: the person action pushes the finished session's branch to the bare remote ---
@@ -2909,11 +2938,15 @@ repo_phase() {
   check "POST /api/sessions (repo source, no changes) answers 201" "201" "$API_CODE"
   if [ "$API_CODE" = "201" ]; then
     TRACKED_CONTAINERS="$TRACKED_CONTAINERS limes-$SID_REPO_NOOP limes-$SID_REPO_NOOP-gateway"
+    # The no-op session has no work artifacts to wait for, so it must wait until the session
+    # metadata is terminal as well as running=false (a lock-based running=false alone can be
+    # observed before the host acquires the launch lock; pushing then says "still running").
     noop_running=1
     noop_i=0
     while [ "$noop_i" -lt 240 ]; do
       api GET "/api/sessions/$SID_REPO_NOOP"
-      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ] &&
+         [ "$(is_terminal_status "$(api_field status)")" = "yes" ]; then
         noop_running=0
         break
       fi
@@ -2987,6 +3020,12 @@ PY
   check "PUT /api/projects/<id> replaces the name" "Smoke project updated" "$(api_field project.name)"
   check "PUT /api/projects/<id> keeps the instructions" "$PROJECT_INSTRUCTIONS" "$(api_field project.instructions)"
 
+  # The stored record after the update (the earlier GET was before the PUT).
+  api GET "/api/projects/$PROJECT_ID"
+  cp "$TMP/api.json" "$TMP/project-get-updated.json" 2>/dev/null || true
+  check "GET /api/projects/<id> after PUT answers 200" "200" "$API_CODE"
+  check "GET /api/projects/<id> after PUT returns the updated name" "Smoke project updated" "$(api_field project.name)"
+
   api GET "/api/projects/prj_000000000000000000000000"
   check "GET /api/projects/<missing> answers 404" "404" "$API_CODE"
   api PUT "/api/projects/prj_000000000000000000000000" '{"name":"x","repo_url":"file:///state/git-fixtures/repo.git"}'
@@ -3011,7 +3050,8 @@ PY
     proj_i=0
     while [ "$proj_i" -lt 240 ]; do
       api GET "/api/sessions/$SID_PROJECT"
-      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ]; then
+      if [ "$API_CODE" = "200" ] && [ "$(api_field running)" = "false" ] &&
+         [ "$(is_terminal_status "$(api_field status)")" = "yes" ]; then
         proj_running=0
         break
       fi
@@ -3106,7 +3146,8 @@ PY
          [ -f "$STATE/human/$SID_PROJECT/project.md" ] && echo yes || echo no)"
   fi
 
-  export REPO_SID="$SID_REPO" REPO_NOOP_SID="$SID_REPO_NOOP" PROJECT_SID="$SID_PROJECT" \
+  export SID_FILES="$SID_FILES" \
+    REPO_SID="$SID_REPO" REPO_NOOP_SID="$SID_REPO_NOOP" PROJECT_SID="$SID_PROJECT" \
     REPO_BARE_DIR REPO_URL REPO_SEED_COMMIT REPO_PUSH_COMMIT REPO_PROJECT_PUSH_COMMIT \
     REPO_SOURCE_ID PROJECT_SOURCE_ID PROJECT_ID PROJECT_KEEP_ID PROJECT_INSTRUCTIONS \
     GIT_TOKEN_SENTINEL REPO_CREATED PROJECT_CREATED \
@@ -3121,6 +3162,7 @@ PY
     PROJECT_CREATED_JSON="$TMP/project-created.json" \
     PROJECT_UPDATED_JSON="$TMP/project-updated.json" \
     PROJECT_GET_JSON="$TMP/project-get.json" \
+    PROJECT_GET_UPDATED_JSON="$TMP/project-get-updated.json" \
     PROJECT_LIST_JSON="$TMP/project-list.json" \
     PROJECT_LIST_AFTER_DELETE_JSON="$TMP/project-list-after-delete.json" \
     PROJECT_KEEP_GET_JSON="$TMP/project-keep-get.json" \

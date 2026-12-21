@@ -78,8 +78,10 @@ async fn send_json_value(
 ) -> Unit {
   let bytes = @utf8.encode(body.stringify())
   let headers = response_headers("application/json", bytes.length(), extra)
-  let writer = res.respond(status~, headers~)
-  if !(req.meth is Head) {
+  if req.meth is Head {
+    res.send_void(status~, headers~)
+  } else {
+    let writer = res.respond(status~, headers~)
     writer.write(bytes)
   }
 }
@@ -112,8 +114,10 @@ async fn send_text_value(
     bytes.length(),
     None,
   )
-  let writer = res.respond(status~, headers~)
-  if !(req.meth is Head) {
+  if req.meth is Head {
+    res.send_void(status~, headers~)
+  } else {
+    let writer = res.respond(status~, headers~)
     writer.write(bytes)
   }
 }
@@ -196,8 +200,10 @@ async fn send_bytes_value(
     "X-Content-Type-Options": "nosniff",
     "Content-Disposition": content_disposition_header(disposition, filename),
   }
-  let writer = res.respond(status~, headers~)
-  if !(req.meth is Head) {
+  if req.meth is Head {
+    res.send_void(status~, headers~)
+  } else {
+    let writer = res.respond(status~, headers~)
     writer.write(bytes)
   }
 }
