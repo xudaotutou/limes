@@ -196,10 +196,13 @@ The state directory is mounted read-write at `/state`. Anything inside it is rea
 the console and by the state binds its sessions get; do not put unrelated files in it.
 The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
 state bind. Since ADR 0031 the state directory also holds the session file store — upload
-staging (`uploads/`), materialized seeds (`workspaces/<session>/sources/`), `sources.json`,
-artifact snapshots (`sessions/<session>/artifacts/`) and `artifacts.json` — so the socket
-launcher reports `files: true` at `GET /api/host` and file sources work without extra mounts.
-The console's P0 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the operator
+staging (`uploads/`), host-only file facts (`files/<session>/sources.json`,
+`artifacts.json`, artifact snapshots under `files/<session>/artifacts/`), materialized seeds
+(`workspaces/<session>/sources/`) and the session record (`sessions/<session>/`) — so the
+socket launcher reports `files: true` at `GET /api/host` and file sources work without extra
+mounts. The agent's `/state` bind is read-only, so it can read `files/<session>/` but cannot
+write the console's file facts; on the local path the facts are host-owned. The console's
+P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the operator
 label/quota/retention settings are not forwarded by `up` yet: they are read from the console
 container's environment, and `up` passes a fixed set (see *Environment passed to the console
 container*).

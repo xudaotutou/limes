@@ -141,6 +141,10 @@ pub let files_diff_file : String
 
 pub let files_ephemeral_dir : String
 
+pub let files_root_dir : String
+
+pub fn files_session_dir_path(String, String) -> String
+
 pub let files_sessions_dir : String
 
 pub let files_sources_dir : String

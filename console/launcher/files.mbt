@@ -2,10 +2,13 @@
 /// Session file store for the console launcher (ADR 0031, P0): upload staging, source
 /// materialization, bounded workspace reads and artifact snapshots.
 ///
-/// Everything here writes only under the console's `<home>` (`uploads/`, `sessions/`,
+/// Everything here writes only under the console's `<home>` (`uploads/`, `files/`,
 /// `workspaces/`), reads `ephemeral/` read-only, never spawns a process and never names
-/// a provider key. The HTTP server streams upload bytes into this module and reads files
-/// back; all byte writes stay in `console/launcher` (see
+/// a provider key. Host file facts (`sources.json`, `artifacts.json` and artifact
+/// snapshots) live in host-only `<home>/files/<session>/`, outside the agent-writable
+/// session record directory `<home>/sessions/<session>/` (which this module only reads
+/// for `meta.json` and launch scoping). The HTTP server streams upload bytes into this
+/// module and reads files back; all byte writes stay in `console/launcher` (see
 /// `scripts/check-console-security.sh`).
 ///
 /// Error markers (stable prefixes; helpers at the bottom):
@@ -998,6 +1001,16 @@ fn artifacts_doc_to_json(session : String, artifacts : Array[Artifact]) -> Json 
 pub let files_uploads_dir : String = "uploads"
 
 ///|
+/// Root of host-only per-session file facts: `<home>/files/<session>/` holds
+/// `sources.json`, `artifacts.json` and `artifacts/<artifact-id>/...`. It is deliberately
+/// outside the agent-writable `<home>/sessions/<session>/` record directory (Freehand: the
+/// agent must not be able to rewrite the console's record of attached/published files).
+pub let files_root_dir : String = "files"
+
+///|
+/// The session record directory (`meta.json`, memory, transcript, exec records). This
+/// module only reads `meta.json` there and uses the directory for scope checks; file
+/// facts live under `files_session_dir_path`.
 pub let files_sessions_dir : String = "sessions"
 
 ///|
@@ -1065,6 +1078,14 @@ fn session_dir_path(home : String, session : String) -> String {
 }
 
 ///|
+/// The host-only per-session file-facts directory: `<home>/files/<session>/`. Holds
+/// `sources.json`, `artifacts.json` and `artifacts/<artifact-id>/<relpath>`; created with
+/// mode 0700 and never shared with the session record directory.
+pub fn files_session_dir_path(home : String, session : String) -> String {
+  join_path(join_path(home, files_root_dir), session)
+}
+
+///|
 fn workspaces_root(home : String) -> String {
   join_path(home, files_workspaces_dir)
 }
@@ -1095,18 +1116,21 @@ fn diff_file_path(home : String, session : String) -> String {
 }
 
 ///|
+/// `<home>/files/<session>/artifacts/` — the immutable artifact snapshot root.
 fn artifacts_root(home : String, session : String) -> String {
-  join_path(session_dir_path(home, session), files_artifacts_dir)
+  join_path(files_session_dir_path(home, session), files_artifacts_dir)
 }
 
 ///|
+/// `<home>/files/<session>/artifacts.json` — host-only artifact metadata.
 fn artifacts_meta_path(home : String, session : String) -> String {
-  join_path(session_dir_path(home, session), files_artifacts_meta)
+  join_path(files_session_dir_path(home, session), files_artifacts_meta)
 }
 
 ///|
+/// `<home>/files/<session>/sources.json` — host-only attached-source metadata.
 fn sources_meta_path(home : String, session : String) -> String {
-  join_path(session_dir_path(home, session), files_sources_meta)
+  join_path(files_session_dir_path(home, session), files_sources_meta)
 }
 
 ///|
@@ -1214,8 +1238,12 @@ async fn write_text_private_atomic(
 ) -> Result[Unit, String] {
   let temp = path + ".tmp"
   @fs.write_text(temp, content, create_mode=CreateOrTruncate, permission=0o600) catch {
-    error =>
+    error => {
+      @fs.remove(temp, allow_missing=true) catch {
+        _ => ()
+      }
       return Err("could not write \{debug_quote(path)}: \{error.to_string()}")
+    }
   }
   @fs.chmod(temp, 0o600) catch {
     _ => ()
@@ -2038,11 +2066,60 @@ async fn write_materialized_sources(
 }
 
 ///|
+/// Undo the directories a failed materialization created: the seed (or only the
+/// `sources/` subdirectory when the seed already existed) and the host-only
+/// `<home>/files/<session>/` directory when this call created it.
+async fn materialize_cleanup(
+  files_dir : String,
+  files_existed : Bool,
+  seed : String,
+  seed_sources : String,
+  created_workspace : Bool,
+) -> Unit {
+  if created_workspace {
+    remove_dir_best_effort(seed)
+  } else {
+    remove_dir_best_effort(seed_sources)
+  }
+  if !files_existed {
+    remove_dir_best_effort(files_dir)
+  }
+}
+
+///|
+/// Remove the host-only `<home>/files/<session>/` directory when it is empty, and its
+/// `artifacts/` subdirectory when that is empty too. Used by failed artifact writes so a
+/// failure leaves no empty host-facts directory behind; non-empty directories (pinned
+/// artifacts, other metadata) are never touched.
+async fn prune_empty_files_dirs(home : String, session : String) -> Unit {
+  let files_dir = files_session_dir_path(home, session)
+  let artifacts_dir = artifacts_root(home, session)
+  let artifacts_remaining = @fs.readdir(artifacts_dir, sort=true) catch {
+    _ => ["<unreadable>"]
+  }
+  if artifacts_remaining.length() == 0 {
+    @fs.remove(artifacts_dir, allow_missing=true) catch {
+      _ => ()
+    }
+  }
+  let files_remaining = @fs.readdir(files_dir, sort=true) catch {
+    _ => ["<unreadable>"]
+  }
+  if files_remaining.length() == 0 {
+    @fs.remove(files_dir, allow_missing=true) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
 /// Materialize the requested sources into the session seed before launch:
-/// `<home>/workspaces/<session>/sources/<relpath>`, metadata in
-/// `<home>/sessions/<session>/sources.json` and returned as `Source` values. Refuses a
-/// session that already has `sources.json`, a workspace seed that exists and is not
-/// empty, duplicate names, and uploads that changed after finish. On failure any
+/// `<home>/workspaces/<session>/sources/<relpath>`, metadata in host-only
+/// `<home>/files/<session>/sources.json` and returned as `Source` values. The session
+/// record directory `<home>/sessions/<session>/` is neither created nor written here;
+/// host file facts live outside the agent-writable record directory. Refuses a session
+/// that already has `sources.json`, a workspace seed that exists and is not empty,
+/// duplicate names, and uploads that changed after finish. On failure any
 /// directories/files this call created are removed again. Staging uploads are NOT
 /// deleted here; `cleanup_uploads` runs after a successful launch and the server calls
 /// `rollback_materialized_sources` when launch fails.
@@ -2060,7 +2137,7 @@ pub async fn materialize_sources(
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  let session_path = session_dir_path(home, session)
+  let files_dir = files_session_dir_path(home, session)
   let sources_meta = sources_meta_path(home, session)
   let seed = seed_dir(home, session)
   let seed_sources = join_path(seed, files_sources_dir)
@@ -2108,7 +2185,8 @@ pub async fn materialize_sources(
   }
   let created_workspace = !workspace_existed
   if validated.length() == 0 {
-    match ensure_private_dir(session_path) {
+    let files_existed = path_is_dir(files_dir)
+    match ensure_private_dir(files_dir) {
       Ok(_) => ()
       Err(error) => return Err(error)
     }
@@ -2118,11 +2196,16 @@ pub async fn materialize_sources(
         sources_doc_to_json(session, "empty", []).stringify(),
       ) {
       Ok(_) => Ok([])
-      Err(error) => Err(error)
+      Err(error) => {
+        if !files_existed {
+          remove_dir_best_effort(files_dir)
+        }
+        Err(error)
+      }
     }
   } else {
-    // Read and verify every blob before touching the seed, so a conflict or a corrupt
-    // staging upload leaves the workspace untouched.
+    // Read and verify every blob before touching the seed or files/, so a conflict or a
+    // corrupt staging upload leaves both untouched.
     let loaded : Array[(String, Bytes, String)] = []
     for item in validated {
       let (relpath, info) = item
@@ -2181,33 +2264,35 @@ pub async fn materialize_sources(
       }
       loaded.push((relpath, bytes, hash))
     }
-    match ensure_private_dir(session_path) {
+    let files_existed = path_is_dir(files_dir)
+    match ensure_private_dir(files_dir) {
       Ok(_) => ()
       Err(error) => return Err(error)
     }
     match ensure_private_dir(seed) {
       Ok(_) => ()
-      Err(error) => return Err(error)
+      Err(error) => {
+        materialize_cleanup(
+          files_dir, files_existed, seed, seed_sources, created_workspace,
+        )
+        return Err(error)
+      }
     }
     match ensure_private_dir(seed_sources) {
       Ok(_) => ()
       Err(error) => {
-        if created_workspace {
-          remove_dir_best_effort(seed)
-        } else {
-          remove_dir_best_effort(seed_sources)
-        }
+        materialize_cleanup(
+          files_dir, files_existed, seed, seed_sources, created_workspace,
+        )
         return Err(error)
       }
     }
     let sources = match write_materialized_sources(seed_sources, loaded) {
       Ok(value) => value
       Err(error) => {
-        if created_workspace {
-          remove_dir_best_effort(seed)
-        } else {
-          remove_dir_best_effort(seed_sources)
-        }
+        materialize_cleanup(
+          files_dir, files_existed, seed, seed_sources, created_workspace,
+        )
         return Err(error)
       }
     }
@@ -2218,11 +2303,9 @@ pub async fn materialize_sources(
       ) {
       Ok(_) => Ok(sources)
       Err(error) => {
-        if created_workspace {
-          remove_dir_best_effort(seed)
-        } else {
-          remove_dir_best_effort(seed_sources)
-        }
+        materialize_cleanup(
+          files_dir, files_existed, seed, seed_sources, created_workspace,
+        )
         Err(error)
       }
     }
@@ -2250,9 +2333,12 @@ pub async fn cleanup_uploads(
 }
 
 ///|
-/// Best-effort rollback after a failed launch: remove `sources.json` and the seed
-/// directory this create materialized (or just `<seed>/sources` when the workspace
-/// already existed). Missing paths are ignored.
+/// Best-effort rollback after a failed launch: remove host-only
+/// `<home>/files/<session>/sources.json`, remove `<home>/files/<session>/` when it is
+/// then empty (artifacts, if any, are kept), and remove the seed directory this create
+/// materialized (or just `<seed>/sources` when the workspace already existed). Missing
+/// paths are ignored, so a retry that reuses the session id works; the session record
+/// directory `<home>/sessions/<session>/` is untouched.
 pub async fn rollback_materialized_sources(
   home : String,
   session : String,
@@ -2263,9 +2349,22 @@ pub async fn rollback_materialized_sources(
     Ok(_) => ()
   }
   let errors : Array[String] = []
+  let files_dir = files_session_dir_path(home, session)
   let sources_meta = sources_meta_path(home, session)
   @fs.remove(sources_meta, allow_missing=true) catch {
     error => errors.push("could not remove sources.json: " + error.to_string())
+  }
+  if path_is_dir(files_dir) {
+    let remaining = @fs.readdir(files_dir, sort=true) catch {
+      _ => ["<unreadable>"]
+    }
+    let removable = remaining.length() == 0
+    if removable {
+      @fs.remove(files_dir, allow_missing=true) catch {
+        error =>
+          errors.push("could not remove files directory: " + error.to_string())
+      }
+    }
   }
   let seed = seed_dir(home, session)
   if created_workspace {
@@ -2288,7 +2387,8 @@ pub async fn rollback_materialized_sources(
 }
 
 ///|
-/// Read a session's attached sources from `sources.json`; `[]` when the file is absent.
+/// Read a session's attached sources from host-only
+/// `<home>/files/<session>/sources.json`; `[]` when the file is absent.
 pub async fn session_sources(
   home : String,
   session : String,
@@ -3252,14 +3352,16 @@ async fn collect_output_files(
 
 ///|
 /// Snapshot the session's deliverables. Only a session that is not running is
-/// snapshotted; a running session returns its current artifacts unchanged. When the
-/// session is not running, every regular file under `<work>/outputs/` becomes an
-/// `from: "outputs"` artifact (same path + same sha keeps the existing entry; a changed
-/// file gets a new artifact id and replaces the entry and old snapshot; a removed output
-/// keeps its old snapshot as history). Existing pinned artifacts are preserved.
-/// `artifacts.json` is written atomically and ordered by `created_at`, then `id`.
-/// `limits.max_artifact_bytes` and `limits.max_artifacts` are enforced (per-file byte
-/// limit and total count).
+/// snapshotted; a running session returns its current artifacts unchanged. The session
+/// record directory `<home>/sessions/<session>/` is only checked for scope; metadata and
+/// snapshots are written under host-only `<home>/files/<session>/` (`artifacts.json` and
+/// `artifacts/<artifact-id>/<workspace-relative path>`). When the session is not running,
+/// every regular file under `<work>/outputs/` becomes an `from: "outputs"` artifact
+/// (same path + same sha keeps the existing entry; a changed file gets a new artifact id
+/// and replaces the entry and old snapshot; a removed output keeps its old snapshot as
+/// history). Existing pinned artifacts are preserved. `artifacts.json` is written
+/// atomically and ordered by `created_at`, then `id`. `limits.max_artifact_bytes` and
+/// `limits.max_artifacts` are enforced (per-file byte limit and total count).
 pub async fn snapshot_outputs(
   home : String,
   session : String,
@@ -3291,8 +3393,10 @@ pub async fn snapshot_outputs(
   if running {
     return list_artifacts(home, session)
   }
-  let session_path = session_dir_path(home, session)
-  if !(try (@fs.kind(session_path, follow_symlink=false) is Directory) catch {
+  // Scoping still requires the session record directory; the metadata and snapshots
+  // written below live under host-only `<home>/files/<session>/`.
+  let session_record_dir = session_dir_path(home, session)
+  if !(try (@fs.kind(session_record_dir, follow_symlink=false) is Directory) catch {
       _ => false
     }) {
     return Err(not_found_prefix + "session " + debug_quote(session))
@@ -3411,6 +3515,7 @@ pub async fn snapshot_outputs(
           ) {
           Ok(_) => ()
           Err(error) => {
+            remove_dir_best_effort(join_path(artifacts_root_dir, id))
             failure = Some(error)
             break
           }
@@ -3444,6 +3549,7 @@ pub async fn snapshot_outputs(
           ) {
           Ok(_) => ()
           Err(error) => {
+            remove_dir_best_effort(join_path(artifacts_root_dir, id))
             failure = Some(error)
             break
           }
@@ -3466,6 +3572,7 @@ pub async fn snapshot_outputs(
       for id in created_ids {
         remove_dir_best_effort(join_path(artifacts_root_dir, id))
       }
+      prune_empty_files_dirs(home, session)
       Err(error)
     }
     None => {
@@ -3477,12 +3584,13 @@ pub async fn snapshot_outputs(
         updated.push(artifact)
       }
       updated.sort_by(artifact_compare)
-      match ensure_private_dir(session_path) {
+      match ensure_private_dir(files_session_dir_path(home, session)) {
         Ok(_) => ()
         Err(error) => {
           for id in created_ids {
             remove_dir_best_effort(join_path(artifacts_root_dir, id))
           }
+          prune_empty_files_dirs(home, session)
           return Err(error)
         }
       }
@@ -3496,6 +3604,7 @@ pub async fn snapshot_outputs(
           for id in created_ids {
             remove_dir_best_effort(join_path(artifacts_root_dir, id))
           }
+          prune_empty_files_dirs(home, session)
           return Err(error)
         }
       }
@@ -3574,8 +3683,9 @@ async fn resolve_artifact_file(
 ///|
 /// Pin one workspace file as an immutable artifact: it must be a regular non-symlink
 /// file under the workspace root (working copy preferred, else seed); the snapshot is
-/// copied to `<sessions>/<session>/artifacts/<new-id>/<path>` with `from: "pinned"` and
-/// the workspace-relative path as given. Same path + same sha returns the existing
+/// copied to host-only `<home>/files/<session>/artifacts/<new-id>/<path>` with
+/// `from: "pinned"` and the workspace-relative path as given. The session record
+/// directory is neither required nor created. Same path + same sha returns the existing
 /// artifact with `created = false`; a changed file gets a new id and replaces the old
 /// pinned entry for that path (the old snapshot directory is removed after
 /// `artifacts.json` is written). Enforces `limits.max_artifact_bytes` and
@@ -3702,6 +3812,7 @@ pub async fn pin_artifact(
     Ok(_) => ()
     Err(error) => {
       remove_dir_best_effort(join_path(artifacts_root_dir, id))
+      prune_empty_files_dirs(home, session)
       return Err(error)
     }
   }
@@ -3735,10 +3846,11 @@ pub async fn pin_artifact(
   }
   updated.push(artifact)
   updated.sort_by(artifact_compare)
-  match ensure_private_dir(session_dir_path(home, session)) {
+  match ensure_private_dir(files_session_dir_path(home, session)) {
     Ok(_) => ()
     Err(error) => {
       remove_dir_best_effort(join_path(artifacts_root_dir, id))
+      prune_empty_files_dirs(home, session)
       return Err(error)
     }
   }
@@ -3750,6 +3862,7 @@ pub async fn pin_artifact(
     Ok(_) => ()
     Err(error) => {
       remove_dir_best_effort(join_path(artifacts_root_dir, id))
+      prune_empty_files_dirs(home, session)
       return Err(error)
     }
   }
@@ -3761,9 +3874,10 @@ pub async fn pin_artifact(
 }
 
 ///|
-/// The absolute snapshot path of an artifact, or `None` for an unknown/invalid id or a
-/// missing snapshot file. The stored path is validated again; it is never taken from
-/// the caller.
+/// The absolute snapshot path of an artifact
+/// (`<home>/files/<session>/artifacts/<artifact-id>/<workspace-relative path>`), or `None`
+/// for an unknown/invalid id or a missing snapshot file. The stored path is validated
+/// again; it is never taken from the caller.
 pub async fn artifact_path(
   home : String,
   session : String,

@@ -253,7 +253,7 @@ Deploying the image is not enough for a useful console: with `deploy/console.yam
 session Pod gets `emptyDir` for `/state` and `/audit`, and the human channel has no shared
 claim, so the record dies with the Pod, the console's `GET /api/sessions` is permanently `[]`,
 messages do not work, and file sources are off (`GET /api/host` reports `files: false`).
-Four facts make that the case:
+Five facts make that the case:
 
 - the console reads `$LIMES_HOME/sessions/<id>/` (`console/session`, `LIMES_HOME=/state`);
 - a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
@@ -263,7 +263,11 @@ Four facts make that the case:
 - a file session needs the console's seed (`workspaces/<session>/sources/`), the Pod's `/work`
   (the same claim's `workspaces/<session>` subPath) and the console's view of
   `ephemeral/<session>/` on one filesystem, so the shared session-storage claim is also what
-  enables file I/O (ADR 0031).
+  enables file I/O (ADR 0031);
+- the **host-only file facts** (`files/<session>/sources.json`, `artifacts.json`, snapshots)
+  do not belong on that claim: the console keeps them on its own `/state` PVC, so a session
+  Pod never mounts or sees `files/` and the agent cannot rewrite the console's record
+  (P0.1).
 
 All of these are only visible at once if they are the same directory on both sides, which needs
 ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
@@ -290,7 +294,9 @@ claim at `/state/human`. The `/state/workspaces` and `/state/ephemeral` mounts a
 file sources on: the launcher sees `LIMES_LAUNCHER_STATE_PVC`, gives each session Pod `/work`
 from the claim's `workspaces/<session>` subPath (read-only), the console materializes the
 seed under `<home>/workspaces/<session>/sources/` before launch, and the host writes its
-working copy and diff under `<home>/ephemeral/<session>/`. `scripts/kiri-deploy-console.ps1`
+working copy and diff under `<home>/ephemeral/<session>/`. The host-only file facts
+(`<home>/files/<session>/`) stay on the console's own `/state` PVC, not on the shared
+session-records claim; the session Pod has no `files/` directory. `scripts/kiri-deploy-console.ps1`
 only updates the image and Deployment; it does not configure storage. Messages work only when
 the human claim is configured and mounted on both sides; when it is not, the console's
 message API still refuses and the UI disables messaging, while the rest of the console keeps
@@ -332,8 +338,9 @@ its 501 for create).
    `LIMES_LAUNCHER_STATE_PVC` flag alone still reports `files: true` at `GET /api/host` but the
    seed and work copy are not visible to the console; without the flag the Pod keeps
    `emptyDir`, `files` is false, and uploads or a create with `sources` are refused with 400.
-   Keep the
-   `/state/sessions`, `/state/workspaces` and `/state/ephemeral` mounts together.
+   The host-only facts (`files/<session>/`) stay on the console Deployment's own
+   `/state` PVC (`limes-console-state`), not on this claim; the Pod never mounts them. Keep
+   the `/state/sessions`, `/state/workspaces` and `/state/ephemeral` mounts together.
 
 ### Single-node boundary
 

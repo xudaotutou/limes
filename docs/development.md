@@ -307,7 +307,7 @@ console/core/                      config, ids, token authentication, console au
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
                                    legacy host-CLI profiles, K8s Pods, launch records, probes;
                                    session file store (`files.mbt`: uploads, sources, workspace,
-                                   artifacts, `FileLimits`)
+                                   host-only `files/<session>/` facts, artifacts, `FileLimits`)
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills

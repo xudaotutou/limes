@@ -23,9 +23,10 @@
 #   files       session file I/O (ADR 0031) on the socket launcher: `GET /api/host` reports
 #               files:true; two-step uploads (a text file and a nested `docs/note.txt`);
 #               a tool-first create with sources is refused (400, no containers, staging
-#               kept); a shell session with both sources materializes the seed and
-#               `sources.json`, launches with the seed at /work and /state read-write, and
-#               the mock LLM writes `outputs/report.md`; after the run `GET /workspace`
+#               kept); a shell session with both sources materializes the seed and the
+#               host-only `files/<id>/sources.json`, launches with the seed at /work and
+#               writable session/ephemeral dirs, and the mock LLM writes
+#               `outputs/report.md`; after the run `GET /workspace`
 #               shows the tree, `GET /diff` is a non-empty diff, `GET /artifacts` lazily
 #               snapshots the output (download + text/plain preview), `POST .../artifacts`
 #               pins `sources/docs/note.txt` (from:"pinned", idempotent), and a traversal
@@ -656,8 +657,9 @@ def headers_are(label, hdr, content_type=None, disposition=None, length=None):
 
 
 def files_created():
-    """Host state + source API after a create-with-sources: seed, sources.json, staging
-    consumed, refusal before any container/seed, GET /sources and source downloads."""
+    """Host state + source API after a create-with-sources: seed, host-only
+    files/<id>/sources.json, staging consumed, refusal before any container/seed,
+    GET /sources and source downloads."""
     sid = E("FILES_SID")
     state = E("STATE_REAL")
     text = read_bytes(E("FILES_TEXT"))
@@ -672,9 +674,9 @@ def files_created():
     expect("files-created: host seed workspaces/<id>/sources/docs/note.txt matches the nested upload", seed_nested, nested)
 
     by_path = {}
-    sources_json = read_json(state + "/sessions/" + sid + "/sources.json")
+    sources_json = read_json(state + "/files/" + sid + "/sources.json")
     if not isinstance(sources_json, dict):
-        bad("files-created: sessions/<id>/sources.json is missing or unreadable")
+        bad("files-created: files/<id>/sources.json is missing or unreadable")
     else:
         expect("files-created: sources.json version is 1", sources_json.get("version"), 1)
         expect("files-created: sources.json names the session", sources_json.get("session"), sid)
@@ -698,6 +700,14 @@ def files_created():
                         and non_empty_created(entry.get("created_at")),
                         "title=%r created_at=%r" % (entry.get("title"), entry.get("created_at")))
 
+    # The file facts are host-only: the console reads them under /state/files/<id>/ on its
+    # own state volume, never from the session directory a session Pod can write.
+    expect_true("files-created: sources.json is host-only under files/<id>/ (not under sessions/<id>/)",
+                os.path.exists(state + "/files/" + sid + "/sources.json")
+                and not os.path.exists(state + "/sessions/" + sid + "/sources.json"),
+                "files=%r sessions=%r" % (os.path.exists(state + "/files/" + sid + "/sources.json"),
+                                          os.path.exists(state + "/sessions/" + sid + "/sources.json")))
+
     # A successful create consumes the staging directories.
     for upload_var in ("UPLOAD_TEXT_ID", "UPLOAD_NESTED_ID"):
         uid = E(upload_var)
@@ -716,9 +726,11 @@ def files_created():
     expect_true("files-created: the refused create left no workspace seed",
                 not os.path.exists(state + "/workspaces/" + refused_sid),
                 state + "/workspaces/" + refused_sid + " exists")
-    expect_true("files-created: the refused create left no sources.json",
-                not os.path.exists(state + "/sessions/" + refused_sid + "/sources.json"),
-                state + "/sessions/" + refused_sid + "/sources.json exists")
+    expect_true("files-created: the refused create left no sources.json (files/<id>/ or sessions/<id>/)",
+                not os.path.exists(state + "/files/" + refused_sid + "/sources.json")
+                and not os.path.exists(state + "/sessions/" + refused_sid + "/sources.json"),
+                state + "/files/" + refused_sid + "/sources.json or "
+                + state + "/sessions/" + refused_sid + "/sources.json exists")
     for name in ("limes-" + refused_sid, "limes-" + refused_sid + "-gateway"):
         expect_true("files-created: the refused create started no container " + name,
                     inspect(name) is None, "container exists")
@@ -891,6 +903,22 @@ def files_finished():
         expect("files-finished: the outputs artifact survives the pin",
                len([a for a in items2 if isinstance(a, dict) and a.get("from") == "outputs"
                     and a.get("path") == "outputs/report.md"]), 1)
+
+    # Artifact facts (metadata + snapshots) are host-only on the console's state volume,
+    # not in the session directory a session Pod can write.
+    facts_dir = state + "/files/" + sid
+    out_aid = E("ART_OUTPUT_ID")
+    snapshot_ok = bool(out_aid) and os.path.isfile(
+        facts_dir + "/artifacts/" + out_aid + "/outputs/report.md")
+    expect_true("files-finished: artifacts.json and snapshots are host-only under files/<id>/ (not under sessions/<id>/)",
+                os.path.isfile(facts_dir + "/artifacts.json")
+                and snapshot_ok
+                and not os.path.exists(state + "/sessions/" + sid + "/artifacts.json")
+                and not os.path.exists(state + "/sessions/" + sid + "/artifacts"),
+                "files artifacts.json=%r snapshot=%r sessions facts=%r" % (
+                    os.path.isfile(facts_dir + "/artifacts.json"), snapshot_ok,
+                    (os.path.exists(state + "/sessions/" + sid + "/artifacts.json"),
+                     os.path.exists(state + "/sessions/" + sid + "/artifacts"))))
 
     body = read_bytes(E("FILES_ARTIFACT_PIN_BIN"))
     expect("files-finished: downloaded pinned artifact matches sources/docs/note.txt", body, nested)
@@ -1141,9 +1169,17 @@ print_files_diagnostics() {
     printf -- '--- ephemeral work tree ---\n' >&2
     find "$STATE/ephemeral/$SID_FILES/work" -maxdepth 3 2>/dev/null >&2 || true
   fi
-  if [ -f "$STATE/sessions/$SID_FILES/sources.json" ]; then
-    printf -- '--- sources.json ---\n' >&2
-    cat "$STATE/sessions/$SID_FILES/sources.json" >&2 || true
+  if [ -d "$STATE/files/$SID_FILES" ]; then
+    printf -- '--- host-only file facts (files/<id>/) ---\n' >&2
+    find "$STATE/files/$SID_FILES" -maxdepth 3 2>/dev/null >&2 || true
+    if [ -f "$STATE/files/$SID_FILES/sources.json" ]; then
+      printf -- '--- sources.json ---\n' >&2
+      cat "$STATE/files/$SID_FILES/sources.json" >&2 || true
+    fi
+    if [ -f "$STATE/files/$SID_FILES/artifacts.json" ]; then
+      printf -- '--- artifacts.json ---\n' >&2
+      cat "$STATE/files/$SID_FILES/artifacts.json" >&2 || true
+    fi
   fi
 }
 
@@ -1461,8 +1497,8 @@ PY
     FILES_TRAVERSAL_JSON="$TMP/files-traversal.json"
   run_checks python3 "$TMP/assert.py" files-finished
 
-  # Remove the files session's containers (its seed, sources.json and artifact snapshots
-  # stay on the host for the `down` assertions below).
+  # Remove the files session's containers (its seed and host-only file facts under
+  # files/<id>/ stay on the host for the `down` assertions below).
   api DELETE "/api/sessions/$SID_FILES"
   check "DELETE /api/sessions/<files id> answers 200" "200" "$API_CODE"
   if wait_gone "$FILES_AGENT" && wait_gone "$FILES_GATEWAY"; then
@@ -1857,12 +1893,12 @@ if [ "$STOP_SESSION_CREATED" = "1" ]; then
     "$([ -d "$STATE/sessions/$SID_STOP" ] && echo yes || echo no)"
 fi
 if [ "$FILES_CREATED" = "1" ]; then
-  check "down left the files session's seed, sources.json and artifact snapshots in place" "yes" \
+  check "down left the files session's seed and host-only file facts (files/<id>/ sources.json, artifacts.json, snapshots) in place" "yes" \
     "$([ -f "$STATE/workspaces/$SID_FILES/sources/notes.txt" ] &&
        [ -f "$STATE/workspaces/$SID_FILES/sources/docs/note.txt" ] &&
-       [ -f "$STATE/sessions/$SID_FILES/sources.json" ] &&
-       [ -f "$STATE/sessions/$SID_FILES/artifacts.json" ] &&
-       [ -d "$STATE/sessions/$SID_FILES/artifacts" ] && echo yes || echo no)"
+       [ -f "$STATE/files/$SID_FILES/sources.json" ] &&
+       [ -f "$STATE/files/$SID_FILES/artifacts.json" ] &&
+       [ -d "$STATE/files/$SID_FILES/artifacts" ] && echo yes || echo no)"
 fi
 check "down left config.json + provider.key in place" "yes" \
   "$([ -f "$CONFIG/config.json" ] && [ -f "$CONFIG/provider.key" ] && echo yes || echo no)"

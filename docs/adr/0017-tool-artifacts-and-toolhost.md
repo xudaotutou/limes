@@ -238,3 +238,14 @@ seed or a host folder. [ADR 0031](0031-session-file-io-sources-workspace-artifac
 the session file I/O model (sources, working copy, `outputs/` + pin, safe previews, limits,
 K8s shared storage). The five imports, the no-`tools`-import decision and the tool-first
 bridge rules above stand unchanged.
+
+## Update (2026-12-21): shell consent for file sessions is explicit (P0.1)
+
+Attaching files no longer auto-selects or locks the console's **Run commands** toggle: the
+person ticks it themselves, Create is blocked with a hint until they do, and removing the
+last file resets it to off. The API still refuses a create with `sources` when
+`allow_shell` is false (400 naming the grant), so shell remains an explicit person grant —
+never a side effect of attaching a file. The `fsRead`/`fsWrite` alignment and the
+five-import/no-`tools` rules above are unchanged; [ADR 0031](0031-session-file-io-sources-workspace-artifacts.md)
+records the P0.1 host-owned `files/` layout (host file facts are not in the agent-writable
+session record) and the durable Freehand check.

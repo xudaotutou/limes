@@ -159,26 +159,35 @@ command contract is the help text in `console/src/cli.mbt`.
 
 ## Session files: uploads, sources, artifacts
 
-P0 of [ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md) adds the
-session file store. Writes stay in `console/launcher/files.mbt`; `console/server` streams
+P0/P0.1 of [ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md) adds
+the session file store. Writes stay in `console/launcher/files.mbt`; `console/server` streams
 uploads into it and reads everything else; `console/core` config is unchanged (`FileLimits`
 parses the `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher).
 
 - **Write ownership.** `console/launcher/files.mbt` is the only writer: upload staging under
   `<home>/uploads/<upload-id>/` (`meta.json`, `blob`), seed materialization
-  (`<home>/workspaces/<session>/sources/…` + `sources.json`), artifact snapshots
-  (`<home>/sessions/<session>/artifacts/<id>/…` + `artifacts.json`). The server's upload
-  handler calls `upload_append`; every other route only reads. There is **no new write
-  allow-list exception** in `scripts/check-console-security.sh` and **no sixth console
-  package**.
+  (`<home>/workspaces/<session>/sources/…`), and **host-only file facts** under
+  `<home>/files/<session>/` (`sources.json`, `artifacts.json`, artifact snapshots at
+  `artifacts/<id>/…`). The file facts are deliberately outside the agent-writable
+  `<home>/sessions/<session>/` record (P0.1): on the local socket path the agent's `/state`
+  bind is read-only, so it can read `files/` but not modify it; on Kubernetes `files/` is on
+  the console's own `/state` PVC (`limes-console-state`), not on the shared claim the session
+  Pod mounts, so the Pod does not see it. `sessions/<session>/` keeps the session record and
+  remains model-writable as before. The server's upload handler calls `upload_append`; every
+  other route only reads, and reads/pins/downloads still require a resolvable session
+  (record or launch record). There is **no new write allow-list exception** in
+  `scripts/check-console-security.sh` and **no sixth console package**.
 - **Create with files.** `POST /api/sessions` accepts optional
   `sources: [{"kind":"upload","upload_id":"…"}]`; only uploads are accepted in P0 (a `git`
-  source is 400 naming P1), and sources require `allow_shell: true` (400 otherwise). The
-  handler resolves the session id, validates the staged uploads, materializes the seed
+  source is 400 naming P1), and sources require `allow_shell: true` (400 otherwise). The UI
+  makes shell consent explicit (P0.1): attaching files never ticks or locks **Run commands**;
+  the person ticks it, Create is disabled with a hint (and Ctrl/⌘+Enter is refused) until
+  they do, and removing the last file resets it to off. The handler resolves the session id,
+  validates the staged uploads, materializes the seed and host-owned `files/<session>/sources.json`
   **before** `launcher.start`, passes `session: Some(id)`, then cleans consumed staging and
-  records `attach`; on launch failure it rolls the seed back best-effort, records `attach`
-  ok=false and keeps staging for retry. `request_id` replay returns the original session
-  without re-materializing.
+  records `attach`; on launch failure it rolls the seed (and `files/<session>/` it created)
+  back best-effort, records `attach` ok=false and keeps staging for retry. `request_id` replay
+  returns the original session without re-materializing.
 - **Upload streaming exception.** `PUT /api/uploads/{id}/content` is the one request body
   that bypasses the 64 KiB JSON reader: it streams raw bytes (`application/octet-stream` or
   absent; 415 for another content type) in chunks into `upload_append`, enforces the declared
@@ -279,10 +288,10 @@ not forward them yet.
   authentication-mode variables are ignored.
 - Session files: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl` (with the
   sibling `requests.jsonl` intake sidecar), `log/tasks/index.jsonl`, `exec.jsonl`,
-  `host.pid`/`.lock`; for file sessions also `sources.json`, `artifacts.json` and
-  `artifacts/<artifact-id>/…`, with the seed under `workspaces/<session>/sources/` and upload
-  staging under `uploads/<upload-id>/`; plus `launches.jsonl`, `console-audit.jsonl`,
-  `usage.jsonl`.
+  `host.pid`/`.lock`; for file sessions the **host-only** facts under `files/<session>/`
+  (`sources.json`, `artifacts.json`, `artifacts/<artifact-id>/…`), with the seed under
+  `workspaces/<session>/sources/` and upload staging under `uploads/<upload-id>/`; plus
+  `launches.jsonl`, `console-audit.jsonl`, `usage.jsonl`.
 - Security: the provider key never enters argv, the agent environment or logs; `serve` never
   prints the environment token, while `start` prints its freshly generated token exactly once
   and no token is written to disk; only the allow-listed files are written, and the session
@@ -368,10 +377,12 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   under the state root; the server streams upload bytes in and reads everything else out, so
   the write allow-list and the five-package/17-interface list do not change. Materialization
   happens in the `POST /api/sessions` handler before `launcher.start`, with the session id
-  resolved first; file sessions require `allow_shell: true` and `fsWrite = allow_shell`
-  ([ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)). K8s file
-  sources need `LIMES_LAUNCHER_STATE_PVC`; `GET /api/host` reports `files` and
-  `host_bridge: null` (P2 bridge, P1 Git/projects, P3 connectors pending).
+  resolved first; file sessions require `allow_shell: true`, granted only by the person's
+  explicit **Run commands** tick (attaching files never selects it, P0.1), and
+  `fsWrite = allow_shell` ([ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)).
+  Host file facts live host-owned under `<home>/files/<session>/`; on K8s they stay on the
+  console's own PVC while file sources need `LIMES_LAUNCHER_STATE_PVC`; `GET /api/host` reports
+  `files` and `host_bridge: null` (P2 bridge, P1 Git/projects, P3 connectors pending).
 
 ## MoonBack findings (0.9.0)
 
@@ -411,16 +422,19 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
 
 ## Known gaps / limits
 
-- **Session file I/O is P0, covered offline and in the CI Docker smoke, not live-recorded.**
-  The file store, routes, upload streaming, previews, traversal, limits, audit rows and K8s
-  manifest shapes are covered by console package tests; the UI wire test covers the file
-  controls; the CI-only `tests/console_container_tests.sh` has a files phase. A live
-  Docker/Podman/Kubernetes file run has not been recorded from this tree. Not in P0: host
-  mounts, live folder sync, the native folder bridge (P2, `GET /api/host` returns
-  `host_bridge: null`), Git sources/projects (P1), connectors (P3), mid-session source
-  changes, rich/PDF previews, and automated pruning of sources/artifacts (retention prunes
-  only `ephemeral/`). Windows/Kiri `tools/limes-launcher` does not forward the file-limit env
-  vars yet. See [docs/limitations.md](../docs/limitations.md).
+- **Session file I/O is P0/P0.1, covered offline and in the CI Docker smoke, not
+  live-recorded.** The file store, routes, upload streaming, previews, traversal, limits,
+  audit rows, host-only `files/<session>/` layout, explicit shell consent and K8s manifest
+  shapes are covered by console/UI package tests; the UI wire test covers the file controls
+  and the consent lock; the CI-only `tests/console_container_tests.sh` has a files phase. A
+  live Docker/Podman/Kubernetes file run has not been recorded from this tree. Not in P0:
+  host mounts, live folder sync, the native folder bridge (P2, `GET /api/host` returns
+  `host_bridge: null`), Git sources/projects (P1; plus mid-session `/human/files` and optional
+  `record_artifact`), connectors (P3), mid-session source changes, rich/PDF previews, and
+  automated pruning of sources/artifacts (retention prunes only `ephemeral/`). Session records
+  under `sessions/<id>/` remain model-writable as before; the file facts do not. Windows/Kiri
+  `tools/limes-launcher` does not forward the file-limit env vars yet. See
+  [docs/limitations.md](../docs/limitations.md).
 - **Real-runtime coverage predates the containerized console.** The recorded real-runtime
   evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 control plane (non-root
   `setup`/`start`, root with default `1000:1000` and `0:0`, image HTTPS gateway smoke) and the

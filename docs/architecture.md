@@ -275,7 +275,7 @@ process lives in the `limes-console:dev` container.
 | where | what runs / lives | does not |
 |---|---|---|
 | host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down` on Linux, `tools/limes-launcher` on Windows/Kiri), state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server |
-| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the session file store under `/state` (upload staging, `sources.json`, artifact snapshots) through `console/launcher` | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
+| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the session file store under `/state` (upload staging, host-only `files/<session>/sources.json`, artifact snapshots) through `console/launcher` | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
 | session agent container/Pod | `limes` + the agent component + the model's commands; no provider key | read the console's `/config`, the gateway's lease, or the usage ledger |
 | session gateway container (same network namespace as the agent) | `limes-llm-gateway`; leases the provider/MCP credential from the console (`http://limes-console:18991` on the socket path); writes only its usage ledger (`/audit`) | run a command or read the transcript/workspace |
 | operator-managed toolhost (optional) | `limes-toolhost:dev` on `limes-console-net`; serves Wasm artifacts over MCP | hold a key or compiler; be published on a public interface |
@@ -318,15 +318,24 @@ objects, all under the session state root:
 
 | object | where | written by | read by |
 |---|---|---|---|
-| **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata in `<home>/sessions/<session>/sources.json` | console `launcher` workspace helper, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
+| **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata in host-owned `<home>/files/<session>/sources.json` | console `launcher` workspace helper, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
 | **Workspace** | `<home>/ephemeral/<session>/work` + `workspace.diff` | the host (`limes`) and, through it, the agent | the console read-only (bounded tree, preview, download) |
-| **Artifacts** | `<home>/sessions/<session>/artifacts/<artifact-id>/<relpath>` + `artifacts.json` | console `launcher` workspace helper, copying from the work copy/seed | the console read-only (list, preview, download) |
+| **Artifacts** | host-owned `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` + `<home>/files/<session>/artifacts.json` | console `launcher` workspace helper, copying from the work copy/seed | the console read-only (list, preview, download) |
+
+**Host file facts are host-owned.** `sources.json`, `artifacts.json` and artifact snapshots
+live under `<home>/files/<session>/`, not in the agent-writable session record. On the local
+socket path the agent's `/state` bind is read-only — it can read `files/` but not modify it; on
+Kubernetes `files/` stays on the console's own `/state` PVC (`limes-console-state`) and is not
+on the shared claim the session Pod mounts, so the Pod does not see it. The console resolves
+the session first (its `sessions/<id>` directory or a launch record) before serving file
+routes; `files/` is not a standalone store, and snapshotting `outputs/` also requires the
+`sessions/<id>` directory.
 
 **Materialize before launch.** `POST /api/sessions` may carry
 `sources: [{"kind":"upload","upload_id":"…"}]` (P0 accepts only uploads). The server handler
 resolves the session id, validates the staged uploads and materializes the seed
-(`workspaces/<session>/sources/…` + `sources.json`) **before** it calls `launcher.start`, so no
-container or Pod ever sees a half-written seed; on success it deletes the consumed staging
+(`workspaces/<session>/sources/…`) and `files/<session>/sources.json` **before** it calls
+`launcher.start`, so no container or Pod ever sees a half-written seed; on success it deletes the consumed staging
 uploads and records `attach`, on failure it rolls the seed back and keeps the staging for
 retry. `launcher.start` then continues unchanged: it copies the read-only seed into
 `ephemeral/<session>/work` and mounts the seed read-only at `/work`. The same `workspace.diff`
@@ -355,8 +364,10 @@ bounded by entry count and depth.
 session readers are untouched: sources are not injected into the model's prompt (Freehand
 holds — the console records what was attached and no claim that the model used it), the agent
 still works only through `work.execute` (`bash -lc`), and a **file session is a shell session**
-(`allow_shell: true`); a tool-first session cannot read sources through the five imports and a
-create with sources is refused. The launcher's grant now records `fsRead: true` and
+(`allow_shell: true`); attaching files never ticks that grant — the person ticks **Run
+commands** explicitly and Create is blocked with a hint until they do (P0.1). A tool-first
+session cannot read sources through the five imports and a create with sources is refused.
+The launcher's grant now records `fsRead: true` and
 `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update). There is
 no host mount, no live folder sync and no native folder bridge in P0 (P2); `GET /api/host`
 reports `{"files": <bool>, "host_bridge": null}`.
@@ -365,7 +376,9 @@ reports `{"files": <bool>, "host_bridge": null}`.
 session-storage claim. With `LIMES_LAUNCHER_STATE_PVC` set, the console mounts the claim at
 `/state/workspaces` and `/state/ephemeral` (plus its existing `/state/sessions`), and the session
 Pod's `workspace` volume is that claim with `/work` from `subPath: workspaces/<session>`
-(read-only). Without it the Pod keeps `emptyDir`, `GET /api/host` reports `files: false`, and
+(read-only). The host file facts under `$LIMES_HOME/files/<session>/` stay on the console's own
+`/state` PVC and are not shared with the Pod. Without the claim the Pod keeps `emptyDir`,
+`GET /api/host` reports `files: false`, and
 uploads or a create with `sources` are refused with 400 and a clear message (on K8s without the
 claim; the legacy local launcher also reports `files: false` and refuses with 400, while the
 read-only `none` launcher keeps its 501 for create). Multi-node clusters need an RWX claim; the
@@ -433,7 +446,7 @@ person).
 | `exec.jsonl` | the host, chained | `limes watch`, the console, `limes-audit` | the host's word; the model can rewrite it — see [limitations](limitations.md) |
 | `usage.jsonl` | the gateway, chained | `limes-audit`, the console's quotas | yes, outside the sandbox's reach |
 | `launches.jsonl`, `console-audit.jsonl` | the console | the console | yes — what the console started/stopped, the operator label, and the file actions (`attach`, `artifact_pin`, `artifact_download`) |
-| `sources.json`, `artifacts.json`, `artifacts/<id>/…` | the console's launcher (`console/launcher/files.mbt`) | the console; the agent shares `sessions/<session>` read-write, so it can rewrite them like `exec.jsonl` | the console's record of what was attached/pinned, not tamper-proof evidence; never injected into the model's context |
+| `files/<session>/sources.json`, `files/<session>/artifacts.json`, `files/<session>/artifacts/<id>/…` | the console's launcher (`console/launcher/files.mbt`) | the console only — host-owned, outside the agent-writable `sessions/<session>/`; the agent can read `files/` read-only on the local `/state` bind and cannot see it on the K8s shared claim | yes — the console's record of what was attached/pinned; never injected into the model's context |
 | `workspaces/<session>/sources/…` | the console's launcher (`console/launcher/files.mbt`), before launch | the console read-only; the agent sees it only through the read-only seed at `/work` | the materialized seed bytes — read-only to the agent |
 | `uploads/<upload-id>/…` | the console's launcher (staged by the server's upload stream) | the console only; TTL-swept | staging only — never a source until the session is created |
 

@@ -2750,9 +2750,10 @@ assert(q2("#attach-files")?.textContent === "Attach files", "attach: the picker 
 click2(q2("#cancel-new"));
 await wait(60);
 
-// 3. Attach/remove chips: Run commands auto-checks and locks while any file is attached, and
-//    returns to off/unlocked when the last chip is removed. Selecting files uploads nothing
-//    yet; the two-step upload starts on Create.
+// 3. Attach/remove chips: attaching files never ticks or locks Run commands. While files are
+//    attached and the box is unticked, the hint asks for an explicit tick and Create is
+//    disabled; ticking it enables Create; removing the last file resets it to off. Selecting
+//    files uploads nothing yet; the two-step upload starts on Create.
 await reset2([probeBase(), benchBase(), filedBase()]);
 click2(q2("#new-session"));
 await wait(100);
@@ -2772,19 +2773,48 @@ assert(chipStates().join(",") === "ready,ready", "attach: fresh chips are ready 
 assert(q2("#staged-file-0")?.textContent.includes("42 B"), "attach: chips show the file size", q2("#staged-file-0")?.textContent);
 assert(q2("#staged-file-1")?.textContent.includes("28 B"), "attach: chips show the size of the second file", q2("#staged-file-1")?.textContent);
 assert(
-  q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === true,
-  "attach: attaching files auto-checks and locks Run commands",
+  q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false,
+  "attach: attaching files leaves Run commands unchecked and enabled (explicit consent)",
 );
 assert(
-  (q2("#new-shell-hint")?.textContent ?? "").includes("Files are read with shell commands"),
-  "attach: the locked toggle explains why files need shell",
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Files are read through shell commands") &&
+    (q2("#new-shell-hint")?.textContent ?? "").includes("tick Run commands to continue"),
+  "attach: the hint explains that files need shell and asks for a tick",
   q2("#new-shell-hint")?.textContent,
 );
+assert(
+  q2("#create-session")?.disabled === true,
+  "attach: Create is disabled while files are attached and Run commands is unticked",
+);
+assert(
+  (q2("#create-session")?.getAttribute("title") ?? "").includes("tick Run commands to continue"),
+  "attach: the disabled Create button's title gives the reason",
+  q2("#create-session")?.getAttribute("title"),
+);
 assert(uploadPosts().length === 0 && uploadPuts().length === 0, "attach: picking files does not upload before Create");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(80);
+assert(
+  q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === false,
+  "attach: the person can tick Run commands while files are attached",
+);
+assert(
+  q2("#create-session")?.disabled === false,
+  "attach: ticking Run commands enables Create for the attached files",
+);
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Run commands is on"),
+  "attach: the ticked state says shell is on for these files",
+  q2("#new-shell-hint")?.textContent,
+);
 click2(q2("#staged-remove-1"));
 await wait(80);
 assert(chipNames().join(",") === "notes.md", "attach: Remove drops the chosen chip", chipNames().join(","));
-assert(q2("#new-allow-shell")?.checked === true && q2("#new-allow-shell")?.disabled === true, "attach: removing one of two files keeps Run commands locked");
+assert(q2("#new-allow-shell")?.checked === true, "attach: removing one of two files keeps the person's tick");
+assert(
+  q2("#create-session")?.disabled === false,
+  "attach: one file with the tick still allows Create",
+);
 pickFiles([fileOf("docs/spec.txt", fileTexts["docs/spec.txt"])]);
 await wait(80);
 assert(chipNames().join(",") === "notes.md,docs/spec.txt", "attach: another pick appends to the staged chips");
@@ -2795,20 +2825,77 @@ await wait(80);
 assert(q2("#new-files-list") === null, "attach: removing the last chip clears the list");
 assert(
   q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false,
-  "attach: removing all files unlocks Run commands, back to the off default",
+  "attach: removing the last file resets Run commands to off (fail-closed)",
+);
+assert(
+  q2("#create-session")?.disabled === false,
+  "attach: with no files attached Create is enabled again",
 );
 assert(
   (q2("#new-shell-hint")?.textContent ?? "").includes("Off by default"),
-  "attach: the unlocked toggle shows the default hint again",
+  "attach: after the reset the toggle shows the default hint again",
   q2("#new-shell-hint")?.textContent,
 );
 
-// 4. Create uploads sequentially, fails on the first POST, keeps the form, and retries: the
-//    file that failed is re-staged, the one that succeeded keeps its id, and the create body
-//    carries allow_shell:true plus sources.
+// 4. Files + unticked Run commands never submit: Create is disabled and Ctrl/⌘+Enter is refused
+//    with a form error, with no POST to uploads or sessions and the form state kept. Ticking
+//    Run commands then lets Create upload sequentially; a failed staging POST keeps the form,
+//    and the retry re-uploads the failed file while the successful one keeps its id.
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(q2("#new-session"));
+await wait(100);
 pickFiles([fileOf("notes.md", fileTexts["notes.md"]), fileOf("docs/spec.txt", fileTexts["docs/spec.txt"])]);
 await wait(80);
 type2(q2("#new-task"), "read the notes");
+assert(q2("#create-session")?.disabled === true, "consent: Create is disabled for files with an unticked Run commands");
+const blockedMark = calls.length;
+click2(q2("#create-session"));
+await wait(160);
+assert(
+  uploadPosts(blockedMark).length === 0 && uploadPuts(blockedMark).length === 0,
+  "consent: clicking the disabled Create with files and no tick uploads nothing",
+);
+assert(sessionPosts(blockedMark).length === 0, "consent: a blocked click posts no session");
+q2("#new-task").dispatchEvent(
+  new dom2.window.KeyboardEvent("keydown", {
+    key: "Enter",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+  }),
+);
+await wait(160);
+assert(
+  uploadPosts(blockedMark).length === 0 && uploadPuts(blockedMark).length === 0 && sessionPosts(blockedMark).length === 0,
+  "consent: Ctrl+Enter with files and no tick uploads nothing and posts no session",
+);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("tick Run commands to continue"),
+  "consent: a blocked submit (Ctrl+Enter) explains the missing tick",
+  q2("#notice")?.textContent,
+);
+assert(
+  q2("#new-task") !== null &&
+    q2("#new-task")?.value === "read the notes" &&
+    chipNames().join(",") === "notes.md,docs/spec.txt",
+  "consent: a blocked submit keeps the form, task and staged chips",
+);
+assert(
+  q2("#new-allow-shell")?.checked === false && q2("#create-session")?.disabled === true,
+  "consent: the blocked form stays unticked and disabled until the person ticks",
+  q2("#new-allow-shell")?.checked,
+);
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(80);
+assert(
+  q2("#new-allow-shell")?.checked === true && q2("#create-session")?.disabled === false,
+  "consent: ticking Run commands enables Create",
+);
+assert(
+  (q2("#new-shell-hint")?.textContent ?? "").includes("Run commands is on"),
+  "consent: the ticked state says shell is on",
+  q2("#new-shell-hint")?.textContent,
+);
 uploadFailNames.add("notes.md");
 const uploadFailedMark = calls.length;
 click2(q2("#create-session"));
@@ -2820,6 +2907,7 @@ assert(
   q2("#notice")?.textContent,
 );
 assert(q2("#new-task") !== null && q2("#new-task")?.value === "read the notes", "upload: the form and task survive a failed upload");
+assert(q2("#new-allow-shell")?.checked === true, "upload: the ticked Run commands survives a failed upload");
 assert(chipStates().join(",") === "failed,ready", "upload: the failed chip is marked failed and later files stay ready", chipStates().join(","));
 assert(q2("#create-session")?.disabled === false, "upload: Create is usable again after the failure");
 assert(uploadPosts(uploadFailedMark).length === 1 && uploadPuts(uploadFailedMark).length === 0, "upload: the failure stopped before the failed file's PUT and before later files");
@@ -2861,8 +2949,8 @@ assert(q2("#new-files-list") === null, "upload: the staged chips are cleared aft
 assert(row2("fresh")?.classList.contains("selected") === true, "upload: the new session is selected after create");
 assert(q2("#notice")?.textContent === "started fresh", "upload: the start confirmation is shown", q2("#notice")?.textContent);
 
-// 5. A failed PUT drops only that staging id (the retry re-POSTs it), while a failed session
-//    create keeps every uploaded id: pressing Create again sends no new uploads.
+// 5. A failed session create keeps every uploaded id: pressing Create again sends no new
+//    uploads. A failed PUT drops only that staging id (the retry re-POSTs it).
 await reset2([probeBase(), benchBase(), filedBase()], { filed: { running: false, status: "done" } });
 click2(row2("filed"));
 await wait(120);
@@ -2871,6 +2959,8 @@ await wait(100);
 pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
 await wait(80);
 type2(q2("#new-task"), "keep the staged file");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(60);
 createStatus = 409;
 createError = { error: "a source named notes.md already exists" };
 const conflictMark = calls.length;
@@ -2883,6 +2973,7 @@ assert(
   q2("#notice")?.textContent,
 );
 assert(q2("#new-task") !== null && q2("#new-task")?.value === "keep the staged file", "create error: the form and task are kept");
+assert(q2("#new-allow-shell")?.checked === true, "create error: the ticked Run commands is kept");
 assert(chipStates().join(",") === "uploaded", "create error: the uploaded chip keeps its state", chipStates().join(","));
 assert(uploadPosts(conflictMark).length === 1 && uploadPuts(conflictMark).length === 1, "create error: the upload completed before the create failed");
 assert(sessionPosts(conflictMark).length === 1, "create error: the create was attempted once");
@@ -2896,21 +2987,30 @@ assert(sessionPosts(reuseMark).length === 1, "create retry: the create is sent a
 assert(JSON.parse(sessionPosts(reuseMark)[0]?.init?.body ?? "{}").sources?.[0]?.upload_id === "up_01", "create retry: the reused upload id is sent in sources");
 assert(q2("#new-task") === null, "create retry: the 201 finally closes the form");
 
-// Removing an uploaded chip drops its staging entry (DELETE /api/uploads/{id}).
+// Removing an uploaded chip drops its staging entry (DELETE /api/uploads/{id}); removing the
+// last file also resets Run commands to off.
 await reset2([probeBase(), benchBase(), filedBase()]);
 click2(q2("#new-session"));
 await wait(100);
 pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
 await wait(80);
 type2(q2("#new-task"), "remove the chip");
+setCheckbox(q2("#new-allow-shell"), true);
+await wait(60);
 createStatus = 409;
 click2(q2("#create-session"));
 await wait(300);
 assert(chipStates().join(",") === "uploaded", "remove: the chip is uploaded after the failed create");
+assert(q2("#new-allow-shell")?.checked === true, "remove: the tick is still on while the file is attached");
 const deleteMark = calls.length;
 click2(q2("#staged-remove-0"));
 await wait(200);
 assert(q2("#new-files-list") === null, "remove: clicking Remove drops the uploaded chip");
+assert(
+  q2("#new-allow-shell")?.checked === false && q2("#new-allow-shell")?.disabled === false,
+  "remove: removing the last file resets Run commands to off (fail-closed)",
+);
+assert(q2("#create-session")?.disabled === false, "remove: with no files left Create is enabled without a tick");
 const uploadDeletes = calls.slice(deleteMark).filter((call) => call.method === "DELETE" && String(call.url).startsWith("/api/uploads/"));
 assert(
   uploadDeletes.length === 1 && uploadDeletes[0]?.url === "/api/uploads/up_01",

@@ -209,8 +209,10 @@ the network, the internal URL and the internal token, so provider leasing works 
 box and MCP/operator/file-limit settings need an extended host entry or a hand-run container.
 Keep the registry/secrets outside the state directory. Session file I/O itself (attach files,
 `sources/`, `outputs/`, artifacts, `GET /api/host` with `files: true`) works on this path
-because the state directory at `/state` already holds the file store; the native folder
-bridge is P2 and not started here (`host_bridge: null`) — see
+because the state directory at `/state` holds upload staging, the host-only file facts
+(`files/<session>/sources.json`, `artifacts.json`, snapshots), the materialized seeds and the
+session record; the agent's `/state` bind is read-only, so it can read `files/` but cannot
+write it. The native folder bridge is P2 and not started here (`host_bridge: null`) — see
 [Files and outputs](local-first.md#files-and-outputs). The entry also does not set
 `LIMES_AUDIT_FILE`: the console defaults to `<home>/audit/usage.jsonl`
 (`/state/audit/usage.jsonl` inside the container), so the socket launcher mounts

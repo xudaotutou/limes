@@ -115,9 +115,32 @@ fn files_unavailable_text() -> String {
 }
 
 ///|
-/// Why "Run commands" is forced on while files are attached.
-fn shell_files_hint() -> String {
-  "Files are read with shell commands, so Run commands is on while files are attached; the agent works in a throwaway copy."
+/// The explanation under "Run commands", by state: files attached with the box unticked need
+/// an explicit tick; a ticked box says what it grants; without files the default is explained.
+fn shell_hint_for(files_attached : Bool, allow_shell : Bool) -> String {
+  if files_attached {
+    if allow_shell {
+      "Run commands is on: files are read through shell commands; the agent works in a throwaway copy."
+    } else {
+      "Files are read through shell commands; tick Run commands to continue, or remove the files. The agent works in a throwaway copy."
+    }
+  } else {
+    "Off by default: the agent cannot run shell commands in a tool-first session."
+  }
+}
+
+///|
+/// Whether the form is blocked because files need a shell grant the person has not ticked.
+/// Attaching files never grants shell on its own: it is an explicit operator decision.
+fn files_need_shell_grant(files_attached : Bool, allow_shell : Bool) -> Bool {
+  files_attached && !allow_shell
+}
+
+///|
+/// The refusal shown if a Create is tried (Ctrl/⌘+Enter or a programmatic click) while files
+/// are attached and Run commands is unticked. The form stays as it is.
+fn shell_consent_error() -> String {
+  "Files are read through shell commands: tick Run commands to continue, or remove the files."
 }
 
 // ---------------------------------------------------------------------------------------
@@ -680,17 +703,25 @@ fn App::remove_staged(self : App, index : Int32) -> Unit {
       next.push(item)
     }
   }
-  self.staged.set(next)
+  @resource.batch(fn() {
+    self.staged.set(next)
+    // Fail-closed: removing the last attached file resets Run commands to off, so the next
+    // session starts from the default even if this one was ticked for the files.
+    if next.length() == 0 {
+      self.new_allow_shell.set(false)
+    }
+  })
   if removed.upload_id != "" {
     self.delete_upload(removed.upload_id)
   }
 }
 
 ///|
-/// Whether the form's effective "Run commands" grant is on: attached files force it, and
-/// without files the checkbox alone decides.
+/// Whether the form's explicit "Run commands" grant is ticked. Attaching files never turns it
+/// on; only the person does. The server still refuses sources without `allow_shell: true`, so
+/// this is the single value the create body derives `allow_shell` from.
 fn App::effective_allow_shell(self : App) -> Bool {
-  self.staged.get().length() > 0 || self.new_allow_shell.get()
+  self.new_allow_shell.get()
 }
 
 ///|
@@ -838,10 +869,11 @@ fn App::upload_next(self : App, index : Int32) -> Unit {
 }
 
 ///|
-/// `POST /api/sessions` for the files path: the task, optional model, `allow_shell: true`
-/// (forced by attached files, or the checkbox) and `sources: [{kind:"upload", upload_id}]`.
-/// The server errors are shown in the console's own words; the form and its staged ids stay so
-/// Create can be pressed again.
+/// `POST /api/sessions` for the files path: the task, optional model, `allow_shell: true` (only
+/// when the person ticked Run commands) and `sources: [{kind:"upload", upload_id}]` for the
+/// attached files. Files without the tick are refused here before any request: attaching files
+/// never grants shell by itself. The server errors are shown in the console's own words; the
+/// form and its staged ids stay so Create can be pressed again.
 fn App::submit_create(self : App) -> Unit {
   let token = self.token.get()
   if token == "" {
@@ -866,13 +898,11 @@ fn App::submit_create(self : App) -> Unit {
     )
     return
   }
-  let allow_shell = staged.length() > 0 || self.new_allow_shell.get()
-  if staged.length() > 0 && !allow_shell {
+  let allow_shell = self.new_allow_shell.get()
+  if files_need_shell_grant(staged.length() > 0, allow_shell) {
     self.creating.set(false)
     self.upload_progress.set("")
-    self.notice.set(
-      "Files are read with shell commands: turn on Run commands or remove the files.",
-    )
+    self.notice.set(shell_consent_error())
     return
   }
   self.creating.set(true)
@@ -1820,7 +1850,9 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
       ],
     )
   }
-  let checked = files_attached || app.new_allow_shell.get()
+  // The grant is the person's explicit decision: attaching files never ticks or locks the box.
+  let checked = app.new_allow_shell.get()
+  let shell_blocked = files_need_shell_grant(files_attached, checked)
   parts.push(
     div(class="shell-toggle") <| [
       input(
@@ -1828,7 +1860,9 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
         class="allow-shell",
         type_="checkbox",
         checked~,
-        disabled=files_attached,
+        // While a create/upload is in flight the request owns the form; the box is otherwise
+        // always the person's to tick (attaching files never locks it).
+        disabled=app.creating.get(),
         dyn_attrs=[("aria-label", attr_static("Run commands"))],
         on=events().change(fn(ev) {
           let value = ev.target().as_any()._get("checked").to_string()
@@ -1840,21 +1874,14 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
       ],
     ],
   )
-  if files_attached {
-    parts.push(
-      p(id="new-shell-hint", class="hint") <| [
-        text(shell_files_hint()),
-      ],
-    )
-  } else {
-    parts.push(
-      p(id="new-shell-hint", class="hint") <| [
-        text(
-          "Off by default: the agent cannot run shell commands in a tool-first session.",
-        ),
-      ],
-    )
-  }
+  parts.push(
+    p(
+      id="new-shell-hint",
+      class=if shell_blocked { "hint shell-needed" } else { "hint" },
+    ) <| [
+      text(shell_hint_for(files_attached, checked)),
+    ],
+  )
   parts
 }
 
@@ -2402,7 +2429,7 @@ fn files_css() -> String {
     ".staged-remove:hover{color:var(--danger);border-color:var(--danger-border);background:var(--danger-bg)}",
     ".staged-remove:disabled{opacity:.4}", ".shell-toggle{display:flex;align-items:center;gap:8px}",
     ".allow-shell{accent-color:var(--accent)}", ".shell-label{font-size:12.5px;color:var(--text-soft);font-weight:550}",
-    ".files-toggle{padding:7px 11px;border-radius:8px;background:transparent;border:1px solid var(--border-strong);color:var(--text-soft);font-size:12px;flex:none}",
+    ".shell-needed{color:var(--warn)}", ".files-toggle{padding:7px 11px;border-radius:8px;background:transparent;border:1px solid var(--border-strong);color:var(--text-soft);font-size:12px;flex:none}",
     ".files-toggle:hover:not(:disabled){background:var(--panel-2);color:var(--text)}",
     ".files-toggle:disabled{opacity:.45}", ".detail-actions{display:flex;gap:8px;align-items:center;flex:none}",
     ".files-view{flex:1;min-height:0;overflow:auto;padding-right:4px;scrollbar-gutter:stable}",

@@ -21,6 +21,12 @@ detail, the implementation follows the contract: the two-step upload (`POST /api
 `/mcp` surface unchanged, the `LIMES_MAX_*` limits and `GET /api/host`'s `files` capability are
 the P0 shapes.
 
+**P0.1 (Freehand review fixes, 2026-12-21, task-18)** followed the first P0 cut: host file
+facts (`sources.json`, `artifacts.json`, artifact snapshots) moved out of the session record
+into the host-owned `<home>/files/<session>/`, and shell consent became explicit — attaching
+files never selects `allow_shell`; the person ticks **Run commands** and Create is blocked
+until they do. The update block and the Freehand check at the end record the details.
+
 ## Context
 
 ### What mainstream agent products converged on (2026-12)
@@ -134,9 +140,9 @@ without inventing a second execution or credential path.
 
 | Object | What it is | Where it lives | Who may write |
 |---|---|---|---|
-| **Sources** | Immutable inputs attached at session creation: uploaded files/folder trees, or (P1) a Git repository | bytes in `<home>/workspaces/<session>/sources/...` (or repo at the seed root); metadata in `<home>/sessions/<session>/sources.json` | console `launcher` workspace helper for the seed; never the agent (the metadata in the session dir is model-writable — §3) |
+| **Sources** | Immutable inputs attached at session creation: uploaded files/folder trees, or (P1) a Git repository | bytes in `<home>/workspaces/<session>/sources/...` (or repo at the seed root); metadata in host-owned `<home>/files/<session>/sources.json` | console `launcher` workspace helper for the seed and the file facts; never the agent (host-owned — §3) |
 | **Workspace** | The writable copy the agent edits, and its diff against the seed | `<home>/ephemeral/<session>/work/`, with `workspace.diff` next to it | the host (`limes`) and, through the host, the agent; console reads only |
-| **Artifacts** | Files the person is meant to keep: `outputs/` deliverables plus pinned files, snapshotted so they survive `ephemeral/` pruning | `<home>/sessions/<session>/artifacts/<artifact-id>/<name>` + `artifacts.json` | console `launcher` workspace helper (copies from the work copy); agent writes the originals in the work copy, and can rewrite the session dir (metadata/snapshots — §3) |
+| **Artifacts** | Files the person is meant to keep: `outputs/` deliverables plus pinned files, snapshotted so they survive `ephemeral/` pruning | host-owned `<home>/files/<session>/artifacts/<artifact-id>/<name>` + `<home>/files/<session>/artifacts.json` | console `launcher` workspace helper (copies from the work copy); agent writes the originals in the work copy; the snapshot and metadata are host-owned (never agent-writable — §3) |
 | **Project** (P1) | A persistent repo/folder + instructions + sources shared by several sessions | `<home>/projects/<project-id>/` + per-session worktrees/seed | console launcher |
 
 For v1 a session has **one source mode**: `files` (uploads/folder snapshot under
@@ -170,6 +176,10 @@ gateway or toolhost change is needed.**
   model's context by the host. The person's task text (or the model's own commands) decides
   what to read. The console records what was attached, when, and from where; it records no
   claim that the model used it.
+- **Host file facts are host-owned.** `sources.json`, `artifacts.json` and artifact snapshots
+  live under `<home>/files/<session>/`, never in the agent-writable session record or the
+  workspace. The agent can at most read `files/` read-only where the mount allows it (the
+  local socket path; not on the K8s shared claim); it cannot modify the console's record.
 - **The workspace is disposable; the original is untouched.** Agents edit the ephemeral
   copy; `workspace.diff` is the record; applying changes back to a host folder or pushing a
   branch is an explicit person action (P2/P1), never automatic.
@@ -184,11 +194,11 @@ gateway or toolhost change is needed.**
 <home>/
   uploads/<upload-id>/meta.json            staging while the person composes a session
   uploads/<upload-id>/blob                 streamed bytes, size/hash checked, TTL-cleaned
-  sessions/<session>/
-    ...existing record files...
+  files/<session>/                         host-owned file facts (never agent-writable)
     sources.json                           attached sources (metadata + provenance)
     artifacts.json                         published artifact metadata (immutable entries)
     artifacts/<artifact-id>/<relpath>      snapshots copied from the work copy
+  sessions/<session>/                      session record (`meta.json`, memory, logs, exec, human)
   workspaces/<session>/                    seed (read-only to the agent)
     sources/<relpath>                      files mode
     <repo files>                           repo mode (incl. .git), P1
@@ -197,7 +207,7 @@ gateway or toolhost change is needed.**
   projects/<project-id>/                   P1
 ```
 
-`<home>/sessions/<session>/sources.json` (v1):
+`<home>/files/<session>/sources.json` (v1):
 
 ```json
 {
@@ -240,14 +250,16 @@ An expired or abandoned staging directory is removed by the upload TTL sweep
 (`prune_uploads`, run opportunistically when a new upload begins; `LIMES_UPLOAD_TTL_SECONDS`,
 default one hour); bytes in staging are never a source until the session is created.
 
-**The session directory is still writable by the model.** `sources.json`, `artifacts.json` and
-`artifacts/<id>/…` live under `sessions/<session>/`, which the agent mounts read-write at
-`/state/sessions/<session>` in the existing launcher shape — so a hostile model can rewrite
-that metadata or snapshot bytes, as it can `meta.json` and `exec.jsonl`. The seed and source
-bytes under `workspaces/<session>/sources/` are read-only to the agent, and the launcher
-re-validates each stored path (under `sources/` or `artifacts/<id>/`; normalized, no symlinks)
-before reading, so a rewritten entry cannot escape its root. The file metadata is the
-console's record, not tamper-proof evidence.
+**Host file facts are host-owned (P0.1).** `sources.json`, `artifacts.json` and
+`artifacts/<id>/…` live under `<home>/files/<session>/`, outside the agent-writable session
+record (`<home>/sessions/<session>/`). On the single-host socket path the agent's `/state` bind
+is read-only, so it can find and read `files/` but cannot modify it; on Kubernetes `files/`
+stays on the console's own `/state` PVC (the `limes-console-state` claim) and is **not** on the
+shared session-storage claim the session Pod mounts, so the Pod does not see it at all.
+`<home>/sessions/<session>/` remains the session record and is model-writable as before (the
+existing `meta.json`/`exec.jsonl` caveat; see [limitations](../limitations.md)); the console
+never treats model-writable files as its record, and the launcher still re-validates every
+stored path (under `sources/` or `artifacts/<id>/`; normalized, no symlinks) before reading.
 
 ### 4. Materialization: who does what, and when
 
@@ -263,7 +275,8 @@ The console creates a session in one request; there is no draft-session lifecycl
    shared workspace helper to **materialize the seed before `launcher.start` creates any
    container or Pod**:
    - uploads: normalize/validate each relative name, copy the blob into
-     `<home>/workspaces/<session>/sources/<name>`, write `sources.json`, and refuse duplicate
+     `<home>/workspaces/<session>/sources/<name>`, write `<home>/files/<session>/sources.json`,
+     and refuse duplicate
      target paths (409, the UI renames) rather than silently overwriting;
    - git (P1): run the clone/checkout in `console/launcher` (the allowed spawn point) into
      the seed, with the token in the child environment only; the workspace helper or
@@ -272,7 +285,8 @@ The console creates a session in one request; there is no draft-session lifecycl
      existing `SocketLauncher`/`K8sLauncher` path continues unchanged (it already seeds
      `ephemeral/<session>/work` from the workspace and mounts the seed read-only).
    On success the consumed staging blobs are deleted and an `attach` audit row records the
-   session; on a launch failure the materialized seed/`sources.json` are rolled back
+   session; on a launch failure the materialized seed and `files/<session>/sources.json` are
+   rolled back
    best-effort and the staging blobs stay for a retry until TTL. A duplicate `request_id`
    replays the original session without materializing again; a fresh request naming an already
    materialized target is a conflict, not an overwrite.
@@ -318,12 +332,14 @@ auth-before-404/405 semantics (`POST /api/uploads` allows `POST` only; wrong met
 The guest can only touch files through `work.execute` (`bash -lc`). Therefore, in v1, a
 session with sources must be created with `allow_shell: true`. The console's New form has a
 visible **"Run commands"** toggle (off by default, with the existing explanation that shell
-is a deliberate privilege escalation and the workspace is a throwaway copy); when the person
-attaches files, the toggle is checked and locked and says why, and removing all files unlocks
-it. A tool-first session (`allow_shell: false`) cannot read the workspace through the five
-imports — it can still call MCP tools — so attaching sources to it is refused with that
-explanation rather than silently doing nothing; the API returns 400 naming `allow_shell`
-(the UI's "Run commands" toggle).
+is a deliberate privilege escalation and the workspace is a throwaway copy). Attaching files
+never selects or locks the toggle: the person must tick **Run commands** themselves, Create is
+blocked with a short hint naming the toggle until they do, and removing the last file resets
+it to off (P0.1). A tool-first session (`allow_shell: false`) cannot read the workspace
+through the five imports — it can still call MCP tools — so attaching sources to it is
+refused with that explanation rather than silently doing nothing; the API returns 400 naming
+`allow_shell` (the UI's "Run commands" toggle). Shell access to attached files is therefore a
+person's explicit consent, never an automatic consequence of attaching a file.
 
 This also fixes an existing honesty gap in the recorded capability document: a
 shell-granted session can write its workspace while the grant said `fsWrite: false`. The
@@ -389,15 +405,18 @@ construction because it targets the ephemeral copy, not the seed or a host folde
 - **File sources on K8s require the shared session-storage claim.** With
   `LIMES_LAUNCHER_STATE_PVC` set (the single-node component and the k3s overlays), the console
   mounts that claim at `/state/workspaces` (subPath `workspaces`) and `/state/ephemeral`
-  (subPath `ephemeral`), alongside its existing `/state/sessions` mount, so the seed,
-  `sources.json`, work copy/diff and artifact snapshots are on the same volume the session
-  Pod sees. The session Pod's `workspace` volume becomes a `persistentVolumeClaim` for that
-  claim and the agent's `/work` mount gets `subPath: workspaces/<session>` (still
-  `readOnly: true`); without the claim the Pod keeps today's `emptyDir` and plain `/work`.
-  Everything else (the host copy to `/state/ephemeral/<session>/work`) is unchanged. This is a
-  manifest + overlay patch change (`k8s/components/session-storage-single-node/console-patch.yaml`
-  and the matching `deploy/console-k3s-*` patches); no golden case carries `state_pvc`, so the
-  shapes are covered by package tests rather than a recorded golden.
+  (subPath `ephemeral`), alongside its existing `/state/sessions` mount, so the seed and the
+  work copy/diff are on the same volume the session Pod sees. The host file facts
+  (`files/<session>/sources.json`, `artifacts.json`, snapshots) stay on the console's **own**
+  `/state` PVC (`limes-console-state`), not on the shared claim; the session Pod has no
+  `files/` directory. The session Pod's `workspace` volume becomes a `persistentVolumeClaim`
+  for the shared claim and the agent's `/work` mount gets `subPath: workspaces/<session>`
+  (still `readOnly: true`); without the claim the Pod keeps today's `emptyDir` and plain
+  `/work`. Everything else (the host copy to `/state/ephemeral/<session>/work`) is unchanged.
+  This is a manifest + overlay patch change
+  (`k8s/components/session-storage-single-node/console-patch.yaml` and the matching
+  `deploy/console-k3s-*` patches); no golden case carries `state_pvc`, so the shapes are
+  covered by package tests rather than a recorded golden.
 - **Without the shared claim**, K8s sessions keep today's emptyDir workspace/state, the
   console reports file sources as unavailable (`GET /api/host` → `files: false`), and uploads
   or a create with `sources` are refused with 400 and a clear message. Git-only flows could later
@@ -468,17 +487,19 @@ does not go through the P2 host bridge.
   sweep (`prune_uploads`, opportunistic on the next upload); P0 does not extend retention for
   them. Consumed staging is deleted
   after a successful launch; failed launches keep it for retry until TTL.
-- Seeds and `sources.json`: persist with the session (not pruned by today's retention).
+- Seeds and the host-owned file facts (`files/<session>/sources.json`, `artifacts.json`,
+  snapshots): persist with the session (not pruned by today's retention).
 - `ephemeral/`: unchanged — pruned by retention; holds the working copy and diff.
-- Artifacts: `outputs/` is snapshotted lazily into `sessions/<session>/artifacts/` when the
-  artifacts list is read for a session that is no longer running, and a pinned file is
-  snapshotted when pinned. Snapshots outlive the working copy; an output removed from
+- Artifacts: `outputs/` is snapshotted lazily into host-owned
+  `<home>/files/<session>/artifacts/` when the artifacts list is read for a session that is no
+  longer running, and a pinned file is snapshotted when pinned. Snapshots outlive the working copy; an output removed from
   `outputs/` keeps its existing artifact. A running session's `outputs/` is not snapshotted
   (the list returns current artifacts). Listing/pinning before `DELETE` is how a deliverable
   is kept before retention prunes `ephemeral/`; automatic snapshotting on delete or before
   retention is future work.
 - `DELETE /api/sessions/{id}` keeps today's meaning: remove containers, keep files (seed,
-  `sources.json`, `artifacts.json`, snapshots; `ephemeral/` is pruned by retention). Disk
+  `files/<session>/sources.json`, `files/<session>/artifacts.json`, snapshots; `ephemeral/` is
+  pruned by retention). Disk
   usage is the operator's responsibility; a future retention extension may prune
   sources/artifacts with explicit reporting — P0 does not.
 - Failures: upload interrupted → no completed blob; materialization failure → no container
@@ -493,14 +514,14 @@ does not go through the P2 host bridge.
 |---|---|
 | `console/server/routes.mbt`, `dispatch.mbt` | route kinds for uploads, sources, workspace, diff, artifacts, host; `PUT` method; streaming upload path bypassing the 64 KiB JSON reader |
 | `console/server/handlers.mbt`, new `console/server/files.mbt` | handlers; create-with-sources (early session-id resolution, materialize before `launcher.start`, rollback/cleanup); preview content policy; auth on every route; audit records; `/api/host` |
-| `console/launcher/files.mbt` (new in the existing package) | `FileLimits` (env), path normalizer, upload staging lifecycle, seed materialization and rollback, bounded tree/read/stat, diff read, artifact snapshot/list/pin/preview/download; writes only under the state root |
+| `console/launcher/files.mbt` (new in the existing package) | `FileLimits` (env), path normalizer, upload staging lifecycle, seed materialization and rollback, bounded tree/read/stat, diff read, artifact snapshot/list/pin/preview/download; host file facts under `<home>/files/<session>/` (host-owned, never in the agent-writable `sessions/<id>/`); writes only under the state root |
 | `console/launcher/socket.mbt`, `k8s.mbt` | unchanged seam: `launcher.start` receives the resolved `session: Some(id)` and seeds `ephemeral/<session>/work` from the workspace as before |
-| `console/launcher/k8s_manifest.mbt` + `k8s/components/session-storage-single-node/*` + `deploy/console-k3s-*` | workspace seed from the shared claim (`persistentVolumeClaim`, `/work` `subPath: workspaces/<session>`, read-only); console mounts `/state/workspaces` and `/state/ephemeral`; tests/deploy parity |
+| `console/launcher/k8s_manifest.mbt` + `k8s/components/session-storage-single-node/*` + `deploy/console-k3s-*` | workspace seed from the shared claim (`persistentVolumeClaim`, `/work` `subPath: workspaces/<session>`, read-only); console mounts `/state/workspaces` and `/state/ephemeral`; `files/<session>/` stays on the console's own `/state` PVC, not the shared claim; tests/deploy parity |
 | `console/core/config.mbt` | **unchanged**: file limits are parsed by `FileLimits` in `console/launcher/files.mbt`; `LIMES_LAUNCHER_STATE_PVC` is already the launcher's setting; `LIMES_HOST_BRIDGE_*` is P2 |
 | `console/launcher/` grants (`argv.mbt` / session spec) | `fsWrite = allow_shell` with `fsRead = true`; the tool-first golden case keeps `fsWrite: false`, so the 43-case golden harness is unchanged; capability doc alignment ([ADR 0017](0017-tool-artifacts-and-toolhost.md) update) |
 | `console/core/audit.mbt` | action constants `attach`, `artifact_pin`, `artifact_download` |
-| `ui/src/main.mbt` | New form: attach files (multi-select), "Run commands" toggle (auto-checked/locked with files); session view: Sources / Workspace / Outputs / Diff; upload progress; safe preview; download; Keep/pin; `/api/host` gating |
-| `console/tests`, `tests/console_container_tests.sh`, package tests | upload/source/artifact routes, path traversal, limits, previews; the 43 golden cases are unchanged; container smoke files phase: upload a file, start a shell session with a mock model that reads/writes it, outputs/artifacts/pin/preview, traversal refusal, tool-first with sources refused; K8s manifest shapes with/without `state_pvc` |
+| `ui/src/main.mbt`, `ui/src/files.mbt` | New form: attach files (multi-select), **explicit** "Run commands" consent (attaching never ticks or locks it; Create is blocked with a hint until ticked; removing the last file resets it); session view: Sources / Workspace / Outputs / Diff; upload progress; safe preview; download; Keep/pin; `/api/host` gating |
+| `console/tests`, `tests/console_container_tests.sh`, package tests | upload/source/artifact routes, path traversal, limits, previews; host-owned `files/<session>/` layout (not in the agent-writable session record) and explicit shell consent (P0.1); the 43 golden cases are unchanged; container smoke files phase: upload a file, start a shell session with a mock model that reads/writes it, outputs/artifacts/pin/preview, traversal refusal, tool-first with sources refused; K8s manifest shapes with/without `state_pvc` |
 | docs | ADR 0031 (this), update ADR 0017 (grants), 0029/0030 cross-refs, local-first/operations/architecture/limitations/roadmap/verification; README/AGENTS/console README; `k8s/README.md` (Owner D) |
 
 P0 deliberately does **not** touch the guest, WIT, gateway, toolhost, provider leasing,
@@ -524,7 +545,8 @@ are read from the console process environment by `FileLimits` in `console/launch
 - **A new typed `files`/`fs` import or a first-party file tool in the guest.** Rejected:
   the five imports are final (ADR 0029); files are already reachable through shell on the
   throwaway copy. If tool-first file sessions become a requirement, the right place is a
-  constrained MCP tool (operator-installed toolhost), not a new import.
+  constrained **workspace-files MCP capability** (operator-installed toolhost, with
+  `fsRead`/`fsWrite` enforced), not a new import and not a harness-specific loophole.
 - **A new sixth console package (`console/files`).** Rejected for now: the write allow-list
   and the seventeen-interface list would change for one feature; `console/launcher` already
   owns workspace/state writes and is the only spawn point. If the file store grows beyond
@@ -545,11 +567,11 @@ are read from the console process environment by `FileLimits` in `console/launch
   needs RWX.
 - **The console remains single-operator**: files are readable by anyone holding the token;
   there are no per-file ACLs or share links.
-- **Storage grows with sessions**: seeds (`workspaces/<session>/sources/`), `sources.json`,
-  `artifacts.json` and artifact snapshots are in the state root and are not pruned by
-  today's retention; only `ephemeral/` copies are, and upload staging is removed by the
-  upload TTL sweep. Operators get limits and a documented layout; automated pruning of
-  sources/artifacts is future work.
+- **Storage grows with sessions**: seeds (`workspaces/<session>/sources/`) and the host file
+  facts (`files/<session>/sources.json`, `artifacts.json`, artifact snapshots) are in the
+  state root and are not pruned by today's retention; only `ephemeral/` copies are, and upload
+  staging is removed by the upload TTL sweep. Operators get limits and a documented layout;
+  automated pruning of sources/artifacts is future work.
 - **Git (P1) adds a binary and a credential surface** (git in the console image, a token
   source, clone/push bounds); it is kept out of P0 so the files path can land without it.
 - **The host bridge (P2) is local-only and two implementations** (Linux MoonBit entry,
@@ -560,10 +582,10 @@ are read from the console process environment by `FileLimits` in `console/launch
 - **Preview support is deliberately narrow** (text, raster images; everything else is a
   download). Rich document preview is a later UI increment, not an API blocker.
 - **The session is still one task.** Sources are attached at creation; adding files to a
-  running session (or removing a source reference) is not in P0. If needed, a P1 extension
-  can place new files in `<home>/sessions/<session>/sources/` (the agent already has that
-  directory writable at `/state/sessions/<session>`) and tell the person to mention them;
-  the workspace copy stays untouched.
+  running session (or removing a source reference) is not in P0. If needed, P1 adds
+  mid-session human files on the human side (`/human/files`; the human is the source
+  authority) and a materialize step, not a model-writable source directory; the workspace copy
+  stays untouched.
 
 ## Resolved questions
 
@@ -571,23 +593,98 @@ All eight questions were answered on **2026-12-21** by accepting ADR 0031 and ev
 recommended answer:
 
 1. **Shell grant — accepted.** File sessions require `allow_shell: true` (the visible,
-   explained "Run commands" toggle). No non-shell file path in P0; a future tool-first file
-   session would use an operator-installed MCP tool, not a sixth import.
+   explained "Run commands" toggle, ticked explicitly by the person; P0.1 removed the
+   auto-check/lock). No non-shell file path in P0; a future tool-first file session would use
+   an operator-installed workspace-files MCP capability (`fsRead`/`fsWrite` enforced), not a
+   sixth import.
 2. **P0 order — files/artifacts first.** Git and projects are P1; the host bridge is P2;
    connectors are P3.
 3. **Source mutability — sources fixed at creation.** Mid-session add/remove is not in P0.
 4. **Artifacts — `outputs/` convention plus explicit pin** (Keep/pin in the UI and
-   `POST /api/sessions/{id}/artifacts`). No separate artifact-recording tool.
+   `POST /api/sessions/{id}/artifacts`). `outputs/` is a display-only convention; no separate
+   artifact-recording tool in P0 (an optional model-declared `record_artifact` is P1).
 5. **Host bridge — accepted as local-only loopback**, started by the host entry (Linux
    MoonBit `limes-console`, Windows Node `tools/limes-launcher`) for native folder pick/save;
    K8s and remote consoles hide the capability. P2; P0 reports `host_bridge: null`.
 6. **K8s storage — accepted.** File sources need the shared session-storage claim
    (`LIMES_LAUNCHER_STATE_PVC`) and the console's `/state/workspaces` + `/state/ephemeral`
-   mounts; without it the capability is off (`GET /api/host` → `files: false`), uploads and a create with `sources` are
-   refused with 400 (the read-only `none` launcher keeps its 501 for create), and the default
-   emptyDir manifest keeps it off.
+   mounts; the host file facts (`files/<session>/`) stay on the console's own `/state` PVC and
+   are not shared with the Pod. Without the claim the capability is off (`GET /api/host` →
+   `files: false`), uploads and a create with `sources` are refused with 400 (the read-only
+   `none` launcher keeps its 501 for create), and the default emptyDir manifest keeps it off.
 7. **Git (P1) — console-side clone.** `git` in the console image, cloned by the console
    launcher, with the token from a console-side secret on the host; the token never appears
    in argv, logs, `sources.json` or the agent environment. Local Git goes through the console,
    not the P2 host bridge.
 8. **This ADR — accepted** as ADR 0031 on 2026-12-21, with P0 implemented in this change.
+
+## Update (2026-12-21): P0.1 — host-owned file facts and explicit shell consent
+
+Two Freehand-review fixes landed right after P0 (task-18):
+
+1. **Host file facts are host-only.** `sources.json`, `artifacts.json` and
+   `artifacts/<artifact-id>/<relpath>` moved from `<home>/sessions/<session>/` to
+   `<home>/files/<session>/`. The agent can write its session record
+   (`/state/sessions/<session>`) and the ephemeral copy, so facts the console treats as its
+   record cannot live there. Under the local launcher the agent's `/state` bind is read-only,
+   so it can read `files/<session>/` but not modify it; on Kubernetes `files/<session>/`
+   stays on the console's own `/state` PVC and is not on the shared session-storage claim the
+   Pod mounts, so the Pod does not see it at all. `sessions/<session>/` keeps the session
+   record (`meta.json`, memory/transcript, launch-related files, logs/exec) and remains
+   model-writable as before. The console resolves the session first (its `sessions/<id>`
+   directory or a launch record) before serving file routes; `files/` is not a standalone
+   store, and snapshotting `outputs/` also requires the `sessions/<id>` directory.
+2. **Shell consent is explicit.** The New form no longer auto-checks or locks **Run
+   commands** when files are attached: the person must tick it, Create is blocked with a hint
+   until they do, and removing the last file resets it to off. The API still refuses
+   `sources` with `allow_shell: false` (400 naming the grant). `fsRead: true` and
+   `fsWrite = allow_shell` are unchanged; the tool-first golden case still has `fsWrite:
+   false`.
+
+`workspaces/`, `ephemeral/` and `uploads/` are unchanged, as are the routes, wire shapes and
+audit actions. The durable rules this review produced are the **Freehand check** below.
+
+## Freehand check
+
+Durable rules for any future file-I/O proposal in Limes (a proposal that cannot pass this
+check is not ready):
+
+- **Files are environment facts, never task policy.** A source, a workspace, an artifact, a
+  preview or a limit is something the environment supplies or enforces. The host and console
+  never read file bytes as instructions to the model and never decide what the model should
+  read, write, keep or summarise.
+- **Sources are available, not injected, and no "used" claim.** Attaching a source makes it
+  reachable in the workspace; the prompt is not amended with its content. The console records
+  what was attached and its provenance, never a claim that the model read it.
+- **Host records facts, and host facts must be host-owned.** Anything the console treats as
+  its record (sources, artifacts, pins, audit actions, the ledger) lives outside every
+  agent-writable directory. `sessions/<id>/` stays the model-writable session record;
+  `files/<id>/` is the console's record. The console never treats a model-writable file as
+  authoritative.
+- **Limits are resource bounds, not policy.** Byte, count and time limits reject with a clear
+  error; they never silently truncate, summarise, replace or rewrite content. Previews are a
+  display bound and say "download" beyond it; the stored and served bytes are unchanged.
+- **Capability should be harness-neutral where possible.** The five imports have no file API.
+  Shell (`work.execute`) is P0's only file path, so a file session is a shell session; a
+  future tool-first path must be a real workspace-files capability with enforced
+  `fsRead`/`fsWrite` (for example an operator-installed MCP workspace-files tool, or
+  `record_artifact`), not a typed sixth import and not a per-harness loophole. Every harness
+  gets the same capability or none.
+- **The human is the source authority.** The person decides what enters as a source; the
+  model cannot add or remove sources. Mid-session human files belong on the human side
+  (`/human/files`, P1), not in a model-writable path; the source list is the provenance.
+- **Model-declared artifacts are optional.** `outputs/` is a display-only convention a person
+  can rely on; an explicit `record_artifact` call is a P1 convenience, never required and
+  never a host policy. Files remain downloadable without it; the console does not auto-curate.
+- **No approval, planner, compactor or scheduler.** No per-file or per-command approval, no
+  planner choosing which files to read or keep, no compactor rewriting source or workspace
+  content, no scheduler. The model decides what to read and write; the person decides what to
+  keep; the environment sets the bounds.
+- **The original is untouched; work in a copy; review the diff.** Seeds and sources are
+  read-only; edits target the ephemeral copy; `workspace.diff` and explicit artifacts are the
+  units of review; applying changes back to a host folder or pushing a branch is a person
+  action (P2/P1).
+- **The credential boundary is unchanged.** File bytes never enter the gateway and
+  sources/artifacts carry no provider key; a Git token (P1) stays in the console/host secret
+  path and never appears in argv, logs, `sources.json` or the agent environment. File I/O
+  grants no new network or secret reach.

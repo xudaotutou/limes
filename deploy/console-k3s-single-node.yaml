@@ -43,18 +43,23 @@
 #   session-records claim plus the console's /state/workspaces and /state/ephemeral mounts
 #   above (the console patch adds them). With LIMES_LAUNCHER_STATE_PVC set and both mounts
 #   present, GET /api/host reports files:true; the console writes the seed under
-#   <claim>/workspaces/<id>/sources/ and reads the work copy, diff and artifacts under
-#   <claim>/ephemeral/<id> (artifacts themselves live under <claim>/sessions/<id>). Without
+#   <claim>/workspaces/<id>/sources/ and reads the work copy and workspace.diff under
+#   <claim>/ephemeral/<id>. The host-only file facts (sources.json, artifacts.json and
+#   artifact snapshots under files/<id>/artifacts/<artifact-id>/<relpath>) live under the
+#   console's own /state/files/<id>/ on limes-console-state, not on this claim, and are never
+#   mounted into a session Pod, so the agent cannot rewrite them. Without
 #   the claim the default deploy/console.yaml reports files:false and the UI hides attach
 #   and Files; a session with sources is refused. A file session must be created with
 #   allow_shell: true (sources are read with shell commands; tool-first sessions stay
-#   tool-only). Sources and artifact snapshots are not pruned by retention; budget the
-#   session-records claim and back it up. Multi-node needs an RWX backend (same recipe as
+#   tool-only). Sources and artifact snapshots are not pruned by retention: the seed is on
+#   the session-records claim, the facts and snapshots on the console's state volume; budget
+#   and back up both. Multi-node needs an RWX backend (same recipe as
 #   below): keep the claim names and the /state/workspaces, /state/ephemeral and Pod /work
 #   subPath shapes.
 #
 #   The console keeps its existing `limes-console-state` PVC for its own files
-#   (launches.jsonl, console-audit.jsonl) and gains five extra mounts on top of it:
+#   (launches.jsonl, console-audit.jsonl, host-only file facts under files/<id>/) and gains
+#   five extra mounts on top of it:
 #   sessions, workspaces and ephemeral from session-records, audit from usage-ledger and
 #   human from human-channels.
 #

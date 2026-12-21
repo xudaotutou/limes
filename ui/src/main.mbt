@@ -209,8 +209,9 @@ struct App {
   host_files : @resource.Signal[Bool]
   host_loaded : @resource.Signal[Bool]
   /// Files picked in the New form (uploaded on Create), the "Uploading… n/N" line, and the
-  /// standalone "Run commands" choice. Attached files force the effective grant on and lock
-  /// the checkbox; removing the last file returns to `new_allow_shell` (off by default).
+  /// explicit "Run commands" choice. Attaching files never ticks or locks the checkbox; the
+  /// person must tick it before a file session can be created, and removing the last file
+  /// resets it to off (fail-closed).
   staged : @resource.Signal[Array[StagedFile]]
   upload_progress : @resource.Signal[String]
   new_allow_shell : @resource.Signal[Bool]
@@ -1638,10 +1639,8 @@ fn App::create_new(self : App) -> Unit {
       needs_upload = true
     }
   }
-  if staged.length() > 0 && !self.effective_allow_shell() {
-    self.notice.set(
-      "Files are read with shell commands: turn on Run commands or remove the files.",
-    )
+  if files_need_shell_grant(staged.length() > 0, self.effective_allow_shell()) {
+    self.notice.set(shell_consent_error())
     return
   }
   self.creating.set(true)
@@ -2281,6 +2280,15 @@ fn new_session_zone(app : App) -> DomNode {
     } else {
       "Create"
     }
+    // Files attached without a ticked Run commands cannot be submitted: attaching files never
+    // grants shell. The button is disabled with the reason in its title, and `create_new`
+    // re-checks the same condition for Ctrl/⌘+Enter and reports the form error.
+    let shell_blocked = files_need_shell_grant(
+      app.staged.get().length() > 0,
+      app.new_allow_shell.get(),
+    )
+    let create_disabled = creating || shell_blocked
+    let create_title = if shell_blocked { shell_consent_error() } else { "" }
     let form_children : Array[DomNode] = []
     form_children.push(
       textarea(
@@ -2330,7 +2338,8 @@ fn new_session_zone(app : App) -> DomNode {
         button(
           id="create-session",
           class="create",
-          disabled=creating,
+          disabled=create_disabled,
+          dyn_attrs=[("title", attr_static(create_title))],
           on=events().click(fn(_) { app.create_new() }),
         ) <| [
           text(create_label),

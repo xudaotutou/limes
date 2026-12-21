@@ -309,3 +309,39 @@ test "new_session_body: allow_shell and sources appear only when requested" {
     _ => fail("expected a sources array")
   }
 }
+
+///|
+test "explicit Run commands consent: files never grant shell on their own" {
+  // Attaching files with the box unticked is exactly the blocked state; a tick or no files is
+  // not. This truth table is the one the Create button and `create_new`/`submit_create` share.
+  assert_true(files_need_shell_grant(true, false))
+  assert_false(files_need_shell_grant(true, true))
+  assert_false(files_need_shell_grant(false, false))
+  assert_false(files_need_shell_grant(false, true))
+  // The hint while blocked asks for the explicit tick and names the alternative (remove files).
+  let blocked_hint = shell_hint_for(true, false)
+  assert_true(blocked_hint.contains("Files are read through shell commands"))
+  assert_true(blocked_hint.contains("tick Run commands to continue"))
+  assert_true(blocked_hint.contains("remove the files"))
+  // Once ticked, the hint says shell is on; it no longer asks for a tick.
+  let on_hint = shell_hint_for(true, true)
+  assert_true(on_hint.contains("Run commands is on"))
+  assert_false(on_hint.contains("tick Run commands to continue"))
+  // Without files the default is still off and explained.
+  let off_hint = shell_hint_for(false, false)
+  assert_true(off_hint.contains("Off by default"))
+  // The submit refusal (Ctrl/⌘+Enter while blocked) carries both ways out.
+  let refusal = shell_consent_error()
+  assert_true(refusal.contains("tick Run commands to continue"))
+  assert_true(refusal.contains("remove the files"))
+  // A files-on create body is only ever built with allow_shell:true and the sources array; the
+  // unticked case is refused by the form before `new_session_body` is called.
+  let consented = parse_json(
+    new_session_body("read", allow_shell=true, sources=["up_1"]),
+  )
+  assert_eq(json_bool(consented, "allow_shell"), true)
+  match json_field(consented, "sources") {
+    Array(items) => assert_eq(items.length(), 1)
+    _ => fail("expected a sources array")
+  }
+}

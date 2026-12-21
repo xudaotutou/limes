@@ -1174,12 +1174,17 @@ async test "create with sources materializes the seed, requires shell, and repla
     )
     assert_eq(seed_plan, "# Plan\n")
     let sources_meta_exists = files_exists(
-      files_path(home, "sessions/files-demo/sources.json"),
+      files_path(home, "files/files-demo/sources.json"),
     )
     assert_true(sources_meta_exists)
     let sources_meta = read_text_or_empty(
+      files_path(home, "files/files-demo/sources.json"),
+    )
+    // Host-only metadata: the agent-writable session directory must not carry a copy.
+    let old_meta = files_exists(
       files_path(home, "sessions/files-demo/sources.json"),
     )
+    assert_true(!old_meta)
     assert_true(sources_meta.contains("\"mode\":\"files\""))
     assert_true(sources_meta.contains("\"path\":\"sources/notes.txt\""))
     assert_true(sources_meta.contains("\"original_name\":\"docs/plan.md\""))
@@ -1252,6 +1257,12 @@ async test "create with sources materializes the seed, requires shell, and repla
     )
     assert_eq(generated_seed, "extra\n")
 
+    // A tampered copy in the agent-writable session directory is ignored: the list reads
+    // the host-only files/<session>/sources.json.
+    write_at(
+      files_path(home, "sessions/files-demo/sources.json"),
+      "{\"version\":1,\"session\":\"files-demo\",\"mode\":\"files\",\"sources\":[]}",
+    )
     // Sources list: envelope + exact fields (created_at is Unix seconds).
     let listed = request_ok(
       port,
@@ -1264,6 +1275,13 @@ async test "create with sources materializes the seed, requires shell, and repla
     assert_eq(listed.status, 200, msg=listed.body)
     let listed_body = as_object(parse_json(listed.body))
     assert_eq(field_string(listed_body, "session"), "files-demo")
+    let sources_decoy = read_text_or_empty(
+      files_path(home, "sessions/files-demo/sources.json"),
+    )
+    assert_true(
+      sources_decoy.contains("\"sources\":[]"),
+      msg="the session-dir decoy must not be rewritten: " + sources_decoy,
+    )
     let items = as_array(listed_body.get("sources").unwrap())
     assert_eq(items.length(), 2)
     let mut notes_source : Map[String, @json.Json]? = None
@@ -1458,9 +1476,13 @@ async test "a failed launch rolls the seed back, keeps staging, and audits attac
     let seed_gone = files_exists(files_path(home, "workspaces/files-fail"))
     assert_true(!seed_gone)
     let meta_gone = files_exists(
-      files_path(home, "sessions/files-fail/sources.json"),
+      files_path(home, "files/files-fail/sources.json"),
     )
     assert_true(!meta_gone)
+    let old_meta_gone = files_exists(
+      files_path(home, "sessions/files-fail/sources.json"),
+    )
+    assert_true(!old_meta_gone)
     // Staging stays for a retry: both meta.json and blob are still there.
     let meta_kept = files_exists(
       files_path(home, "uploads/" + upload_id + "/meta.json"),
@@ -2110,14 +2132,20 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
     let snapshot = read_text_or_empty(
       files_path(
         home,
-        "sessions/fixture/artifacts/" + report_id + "/outputs/report.md",
+        "files/fixture/artifacts/" + report_id + "/outputs/report.md",
       ),
     )
     assert_eq(snapshot, "# Report\n")
     let meta_exists = files_exists(
-      files_path(home, "sessions/fixture/artifacts.json"),
+      files_path(home, "files/fixture/artifacts.json"),
     )
     assert_true(meta_exists)
+    // Host-only metadata: snapshots and artifacts.json never land in the agent-writable
+    // session directory.
+    let old_meta = files_exists(
+      files_path(home, "sessions/fixture/artifacts.json"),
+    )
+    assert_true(!old_meta)
     // Listing again is idempotent: same id, no duplicate.
     let again = request_ok(
       port,
@@ -2136,7 +2164,13 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
       ),
       report_id,
     )
-    // A running session is not snapshotted: its outputs are still being written.
+    // A running session is not snapshotted: its outputs are still being written. A
+    // tampered artifacts.json in the agent-writable session directory is ignored: the
+    // host-only files/<session>/artifacts.json does not exist, so the list is empty.
+    write_at(
+      files_path(home, "sessions/running/artifacts.json"),
+      "{\"version\":1,\"session\":\"running\",\"artifacts\":[{\"id\":\"art_000000000000000000000000\",\"title\":\"fake\",\"path\":\"outputs/fake.md\",\"bytes\":1,\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"from\":\"pinned\",\"created_at\":1}]}",
+    )
     let running = request_ok(
       port,
       "GET",
@@ -2151,9 +2185,16 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
       0,
     )
     let running_meta = files_exists(
-      files_path(home, "sessions/running/artifacts.json"),
+      files_path(home, "files/running/artifacts.json"),
     )
     assert_true(!running_meta)
+    let running_decoy = read_text_or_empty(
+      files_path(home, "sessions/running/artifacts.json"),
+    )
+    assert_true(
+      running_decoy.contains("\"title\":\"fake\""),
+      msg="the session-dir decoy must not be rewritten: " + running_decoy,
+    )
     // A naturally finished session (meta status "done", no stopped_at) is snapshotted.
     let finished = request_ok(
       port,
@@ -2174,7 +2215,7 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
     let final_snapshot = read_text_or_empty(
       files_path(
         home,
-        "sessions/finished/artifacts/" +
+        "files/finished/artifacts/" +
         field_string(final_art, "id") +
         "/outputs/final.md",
       ),
@@ -2201,7 +2242,7 @@ async test "artifacts snapshot outputs lazily, pins files, downloads with audit 
     assert_eq(field_int(notes_art, "bytes"), 11)
     assert_eq(field_string(notes_art, "sha256"), files_sha256("some notes\n"))
     let notes_snapshot = read_text_or_empty(
-      files_path(home, "sessions/fixture/artifacts/" + notes_aid + "/notes.txt"),
+      files_path(home, "files/fixture/artifacts/" + notes_aid + "/notes.txt"),
     )
     assert_eq(notes_snapshot, "some notes\n")
     // Pinning the same path+content again returns the existing artifact (200, created false).

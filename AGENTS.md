@@ -33,16 +33,19 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   sockets — plus persistence and metering, and decides nothing about the task.
 - **The provider key lives in a gateway sidecar** sharing only the agent's network namespace,
   so the model's `bash -lc` commands cannot reach it.
-- **Session file I/O (P0, 2026-12-21)** ([ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)):
+- **Session file I/O (P0/P0.1, 2026-12-21)** ([ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)):
   a console session can take uploaded files as **sources** (staged under `<home>/uploads/`,
-  materialized read-only under `workspaces/<session>/sources/` with `sources.json` before
-  launch), work in the ephemeral copy, and keep **artifacts** (`outputs/` snapshotted lazily +
-  explicitly pinned files under `sessions/<session>/artifacts/` with `artifacts.json`). File
-  sessions are shell sessions (`allow_shell: true`), and the launcher grant is `fsRead: true`,
-  `fsWrite = allow_shell`. There are no host mounts and no live folder sync; P1 Git/projects,
-  P2 the host bridge and P3 connectors are pending; K8s file sources need the shared claim
-  (`LIMES_LAUNCHER_STATE_PVC`), and `GET /api/host` reports `{"files": <bool>,
-  "host_bridge": null}`.
+  materialized read-only under `workspaces/<session>/sources/` before launch), work in the
+  ephemeral copy, and keep **artifacts** (`outputs/` snapshotted lazily + explicitly pinned
+  files). Host file facts (`sources.json`, `artifacts.json`, snapshots) live **host-owned**
+  under `<home>/files/<session>/`, not in the agent-writable session record. File sessions
+  are shell sessions (`allow_shell: true`), granted by explicit consent — the person ticks
+  **Run commands**; attaching files never ticks it, and Create is blocked with a hint until
+  they do (P0.1). The launcher grant is `fsRead: true`, `fsWrite = allow_shell`. There are no
+  host mounts and no live folder sync; P1 Git/projects (plus `/human/files` and optional
+  `record_artifact`), P2 the host bridge and P3 connectors are pending; K8s file sources need
+  the shared claim (`LIMES_LAUNCHER_STATE_PVC`), while `files/` stays on the console's own
+  `/state` PVC, and `GET /api/host` reports `{"files": <bool>, "host_bridge": null}`.
 - **The console is a MoonBit control plane on MoonBack 0.9.0** (`console/`): it serves the
   browser UI, reads session files through `console/session`, starts sessions through
   `console/launcher` and owns the session file store there; it holds no provider key. **The
@@ -78,7 +81,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `tools/limes-launcher/` | Windows host entry: starts the `limes-console:dev` container through Kiri's WSL Docker socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` (`up`/`down`/`status`); the Linux counterpart is `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). |
 | `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
-| `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds the hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records, the usage ledger and the human channel outlive the Pod; for session file sources it mounts the session-records claim at `/state/workspaces` and `/state/ephemeral` in the console and sets `LIMES_LAUNCHER_STATE_PVC`, so the session Pod's `/work` is that claim's `workspaces/<session>` subPath (single-node; replace with RWX on multi-node). Secrets are created out of band; file sources need the claim — without it they are off; see `k8s/README.md`. |
+| `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds the hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records, the usage ledger and the human channel outlive the Pod; for session file sources it mounts the session-records claim at `/state/workspaces` and `/state/ephemeral` in the console and sets `LIMES_LAUNCHER_STATE_PVC`, so the session Pod's `/work` is that claim's `workspaces/<session>` subPath (single-node; replace with RWX on multi-node); host-only file facts (`files/<session>/`) stay on the console's own `limes-console-state` PVC, not the shared claim. Secrets are created out of band; file sources need the claim — without it they are off; see `k8s/README.md`. |
 | `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (the **builder image**: Debian bookworm + MoonBit + static `limes-forge` + static `limes-toolhost`; copies the host glibc gateway artifact), `Containerfile.toolhost` (the **toolhost service image**: static `limes-toolhost` + `moonrun` on Debian slim, no compiler, no key; `limes-toolhost:dev`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
 | `tests/`, `bench/` | offline shell suites, mocks and fixtures (`tests/harness_conformance.sh` runs the same contract against every harness; `tests/local_sandbox_tests.sh` covers bwrap; `tests/tool_artifact_tests.sh` covers forge/toolhost/MCP; `tests/tool_loop_tests.sh` is the closed-loop E2E suite in `just check`; `crates/host/tests/provider_conformance.rs` is the provider contract); `tests/console_container_tests.sh` (`just console-container-test`) is the **CI-only** Docker smoke of the containerized console + socket launcher — including a **files phase** for ADR 0031 (upload, shell session with sources, `outputs/` artifact, pin, preview, traversal; not in `just check`; skips cleanly without Docker); deterministic benchmark tasks and the harness-arms runner (`bench/harness-arms.sh`, the numbers in [docs/benchmarks.md](docs/benchmarks.md)). |
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, the C-compiler wrappers `mooncc` (static, console only), `mooncc-host` (gateway dynamic glibc) and `mooncc-musl` (gateway dynamic musl), and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
@@ -277,19 +280,27 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   session under the console's home is visible to the token holder. Quotas
   (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`) apply to that operator,
   and retention report/prune are available to the token holder.
-- **Session files: the store lives in `console/launcher`; `console/server` stays read-only; no
-  host mounts.** Upload staging, source materialization, `sources.json`, artifact snapshots and
-  `artifacts.json` are written only by `console/launcher/files.mbt` under the state root;
-  `console/server` streams upload bytes in and reads everything else out, with no new write
-  allow-list exception and no sixth console package. File sessions require `allow_shell: true`
-  (the launcher grant is `fsRead: true`, `fsWrite = allow_shell`); sources are fixed at creation
-  and are never injected into the model's prompt (Freehand — the agent reads them only through
-  `work.execute`). Preview policy is safe by construction: UTF-8 text as
-  `text/plain; charset=utf-8` and raster images only; HTML/SVG as source text; everything else
-  download-only with `Content-Disposition: attachment` and `nosniff`; no token in URLs, no
-  symlink following, normalized workspace-relative paths. K8s file sources need the shared
-  claim (`LIMES_LAUNCHER_STATE_PVC`, console `/state/workspaces` + `/state/ephemeral`, Pod
-  `/work` from `workspaces/<session>`), and `GET /api/host` reports `{"files": <bool>,
+- **Session files: the store lives in `console/launcher`; `console/server` stays read-only; host
+  file facts are host-owned; no host mounts.** Upload staging, source materialization, seed
+  writes, artifact snapshots and file metadata are written only by `console/launcher/files.mbt`
+  under the state root; `console/server` streams upload bytes in and reads everything else out,
+  with no new write allow-list exception and no sixth console package. **Host file facts**
+  (`sources.json`, `artifacts.json`, snapshots) live under `<home>/files/<session>/`, outside
+  the agent-writable `sessions/<session>/` record: on the local socket path the agent's
+  `/state` bind is read-only (it can read `files/`, not modify it); on K8s `files/` is on the
+  console's own `/state` PVC, not on the shared claim, so the Pod does not see it. Session
+  records remain model-writable as before (the existing `meta.json`/`exec.jsonl` caveat).
+  File sessions require `allow_shell: true`, granted by **explicit consent** (the person ticks
+  **Run commands**; attaching files never ticks it and Create is blocked until they do; the API
+  still refuses tool-first + sources) and the launcher grant is `fsRead: true`,
+  `fsWrite = allow_shell`; sources are fixed at creation and are never injected into the
+  model's prompt (Freehand — the agent reads them only through `work.execute`). Preview policy
+  is safe by construction: UTF-8 text as `text/plain; charset=utf-8` and raster images only;
+  HTML/SVG as source text; everything else download-only with `Content-Disposition:
+  attachment` and `nosniff`; no token in URLs, no symlink following, normalized
+  workspace-relative paths. K8s file sources need the shared claim
+  (`LIMES_LAUNCHER_STATE_PVC`, console `/state/workspaces` + `/state/ephemeral`, Pod `/work`
+  from `workspaces/<session>`), and `GET /api/host` reports `{"files": <bool>,
   "host_bridge": null}` — no host mounts, live sync or host bridge in P0. Retention prunes only
   `ephemeral/`; `DELETE` keeps the files ([ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)).
 - **Spend evidence is the gateway's hash-chained `usage.jsonl`**, outside the sandbox's reach.
@@ -325,18 +336,24 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   session directory per semantic case plus a golden record, and both readers assert it, so a
   drift fails `just check`. Regenerate goldens only after deciding which reader is right
   ([ADR 0023](docs/adr/0023-two-readers-one-contract.md)).
-- **Session file I/O** (ADR 0031): the console package tests cover the
+- **Session file I/O** (ADR 0031, P0 + P0.1): the console package tests cover the
   `console/launcher/files.mbt` store (path normalization, `FileLimits`, upload lifecycle,
   source validation/materialization/rollback, workspace tree/read/preview, diff, artifact
-  snapshot/pin) and the `console/server` routes/handlers (auth/405, streamed upload past the
-  64 KiB JSON cap, create-with-sources grant refusal and rollback, sources/workspace/diff/
-  artifacts, `/api/host`, audit rows); the UI wire test covers the file controls; the K8s
-  manifest's workspace volume is tested with and without `state_pvc`, and deploy parity covers
-  the console mounts. The container smoke's **files phase** (`tests/console_container_tests.sh`,
-  CI Docker only) uploads a file, starts a shell session with `sources`, checks the `outputs/`
-  artifact, pin, preview, traversal and the tool-first refusal. The 43-case golden harness is
-  unchanged (the tool-first `launcher/local_create_idempotent` case keeps `fsWrite: false`).
-  The file limits are the nine
+  snapshot/pin) and the **host-owned `files/<session>/` layout** (facts are not written under
+  `sessions/<session>/`; decoys in the agent-writable session dir are ignored; the session
+  record/launch record resolves the session first, and snapshotting requires the session
+  record directory) and the `console/server` routes/handlers (auth/405, streamed
+  upload past the 64 KiB JSON cap, create-with-sources grant refusal and rollback,
+  sources/workspace/diff/artifacts, `/api/host`, audit rows); the UI wire/unit tests cover the
+  file controls and **explicit shell consent** (attaching files never ticks/locks **Run
+  commands**; Create is disabled and Ctrl/⌘+Enter refused until ticked; removing the last file
+  resets it; the request is never sent without the tick) and the K8s manifest's workspace
+  volume is tested with and without `state_pvc`, with deploy parity covering the console
+  mounts. The container smoke's **files phase** (`tests/console_container_tests.sh`, CI Docker
+  only) uploads a file, starts a shell session with `sources`, checks the host-only
+  `files/<id>/` facts, the `outputs/` artifact, pin, preview, traversal and the tool-first
+  refusal. The 43-case golden harness is unchanged (the tool-first
+  `launcher/local_create_idempotent` case keeps `fsWrite: false`). The file limits are the nine
   `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` variables read by `FileLimits` (forwarded by
   `start`; read from env by `serve`/K8s; the Windows launcher does not forward them yet).
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/`. The UI wire
@@ -402,15 +419,17 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md) the unified
   containerized console + socket launcher (ADR 0006/0010/0012 update blocks keep the earlier
   history).
-- Session file I/O (P0, 2026-12-21): [docs/local-first.md](docs/local-first.md#files-and-outputs)
-  is the operator guide (attach flow, `outputs/`/Keep, views, safe previews, limits, storage,
-  shell requirement, K8s claim, `/api/host`); [docs/operations.md](docs/operations.md#session-files-and-outputs)
-  has the state-root layout, audit actions, K8s prerequisite, backup/growth and deletion;
-  [docs/architecture.md](docs/architecture.md#session-files-sources-workspace-artifacts) has
+- Session file I/O (P0/P0.1, 2026-12-21): [docs/local-first.md](docs/local-first.md#files-and-outputs)
+  is the operator guide (attach flow with explicit **Run commands** consent, host-owned
+  `files/<session>/` facts, `outputs/`/Keep, views, safe previews, limits, storage, shell
+  requirement, K8s claim, `/api/host`); [docs/operations.md](docs/operations.md#session-files-and-outputs)
+  has the state-root layout, host-owned facts, audit actions, K8s prerequisite,
+  backup/growth and deletion; [docs/architecture.md](docs/architecture.md#session-files-sources-workspace-artifacts) has
   the write-ownership and materialize-before-launch model; [docs/limitations.md](docs/limitations.md)
-  has what P0 does not cover; [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)
-  is accepted (P1 Git/projects, P2 host bridge, P3 connectors pending); [k8s/README.md](k8s/README.md)
-  has the claim/mount detail and [tools/limes-launcher/README.md](tools/limes-launcher/README.md)
+  has what P0/P0.1 do not cover; [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)
+  is accepted (P0.1 update block + durable **Freehand check**; P1 Git/projects, P2 host
+  bridge, P3 connectors pending); [k8s/README.md](k8s/README.md) has the claim/mount detail
+  (host facts on the console's own PVC) and [tools/limes-launcher/README.md](tools/limes-launcher/README.md)
   notes the Windows entry's limit forwarding gap and the P2 bridge.
 - ADRs live in `docs/adr/NNNN-slug.md` and carry `Status:` and `Date:` lines. They record a
   decision at a date: do not rewrite their history or update their numbers — add an update

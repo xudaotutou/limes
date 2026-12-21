@@ -902,13 +902,16 @@ and a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STA
 mounts of the session-records claim, a `/state/audit` mount and a `/state/human` mount (the
 claim root). Without it, session Pods use `emptyDir`, the console cannot see their records
 after the Pod ends, messages do not work, and file sources are off (`GET /api/host` reports
-`files: false`; uploads and a create with `sources` are refused with 400 and a clear message). The
-claim names, host paths and shape are shared with the validated Kiri single-node design
-(`scripts/kiri-session-storage.ps1`); apply one path, not both.
+`files: false`; uploads and a create with `sources` are refused with 400 and a clear message).
+The host-only file facts (`sources.json`, `artifacts.json`, artifact snapshots) are not on
+that shared claim: they stay on the console's own `/state` PVC (`limes-console-state`, from
+`deploy/console.yaml`) under `$LIMES_HOME/files/<session>/`, so the session Pod never sees
+them. The claim names, host paths and shape are shared with the validated Kiri single-node
+design (`scripts/kiri-session-storage.ps1`); apply one path, not both.
 
 | variable | console mount | session Pod mount | purpose |
 |---|---|---|---|
-| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/` |
+| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/`; host-only file facts (`files/<session>/`) stay on the console's own `limes-console-state` PVC, not on this claim |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
 | `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages: console writes `<home>/human/<session>/inbox.jsonl`, host reads `/human/inbox.jsonl` |
 
@@ -919,7 +922,9 @@ UI disables messaging, while the rest of the console keeps working. **File sourc
 `LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
 mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
 so the seed the console writes is the seed the Pod reads, and the host writes its working
-copy to `ephemeral/<session>/work`. `deploy/console.yaml` alone leaves the claim unset and
+copy to `ephemeral/<session>/work`. The host-only file facts under `$LIMES_HOME/files/` are
+on the console's own `limes-console-state` PVC, independent of the shared claim.
+`deploy/console.yaml` alone leaves the claim unset and
 file sources off; the component's `console-patch.yaml` is what turns them on. See
 [Files and outputs](local-first.md#files-and-outputs) for the operator flow and
 [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for the mount detail.
@@ -970,10 +975,12 @@ namespace change also needs the `Namespace` object renamed, and
 [k8s/README.md](../k8s/README.md) has the exact two-step recipe, the image/launcher pairing
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
-kustomization deletes the state PVC, the three storage PVCs and their PVs, and the namespace,
-but Kubernetes never deletes a `hostPath` directory — the session records (including
-file-source seeds, `sources.json`/`artifacts.json` and artifact snapshots), usage ledger and
-human channels survive on the node (copy or snapshot them if they matter).
+kustomization deletes the state PVCs (including the console's `limes-console-state`, which
+holds the host-only file facts `files/<session>/`), the three storage PVCs and their PVs, and
+the namespace, but Kubernetes never deletes a `hostPath` directory — the session records
+(including file-source seeds and working copies), usage ledger and human channels survive on
+the node (copy or snapshot them if they matter). Back up `limes-console-state` separately if
+the file facts matter; they do not survive the namespace deletion.
 
 ## podman, no cluster
 

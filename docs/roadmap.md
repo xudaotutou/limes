@@ -211,35 +211,47 @@ in the copy-on-write workspace, and deliverables come back as artifacts. **P0 sh
 
 - **two-step streaming uploads** (`POST /api/uploads` → `PUT /api/uploads/{id}/content`)
   staged under `<home>/uploads/`, materialized before launch into the read-only seed
-  `workspaces/<session>/sources/` with `sources.json`; consumed staging is cleaned after a
+  `workspaces/<session>/sources/` with host-owned `files/<session>/sources.json`; consumed
+  staging is cleaned after a
   successful launch, and a launch failure rolls the seed back and keeps staging for retry;
 - **workspace and diff views**: the bounded `GET …/workspace` tree,
   `GET …/workspace/file?path=…[&download=1]` and `GET …/diff`, with safe previews (UTF-8 text
   or raster images; HTML/SVG as source text; PDFs download-only) and bearer-header downloads
   through blob URLs;
-- **deliverables**: `outputs/` snapshotted lazily into `sessions/<id>/artifacts/` once a
-  session is not running, plus explicit pin/Keep (`POST …/artifacts`); snapshots outlive the
-  working copy and `ephemeral/` pruning;
+- **deliverables**: `outputs/` snapshotted lazily into host-owned
+  `files/<id>/artifacts/` once a session is not running, plus explicit pin/Keep
+  (`POST …/artifacts`); snapshots outlive the working copy and `ephemeral/` pruning;
 - **the shell requirement is explicit**: file sessions need `allow_shell: true` (the UI's
   **Run commands** toggle), and the launcher's recorded grant is aligned to `fsRead: true`,
   `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update);
 - **Kubernetes parity**: `LIMES_LAUNCHER_STATE_PVC` makes the session Pod's `/work` a
   read-only `persistentVolumeClaim` from `subPath: workspaces/<session>`, while the console
-  mounts `/state/workspaces` and `/state/ephemeral` from the same claim; without it
-  `GET /api/host` reports `files: false` and uploads or a create with `sources` are refused with
-  400 and a clear message (K8s without the claim; the read-only `none` launcher keeps its 501
-  for create);
+  mounts `/state/workspaces` and `/state/ephemeral` from the same claim; the host file facts
+  under `files/<session>/` stay on the console's own `/state` PVC (not shared with the Pod).
+  Without the claim `GET /api/host` reports `files: false` and uploads or a create with
+  `sources` are refused with 400 and a clear message (K8s without the claim; the read-only
+  `none` launcher keeps its 501 for create);
 - **evidence**: package tests for the file store, routes, previews, traversal, limits and
   K8s manifest shapes; the 43-case golden harness is unchanged (the tool-first
   `launcher/local_create_idempotent` case keeps `fsWrite: false` because `allow_shell` is
   false there); a container-smoke files phase in CI; docs and
   operator/architecture/limitations updates.
 
+**P0.1 (Freehand review fixes, same day)** followed: host file facts moved out of the
+agent-writable session record into host-owned `<home>/files/<session>/` (local `/state` is
+read-only to the agent; K8s keeps `files/` on the console's own PVC, not the shared claim),
+and shell consent became explicit (attaching files never ticks **Run commands**; the person
+ticks it and Create is blocked until they do; removing the last file resets it). The durable
+rules from that review are the **Freehand check** in
+[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md).
+
 **What remains:** P1 Git sources and projects (console-side `git` clone with a console-side
-token, repo mode, worktrees/projects, diff/patch/PR export); P2 the local-only loopback host
+token, repo mode, worktrees/projects, diff/patch/PR export), mid-session human files on
+`/human/files` and an optional `record_artifact`; P2 the local-only loopback host
 bridge for native folder pick and "Save to folder" (`GET /api/host` carries
 `host_bridge: null` until then); P3 connectors. No host mounts, no live folder sync and no
-mid-session source changes in P0.
+mid-session source changes in P0; a tool-first file path needs a workspace-files MCP
+capability with enforced `fsRead`/`fsWrite`, not a typed import.
 
 ## What is next
 
@@ -351,12 +363,14 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     **P1:** Git as a first-class source and projects — the console image carries `git`, the
     clone runs on the console side with a console-side secret token, repo mode and
     worktrees/projects get their own seeds, diff/artifact export is the review unit, and a
-    person-initiated push/branch/PR is the export. **P2:** the local-only loopback host bridge
-    in the Linux `limes-console` and Windows `tools/limes-launcher` for native folder
-    pick/snapshot and "Save to folder". **P3:** connectors and object storage. Deliberately not
-    in those phases either: host mounts as the primary UX, live bidirectional sync, a sixth
-    console package or a sixth guest import — file sessions stay shell sessions unless an
-    operator-installed MCP file tool lands ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
+    person-initiated push/branch/PR is the export; mid-session human files on `/human/files`
+    and an optional `record_artifact` call for model-declared artifacts. **P2:** the local-only
+    loopback host bridge in the Linux `limes-console` and Windows `tools/limes-launcher` for
+    native folder pick/snapshot and "Save to folder". **P3:** connectors and object storage.
+    Deliberately not in those phases either: host mounts as the primary UX, live bidirectional
+    sync, a sixth console package or a sixth guest import — file sessions stay shell sessions
+    until an operator-installed workspace-files MCP capability with enforced
+    `fsRead`/`fsWrite` lands ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
     [limitations](limitations.md)).
 
 ### Deferred, adopt later

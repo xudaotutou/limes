@@ -401,19 +401,32 @@ The files live in the same session state root as the record:
 ```text
 $LIMES_HOME/
   uploads/<upload-id>/meta.json, blob              staging before create (TTL, default 1 h)
-  sessions/<id>/sources.json                       attached sources (metadata + provenance)
-  sessions/<id>/artifacts.json                     artifact metadata (immutable entries)
-  sessions/<id>/artifacts/<artifact-id>/<relpath>  snapshots of outputs/ and pinned files
+  files/<session>/sources.json                     attached sources (metadata + provenance)
+  files/<session>/artifacts.json                   artifact metadata (immutable entries)
+  files/<session>/artifacts/<artifact-id>/<relpath>  snapshots of outputs/ and pinned files
+  sessions/<session>/                              the session record (meta, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>           materialized read-only seed
   ephemeral/<session>/work/                        working copy (retention-pruned)
   ephemeral/<session>/workspace.diff               host-written diff
 ```
 
+**Host file facts are host-owned (P0.1).** `sources.json`, `artifacts.json` and the artifact
+snapshots live under `<home>/files/<session>/`, never in the agent-writable
+`<home>/sessions/<session>/`. On the local socket path the agent's `/state` bind is read-only,
+so it can read `files/` but cannot modify it; on Kubernetes `files/` stays on the console's
+own `/state` PVC (`limes-console-state`) and is **not** on the shared session-storage claim the
+session Pod mounts, so the Pod does not see it. `sessions/<session>/` remains the session
+record and is model-writable as before (the existing `meta.json`/`exec.jsonl` caveat). The
+console resolves the session first (its `sessions/<id>` directory or a launch record) before
+serving file routes; `files/` is not a standalone store, and snapshotting `outputs/` also
+requires the `sessions/<id>` directory.
+
 - **Create with files.** Browser/API: `POST /api/uploads` (`{name, size, sha256?}`),
   `PUT /api/uploads/{id}/content` (raw `application/octet-stream`, streamed in chunks — the one
   upload path that bypasses the 64 KiB JSON reader), then `POST /api/sessions` with
   `sources: [{"kind":"upload","upload_id":"…"}]` and `allow_shell: true`. The handler
-  materializes the seed and `sources.json` **before** the launcher creates any container/Pod,
+  materializes the seed and host-owned `files/<session>/sources.json` **before** the launcher
+  creates any container/Pod,
   deletes consumed staging after success and rolls the seed back on launch failure. Only
   `kind: "upload"` is accepted in P0; `git` is P1; the P2 host bridge is not present
   (`GET /api/host` returns `{"files": <bool>, "host_bridge": null}`).
@@ -429,7 +442,10 @@ $LIMES_HOME/
   `artifact_download` (an artifact downloaded), each with the session id and success, like
   stop/delete; never file bytes or tokens. Source downloads and previews are not audited in P0.
 - **Shell requirement.** File sessions require `allow_shell: true`; a tool-first session with
-  `sources` is refused with 400 naming the grant. The launcher's recorded grant is aligned:
+  `sources` is refused with 400 naming the grant. Shell consent is explicit in the UI (P0.1):
+  attaching files never ticks **Run commands**; the person ticks it and Create is blocked
+  with a hint until they do, and removing the last file resets it to off. The launcher's
+  recorded grant is aligned:
   `fsRead: true`, `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md)
   update). `fsWrite` is safe because it targets the ephemeral copy, not the seed.
 - **Limits.** The console's `FileLimits` reads `LIMES_MAX_UPLOAD_BYTES` (32 MiB),
@@ -446,19 +462,25 @@ $LIMES_HOME/
   the console at `/state/workspaces` (subPath `workspaces`) and `/state/ephemeral` (subPath
   `ephemeral`), alongside `/state/sessions`). The session Pod's `workspace` volume becomes a
   `persistentVolumeClaim` for that claim with the agent's `/work` from
-  `subPath: workspaces/<session>` (read-only). Without the claim the Pod keeps `emptyDir`, the
-  console reports `files: false`, and uploads or a create with `sources` are refused with 400 and
+  `subPath: workspaces/<session>` (read-only). The host file facts under
+  `$LIMES_HOME/files/<session>/` stay on the console's own `/state` PVC and are not shared
+  with the Pod. Without the claim the Pod keeps `emptyDir`, the console reports `files: false`,
+  and uploads or a create with `sources` are refused with 400 and
   a clear message (the read-only `none` launcher keeps its 501 for create);
   multi-node clusters need an RWX storage class (the shipped single-node overlays use
   hostPath). See [k8s/README.md](../k8s/README.md) for the manifest detail.
-- **Backup and storage growth.** `sessions/<id>/` (now including `sources.json`,
-  `artifacts.json` and `artifacts/`), `workspaces/<session>/` (including `sources/`) and the
-  seed persist and grow with sessions. **Retention prunes only `ephemeral/`** — sources and
-  artifact snapshots are not pruned, and upload staging is removed by the upload TTL sweep
-  (opportunistic, when a new upload begins) or `DELETE /api/uploads/{id}`. Back up `sessions/` and `workspaces/` together (and `uploads/`
-  only if pending staging matters); automated pruning of sources/artifacts is future work.
+- **Backup and storage growth.** The host file facts (`files/<id>/sources.json`,
+  `artifacts.json`, `artifacts/`), the seed (`workspaces/<session>/sources/`) and the session
+  record (`sessions/<id>/`) persist and grow with sessions. **Retention prunes only
+  `ephemeral/`** — sources and artifact snapshots are not pruned, and upload staging is removed
+  by the upload TTL sweep (opportunistic, when a new upload begins) or
+  `DELETE /api/uploads/{id}`. Back up `files/`, `workspaces/` and `sessions/` together (and
+  `uploads/` only if pending staging matters); on Kubernetes that means the console's own
+  `/state` PVC (for `files/`) **and** the shared session-records claim. Automated pruning of
+  sources/artifacts is future work.
 - **Deletion.** `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed,
-  `sources.json`, `artifacts.json`, snapshots); `ephemeral/` goes with retention. Listing
+  `files/<id>/sources.json`, `files/<id>/artifacts.json`, snapshots); `ephemeral/` goes with
+  retention. Listing
   `outputs/` after the session stops, or pinning a file (**Keep as output**), snapshots it before
   retention can prune the working copy.
 - **Visibility.** The console is single-operator: anyone holding the token can read every

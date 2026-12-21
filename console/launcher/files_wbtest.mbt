@@ -929,8 +929,20 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     fh_read_text_file(join_path(seed_dir(home, "s-1"), "sources/top.txt")),
     "top",
   )
-  let meta_path = join_path(session_dir_path(home, "s-1"), "sources.json")
+  let meta_path = sources_meta_path(home, "s-1")
+  check(
+    meta_path == join_path(files_session_dir_path(home, "s-1"), "sources.json"),
+    "sources.json lives under files/<session>/",
+  )
   check(fh_exists(meta_path), "sources.json written")
+  check(
+    !fh_exists(join_path(session_dir_path(home, "s-1"), "sources.json")),
+    "sources.json is not under the session record directory",
+  )
+  check(
+    !fh_exists(session_dir_path(home, "s-1")),
+    "materialize does not create the session record directory",
+  )
   let doc = parse_json(fh_read_text_file(meta_path))
   @debug.assert_eq(json_path_int32(doc, ["version"]), Some(1))
   @debug.assert_eq(json_path_string(doc, ["session"]), Some("s-1"))
@@ -1018,6 +1030,10 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(seed_dir(home, "s-dup")),
     "failed materialize leaves no workspace",
   )
+  check(
+    !fh_exists(files_session_dir_path(home, "s-dup")),
+    "failed materialize leaves no files directory",
+  )
 
   // A staged blob changed after finish is refused before the seed is touched.
   let tampered = fh_stage(home, "tampered.txt", b"original", limits)
@@ -1040,6 +1056,10 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     !fh_exists(seed_dir(home, "s-tampered")),
     "tampered blob leaves no seed",
   )
+  check(
+    !fh_exists(files_session_dir_path(home, "s-tampered")),
+    "tampered blob leaves no files directory",
+  )
 
   // Empty source set writes mode "empty" and creates no workspace.
   let empty_sources = match materialize_sources(home, "s-empty", [], limits) {
@@ -1047,11 +1067,20 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     Err(error) => fail("empty materialize failed: " + error)
   }
   @debug.assert_eq(empty_sources.length(), 0)
-  let empty_doc = parse_json(
-    fh_read_text_file(
-      join_path(session_dir_path(home, "s-empty"), "sources.json"),
-    ),
+  let empty_meta = join_path(
+    files_session_dir_path(home, "s-empty"),
+    "sources.json",
   )
+  check(fh_exists(empty_meta), "empty mode writes files/<session>/sources.json")
+  check(
+    !fh_exists(join_path(session_dir_path(home, "s-empty"), "sources.json")),
+    "empty mode writes nothing under sessions/<session>/",
+  )
+  check(
+    !fh_exists(session_dir_path(home, "s-empty")),
+    "empty mode does not create the session record directory",
+  )
+  let empty_doc = parse_json(fh_read_text_file(empty_meta))
   @debug.assert_eq(json_path_string(empty_doc, ["mode"]), Some("empty"))
   check(
     !fh_exists(seed_dir(home, "s-empty")),
@@ -1092,14 +1121,44 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
   }
   check(!fh_exists(seed_dir(home, "s-rollback")), "created workspace removed")
   check(
-    !fh_exists(join_path(session_dir_path(home, "s-rollback"), "sources.json")),
-    "sources.json removed",
+    !fh_exists(sources_meta_path(home, "s-rollback")),
+    "files/<session>/sources.json removed",
+  )
+  check(
+    !fh_exists(files_session_dir_path(home, "s-rollback")),
+    "empty files/<session> directory removed",
+  )
+  check(
+    !fh_exists(session_dir_path(home, "s-rollback")),
+    "rollback leaves the session record directory untouched",
   )
   // Idempotent rollback.
   match rollback_materialized_sources(home, "s-rollback", true) {
     Ok(_) => ()
     Err(error) => fail("second rollback failed: " + error)
   }
+  // A retry with the same session id works and rewrites both the seed and files/.
+  let retried = match
+    materialize_sources(
+      home,
+      "s-rollback",
+      [SourceRequest::{ upload_id: r1.upload_id, name: "rollback1.txt", }],
+      limits,
+    ) {
+    Ok(value) => value
+    Err(error) => fail("retry materialize after rollback failed: " + error)
+  }
+  @debug.assert_eq(retried.length(), 1)
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, "s-rollback"), "sources.json"),
+    ),
+    "retry writes files/<session>/sources.json",
+  )
+  check(
+    fh_exists(join_path(seed_dir(home, "s-rollback"), "sources/rollback1.txt")),
+    "retry rewrites the seed",
+  )
 
   // Rollback when the seed already existed (empty): only the sources dir is removed.
   let r2 = fh_stage(home, "rollback2.txt", b"r2", limits)
@@ -1129,8 +1188,16 @@ async test "files: materialize sources, sources.json, reads, duplicates and roll
     "materialized sources removed",
   )
   check(
-    !fh_exists(join_path(session_dir_path(home, "s-rollback2"), "sources.json")),
-    "sources.json removed for existing workspace",
+    !fh_exists(sources_meta_path(home, "s-rollback2")),
+    "files/<session>/sources.json removed for existing workspace",
+  )
+  check(
+    !fh_exists(files_session_dir_path(home, "s-rollback2")),
+    "empty files/<session> directory removed for existing workspace",
+  )
+  check(
+    !fh_exists(session_dir_path(home, "s-rollback2")),
+    "rollback leaves no session record directory",
   )
   cleanup(join_path(home, ".."))
 }
@@ -1524,6 +1591,10 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     !fh_exists(join_path(artifacts_root(home, running_session), "early.txt")),
     "running session gets no snapshot",
   )
+  check(
+    !fh_exists(files_session_dir_path(home, running_session)),
+    "running session gets no files/<session> directory",
+  )
 
   let first = match snapshot_outputs(home, session, limits) {
     Ok(value) => value
@@ -1585,6 +1656,23 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
   }
   @debug.assert_eq(fh_read_text_file(data_snapshot), "a,b\n")
   check(fh_exists(artifacts_meta_path(home, session)), "artifacts.json written")
+  check(
+    artifacts_meta_path(home, session) ==
+    join_path(files_session_dir_path(home, session), "artifacts.json"),
+    "artifacts.json lives under files/<session>/",
+  )
+  check(
+    report_snapshot.has_prefix(files_session_dir_path(home, session)),
+    "artifact snapshots live under files/<session>/",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
+    "artifacts.json is not under the session record directory",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "artifacts")),
+    "artifact snapshots are not under the session record directory",
+  )
   let doc = parse_json(fh_read_text_file(artifacts_meta_path(home, session)))
   @debug.assert_eq(json_path_int32(doc, ["version"]), Some(1))
   @debug.assert_eq(json_path_string(doc, ["session"]), Some(session))
@@ -1740,6 +1828,16 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
   }
   @debug.assert_eq(norecord.length(), 1)
   @debug.assert_eq(norecord[0].path, "outputs/note.txt")
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, no_record), "artifacts.json"),
+    ),
+    "no-record snapshot writes under files/<session>/",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, no_record), "artifacts.json")),
+    "no-record snapshot writes nothing under sessions/<session>/",
+  )
 
   // A stopped launch record is not running even without a meta.json.
   let stopped = "s-stopped-out"
@@ -1751,6 +1849,12 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("stopped snapshot failed: " + error)
   }
   @debug.assert_eq(stopped_snapshot.length(), 1)
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, stopped), "artifacts.json"),
+    ),
+    "stopped snapshot writes under files/<session>/",
+  )
 
   // No record and no session directory is not found.
   let missing = match snapshot_outputs(home, "s-missing-all", limits) {
@@ -1768,6 +1872,10 @@ async test "files: snapshot_outputs snapshots lazily, keeps history and replaces
     Err(error) => fail("empty snapshot failed: " + error)
   }
   @debug.assert_eq(empty_snapshot.length(), 0)
+  check(
+    fh_exists(join_path(files_session_dir_path(home, empty), "artifacts.json")),
+    "empty snapshot writes files/<session>/artifacts.json",
+  )
   cleanup(join_path(home, ".."))
 }
 
@@ -1805,7 +1913,25 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
     notes_snapshot,
     join_path(join_path(artifacts_root(home, session), notes.id), "notes.txt"),
   )
+  check(
+    notes_snapshot.has_prefix(files_session_dir_path(home, session)),
+    "pinned snapshot lives under files/<session>/",
+  )
   @debug.assert_eq(fh_read_text_file(notes_snapshot), "v1")
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "pin writes files/<session>/artifacts.json",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
+    "pin writes no artifacts.json under sessions/<session>/",
+  )
+  check(
+    !fh_exists(session_dir_path(home, session)),
+    "pin does not create the session record directory",
+  )
   // The seed file copies nothing implicitly.
   check(
     !fh_exists(join_path(work, "notes-seed-copy")),
@@ -1879,6 +2005,8 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
     Err(error) => fail("pin report failed: " + error)
   }
   @debug.assert_eq(report_pin.from, "pinned")
+  // Snapshotting requires the session record directory to exist; pinning did not create it.
+  fh_mkdir(session_dir_path(home, session))
   let snapshot = match snapshot_outputs(home, session, limits) {
     Ok(value) => value
     Err(error) => fail("snapshot with pinned failed: " + error)
@@ -1897,6 +2025,14 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
   }
   @debug.assert_eq(outputs_report, 1)
   @debug.assert_eq(pinned_report, 1)
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "artifacts.json")),
+    "snapshot facts stay out of the session record directory",
+  )
+  check(
+    !fh_exists(join_path(session_dir_path(home, session), "artifacts")),
+    "snapshot directories stay out of the session record directory",
+  )
 
   // Seed-only session: pin resolves under the seed when no work copy exists.
   fh_write_text_file(
@@ -1910,6 +2046,16 @@ async test "files: pin_artifact snapshots, replaces, enforces limits; artifact p
   }
   check(seed_created, "seed pin created")
   @debug.assert_eq(seed_pin.bytes, 4L)
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, "s-seedpin"), "artifacts.json"),
+    ),
+    "seed-only pin writes under files/<session>/",
+  )
+  check(
+    !fh_exists(session_dir_path(home, "s-seedpin")),
+    "seed-only pin does not create the session record directory",
+  )
 
   // Errors on pin.
   let missing = match pin_artifact(home, session, "nope.txt", None, limits) {
@@ -2218,12 +2364,47 @@ async test "files: artifact snapshot count limit and tampered metadata" {
   let session = "s-limit-out"
   fh_launch(home, session, true)
   fh_mkdir(session_dir_path(home, session))
+  // Decoys in the agent-writable session record directory must be ignored: host file
+  // facts live only under files/<session>/.
+  fh_write_text_file(
+    join_path(session_dir_path(home, session), "sources.json"),
+    "{\"not\":\"the real sources\"}",
+  )
+  fh_write_text_file(
+    join_path(session_dir_path(home, session), "artifacts.json"),
+    "{\"not\":\"the real artifacts\"}",
+  )
+  check(
+    sources_meta_path(home, session) ==
+    join_path(files_session_dir_path(home, session), "sources.json"),
+    "sources metadata path is files/<session>/sources.json",
+  )
+  check(
+    artifacts_meta_path(home, session) ==
+    join_path(files_session_dir_path(home, session), "artifacts.json"),
+    "artifact metadata path is files/<session>/artifacts.json",
+  )
+  check(
+    artifacts_root(home, session) ==
+    join_path(files_session_dir_path(home, session), "artifacts"),
+    "artifact snapshot root is files/<session>/artifacts",
+  )
+  let no_sources = match session_sources(home, session) {
+    Ok(value) => value
+    Err(error) => fail("decoy sources.json should be ignored: " + error)
+  }
+  @debug.assert_eq(no_sources.length(), 0)
+  let no_artifacts = match list_artifacts(home, session) {
+    Ok(value) => value
+    Err(error) => fail("decoy artifacts.json should be ignored: " + error)
+  }
+  @debug.assert_eq(no_artifacts.length(), 0)
   let work = work_dir(home, session)
   fh_write_text_file(join_path(work, "outputs/a.txt"), "a")
   fh_write_text_file(join_path(work, "outputs/b.txt"), "b")
 
   // Snapshot count limit: two outputs with max_artifacts = 1 is a conflict, and
-  // nothing is written.
+  // nothing is written under files/<session>/ either.
   let count_limits = FileLimits::default()
   count_limits.max_artifacts = 1
   let too_many = match snapshot_outputs(home, session, count_limits) {
@@ -2239,14 +2420,53 @@ async test "files: artifact snapshot count limit and tampered metadata" {
     !fh_exists(artifacts_root(home, session)),
     "failed snapshot writes no snapshot dirs",
   )
+  check(
+    !fh_exists(files_session_dir_path(home, session)),
+    "failed snapshot creates no files/<session> directory",
+  )
 
-  // A valid snapshot works and lists both outputs.
+  // A valid snapshot works and lists both outputs; the decoys are still ignored.
   let limits = FileLimits::default()
   let artifacts = match snapshot_outputs(home, session, limits) {
     Ok(value) => value
     Err(error) => fail("valid snapshot failed: " + error)
   }
   @debug.assert_eq(artifacts.length(), 2)
+  check(
+    fh_exists(
+      join_path(files_session_dir_path(home, session), "artifacts.json"),
+    ),
+    "snapshot writes under files/<session>/",
+  )
+  for artifact in artifacts {
+    let snapshot_path = match artifact_path(home, session, artifact.id) {
+      Ok(Some(value)) => value
+      Ok(None) => fail("snapshot path missing for " + artifact.id)
+      Err(error) => fail("artifact_path failed: " + error)
+    }
+    check(
+      snapshot_path.has_prefix(files_session_dir_path(home, session)),
+      "artifact snapshot lives under files/<session>/",
+    )
+    check(
+      !snapshot_path.has_prefix(session_dir_path(home, session)),
+      "artifact snapshot is not under sessions/<session>/",
+    )
+  }
+  let decoy_artifacts = fh_read_text_file(
+    join_path(session_dir_path(home, session), "artifacts.json"),
+  )
+  check(
+    contains(decoy_artifacts, "the real artifacts"),
+    "decoy artifacts.json in sessions/ is left untouched",
+  )
+  let decoy_sources = fh_read_text_file(
+    join_path(session_dir_path(home, session), "sources.json"),
+  )
+  check(
+    contains(decoy_sources, "the real sources"),
+    "decoy sources.json in sessions/ is left untouched",
+  )
 
   // Tampered artifacts.json: an id that would escape the artifact store is rejected on
   // load, so list/artifact_path/snapshot never build a path from it.

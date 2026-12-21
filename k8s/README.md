@@ -105,14 +105,22 @@ not work. Both sides must mount the same ReadWriteMany storage, while the k3s de
 | console Deployment patch | `LIMES_LAUNCHER_STATE_PVC=limes-session-records`, `LIMES_LAUNCHER_AUDIT_PVC=limes-usage-ledger`, `LIMES_LAUNCHER_HUMAN_PVC=limes-human-channels`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`; mounts `session-records` at `/state/sessions` (`subPath: sessions`), `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`), `usage-ledger` at `/state/audit`, and `human-channels` at `/state/human` (the claim root, no subPath) |
 
 Why `subPath: sessions` (and `workspaces`/`ephemeral`): a session Pod mounts the claim as
-its whole `/state` and writes `<claim>/sessions/<id>`, `<claim>/workspaces/<id>` and
-`<claim>/ephemeral/<id>`; the console reads `$LIMES_HOME/sessions/<id>`,
+its whole `/state`, writes its record at `<claim>/sessions/<id>` and its working copy under
+`<claim>/ephemeral/<id>`, while the console materializes the seed at
+`<claim>/workspaces/<id>`; the console reads `$LIMES_HOME/sessions/<id>`,
 `$LIMES_HOME/workspaces/<id>` and `$LIMES_HOME/ephemeral/<id>` with `LIMES_HOME=/state`.
 Mounting the claim root at `/state/sessions` would expose `sessions/` and `ephemeral/` as if
 they were sessions. The same three subdirectories are mounted separately so the console's
 session, seed and working-copy paths are each the same directory the session Pod sees. The
 ledger has the same shape: the gateway writes `<claim>/usage.jsonl`, read at
 `/state/audit/usage.jsonl`.
+
+The host-only file facts are the exception: `sources.json`, `artifacts.json` and the artifact
+snapshots (`artifacts/<artifact-id>/<relpath>`) live under the console's own
+`/state/files/<session>/` on `limes-console-state`, **not** on the shared session-records
+claim. The session Pod never mounts `/state/files`, so the agent/model cannot rewrite the
+facts; only the seed (`workspaces/<session>`) and the work copy/diff (`ephemeral/<session>`)
+need to be shared.
 
 The human channel has the opposite shape: the console mounts the claim **root** at
 `/state/human` (no subPath) and writes `$LIMES_HOME/human/<session>/inbox.jsonl`, while each
@@ -172,12 +180,16 @@ things line up to make that work:
   sessions`). The console materializes the seed at
   `<home>/workspaces/<session>/sources/<relpath>` before launch; the host copies that seed
   to `<home>/ephemeral/<session>/work`, where the agent writes and the host records
-  `workspace.diff`; artifact snapshots are copied under
-  `<home>/sessions/<session>/artifacts/`.
+  `workspace.diff`. The host-only file facts live under `<home>/files/<session>/` on the
+  console's own `limes-console-state` volume: `sources.json`, `artifacts.json` and artifact
+  snapshots at `files/<session>/artifacts/<artifact-id>/<relpath>`. The session Pod never
+  mounts `files/`, so the agent cannot rewrite them.
 - The `limes-session-records` host directory is writable by uid 1000 (the rule above), so the
-  console can write `sessions/`, `workspaces/` and `ephemeral/` and the session Pod can
-  write its `/state` and `/work`. `workspaces/` and `ephemeral/` are subdirectories of the
-  same host directory; no extra host directory is needed for file sources.
+  console can write `workspaces/` and `ephemeral/` and each session Pod can write its
+  `sessions/<id>` record, its `/state` and its `/work`. `workspaces/` and `ephemeral/` are
+  subdirectories of the same host directory; no extra host directory is needed for the shared
+  seed and work copy. The console also writes host-only `files/` under `/state` on its own
+  volume, which is neither a hostPath nor mounted into session Pods.
 
 With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
 offers attaching files and the session Files view. A file session must be created with
@@ -185,8 +197,10 @@ offers attaching files and the session Files view. A file session must be create
 is refused with 400 before any Pod is created). Sources are fixed at creation and are not
 injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
 belong under `<workdir>/outputs/`. Sources and artifact snapshots are not pruned by
-retention: budget the `session-records` claim (10Gi in the component) and include it in
-backups; Kubernetes does not back up the three host directories.
+retention: the source seed lives on the `session-records` claim (10Gi in the component),
+while the host-only facts (including artifact snapshots) live on `limes-console-state` (1Gi
+by default in `deploy/console.yaml`). Budget and back up both; Kubernetes does not back up
+the three host directories.
 
 The default `deploy/console.yaml` (without this component or the Kiri patch) has no
 `LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
@@ -281,7 +295,8 @@ component for a multi-node RWX swap):
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
 `PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `launches.jsonl`, the
-console audit log and disposable workspace copies), the three storage objects
+console audit log, host-only file facts under `files/<session>/` and disposable workspace
+copies), the three storage objects
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
 `storageClassName: ""`, reclaim `Retain`; the PVs are cluster-scoped and the claims are bound
@@ -292,7 +307,9 @@ by `volumeName`), and `Deployment/limes-console` (one replica, `ClusterIP` `Serv
 `/state/audit` and `human-channels` at `/state/human`, as described in
 [Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
 the `session-records` claim also holds the file-source `workspaces/` and `ephemeral/`
-directories, so file sources are enabled by the same install.
+directories, so file sources are enabled by the same install; the host-only facts under
+`files/<session>/` (sources.json, artifacts.json, artifact snapshots) stay on
+`limes-console-state`.
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -321,11 +338,11 @@ kubectl --context <context> logs -f limes-session -c agent
 ## Upgrades and removal
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
-the console patch is re-merged, the PVCs (and therefore `launches.jsonl` in
-`limes-console-state`, plus the shared session records, file-source workspaces/working
-copies, usage ledger and human channels) are
-kept, the PVs and their host directories are untouched, and the Secrets are untouched because
-no kustomization defines them. Session Pods already launched keep running.
+the console patch is re-merged, the PVCs (and therefore `launches.jsonl` and the host-only
+file facts under `files/` in `limes-console-state`, plus the shared session records,
+file-source workspaces/working copies, usage ledger and human channels) are kept, the PVs and
+their host directories are untouched, and the Secrets are untouched because no kustomization
+defines them. Session Pods already launched keep running.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
@@ -340,8 +357,9 @@ and human channels under
 `/var/lib/limes/session-records`, `/var/lib/limes/usage-ledger` and
 `/var/lib/limes/human-channels` survive on the node**, so a later apply recreates the same
 PV/PVC names and picks up the existing data. The console's own `launches.jsonl`, console
-audit log and disposable workspaces live on `limes-console-state`, whose claim does go with
-the namespace: copy `/state` out first if that record matters. To delete the shared records
+audit log, host-only file facts under `files/<session>/` (including artifact snapshots) and
+disposable workspaces live on `limes-console-state`, whose claim does go with the namespace:
+copy `/state` out first if that record or the artifacts matter. To delete the shared records
 too, remove the host directories on the node by hand (`sudo rm -rf
 /var/lib/limes/session-records /var/lib/limes/usage-ledger
 /var/lib/limes/human-channels`, or `kiri exec ...` on Kiri).

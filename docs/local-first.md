@@ -48,7 +48,7 @@ limes-console container  ── Engine API over /run/runtime.sock ──►  ses
 | where | what it is |
 |---|---|
 | host | the host entry (`limes-console` or on Windows `tools/limes-launcher`), the container runtime or socket, `$LIMES_HOME` state, the config dir with `config.json`/`provider.key`, the MCP registry/secrets. It does **not** serve the console. |
-| console container | `limes-console:dev` running `serve` with `LIMES_LAUNCHER=socket` on `limes-console-net`; `/state` read-write, `/config` read-only, the socket read-only; one shared token in its environment; no TLS. It also owns the session file store under `/state`: upload staging, materialized seeds, `sources.json` and artifact snapshots ([Files and outputs](#files-and-outputs)). |
+| console container | `limes-console:dev` running `serve` with `LIMES_LAUNCHER=socket` on `limes-console-net`; `/state` read-write, `/config` read-only, the socket read-only; one shared token in its environment; no TLS. It also owns the session file store under `/state`: upload staging, materialized seeds, host-only `files/<session>/` facts (`sources.json`, `artifacts.json`, snapshots) ([Files and outputs](#files-and-outputs)). |
 | session containers | the agent container (`limes` as PID 1, no provider key) and the gateway container (shares only the agent's network namespace; `/audit` read-write only in the gateway). |
 | toolhost | operator-managed `limes-toolhost:dev` on the same private network; the console records and leases its URL, never starts it. |
 
@@ -465,7 +465,7 @@ gateway only.
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `sessions/` (including `sources.json`, `artifacts.json` and snapshots), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, `mcp/catalog.json` |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `sessions/` (the session record), `files/` (host-owned `sources.json`, `artifacts.json`, snapshots), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `launches.jsonl`, `console-audit.jsonl`, `audit/usage.jsonl`, `mcp/catalog.json` |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `provider.key` |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment
@@ -547,11 +547,12 @@ The model is **Sources → Workspace → Artifacts**:
 
 - **Sources** — files attached at creation, materialized under
   `<home>/workspaces/<session>/sources/<relpath>`; the seed is read-only to the agent (at
-  `/work/sources/…`), and the metadata is `<home>/sessions/<session>/sources.json`.
+  `/work/sources/…`), and the metadata is host-owned `<home>/files/<session>/sources.json`.
 - **Workspace** — the session's ephemeral copy, `<home>/ephemeral/<session>/work`, which the
   agent edits; `workspace.diff` is written next to it.
 - **Artifacts** — deliverables kept: files under `outputs/` snapshotted once the session is no
-  longer running, plus any workspace file explicitly pinned (the UI's **Keep as output** button).
+  longer running, plus any workspace file explicitly pinned (the UI's **Keep as output** button),
+  under host-owned `<home>/files/<session>/artifacts/` with `artifacts.json`.
 
 ### Attach files to a new session
 
@@ -560,9 +561,14 @@ over the form works when the browser supports it). Each file is staged before su
 `POST /api/uploads` with `{name, size, sha256?}`, then `PUT /api/uploads/{id}/content` with the
 raw bytes. Upload starts when Create is pressed; the form shows progress ("Uploading… n/N"),
 reuses already-uploaded staged ids on a retry, and lets you remove a file before submit.
-**Run commands** is off by default; attaching files
-checks and locks it with a short explanation ("Files are read with shell commands; the agent
-works in a throwaway copy."), and removing all files unlocks it.
+**Run commands** is off by default and attaching files **never** ticks or locks it: it stays
+unchecked and enabled until the person ticks it (the control is disabled only while a
+create/upload is in flight). With files attached and the box unticked, Create is disabled and
+Ctrl/⌘+Enter posts nothing; the hint reads "Files are read through shell commands; tick Run
+commands to continue, or remove the files. The agent works in a throwaway copy." and the
+blocked submit shows the same sentence. Ticking it grants shell for the files; removing one of
+several keeps the person's tick, and removing the last file resets it to off (P0.1 explicit
+consent).
 
 The create body is `{"task": …, "model": …?, "allow_shell": true, "sources":
 [{"kind":"upload","upload_id":"…"}]}` (`sources` only when files are attached). API clients
@@ -582,15 +588,16 @@ refused with 400 (see [Shell requirement](#shell-requirement)).
    each relative name to `sources/<relpath>`, enforces the count/total limits and refuses
    duplicate target names (409; the UI renames). The handler resolves the session id and
    **materializes the seed before `launcher.start` creates any container or Pod**: each blob is
-   copied into `<home>/workspaces/<session>/sources/<relpath>` and
-   `<home>/sessions/<session>/sources.json` is written atomically. An existing materialized
-   target is refused, never overwritten.
+   copied into `<home>/workspaces/<session>/sources/<relpath>` and host-owned
+   `<home>/files/<session>/sources.json` is written atomically. An existing materialized
+   target is refused, never overwritten. The session record (`<home>/sessions/<session>/`) is
+   resolved/created for the launch; the file facts are not stored in it (P0.1).
 3. **Run.** The launcher seeds `<home>/ephemeral/<session>/work` from the workspace as before;
    the agent runs with `/work` read-only (the seed, so `/work/sources/…`) and edits only the
    ephemeral copy. The agent never sees a difference between a source and an ordinary seed
    file.
 4. **After.** On launch success the consumed staging directories are deleted and an `attach`
-   audit row is recorded. On launch failure the materialized seed and `sources.json` are rolled
+   audit row is recorded. On launch failure the materialized seed and `files/<session>/sources.json` are rolled
    back best-effort and the staging directories stay for a retry until TTL. A repeated
    `request_id` replays the original session without materializing again.
 
@@ -605,9 +612,9 @@ Ask the agent to write deliverables under `outputs/` in the workspace (for examp
 `outputs/report.md`). A session counts as no longer running when its launch record has
 `stopped_at` or `sessions/<session>/meta.json` status is terminal (`done`, `failed`,
 `cancelled`, `interrupted`). When it is no longer running, reading the artifacts list
-snapshots every regular file under `outputs/` into
-`<home>/sessions/<session>/artifacts/<artifact-id>/<relpath>` with an immutable entry in
-`artifacts.json` (`from: "outputs"`, workspace-relative `path`). A re-written file gets a new
+snapshots every regular file under `outputs/` into host-owned
+`<home>/files/<session>/artifacts/<artifact-id>/<relpath>` with an immutable entry in
+`<home>/files/<session>/artifacts.json` (`from: "outputs"`, workspace-relative `path`). A re-written file gets a new
 artifact id and replaces the earlier entry for the same path; an output removed from `outputs/`
 keeps its existing snapshot. A running session's `outputs/` is not snapshotted — the list
 returns the current artifacts until the session stops.
@@ -653,10 +660,11 @@ The Files control and the attach control are hidden/disabled when `GET /api/host
 
 The five imports have no file API: the agent reads and writes the workspace only through
 `work.execute` (`bash -lc`). A file session is therefore a shell session. `allow_shell: true` is
-required for `sources` (API clients), and the UI's Run commands toggle sets it. A tool-first
-session (`allow_shell: false`) cannot read sources through the five imports — it can still call
-MCP tools — so a create with sources is refused with `400` naming the grant rather than
-silently doing nothing. The launcher's recorded capability grant is aligned: `fsRead: true` and
+required for `sources` (API clients), and the UI's Run commands toggle sets it only when the
+person ticks it — attaching files never ticks it, and Create is blocked with a hint until it
+is ticked (P0.1). A tool-first session (`allow_shell: false`) cannot read sources through the
+five imports — it can still call MCP tools — so a create with sources is refused with `400`
+naming the grant rather than silently doing nothing. The launcher's recorded capability grant is aligned: `fsRead: true` and
 `fsWrite = allow_shell` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update), so a
 shell session's grant says it may write; that write targets the ephemeral copy, not the seed or
 a host folder.
@@ -724,24 +732,35 @@ numeric Unix seconds. See
 <home>/
   uploads/<upload-id>/meta.json       staging metadata (state pending|complete, size, sha256, expires_at)
   uploads/<upload-id>/blob            staged bytes (append-only while pending)
-  sessions/<session>/sources.json     attached sources (metadata + provenance; no bytes)
-  sessions/<session>/artifacts.json   artifact metadata (immutable entries)
-  sessions/<session>/artifacts/<artifact-id>/<relpath>   snapshot of an output or pinned file
+  files/<session>/sources.json        attached sources (host-owned; metadata + provenance, no bytes)
+  files/<session>/artifacts.json      artifact metadata (host-owned; immutable entries)
+  files/<session>/artifacts/<artifact-id>/<relpath>   snapshot of an output or pinned file (host-owned)
+  sessions/<session>/                 the session record (`meta.json`, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>                 materialized read-only seed
   ephemeral/<session>/work/                              working copy (agent rw, retention-pruned)
   ephemeral/<session>/workspace.diff                     host-written diff
 ```
 
+The **file facts** (`files/<session>/sources.json`, `artifacts.json`, snapshots) are
+host-owned (P0.1). On the local socket path the agent's `/state` bind is read-only, so it can
+read `files/` but not modify it; on Kubernetes `files/` stays on the console's own `/state`
+PVC and is not on the shared claim the session Pod mounts, so the Pod does not see it.
+`<home>/sessions/<session>/` keeps the session record and is model-writable as before. The
+console resolves the session first (its `sessions/<id>` directory or a launch record) before
+serving file routes; `files/` is not a standalone store, and snapshotting `outputs/` also
+requires the `sessions/<id>` directory.
+
 `DELETE /api/sessions/{id}` keeps today's meaning: it removes containers/Pods and keeps the
-files (seed, `sources.json`, `artifacts.json`, snapshots). **Retention prunes only
-`ephemeral/`** — sources and artifact snapshots are not pruned by it, and upload staging is
-removed by the upload TTL sweep (opportunistic on the next upload); automated pruning of
-sources/artifacts is future work.
-`sources/` and `artifacts/` therefore grow with sessions and are the operator's backup/disk
-responsibility: back up `sessions/<id>/` and `workspaces/<session>/` (and `uploads/` only if
-you need pending staging). Single-operator visibility applies: anyone holding the console token
-can read every source and artifact under the console's home; there are no per-file ACLs or share
-links.
+files (seed, `files/<id>/sources.json`, `files/<id>/artifacts.json`, snapshots). **Retention
+prunes only `ephemeral/`** — sources and artifact snapshots are not pruned by it, and upload
+staging is removed by the upload TTL sweep (opportunistic on the next upload); automated
+pruning of sources/artifacts is future work.
+`files/` and `workspaces/` therefore grow with sessions and are the operator's backup/disk
+responsibility: back up `files/`, `workspaces/<session>/` and `sessions/<id>/` (and `uploads/`
+only if you need pending staging); on Kubernetes back up the console's own `/state` PVC (for
+`files/`) as well as the shared session-records claim. Single-operator visibility applies:
+anyone holding the console token can read every source and artifact under the console's home;
+there are no per-file ACLs or share links.
 
 ### Kubernetes and `GET /api/host`
 
@@ -752,7 +771,10 @@ claim (the single-node Kustomize component does this) with the console mounting 
 alongside its existing `/state/sessions` mount. The session Pod's `workspace` volume becomes a
 `persistentVolumeClaim` for that claim and the agent's `/work` mount gets
 `subPath: workspaces/<session>` (still `readOnly: true`); without the claim the Pod keeps
-`emptyDir` and a plain `/work`.
+`emptyDir` and a plain `/work`. The host file facts (`$LIMES_HOME/files/<session>/`) stay on
+the console's **own** `/state` PVC (`limes-console-state`); the shared claim carries only
+`sessions/`, `workspaces/` and `ephemeral/`, so a session Pod has no `files/` directory and
+cannot read or write the console's file facts at all on Kubernetes.
 
 The console reports the capability at the authenticated `GET /api/host`:
 `{"files": <bool>, "host_bridge": null}`. `files` is true for the socket launcher and for
@@ -1011,7 +1033,8 @@ Under the state home:
 
 | path | written by | purpose |
 |---|---|---|
-| `sessions/<id>/` | the host (`limes run` / a launcher); the console's launcher for file metadata | the session record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`, `.lock`; plus `sources.json`, `artifacts.json` and `artifacts/<artifact-id>/…` snapshots for a session with files |
+| `sessions/<id>/` | the host (`limes run` / a launcher) | the session record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`, `.lock` (model-writable as before; no file facts) |
+| `files/<session>/` | the console's launcher (host-owned) | file facts for a session with files: `sources.json`, `artifacts.json`, `artifacts/<artifact-id>/…` snapshots; the agent can read it read-only on the local `/state` bind (not on the K8s shared claim) and never write it |
 | `ephemeral/<id>/` | the host (ephemeral runs) | disposable workspace copies and `workspace.diff`; the only thing retention prunes |
 | `uploads/<upload-id>/` | the console's launcher | staged upload bytes (`blob`) and `meta.json` while a person composes a session; TTL-swept, never a source until create |
 | `human/<session>/inbox.jsonl` | the console or `limes say` | the human channel for a launched session |
@@ -1199,11 +1222,11 @@ a live Docker/Podman/Kubernetes file run is not recorded yet.
 | `could not give … to …: chown exited …` | A root-run bootstrap could not hand the host directories to the container users. Use a numeric `LIMES_LAUNCHER_USER` such as `1000:1000` (or `0:0`), or run the bootstrap as that user instead of root. The start stops before any container runs. |
 | `LIMES_AUDIT_FILE` errors (`is empty`, `must name a ledger file`, `would mount the filesystem root`, `is or contains LIMES_HOME`, `is inside LIMES_HOME … but is not under`) | These come from a `serve`, legacy host-CLI or K8s launch that configured `LIMES_AUDIT_FILE`; the containerized `start` does not forward a host `LIMES_AUDIT_FILE` (it fixes `/state/audit/usage.jsonl`). The local audit mount maps `LIMES_AUDIT_FILE`'s parent directory to `/audit`. Use a file path under `<home>/audit/` (default `<home>/audit/usage.jsonl`; subdirectories of `<home>/audit` are allowed) or in a directory outside `LIMES_HOME`; not a directory, a trailing slash, `/`, the home itself or an ancestor of it, or another in-home directory such as `sessions`, `ephemeral`, `human`, `workspaces` or `audit2`. Relative paths resolve against the console's working directory. |
 | A `POST /api/sessions` is refused with a workspace error | The socket launcher accepts only workspaces inside the state root (default `<home>/workspaces/<session>`); do not point a launch at a directory outside it. |
-| `POST /api/sessions` with `sources` returns 400 about `allow_shell` | File sources are read with shell commands. Pass `allow_shell: true` (the UI's **Run commands** toggle does this when files are attached) or remove the files. A tool-first session cannot read sources through the five imports. |
+| `POST /api/sessions` with `sources` returns 400 about `allow_shell` | File sources are read with shell commands. Pass `allow_shell: true` (in the UI, tick **Run commands** — attaching files does not tick it) or remove the files. A tool-first session cannot read sources through the five imports. |
 | `POST /api/sessions` with a `git` source returns 400 naming P1 | P0 accepts only `kind: "upload"`. Git sources and projects are P1; upload a repository archive or files for now. |
-| `POST /api/uploads` or a create with `sources` returns "file sources are not available on this console" (400) / `GET /api/host` shows `files: false` | The console has no shared session storage: on Kubernetes set `LIMES_LAUNCHER_STATE_PVC` to the session-storage claim and mount it at `/state/workspaces` and `/state/ephemeral` in the console (the single-node Kustomize component does both); the default `deploy/console.yaml` emptyDir manifest reports the capability off. The legacy host-CLI launcher does not report the capability and refuses both with 400. A read-only `LIMES_LAUNCHER=none` console answers `POST /api/sessions` with its existing **501** (so a create with sources is 501, not 400), while uploads are still 400. |
+| `POST /api/uploads` or a create with `sources` returns "file sources are not available on this console" (400) / `GET /api/host` shows `files: false` | The console has no shared session storage: on Kubernetes set `LIMES_LAUNCHER_STATE_PVC` to the session-storage claim and mount it at `/state/workspaces` and `/state/ephemeral` in the console (the single-node Kustomize component does both); the default `deploy/console.yaml` emptyDir manifest reports the capability off. The legacy host-CLI launcher does not report the capability and refuses both with 400. A read-only `LIMES_LAUNCHER=none` console answers `POST /api/sessions` with its existing **501** (so a create with sources is 501, not 400), while uploads are still 400. File facts remain on the console's own `/state` PVC either way. |
 | `POST /api/sessions` returns 409 for duplicate source names, or upload returns 413/415 | Duplicate materialized names are a conflict (rename the file); 413 means the upload exceeds `LIMES_MAX_UPLOAD_BYTES`/`LIMES_MAX_SESSION_SOURCE_BYTES` or a preview exceeds `LIMES_MAX_PREVIEW_BYTES`; 415 means the preview content type is not text or a raster image — download the file instead. |
-| A source or output is "missing" after retention | Retention prunes only `ephemeral/` (the working copy and diff); the seed under `workspaces/<session>/sources/` and `sessions/<session>/sources.json` persist. `outputs/` are snapshotted into `sessions/<session>/artifacts/` when the artifacts list is read after the session stops, and a file is kept when pinned (**Keep as output**); list or pin before `DELETE`/retention to keep a deliverable. Sources and artifacts are not pruned by retention. |
+| A source or output is "missing" after retention | Retention prunes only `ephemeral/` (the working copy and diff); the seed under `workspaces/<session>/sources/` and `files/<session>/sources.json` persist. `outputs/` are snapshotted into `files/<session>/artifacts/` when the artifacts list is read after the session stops, and a file is kept when pinned (**Keep as output**); list or pin before `DELETE`/retention to keep a deliverable. Sources and artifacts are not pruned by retention. |
 | The toolhost is not reachable (`limes-mcp list` empty or fails) | Run `limes-toolhost:dev` on `limes-console-net` bound to `0.0.0.0:19876` and register `http://limes-toolhost:19876/mcp`; make sure the registry file and secrets dir are mounted into the console container and outside `LIMES_HOME`. A host toolhost on `127.0.0.1` is invisible to a gateway container. |
 | `POST /api/sessions/{id}/stop` returns 501 or 409 | 501 is Kubernetes (soft stop unavailable; use DELETE). 409 on a socket session means the agent container is not running or the session is not live; use `DELETE /api/sessions/{id}` to clean up. |
 
