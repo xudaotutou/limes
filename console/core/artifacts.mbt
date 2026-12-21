@@ -209,6 +209,9 @@ pub fn McpControl::tools_json(self : McpControl) -> @json.Json {
   let tools : Array[@json.Json] = []
   if self.enabled {
     for server in self.servers {
+      if server.independent {
+        continue
+      }
       match server.artifact {
         None => ()
         Some(artifact) => {

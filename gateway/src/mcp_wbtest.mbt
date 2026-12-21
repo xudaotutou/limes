@@ -3,6 +3,15 @@
 // (native) runs them; the release build does not include `*_wbtest.mbt`.
 
 ///|
+/// A gateway config with a fixed session id for the header tests. Pure: it parses a map,
+/// not the process environment.
+fn mcp_test_cfg(session_id : String) -> Cfg {
+  let env : Map[String, String] = Map([])
+  env["LIMES_SESSION_ID"] = session_id
+  config_from_env(env, Some("sk-test")).unwrap()
+}
+
+///|
 test "mcp: the env stem uppercases and folds non-alphanumerics" {
   @debug.assert_eq(mcp_env_stem("github"), "LIMES_MCP_GITHUB")
   @debug.assert_eq(mcp_env_stem("my-server.v2"), "LIMES_MCP_MY_SERVER_V2")
@@ -11,12 +20,16 @@ test "mcp: the env stem uppercases and folds non-alphanumerics" {
 
 ///|
 test "mcp: headers carry accept, content-type and the right auth style" {
+  // A configured session id must not reach an external server: these leases have no
+  // session_header flag, so none of their upstream headers carries it.
+  let cfg = mcp_test_cfg("session-42")
   let bearer : McpServer = {
     url: "https://mcp.example/rpc",
     key: "gh-secret",
     auth_header: "authorization",
+    session_header: false,
   }
-  let headers = mcp_headers(bearer)
+  let headers = mcp_headers(cfg, bearer)
   @debug.assert_eq(
     headers.get(@http.CaseInsensitiveString("content-type")).unwrap_or(""),
     "application/json",
@@ -29,23 +42,35 @@ test "mcp: headers carry accept, content-type and the right auth style" {
     headers.get(@http.CaseInsensitiveString("Authorization")).unwrap_or(""),
     "Bearer gh-secret",
   )
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("x-limes-session-id")).unwrap_or(""),
+    "",
+  )
   let custom : McpServer = {
     url: "https://mcp.example/rpc",
     key: "k-9",
     auth_header: "x-api-key",
+    session_header: false,
   }
-  let custom_headers = mcp_headers(custom)
+  let custom_headers = mcp_headers(cfg, custom)
   @debug.assert_eq(
     custom_headers.get(@http.CaseInsensitiveString("x-api-key")).unwrap_or(""),
     "k-9",
+  )
+  @debug.assert_eq(
+    custom_headers
+    .get(@http.CaseInsensitiveString("x-limes-session-id"))
+    .unwrap_or(""),
+    "",
   )
   // No key: a public endpoint, called unauthenticated.
   let anon : McpServer = {
     url: "https://mcp.example/rpc",
     key: "",
     auth_header: "authorization",
+    session_header: false,
   }
-  let anon_headers = mcp_headers(anon)
+  let anon_headers = mcp_headers(cfg, anon)
   @debug.assert_eq(
     anon_headers.get(@http.CaseInsensitiveString("authorization")).unwrap_or(""),
     "",
@@ -53,6 +78,56 @@ test "mcp: headers carry accept, content-type and the right auth style" {
   @debug.assert_eq(
     anon_headers.get(@http.CaseInsensitiveString("content-type")).unwrap_or(""),
     "application/json",
+  )
+  @debug.assert_eq(
+    anon_headers
+    .get(@http.CaseInsensitiveString("x-limes-session-id"))
+    .unwrap_or(""),
+    "",
+  )
+}
+
+///|
+test "mcp: the session header is sent only when the lease flags it" {
+  let cfg = mcp_test_cfg("session-42")
+  let control : McpServer = {
+    url: "http://limes-console:18991/mcp",
+    key: "internal-token",
+    auth_header: "authorization",
+    session_header: true,
+  }
+  let control_headers = mcp_headers(cfg, control)
+  @debug.assert_eq(
+    control_headers
+    .get(@http.CaseInsensitiveString("x-limes-session-id"))
+    .unwrap_or(""),
+    "session-42",
+  )
+  // The credential injection is unchanged for the control server.
+  @debug.assert_eq(
+    control_headers
+    .get(@http.CaseInsensitiveString("authorization"))
+    .unwrap_or(""),
+    "Bearer internal-token",
+  )
+  let external : McpServer = {
+    url: "https://mcp.example/rpc",
+    key: "external-secret",
+    auth_header: "authorization",
+    session_header: false,
+  }
+  let external_headers = mcp_headers(cfg, external)
+  @debug.assert_eq(
+    external_headers
+    .get(@http.CaseInsensitiveString("x-limes-session-id"))
+    .unwrap_or(""),
+    "",
+  )
+  @debug.assert_eq(
+    external_headers
+    .get(@http.CaseInsensitiveString("authorization"))
+    .unwrap_or(""),
+    "Bearer external-secret",
   )
 }
 
@@ -159,6 +234,7 @@ test "mcp: a console lease accepts the direct and enveloped shapes" {
       @debug.assert_eq(srv.url, "https://mcp.example/rpc")
       @debug.assert_eq(srv.key, "secret")
       @debug.assert_eq(srv.auth_header, "authorization")
+      @debug.assert_eq(srv.session_header, false)
     }
     Err(reason) => fail(reason)
   }
@@ -172,6 +248,84 @@ test "mcp: a console lease accepts the direct and enveloped shapes" {
   if mcp_lease_from_json("{\"value\":\"x\"}", "bad") is Ok(_) {
     fail("a lease without a url must be refused")
   }
+}
+
+///|
+test "mcp: a lease session_header is true only when explicitly flagged true" {
+  // The control server's lease: the only shape that turns the session header on.
+  let control = mcp_lease_from_json(
+    "{\"url\":\"http://limes-console:18991/mcp\",\"auth_header\":\"authorization\",\"value\":\"internal-token\",\"session_header\":true}",
+    "limes_control",
+  )
+  match control {
+    Ok(srv) => {
+      @debug.assert_eq(srv.url, "http://limes-console:18991/mcp")
+      @debug.assert_eq(srv.key, "internal-token")
+      @debug.assert_eq(srv.auth_header, "authorization")
+      @debug.assert_eq(srv.session_header, true)
+    }
+    Err(reason) => fail(reason)
+  }
+  // Explicit false, absent, and a non-boolean value all keep it off.
+  let cases : Array[(String, String)] = [
+    (
+      "{\"url\":\"https://mcp.example/rpc\",\"value\":\"secret\",\"session_header\":false}",
+      "explicit false",
+    ),
+    ("{\"url\":\"https://mcp.example/rpc\",\"value\":\"secret\"}", "absent"),
+    (
+      "{\"url\":\"https://mcp.example/rpc\",\"value\":\"secret\",\"session_header\":\"true\"}",
+      "string instead of bool",
+    ),
+    (
+      "{\"url\":\"https://mcp.example/rpc\",\"value\":\"secret\",\"session_header\":1}",
+      "number instead of bool",
+    ),
+  ]
+  for (text, label) in cases {
+    match mcp_lease_from_json(text, "external") {
+      Ok(srv) =>
+        if srv.session_header {
+          fail("session_header must stay false for " + label)
+        }
+      Err(reason) => fail(reason)
+    }
+  }
+  // The enveloped form carries the flag too.
+  let enveloped = mcp_lease_from_json(
+    "{\"server\":{\"url\":\"http://limes-console:18991/mcp\",\"value\":\"internal-token\",\"session_header\":true}}",
+    "limes_control",
+  )
+  match enveloped {
+    Ok(srv) => @debug.assert_eq(srv.session_header, true)
+    Err(reason) => fail(reason)
+  }
+}
+
+///|
+async test "mcp: the legacy environment path never sends a session header" {
+  let server = "legacy-header-test"
+  let stem = mcp_env_stem(server)
+  @env.set_env_var(stem + "_URL", "https://legacy.example/rpc")
+  @env.set_env_var(stem + "_KEY", "legacy-secret")
+  defer @env.unset_env_var(stem + "_URL")
+  defer @env.unset_env_var(stem + "_KEY")
+  let cfg = mcp_test_cfg("session-42")
+  // No console URL: mcp_server_for takes the legacy environment compatibility path.
+  let srv = match mcp_server_for(cfg, server) {
+    Ok(srv) => srv
+    Err(reason) => fail(reason)
+  }
+  @debug.assert_eq(srv.session_header, false)
+  let headers = mcp_headers(cfg, srv)
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("x-limes-session-id")).unwrap_or(""),
+    "",
+  )
+  @debug.assert_eq(
+    headers.get(@http.CaseInsensitiveString("authorization")).unwrap_or(""),
+    "Bearer legacy-secret",
+  )
 }
 
 ///|

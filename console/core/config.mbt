@@ -638,6 +638,23 @@ pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
 pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
 
 ///|
+/// Base URL of the operator-provisioned Wasm toolhost (for example
+/// `http://limes-toolhost:19876`). Empty disables serving of DB tools: they can still be
+/// active, but are not listed in any catalog and their `served` flag is false.
+pub const TOOLHOST_URL_VAR : String = "LIMES_TOOLHOST_URL"
+
+///|
+/// Operator policy: when `1|true|yes|on`, empty-permission (pure-compute) proposed tools
+/// auto-activate with `shared` scope. Default off: auto-activation is `session` scope.
+pub const TOOL_AUTO_GLOBAL_VAR : String = "LIMES_TOOL_AUTO_GLOBAL"
+
+///|
+/// Whether the console's model-facing `tool.propose` control endpoint and `limes_control`
+/// catalog server are offered. Default on; `0|false|no|off` disables proposals only
+/// (already active DB tools and operator servers keep serving).
+pub const TOOL_PROPOSALS_VAR : String = "LIMES_TOOL_PROPOSALS"
+
+///|
 /// Operator-managed LLM provider registry. Empty = promote the existing single-provider
 /// configuration into one provider named `default`.
 pub const PROVIDER_CONFIG_FILE_VAR : String = "LIMES_PROVIDER_CONFIG_FILE"
@@ -673,6 +690,15 @@ pub(all) struct Config {
   mut mcp_secrets_dir : String
   /// Service token for the gateway -> console internal MCP/provider API; empty = disabled.
   mut mcp_internal_token : String
+  /// Toolhost base URL for active DB tools (`LIMES_TOOLHOST_URL`); empty = not served.
+  mut toolhost_url : String
+  /// Allow empty-permission auto-activation as shared (`LIMES_TOOL_AUTO_GLOBAL`).
+  mut tool_auto_global : Bool
+  /// Offer the model-facing `tool.propose` control server (`LIMES_TOOL_PROPOSALS`, on by default).
+  mut tool_proposals : Bool
+  /// The console's own base URL for the control MCP server (from
+  /// `LIMES_LAUNCHER_MCP_INTERNAL_URL`); empty = control server not offered.
+  mut console_self_url : String
   /// Operator-managed LLM provider registry; empty = single-provider fallback.
   mut provider_config_file : String
   /// Directory of per-provider LLM credential files; never mounted into an agent.
@@ -682,7 +708,7 @@ pub(all) struct Config {
 ///|
 /// Redacted display: every secret is replaced before printing.
 pub impl Show for Config with fn to_string(self : Config) -> String {
-  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)} }"
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, toolhost_url: \{debug_quote(self.toolhost_url)}, tool_auto_global: \{self.tool_auto_global}, tool_proposals: \{self.tool_proposals}, console_self_url: \{debug_quote(self.console_self_url)}, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)} }"
 }
 
 ///|
@@ -780,6 +806,21 @@ pub fn Config::from_source(
   let mcp_config_file = non_empty(get(MCP_CONFIG_FILE_VAR)).unwrap_or("")
   let mcp_secrets_dir = non_empty(get(MCP_SECRETS_DIR_VAR)).unwrap_or("")
   let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR)).unwrap_or("")
+  let toolhost_url = strip_trailing_slashes(
+    non_empty(get(TOOLHOST_URL_VAR)).unwrap_or(""),
+  )
+  let tool_auto_global = read_bool_flag(get, TOOL_AUTO_GLOBAL_VAR)
+  let tool_proposals = match non_empty(get(TOOL_PROPOSALS_VAR)) {
+    Some(value) =>
+      match ascii_lower(value) {
+        "0" | "false" | "no" | "off" => false
+        _ => true
+      }
+    None => true
+  }
+  let console_self_url = strip_trailing_slashes(
+    non_empty(get(LAUNCHER_MCP_INTERNAL_URL_VAR)).unwrap_or(""),
+  )
   let provider_config_file = non_empty(get(PROVIDER_CONFIG_FILE_VAR)).unwrap_or(
     "",
   )
@@ -799,9 +840,23 @@ pub fn Config::from_source(
     mcp_config_file,
     mcp_secrets_dir,
     mcp_internal_token,
+    toolhost_url,
+    tool_auto_global,
+    tool_proposals,
+    console_self_url,
     provider_config_file,
     provider_secrets_dir,
   })
+}
+
+///|
+/// Drop trailing `/` characters from a base URL; an empty or slash-only value becomes empty.
+fn strip_trailing_slashes(value : String) -> String {
+  let mut trimmed = value
+  while trimmed.has_suffix("/") {
+    trimmed = trimmed[:trimmed.length() - 1].to_owned()
+  }
+  trimmed
 }
 
 ///|

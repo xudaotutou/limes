@@ -2,7 +2,11 @@
 package "limes/console/db"
 
 // Values
+pub fn activate_tool(String, String, String, String, String, String, String, Int64) -> Result[Unit, String]
+
 pub fn append_audit(String, Int64, String, String, String, Bool) -> Result[Unit, String]
+
+pub fn append_control_event(String, String, String, String?, String?, String, Int64) -> Result[Unit, String]
 
 pub fn append_launch(String, String) -> Result[Unit, String]
 
@@ -10,13 +14,37 @@ pub let control_db_file : String
 
 pub fn control_db_path(String) -> String
 
+pub fn count_live_tools(String) -> Result[Int64, String]
+
+pub fn count_pending_tools(String) -> Result[Int64, String]
+
 pub fn current_launch_json(String, String) -> Result[String?, String]
 
 pub fn current_launches_json(String) -> Result[Array[String], String]
 
 pub fn find_launch_json_by_request_id(String, String) -> Result[String?, String]
 
+pub fn find_live_tool_by_name(String, String) -> Result[ToolRow?, String]
+
+pub fn find_tool_by_name_version(String, String, String) -> Result[ToolRow?, String]
+
+pub fn get_tool(String, String) -> Result[ToolRow?, String]
+
+pub fn get_tool_build(String, String) -> Result[ToolBuildRow?, String]
+
+pub fn insert_tool_proposal(String, ToolRow, ToolBuildRow) -> Result[Unit, String]
+
+pub fn list_active_tools(String) -> Result[Array[ToolRow], String]
+
+pub fn list_control_events(String) -> Result[Array[ControlEventRow], String]
+
+pub fn list_tools(String) -> Result[Array[ToolRow], String]
+
 pub fn open_control_db(String) -> Result[ControlDb, String]
+
+pub fn reject_tool(String, String, Int64) -> Result[Unit, String]
+
+pub fn revoke_tool(String, String, Int64) -> Result[Unit, String]
 
 // Errors
 
@@ -39,6 +67,17 @@ pub(all) struct AuditRow {
   action : String
   session : String
   ok : Bool
+}
+
+pub(all) struct CapabilityGrantRow {
+  id : String
+  tool_id : String
+  capabilities_json : String
+  granted_by : String
+  grant_kind : String
+  scope : String
+  granted_at : Int64
+  revoked_at : Int64?
 }
 
 pub(all) struct ControlDb {
@@ -67,6 +106,16 @@ pub fn ControlDb::list_sources(Self, String) -> Result[Array[SourceRow], String]
 pub fn ControlDb::save_artifacts(Self, String, Array[ArtifactRow]) -> Result[Unit, String]
 pub fn ControlDb::save_sources(Self, String, String, Array[SourceRow]) -> Result[Unit, String]
 pub fn ControlDb::update_project(Self, ProjectRow) -> Result[ProjectRow, String]
+
+pub(all) struct ControlEventRow {
+  seq : Int64
+  ts : Int64
+  actor : String
+  action : String
+  tool_id : String?
+  session_id : String?
+  detail_json : String
+}
 
 pub(all) struct HumanFileRow {
   id : String
@@ -100,6 +149,37 @@ pub(all) struct SourceRow {
   url : String?
   ref : String?
   commit : String?
+}
+
+pub(all) struct ToolBuildRow {
+  id : String
+  tool_id : String
+  session_id : String?
+  source_sha256 : String
+  wasm_sha256 : String
+  artifact_dir : String
+  validation_json : String
+  validation_status : String
+  created_at : Int64
+}
+
+pub(all) struct ToolRow {
+  id : String
+  name : String
+  version : String
+  description : String
+  manifest_json : String
+  manifest_sha256 : String
+  wasm_sha256 : String
+  entry : String
+  requested_permissions : String
+  status : String
+  scope : String
+  session_id : String?
+  created_by : String
+  created_at : Int64
+  activated_at : Int64?
+  revoked_at : Int64?
 }
 
 // Type aliases

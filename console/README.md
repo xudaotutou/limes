@@ -12,11 +12,12 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 ## Status
 
 Feature-complete: the API (including the P0/P0.1/P1a/P1b session file surface, Projects, patch
-export and person-initiated push), the SQLite WAL control-plane store (Phase 1 + P1a/P1b
-schema v2/v3, `console.db`), the containerized `setup`/`start`/`down` host bootstrap, the
-env-driven `serve` and the golden black-box contract are implemented, and `just console*` /
-the console Containerfiles build this module. The console image carries `git` for P1b
-repository sources (a console control-plane dependency, never an agent tool).
+export and person-initiated push, the Phase 1 model-proposed tool control/operator API), the
+SQLite WAL control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4,
+`console.db`), the containerized `setup`/`start`/`down` host bootstrap, the env-driven
+`serve` and the golden black-box contract are implemented, and `just console*` / the console
+Containerfiles build this module. The console image carries `git` for P1b repository sources
+(a console control-plane dependency, never an agent tool).
 The 43-case contract runs against a checked-in golden store: 18 transcripts captured from the
 Rust console before it was removed, plus 25 recorded from the MoonBit candidate — the eight
 earlier candidate cases (`startup/startup_fail_closed` after the single-operator change, the
@@ -34,11 +35,11 @@ that console.
 | package | owns | state |
 |---|---|---|
 | `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve` | complete |
-| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch` and `/push`, `/api/host`) and `projects.mbt` (`/api/projects` CRUD) — reads from launcher/`db`, streams bytes into launcher, writes no files or DB rows | complete |
-| `console/core/` | config, ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention | complete |
-| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download, declared-manifest snapshot), **human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumed on success, `0644` human-channel blobs in `0755` dirs readable by the agent), the **manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) and **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`) | complete |
+| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch` and `/push`, `/api/host`) and `projects.mbt` (`/api/projects` CRUD); the model-facing `/mcp` control endpoint (`tool.propose`) and operator `/api/tool-proposals` routes (Phase 1 tool sedimentation) — reads from launcher/`db`, streams bytes into launcher, writes no files; DB writes go through `console/db` and artifact files through `console/launcher/tools.mbt` | complete |
+| `console/core/` | config (incl. `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`), ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention, MCP registry + effective control/catalog helpers (registry + DB active tools + `limes_control`, per-session catalogs) | complete |
+| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download, declared-manifest snapshot), **human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumed on success, `0644` human-channel blobs in `0755` dirs readable by the agent), the **manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`), **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`), and **Phase 1 tool artifacts** (`tools.mbt`: manifest/path/digest validation, `permissions_empty`, quotas, candidate store, atomic active materialization/removal) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
-| `console/db/` | **sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3 + migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources` (incl. Git `url`/`ref`/`commit`)/`human_files`/`artifacts`/`projects` APIs (`artifacts.from` ∈ `outputs`/`pinned`/`declared`, `mode` ∈ `files`/`empty`/`repo`); the only package that calls SQLite; statically linked into the console binary | complete |
+| `console/db/` | **sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 + migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources` (incl. Git `url`/`ref`/`commit`)/`human_files`/`artifacts`/`projects` APIs (`artifacts.from` ∈ `outputs`/`pinned`/`declared`, `mode` ∈ `files`/`empty`/`repo`), plus Phase 1 `tools`/`tool_builds`/`capability_grants`/`control_events` APIs (`tools.mbt`); the only package that calls SQLite; statically linked into the console binary | complete |
 | `console/tests/` | black-box 43-case contract harness (DB-backed: reads `console.db` for launches/audit; human files, projects, Git and push/patch are not golden cases), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
 
 Contract state last measured on 2026-12-21, after the DB-backed re-record:
@@ -51,7 +52,7 @@ captured from the Rust oracle before it was removed and 25 recorded from the Moo
 candidate (the eight earlier candidate cases plus the 17 oracle-captured cases re-recorded on
 2026-12-21 for the DB-backed store and `console.db` error text), with `recordedFrom`
 provenance per case in the manifest; the suite runs in candidate-only golden mode. Package
-tests: core 60, session 41, launcher 127, server 61, src 72, db 29; `just moon-test` runs them
+tests: core 60, session 41, launcher 132, server 66, src 72, db 40 (411 total); `just moon-test` runs them
 (with the rest of the workspace), or `just console-test` for the console packages only.
 
 ## Build and test
@@ -131,9 +132,11 @@ shape; Kubernetes runs the same `limes-console:dev` image as a Deployment with
   and removes the container it started; the container exiting on its own is an error).
   `--detach` returns after printing without opening the browser. Operator settings are
   forwarded when set: `LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`,
-  `LIMES_MAX_SPEND_USD_PER_OWNER` and `LIMES_RETENTION_DAYS`; the audit file is fixed to
-  `/state/audit/usage.jsonl` inside the container (a host `LIMES_AUDIT_FILE` is ignored by
-  `start`), and `serve` (hand-run or K8s) still honours its env's `LIMES_AUDIT_FILE`.
+  `LIMES_MAX_SPEND_USD_PER_OWNER` and `LIMES_RETENTION_DAYS`, plus
+  `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` when set; the
+  audit file is fixed to `/state/audit/usage.jsonl` inside the container (a host
+  `LIMES_AUDIT_FILE` is ignored by `start`), and `serve` (hand-run or K8s) still honours its
+  env's `LIMES_AUDIT_FILE`.
 - `limes-console down [--config-dir DIR]` reads `config.json`, stops and removes the owned
   `limes-console` container, refuses a foreign one, and treats an absent container as ok;
   session containers and state files are untouched. There is no `status` subcommand on
@@ -143,7 +146,11 @@ shape; Kubernetes runs the same `limes-console:dev` image as a Deployment with
   labels the operator; `LIMES_LAUNCHER=socket` (with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`,
   `LIMES_LAUNCHER_SOCKET`, `LIMES_LAUNCHER_HOST_HOME`, `LIMES_LAUNCHER_NETWORK`,
   `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`) or `LIMES_LAUNCHER=k8s`
-  selects the launcher; quota, retention and audit variables configure the rest. Removed
+  selects the launcher; quota, retention and audit variables configure the rest, and
+  `LIMES_TOOLHOST_URL` / `LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS` configure the
+  Phase 1 tool plane (see [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1)).
+  The launcher points each agent's `LIMES_MCP_CATALOG` at
+  `/state/mcp/catalogs/<session>.json`. Removed
   authentication-mode variables are ignored.
 
 For a socket session, `POST /api/sessions/{id}/stop` sends the Engine API
@@ -166,17 +173,22 @@ command contract is the help text in `console/src/cli.mbt`.
 
 ## Control-plane store: `console.db`
 
-Phase 1 + P1a/P1b schema v2/v3 of
-[ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md) moves the console's structured
-control-plane facts into SQLite WAL. `console/db` (the sixth package) calls SQLite through
-`moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored SQLite 3.49.1; native+wasm; transitive
-`moonbitlang/async`, declared 0.22.7 and resolved 0.22.11) and owns schema v1/v2/v3, migrations
-and the legacy importer; it is statically linked into the console binary. There are no C files
+Phase 1 + P1a/P1b + Phase 1 tool sedimentation schema v2/v3/v4 of
+[ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md) (and
+[ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md)) moves the console's
+structured control-plane facts into SQLite WAL. `console/db` (the sixth package) calls SQLite
+through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored SQLite 3.49.1; native+wasm;
+transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11) and owns schema
+v1/v2/v3/v4, migrations and the legacy importer; it is statically linked into the console
+binary. There are no C files
 and no hand-written SQLite bindings in `console/db`; `ffi.mbt` is a thin package-private helper
 over `@sqlite3` with only two libc `extern "C"` calls (`chmod` for the `0600` DB file, a no-op
 on Windows, and `rename` for `.imported`). `console/launcher` and `console/core` call it;
-`console/server` writes no files or launch/file-fact rows (its `/api/projects` handlers write
-project rows through `console/db` and audit them). The earlier in-repo SQLite 3.55.0
+`console/server` writes no files or launch/file-fact rows directly — its DB writes are project
+rows (`/api/projects`) and tool/build/grant/control-event rows (`/api/tool-proposals`, `/mcp`)
+through `console/db`, with artifact files written by `console/launcher/tools.mbt`. The
+toolhost reads only the materialized `<home>/tools/active` directory and never reads/writes
+`console.db`. The earlier in-repo SQLite 3.55.0
 amalgamation, `native.c` and `LICENSE.sqlite` are gone; `scripts/check-console-security.sh`
 allow-lists `console/db/*` for the `.imported` renames, and there is no vendored `sqlite3.c` to
 exclude from the source scan. The client's tradeoffs (3.49.1, the old compile-time flags, the
@@ -185,7 +197,7 @@ plus the pre-existing MoonBit core warnings) are recorded in
 [ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md) and
 [docs/limitations.md](../docs/limitations.md).
 
-Tables (schema `user_version = 3`):
+Tables (schema `user_version = 4`):
 
 - `meta(key, value)` — migration flags (`legacy_imported`).
 - `launches(seq, ts, session, request_id, record_json)` — append-only (triggers reject
@@ -204,6 +216,16 @@ Tables (schema `user_version = 3`):
   stay on the human channel at `human/<session>/files/`; repo bytes (including `.git`) stay
   in the seed under `workspaces/<session>/`; a project's `project.md` is on the human channel.
   No Git token is stored in any table.
+- `tools(id, name, version, description, manifest_json, manifest_sha256, wasm_sha256, entry,
+  requested_permissions, status, scope, session_id, created_by, created_at, activated_at,
+  revoked_at)` — one row per proposal (`status` pending/active/rejected/revoked; `scope`
+  session/shared; `session_id` non-null iff session; unique `(name, version)` and one live
+  name), `tool_builds` (build/digest/validation/artifact-dir rows), `capability_grants`
+  (auto/operator grant, one unrevoked per tool) and append-only `control_events(seq, ts,
+  actor, action, tool_id, session_id, detail_json)` with the six tool actions. Artifact bytes
+  stay under `<home>/tools/candidates/` and `<home>/tools/active/`; the active directory is
+  read-only for the operator toolhost. `control_events` is separate from the eleven
+  `console_audit` actions.
 
 The DB file is `<home>/console.db`, created `0600`; `console.db-wal` and `console.db-shm` sit
 beside it. On every open: `journal_mode=WAL` verified (a filesystem that refuses WAL is a
@@ -220,30 +242,37 @@ unmarked. New sessions never write the legacy files. Rollback is manual (restore
 remove the DB and rename `.imported` files back, with the console stopped); there is no
 automatic down-migration.
 
-**Schema v2/v3 (P1a/P1b).** `user_version = 2` adds `human_files` and rebuilds `artifacts` so
-`from` also allows `declared`; `user_version = 3` adds nullable `sources.url/ref/commit`,
-rebuilds `file_sessions` so `mode` also allows `repo`, and creates `projects`. Both migrations
-run on open inside one `BEGIN IMMEDIATE` transaction and preserve existing rows (imported
-sources get `NULL` Git columns). A fresh DB runs v1 → v2 → v3 and ends at v3; an older console
-refuses a newer DB (no downgrade), so keep a pre-upgrade backup if the old binary may be
-needed. The legacy importer is unchanged and still imports only `outputs`/`pinned` rows (a
-legacy `from:"declared"` entry is skipped). `human_files` rows are in the DB on the console
-PVC while their bytes are on the human channel; `projects` and Git source rows are in the DB;
-repo seeds and `project.md` are files; back up the DB with the human channel, repo seeds,
-snapshots and session records (a pushed branch lives in the remote; `git.token` is a separate
-secret).
+**Schema v2/v3/v4 (P1a/P1b/tool sedimentation).** `user_version = 2` adds `human_files` and
+rebuilds `artifacts` so `from` also allows `declared`; `user_version = 3` adds nullable
+`sources.url/ref/commit`, rebuilds `file_sessions` so `mode` also allows `repo`, and creates
+`projects`; `user_version = 4` adds `tools`, `tool_builds`, `capability_grants` and
+`control_events` with their unique indexes, checks and append-only triggers (existing tables
+untouched; the four start empty). All migrations run on open inside one `BEGIN IMMEDIATE`
+transaction and preserve existing rows (imported sources get `NULL` Git columns). A fresh DB
+runs v1 → v2 → v3 → v4 and ends at v4; an older console refuses a newer DB (no downgrade), so
+keep a pre-upgrade backup if the old binary may be needed. The legacy importer is unchanged
+and still imports only `outputs`/`pinned` rows (a legacy `from:"declared"` entry is skipped).
+`human_files` rows are in the DB on the console PVC while their bytes are on the human channel;
+`projects`, Git source rows and tool records are in the DB; repo seeds, `project.md` and
+`tools/candidates/` + `tools/active/` artifact bytes are files; back up the DB with the human
+channel, repo seeds, snapshots, `tools/` and session records (a pushed branch lives in the
+remote; `git.token` is a separate secret).
 
 **What stays files:** artifact snapshot blobs, upload staging, upload and repo seeds
 (including `.git`), `project.md`, ephemeral/diff, `sessions/<id>/` records,
 `audit/usage.jsonl`, transcripts, the human channel (`inbox.jsonl`, P1a `human/files/`, P1b
-`project.md`), pushed remote branches, MCP registry + catalog, config/keys (`git.token`) and
-tool artifacts.
+`project.md`), pushed remote branches, MCP registry + global/per-session catalogs, config/keys
+(`git.token`) and tool artifact bytes under `<home>/tools/`; tool proposal/build/grant/
+control-event rows are DB rows.
 `session.db`/`usage.db` are Phase 2; Postgres for multi-node/HA is Phase 3. The full rules
 and limits are in
 [docs/local-first.md](../docs/local-first.md#console-state-store-sqlite-wal),
 [docs/operations.md](../docs/operations.md#console-state-store-sqlite-wal) and
 [docs/limitations.md](../docs/limitations.md). `just moon-console-musl` proves the static
-SQLite link; error text that used to name `launches.jsonl` now names `console.db`.
+SQLite link; error text that used to name `launches.jsonl` now names `console.db`. The static
+link is 7,454,320 bytes (`not a dynamic executable`) and emits the expected
+`libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked applications…` warning
+from the unreachable extension loader plus the pre-existing MoonBit core warnings.
 
 ## Session files: uploads, sources, artifacts
 
@@ -253,7 +282,7 @@ adds the session file store. Writes stay in `console/launcher/files.mbt`, `human
 reads everything else; `console/core` config is unchanged (`FileLimits` parses the
 `LIMES_MAX_*`/`LIMES_UPLOAD_TTL_SECONDS` env vars in the launcher). The file-facts **metadata**
 is in `console.db` (`file_sessions`, `sources` incl. Git columns, `human_files`, `artifacts`,
-`projects`; schema v3, `artifacts.from` may be `declared`, `mode` may be `repo`); snapshot
+`projects`; schema v4, `artifacts.from` may be `declared`, `mode` may be `repo`); snapshot
 bytes remain files, human-file bytes and `project.md` stay on the human channel, repo seeds
 (including `.git`) stay in `workspaces/`, and the legacy JSON files are import-only.
 
@@ -264,9 +293,12 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
   `<home>/human/<session>/files/<name>` (`human_files.mbt`; dirs `0755`, files `0644` so a
   different-uid agent can read them; read-only at `/human/files/<name>` in the agent; not
   private/secret), P1b project instructions at `<home>/human/<session>/project.md` and repo
-  clones at `<home>/workspaces/<session>/` including `.git` (`git.mbt`). `console/db` writes
-  the metadata rows (`file_sessions`, `sources` incl. Git columns, `human_files`, `artifacts`,
-  `projects`) — the only DB writer besides its legacy importer. File-fact rows/blobs are host-owned and outside the agent-writable
+  clones at `<home>/workspaces/<session>/` including `.git` (`git.mbt`), and tool artifacts at
+  `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (`tools.mbt`).
+  `console/db` writes the metadata rows (`file_sessions`, `sources` incl. Git columns,
+  `human_files`, `artifacts`, `projects`, and `tools`/`tool_builds`/`capability_grants`/
+  `control_events`) — the only DB writer besides its legacy importer. File-fact rows/blobs,
+  tool artifacts and catalogs are host-owned and outside the agent-writable
   `<home>/sessions/<session>/` record: on the local socket path the agent's `/state` bind is
   read-only, so it can read them but not modify them; on Kubernetes they stay on the
   console's own `/state` PVC (`limes-console-state`), not on the shared claim the session Pod
@@ -276,12 +308,13 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
   `project.md` stay there, while `projects`/Git source rows remain in `console.db` and the repo
   seed lives under `workspaces/<session>/` on the shared claim. `git.token` is read only by
   `git.mbt` and never written to any store. `sessions/<session>/` keeps the session record and remains model-writable as
-  before. The server's upload handler calls `upload_append`; every other route only reads,
-  except `/api/projects` (project rows via `console/db`, audited), and reads/pins/downloads
-  still require a resolvable session (record or launch record).
-  `scripts/check-console-security.sh` allow-lists `console/db` for the `.imported` renames;
-  there is no extra write exception, and the file store added no package (the SQLite store is
-  its own deliberate sixth package, `console/db`).
+  before. The server's upload handler calls `upload_append`; other routes only read except
+  `/api/projects` (project rows via `console/db`, audited), `/mcp` and `/api/tool-proposals`
+  (tool/build/grant/control-event rows via `console/db`; artifact files via
+  `console/launcher/tools.mbt`), and reads/pins/downloads still require a resolvable session
+  (record or launch record). `scripts/check-console-security.sh` allow-lists `console/db` for
+  the `.imported` renames; there is no extra write exception, and the file store/tool artifact
+  store added no package (the SQLite store is its own deliberate sixth package, `console/db`).
 - **Create with files, a repository or a project.** `POST /api/sessions` accepts optional
   `sources: [{"kind":"upload","upload_id":"…"}]`, exactly one
   `sources:[{"kind":"git", url, ref?}]`, or `project_id`; one source mode only (uploads + Git,
@@ -463,10 +496,15 @@ Windows/Kiri launcher does not forward them yet.
   `DELETE /api/uploads/{id}`), `/api/sessions/{id}/sources*`, `/api/sessions/{id}/workspace*`,
   `/api/sessions/{id}/diff`, `/api/sessions/{id}/artifacts*`, `/api/sessions/{id}/human-files`,
   `/api/sessions/{id}/export/patch`, `/api/sessions/{id}/push`, `/api/projects`,
-  `/api/projects/{id}`, `/api/retention*`, `GET /api/tools`
-  and `GET /api/host` (also `HEAD` where they are reads; operator bearer token required for
-  everything except health; `POST /api/uploads` allows `POST` only, `PUT` only for upload
-  content).
+  `/api/projects/{id}`, `/api/retention*`, `GET /api/tools`,
+  `GET,HEAD /api/tool-proposals`, `GET,HEAD /api/tool-proposals/{id}`,
+  `POST /api/tool-proposals/{id}/grant|reject|revoke`, and `GET /api/host` (also `HEAD` where
+  they are reads; operator bearer token required for everything except health; `POST
+  /api/uploads` allows `POST` only, `PUT` only for upload content). `POST /mcp` is the
+  separate model-facing control endpoint: internal bearer `LIMES_MCP_INTERNAL_TOKEN` plus
+  `x-limes-session-id`, not the operator token; any non-POST gets 405 `Allow: POST` after
+  auth. The three operator tool POSTs return 200 `{"tool": view}`; `GET /api/tools` remains
+  the operator-registry view while DB tools are managed via `/api/tool-proposals`.
 - `POST /api/sessions` accepts an optional opaque `request_id` (1–128 bytes, refused with 400
   when blank, oversized or not a string). The id is stored verbatim with the launch record in
   `console.db` (`launches.request_id`; replay uses the newest row), so repeating the same
@@ -500,15 +538,17 @@ Windows/Kiri launcher does not forward them yet.
   under `human/<session>/files/<relpath>` (`0755` dirs/`0644` files so a different-uid agent
   can read them; read-only at `/human/files/<relpath>` in the agent; not secret); P1b
   `project.md` under `human/<session>/project.md` (`0644`, operator-authored, read-only at
-  `/human/project.md`); `console.db` (+ `-wal`/`-shm`; schema v3 tables `launches` (optional
+  `/human/project.md`); `console.db` (+ `-wal`/`-shm`; schema v4 tables `launches` (optional
   `project_id`), `console_audit`, `file_sessions` (`files`/`empty`/`repo`), `sources` (uploads
   or one Git row with `url`/`ref`/`commit`), `projects`, `human_files`, `artifacts` (`from` ∈
-  `outputs`/`pinned`/`declared`), `meta`); snapshot blobs under
+  `outputs`/`pinned`/`declared`), `tools`/`tool_builds`/`capability_grants`/append-only
+  `control_events`, `meta`); snapshot blobs under
   `files/<session>/artifacts/<artifact-id>/…`; upload seeds under
   `workspaces/<session>/sources/` or a repo clone (including `.git`) at
-  `workspaces/<session>/`; upload staging under `uploads/<upload-id>/`; plus
-  `usage.jsonl` and `mcp/catalog.json`; `git.token` lives in the config dir, never the state
-  root or DB. Legacy-only (imported once, then `.imported`):
+  `workspaces/<session>/`; upload staging under `uploads/<upload-id>/`; tool artifacts under
+  `tools/candidates/<tl_id>/` and `tools/active/<name>/`; plus `usage.jsonl`,
+  `mcp/catalog.json` and per-session `mcp/catalogs/<session>.json`; `git.token` lives in the
+  config dir, never the state root or DB. Legacy-only (imported once, then `.imported`):
   `launches.jsonl`, `console-audit.jsonl`, `files/<session>/{sources,artifacts}.json` —
   never the live store for new sessions. `console.db` is `0600`, WAL verified, and errors
   that used to name `launches.jsonl` now name `console.db`.
@@ -516,13 +556,15 @@ Windows/Kiri launcher does not forward them yet.
   prints the environment token, while `start` prints its freshly generated token exactly once
   and no token is written to disk; only the allow-listed files are written, and the session
   file store's writes all go through `console/launcher/files.mbt`, `human_files.mbt`,
-  `artifact_manifest.mbt` and `git.mbt` under the state root (human files/declared snapshots/
-  repo seeds never enter the agent-writable record; the human channel is read-only to the
-  agent); the control-plane DB's writes all go through `console/db` (allow-listed for the
-  `.imported` renames; with the community SQLite client there is no vendored `sqlite3.c` to
-  exclude from the scan), it is `0600` and
-  host-owned outside the agent's write reach, and `console/server` opens no DB write except
-  project rows for `/api/projects` through `console/db` (no files or other rows); the
+  `artifact_manifest.mbt`, `git.mbt` and `tools.mbt` under the state root (human files/declared
+  snapshots/repo seeds/tool artifacts never enter the agent-writable record; the human channel
+  is read-only to the agent; `<home>/tools/active` is read-only for the operator toolhost); the
+  control-plane DB's writes all go through `console/db` (allow-listed for the `.imported`
+  renames; with the community SQLite client there is no vendored `sqlite3.c` to exclude from
+  the scan), it is `0600` and host-owned outside the agent's write reach, and `console/server`
+  opens no DB write except project rows for `/api/projects` and tool/build/grant/control-event
+  rows for `/api/tool-proposals`/`/mcp` through `console/db` (artifact files via
+  `console/launcher/tools.mbt`); the toolhost never reads or writes `console.db`; the
   declared manifest is model-authored input the snapshot reads tolerantly and never treats
   as instructions; the P1b Git token is read only by `console/launcher/git.mbt`, enters only
   the `git` child env, is redacted from errors and never appears in argv/logs/DB/sources/
@@ -563,6 +605,31 @@ The response is secret-free: it never includes server URLs, auth headers, creden
 secret directories, file paths or the console token. The console records metadata only; it
 does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#artifact-metadata-and-get-apitools),
 [ADR 0017](../docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](../docs/adr/0018-toolhost-lifecycle.md)).
+`GET /api/tools` remains the operator-registry view; DB tools are managed via
+`/api/tool-proposals` and never appear there.
+
+### Model-proposed tools (ADR 0033, Phase 1)
+
+The console synthesizes `limes_control` (tool `tool.propose`) when `LIMES_TOOL_PROPOSALS` is on
+(default) and `LIMES_LAUNCHER_MCP_INTERNAL_URL` is set; the gateway adds `x-limes-session-id`
+only for that lease. `POST /mcp` authenticates with `LIMES_MCP_INTERNAL_TOKEN` + that header,
+accepts JSON-RPC `tools/call tool.propose` and validates/copies the artifact via
+`console/launcher/tools.mbt` into `<home>/tools/candidates/<tl_id>/` before writing DB rows.
+Pure-compute (`permissions_empty`) proposals auto-activate (`session` scope; shared only with
+`LIMES_TOOL_AUTO_GLOBAL=1`); capability-bearing ones stay pending. The operator API lists and
+transitions them (`GET,HEAD /api/tool-proposals`, `GET,HEAD /api/tool-proposals/{id}`,
+`POST .../{id}/grant|reject|revoke` → 200 `{"tool": view}`; 400/404/409/500 as elsewhere), with
+`control_events` (append-only, six actions) separate from `console_audit`. Active tools are
+materialized to `<home>/tools/active/<name>/` (or removed on revoke); `LIMES_TOOLHOST_URL`
+makes them catalog servers `limes_tool_<name>` at `<base>/mcp/<name>` (unset = `served:false`,
+not listed/callable); per-session catalogs are `<home>/mcp/catalogs/<session>.json` and the
+global file stays the default. The operator pre-provisions `limes-toolhost serve --tools-dir
+<active dir>` once; it never reads `console.db`. Reserved names `limes_control`/`limes_tool_*`
+are rejected in the operator registry. There is no UI in Phase 1 and no auto-capture/counter/
+implicit `reusable`, auto-deopt, executor routing, workspace tools, partial narrowing or
+`value_ref` broker; the manual `register`/registry path remains for external/manual artifacts.
+See [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1) and
+[ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md).
 
 ## Decisions
 
@@ -655,29 +722,34 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   repo/running/missing work copy/no changes (no remote branch created)/remote failure;
   `git_push` audit). No PR/`gh`, SSH, force push, zip bundle or model push.
   **[ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md).**
-- **SQLite WAL `console.db` for the control-plane facts (Phase 1 + P1a/P1b schema v2/v3,
-  ADR 0032).** `console/db` is the sixth console package (eighteen tracked interfaces) and the
-  only package that calls SQLite, through `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1,
-  native+wasm, Apache-2.0; transitive `moonbitlang/async`, declared 0.22.7 and resolved
-  0.22.11); it owns schema v1/v2/v3, migrations and the one-time legacy importer. `console/db`
+- **SQLite WAL `console.db` for the control-plane facts (Phase 1 + P1a/P1b schema v2/v3 +
+  tool sedimentation v4, ADR 0032/ADR 0033).** `console/db` is the sixth console package
+  (eighteen tracked interfaces) and the only package that calls SQLite, through
+  `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive
+  `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11); it owns schema v1/v2/v3/v4,
+  migrations and the one-time legacy importer. `console/db`
   has no C files or hand-written SQLite bindings; `ffi.mbt` is a thin helper over `@sqlite3`
   with only libc `chmod`/`rename` externs (`chmod` no-op on Windows), `prepare_next` for nested
   SQL, `Value` for nullable columns, `SELECT changes()` for changes, swallowed
   `Statement::finalize` errors and preserved SQLite error text. `console/core` audit and `console/launcher`
   launch/file/human-file/Git facts go through it; project rows are written by
-  `console/server/projects.mbt` through it (`/api/projects`). The server writes no files or
-  other rows.
+  `console/server/projects.mbt` through it (`/api/projects`), and tool/build/grant/control-event
+  rows by the `/mcp` and `/api/tool-proposals` handlers through it. The server writes no files
+  directly (tool artifacts via `console/launcher/tools.mbt`).
   Schema v2 adds `human_files` and `artifacts.from = 'declared'`; schema v3 adds Git columns,
-  `mode='repo'` and `projects`; a v1/v2 DB migrates on open (rows preserved), an older console
-  refuses a newer DB, and the importer is unchanged. WAL requires a local POSIX filesystem and
+  `mode='repo'` and `projects`; schema v4 adds `tools`, `tool_builds`, `capability_grants` and
+  append-only `control_events`; a v1/v2/v3 DB migrates on open (rows preserved), an older
+  console refuses a newer DB, and the importer is unchanged. WAL requires a local POSIX filesystem and
   one writer, so the console is one replica and K8s is single-node in Phase 1; the DB and
   snapshots are on the console's own `limes-console-state` PVC, not the shared claim, while
   human-file bytes and (when the human claim is shared) `project.md` are on the human claim,
-  repo seeds on the shared claim, and their rows in the DB. Session records, usage ledger, the human channel, repo seeds, remote
-  branches, MCP registry/catalog, config/keys (`git.token`) and tool artifacts stay files/
-  secrets; `human_files` rows and human-channel bytes must be backed up/restored together;
-  `session.db`/`usage.db` are Phase 2 and Postgres for multi-node/HA is Phase 3
-  ([ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md)).
+  repo seeds on the shared claim, and their rows in the DB. Session records, usage ledger, the
+  human channel, repo seeds, remote branches, MCP registry/catalogs, config/keys (`git.token`)
+  and tool artifact bytes under `<home>/tools/` stay files/secrets; tool/build/grant/control-
+  event rows are in the DB; `human_files` rows and human-channel bytes and `tools/` files must
+  be backed up/restored with the DB; `session.db`/`usage.db` are Phase 2 and Postgres for
+  multi-node/HA is Phase 3 ([ADR 0032](../docs/adr/0032-sqlite-wal-control-plane-store.md),
+  [ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md)).
 
 ## MoonBack findings (0.9.0)
 
@@ -736,24 +808,28 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   `sessions/<id>/` remain model-writable as before; the file facts and human files do not.
   Windows/Kiri `tools/limes-launcher` does not forward the file-limit env vars yet. See
   [docs/limitations.md](../docs/limitations.md).
-- **The control-plane store is Phase 1 + P1a/P1b schema v2/v3 (`console.db`) only.** Session
-  records and the usage ledger are still files (`session.db`/`usage.db` are Phase 2);
-  Postgres and multi-node/HA are Phase 3, and K8s is single-node with one console replica. WAL
-  needs a local POSIX filesystem (no NFS/SMB/RWX; Windows/Kiri state root must be a WSL
-  ext4/Kiri volume, not DrvFs). Legacy import is one-time, forward-only and renames consumed
-  files `.imported`; schema migration is forward-only (a v1/v2 DB migrates to v3 on open; an
-  older console refuses a newer DB — keep a pre-upgrade backup to go back); backups of
-  `console.db` (`.backup`/`VACUUM INTO`, or stop and copy DB + `-wal`/`-shm`) plus the human
-  channel (`human/`, or the K8s human claim), repo seeds, snapshots and session records are
-  the operator's job, and the DB/launch/audit/`human_files`/`projects` history does not
-  survive a namespace/PVC delete; pushed branches live in the remote and `git.token` is a
-  separate secret. No automated DB pruning or inspect/backup command exists yet, and there is
-  no human-file delete in P1a. MCP registry/catalog, config/keys and tool artifacts stay
-  files; no provider key, MCP secret or Git token enters the DB. `console/db` is a sixth
-  package/eighteenth interface and calls SQLite through `moonbit-community/sqlite3@0.2.5`
-  (SQLite 3.49.1, static link; tradeoffs in
+- **The control-plane store is Phase 1 + P1a/P1b + tool sedimentation schema v2/v3/v4
+  (`console.db`) only.** Session records and the usage ledger are still files
+  (`session.db`/`usage.db` are Phase 2); Postgres and multi-node/HA are Phase 3, and K8s is
+  single-node with one console replica (the optional toolhost's RWO `limes-console-state`
+  mount is single-node too). WAL needs a local POSIX filesystem (no NFS/SMB/RWX; Windows/Kiri
+  state root must be a WSL ext4/Kiri volume, not DrvFs). Legacy import is one-time,
+  forward-only and renames consumed files `.imported`; schema migration is forward-only (a
+  v1/v2/v3 DB migrates to v4 on open; an older console refuses a newer DB — keep a pre-upgrade
+  backup to go back); backups of `console.db` (`.backup`/`VACUUM INTO`, or stop and copy DB +
+  `-wal`/`-shm`) plus the human channel (`human/`, or the K8s human claim), repo seeds,
+  snapshots, `tools/candidates/` + `tools/active/` and session records are the operator's job,
+  and the DB/launch/audit/`human_files`/`projects`/tool history does not survive a
+  namespace/PVC delete; pushed branches live in the remote and `git.token` is a separate
+  secret. No automated DB pruning or inspect/backup command exists yet, and there is no
+  human-file delete in P1a. MCP registry/catalogs, config/keys and tool artifact bytes stay
+  files; tool rows are in the DB; no provider key, MCP secret or Git token enters the DB.
+  `console/db` is a sixth package/eighteenth interface and calls SQLite through
+  `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, static link; tradeoffs in
   [docs/limitations.md](../docs/limitations.md)); the console image also carries `git`
-  (size grows by that package), so the static console binary and image both grow. See
+  (size grows by that package), so the static console binary and image both grow. Phase 1
+  model-proposed tools have no auto-deopt/executor routing/workspace tools/UI/partial capability
+  narrowing; the optional toolhost image is built locally, not released. See
   [docs/limitations.md](../docs/limitations.md).
 - **Real-runtime coverage predates the containerized console.** The recorded real-runtime
   evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 control plane (non-root

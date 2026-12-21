@@ -30,14 +30,16 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v3: launches
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v4: launches
 #                            (append-only launch records; its `owner` field is the single
 #                            operator attribution, ownerless CLI sessions show null),
 #                            console_audit (who asked for what), file_facts metadata
 #                            (file_sessions, sources, artifacts; artifacts.from is
 #                            outputs|pinned|declared; git source rows carry url/ref/commit),
-#                            human_files (human files attached to a running session), and
-#                            projects (persistent repo/instructions records). A v1/v2
+#                            human_files (human files attached to a running session),
+#                            projects (persistent repo/instructions records), and the
+#                            tool-sedimentation tables (tools, tool_builds,
+#                            capability_grants, control_events; ADR 0033). A v1/v2/v3
 #                            database migrates on first open.
 #     sessions/<id>/         session records the host/Pod writes (meta.json, transcript,
 #                            exec.jsonl, ...); the session Pod mounts this directory
@@ -56,16 +58,25 @@
 #                            repo/project sessions; from the shared session-records claim
 #     ephemeral/<id>/        the working copy and workspace.diff; from that same claim
 #     uploads/<upload-id>/   staged uploads while a person composes a session
+#     tools/candidates/<tl_id>/   proposed tool artifacts (tool.manifest.json + entry; 0755
+#                            dirs / 0644 files, host-owned; ADR 0033)
+#     tools/active/<name>/   materialized active DB tools, served read-only to the operator's
+#                            limes-toolhost (--tools-dir /tools/active); removed on revoke
+#     mcp/catalog.json       the global MCP catalog (operator registry + active DB tools +
+#                            limes_control); mcp/catalogs/<session>.json are the per-session
+#                            catalogs mounted into session Pods as LIMES_MCP_CATALOG
 #   Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
 #   imported once on first open and renamed .imported; new sessions write only console.db and
 #   snapshot files. console.db and files/ are written outside every directory a session Pod
 #   can write. console.db needs a local POSIX filesystem (SQLite WAL): keep it on this RWO
 #   PVC, never on the shared RWX/NFS claim; the install is single-node only (multi-node/HA is
 #   Phase 2/Postgres). Back it up with sqlite3 ".backup" or "VACUUM INTO" (or stop the console
-#   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots
-#   and the human-channels host directory (human messages and files); never copy only
-#   console.db while the console runs. A v1 database migrates to v2 automatically on first
-#   open (adds human_files, allows artifacts.from='declared'); an older console refuses v2, so
+#   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots,
+#   the tools/ candidates+active artifacts and the human-channels host directory (human
+#   messages and files); never copy only console.db while the console runs. A v1/v2/v3
+#   database migrates to v4 automatically on first open (v4 adds tools/tool_builds/
+#   capability_grants/control_events; v2 adds human_files and artifacts.from='declared'; v3
+#   adds Git columns, mode='repo' and projects); an older console refuses a newer schema, so
 #   back up before upgrading/downgrading. The workspaces/ and ephemeral/ entries
 #   need the file-source mounts and LIMES_LAUNCHER_STATE_PVC described below; files/ and
 #   console.db stay on the console's own state volume (the `state` mount below). The spend quota
@@ -164,6 +175,47 @@
 #   the console Pod, so https remotes need console egress; a git token Secret is not part of
 #   this manifest, so re-applying never overwrites it.
 #
+# Tool sedimentation (Phase 1, ADR 0033)
+#   A model can propose a validated Wasm tool from its session work copy through the
+#   `limes_control` MCP server (`tool.propose`, served by this console at POST /mcp; the
+#   gateway adds x-limes-session-id only for that control lease). The console validates the
+#   manifest/digest, stores the proposal in console.db (schema v4: tools, tool_builds,
+#   capability_grants, control_events) and keeps the candidate under
+#   /state/tools/candidates/<tl_id>/; nothing is auto-captured from ordinary commands.
+#
+#   * Pure-compute tools (empty permissions) auto-activate. Scope is operator policy: by
+#     default `session` (only the proposing session's catalog/lease allows it); setting
+#     LIMES_TOOL_AUTO_GLOBAL=1 lets empty-permission tools auto-activate `shared`. The model
+#     cannot choose or widen scope.
+#   * A tool requesting fs/net/env/process capabilities stays `pending` until the operator
+#     grants capabilities with POST /api/tool-proposals/{id}/grant (scope defaults to the
+#     proposing session; `shared` is allowed). Reject and revoke are operator actions too;
+#     the operator grants capabilities, not the abstraction.
+#   * Activation materializes /state/tools/active/<name>/ (manifest + entry, 0755/0644) for
+#     the operator-run toolhost; revoke removes it. The console NEVER starts the toolhost.
+#   * Serving: set LIMES_TOOLHOST_URL to the operator toolhost base (e.g.
+#     http://limes-toolhost:19876). Active DB tools appear in catalogs as
+#     `limes_tool_<name>` with URL <base>/mcp/<name>, and are callable through the normal
+#     gateway -> toolhost path. Unset = tools activate in the DB but are not listed or
+#     callable (`served:false`; a fact, not an error).
+#   * The control server (`limes_control`, tool.propose) appears only when proposals are on
+#     (LIMES_TOOL_PROPOSALS, default on) AND the console knows its own internal URL
+#     (LIMES_LAUNCHER_MCP_INTERNAL_URL, e.g. http://limes-console:18991) with a service token
+#     (LIMES_MCP_INTERNAL_TOKEN, from a Secret). Set both on K8s to use proposals; the
+#     same pair is what the gateway uses for MCP/provider leases. LIMES_TOOL_PROPOSALS=0
+#     disables proposals and limes_control while existing active DB tools still serve.
+#   * On K8s the toolhost is an operator-provisioned Deployment/Pod (not installed by this
+#     manifest; the image limes-toolhost:dev is built with `just image-toolhost`, not
+#     released). See deploy/toolhost-k8s.example.yaml: it mounts this console's
+#     limes-console-state PVC read-only at /tools/active (single-node Phase 1) and runs
+#     `limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876`. The toolhost
+#     reads only that directory (no DB, no key, no compiler) and hot-reloads additions,
+#     replacements and revocations.
+#   * Reserved names: the operator registry (LIMES_MCP_CONFIG_FILE) may not name a server
+#     `limes_control` or `limes_tool_*`; those are console-owned catalog entries.
+#   * Candidate/active artifacts are host-owned under the console's state PVC and never
+#     carry secrets; manifests are digest-bound and kept as proposed.
+#
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
 #   by LIMES_LAUNCHER_KEY_SECRET, referenced as a `secretKeyRef` in the session gateway
@@ -193,7 +245,7 @@
 #
 # What is deliberately single-replica
 #   The launch record, console audit log, file-facts metadata, human_files and projects live
-#   in $LIMES_HOME/console.db (SQLite WAL, schema v3) on the console's own RWO volume. Two
+#   in $LIMES_HOME/console.db (SQLite WAL, schema v4) on the console's own RWO volume. Two
 #   consoles would each believe they own
 #   different sessions, and SQLite WAL needs a local POSIX filesystem (not NFS/RWX). This
 #   Deployment therefore runs one replica with a ReadWriteOnce volume. Scaling out needs the
@@ -242,19 +294,22 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: console.db (+ transient -wal/-shm), schema v3, for launches (the
+# The console's own state: console.db (+ transient -wal/-shm), schema v4, for launches (the
 # evidence a DELETE needs, and the authority for a session's owner), console audit (who asked
-# for what), file-facts metadata, human_files and projects; artifact snapshots under
-# files/<session>/artifacts/ (outputs, declared, pinned); an optional audit/usage.jsonl for
-# the spend quota; and ephemeral/ workspace copies for retention. Session Pods keep their
+# for what), file-facts metadata, human_files, projects and the tool-sedimentation rows
+# (tools, tool_builds, capability_grants, control_events); artifact snapshots under
+# files/<session>/artifacts/ (outputs, declared, pinned); proposed/active tool artifacts under
+# tools/candidates/ and tools/active/ (read-only for the operator toolhost); mcp/ catalogs;
+# an optional audit/usage.jsonl for the spend quota; and ephemeral/ workspace copies for
+# retention. Session Pods keep their
 # records and ledgers on their own volumes unless LIMES_LAUNCHER_STATE_PVC /
 # LIMES_LAUNCHER_AUDIT_PVC name shared RWX claims; the Kustomize overlays and the Kiri
 # single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md). Human
 # files, inbox messages and project.md live on the human-channels host directory; repo seeds
 # (workspaces/<id>, incl. .git) live on the session-records claim; none of those are on this
 # PVC. Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
-# imported once and renamed .imported. A v1/v2 database migrates to v3 on first open; an
-# older console refuses v2/v3, so back up before upgrading/downgrading. SQLite WAL needs a
+# imported once and renamed .imported. A v1/v2/v3 database migrates to v4 on first open; an
+# older console refuses a newer schema, so back up before upgrading/downgrading. SQLite WAL needs a
 # local POSIX filesystem: keep console.db on this PVC, not on the shared RWX claim; back it up
 # with .backup/VACUUM INTO (or a consistent DB+WAL/SHM copy) together with the files/
 # snapshots and the human-channels host directory.
@@ -396,6 +451,24 @@ spec:
             #       name: limes-git-token
             #       key: token
             # - { name: LIMES_GIT_USERNAME, value: "x-access-token" }
+            # Tool sedimentation (Phase 1, ADR 0033; all optional, see the header section):
+            # LIMES_TOOLHOST_URL is the operator toolhost base; unset means active DB tools
+            # are recorded but not listed/served. LIMES_TOOL_AUTO_GLOBAL=1 lets
+            # empty-permission proposals auto-activate shared (default: session scope).
+            # LIMES_TOOL_PROPOSALS=0 disables /mcp proposals and limes_control.
+            # - { name: LIMES_TOOLHOST_URL, value: "http://limes-toolhost:19876" }
+            # - { name: LIMES_TOOL_AUTO_GLOBAL, value: "1" }
+            # - { name: LIMES_TOOL_PROPOSALS, value: "0" }
+            # The control server (limes_control/tool.propose) needs the console's internal
+            # URL and the service token the gateways use for MCP/provider leases. The token
+            # is a Secret created out of band (never inline here); the same pair is required
+            # for the gateway lease path.
+            # - { name: LIMES_LAUNCHER_MCP_INTERNAL_URL, value: "http://limes-console:18991" }
+            # - name: LIMES_MCP_INTERNAL_TOKEN
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: limes-mcp-internal
+            #       key: token
             # - { name: LIMES_LAUNCHER_CPU_REQUEST, value: "250m" }
             # - { name: LIMES_LAUNCHER_CPU_LIMIT, value: "2" }
             # - { name: LIMES_LAUNCHER_MEMORY_REQUEST, value: "256Mi" }

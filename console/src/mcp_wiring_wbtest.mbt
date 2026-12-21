@@ -178,10 +178,10 @@ async test "start env: MCP files are mounted at container paths and reach the le
   // No long-lived provider key is handed to the gateway when it leases from the console.
   @debug.assert_eq(gateway_value(gateway, "LIMES_API_KEY"), None)
 
-  let agent = @launcher.agent_environment(spec)
+  let agent = @launcher.agent_environment(spec, "session-b")
   @debug.assert_eq(
     agent_value(agent, "LIMES_MCP_CATALOG"),
-    Some("/state/mcp/catalog.json"),
+    Some("/state/mcp/catalogs/session-b.json"),
   )
   @debug.assert_eq(
     agent_value(agent, "LIMES_MCP_SESSION_TOKEN"),
@@ -199,7 +199,7 @@ async test "start env: MCP files are mounted at container paths and reach the le
 
   // The default grants are tools-only: both shell and forge are denied unless granted.
   let restricted = @launcher.SessionSpec::new("read only")
-  let restricted_agent = @launcher.agent_environment(restricted)
+  let restricted_agent = @launcher.agent_environment(restricted, "session-c")
   @debug.assert_eq(
     agent_value(restricted_agent, "LIMES_ALLOW_SHELL"),
     Some("0"),

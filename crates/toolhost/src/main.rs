@@ -26,9 +26,18 @@ usage:
   limes-toolhost run <tool.manifest.json> [--timeout-ms N]
   limes-toolhost mcp <manifest...>
   limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT
+  limes-toolhost serve --tools-dir <DIR> [--listen 127.0.0.1:PORT]
   limes-toolhost register <manifest...> --url URL [--registry FILE] [--server NAME]
       [--session ID]... [--visibility shared|session] [--print]
 
+  serve        serve verified artifacts over HTTP MCP. Give either manifests or
+               --tools-dir, never both. Manifest mode serves every artifact at
+               /mcp and / (existing behavior). Directory mode reads
+               <DIR>/<tool>/tool.manifest.json on every request (hot reload),
+               serves each valid tool at /mcp/<tool>, and serves all currently
+               valid tools at /mcp (debug/compat). Unknown /mcp/<tool> is 404;
+               invalid or duplicate entries are skipped with a stderr warning.
+               --listen defaults to 127.0.0.1:0.
   register     verify each artifact, then merge its console MCP registry entry
                and session allowlists atomically (see `register --help`)
 
@@ -137,14 +146,26 @@ struct ToolOutcome {
 }
 
 /// Run one artifact with JSON on stdin. The child receives no inherited environment,
-/// is put in its own process group, and is killed on timeout.
+/// is put in its own process group, and is killed on timeout. When `expected_name` is
+/// given, the artifact is re-verified and must still declare that tool name (a file
+/// swapped between discovery and execution cannot execute as another tool).
 fn run_tool(
     manifest_path: &Path,
     input: &str,
     timeout: Duration,
     moonrun: &Path,
+    expected_name: Option<&str>,
 ) -> Result<ToolOutcome> {
     let verified = verify_artifact(manifest_path)?;
+    if let Some(expected) = expected_name {
+        if verified.manifest.name != expected {
+            bail!(
+                "tool artifact {} now declares {:?}, expected {expected:?}",
+                manifest_path.display(),
+                verified.manifest.name
+            );
+        }
+    }
     let manifest = verified.manifest;
     let canonical_entry = verified.entry_path;
     let policy = moonrun_policy(&manifest.permissions)?;
@@ -285,7 +306,7 @@ fn run_command(args: &[String]) -> Result<()> {
     let timeout = timeout_from(rest)?;
     let mut input = String::new();
     io::stdin().read_to_string(&mut input)?;
-    let outcome = run_tool(Path::new(manifest), &input, timeout, &moonrun())?;
+    let outcome = run_tool(Path::new(manifest), &input, timeout, &moonrun(), None)?;
     if outcome.timed_out {
         bail!("tool timed out after {:?}", timeout);
     }
@@ -318,7 +339,91 @@ fn load_artifacts(paths: &[String]) -> Result<Vec<Artifact>> {
     Ok(artifacts)
 }
 
-fn handle_mcp_request(artifacts: &[Artifact], store: &IdempotencyStore, request: &Value) -> Value {
+/// Scan a materialized tools directory (`<DIR>/<tool>/tool.manifest.json` plus its entry
+/// `.wasm`) and return every valid, uniquely named artifact. The tool's identity is the
+/// manifest's `name`, not its directory name. Invalid entries (unreadable/malformed
+/// manifest, missing entry, digest mismatch, escaping entry) and duplicate names are
+/// returned as warnings for the caller to print on stderr; this function never fails and
+/// never panics, so a bad entry cannot bring the server down.
+///
+/// Entries are visited in sorted directory-name order and the first valid artifact for a
+/// name wins, so duplicate resolution and the resulting tool order are deterministic.
+fn scan_tools_dir(dir: &Path) -> (Vec<Artifact>, Vec<String>) {
+    let mut artifacts = Vec::new();
+    let mut warnings = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            warnings.push(format!(
+                "cannot read tools directory {}: {error}",
+                dir.display()
+            ));
+            return (artifacts, warnings);
+        }
+    };
+    let mut tool_dirs = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if path.is_dir() {
+                    tool_dirs.push(path);
+                }
+            }
+            Err(error) => warnings.push(format!(
+                "cannot read an entry in tools directory {}: {error}",
+                dir.display()
+            )),
+        }
+    }
+    tool_dirs.sort();
+    let mut first_path_for_name: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for tool_dir in tool_dirs {
+        let manifest_path = tool_dir.join("tool.manifest.json");
+        let verified = match verify_artifact(&manifest_path) {
+            Ok(verified) => verified,
+            Err(error) => {
+                warnings.push(format!(
+                    "skipping invalid tool entry {}: {error:#}",
+                    manifest_path.display()
+                ));
+                continue;
+            }
+        };
+        let name = verified.manifest.name.clone();
+        if let Some(first) = first_path_for_name.get(&name) {
+            warnings.push(format!(
+                "skipping duplicate tool {name:?} at {} (already loaded from {})",
+                manifest_path.display(),
+                first.display()
+            ));
+            continue;
+        }
+        first_path_for_name.insert(name, manifest_path.clone());
+        artifacts.push(Artifact {
+            path: manifest_path,
+            manifest: verified.manifest,
+        });
+    }
+    artifacts.sort_by(|left, right| left.manifest.name.cmp(&right.manifest.name));
+    (artifacts, warnings)
+}
+
+/// Scan and print every skip warning to stderr, returning the valid artifacts.
+fn scan_and_report(dir: &Path) -> Vec<Artifact> {
+    let (artifacts, warnings) = scan_tools_dir(dir);
+    for warning in warnings {
+        eprintln!("limes-toolhost: {warning}");
+    }
+    artifacts
+}
+
+fn handle_mcp_request(
+    artifacts: &[Artifact],
+    scoped: Option<&str>,
+    store: &IdempotencyStore,
+    request: &Value,
+) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request
         .get("method")
@@ -331,11 +436,15 @@ fn handle_mcp_request(artifacts: &[Artifact], store: &IdempotencyStore, request:
             "capabilities": {"tools": {}}
         })),
         "tools/list" => Ok(json!({
-            "tools": artifacts.iter().map(|artifact| json!({
-                "name": artifact.manifest.name,
-                "description": artifact.manifest.description,
-                "inputSchema": artifact.manifest.input_schema
-            })).collect::<Vec<_>>()
+            "tools": artifacts
+                .iter()
+                .filter(|artifact| scoped.map_or(true, |name| artifact.manifest.name == name))
+                .map(|artifact| json!({
+                    "name": artifact.manifest.name,
+                    "description": artifact.manifest.description,
+                    "inputSchema": artifact.manifest.input_schema
+                }))
+                .collect::<Vec<_>>()
         })),
         "tools/call" => {
             let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -343,6 +452,23 @@ fn handle_mcp_request(artifacts: &[Artifact], store: &IdempotencyStore, request:
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            // A per-tool endpoint (`/mcp/<name>`) serves only its own tool. Check this
+            // before the idempotency store so a wrong-name call can never replay or
+            // record another tool's result.
+            if let Some(expected) = scoped {
+                if name != expected {
+                    return json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {
+                            "code": -32602,
+                            "message": format!(
+                                "this endpoint serves only tool {expected:?}; tools/call params.name was {name:?}"
+                            )
+                        }
+                    });
+                }
+            }
             let idempotency_key = params
                 .get("idempotency_key")
                 .and_then(Value::as_str)
@@ -384,7 +510,13 @@ fn handle_mcp_request(artifacts: &[Artifact], store: &IdempotencyStore, request:
                         .cloned()
                         .unwrap_or_else(|| json!({}));
                     let input = json!({"arguments": arguments}).to_string();
-                    match run_tool(&artifact.path, &input, Duration::from_secs(30), &moonrun()) {
+                    match run_tool(
+                        &artifact.path,
+                        &input,
+                        Duration::from_secs(30),
+                        &moonrun(),
+                        Some(name),
+                    ) {
                         Ok(outcome) if outcome.exit_code == 0 && !outcome.timed_out => Ok(json!({
                             "content": [{"type": "text", "text": outcome.stdout.trim_end()}],
                             "isError": false
@@ -444,18 +576,48 @@ fn mcp_command(args: &[String]) -> Result<()> {
             continue;
         }
         let request: Value = serde_json::from_str(&line).context("MCP request is not JSON")?;
-        let reply = handle_mcp_request(&artifacts, &store, &request);
+        let reply = handle_mcp_request(&artifacts, None, &store, &request);
         writeln!(stdout, "{}", serde_json::to_string(&reply)?)?;
         stdout.flush()?;
     }
     Ok(())
 }
 
-fn serve_command(args: &[String]) -> Result<()> {
-    if args.is_empty() {
-        bail!("serve needs at least one <tool.manifest.json>");
+enum ServeState {
+    /// Legacy manifest mode: verified once at startup; `/mcp` and `/` serve all.
+    Manifests(Vec<Artifact>),
+    /// Directory mode: `<DIR>/<tool>/tool.manifest.json` is scanned on every MCP request.
+    Directory(PathBuf),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route<'a> {
+    /// `POST /mcp` or `POST /`: every currently valid tool.
+    All,
+    /// `POST /mcp/<name>` (directory mode only): exactly that tool.
+    One(&'a str),
+}
+
+fn route_for<'a>(state: &ServeState, method: &str, path: &'a str) -> Option<Route<'a>> {
+    if method != "POST" {
+        return None;
     }
+    if path == "/mcp" || path == "/" {
+        return Some(Route::All);
+    }
+    if matches!(state, ServeState::Directory(_)) {
+        if let Some(name) = path.strip_prefix("/mcp/") {
+            if !name.is_empty() && !name.contains('/') {
+                return Some(Route::One(name));
+            }
+        }
+    }
+    None
+}
+
+fn serve_command(args: &[String]) -> Result<()> {
     let mut manifests = Vec::new();
+    let mut tools_dir: Option<String> = None;
     let mut listen = "127.0.0.1:0".to_string();
     let mut i = 0;
     while i < args.len() {
@@ -467,6 +629,20 @@ fn serve_command(args: &[String]) -> Result<()> {
                     .clone();
                 i += 2;
             }
+            "--tools-dir" => {
+                if tools_dir.is_some() {
+                    bail!("--tools-dir may only be given once");
+                }
+                let dir = args
+                    .get(i + 1)
+                    .context("--tools-dir needs a directory")?
+                    .clone();
+                if dir.is_empty() {
+                    bail!("--tools-dir needs a directory");
+                }
+                tools_dir = Some(dir);
+                i += 2;
+            }
             other if other.starts_with("--") => bail!("unexpected argument {other:?}"),
             manifest => {
                 manifests.push(manifest.to_string());
@@ -474,15 +650,34 @@ fn serve_command(args: &[String]) -> Result<()> {
             }
         }
     }
-    let artifacts = load_artifacts(&manifests)?;
+    let state = match (tools_dir, manifests.is_empty()) {
+        (Some(_), false) => {
+            bail!("serve accepts either <tool.manifest.json>... or --tools-dir <DIR>, not both")
+        }
+        (None, true) => {
+            bail!("serve needs either <tool.manifest.json>... or --tools-dir <DIR>")
+        }
+        (Some(dir), true) => ServeState::Directory(PathBuf::from(dir)),
+        (None, false) => ServeState::Manifests(load_artifacts(&manifests)?),
+    };
     let listener = TcpListener::bind(&listen)
         .with_context(|| format!("binding toolhost HTTP listener {listen}"))?;
     let local = listener.local_addr()?;
-    eprintln!(
-        "limes-toolhost listening on http://{local}/mcp ({} tool(s))",
-        artifacts.len()
-    );
-    let artifacts = std::sync::Arc::new(artifacts);
+    match &state {
+        ServeState::Manifests(artifacts) => eprintln!(
+            "limes-toolhost listening on http://{local}/mcp ({} tool(s))",
+            artifacts.len()
+        ),
+        ServeState::Directory(dir) => {
+            let artifacts = scan_and_report(dir);
+            eprintln!(
+                "limes-toolhost listening on http://{local}/mcp/<tool> (tools dir {}, {} tool(s); /mcp serves all)",
+                dir.display(),
+                artifacts.len()
+            );
+        }
+    }
+    let state = std::sync::Arc::new(state);
     let store = std::sync::Arc::new(IdempotencyStore::from_env());
     for stream in listener.incoming() {
         let stream = match stream {
@@ -492,10 +687,10 @@ fn serve_command(args: &[String]) -> Result<()> {
                 continue;
             }
         };
-        let artifacts = artifacts.clone();
+        let state = state.clone();
         let store = store.clone();
         thread::spawn(move || {
-            if let Err(error) = serve_one(stream, &artifacts, &store) {
+            if let Err(error) = serve_one(stream, &state, &store) {
                 eprintln!("limes-toolhost: request failed: {error:#}");
             }
         });
@@ -532,11 +727,21 @@ fn read_chunked(reader: &mut BufReader<TcpStream>) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-fn serve_one(
-    mut stream: TcpStream,
-    artifacts: &[Artifact],
-    store: &IdempotencyStore,
-) -> Result<()> {
+fn read_body(
+    reader: &mut BufReader<TcpStream>,
+    content_length: usize,
+    chunked: bool,
+) -> Result<Vec<u8>> {
+    if chunked {
+        read_chunked(reader)
+    } else {
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+        Ok(body)
+    }
+}
+
+fn serve_one(mut stream: TcpStream, state: &ServeState, store: &IdempotencyStore) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -573,32 +778,51 @@ fn serve_one(
             chunked = value.eq_ignore_ascii_case("chunked");
         }
     }
-    let (status, body) = if method == "POST" && (path == "/mcp" || path == "/") {
-        let body = if chunked {
-            read_chunked(&mut reader)?
-        } else {
-            let mut body = vec![0u8; content_length];
-            reader.read_exact(&mut body)?;
-            body
-        };
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(request) => (
-                "200 OK",
-                serde_json::to_vec(&handle_mcp_request(artifacts, store, &request))?,
-            ),
-            Err(error) => (
-                "400 Bad Request",
-                serde_json::to_vec(&json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": {"code": -32700, "message": format!("parse error: {error}")}
-                }))?,
-            ),
+    let route = route_for(state, method, path);
+    let (status, body) = match route {
+        Some(route) => {
+            let body = read_body(&mut reader, content_length, chunked)?;
+            // Directory mode rescans here, so additions, removals and replacements
+            // are picked up on the next request without a restart.
+            let artifacts = match state {
+                ServeState::Manifests(artifacts) => artifacts.clone(),
+                ServeState::Directory(dir) => scan_and_report(dir),
+            };
+            let target: Option<Option<&str>> = match route {
+                Route::All => Some(None),
+                // Unknown `/mcp/<name>`: 404, same body as any other unknown path.
+                Route::One(name) => artifacts
+                    .iter()
+                    .any(|artifact| artifact.manifest.name == name)
+                    .then_some(Some(name)),
+            };
+            match target {
+                None => ("404 Not Found", b"{\"error\":\"not found\"}".to_vec()),
+                Some(scoped) => match serde_json::from_slice::<Value>(&body) {
+                    Ok(request) => (
+                        "200 OK",
+                        serde_json::to_vec(&handle_mcp_request(
+                            &artifacts, scoped, store, &request,
+                        ))?,
+                    ),
+                    Err(error) => (
+                        "400 Bad Request",
+                        serde_json::to_vec(&json!({
+                            "jsonrpc": "2.0",
+                            "id": Value::Null,
+                            "error": {"code": -32700, "message": format!("parse error: {error}")}
+                        }))?,
+                    ),
+                },
+            }
         }
-    } else if method == "GET" && path == "/health" {
-        ("200 OK", b"{\"ok\":true}".to_vec())
-    } else {
-        ("404 Not Found", b"{\"error\":\"not found\"}".to_vec())
+        None if method == "GET" && path == "/health" => ("200 OK", b"{\"ok\":true}".to_vec()),
+        None => {
+            // Drain any request body before closing (including a GET carrying one), so a
+            // client that sent one gets the unchanged 404 response instead of a TCP reset.
+            let _ = read_body(&mut reader, content_length, chunked);
+            ("404 Not Found", b"{\"error\":\"not found\"}".to_vec())
+        }
     };
     write!(
         stream,

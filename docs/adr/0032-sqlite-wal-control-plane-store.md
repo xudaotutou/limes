@@ -615,3 +615,62 @@ static binary (7,454,320 bytes; `not a dynamic executable`) with the expected ex
 unchanged. The migration landed and is green locally (`console-test`, golden, smoke, security
 gate, static musl); **v0.18.0 tags are cut only after CI `test` + `packaging` and the release
 job pass on the release commit.**
+
+## Update (2026-12-22): schema v4 — model-proposed tools, capability grants and control events
+
+[ADR 0033](0033-model-proposed-tool-sedimentation.md) adds Phase 1 model-proposed tool
+sedimentation and moves `console.db` to **schema v4** (`PRAGMA user_version = 4`). The
+existing tables are unchanged; four new tables hold the tool-plane control record, and the
+v3→v4 migration runs inside one `BEGIN IMMEDIATE` transaction on first open with existing
+rows preserved. A fresh DB ends at v4; a v3 DB migrates to v4; an older console refuses a v4
+DB (no downgrade), so keep the pre-upgrade backup.
+
+- `tools` — one row per proposal: `id` (`tl_<24 lowercase hex>`), `name`, `version`,
+  `description`, `manifest_json` (exact manifest bytes), `manifest_sha256`, `wasm_sha256`,
+  `entry` (plain `.wasm` filename), `requested_permissions` (canonical JSON), `status`
+  (`pending`/`active`/`rejected`/`revoked`), `scope` (`session`/`shared`), `session_id`
+  (non-null iff `scope='session'`), `created_by`, `created_at`, `activated_at`, `revoked_at`.
+  One live (pending or active) name per `name`; one row per `(name, version)`; status and
+  scope/session constraints are database checks.
+- `tool_builds` — one row per stored proposal's build: `id` (`tb_<24 lowercase hex>`),
+  `tool_id`, `session_id`, `source_sha256`, `wasm_sha256`, `artifact_dir` (relative under
+  `<home>/tools/`), `validation_json`, `validation_status` (`valid`/`invalid` in the schema;
+  invalid proposals are not stored, so stored rows are `valid`), `created_at`.
+- `capability_grants` — the grant record: `id` (`tg_<24 lowercase hex>`), `tool_id`,
+  `capabilities_json` (the requested set granted in full), `granted_by` (`auto` or operator
+  label), `grant_kind` (`auto`/`operator`), `scope`, `granted_at`, `revoked_at`; one live
+  (unrevoked) grant per tool.
+- `control_events` — append-only (triggers refuse `UPDATE`/`DELETE`): `seq`
+  (autoincrement), `ts`, `actor`, `action`, `tool_id`, `session_id`, `detail_json`. Phase 1
+  actions are `tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`,
+  `tool_rejected` and `tool_revoked`. **`control_events` is separate from the eleven
+  `console_audit` actions** (launch/stop/message/attach/artifact pin/download/human file/Git
+  push/project create/update/delete), which are unchanged.
+
+**Ownership is unchanged: the console is the single writer of `console.db`.** `console/db`
+owns schema v4, migrations, constraints, append-only triggers and the tool/build/grant/event
+APIs; `console/launcher/tools.mbt` owns the host-owned artifact store under `<home>/tools/`
+(candidates and the materialized active set); `console/server`'s new `/mcp` control path and
+`/api/tool-proposals` operators write through `console/db` and `console/launcher/tools`,
+never directly. The toolhost reads only the materialized `<home>/tools/active` directory via
+`--tools-dir` and **never reads or writes `console.db`**; sessions/agents never write the DB
+either. No new database, table for files/artifacts bytes, or DB service is added. Session
+catalog files stay derived files under `<home>/mcp/catalogs/<session>.json` (and the global
+`<home>/mcp/catalog.json`), not DB rows.
+
+**Quotas/constraints and retention.** At most 200 live (pending+active) tools and 64 pending;
+the unique indexes and scope/session checks are enforced in SQLite. Artifacts (manifest bytes
+in `tools.manifest_json`, candidate files under `<home>/tools/candidates/`, active files under
+`<home>/tools/active/`) are host-owned; reject/revoke are recorded facts, not silent deletion.
+Back up `console.db` together with `<home>/tools/` (candidates + active) and the rest of the
+state root; per-session catalogs are regenerated from the merged control and do not need a
+separate backup. There is no automated tool/control-event pruning in Phase 1; the retention
+procedure is manual.
+
+**Phase 1 only.** Schema v4 carries tools, builds, grants and control events only — no
+auto-deopt/executor routing/workspace tools, no capability-grammar v2 or partial narrowing, no
+`value_ref`/secret broker, no UI, no multi-node; Phase 2 (`session.db`, `usage.db`) and Phase 3
+(Postgres) remain trigger-based. The SQLite client, WAL/pragmas/0600/single-writer
+rules/backup procedure and the rest of ADR 0032 are unchanged. The v3→v4 migration, the new
+tables/constraints/triggers/APIs and the control-event actions are covered by `console/db`
+tests.

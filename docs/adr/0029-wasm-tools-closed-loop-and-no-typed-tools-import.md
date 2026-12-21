@@ -193,3 +193,33 @@ shell session (`allow_shell: true`), the launcher's capability grant now records
 `fsWrite = allow_shell` ([ADR 0017](0017-tool-artifacts-and-toolhost.md) update), and a
 tool-first session still reaches only the constrained `limes-mcp` bridge. The `/mcp` surface,
 registry hot reload and operator-managed toolhost lifecycle are unchanged.
+
+## Update (2026-12-22): model-proposed tools (ADR 0033, Phase 1)
+
+[ADR 0033](0033-model-proposed-tool-sedimentation.md) adds Phase 1 model-proposed tool
+sedimentation and supersedes the operator-publish step as the only way a tool enters the
+plane. A model in a builder session can explicitly call `tool.propose` — an MCP tool on the
+console-synthesized `limes_control` server, reached through the existing
+`limes-mcp → gateway → console` path, not a WIT import or a `reusable` flag on ordinary tool
+calls — with a `manifest_path` under its session work copy. The console validates the
+manifest/Wasm and copies them to host-owned `<home>/tools/`; empty-permission pure-compute
+tools auto-activate (session scope by default; operator policy `LIMES_TOOL_AUTO_GLOBAL=1`
+allows shared), while any tool requesting `fs`/`net`/`env`/`process` stays pending until the
+operator grants the requested capabilities through `POST /api/tool-proposals/{id}/grant`. The
+operator can also reject a pending proposal or revoke an active tool. The operator's action
+is a capability/safety grant, not a judgment on whether the abstraction is worth keeping.
+
+What remains as before: no typed `tools` import; the five imports are final; `limes-mcp` is
+the call path; only `limes:code-moonbit` builds tools; the toolhost is operator-managed and
+holds no key, compiler or DB. What changes in Phase 1: the operator pre-provisions the
+toolhost **once** with `limes-toolhost serve --tools-dir <home>/tools/active`, and it serves
+each active tool at `/mcp/<name>` and hot-reloads that directory; the console owns `console.db`
+schema v4 (tools, builds, grants, control events; [ADR 0032
+update](0032-sqlite-wal-control-plane-store.md)) and is its only writer — the toolhost never
+reads or writes it. `limes-toolhost register` and the operator registry file remain for
+external MCP servers and manual operator toolhost artifacts; the reserved names
+`limes_control` and `limes_tool_*` are rejected there. Phase 1 has no auto-capture or
+capability-gap counter, no implicit `reusable` flag, no auto-deopt or executor routing, no
+workspace tools, no per-capability narrowing, no UI and no per-session toolhost sidecar. The
+operator API, env, catalogs, limits and the Freehand check are in
+[ADR 0033](0033-model-proposed-tool-sedimentation.md) and [mcp.md](../mcp.md).

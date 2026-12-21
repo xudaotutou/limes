@@ -304,11 +304,12 @@ path under Kiri and is **not** suitable. Give `--state-dir` (or `LIMES_HOME`) a 
 inside the WSL distro's ext4 rootfs (for example `/home/you/.limes`, passed as a WSL path or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. If WAL is refused,
 the console fails at startup with a clear error naming the path; there is no fallback journal
-mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v3** (P1a adds
+mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v4** (P1a adds
 `human_files` and `artifacts.from = 'declared'`; P1b adds Git columns on `sources`,
-`file_sessions.mode='repo'` and `projects`; a v1/v2 DB migrates on open, rows preserved; an
-older console refuses a newer DB, so take a backup before upgrading if you may need the old
-binary). The agent's `/state` bind is read-only, so it can read but not write the DB, the
+`file_sessions.mode='repo'` and `projects`; tool sedimentation adds `tools`, `tool_builds`,
+`capability_grants` and append-only `control_events`; a v1/v2/v3 DB migrates on open, rows
+preserved; an older console refuses a newer DB, so take a backup before upgrading if you may
+need the old binary). The agent's `/state` bind is read-only, so it can read but not write the DB, the
 `files/<session>/` snapshot blobs or the human channel; human files live under
 `<home>/human/<session>/files/` (dirs `0755`/files `0644` so the agent can read them even as a
 different uid under the root bootstrap; not secret) and are read-only at `/human/files/…` in
@@ -319,8 +320,10 @@ beside `provider.key`: the Kiri entry and `limes-console start` mount the config
 at `/config` and pick up `/config/git.token`, while neither forwards `LIMES_GIT_TOKEN`,
 `LIMES_GIT_TOKEN_FILE` or `LIMES_GIT_USERNAME` from the host env (use a hand-run console or
 Kubernetes for those, or for a non-default username). The token is console-side only and never
-in the DB, sources, logs or the agent. Projects and Git source rows are in
-`console.db` (schema v3). The DB is
+in the DB, sources, logs or the agent. Projects, Git source rows and tool records are in
+`console.db` (schema v4). The tool env (`LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`,
+`LIMES_TOOL_PROPOSALS`) is forwarded by `limes-console start`/the env-driven `serve`; the
+Windows/Kiri launcher's forwarding gap for newer env is noted in its README. The DB is
 one replica only — do not run two consoles against the same state root. Legacy
 `launches.jsonl`/`console-audit.jsonl`/`files/<s>/sources.json`/`artifacts.json` are imported
 once on first open and renamed `.imported`; back up `console.db` with SQLite `.backup`/`VACUUM

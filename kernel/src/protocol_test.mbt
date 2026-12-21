@@ -884,6 +884,6 @@ test "step: every reply compiles to one JSON object with an action" {
 test "version_line is the component contract" {
   assert_eq(
     @protocol.version_line(),
-    "limes-kernel 0.18.0 (component model, wasi-preview2)",
+    "limes-kernel 0.19.0 (component model, wasi-preview2)",
   )
 }

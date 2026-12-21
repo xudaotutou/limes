@@ -1,0 +1,115 @@
+# Optional Phase 1 tool-sedimentation serving pod (ADR 0033) — an APPLYABLE EXAMPLE, not part
+# of the Kustomize base/overlays. The console materializes model-proposed, active tools under
+# <home>/tools/active/<name>/ on its own limes-console-state PVC; this operator-run toolhost
+# reads that directory READ-ONLY at /tools/active and serves each tool at /mcp/<name>.
+#
+# Why it is an example and not installed by default:
+#   * `limes-toolhost:dev` is built locally (`just image-toolhost`) and is NOT published to
+#     GHCR by release.yml, unlike the runtime and console images. Build it and load it into
+#     the node's container runtime (e.g. `k3s ctr images import`, `k3d image import`, or
+#     `docker save | k3s ctr images import -`) before applying this file.
+#   * The toolhost is operator-provisioned and the console NEVER starts it. Phase 1 is
+#     single-node: both Pods must mount the console's RWO limes-console-state PVC on the
+#     same node (multi-node needs Phase 2+ storage/the Phase 3 Postgres store).
+#   * It carries no database, no provider/MCP key and no compiler; it only verifies
+#     manifests/digests and runs the Wasm artifacts with moonrun. It never reads console.db,
+#     so revoking a tool in the console removes its active directory and the toolhost picks
+#     that up on the next scan (hot reload); the console's DB rows are the authority.
+#
+# Apply after the console install (the PVC and namespace must exist):
+#   kubectl --context <context> -n limes apply -f deploy/toolhost-k8s.example.yaml
+# and enable the console side in the install (see deploy/console.yaml / k8s/README.md):
+#   LIMES_TOOLHOST_URL=http://limes-toolhost:19876
+#   LIMES_TOOL_AUTO_GLOBAL=1            # optional: empty-permission tools auto-activate shared
+#   LIMES_TOOL_PROPOSALS=0              # optional: disable proposals / limes_control
+# The console writes `<home>/tools/active/<name>/tool.manifest.json` + `<entry>` as 0755
+# dirs / 0644 files (readable by uid 1000), and the toolhost serves `/mcp/<name>`. No Secret
+# is defined here: the toolhost needs none, and artifacts/manifests carry no secrets.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: limes-toolhost
+  namespace: limes
+  labels:
+    app: limes-toolhost
+spec:
+  # One replica: it reads a directory, keeps no state. It does not need the console's DB.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: limes-toolhost
+  template:
+    metadata:
+      labels:
+        app: limes-toolhost
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: toolhost
+          # Operator-built image, not released: build with `just image-toolhost` and load it
+          # into the node. Override the tag if you publish it to your own registry.
+          image: limes-toolhost:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/limes-toolhost
+            - serve
+            - --tools-dir
+            - /tools/active
+            - --listen
+            - 0.0.0.0:19876
+          ports:
+            - name: mcp
+              containerPort: 19876
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "512Mi" }
+          readinessProbe:
+            httpGet: { path: /health, port: 19876 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 19876 }
+            periodSeconds: 20
+          volumeMounts:
+            # Read-only: the toolhost must never write the active set. It sees the console's
+            # materialized `<home>/tools/active` directory at the same path it serves from.
+            - { name: active-tools, mountPath: /tools/active, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: active-tools
+          persistentVolumeClaim:
+            # The console's own state PVC (`deploy/console.yaml`), read-only here. RWO is
+            # fine because Phase 1 is single-node; do not share this PVC across nodes.
+            claimName: limes-console-state
+            readOnly: true
+        - name: tmp
+          emptyDir: {}
+---
+# Service DNS: http://limes-toolhost:19876/mcp/<name> from the console Pod. The console only
+# *records/leases* this URL; it never starts or proxies the toolhost. Keep the Service
+# cluster-internal: it executes Wasm artifacts, so do not publish it outside the namespace.
+apiVersion: v1
+kind: Service
+metadata:
+  name: limes-toolhost
+  namespace: limes
+  labels:
+    app: limes-toolhost
+spec:
+  selector:
+    app: limes-toolhost
+  ports:
+    - name: mcp
+      port: 19876
+      targetPort: 19876

@@ -445,7 +445,7 @@ Projects to the console. Full notes, upgrade steps and verification are in the
   and agent images are unchanged. See [sources, workspace, artifacts](#session-file-io-sources-workspace-artifacts-2026-12-21),
   [P1a](#human-files-declared-artifacts-and-schema-v2-p1a-2026-12-21) and
   [P1b](#git-sources-projects-patch-export-and-push-p1b-2026-12-21).
-- **SQLite control plane Phase 1 (`console.db`, schema v3).** Launches, `request_id`
+- **SQLite control plane Phase 1 (`console.db`, schema v3 at v0.18.0; schema v4 adds the tool tables — see [What is next](#what-is-next)).** Launches, `request_id`
   idempotency, the audit trail (eleven actions), file facts, `human_files`, `artifacts`,
   `projects` and Git source rows live in one WAL database on the console's own state root; the
   legacy JSONL/JSON files import once and are renamed `.imported`. The client is
@@ -461,33 +461,81 @@ Projects to the console. Full notes, upgrade steps and verification are in the
   container smoke proves the files, human-file, declared-artifact and repo/patch/push/Project
   paths. Counts and evidence are in the [release notes](releases/v0.18.0.md#verification).
 
+## v0.19.0 — model-proposed tool sedimentation (Phase 1)
+
+The 2026-12-22 release adds the **model-proposed tool path**: a model can explicitly propose a
+tool artifact it built and tested, the console validates it, and the operator grants or denies
+capabilities. Full notes, upgrade steps and verification are in the
+[release notes](releases/v0.19.0.md); operator detail is in
+[mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1),
+[local-first](local-first.md#tools-wasm-tool-artifacts) and
+[operations](operations.md#the-wasm-tool-loop-build-serve-register-call); the decision is
+[ADR 0033](adr/0033-model-proposed-tool-sedimentation.md).
+
+- **Model proposes; environment validates.** `tool.propose` is an MCP tool on the
+  console-synthesized `limes_control` server, reached via `limes-mcp → gateway → console`
+  (`POST /mcp`, internal bearer + `x-limes-session-id`; JSON-RPC). It is not a sixth import,
+  not an automatic capture and not a `reusable` flag. The console validates the manifest,
+  digest, sizes (256 KiB manifest / 32 MiB Wasm), path/symlinks and the full permission
+  grammar, and stores host-owned candidates under `<home>/tools/candidates/`; quotas are 200
+  live and 64 pending.
+- **Capability grants are the operator's action.** Empty-permission pure-compute tools
+  auto-activate (`session` scope by default; `LIMES_TOOL_AUTO_GLOBAL=1` allows `shared`);
+  anything requesting a capability or using an unknown permission key stays pending until the
+  operator grants the requested set in full via `GET,HEAD /api/tool-proposals` and
+  `POST /api/tool-proposals/{id}/grant|reject|revoke` (all 200 `{"tool":view}`). The model
+  cannot self-grant, widen scope, choose a session, edit rows or the registry. The operator's
+  action is a capability/safety decision, not a judgment on whether the abstraction is worth
+  keeping.
+- **Serving once, without a DB in the toolhost.** The operator pre-provisions
+  `limes-toolhost serve --tools-dir <home>/tools/active` once; it serves each active tool at
+  `/mcp/<name>` (unknown 404; wrong `params.name` JSON-RPC `-32602`; `POST /mcp` serves all
+  valid tools for debug/compat) and hot-reloads, with no DB, compiler or key. The console
+  materializes atomic active directories and removes them on revoke; `LIMES_TOOLHOST_URL`
+  makes active tools catalog servers `limes_tool_<name>` (`served:false` and not callable
+  without it). The manual `limes-toolhost register`/manifest path and external MCP servers are
+  unchanged.
+- **Catalog and DB v4.** Per-session catalogs are `<home>/mcp/catalogs/<session>.json` (global
+  `mcp/catalog.json` stays the default), rewritten at startup, session create, every control
+  change, and lease/policy; the agent's `LIMES_MCP_CATALOG` points at its own file.
+  `console.db` gains **schema v4**: `tools`, `tool_builds`, `capability_grants` and append-only
+  `control_events` (six actions, separate from the eleven `console_audit` actions); v3→v4
+  migrates on open preserving rows, and an older console refuses v4. The console is the only
+  DB writer; the gateway adds `x-limes-session-id` only for the `limes_control` lease, and
+  `GET /api/tools` remains the operator-registry artifact view.
+- **Deployment and verification.** Local: toolhost on `limes-console-net` with the active dir
+  mounted read-only and `--tools-dir`; K8s: optional
+  [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml) mounting the console
+  state PVC read-only (single-node Phase 1); `start` forwards `LIMES_TOOLHOST_URL`,
+  `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` (the Windows `up` gap is documented).
+  The measured totals, the console/UI breakdown and the tool-loop/deploy evidence are in the
+  [release notes](releases/v0.19.0.md#verification); README and
+  [verification](verification.md) publish the aggregate counts.
+
 ## What is next
 
-The **session file I/O P0/P0.1/P1a/P1b shipped** on 2026-12-21 (item 10; see
-[v0.18.0](#v0180--session-file-io-the-sqlite-control-plane-and-gitprojects)); the
-**control-plane SQLite store shipped Phase 1** the same day (item 11); and the **Wasm tools
-closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed re-prioritization after
-v0.18.0** is:
+The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0, item 1;
+see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)); the **session file I/O
+P0/P0.1/P1a/P1b** and the **control-plane SQLite store Phase 1** shipped on 2026-12-21
+(v0.18.0, items 10 and 11); and the **Wasm tools closed loop shipped its M1** on 2026-12-20
+(item 1). The **confirmed re-prioritization after v0.19.0** is:
 
-- **Next main track — model-proposed tool sedimentation Phase 1.** A follow-on ADR (0033,
-  being drafted) designs it. Phase 1 adds `console.db` **v4** tables for tools, tool versions,
-  tool builds, capability grants and control events; the console registry/catalog becomes
-  DB-backed; `tool.propose` is an **MCP tool** offered in builder sessions, not a sixth import;
-  forge builds and validates the candidate. **Empty-grant pure-compute tools may
-  auto-activate; everything else is operator-approved.** Candidates are not callable until
-  granted, and the model cannot self-grant. Phase 1 has **no automatic deactivation, no
-  executor routing and no workspace tools**. The console remains the single writer of
-  `console.db`; the toolhost must not read or write it. The operator publish step becomes
-  **proposal → validation → grant**.
-- **Then — P2 host bridge.** The local-only loopback host bridge for native folder
-  pick/snapshot and "Save to folder" follows tool sedimentation Phase 1. The
-  workspace-files/executor contract comes later still; P3 connectors and object storage follow
-  the host bridge.
+- **Next main track — P2 host bridge.** The local-only loopback host bridge for native folder
+  pick/snapshot and "Save to folder" follows tool sedimentation Phase 1 (`GET /api/host`
+  carries `host_bridge: null` until then). The workspace-files/executor contract comes later
+  still; P3 connectors and object storage follow the host bridge.
 - **In parallel / prerequisite — security and evidence.** Egress control (item 6),
   tamper-evident evidence (item 5), a gateway spend ceiling (item 3) and short-lived
   credentials (item 4) are the precondition for letting capabilities — including proposed
   tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
   inspect/backup/prune CLI are smaller items tracked beside them.
+- **Tool plane Phase 2 — future, not the next track.** Possible follow-ons after Phase 1:
+  approval UI / Tools view, capability grammar v2 with partial grants/effective manifests,
+  workspace tools or a session executor, `value_ref`/secret broker, version upgrade/rollback
+  beyond one row per `(name, version)` and one live name, and multi-node/HA. Phase 1
+  deliberately excludes all of these; see the
+  [release notes](releases/v0.19.0.md#not-in-this-release). The manual
+  `register`/manifest path and external MCP servers stay unchanged.
 - **SQLite Phase 2/3 are trigger-based, not scheduled.** They start only when a concrete
   trigger appears: a cross-session evidence/audit query that single-writer `console.db` should
   not carry, a multi-writer/multi-replica need, a tamper-evidence requirement files cannot
@@ -495,7 +543,8 @@ v0.18.0** is:
   there is no DB service in the local-first path.
 - **Deferred, not in the next track:** PR creation/`gh`, SSH remotes, force push, a zip
   bundle, live project checkouts, multi-repository sessions, P3 connectors/object storage,
-  automatic tool deactivation and tools baked into the image.
+  automatic tool deactivation, tools baked into the image, OCI signing/marketplace and
+  per-session toolhost sidecars.
 
 The **local sandbox** (item 2) remains the active runtime track, and the security stack of
 [ADR 0005](adr/0005-security-posture.md) (items 3–6) still follows. In-house Wasm workloads
@@ -506,7 +555,7 @@ is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are l
 deferred — it was rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md))
 and is listed under [Deliberately not built](#deliberately-not-built).
 
-1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped, 2026-12-20; proposed-tool follow-on next).**
+1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped 2026-12-20; model-proposed path Phase 1 shipped 2026-12-22 in v0.19.0).**
    The tool plane (`limes-forge` → `limes-toolhost` → gateway → console registry/`GET /api/tools`
    → `limes-mcp`; [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md),
    [ADR 0018](adr/0018-toolhost-lifecycle.md)) is now a loop a model and an operator can
@@ -530,16 +579,18 @@ and is listed under [Deliberately not built](#deliberately-not-built).
      it; session B (tool-first) discovers it with `limes-mcp list` and calls it; the result
      reaches the transcript and the ledger.
 
-   **What remains** (not missing joins): publishing is still an operator action today — the
-   next main track (model-proposed tool sedimentation Phase 1; follow-on ADR 0033, being
-   drafted) changes that step to **proposal → forge validation → operator grant**:
-   `tool.propose` is an MCP tool offered in builder sessions (not a sixth import); candidates
-   are not callable and the model cannot self-grant; **empty-grant pure-compute tools may
-   auto-activate, everything else is operator-approved**; the console stays the single writer
-   of `console.db` and the toolhost must not read or write it; Phase 1 has no automatic
-   deactivation, executor routing or workspace tools. The builder is `limes:code-moonbit` only;
-   the toolhost is operator-managed and a bad registry edit keeps the last good state; local
-   MCP needs the operator env and a reachable console; a
+   **What remains** (not missing joins): the manual publish path (`register` + registry)
+   remains for external MCP servers and manually served artifacts. Model-proposed tool
+   sedimentation Phase 1 (ADR 0033, shipped 2026-12-22 in v0.19.0) adds the other path:
+   **proposal → validation → capability grant**. `tool.propose` is an MCP tool on
+   `limes_control`, not a sixth import; pure-compute tools auto-activate in `session` scope by
+   default (`LIMES_TOOL_AUTO_GLOBAL=1` allows shared), everything with capabilities is
+   operator-approved via `/api/tool-proposals`; the operator pre-provisions the `--tools-dir`
+   toolhost once and it never reads `console.db`; the console stays the single writer of
+   `console.db` schema v4. Phase 1 has no auto-capture/counter/implicit `reusable`, no automatic
+   deactivation, executor routing, workspace tools, partial capability narrowing or UI. The
+   builder is `limes:code-moonbit` only; the toolhost is operator-managed and a bad registry
+   edit keeps the last good state; local MCP needs the operator env and a reachable console; a
    structurally separated sandbox still needs the MCP broker; OAuth refresh and a stateful SSE
    client remain [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); no marketplace or
    OCI signing. **M2 — native calls — is withdrawn:** the typed `tools` sixth import was
@@ -618,7 +669,8 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     multi-repository sessions remain future; an MCP `record_artifact` call form remains future.
     **P2:** the local-only loopback host bridge in the Linux `limes-console` and Windows
     `tools/limes-launcher` for native folder pick/snapshot and "Save to folder"; it follows
-    model-proposed tool sedimentation Phase 1 (above) rather than running next. **P3:**
+    model-proposed tool sedimentation Phase 1 (ADR 0033, implemented) rather than running
+    next. **P3:**
     connectors and object storage follow the host bridge. The workspace-files/executor contract
     (a later, operator-installed capability with enforced `fsRead`/`fsWrite`) comes later
     still. Deliberately not in those phases either: host mounts as the primary UX, live
@@ -630,9 +682,11 @@ and is listed under [Deliberately not built](#deliberately-not-built).
 11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres), trigger-based.**
     Phase 1 shipped 2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
     launches, `request_id` idempotency, quota/retention inputs, the console audit trail and
-    file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`, and
-    schema v3 adds Git source columns, `mode='repo'` and `projects` (ADR 0032 schema v2/v3
-    updates; eleven audit actions). **Phase 2:** per-session `session.db` and gateway `usage.db` —
+    file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`, schema
+    v3 adds Git source columns, `mode='repo'` and `projects`, and schema v4 adds the
+    tool-sedimentation tables `tools`, `tool_builds`, `capability_grants` and append-only
+    `control_events` (ADR 0032 schema v2/v3/v4 updates; eleven `console_audit` actions stay
+    separate from `control_events`). **Phase 2:** per-session `session.db` and gateway `usage.db` —
     migrating the session record and the hash-chained usage ledger into their own trust-domain
     databases, with import/migration and the same WAL/local-FS constraints. **Phase 3:**
     Postgres (or another server DB) for multi-node/HA Kubernetes, shared-store backups and

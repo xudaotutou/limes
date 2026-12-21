@@ -927,20 +927,16 @@ async fn handle_create(
     SourceNone => false
     _ => true
   }
-  // A session with a seed resolves its id before materializing: the seed and source rows
-  // are written under the resolved id before the launcher starts anything, and the
-  // session that starts must be the one the seed was written for. Without a seed the
-  // launcher keeps generating an omitted id as before.
-  let resolved_session : String? = if has_seed {
-    Some(
-      match session {
-        Some(id) => id
-        None => @launcher.generate_session_id()
-      },
-    )
-  } else {
-    session
-  }
+  // Resolve the session id before materializing and before launch: the seed/source rows
+  // and the per-session MCP catalog are written under the resolved id, and the session
+  // that starts must be the one they were written for. The server generates an omitted id
+  // (the same generator the launcher uses) so the catalog can be written before launch.
+  let resolved_session : String? = Some(
+    match session {
+      Some(id) => id
+      None => @launcher.generate_session_id()
+    },
+  )
   let home = state.config.home
   let mut created_workspace = false
   match mode {
@@ -1057,9 +1053,14 @@ async fn handle_create(
     project_id: recorded_project_id,
   }
   let requested = session
-  // The launched session mounts <home>/mcp/catalog.json; pick up a registry change first so
-  // the new session and its gateway see the current tools without a console restart.
+  // The session mounts its own catalog (<home>/mcp/catalogs/<session>.json); pick up a
+  // registry/control change first and write this session's catalog before launch so the
+  // agent and gateway see the current tools without a console restart.
   refresh_mcp_registry(state)
+  match resolved_session {
+    Some(session_id) => write_session_catalog_best_effort(state, session_id)
+    None => ()
+  }
   match state.launcher.start(spec) {
     Ok(handle) => {
       @core.record(

@@ -228,7 +228,7 @@ fn socket_agent_create_body(
     "Image": Json::string(settings.image),
     "User": Json::string(settings.user),
     "Cmd": socket_json_string_array(["run", "--session", session, spec.task]),
-    "Env": socket_env_json(agent_environment(spec)),
+    "Env": socket_env_json(agent_environment(spec, session)),
     "Labels": socket_labels_json(label_value),
     "HostConfig": Json::object(host_config),
   })

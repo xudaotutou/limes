@@ -116,9 +116,10 @@ package). `console/server` is the only package that imports MoonBack; `console/c
 `console/launcher`, `console/session` and `console/db` are framework-free and testable
 without a socket. `console/db` is the only package that calls SQLite: it uses
 `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive
-`moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3 and migrations (P1a schema v2 adds
-`human_files` and `artifacts.from = 'declared'`; P1b schema v3 adds Git source columns,
-`file_sessions.mode='repo'` and `projects`), and the legacy importer. It has no C files or
+`moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 and migrations
+(P1a schema v2 adds `human_files` and `artifacts.from = 'declared'`; P1b schema v3 adds Git
+source columns, `file_sessions.mode='repo'` and `projects`; tool sedimentation v4 adds `tools`,
+`tool_builds`, `capability_grants` and append-only `control_events`), and the legacy importer. It has no C files or
 hand-written SQLite bindings: `ffi.mbt` is a thin helper over `@sqlite3` with only two libc
 `extern "C"` calls (`chmod` for the `0600` DB file, a no-op on Windows, and `rename` for
 `.imported`); nested SQL uses `prepare_next`, nullable columns use `Value`, `changes()` uses
@@ -245,10 +246,20 @@ just moon-console-golden             # contract harness against console/tests/go
 
 ## Tool-loop development
 
-The Wasm tools closed loop (`limes-forge` → `limes-toolhost` → console registry → gateway →
+The Wasm tools closed loop (`limes-forge` → `limes-toolhost` → console registry/DB → gateway →
 `limes-mcp`) has its own recipes and suites; the operator guide is
 [mcp.md](mcp.md#the-tool-loop-closed) and [local-first](local-first.md#tools-wasm-tool-artifacts),
-and the decision is [ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md).
+and the decisions are [ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)
+and [ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md). Phase 1 adds the
+model-proposed path: `limes_control`/`tool.propose` on `POST /mcp` → validation against
+`schemas/tool-manifest.v1.json` + digest/size caps (`console/launcher/tools.mbt`) → candidate
+artifact under `<home>/tools/candidates/` → `console.db` schema v4 (`tools`/`tool_builds`/
+`capability_grants`/append-only `control_events`) → active materialization under
+`<home>/tools/active/<name>/` → operator-preprovisioned `limes-toolhost serve --tools-dir`
+serving `/mcp/<name>`; grants/rejections/revocations go through `/api/tool-proposals`, and
+the console merges operator-registry + active DB tools + `limes_control` into per-session
+catalogs (`<home>/mcp/catalogs/<session>.json`). The toolhost has no DB, compiler or key.
+The manual `serve <manifest...>` + `register` path remains for external/manual artifacts.
 
 ```bash
 just forge           # build/forge/limes-forge (native, for local work)
@@ -258,14 +269,23 @@ just toolhost-musl   # build/toolhost/limes-toolhost-musl: static, what the imag
 just image-toolhost  # limes-toolhost:dev: static toolhost + moonrun, no compiler, no key
 just image-code-moonbit # limes:code-moonbit: the builder image (MoonBit + forge + toolhost)
 just tool-test       # builder -> manifest -> digest -> toolhost -> MCP (artifact suite)
-just tool-loop-test  # end-to-end closed loop: build -> register -> serve -> hot add -> tool-first call
+just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add -> call, plus
+                     # model-proposed auto/pending -> grant/reject/revoke -> call -> session/shared/no-URL
 ```
 
-- **`limes-toolhost register`** (`crates/toolhost/src/register.rs`) is the operator helper:
-  manifest → registry `servers` entry + `sessions` allowlist, verifying the manifest and
+- **The control MCP and operator API** live in `console/server` (`/mcp`, `/api/tool-proposals`,
+  the effective-control refresh and catalog writes) with rules in `console/core`/`console/db`;
+  `console/launcher/tools.mbt` owns validation and the host-owned `<home>/tools/` candidate/active
+  store. The gateway's only new piece is `session_header`: it adds `x-limes-session-id` from its
+  own session config when the console's `limes_control` lease says true, never for external
+  servers. The toolhost's directory mode is `crates/toolhost` (`serve --tools-dir`; tests in
+  `crates/toolhost/tests/serve_dir.rs`).
+- **`limes-toolhost register`** (`crates/toolhost/src/register.rs`) is the manual operator
+  helper: manifest → registry `servers` entry + `sessions` allowlist, verifying the manifest and
   entry digest, idempotent and atomic; `--print` previews the server entry. Its unit tests run
   with `cargo test -p limes-toolhost`; the shared contract tests run in `just tool-test`. The
-  console remains the registry's validator and catalog generator.
+  console remains the registry's validator and catalog generator (reserved names
+  `limes_control`/`limes_tool_*` are rejected there).
 - **The builder image is `limes:code-moonbit`.** `just image-code-moonbit` depends on
   `forge-static` and `toolhost-musl` and copies both binaries; there is no separate builder
   image. The `forge` grant (`LIMES_ALLOW_FORGE`) is enforced best-effort for direct
@@ -273,16 +293,28 @@ just tool-loop-test  # end-to-end closed loop: build -> register -> serve -> hot
 - **The toolhost service image is `limes-toolhost:dev`** (`Containerfile.toolhost`): static
   toolhost + `moonrun`, no compiler, no key. Its network rule — loopback for a host process,
   `0.0.0.0` inside a private Compose/session network reachable only from the gateway — is in
-  [deploying](deploy.md#tools-and-the-toolhost-image).
+  [deploying](deploy.md#tools-and-the-toolhost-image). For Phase 1 it is pre-provisioned once
+  with `--tools-dir`; see `deploy/toolhost-k8s.example.yaml` and
+  [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
 - **The registry hot-reloads** in `console/server`: an MCP-touching request notices a changed
-  `LIMES_MCP_CONFIG_FILE`, re-validates and replaces the state, and rewrites
-  `<home>/mcp/catalog.json`; a bad edit keeps the last good state. No polling thread.
+  `LIMES_MCP_CONFIG_FILE`, re-validates and replaces the operator state, then layers active DB
+  tools and `limes_control` on top and rewrites the global and per-session catalogs; a bad edit
+  (including a reserved name) keeps the last good state. Tool grants/revokes rewrite the
+  catalogs and the `--tools-dir` toolhost rescans on the next request. No polling thread.
+- **Env for the tool plane:** `LIMES_TOOLHOST_URL` (base URL for active DB tools; empty =
+  `served:false`), `LIMES_TOOL_AUTO_GLOBAL` (empty-permission auto scope shared instead of
+  session), `LIMES_TOOL_PROPOSALS` (default on; off disables `/mcp` proposals/`limes_control`),
+  `LIMES_LAUNCHER_MCP_INTERNAL_URL` (console self URL for `limes_control`) and
+  `LIMES_MCP_INTERNAL_TOKEN`; `limes-console start` forwards the three `LIMES_TOOL_*` names.
+  The operator registry is optional for DB tools/control; with no registry, no toolhost URL
+  and no control URL, MCP stays disabled and no catalogs are written.
 - **No typed `tools` import.** The five-import contract is final; the constrained `limes-mcp`
   bridge is the call path ([ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
-- **The E2E suite is `tests/tool_loop_tests.sh`** (wired into `just check`): session A builds
-  and tests a tool, the operator registers and serves it, session B calls it tool-first, and
-  the forge refusal, hot-add, transcript result and `mcp:<server>/<tool>` ledger line are
-  asserted. It is offline (scripted model, loopback services) like the other shell suites.
+- **The E2E suite is `tests/tool_loop_tests.sh`** (wired into `just check`): the manual path
+  (build/test, register/serve, tool-first call, forge refusal, hot-add, ledger line) plus the
+  model-proposed path (pure-compute auto → catalog/call, pending → grant → call,
+  reject/revoke, session versus shared, no-toolhost-URL fact). It is offline (scripted model,
+  loopback services) like the other shell suites.
 - **CI packaging job.** `.github/workflows/ci.yml` builds both images and smokes them:
   `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit` runs
   `limes-forge build` + `limes-forge test` inside the image. The dev container has no
@@ -320,24 +352,33 @@ console/src/                       executable + Linux host setup/start/down boot
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
                                    session-file handlers (`files.mbt`: upload streaming, workspace,
                                    sources, diff, artifacts, P1a `/human-files`, `/api/host`; reads
-                                   from launcher/db), P1b `/api/projects`, `/export/patch`, `/push`
-console/core/                      config, ids, token authentication, console audit (via `console/db`),
-                                   quota, retention, MCP registry and LLM provider registry/lease
+                                   from launcher/db), P1b `/api/projects`, `/export/patch`, `/push`,
+                                   the model-facing `/mcp` control endpoint and `/api/tool-proposals`
+                                   (Phase 1 tool sedimentation; control/operator writes through
+                                   `console/db`/`console/launcher/tools`)
+console/core/                      config (incl. tool env), ids, token authentication, console audit
+                                   (via `console/db`), quota, retention, MCP registry + effective
+                                   control/catalog helpers (registry + DB active tools +
+                                   `limes_control`, per-session catalogs) and LLM provider
+                                   registry/lease
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
                                    legacy host-CLI profiles, K8s Pods, launch records (via `console/db`),
                                    probes; session file store (`files.mbt`: uploads, sources, workspace,
                                    snapshot blobs, artifacts, `FileLimits`), P1a human files
                                    (`human_files.mbt`), the declared-manifest reader
-                                   (`artifact_manifest.mbt`: `outputs/artifacts.json`), and P1b Git
-                                   clone/push/token/project materialization (`git.mbt`)
+                                   (`artifact_manifest.mbt`: `outputs/artifacts.json`), P1b Git
+                                   clone/push/token/project materialization (`git.mbt`), and the
+                                   Phase 1 tool artifact store (`tools.mbt`: validation,
+                                   candidates, active materialization)
 console/db/                        sixth console package: SQLite through
                                    `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm;
                                    transitive `moonbitlang/async`, declared 0.22.7 and resolved
-                                   0.22.11), schema v1/v2/v3 + migrations, legacy importer,
-                                   launches/audit/file-facts/human_files/projects/Git-source APIs,
-                                   plus the thin `ffi.mbt` helper (libc `chmod`/`rename` externs
-                                   only; no C files or hand-written SQLite bindings); only
-                                   package that calls SQLite; statically linked; ADR 0032
+                                   0.22.11), schema v1/v2/v3/v4 + migrations, legacy importer,
+                                   launches/audit/file-facts/human_files/projects/Git-source APIs and
+                                   the tool/build/grant/control-event APIs (`tools.mbt`), plus the
+                                   thin `ffi.mbt` helper (libc `chmod`/`rename` externs only; no C
+                                   files or hand-written SQLite bindings); only package that calls
+                                   SQLite; statically linked; ADR 0032/ADR 0033
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store (P1a
                                    human files/declared manifest and P1b Git/Projects/push/patch are
@@ -347,8 +388,10 @@ ui/                                 the browser UI: MoonBit + luna, one static E
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
 crates/tool-contract/               tool manifest/digest/policy contract + shared validators
-crates/toolhost/                    limes-toolhost: serve/run/register a verified tool artifact
-                                    (no compiler, no credential; shells out to moonrun)
+crates/toolhost/                    limes-toolhost: serve (manifest mode or --tools-dir directory
+                                    mode, per-tool /mcp/<name>, hot reload)/run/register a verified
+                                    tool artifact (no DB, compiler or credential; shells out to
+                                    moonrun)
 forge/                              limes-forge (MoonBit): build/test/inspect a tool artifact
 gateway/moon.mod                  the gateway module (`preferred_target = "native"`)
 gateway/src/main.mbt              the credential gateway (MoonBit native): forwards model

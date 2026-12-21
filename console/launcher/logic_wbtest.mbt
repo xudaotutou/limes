@@ -739,7 +739,7 @@ test "env: gateway entries only carry configured overrides and never reach the a
     !rendered.contains("LIMES_API_KEY=limes-credentials"),
     "an inherited/secret key must not be rendered as a value",
   )
-  let agent_env = agent_environment(spec)
+  let agent_env = agent_environment(spec, "s-agent")
   let mut agent_text = ""
   for entry in agent_env {
     let (name, value) = entry
@@ -752,11 +752,15 @@ test "env: gateway entries only carry configured overrides and never reach the a
     contains(agent_text, "LIMES_API_BASE=http://127.0.0.1:18990/v1"),
     "agent loopback",
   )
+  check(
+    contains(agent_text, "LIMES_MCP_CATALOG=/state/mcp/catalogs/s-agent.json;"),
+    "per-session catalog path: " + agent_text,
+  )
   check(contains(agent_text, "LIMES_ALLOW_SHELL=0"), "shell denied by default")
   check(contains(agent_text, "LIMES_ALLOW_FORGE=0"), "forge denied by default")
   let escalated = SessionSpec::new("escalated")
   escalated.grants.shell = true
-  let escalated_env = agent_environment(escalated)
+  let escalated_env = agent_environment(escalated, "s-escalated")
   let mut escalated_text = ""
   for entry in escalated_env {
     let (name, value) = entry

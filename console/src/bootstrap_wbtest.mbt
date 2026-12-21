@@ -1284,6 +1284,9 @@ async test "start preflight: operator label, quotas, retention and file limits a
     ("LIMES_MAX_PREVIEW_BYTES", "512"),
     ("LIMES_MAX_TREE_ENTRIES", "50"),
     ("LIMES_MAX_TREE_DEPTH", "3"),
+    ("LIMES_TOOLHOST_URL", "http://limes-toolhost:19876"),
+    ("LIMES_TOOL_AUTO_GLOBAL", "1"),
+    ("LIMES_TOOL_PROPOSALS", "0"),
     // A host audit path is not forwarded: the ledger stays under the mounted /state.
     ("LIMES_AUDIT_FILE", "/var/tmp/elsewhere.jsonl"),
   ])
@@ -1303,6 +1306,9 @@ async test "start preflight: operator label, quotas, retention and file limits a
       ("LIMES_MAX_PREVIEW_BYTES", "512"),
       ("LIMES_MAX_TREE_ENTRIES", "50"),
       ("LIMES_MAX_TREE_DEPTH", "3"),
+      ("LIMES_TOOLHOST_URL", "http://limes-toolhost:19876"),
+      ("LIMES_TOOL_AUTO_GLOBAL", "1"),
+      ("LIMES_TOOL_PROPOSALS", "0"),
     ] {
     @debug.assert_eq(env_map.get(name), Some(value))
   }

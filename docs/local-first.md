@@ -465,7 +465,7 @@ gateway only.
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL: launches, idempotency, console audit, file-facts metadata), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v4: launches, idempotency, console audit, file-facts metadata, projects, tool rows/control events), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `provider.key` |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment
@@ -551,7 +551,7 @@ P0.1, **P1a** and **P1b** of
   `<home>/workspaces/<session>/sources/<relpath>`, **one Git repository** cloned at the seed root
   `<home>/workspaces/<session>/` (`.git` included), or a **Project** (a repo plus operator
   instructions); the seed is read-only to the agent and the metadata lives in host-owned
-  `<home>/console.db` (`file_sessions`, `sources`, `projects` tables; schema v3; legacy
+  `<home>/console.db` (`file_sessions`, `sources`, `projects` tables; schema v4; legacy
   `files/<session>/sources.json` is imported once).
 - **Human files** — files a person attaches to a **running** session on the human channel
   (`<home>/human/<session>/files/<relpath>`), read-only at `/human/files/<relpath>` in the
@@ -666,7 +666,7 @@ tool-first session with a repository/project is refused with the same 400 naming
 
 A **Project** is a saved `{name, repo_url, ref?, instructions}` template: the repo to clone plus
 operator-authored instructions for the task. Projects are persistent console records
-(`console.db` `projects` table, schema v3), managed via `/api/projects` (`GET/POST
+(`console.db` `projects` table, schema v4), managed via `/api/projects` (`GET/POST
 /api/projects`, `GET/PUT/DELETE /api/projects/{id}`; bearer auth; exact routes; `Allow`
 `GET,POST` on the collection and `GET,PUT,DELETE` on an item). The **Projects** view lists,
 creates, deletes and uses projects; the UI has **no edit form** — full-replace `PUT` and item
@@ -1060,9 +1060,12 @@ numeric Unix seconds. See
 
 ```text
 <home>/
-  console.db (+ -wal, -shm)           SQLite WAL (schema v3): launches, idempotency,
+  console.db (+ -wal, -shm)           SQLite WAL (schema v4): launches, idempotency,
                                       console_audit, file_sessions/sources/artifacts metadata,
-                                      human_files metadata, projects (host-owned, 0600)
+                                      human_files metadata, projects, tools/tool_builds/
+                                      capability_grants/control_events (host-owned, 0600)
+  tools/candidates/<tl_id>/            proposed tool manifest + entry (host-owned)
+  tools/active/<name>/                 materialized active DB tools (toolhost reads read-only)
   launches.jsonl.imported             legacy import input (only after a one-time import)
   console-audit.jsonl.imported        legacy import input
   uploads/<upload-id>/meta.json       staging metadata (state pending|complete, size, sha256, expires_at)
@@ -1158,8 +1161,8 @@ cannot see `project.md` (instructions are silently not delivered — there is no
 refusal). Messages and human-file attach are the operations that are unavailable without the
 human claim (501 when the launch record's `human_claim` is missing/mismatched). P1b repo
 seeds live on the **session-records claim** (`workspaces/<session>/`, including `.git`), so a
-repo session needs `LIMES_LAUNCHER_STATE_PVC` like file sources; `console.db` schema v3
-(`projects`, Git source columns) stays on the console's own PVC. The console image now carries
+repo session needs `LIMES_LAUNCHER_STATE_PVC` like file sources; `console.db` schema v4
+(`projects`, Git source columns, tool tables) stays on the console's own PVC. The console image now carries
 `git`; clone/push run in the console container and need egress to the Git remote (HTTPS/HTTP;
 `file://` for local/test fixtures — the smoke uses a bare repo under the state root). Provide
 the token via a Secret file + `LIMES_GIT_TOKEN_FILE` or an env `LIMES_GIT_TOKEN` from a Secret
@@ -1232,6 +1235,8 @@ not in JSON/JSONL files:
 | human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` in the agent even for a different uid; read-only mount; not private/secret) |
 | project instructions (P1b) | files on the human channel: `<home>/human/<session>/project.md` (operator-authored; read-only at `/human/project.md` when the human claim is shared; on the human claim on K8s when configured; not a DB blob) |
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
+| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from the eleven `console_audit` actions); artifact bytes/ manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (the active set is read-only for the operator toolhost) |
+| MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived; the gateway's per-session lease/policy is authoritative); operator registry and secrets stay separate files |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
 `console/db` reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored
@@ -1251,15 +1256,19 @@ unreachable extension loader (plus the pre-existing MoonBit core warnings). The 
 live beside it. On every open the console sets `journal_mode=WAL` (verified — if the filesystem
 refuses WAL the console fails with a clear error and does not fall back),
 `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000` and `wal_autocheckpoint=1000`.
-`launches` and `console_audit` have append-only triggers; file-facts rows are replaced
-transactionally; `human_files` rows are inserted per attach; project rows are created/updated/
-deleted; a Git source row is saved once with the resolved commit. The schema version is
-`PRAGMA user_version = 3`: **v2** added `human_files` and widened `artifacts.from` to include
-`declared`; **v3** adds nullable `sources.url/ref/commit`, rebuilds `file_sessions` to allow
-mode `repo`, and creates the `projects` table. A v1 or v2 DB migrates on first open with
-existing rows preserved (legacy rows get `NULL` Git columns); a fresh DB ends at v3; an older
-console refuses a v3 DB (no downgrade). `request_id` is not unique (stop copies repeat it;
-replay uses the newest row).
+`launches`, `console_audit` and `control_events` have append-only triggers; file-facts rows are
+replaced transactionally; `human_files` rows are inserted per attach; project rows are
+created/updated/deleted; a Git source row is saved once with the resolved commit; tool
+proposals/builds/grants/control events are written transactionally by `console/db` (one live
+name, unique `(name, version)`, one live grant per tool, scope/session checks). The schema
+version is `PRAGMA user_version = 4`: **v2** added `human_files` and widened `artifacts.from`
+to include `declared`; **v3** adds nullable `sources.url/ref/commit`, rebuilds `file_sessions`
+to allow mode `repo`, and creates `projects`; **v4** adds `tools`, `tool_builds`,
+`capability_grants` and `control_events` (ADR 0033). A v1, v2 or v3 DB migrates on first open
+with existing rows preserved (legacy rows get `NULL` Git columns; v3→v4 leaves existing tables
+untouched and starts the four tool tables empty); a fresh DB ends at v4; an older console
+refuses a v4 DB (no downgrade). `request_id` is not unique (stop copies repeat it; replay uses
+the newest row).
 
 ### Filesystem and replica requirements
 
@@ -1276,10 +1285,11 @@ replay uses the newest row).
   mount (`/mnt/c/...`). Set `--state-dir`/`LIMES_HOME` accordingly; a WAL refusal is a clear
   startup error naming the path.
 - **Ownership:** the DB is host-owned and outside the agent's write reach (local `/state` is
-  read-only for the agent; on K8s the DB is on the console's own PVC). Session records under
-  `sessions/<id>/` remain files and stay model-writable as before. Human-file bytes are on the
-  human channel, which is also mounted read-only into the agent (`/human`); `human_files` rows
-  are in `console.db`.
+  read-only for the agent; on K8s the DB is on the console's own PVC). The console is the only
+  DB writer; the toolhost reads only the materialized `<home>/tools/active` directory and never
+  reads/writes `console.db`. Session records under `sessions/<id>/` remain files and stay
+  model-writable as before. Human-file bytes are on the human channel, which is also mounted
+  read-only into the agent (`/human`); `human_files` rows are in `console.db`.
 
 ### Legacy files: imported once, then `.imported`
 
@@ -1293,10 +1303,10 @@ best-effort renamed `<name>.imported` (`launches.jsonl.imported`,
 A fresh DB with no legacy files just sets the flag. New sessions never write
 `launches.jsonl`, `console-audit.jsonl`, `files/<session>/sources.json` or `artifacts.json`;
 the legacy names are import inputs only. `files/<session>/artifacts/...` snapshot directories
-are untouched by the import and are reused by the DB rows. The v1→v2 and v2→v3 schema migrations
-do not change the legacy importer: it still imports only `outputs`/`pinned` artifact rows (a
-legacy entry claiming `from: "declared"` is skipped as malformed legacy input), never invents
-`declared` rows, and gives imported source rows `NULL` Git columns.
+are untouched by the import and are reused by the DB rows. The v1→v2, v2→v3 and v3→v4 schema
+migrations do not change the legacy importer: it still imports only `outputs`/`pinned` artifact
+rows (a legacy entry claiming `from: "declared"` is skipped as malformed legacy input), never
+invents `declared` rows, and gives imported source rows `NULL` Git columns.
 
 If an import fails, the error is returned and the DB stays unmarked so a retry can run;
 malformed individual entries are not fatal. There is no automatic downgrade: to roll back,
@@ -1307,8 +1317,9 @@ only copy.
 
 ### Backup and restore
 
-`console.db` holds launches, idempotency, audit history, file-fact/human-file metadata and
-(P1b) `projects` and Git source rows; back it up with the rest of the state:
+`console.db` holds launches, idempotency, audit history, file-fact/human-file metadata, (P1b)
+`projects` and Git source rows, and (ADR 0033) the tool/build/grant/control-event rows; back it
+up with the rest of the state:
 
 - **Online:** `sqlite3 <home>/console.db ".backup /path/console.db"` or
   `sqlite3 <home>/console.db "VACUUM INTO '/path/console.db'"` (SQLite's backup API; safe while
@@ -1318,17 +1329,22 @@ only copy.
 - **Restore:** with the console stopped, place the backup (and its `-wal`/`-shm` if copied)
   back at `<home>/console.db`; the next start opens it normally. The legacy `.imported` files
   are not needed for a DB restore.
-- Also back up the snapshot blobs (`files/<session>/artifacts/`), the seed
-  (`workspaces/<session>/sources/` for uploads; `workspaces/<session>/` including `.git` for a
-  repo), the human channel (`human/<session>/`, including `files/` and `project.md`), and, for
-  the session summary views, `sessions/<id>/`. On Kubernetes the DB and snapshots are on
-  `limes-console-state`, human files/`project.md` are on `limes-human-channels`, and repo
-  seeds/session records are on the shared session-records claim; back all three up together.
-  Pushed branches live in the remote (not in the backup); `git.token` in the config dir is a
-  separate secret. See [operations](operations.md#console-state-store-sqlite-wal).
+- Also back up the snapshot blobs (`files/<session>/artifacts/`), the tool artifacts
+  (`tools/candidates/` + `tools/active/`; the DB rows are the control record, but the toolhost
+  serves the materialized active files and there is no automatic rematerialization command),
+  the seed (`workspaces/<session>/sources/` for uploads; `workspaces/<session>/` including
+  `.git` for a repo), the human channel (`human/<session>/`, including `files/` and
+  `project.md`), and, for the session summary views, `sessions/<id>/`. Per-session MCP
+  catalogs are derived and regenerate; the operator registry/secrets are separate config files.
+  On Kubernetes the DB, snapshots, `tools/` and catalogs are on `limes-console-state`, human
+  files/`project.md` are on `limes-human-channels`, and repo seeds/session records are on the
+  shared session-records claim; back all three up together. Pushed branches live in the remote
+  (not in the backup); `git.token` in the config dir is a separate secret. See
+  [operations](operations.md#console-state-store-sqlite-wal).
 - The console's own audit rows and launches live in the DB; `console-audit.jsonl` and
-  `launches.jsonl` are legacy imports. The MCP registry/catalog, config/keys, the usage ledger
-  and session records are still files (ADR 0032).
+  `launches.jsonl` are legacy imports. The MCP registry/catalogs, config/keys, the usage ledger
+  and session records are still files; tool artifact bytes stay under `<home>/tools/` while
+  tool/build/grant/control-event rows are DB rows (ADR 0032, ADR 0033).
 
 ### Troubleshooting `console.db`
 
@@ -1400,9 +1416,22 @@ only copy.
 
 The console serves Wasm tool artifacts built with `limes-forge` and served by
 `limes-toolhost` through the same MCP lease path as external tools. The loop is closed
-([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); this section is
-the operator recipe for the containerized local stack. The console's registry is still an
-operator file: the console validates it, hot-reloads it and writes the catalog, and never
+([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); Phase 1
+model-proposed tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md))
+adds the **model-proposed path** next to the manual/external one:
+
+- a model in a builder session proposes a tool it built and tested via `limes_control` /
+  `tool.propose`; the console validates it, empty-permission pure-compute tools auto-activate
+  (`session` scope by default), and anything requesting `fs`/`net`/`env`/`process` stays
+  pending until the operator grants capabilities through `/api/tool-proposals`;
+- the console owns `console.db` schema v4 (`tools`, `tool_builds`, `capability_grants`,
+  `control_events`) and the host-owned `<home>/tools/` artifact store; the operator
+  pre-provisions `limes-toolhost serve --tools-dir <home>/tools/active` **once** and it serves
+  each active tool at `/mcp/<name>` and hot-reloads, never reading the DB;
+- the manual path (`limes-toolhost serve <manifest...>` + `limes-toolhost register` +
+  operator registry) remains for external MCP servers and manually served artifacts.
+
+This section is the operator recipe for the containerized local stack. The console never
 starts a toolhost.
 
 ### 1. Build the images and the tool
@@ -1438,7 +1467,116 @@ security boundary — the builder image is the real gate. A tool-first session (
 false`, `allow_forge: false`, the defaults) can still run on the same builder-image console;
 the grants, not the image, keep it to the `limes-mcp` bridge.
 
-### 2. Serve the toolhost on `limes-console-net`
+### 2. Model-proposed tools (Phase 1, ADR 0033)
+
+This path uses the console as the control plane and DB writer, and the operator-pre-provisioned
+toolhost as a DB-free directory server.
+
+**Propose.** In a builder session (`allow_shell` + `allow_forge`), after `limes-forge build`
+and `limes-forge test`, the model calls the console-synthesized MCP server directly through
+the normal bridge:
+
+```sh
+limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.json"}'
+```
+
+The console reads only the session's host-owned work copy
+(`<home>/ephemeral/<session>/work/<manifest_path>`), validates against the schema plus digest
+and size checks, and copies the artifact to `<home>/tools/candidates/<tl_id>/` (0755 dirs /
+0644 files). Limits: manifest ≤ 256 KiB, Wasm 1 B–32 MiB, at most 200 live tools and 64
+pending, one live name and one row per `(name, version)`; invalid proposals are not stored and
+append a `tool_propose_denied` control event. Anything is rejected clearly, never truncated.
+
+- **Empty-permission pure-compute tools** (`permissions_empty`, using the full manifest
+  permission grammar: empty/absent arrays for `fs.read`/`fs.write`,
+  `net.dns`/`net.connect`/`net.bind`, `env.from_host`/`env.required_from_host`; an
+  empty/absent object for `env.set`; `process.spawn` absent or false; `{}` is empty; any
+  non-empty value or unknown key/subkey needs a grant) auto-activate with
+  `grant_kind='auto'`. Forge emits the full empty object, so a forge-built pure-compute tool
+  auto-activates. Scope is **session** by
+  default — only the proposing session's catalog/lease allows it. `LIMES_TOOL_AUTO_GLOBAL=1`
+  (or `true`/`yes`/`on`) is the operator policy that pre-authorises such tools as **shared**;
+  the model cannot choose or widen scope.
+- **Tools requesting any capability** (`fs`/`net`/`env`/`process`) stay `pending` with no
+  active directory until the operator grants the requested set in full (Phase 1 does not
+  narrow capabilities). Grants, rejections and revocations are operator actions and are
+  appended to the append-only `control_events` log (`tool_proposed`, `tool_activated`,
+  `tool_granted`, `tool_rejected`, `tool_revoked`, `tool_propose_denied`), separate from the
+  eleven `console_audit` actions.
+
+**Review and grant.** The operator uses the API with the console bearer token (there is no
+UI in Phase 1); unknown ids are 404, wrong states 409, bad scope/body 400 and materialize
+failures 500 (the tool rolls back to pending with no grant/active directory):
+
+```sh
+export CONSOLE=http://127.0.0.1:18991
+export TOKEN=...   # LIMES_CONSOLE_TOKEN
+
+curl -sS -H "Authorization: Bearer $TOKEN" "$CONSOLE/api/tool-proposals" | jq .
+curl -sS -H "Authorization: Bearer $TOKEN" "$CONSOLE/api/tool-proposals" | jq '
+  .tools[] | select(.status=="pending") | {id,name,version,scope,requested_permissions,served}'
+
+# grant capabilities to the proposing session (default) or shared:
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'   -d '{"scope":"session"}' "$CONSOLE/api/tool-proposals/<tl_id>/grant"
+# or reject a pending proposal / revoke an active tool:
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'   -d '{"reason":"not now"}' "$CONSOLE/api/tool-proposals/<tl_id>/reject"
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'   -d '{}' "$CONSOLE/api/tool-proposals/<tl_id>/revoke"
+```
+
+Each tool view is `{id,name,version,description,status,scope,session_id,
+requested_permissions,validation,created_at,activated_at,revoked_at,served}` and never
+includes filesystem paths, manifest text or secrets. `served` is true only for an active tool
+when `LIMES_TOOLHOST_URL` is set. `GET /api/tools` remains the operator-registry view; DB
+tools are managed only through `/api/tool-proposals`.
+
+**Serve once.** Run the operator toolhost on `limes-console-net` with the console's active
+directory mounted read-only at the same path. It reads only that directory, has no DB,
+compiler or key, and scans per request so activation, replacement and revocation are hot:
+
+```sh
+export LIMES_HOME="$HOME/.limes"
+docker run -d --name limes-toolhost --network limes-console-net   -v "$LIMES_HOME/tools/active:/tools/active:ro" limes-toolhost:dev   serve --tools-dir /tools/active --listen 0.0.0.0:19876
+```
+
+Create the toolhost with the active directory already present (or mount a host directory of
+that name). Per-tool URLs are `http://limes-toolhost:19876/mcp/<name>`; the catalog server is
+`limes_tool_<name>`. Unknown `/mcp/<name>` is 404; invalid/duplicate entries are skipped with
+a stderr warning and never crash the server. See [Kubernetes
+README](../k8s/README.md#tool-sedimentation-phase-1-adr-0033) for the operator-provisioned
+Deployment example that mounts `limes-console-state` read-only at `/tools/active`.
+
+**Wire the console.** Export the tool env before `setup`/`start` (or set it under `serve`/K8s):
+
+```sh
+export LIMES_TOOLHOST_URL="http://limes-toolhost:19876"   # active DB tools are listed/callable
+export LIMES_TOOL_AUTO_GLOBAL=0                           # 1 = empty-permission tools auto-share
+export LIMES_TOOL_PROPOSALS=1                             # default on; 0 disables tool.propose
+./build/console/limes-console start --no-open
+```
+
+`start` forwards `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS`
+into the console container when set. The control server (`limes_control`) is offered only when
+`LIMES_TOOL_PROPOSALS` is on **and** the console knows its own internal URL
+(`LIMES_LAUNCHER_MCP_INTERNAL_URL`, e.g. `http://limes-console:18991`) and
+`LIMES_MCP_INTERNAL_TOKEN` — the same pair the gateway uses for MCP/provider leases. The
+gateway adds `x-limes-session-id` only for the `limes_control` lease; the model cannot choose
+or spoof the session. With `LIMES_TOOLHOST_URL` unset, active DB tools remain recorded but
+`served:false` and are not in any catalog or callable — a fact, not an error. With proposals
+disabled, existing active DB tools still serve.
+
+Per-session catalogs are written to `<home>/mcp/catalogs/<session>.json` before a session
+launches and rewritten when the effective control changes; the agent's `LIMES_MCP_CATALOG`
+points at its own file. `<home>/mcp/catalog.json` stays the global default. Operator registry
+entries may not use `limes_control` or `limes_tool_*`; DB tools ignore the registry's
+`sessions` allowlist (their own scope governs).
+
+**Operator workflow, once per deployment.** (1) build/test in `limes:code-moonbit`; (2) let the
+model propose; (3) grant/reject/revoke via the API; (4) run the `--tools-dir` toolhost once and
+set `LIMES_TOOLHOST_URL` (plus optional `LIMES_TOOL_AUTO_GLOBAL`); (5) call through
+`limes-mcp`. The operator's grant is about capabilities/safety, not whether the abstraction is
+worth keeping. The manual path below stays for external MCP servers and manual artifacts.
+
+### 3. Serve the toolhost on `limes-console-net` (manual path)
 
 Run the operator-managed toolhost as a container on the console's private network, bound to
 `0.0.0.0:19876` **inside** that network and reachable only from the gateway:
@@ -1456,7 +1594,7 @@ across restarts; mount a writable path when that matters. A host toolhost bound 
 `127.0.0.1` is not reachable from a gateway container; the legacy host/Compose shapes are the
 only place a loopback toolhost works. Kubernetes uses a Service/Pod name instead.
 
-### 3. Register the artifact
+### 4. Register the artifact (manual path)
 
 `limes-toolhost register` validates the manifest and entry digest, writes the server entry and
 merges the allowlist; running it again is idempotent:
@@ -1491,7 +1629,7 @@ The registry entry looks like the example in [mcp.md](mcp.md#artifact-metadata-a
 `limes-toolhost register` writes the `servers` entry and `sessions` allowlist for you. It is a
 helper over the same file the console owns, not a second registry.
 
-### 4. Start the console with MCP wired
+### 5. Start the console with MCP wired
 
 The host bootstrap mounts the registry and secrets directory into the console container and
 wires the internal URL/token itself; the operator exports the two host paths (both **outside
@@ -1509,33 +1647,47 @@ export LIMES_MCP_SECRETS_DIR="$HOME/.config/limes/mcp-secrets" # outside LIMES_H
 `start` mounts `LIMES_MCP_CONFIG_FILE` read-only at `/mcp/registry.json`,
 `LIMES_MCP_SECRETS_DIR` at `/mcp/secrets`, passes
 `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh
-`LIMES_MCP_INTERNAL_TOKEN`, and keeps the session network `limes-console-net`. The console
-reads the registry, writes `<home>/mcp/catalog.json`, and the launcher points the agent at
-`/state/mcp/catalog.json`; the gateway leases `LIMES_CONSOLE_INTERNAL_URL` /
-`LIMES_CONSOLE_INTERNAL_TOKEN` and `LIMES_MCP_SESSION_TOKEN` (and gets no `LIMES_API_KEY`
-while leasing), and the agent gets `LIMES_MCP_SESSION_TOKEN`, `LIMES_ALLOW_SHELL`,
-`LIMES_ALLOW_FORGE` and `LIMES_TOOL_GRANTS` for that session's grants. A missing or invalid
-registry at startup leaves MCP disabled with a warning; a later valid file is picked up on the
-next MCP-touching request.
+`LIMES_MCP_INTERNAL_TOKEN`, forwards `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and
+`LIMES_TOOL_PROPOSALS` when set, and keeps the session network `limes-console-net`. The
+console merges the operator registry (when present) with active DB tools and `limes_control`,
+writes `<home>/mcp/catalog.json` plus the per-session
+`<home>/mcp/catalogs/<session>.json`, and the launcher points the agent's
+`LIMES_MCP_CATALOG` at its own per-session file; the gateway leases
+`LIMES_CONSOLE_INTERNAL_URL` / `LIMES_CONSOLE_INTERNAL_TOKEN` and
+`LIMES_MCP_SESSION_TOKEN` (and gets no `LIMES_API_KEY` while leasing), and the agent gets
+`LIMES_MCP_SESSION_TOKEN`, `LIMES_ALLOW_SHELL`, `LIMES_ALLOW_FORGE` and `LIMES_TOOL_GRANTS`
+for that session's grants. A missing or invalid registry at startup leaves operator/external
+MCP servers empty with a warning (a later valid file is picked up on the next MCP-touching
+request); env-governed DB tools and `limes_control` still follow `LIMES_TOOLHOST_URL`,
+`LIMES_TOOL_PROPOSALS` and the self URL/token pair: proposals on + self URL make
+`limes_control` appear in the catalogs; the gateway lease that calls it needs
+`LIMES_MCP_INTERNAL_TOKEN` as well.
 
-Under `serve` (a hand-run console container or Kubernetes) the same four variables configure
-it: `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR`, `LIMES_MCP_INTERNAL_TOKEN` and
-`LIMES_LAUNCHER_MCP_INTERNAL_URL` (set by the manifest/compose environment rather than the
-bootstrap). Keep `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` outside `LIMES_HOME`:
-the state home is visible to session state binds, while the config dir is the console
-container's read-only mount.
+Under `serve` (a hand-run console container or Kubernetes) the same variables configure
+it: `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR`, `LIMES_MCP_INTERNAL_TOKEN`,
+`LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and
+`LIMES_TOOL_PROPOSALS` (set by the manifest/compose environment rather than the bootstrap).
+Keep `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` outside `LIMES_HOME`: the state home
+is visible to session state binds, while the config dir is the console container's read-only
+mount. The operator registry is optional for DB tools and `limes_control`; it is still needed
+for external MCP servers and manually registered artifacts.
 
-### 5. Hot-add and reuse
+### 6. Hot-add and reuse
 
-While the console is running, register or update an artifact (step 3); the next MCP-touching
-request — `GET /api/tools`, `/internal/mcp/lease` or `/internal/mcp/policy`, or
+While the console is running, **model-proposed tools** hot-reload without a restart: a
+proposal, grant, reject or revoke updates `console.db`, materializes/removes
+`<home>/tools/active/<name>/` and rewrites the catalogs; the `--tools-dir` toolhost scans per
+request, so an active tool appears/disappears on the next call. No toolhost restart or registry
+edit is needed. **Manual artifacts** still hot-add: register or update one (step 4); the next
+MCP-touching request — `GET /api/tools`, `/internal/mcp/lease` or `/internal/mcp/policy`, or
 `POST /api/sessions` before the launch — notices the registry file changed on disk, re-reads
-and validates it, replaces the in-memory state and rewrites `<home>/mcp/catalog.json`. No
-console restart is needed; the toolhost process must be running and serving the manifest. A
-malformed or invalid edit keeps the last good state and leaves the catalog byte-identical,
-logs a warning, and the same broken text is not re-parsed on every request; a later valid edit
-recovers. A registry that was missing or invalid at startup is likewise picked up once it
-becomes valid. This means a typo cannot silently disable the tools that already worked.
+and validates it, replaces the in-memory state and rewrites the catalogs. No console restart is
+needed; the toolhost process must be running and serving the manifest. A malformed or invalid
+edit (including a reserved `limes_control`/`limes_tool_*` name) keeps the last good state and
+leaves the catalogs byte-identical, logs a warning, and the same broken text is not re-parsed
+on every request; a later valid edit recovers. A registry that was missing or invalid at
+startup is likewise picked up once it becomes valid. This means a typo cannot silently disable
+the tools that already worked.
 
 A tool-first session (`allow_shell: false`, `allow_forge: false`) reaches the tool through the
 constrained bridge:
@@ -1550,14 +1702,31 @@ The call appears in the gateway ledger as `mcp:my_tool/my_tool`; the result is o
 untrusted tool output in the transcript. Arbitrary commands are refused by the tool-first
 policy, and a call is one shell + CLI round trip (there is no typed `tools` import: ADR 0029).
 
-**Limits and safety.** The console does not start or stop the toolhost; the operator does
-([ADR 0018](adr/0018-toolhost-lifecycle.md)). `limes:code-moonbit` is the only builder image;
-the default `limes:dev` session has no forge or MoonBit toolchain. Keep
+**Limits and safety.** The console does not start or stop the toolhost; the operator
+pre-provisions it once ([ADR 0018](adr/0018-toolhost-lifecycle.md), [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)).
+It reads only the materialized `<home>/tools/active` directory, never `console.db`, and holds
+no DB, compiler or key; the console is the only DB writer. `limes:code-moonbit` is the only
+builder image; the default `limes:dev` session has no forge or MoonBit toolchain. Keep
 `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` **outside `LIMES_HOME`** and never publish
-the toolhost on a public interface — it executes artifacts. There is no registry UI/API and no
-marketplace/OCI publication: publishing is the operator's file edit plus `register`. A
-structurally separated sandbox still cannot reach the gateway, so networked MCP in that mode
-waits for the broker in [limitations](limitations.md).
+the toolhost on a public interface — it executes artifacts. Proposal quotas (200 live, 64
+pending), manifest/Wasm size limits and digest validation reject clearly and never truncate;
+invalid proposals are not stored. There is no approval/registry UI in Phase 1; the operator
+uses `/api/tool-proposals` (DB tools) or edits the registry + `register` (manual/external). No
+marketplace/OCI publication. Back up `<home>/tools/` (candidates + active) with `console.db`;
+per-session catalogs are derived. A structurally separated sandbox still cannot reach the
+gateway, so networked MCP in that mode waits for the broker in
+[limitations](limitations.md).
+
+**Freehand check (Phase 1).** The model decides whether an implementation is worth keeping,
+what to propose, which tools to call and whether to retry after a rejection. The environment
+supplies facts and bounds — validation results, quota/capability denials, pending/granted/
+"not served" states — not hidden prompt policy. Capability authority stays with the operator:
+the operator grants/denies/revokes and sets auto scope; pure-compute is pre-authorised only by
+explicit operator policy (`LIMES_TOOL_AUTO_GLOBAL`, default off); the operator's action is not
+a judgment that the abstraction is good. No automatic capture of successful commands, no
+capability-gap counter, no `reusable` flag on ordinary calls, no host-side auto-proposal, no
+auto-deopt, executor routing or workspace tools. See
+[ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check).
 
 ## `serve` and the environment-driven console
 
@@ -1636,8 +1805,9 @@ Under the state home:
 | path | written by | purpose |
 |---|---|---|
 | `sessions/<id>/` | the host (`limes run` / a launcher) | the session record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`, `.lock` (model-writable as before; no file facts) |
-| `console.db` (+ `-wal`, `-shm`) | the console's `console/db` package (host-owned, `0600`) | SQLite WAL control-plane store (schema v3): `launches` (append-only), `console_audit` (append-only), `file_sessions` (`files`/`empty`/`repo`), `sources` (upload rows; Git rows with `url`/`ref`/`commit`), `projects`, `artifacts` (`from` may be `declared`), `human_files` metadata; the agent can read it read-only on the local `/state` bind, never write it, and cannot see it on K8s; no Git token |
+| `console.db` (+ `-wal`, `-shm`) | the console's `console/db` package (host-owned, `0600`) | SQLite WAL control-plane store (schema v4): `launches` (append-only), `console_audit` (append-only), `file_sessions` (`files`/`empty`/`repo`), `sources` (upload rows; Git rows with `url`/`ref`/`commit`), `projects`, `artifacts` (`from` may be `declared`), `human_files` metadata, `tools`/`tool_builds`/`capability_grants`/append-only `control_events`; the agent can read it read-only on the local `/state` bind, never write it, and cannot see it on K8s; no Git token |
 | `files/<session>/` | the console's launcher (host-owned) | artifact snapshot blobs at `artifacts/<artifact-id>/<relpath>` (plus any legacy `.imported` markers); the agent can read it read-only on the local `/state` bind (not on the K8s shared claim) and never write it |
+| `tools/candidates/<tl_id>/`, `tools/active/<name>/` | the console's launcher (`tools.mbt`, host-owned, 0755/0644) | proposed tool manifest+entry and the materialized active set; `active/` is read-only for the operator toolhost and removed on revoke; the agent cannot write `<home>/tools/` |
 | `ephemeral/<id>/` | the host (ephemeral runs) | disposable workspace copies and `workspace.diff`; the only thing retention prunes |
 | `uploads/<upload-id>/` | the console's launcher | staged upload bytes (`blob`) and `meta.json` while a person composes a session; TTL-swept, never a source until create |
 | `human/<session>/inbox.jsonl` | the console or `limes say` | the human channel for a launched session (messages); read-only at `/human/inbox.jsonl` in the agent |
@@ -1648,7 +1818,7 @@ Under the state home:
 | `launches.jsonl` / `console-audit.jsonl` | legacy only | old append logs; imported once into `console.db` (`launches` / `console_audit`) on first open and renamed `.imported`; no longer written or read as the live store |
 | `*.imported` (e.g. `launches.jsonl.imported`, `files/<session>/sources.json.imported`) | the legacy importer | inert copies of consumed legacy files; safe to archive/delete once the DB is verified |
 | `audit/usage.jsonl` | the gateway | the hash-chained spend ledger; `start` fixes the audit path under `/state` so every socket launch mounts `<home>/audit` at `/audit` in the gateway only; `serve`/legacy launches can name another file with `LIMES_AUDIT_FILE` |
-| `mcp/catalog.json` | the console | the validated MCP registry's tool catalog (written when a registry is configured, rewritten on hot reload); the launcher points the agent at it as `/state/mcp/catalog.json` |
+| `mcp/catalog.json`, `mcp/catalogs/<session>.json` | the console | global and per-session catalogs derived from the merged effective control (operator registry + active DB tools + `limes_control`); rewritten on registry reload and tool control changes. The launcher points each agent at `/state/mcp/catalogs/<session>.json`; the global file stays the default/discovery file |
 
 A console-started session is still an ordinary session directory plus a launch record. The
 browser and API can:

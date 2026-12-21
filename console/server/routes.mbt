@@ -7,7 +7,8 @@
 /// afterwards. The rules mirror axum 0.8:
 ///
 /// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
-///   `/api/projects`, `/api/projects/{id}`, `/api/uploads`, the
+///   `/api/projects`, `/api/projects/{id}`, `/api/tool-proposals` and its
+///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the
 ///   `/sessions/{id}/{events,messages,stop}` routes and the session file/P1b routes
 ///   (`sources`, `workspace`, `diff`, `artifacts`, `human-files`, `export/patch`, `push`)
 ///   match exactly;
@@ -35,6 +36,11 @@ priv enum RouteKind {
   SessionPush
   Projects
   ProjectDetail
+  ToolProposals
+  ToolProposalDetail
+  ToolProposalGrant
+  ToolProposalReject
+  ToolProposalRevoke
   Uploads
   UploadContent
   UploadDetail
@@ -286,6 +292,61 @@ fn match_route(raw_path : String) -> RouteMatch {
             raw_aid: "",
             raw_tail: "",
             allow: "PUT",
+          }
+        }
+      }
+    }
+  }
+  if raw_path == "/api/tool-proposals" {
+    return route_match(ToolProposals, "GET,HEAD")
+  }
+  if raw_path.has_prefix("/api/tool-proposals/") {
+    let rest = raw_path[20:].to_owned()
+    match rest.find("/") {
+      None =>
+        if rest.length() > 0 {
+          return {
+            kind: ToolProposalDetail,
+            raw_id: rest,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "GET,HEAD",
+          }
+        }
+      Some(index) => {
+        let raw_id = rest[:index].to_owned()
+        let suffix = rest[index:].to_owned()
+        if raw_id.length() > 0 {
+          if suffix == "/grant" {
+            return {
+              kind: ToolProposalGrant,
+              raw_id,
+              raw_sid: "",
+              raw_aid: "",
+              raw_tail: "",
+              allow: "POST",
+            }
+          }
+          if suffix == "/reject" {
+            return {
+              kind: ToolProposalReject,
+              raw_id,
+              raw_sid: "",
+              raw_aid: "",
+              raw_tail: "",
+              allow: "POST",
+            }
+          }
+          if suffix == "/revoke" {
+            return {
+              kind: ToolProposalRevoke,
+              raw_id,
+              raw_sid: "",
+              raw_aid: "",
+              raw_tail: "",
+              allow: "POST",
+            }
           }
         }
       }

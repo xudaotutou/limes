@@ -139,6 +139,15 @@ fn bind_opt(value : String?) -> Bind {
 }
 
 ///|
+/// Bind a nullable integer: `Some` as INTEGER, `None` as SQL NULL.
+fn bind_opt_int(value : Int64?) -> Bind {
+  match value {
+    Some(number) => Bind::Int(number)
+    None => Bind::Null
+  }
+}
+
+///|
 fn finalize_stmt(stmt : Stmt) -> Unit {
   // `Statement::finalize` re-reports the previous step's error when one is pending; that
   // error was already captured by the caller, so a failing finalize must not mask it.
@@ -221,6 +230,20 @@ fn column_text_opt(stmt : Stmt, column : Int32) -> String? {
     @sqlite3.Value::Integer(number) => Some(number.to_string())
     @sqlite3.Value::Real(number) => Some(number.to_string())
     @sqlite3.Value::Blob(_) => None
+  }
+}
+
+///|
+/// A nullable integer column: SQL NULL is `None`, an integer value is `Some` (a REAL
+/// coerces to its integer value; any other storage class reads as `None`).
+fn column_int64_opt(stmt : Stmt, column : Int32) -> Int64? {
+  let value : @sqlite3.Value = stmt.stmt.column(index=column) catch {
+    _ => @sqlite3.Value::Null
+  }
+  match value {
+    @sqlite3.Value::Integer(number) => Some(number)
+    @sqlite3.Value::Real(number) => Some(number.to_int64())
+    _ => None
   }
 }
 

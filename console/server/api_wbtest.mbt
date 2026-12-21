@@ -1526,7 +1526,9 @@ fn test_server_state(config : @core.Config) -> ServerState {
     config,
     launcher: @launcher.Launcher::Noop,
     mcp: @core.McpControl::disabled(),
+    mcp_registry: @core.McpControl::disabled(),
     mcp_seen_text: None,
+    mcp_signature: None,
     provider: @core.ProviderControl::disabled(),
     legacy_echo: false,
   }

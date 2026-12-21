@@ -12,12 +12,20 @@
 priv struct ServerState {
   config : @core.Config
   launcher : @launcher.Launcher
-  /// The last good MCP control state; `GET /api/tools`, the internal MCP lease/policy
-  /// endpoints and session creation refresh it from the registry file on disk.
+  /// The effective MCP control (operator registry + DB active tools + control server)
+  /// that `GET /api/tools`, the internal MCP lease/policy endpoints, catalogs and session
+  /// creation use. Rebuilt from the registry file and `console.db` on every MCP-touching
+  /// request.
   mut mcp : @core.McpControl
+  /// The last good operator-registry-only control (DB/control servers are layered on top
+  /// by `with_dynamic`), kept when a registry edit fails to load.
+  mut mcp_registry : @core.McpControl
   /// The registry file text the server last acted on (the last good text or the last
   /// broken text already reported), so unchanged files are not re-parsed per request.
   mut mcp_seen_text : String?
+  /// Signature of the effective control the catalogs were last written from; a changed
+  /// signature rewrites the global and per-session catalogs.
+  mut mcp_signature : String?
   provider : @core.ProviderControl
   /// The Phase 0 shim keeps POST /api/echo for its smoke test; the production app does not
   /// expose it.
@@ -81,6 +89,12 @@ async fn dispatch(
   res : @moonback.Responder,
 ) -> Unit {
   let raw_path = req.path.to_owned()
+  // The model-facing control MCP endpoint (ADR 0033): internal service-token auth plus
+  // `x-limes-session-id`, never the operator bearer token and never the static shell.
+  if raw_path == "/mcp" {
+    handle_control_mcp(state, req, res)
+    return
+  }
   // The gateway's MCP lease API has its own service-token authentication and is never
   // part of the operator API or the public static shell.
   if raw_path.has_prefix("/internal/") {
@@ -205,7 +219,14 @@ async fn dispatch(
         }
       }
       let decoded_id = match route.kind {
-        SessionDetail | SessionEvents | SessionMessages | SessionStop =>
+        SessionDetail
+        | SessionEvents
+        | SessionMessages
+        | SessionStop
+        | ToolProposalDetail
+        | ToolProposalGrant
+        | ToolProposalReject
+        | ToolProposalRevoke =>
           match decode_path_param(route.raw_id, "id") {
             Ok(id) => id
             Err(message) => {
@@ -234,6 +255,14 @@ async fn dispatch(
         Retention => handle_retention(state)
         RetentionPrune => handle_retention_prune(state)
         Tools => handle_tools(state)
+        ToolProposals => handle_tool_proposals_list(state)
+        ToolProposalDetail => handle_tool_proposal_get(state, decoded_id)
+        ToolProposalGrant =>
+          handle_tool_proposal_grant(state, req, who, decoded_id)
+        ToolProposalReject =>
+          handle_tool_proposal_reject(state, req, who, decoded_id)
+        ToolProposalRevoke =>
+          handle_tool_proposal_revoke(state, req, who, decoded_id)
         _ => Ok(reply(404, error_json("no such endpoint")))
       }
       match outcome {

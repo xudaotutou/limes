@@ -6,9 +6,12 @@ web framework is isolated to this boundary and could be replaced without touchin
 plane's rules. The server writes **no files** and no launch/file-fact/human-file rows: those
 are written by `console/launcher`/`console/core` through `console/db`; it reads the launch/
 audit state back through the launcher (and uses `@db.control_db_path` to name
-`<home>/console.db` in the stop-404 error). Its **one DB write** is P1b project CRUD:
+`<home>/console.db` in the stop-404 error). Its DB writes are P1b project CRUD:
 `projects.mbt` inserts/updates/deletes project rows through `console/db` for `/api/projects`
-(audited through `console/core`); every other route only reads.
+(audited through `console/core`), and Phase 1 tool sedimentation: tool/build/grant/control-event
+rows for `/mcp` and `/api/tool-proposals` through `console/db`, with artifact files written by
+`console/launcher/tools.mbt` (the server writes no files). The toolhost never reads or writes
+`console.db`; the server never runs tools.
 
 The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
 `auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
@@ -101,9 +104,29 @@ table.
 | GET | `/api/sessions/{id}/human-files` | list attached human files `{session, files:[{id,name,path,bytes,sha256,created_at}]}` (`path` = `/human/files/<name>`), insertion order, unaudited; no running requirement (files persist) |
 | POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
 | POST | `/api/sessions/{id}/stop` | socket launcher: Engine API `kill?signal=SIGUSR1` to the agent container (200, 409 when it is not running or the record is missing); legacy local: `@session.Session::request_stop` (`host.pid`); 501 for k8s; audited as `ACTION_STOP` |
+| GET, HEAD | `/api/tool-proposals` | Phase 1 tool sedimentation: all DB tools newest first `{"tools":[view...]}` |
+| GET, HEAD | `/api/tool-proposals/{id}` | one DB tool `{"tool":view}`; unknown id 404 |
+| POST | `/api/tool-proposals/{id}/grant` | body `{scope?:"session"\|"shared"}` (empty/`{}` = session); pending only; 200 `{"tool":view}`; 400 bad body/scope, 404 unknown, 409 not pending, 500 store/materialize failure (rollback to pending, no active dir); appends `tool_granted`/`tool_activated` control events |
+| POST | `/api/tool-proposals/{id}/reject` | optional `{reason?}`; pending only → 200 `{"tool":view}`; 404/409; appends `tool_rejected` |
+| POST | `/api/tool-proposals/{id}/revoke` | `{}`/empty; active only → 200 `{"tool":view}`; 404/409; removes the active dir and appends `tool_revoked` |
+| POST | `/mcp` | model-facing control MCP (ADR 0033), exact path, not `/api/*`: internal bearer `LIMES_MCP_INTERNAL_TOKEN` + `x-limes-session-id`; JSON-RPC `tools/call` `tool.propose`; success JSON-RPC result text JSON `{candidate,auto_activated,message}`; `-32600` invalid request shape, `-32601` unknown method (`initialize`/`tools/list` included), `-32602` unknown tool/missing or bad params/`manifest_path`, `-32000` validation/policy/quota/path/digest (with `tool_propose_denied`, no rows); proposals disabled → 200 JSON-RPC `-32000`; missing/wrong auth 401 `WWW-Authenticate: Bearer`; missing/invalid session header 400 JSON, nonexistent session 403 JSON; non-POST 405 `Allow: POST` |
 | GET | `/api/retention` | retention report (any token holder) |
 | POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
+
+`GET /api/tools` remains the operator-registry artifact view; DB tools are only through
+`/api/tool-proposals`, and all three operator POSTs return 200 `{"tool": view}` (no 201/204);
+`control_events` are separate from the eleven `console_audit` actions; actors are
+`session:<sid>` for denied/proposed, `auto` for auto activation/rejection, and the operator
+label for operator actions; a grant appends `tool_granted` + `tool_activated`, reject records
+the optional reason in `tool_rejected`, and candidate artifacts are kept on pending/reject/
+revoke (only the active directory is removed on revoke). A missing `LIMES_TOOLHOST_URL` leaves
+active tools `served:false`, absent from catalogs, and their lease is 403; a control lease
+with proposals off/self URL unset is 403 with the disabled/not-configured message. Proposal
+names are not reserved-checked; only the operator registry rejects `limes_control`/
+`limes_tool_*`. `/mcp` is the only
+non-`/api` authenticated route besides `/internal/*`: it uses the internal MCP token and
+session header, never the operator bearer token, and is authenticated before method checks.
 
 The session-file routes (uploads, sources, human files, workspace, diff, artifacts,
 `/export/patch`, `/push`, `/api/host`) keep auth-before-404/405 and their full status contract
@@ -148,7 +171,7 @@ rejected before the body).
 
 ## Tests
 
-`moon test --target native console/server` — 23 tests:
+`moon test --target native console/server` — the package tests:
 
 - `adapter_wbtest.mbt`: pure helpers (path safety, MIME table, `since` parsing, route table,
   percent decoding, message formatting) and real-TCP loopback tests for health/HEAD, auth
@@ -174,7 +197,11 @@ rejected before the body).
   launch record), `GET/HEAD /export/patch` (404 pre-write vs 200 empty for a finished
   no-change session; `/diff` empty there too), `/push` (400/409/success/audit; no-change
   creates no remote branch), the Git source
-  entry/content-400 and the eleven audit actions.
+  entry/content-400 and the eleven audit actions. Phase 1 tool sedimentation coverage
+  (`tools_wbtest.mbt` and additions) covers `/mcp` (auth/405, session header, `tool.propose`
+  replies and errors, proposals disabled), the operator API (GET/HEAD list/detail, POST
+  grant/reject/revoke statuses and `control_events`, no `console_audit` rows), catalog merge,
+  per-session catalogs, reserved names and `served`.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
 contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
@@ -200,12 +227,17 @@ group.
   `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
   SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
   handler wiring and the audit rows.
-- **P1a/P1b scope.** Human files, the `outputs/artifacts.json` manifest, Projects, Git
+- **P1a/P1b/P1-tools scope.** Human files, the `outputs/artifacts.json` manifest, Projects, Git
   sources, patch export and push are not in the 43-case golden harness (they are covered by
   package/UI tests and the container smoke; `project_id` is omitted when absent so existing
-  transcripts stay identical). Human-file attach requires a running session and writes no
-  auto message; there is no delete/rename/overwrite route. `record_artifact` is a model-written
-  manifest, not an MCP tool or a server route. Git token resolution/clone/push live in
-  `console/launcher/git.mbt`; the server never handles the token or runs git. `/api/projects`
-  is the server's only DB write; it writes no files. No SSH, PR/`gh`, force push, zip bundle or
-  live project checkout in P1b.
+  transcripts stay identical). Phase 1 tool sedimentation (`/mcp`, `/api/tool-proposals`,
+  per-session catalogs, toolhost directory mode) is also not in the golden harness; the
+  golden 43 stays for existing transcripts. Human-file attach requires a running session and
+  writes no auto message; there is no delete/rename/overwrite route. `record_artifact` is a
+  model-written manifest, not an MCP tool or a server route. Git token resolution/clone/push
+  live in `console/launcher/git.mbt`; the server never handles the token or runs git.
+  `/api/projects` and the tool routes are the server's DB writes; it writes no files (tool
+  artifacts are written by `console/launcher/tools.mbt`). The toolhost never reads the DB. No
+  SSH, PR/`gh`, force push, zip bundle or live project checkout in P1b; no tool approval UI,
+  auto-deopt/executor routing/workspace tools or partial capability narrowing in Phase 1
+  tools.

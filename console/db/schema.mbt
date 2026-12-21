@@ -6,17 +6,19 @@
 ///   - 1 = Phase 1 schema (artifacts `from` in outputs|pinned, no `human_files`);
 ///   - 2 = P1a schema (`artifacts.from` also allows `declared`; `human_files` table);
 ///   - 3 = P1b schema (`sources` git columns `url`/`ref`/`commit`; `file_sessions.mode`
-///         also admits `repo`; `projects` table).
+///         also admits `repo`; `projects` table);
+///   - 4 = Phase 1 tool sedimentation (`tools`, `tool_builds`, `capability_grants`,
+///         `control_events`; append-only control events, unique live tool/grant indexes).
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
-/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3, a v1 DB
-/// runs v2 then v3, a v2 DB runs only the v2→v3 step, and a DB written by a newer console
-/// is refused instead of guessed at. The v1 script is idempotent
-/// (`CREATE ... IF NOT EXISTS`), so a version-0 file with tables already present (a raw
-/// test fixture) is still brought to the current version.
+/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3 → v4, a v1
+/// DB runs v2 then v3 then v4, a v2 DB runs v3 then v4, a v3 DB runs only v3→v4, and a DB
+/// written by a newer console is refused instead of guessed at. The v1 script is
+/// idempotent (`CREATE ... IF NOT EXISTS`), so a version-0 file with tables already
+/// present (a raw test fixture) is still brought to the current version.
 
 ///|
-let schema_version : Int64 = 3
+let schema_version : Int64 = 4
 
 ///|
 /// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
@@ -160,6 +162,81 @@ let schema_v3_sql : String =
   #|);
 
 ///|
+/// Migration v3→v4 (Phase 1 tool sedimentation, ADR 0033): add `tools`, `tool_builds`,
+/// `capability_grants` and `control_events` with their constraints, unique indexes and
+/// append-only triggers. Existing tables are untouched; all four start empty. The v4
+/// script is idempotent (`IF NOT EXISTS`) so a version-0 fixture that already carries these
+/// tables still migrates cleanly.
+///
+/// Invariants enforced by the schema:
+///   - one row per `(name, version)` forever (`tools_name_version`);
+///   - at most one live (pending|active) row per `name` (`tools_one_live_name`, partial);
+///   - `session_id` is non-null iff `scope='session'`;
+///   - at most one unrevoked grant per tool (`capability_grants_one_live`, partial);
+///   - `control_events` is append-only (BEFORE UPDATE/DELETE triggers).
+let schema_v4_sql : String =
+  #|CREATE TABLE IF NOT EXISTS tools (
+  #|  id TEXT PRIMARY KEY,
+  #|  name TEXT NOT NULL,
+  #|  version TEXT NOT NULL,
+  #|  description TEXT NOT NULL,
+  #|  manifest_json TEXT NOT NULL,
+  #|  manifest_sha256 TEXT NOT NULL,
+  #|  wasm_sha256 TEXT NOT NULL,
+  #|  entry TEXT NOT NULL,
+  #|  requested_permissions TEXT NOT NULL,
+  #|  status TEXT NOT NULL CHECK (status IN ('pending','active','rejected','revoked')),
+  #|  scope TEXT NOT NULL CHECK (scope IN ('session','shared')),
+  #|  session_id TEXT,
+  #|  created_by TEXT NOT NULL,
+  #|  created_at INTEGER NOT NULL,
+  #|  activated_at INTEGER,
+  #|  revoked_at INTEGER,
+  #|  CHECK ((scope='session' AND session_id IS NOT NULL) OR (scope='shared' AND session_id IS NULL))
+  #|);
+  #|CREATE UNIQUE INDEX IF NOT EXISTS tools_name_version ON tools(name, version);
+  #|CREATE UNIQUE INDEX IF NOT EXISTS tools_one_live_name ON tools(name) WHERE status IN ('pending','active');
+  #|CREATE TABLE IF NOT EXISTS tool_builds (
+  #|  id TEXT PRIMARY KEY,
+  #|  tool_id TEXT NOT NULL REFERENCES tools(id),
+  #|  session_id TEXT,
+  #|  source_sha256 TEXT NOT NULL,
+  #|  wasm_sha256 TEXT NOT NULL,
+  #|  artifact_dir TEXT NOT NULL,
+  #|  validation_json TEXT NOT NULL,
+  #|  validation_status TEXT NOT NULL CHECK (validation_status IN ('valid','invalid')),
+  #|  created_at INTEGER NOT NULL
+  #|);
+  #|CREATE TABLE IF NOT EXISTS capability_grants (
+  #|  id TEXT PRIMARY KEY,
+  #|  tool_id TEXT NOT NULL REFERENCES tools(id),
+  #|  capabilities_json TEXT NOT NULL,
+  #|  granted_by TEXT NOT NULL,
+  #|  grant_kind TEXT NOT NULL CHECK (grant_kind IN ('auto','operator')),
+  #|  scope TEXT NOT NULL CHECK (scope IN ('session','shared')),
+  #|  granted_at INTEGER NOT NULL,
+  #|  revoked_at INTEGER
+  #|);
+  #|CREATE UNIQUE INDEX IF NOT EXISTS capability_grants_one_live ON capability_grants(tool_id) WHERE revoked_at IS NULL;
+  #|CREATE TABLE IF NOT EXISTS control_events (
+  #|  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  #|  ts INTEGER NOT NULL,
+  #|  actor TEXT NOT NULL,
+  #|  action TEXT NOT NULL,
+  #|  tool_id TEXT,
+  #|  session_id TEXT,
+  #|  detail_json TEXT NOT NULL
+  #|);
+  #|CREATE TRIGGER IF NOT EXISTS control_events_no_update BEFORE UPDATE ON control_events
+  #|BEGIN
+  #|  SELECT RAISE(ABORT, 'control_events is append-only');
+  #|END;
+  #|CREATE TRIGGER IF NOT EXISTS control_events_no_delete BEFORE DELETE ON control_events
+  #|BEGIN
+  #|  SELECT RAISE(ABORT, 'control_events is append-only');
+  #|END;
+
+///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
@@ -211,8 +288,9 @@ fn read_user_version(handle : @sqlite3.Connection) -> Result[Int64, String] {
 ///|
 /// Bring the database to `schema_version` inside one `BEGIN IMMEDIATE` transaction, so two
 /// processes opening a fresh home serialize and only one runs the migration. Every step is
-/// applied in order: v0 → v1 → v2 → v3. The final version is recorded only together with
-/// the whole migration, so a crash or error leaves the previous version and schema intact.
+/// applied in order: v0 → v1 → v2 → v3 → v4. The final version is recorded only together
+/// with the whole migration, so a crash or error leaves the previous version and schema
+/// intact.
 fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
@@ -269,6 +347,15 @@ fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
       Err(error) => {
         let _ = exec_sql(handle, "ROLLBACK")
         return Err("could not migrate the schema from v2 to v3: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  if version < 4 {
+    match exec_sql(handle, schema_v4_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v3 to v4: " + error)
       }
       Ok(_) => ()
     }

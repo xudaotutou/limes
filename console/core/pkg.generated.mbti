@@ -150,6 +150,12 @@ pub const TOKEN_USER_VAR : String = "LIMES_CONSOLE_TOKEN_USER"
 
 pub const TOKEN_VAR : String = "LIMES_CONSOLE_TOKEN"
 
+pub const TOOLHOST_URL_VAR : String = "LIMES_TOOLHOST_URL"
+
+pub const TOOL_AUTO_GLOBAL_VAR : String = "LIMES_TOOL_AUTO_GLOBAL"
+
+pub const TOOL_PROPOSALS_VAR : String = "LIMES_TOOL_PROPOSALS"
+
 pub const UI_DIST_VAR : String = "LIMES_UI_DIST"
 
 pub let api_styles : Array[String]
@@ -267,6 +273,10 @@ pub(all) struct Config {
   mut mcp_config_file : String
   mut mcp_secrets_dir : String
   mut mcp_internal_token : String
+  mut toolhost_url : String
+  mut tool_auto_global : Bool
+  mut tool_proposals : Bool
+  mut console_self_url : String
   mut provider_config_file : String
   mut provider_secrets_dir : String
 }
@@ -373,7 +383,10 @@ pub fn McpControl::policy_json(Self, String) -> @json.Json
 pub fn McpControl::server(Self, String) -> McpServer?
 pub fn McpControl::session_allows(Self, String, String) -> Bool
 pub fn McpControl::tools_json(Self) -> @json.Json
+pub fn McpControl::with_dynamic(Self, String, String, Bool, String) -> Result[Self, String]
+pub fn McpControl::write_all_session_catalogs(Self, String) -> Result[Unit, String]
 pub fn McpControl::write_catalog(Self, String) -> Result[Unit, String]
+pub fn McpControl::write_session_catalog(Self, String, String) -> Result[Unit, String]
 
 pub(all) struct McpLease {
   server : String
@@ -389,6 +402,9 @@ pub(all) struct McpServer {
   credential : String
   tools : Array[McpTool]
   artifact : ArtifactMeta?
+  independent : Bool
+  allowed_sessions : Array[String]?
+  session_header : Bool
 }
 
 pub(all) struct McpTool {

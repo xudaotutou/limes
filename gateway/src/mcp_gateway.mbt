@@ -81,7 +81,13 @@ fn mcp_lease_from_json(
     Some(value) if value.trim().length() > 0 => value
     _ => "authorization"
   }
-  Ok({ url, key, auth_header, })
+  // Only an explicit boolean `true` enables the session header; anything else (absent,
+  // false, wrong type) keeps the external-server default: no session identity.
+  let session_header = match object.get("session_header") {
+    Some(@json.Json::True) => true
+    _ => false
+  }
+  Ok({ url, key, auth_header, session_header, })
 }
 
 ///|
@@ -161,26 +167,19 @@ fn mcp_method_and_tool(body : String) -> (String, String) {
 
 ///|
 fn mcp_proxy_headers(
+  cfg : Cfg,
   srv : McpServer,
   req : @http.RequestHeader,
 ) -> Map[@http.CaseInsensitiveString, String] {
-  let headers : Map[@http.CaseInsensitiveString, String] = Map([])
-  headers["content-type"] = "application/json"
-  headers["accept"] = "application/json, text/event-stream"
-  // Forward transport state exactly; the gateway does not interpret MCP sessions.
+  // Same credential and (only when leased) session header as the legacy tool shorthand.
+  let headers = mcp_headers(cfg, srv)
+  // Forward transport state exactly; the gateway does not interpret MCP sessions. Neither
+  // a caller-supplied session id nor any other header is forwarded.
   for name in ["mcp-session-id", "mcp-protocol-version", "last-event-id"] {
     let key = @http.CaseInsensitiveString(name)
     match req.headers.get(key) {
       Some(value) if value.length() > 0 => headers[key] = value
       _ => ()
-    }
-  }
-  if srv.key.length() > 0 {
-    let name = @http.CaseInsensitiveString(srv.auth_header)
-    if srv.auth_header.to_lower() == "authorization" {
-      headers[name] = "Bearer \{srv.key}"
-    } else {
-      headers[name] = srv.key
     }
   }
   headers
@@ -219,7 +218,7 @@ async fn handle_mcp_jsonrpc(
       }
     }
     let result = Some(
-      @http.post_text(srv.url, body, headers=mcp_proxy_headers(srv, req)),
+      @http.post_text(srv.url, body, headers=mcp_proxy_headers(cfg, srv, req)),
     ) catch {
       _ => None
     }

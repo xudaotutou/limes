@@ -10,9 +10,11 @@ hostPath volumes with an RWX backend (see
 [Session storage](#session-storage-single-node-hostpath)). With the component installed,
 file sources are available (`GET /api/host` reports `files: true`); the default
 `deploy/console.yaml` leaves them off (see [Files and outputs](#files-and-outputs-file-sources)).
-The console's launch/audit/file-facts database (`console.db`, SQLite WAL) and artifact
-snapshots live on the console's own `limes-console-state` PVC, not on the shared claim (see
-[Control-plane database](#control-plane-database-consoledb)).
+The console's launch/audit/file-facts/tool-sedimentation database (`console.db`, SQLite WAL,
+schema v4) and artifact snapshots/tool artifacts/catalogs live on the console's own
+`limes-console-state` PVC, not on the shared claim (see
+[Control-plane database](#control-plane-database-consoledb) and
+[Tool sedimentation](#tool-sedimentation-phase-1-adr-0033)).
 
 ```sh
 # after the host directories, Namespace and the two Secrets below exist:
@@ -379,6 +381,7 @@ that exist while a connection is open) on the console's own `/state` PVC
 | `file_sessions`, `sources`, `artifacts` | file mode (`files`, `repo` or `empty`), source metadata (upload rows plus git rows with `url`/`ref`/`commit`; git rows have `path:""`, `bytes:0`, `sha256:""`) and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
 | `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
 | `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |
+| `tools`, `tool_builds`, `capability_grants`, `control_events` | Phase 1 tool sedimentation (ADR 0033): proposed tools (`tl_…`, status `pending`/`active`/`rejected`/`revoked`, scope `session`/`shared`), their build/validation records, capability grants (`auto` for empty permissions, `operator` otherwise) and the append-only control-event log (`tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`). Candidate artifacts live under `<home>/tools/candidates/<tl_id>/` and materialized active artifacts under `<home>/tools/active/<name>/` on `limes-console-state` |
 
 `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
 legacy names only: the first open of a fresh database imports them once and renames each file
@@ -386,14 +389,15 @@ to `<name>.imported` (a malformed line is skipped, not fatal). After that they a
 new sessions write no JSON facts. `files/<session>/` is still used for artifact snapshot
 bytes and stays on `limes-console-state` alongside the database.
 
-**Schema v3 and migration.** A fresh database ends at `PRAGMA user_version = 3`. Opening an
+**Schema v4 and migration.** A fresh database ends at `PRAGMA user_version = 4`. Opening an
 older database migrates it in place on first open (inside the open transaction): v1→v2 adds
 `human_files` and widens `artifacts.from` to `declared`; v2→v3 adds the nullable
 `sources.url`/`ref`/`commit` columns, rebuilds `file_sessions` so its mode also allows `repo`,
-and creates `projects`; existing launches, audit rows, upload sources, artifacts, human files
-and snapshot blobs are preserved (legacy/upload rows get NULL git columns). An older console
-build refuses a v2/v3 database, so back it up before downgrading. No manual step is needed on
-upgrade — the first console start against the existing `limes-console-state` PVC migrates it.
+and creates `projects`; v3→v4 adds `tools`, `tool_builds`, `capability_grants` and
+`control_events` (with the append-only trigger); existing rows, candidates/active artifacts
+and snapshot blobs are preserved. An older console build refuses a v2/v3/v4 database, so back
+it up before downgrading. No manual step is needed on upgrade — the first console start
+against the existing `limes-console-state` PVC migrates it.
 
 The database file is created mode 0600 with `journal_mode=WAL` (the open fails clearly if the
 filesystem refuses WAL), `synchronous=FULL` and `busy_timeout=5000`. **WAL needs a local POSIX
@@ -413,8 +417,75 @@ configured) `project.md` live on the human-channels claim
 that claim, `project.md` is on `limes-console-state` under `/state/human/<session>/` and the
 Pod cannot see it, and repository seeds live on the session-records claim
 (`workspaces/<session>`, including `.git`), so include both host directories in the backup
-too. `projects` rows are in `console.db` on `limes-console-state`. `limes-console-state` is a
-PVC, not a backup; Kubernetes does not back it up.
+too. `projects` rows and the tool-sedimentation rows are in `console.db` on `limes-console-state`.
+Proposed/active tool artifacts under `/state/tools/candidates/` and `/state/tools/active/`
+are host-owned files on that same PVC (the `mcp/` catalogs are derived and regenerated), so
+include `tools/` in the state backup; manifests/artifacts carry no secrets. `limes-console-state`
+is a PVC, not a backup; Kubernetes does not back it up.
+
+### Tool sedimentation (Phase 1, ADR 0033)
+
+A model can propose a validated Wasm tool from its session work copy through the
+`limes_control` MCP server (`tool.propose`, served by the console at `POST /mcp`; the gateway
+adds `x-limes-session-id` only for that control lease). The console validates the
+manifest/digest, records the proposal in `console.db` schema v4 and keeps the candidate under
+`/state/tools/candidates/<tl_id>/`; nothing is captured from ordinary commands. Pure-compute
+tools (the full manifest permission grammar is empty: empty/absent arrays for
+`fs.read`/`write`, `net.dns`/`connect`/`bind`, `env.from_host`/`required_from_host`; an
+empty/absent `env.set` object; `process.spawn` false; no unknown keys; forge emits the full
+empty object) auto-activate, `session` scope by default;
+tools with any non-empty capability or unknown key/subkey stay `pending` until the operator
+grants capabilities with
+`POST /api/tool-proposals/{id}/grant` (reject/revoke are operator actions too). The operator
+grants capabilities, not the abstraction.
+
+**Console env (all optional; commented examples in `deploy/console.yaml`):**
+
+| variable | effect |
+|---|---|
+| `LIMES_TOOLHOST_URL` | Base URL of the operator-run toolhost, e.g. `http://limes-toolhost:19876` (trailing `/` trimmed). Active DB tools appear in catalogs as `limes_tool_<name>` with URL `<base>/mcp/<name>` and are callable through the gateway. Unset: they activate/are recorded, `served:false`, and are not listed or callable — a fact, not an error. |
+| `LIMES_TOOL_AUTO_GLOBAL` | `1`/`true`/`yes`/`on` lets empty-permission proposals auto-activate `shared`; default off = `session` scope (the model cannot choose or widen scope). |
+| `LIMES_TOOL_PROPOSALS` | Default on. `0`/`false`/`no`/`off` disables `POST /mcp` proposals and removes `limes_control` from catalogs/leases; existing active DB tools still serve. |
+| `LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN` | The console's own internal URL (`http://limes-console:18991`) and the service token the gateways use for MCP/provider leases. The self URL makes `limes_control` appear when proposals are on; both are required for the gateway lease path that calls it and for provider/MCP leasing. The token must come from a Secret (create `limes-mcp-internal` key `token` out of band, or reuse your existing internal service token), never inline. |
+
+Attaching only `LIMES_TOOLHOST_URL` is enough to make DB tools callable once the toolhost Pod
+exists; proposals additionally need the internal URL (and the token for the gateway lease).
+
+**Serving: the toolhost is operator-provisioned; the console never starts it.** The toolhost
+reads only the materialized directory, never `console.db`, and holds no key or compiler. An
+applyable example is [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml)
+(not part of the Kustomize base/overlays):
+
+```sh
+just image-toolhost                      # builds limes-toolhost:dev locally (not released by release.yml)
+# load it into the node (k3s ctr images import / k3d image import / docker save | ...)
+kubectl --context <context> -n limes apply -f deploy/toolhost-k8s.example.yaml
+```
+
+It runs one `Deployment/limes-toolhost` + `Service/limes-toolhost` (port 19876) as uid 1000
+with a read-only root filesystem and mounts the console's `limes-console-state` PVC
+**read-only** at `/tools/active`; the container command is
+`limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876` (YAML form:
+`["/usr/local/bin/limes-toolhost", "serve", "--tools-dir", "/tools/active", "--listen", "0.0.0.0:19876"]`).
+
+The console writes `/state/tools/active/<name>/tool.manifest.json` + `<entry>` as 0755 dirs /
+0644 files (readable by uid 1000), and the toolhost serves each at `/mcp/<name>`, scanning per
+request so activations, replacements and revocations are hot. Invalid/duplicate entries are
+skipped with a warning. **Single-node only in Phase 1**: both Pods mount the console's RWO
+`limes-console-state` PVC on the same node; multi-node needs Phase 2+ storage and the Phase 3
+Postgres store. The Service is cluster-internal (it executes Wasm artifacts; keep it off
+public networks). For local Compose/Docker, run the same image on `limes-console-net` with
+`<console host home>/tools/active` mounted read-only at `/tools/active`; see
+[local-first](../docs/local-first.md#tools-wasm-tool-artifacts).
+
+**Reserved names.** The operator registry (`LIMES_MCP_CONFIG_FILE`) may not name a server
+`limes_control` or `limes_tool_*` — those are synthesized by the console from the DB;
+a registry edit that uses them is rejected and the console keeps its last good state (a
+startup warning, not a crash). Operator-registered artifacts (`limes-toolhost register`) and
+external MCP servers keep working as before; `GET /api/tools` remains the operator-registry
+view while DB tools are managed through `GET,HEAD /api/tool-proposals` and the operator POSTs. DB tools ignore the
+operator registry's `sessions` allowlist: session-scoped tools are visible only to their
+proposing session's catalog and lease, shared ones to every session.
 
 ## In-cluster Magpie vs outside
 
@@ -454,7 +525,7 @@ Everything an operator edits is in the overlay's `kustomization.yaml` (plus the 
 component for a multi-node RWX swap):
 
 - **Images.** The `images:` block pins `ghcr.io/xudaotutou/limes:edge` (runtime) and
-  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.18.0` or
+  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.19.0` or
   `digest: sha256:...`, or use a mirror with `newName`. Keep two values in step: the applied
   console image, and `LIMES_LAUNCHER_IMAGE` in the console patch, which is the string the
   console copies into each session Pod (kustomize's `images:` transformer does not rewrite an
@@ -502,10 +573,12 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v3
-with its transient `-wal`/`-shm` files for launches, console audit, file facts, `human_files`
-and `projects`, artifact snapshots under `files/<session>/artifacts/` (outputs, declared and
-pinned), and disposable workspace copies), the three storage objects
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v4
+with its transient `-wal`/`-shm` files for launches, console audit, file facts, `human_files`,
+`projects` and the tool-sedimentation rows, artifact snapshots under
+`files/<session>/artifacts/` (outputs, declared and pinned), proposed/active tool artifacts
+under `tools/candidates/` + `tools/active/`, MCP catalogs, and disposable workspace copies),
+the three storage objects
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
 `storageClassName: ""`, reclaim `Retain`; the PVs are cluster-scoped and the claims are bound
@@ -523,7 +596,10 @@ and the artifact snapshot bytes under `files/<session>/artifacts/` stay on
 `limes-console-state` (not on the claim), and `console.db` needs that local POSIX volume
 (single-node; HA is Phase 2). The console image carries `git` for repository clone/push; the
 git token, if any, is an out-of-band Secret referenced from the console env/mount only, never
-part of the install.
+part of the install. Tool-sedimentation serving is **not** installed by the overlays: the
+operator runs the toolhost example (above) and sets `LIMES_TOOLHOST_URL` /
+`LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS` plus the internal URL/token pair as needed;
+`limes-toolhost:dev` is built locally (`just image-toolhost`), not released.
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -554,14 +630,17 @@ kubectl --context <context> logs -f limes-session -c agent
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
 the console patch is re-merged, the PVCs (and therefore `console.db` with its `-wal`/`-shm`
-files — migrated to schema v3 (v1→v2→v3) on the first start — and the artifact snapshots
-under `files/` in `limes-console-state`, plus the shared session records, file-source
+files — migrated to schema v4 (v1→v2→v3→v4) on the first start — and the artifact snapshots
+under `files/` plus the `tools/candidates` and `tools/active` artifacts in
+`limes-console-state`, plus the shared session records, file-source
 workspaces and cloned repository seeds/working copies, usage ledger, and human channels
 (messages, human files, `project.md`)) are kept, the PVs and their host directories are
-untouched, and the Secrets (including any git token Secret) are untouched because no
-kustomization defines them. Session Pods already launched keep running. Back up `console.db`
-and the snapshot blobs before upgrading in case you need to restore or downgrade; an older
-console refuses a v2/v3 database.
+untouched, and the Secrets (including any git token or internal MCP token Secret) are
+untouched because no kustomization defines them. Session Pods already launched keep running.
+The operator-applied toolhost example (if used) is outside the overlays and is not touched
+by a re-apply; it picks up new/changed/removed active artifacts on the next request. Back up
+`console.db`, the snapshot blobs and `tools/` before upgrading in case you need to restore or
+downgrade; an older console refuses a v2/v3/v4 database.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster

@@ -89,8 +89,52 @@ async fn handle_mcp_lease(
   }
   let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
   refresh_mcp_registry(state)
+  // The console's own control MCP server is leased specially (ADR 0033 §5): its
+  // credential is the internal service token, its URL is the console's own `/mcp`, and the
+  // lease asks the gateway to add `x-limes-session-id` (only for this server).
+  if server == "limes_control" {
+    match state.mcp.server("limes_control") {
+      Some(control) if control.session_header && state.mcp.enabled =>
+        if !state.mcp.session_allows(session_id, "limes_control") {
+          send_error_json(
+            req, res, 403, "MCP server 'limes_control' is not allowed for this session",
+          )
+        } else {
+          write_session_catalog_best_effort(state, session_id)
+          send_json_value(
+            req,
+            res,
+            200,
+            @json.Json::object({
+              "server": @json.Json::string("limes_control"),
+              "url": @json.Json::string(control.url),
+              "auth_header": @json.Json::string("authorization"),
+              "value": @json.Json::string(state.config.mcp_internal_token),
+              "session_header": @json.Json::boolean(true),
+            }),
+          )
+        }
+      _ =>
+        send_error_json(
+          req,
+          res,
+          403,
+          if !state.config.tool_proposals {
+            "tool proposals are disabled on this console (LIMES_TOOL_PROPOSALS)"
+          } else if state.config.console_self_url.length() == 0 {
+            "the console control server is not configured (LIMES_LAUNCHER_MCP_INTERNAL_URL is unset)"
+          } else {
+            "MCP server 'limes_control' is not configured"
+          },
+        )
+    }
+    return
+  }
   match state.mcp.lease(session_id, server) {
-    Ok(lease) =>
+    Ok(lease) => {
+      // Refresh the requested session's catalog on demand so a caller that never went
+      // through session creation still gets its per-session catalog before `limes-mcp list`.
+      write_session_catalog_best_effort(state, session_id)
       send_json_value(
         req,
         res,
@@ -102,6 +146,7 @@ async fn handle_mcp_lease(
           "value": @json.Json::string(lease.value),
         }),
       )
+    }
     Err(error) => send_error_json(req, res, 403, error)
   }
 }
@@ -132,6 +177,7 @@ async fn handle_mcp_policy(
   }
   let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
   refresh_mcp_registry(state)
+  write_session_catalog_best_effort(state, session_id)
   send_json_value(req, res, 200, state.mcp.policy_json(session_id))
 }
 

@@ -12,7 +12,7 @@ pub let agent_container : String
 
 pub let agent_entrypoint : String
 
-pub fn agent_environment(SessionSpec) -> Array[(String, String)]
+pub fn agent_environment(SessionSpec, String) -> Array[(String, String)]
 
 pub let app_name : String
 
@@ -53,6 +53,10 @@ pub let backend_local : String
 pub fn bind_mount(String, String, Bool, Bool) -> String
 
 pub fn bytes_len(String) -> Int32
+
+pub fn canonical_tool_json(@json.Json) -> String
+
+pub let capability_grant_id_prefix : String
 
 pub async fn cleanup_uploads(String, Array[String]) -> Result[Unit, String]
 
@@ -380,6 +384,8 @@ pub let managed_by : String
 
 pub let managed_by_label : String
 
+pub async fn materialize_active_tool(String, String, ToolProposalArtifact) -> Result[Unit, String]
+
 pub async fn materialize_project_source(String, String, String, FileLimits) -> Result[(GitSource, @db.ProjectRow), String]
 
 pub async fn materialize_repo_source(String, String, String, String?, FileLimits) -> Result[GitSource, String]
@@ -398,6 +404,10 @@ pub let max_declared_title_bytes : Int32
 
 pub let max_diff_bytes : Int64
 
+pub let max_live_tools : Int64
+
+pub let max_pending_tools : Int64
+
 pub let max_preview_bytes_var : String
 
 pub let max_relative_path_bytes : Int32
@@ -411,6 +421,10 @@ pub let max_session_id_len : Int32
 pub let max_session_source_bytes_var : String
 
 pub let max_sources_var : String
+
+pub let max_tool_manifest_bytes : Int32
+
+pub let max_tool_wasm_bytes : Int64
 
 pub let max_tree_depth_var : String
 
@@ -442,6 +456,8 @@ pub fn parse_launch_record(String) -> LaunchRecord?
 
 pub fn parse_pod_events(@json.Json, String) -> Array[PodEventDiagnostic]
 
+pub fn parse_tool_manifest(String) -> Result[ToolManifest, String]
+
 pub fn path_basename(String, String) -> String
 
 pub async fn path_exists(String) -> Bool
@@ -449,6 +465,8 @@ pub async fn path_exists(String) -> Bool
 pub fn path_is_same_or_ancestor(String, String, String) -> Bool
 
 pub fn path_parent(String, String) -> String?
+
+pub fn permissions_empty(@json.Json) -> Bool
 
 pub async fn pin_artifact(String, String, String, String?, FileLimits) -> Result[(Artifact, Bool), String]
 
@@ -502,11 +520,17 @@ pub async fn read_owner_file(String) -> String?
 
 pub async fn read_source_file(String, String, String) -> Result[SourceFile, String]
 
+pub async fn read_tool_proposal(String, String, String) -> Result[ToolProposalArtifact, String]
+
 pub async fn read_workspace_file(String, String, String, FileLimits, Bool) -> Result[WorkspaceFile, String]
 
 pub fn record_stop(String, LaunchRecord) -> Result[Unit, String]
 
+pub async fn remove_active_tool(String, String) -> Result[Unit, String]
+
 pub fn remove_arguments(Array[String]) -> Array[String]
+
+pub async fn remove_tool_candidate(String, String) -> Result[Unit, String]
 
 pub fn resolve_local_audit_file(String, String?) -> String
 
@@ -552,6 +576,8 @@ pub let state_root_in_container : String
 
 pub fn status_from_pod(@json.Json) -> SessionStatus
 
+pub async fn store_tool_candidate(String, String, ToolProposalArtifact) -> Result[Unit, String]
+
 pub fn strip_executable_extension(String) -> String
 
 pub fn strip_windows_extended_prefix(String) -> String
@@ -563,6 +589,18 @@ pub fn terminated_exit_code(@json.Json, String) -> Int32?
 pub let text_preview_content_type : String
 
 pub let too_large_prefix : String
+
+pub fn tool_active_dir(String, String) -> String
+
+pub let tool_build_id_prefix : String
+
+pub fn tool_candidate_dir(String, String) -> String
+
+pub fn tool_candidate_relative_dir(String) -> String
+
+pub let tool_id_prefix : String
+
+pub let tool_manifest_filename : String
 
 pub fn truncate_text(String, Int32) -> String
 
@@ -583,6 +621,10 @@ pub let upload_ttl_seconds_var : String
 pub fn valid_dns1123_label(String) -> Bool
 
 pub fn valid_dns1123_subdomain(String) -> Bool
+
+pub fn valid_tool_entry(String) -> Bool
+
+pub fn valid_tool_name(String) -> Bool
 
 pub fn validate_branch(String) -> Result[String, String]
 
@@ -988,6 +1030,31 @@ pub(all) struct SourceRequest {
 
 #derive(Eq, @debug.Debug)
 type TimedEvent
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolManifest {
+  name : String
+  version : String
+  description : String
+  entry : String
+  runtime : String
+  input_schema : @json.Json
+  permissions : @json.Json
+  source_sha256 : String
+  wasm_sha256 : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ToolProposalArtifact {
+  manifest_bytes : Bytes
+  manifest_text : String
+  manifest_sha256 : String
+  manifest : ToolManifest
+  wasm_bytes : Bytes
+  wasm_sha256 : String
+  requested_permissions_json : String
+  permissions_empty : Bool
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TreeEntry {

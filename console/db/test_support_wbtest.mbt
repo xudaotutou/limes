@@ -390,3 +390,135 @@ fn expect_save_error(
     }
   }
 }
+
+///|
+fn tool_id(hex_digit : String) -> String {
+  "tl_" + hex_digit.repeat(24)
+}
+
+///|
+fn build_id(hex_digit : String) -> String {
+  "tb_" + hex_digit.repeat(24)
+}
+
+///|
+fn grant_id(hex_digit : String) -> String {
+  "tg_" + hex_digit.repeat(24)
+}
+
+///|
+/// A pending tool row with pure-compute defaults (`requested_permissions="{}"`). Tests
+/// mutate fields with struct-update syntax (`{ ..tool_row(...), requested_permissions: ... }`).
+fn tool_row(
+  hex_digit : String,
+  name : String,
+  version : String,
+  scope : String,
+  session_id : String?,
+  created_at : Int64,
+) -> ToolRow {
+  {
+    id: tool_id(hex_digit),
+    name,
+    version,
+    description: "does " + name,
+    manifest_json: "{\"name\":\"" + name + "\",\"version\":\"" + version + "\"}",
+    manifest_sha256: "a".repeat(64),
+    wasm_sha256: "b".repeat(64),
+    entry: name + ".wasm",
+    requested_permissions: "{}",
+    status: "pending",
+    scope,
+    session_id,
+    created_by: "session:s1",
+    created_at,
+    activated_at: None,
+    revoked_at: None,
+  }
+}
+
+///|
+fn tool_build_row(
+  hex_digit : String,
+  tool : ToolRow,
+  created_at : Int64,
+) -> ToolBuildRow {
+  {
+    id: build_id(hex_digit),
+    tool_id: tool.id,
+    session_id: tool.session_id,
+    source_sha256: "c".repeat(64),
+    wasm_sha256: tool.wasm_sha256,
+    artifact_dir: "candidates/" + tool.id,
+    validation_json: "{\"ok\":true}",
+    validation_status: "valid",
+    created_at,
+  }
+}
+
+///|
+fn[T] expect_result_error(
+  result : Result[T, String],
+  prefix : String,
+  needle : String,
+) -> Unit raise {
+  match result {
+    Ok(_) => fail("expected an error containing [" + needle + "], got Ok")
+    Err(error) => {
+      check(
+        error.has_prefix(prefix),
+        "expected prefix [" + prefix + "] in: " + error,
+      )
+      check(error.contains(needle), "expected [" + needle + "] in: " + error)
+    }
+  }
+}
+
+///|
+/// All capability-grant rows for a tool, in insertion order (whitebox assertion helper).
+fn raw_grant_rows(
+  conn : @sqlite3.Connection,
+  tool : String,
+) -> Array[CapabilityGrantRow] raise {
+  let stmt = match
+    prepare_stmt(
+      conn, "SELECT id, tool_id, capabilities_json, granted_by, grant_kind, scope, granted_at, revoked_at FROM capability_grants WHERE tool_id = ? ORDER BY rowid ASC",
+    ) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  defer finalize_stmt(stmt)
+  match bind_stmt(stmt, [Bind::Text(tool)]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let rows : Array[CapabilityGrantRow] = []
+  while true {
+    match step_stmt(stmt) {
+      Ok(true) => {
+        let row : CapabilityGrantRow = {
+          id: column_text(stmt, 0),
+          tool_id: column_text(stmt, 1),
+          capabilities_json: column_text(stmt, 2),
+          granted_by: column_text(stmt, 3),
+          grant_kind: column_text(stmt, 4),
+          scope: column_text(stmt, 5),
+          granted_at: column_int64(stmt, 6),
+          revoked_at: column_int64_opt(stmt, 7),
+        }
+        rows.push(row)
+      }
+      Ok(false) => break
+      Err(error) => fail(error)
+    }
+  }
+  rows
+}
+
+///|
+fn[T] unwrap_ok(result : Result[T, String], what : String) -> T raise {
+  match result {
+    Ok(value) => value
+    Err(error) => fail(what + ": " + error)
+  }
+}

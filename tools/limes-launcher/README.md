@@ -232,10 +232,13 @@ journal mode. Keep one console container per state root (single writer), and bac
 `-wal`/`-shm` together — copying only the DB while it runs can lose committed transactions.
 The DB lives on the state directory, which is not backed up by this launcher; the state/DB
 rules are in [docs/local-first.md](../../docs/local-first.md#console-state-store-sqlite-wal).
-The console's P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`) and the
-operator label/quota/retention settings are not forwarded by `up` yet: they are read from the
-console container's environment, and `up` passes a fixed set (see *Environment passed to the
-console container*).
+The console's P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`), the
+operator label/quota/retention settings and the Phase 1 tool env
+(`LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`) are not forwarded
+by `up` yet: they are read from the console container's environment, and `up` passes a fixed
+set (see *Environment passed to the console container*). Model-proposed tools/DB serving on
+Windows/Kiri therefore need a hand-run console or K8s `serve` until the launcher forwards
+them; `limes-console start` on Linux does forward the three tool variables.
 
 ## Talking to the Docker API
 

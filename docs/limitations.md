@@ -185,12 +185,57 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   hot-reloads registry edits, local MCP is wired through env (now inside the console
   container), and
   `tests/tool_loop_tests.sh` runs the end-to-end session in `just check`. What remains:
-  - **Publishing is still an operator action.** The model can build a session-local artifact
-    and ask for it to be registered; it cannot register, start a toolhost or widen another
-    session's allowlist. The console records and leases the toolhost URL but never starts or
-    stops it ([ADR 0018](adr/0018-toolhost-lifecycle.md)); a toolhost outage is an MCP
-    upstream error, not a session failure, and there is no health reconciliation. One artifact
-    per server entry, one process may serve several artifacts.
+  - **Publishing is no longer only an operator action; capability grants are the boundary.**
+    Phase 1 model-proposed tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md),
+    [mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1)) lets a model explicitly propose a
+    tool via `limes_control`/`tool.propose`; the console validates it, empty-permission
+    pure-compute tools auto-activate (session scope by default; `LIMES_TOOL_AUTO_GLOBAL=1`
+    allows shared), and anything requesting a non-empty capability (the full manifest grammar:
+    `fs.read`/`write`, `net.dns`/`connect`/`bind`, `env.from_host`/`required_from_host`,
+    `env.set`, `process.spawn`, or any unknown key/subkey) stays pending until the operator
+    grants the requested capabilities via `/api/tool-proposals` (grant/reject/revoke).
+    The operator's action is a capability/safety decision, not a judgment that the abstraction
+    is worth keeping. The model cannot self-grant, widen scope, edit grants/rows or the
+    operator registry, reject/revoke, or start a toolhost; there is no automatic capture of
+    successful commands, no capability-gap counter and no implicit `reusable` flag. Manual
+    `limes-toolhost register`/registry publishing remains for external MCP servers and
+    manually served artifacts; `limes_control` and `limes_tool_*` are reserved names.
+  - **The model-proposed path has Phase 1 limits.** No auto-deopt, shell fallback/executor
+    routing or workspace tools; no capability-grammar v2, partial narrowing or effective
+    manifests; no `value_ref`/secret broker; no UI (operator API only); no multi-node; no OCI
+    signing/marketplace; no tool version upgrade/rollback beyond one row per `(name, version)`
+    and one live name; no automatic tool use, recommendation, prompt injection or usage
+    claims. **Freehand check:** the model decides whether an implementation is worth keeping,
+    what to propose, which tools to call and whether to retry after a rejection; validation,
+    quota/capability denials and `served:false` are facts, not hidden prompt policy; capability
+    authority stays with the operator (grant/deny/revoke and auto scope); host records are
+    host-owned and the model sees only its per-session catalog and tool results; there is no
+    automatic capture, capability-gap counter, `reusable` flag, host-side auto-proposal,
+    per-command approval or host rewrite of the model's artifact. See
+    [ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check).
+    Proposal quotas are 200 live (pending+active) and 64 pending; manifest ≤ 256 KiB,
+    Wasm 1 B–32 MiB; reject/revoke keep the DB rows (and candidate artifact) as facts, while
+    revoke removes the active directory. There is no automated pruning of tool rows, candidate
+    artifacts or `control_events`. `GET /api/tools` stays the operator-registry view; DB tools
+    are only via `/api/tool-proposals`.
+  - **Serving is an operator pre-provision, not per-tool work.** The operator runs the
+    toolhost **once** with `limes-toolhost serve --tools-dir <home>/tools/active`, mounting
+    the active directory read-only (local network or K8s `limes-console-state` PVC, single-node
+    Phase 1); the console materializes/replaces/removes active directories and rewrites
+    catalogs, and the toolhost scans per request; `POST /mcp/<name>` serves that one tool (a
+    wrong `params.name` is JSON-RPC -32602; an unknown `/mcp/<name>` is HTTP 404), while
+    `/mcp` serves all currently valid tools for debug/compat. Invalid/duplicate entries are
+    skipped with a warning. It has no DB, compiler or key and never reads
+    `console.db`; it must stay on the private network because it executes artifacts. If
+    `LIMES_TOOLHOST_URL` is unset, active DB tools stay recorded/granted but `served:false`,
+    are not listed/callable, and a gateway lease for them is HTTP 403. `limes_control` appears
+    with `LIMES_TOOL_PROPOSALS` on plus `LIMES_LAUNCHER_MCP_INTERNAL_URL`; the gateway lease
+    that calls it needs `LIMES_MCP_INTERNAL_TOKEN`, and a lease with proposals off or self URL
+    unset is HTTP 403 with the matching disabled/not-configured fact. A toolhost outage is an
+    MCP upstream error, not a session failure, and there is no health reconciliation; the
+    toolhost image is built locally (`just image-toolhost`), not published to GHCR in Phase 1.
+    One artifact per manual server entry; one process may serve several artifacts, and
+    directory mode serves the whole active set.
   - **The builder is `limes:code-moonbit` only.** `limes:dev` has no `limes-forge` and no
     MoonBit toolchain; a session builds only where the builder image is the agent environment.
     Neither `limes:code-moonbit` nor the toolhost image is published by `release.yml`; `just`
@@ -212,21 +257,29 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     registry file (`LIMES_MCP_CONFIG_FILE`) and secrets directory (`LIMES_MCP_SECRETS_DIR`) are
     mounted read-only into the console container at `/mcp/registry.json` and
     `/mcp/secrets`; `LIMES_LAUNCHER_MCP_INTERNAL_URL` is `http://limes-console:18991`
-    on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. There is no console UI/API for the
-    registry, and with the registry unset MCP is disabled. A missing or invalid registry at
-    startup also leaves MCP disabled (with a warning) until a valid file is picked up by hot
-    reload. The launcher URL and internal token must **both** be set for provider leasing; the
+    on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. There is no console UI for the
+    registry or proposals (Phase 1 operator API only). With the registry unset, operator/
+    external servers are disabled; DB active tools still work if `LIMES_TOOLHOST_URL` is set,
+    and `limes_control` still works if proposals are on and the self URL/token pair is set;
+    with none of registry, toolhost URL and control server configured, MCP stays disabled and
+    no catalogs are written. A missing or invalid registry at startup leaves operator servers
+    disabled (with a warning) until a valid file is picked up by hot reload; a reserved
+    `limes_control`/`limes_tool_*` name is rejected with a warning and the last good state
+    stays. The launcher URL and internal token must **both** be set for provider leasing; the
     URL alone does not enable it. The console has no TLS, so a non-loopback listener must stay
     on a private network/firewall, and the registry/secrets must stay outside `LIMES_HOME`.
     The toolhost must be reachable as the gateway sees it: an operator container on
-    `limes-console-net` at `http://limes-toolhost:19876/mcp` (bound `0.0.0.0` inside that
-    private network, never published publicly); a host toolhost bound to `127.0.0.1` is not
-    reachable from a gateway container.
+    `limes-console-net` at `http://limes-toolhost:19876/mcp` (manual) and
+    `http://limes-toolhost:19876/mcp/<name>` (DB tools; bound `0.0.0.0` inside that private
+    network, never published publicly); a host toolhost bound to `127.0.0.1` is not reachable
+    from a gateway container.
   - **Registry edits hot-reload, but a bad edit is quiet.** The next MCP-touching request
     re-validates the file; an invalid edit keeps the last good state and leaves the catalog
     unchanged, so a typo does not disable working tools but is only visible in the console's
-    warning/log, not as a new API state. `LIMES_TOOLHOST_STATE` is needed if idempotency
-    records must survive a toolhost restart.
+    warning/log, not as a new API state. The model-proposed path hot-reloads separately: DB
+    tool activate/grant/reject/revoke writes the catalogs and active directory; the
+    `--tools-dir` toolhost rescans per request. `LIMES_TOOLHOST_STATE` is needed if
+    idempotency records must survive a toolhost restart.
   - **Not built:** a marketplace, OCI publication/signing
     ([ADR 0019](adr/0019-oci-artifact-distribution.md)), per-session toolhost sidecars, and
     MCP OAuth refresh custody / a stateful SSE client ([mcp.md](mcp.md#phase-2-what-is-deliberately-missing)).
@@ -575,12 +628,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     host-owned layout, explicit shell consent and K8s manifest shapes are covered offline by
     the console package tests and the UI wire/unit tests; P1a adds tests for the human-file
     attach/list path, the declared-manifest snapshot and the `human_file` audit, and P1b adds
-    tests for schema v3/Projects, token resolution/redaction, URL/ref/branch validation, Git
+    tests for schema v4/Projects, token resolution/redaction, URL/ref/branch validation, Git
     clone/push, project materialization/`project.md`, `/api/projects`, `/export/patch`,
     `/push`, the four new audit actions and the UI repo/project/patch/push flows. The
     container smoke's files phase attaches a human file, waits for the mock agent to read
     `/human/files/human-note.txt` and declare `outputs/report.md`, exports a patch, pushes a
-    branch to a local bare repo, creates a project session and asserts `project.md`, DB v3,
+    branch to a local bare repo, creates a project session and asserts `project.md`, DB v4,
     `git_push`/`project_*` audit and persistence after `down`; `git` is in the console image.
     The 43-case golden harness stays 43 cases (human files, Projects, Git and push/patch are
     not golden cases). No live Docker/Podman/Kubernetes run is recorded from this tree yet.
@@ -625,29 +678,34 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     node. Backups of `console.db` are as sensitive as the session records and audit ledger
     (launch history, operator label, audit rows, file facts); the token holder can read every
     row and there are no per-user ACLs.
-  - **No automated DB pruning or admin UI.** `launches` and `console_audit` grow with use and
-    are append-only (no `UPDATE`/`DELETE` through the DB; triggers reject them). `DELETE` keeps
-    the DB rows and snapshot files; retention still prunes only `ephemeral/`; launch/audit/
-    file-fact pruning is future work. A first-party `limes-console db` inspect/backup command
-    does not exist; use `sqlite3` and the documented copy procedure.
-  - **MCP, config, keys, Git token and tool artifacts stay files.** The MCP registry
-    (operator-edited input) and its derived catalog (agent-read, rewritten on hot reload),
-    `config.json`, `provider.key`, MCP secrets, P1b `git.token`/`LIMES_GIT_TOKEN[_FILE]` and
-    tool artifacts are deliberately not DB rows; no provider key, MCP secret or Git token
-    enters `console.db`. The Git token also never enters sources, launch records, logs, argv or
-    a session environment.
-  - **Schema v3 compatibility and migration.** `user_version = 2` added `human_files` and
+  - **No automated DB pruning or admin UI.** `launches`, `console_audit` and `control_events`
+    grow with use and are append-only (no `UPDATE`/`DELETE` through the DB; triggers reject
+    them). `DELETE` keeps the DB rows and snapshot files; retention still prunes only
+    `ephemeral/`; launch/audit/file-fact/tool-record pruning is future work. Rejected/revoked
+    tools keep their rows and candidate artifacts; revoke removes the active directory. A
+    first-party `limes-console db` inspect/backup command does not exist; use `sqlite3` and the
+    documented copy procedure.
+  - **MCP registry/catalogs, config, keys, Git token and tool artifact bytes stay files.**
+    The MCP registry (operator-edited input), its derived global and per-session catalogs
+    (agent-read, rewritten on hot reload/control changes), `config.json`, `provider.key`, MCP
+    secrets, P1b `git.token`/`LIMES_GIT_TOKEN[_FILE]` and tool artifact bytes under
+    `<home>/tools/` are deliberately not DB rows. Tool proposal/build/grant/control-event rows
+    are DB rows (v4); no provider key, MCP secret or Git token enters `console.db`. The Git
+    token also never enters sources, launch records, logs, argv or a session environment.
+  - **Schema v4 compatibility and migration.** `user_version = 2` added `human_files` and
     rebuilt `artifacts` so `from` allows `declared`; `user_version = 3` adds nullable
     `sources.url/ref/commit`, rebuilds `file_sessions` so `mode` also allows `repo`, and
-    creates `projects`. A v1/v2 DB migrates on first open with rows preserved (imported
-    sources get `NULL` Git columns), and a fresh DB ends at v3. An **older console refuses a
-    newer DB** (no guessing, no downgrade), so keep a pre-upgrade backup if you may need to run
-    the old binary; restoring that backup is the only rollback. The legacy importer is
-    unchanged (it imports only `outputs`/`pinned` rows and never invents `declared` rows).
-    Migration is forward-only; `human_files` rows and their human-channel bytes must be
-    backed up/restored together, and `projects`/Git source rows, repo seeds, `project.md`,
-    snapshots, human files and remote branches are separate pieces (the remote branch and
-    `git.token` are not in the DB or backups).
+    creates `projects`; `user_version = 4` adds `tools`, `tool_builds`, `capability_grants`
+    and `control_events` with their unique indexes/checks/append-only triggers (existing
+    tables untouched; the four start empty). A v1/v2/v3 DB migrates on first open with rows
+    preserved (imported sources get `NULL` Git columns), and a fresh DB ends at v4. An **older
+    console refuses a newer DB** (no guessing, no downgrade), so keep a pre-upgrade backup if
+    you may need to run the old binary; restoring that backup is the only rollback. The legacy
+    importer is unchanged (it imports only `outputs`/`pinned` rows and never invents
+    `declared` rows). Migration is forward-only; `human_files` rows and their human-channel
+    bytes must be backed up/restored together, and `projects`/Git/tool rows, repo seeds,
+    `project.md`, snapshots, human files, `tools/` candidates+active and remote branches are
+    separate pieces (the remote branch and `git.token` are not in the DB or backups).
   - **A community SQLite client and a sixth package.** `console/db` calls SQLite through
     `moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored SQLite **3.49.1**; native+wasm;
     transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), statically linked,

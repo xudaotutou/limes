@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1203 shell checks + 252 Rust tests + 617 MoonBit tests, all offline
+just check   # 1441 shell checks + 252 Rust tests + 641 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -177,26 +177,55 @@ sections below say what each suite covers, not how many lines it prints.
   shared verdict corpus both sides assert — a widened or narrowed rule fails `just check`.
 
 - **The tool-loop closed loop**: `tests/tool_loop_tests.sh` (wired into `just check` and
-  `just tool-loop-test`) walks the user's scenario offline with the real binaries: session A
-  (`LIMES_ALLOW_FORGE=1`, shell on) writes a tool, builds it with `limes-forge build` and
-  tests it with `limes-forge test`; the operator runs `limes-toolhost register` twice (proving
-  idempotency) and `limes-toolhost serve`; the console serves the registry, writes the
-  catalog and accepts a lease; session B (`LIMES_ALLOW_SHELL=0`, `LIMES_ALLOW_FORGE=0`) lists
-  the tool, calls it through `limes-mcp` and gets the tool result in its transcript and the
-  `mcp:<server>/<tool>` line in the gateway ledger, while an arbitrary command is refused.
-  The suite also asserts the forge refusal (a direct `limes-forge` command with the grant off
-  is refused with the forge message; a legacy unset grant still allows it; a tool-first
-  session with forge on still refuses arbitrary commands) and the **hot add** (a second
-  artifact and session registered while the console is still the same running process appear
-  on the next `GET /api/tools`, update the catalog, and lease/call through the same gateway).
-  `limes-toolhost register` has unit tests (`cargo test -p limes-toolhost`; the tool-contract
-  tests run through `just tool-test`) for entry creation, idempotent updates, allowlist
-  merge/dedupe, visibility, collision/duplicate errors, tampered-Wasm refusal, preserved
-  unknown keys and `--print`; the console's package tests cover the registry hot-reload
-  semantics (A → A+B without restart, catalog rewrite, last-good state and byte-identical
-  catalog on a bad edit, recovery after a later valid edit, lease after reload) and the MCP
-  wiring (the MCP variables reach the console catalog, the gateway gets the lease env and no
-  provider key, and the agent gets the catalog, session token and grants).
+  `just tool-loop-test`) walks the user's scenario offline with the real binaries. The manual
+  path: session A (`LIMES_ALLOW_FORGE=1`, shell on) writes a tool, builds it with
+  `limes-forge build` and tests it with `limes-forge test`; the operator runs
+  `limes-toolhost register` twice (proving idempotency) and `limes-toolhost serve`; the
+  console serves the registry, writes the catalogs and accepts a lease; session B
+  (`LIMES_ALLOW_SHELL=0`, `LIMES_ALLOW_FORGE=0`) lists the tool, calls it through `limes-mcp`
+  and gets the tool result in its transcript and the `mcp:<server>/<tool>` line in the
+  gateway ledger, while an arbitrary command is refused. The Phase 1 model-proposed path
+  (ADR 0033): a pure-compute tool proposed through `limes_control`/`tool.propose`
+  auto-activates (session scope by default), appears in the per-session catalog as
+  `limes_tool_<name>` and is called through the gateway at the toolhost's `/mcp/<name>`; a
+  capability-bearing tool stays pending, the operator grants it via
+  `/api/tool-proposals/{id}/grant`, and it becomes callable; reject/revoke, session versus
+  shared scope, and the no-`LIMES_TOOLHOST_URL` (`served:false` / not listed) fact are
+  asserted. The suite also asserts the forge refusal (a direct `limes-forge` command with the
+  grant off is refused with the forge message; a legacy unset grant still allows it; a
+  tool-first session with forge on still refuses arbitrary commands) and the **hot add** (a
+  second artifact and session registered while the console is still the same running process
+  appear on the next `GET /api/tools`, update the catalog, and lease/call through the same
+  gateway). `limes-toolhost register` has unit tests (`cargo test -p limes-toolhost`; the
+  tool-contract tests run through `just tool-test`) for entry creation, idempotent updates,
+  allowlist merge/dedupe, visibility, collision/duplicate errors, tampered-Wasm refusal,
+  preserved unknown keys and `--print`; the console's package tests cover the registry
+  hot-reload semantics (A → A+B without restart, catalog rewrite, last-good state and
+  byte-identical catalog on a bad edit, recovery after a later valid edit, lease after
+  reload) and the MCP wiring (the MCP variables reach the console catalog, the gateway gets
+  the lease env and no provider key, and the agent gets its per-session catalog, session
+  token and grants).
+
+- **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
+  v4 (tables, columns, indexes, CHECKs, foreign keys and append-only `control_events`
+  triggers), fresh-v4 creation, v1/v2/v3→v4 migrations with rows preserved and newer-version
+  refusal, the tool/build/grant/event APIs, one-live-name / one-row-per-`(name, version)` /
+  one-live-grant constraints, status transitions (`pending`→`active`/`rejected`,
+  `active`→`revoked`), counts, grant revoke and failure atomicity. `console/launcher/tools`
+  tests cover manifest/path/digest/size validation, `permissions_empty`, the 200-live/64-
+  pending quotas, candidate storage, atomic active replacement, removal on revoke, file modes
+  and rollback. `console/server` tests cover `POST /mcp` (internal bearer +
+  `x-limes-session-id`, missing/wrong auth 401, missing/bad session 400/403, wrong method 405
+  `Allow: POST`, `tool.propose` replies, `-32000`/`-32601`/`-32602` errors, proposals
+  disabled), the operator API (`GET,HEAD` list/detail and `POST` grant/reject/revoke statuses,
+  `control_events`, no `console_audit` rows), catalog merge, per-session catalog writes,
+  reserved names and `served`. Gateway tests cover `session_header` (added only when the lease
+  says true; external/legacy unchanged; caller-supplied session header never forwarded).
+  `limes-toolhost` tests (`crates/toolhost/tests/serve_dir.rs`) cover directory mode: usage
+  errors, per-tool `/mcp/<name>` routing, wrong/missing tool name rejection, hot add/remove/
+  replace, invalid/duplicate skip with warnings, idempotency and legacy manifest mode. The
+  golden contract stays at 43 cases (12 advisory runtime-protocol diffs are not golden
+  changes; no golden edits).
 
 - **Builder and toolhost images**: the dev container has no container runtime, so the image
   checks run in CI's packaging job (`packaging`, separate from and parallel to the test job).
@@ -231,8 +260,8 @@ sections below say what each suite covers, not how many lines it prints.
   token. It creates a session through the API and inspects the agent and gateway containers:
   both on `limes-console-net`, sharing a network namespace, with the session labels, the
   gateway carrying the console lease env and the agent carrying
-  `LIMES_MCP_CATALOG=/state/mcp/catalog.json` and `LIMES_MCP_SESSION_TOKEN` (never the
-  provider key); `DELETE /api/sessions/<id>` removes both. Soft stop is exercised with a mock
+  `LIMES_MCP_CATALOG=/state/mcp/catalogs/<session>.json` and `LIMES_MCP_SESSION_TOKEN` (never
+  the provider key); `DELETE /api/sessions/<id>` removes both. Soft stop is exercised with a mock
   LLM on the host: `POST /api/sessions/<id>/stop` must return 200 and the in-flight command's
   `exec.jsonl` row must show exit 130 and `stopped_early` (CI's `REQUIRE=1` turns an
   unreachable mock into a failure rather than a skip; a local run reports the skipped phase
@@ -373,8 +402,8 @@ sections below say what each suite covers, not how many lines it prints.
   `no changes to push` and creates no remote branch; it then creates a project (`POST
   /api/projects`) and
   a project session (instructions read by the mock from `/human/project.md` into the report),
-  checks project CRUD/validation, DB v3 (`user_version==3`, `sources` columns, `projects`,
-  `mode=repo`), the `git_push`/`project_create`/`project_*` audit rows, and that `down` keeps
+  checks project CRUD/validation, DB v4 (`user_version==4`, `sources` columns, `projects`,
+  `mode=repo`, tool tables), the `git_push`/`project_create`/`project_*` audit rows, and that `down` keeps
   the repo seed and the remote branch; no token/key appears in the DB, sources or session env.
   What is not covered here: a recorded live
   file run on Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); PR
@@ -383,10 +412,10 @@ sections below say what each suite covers, not how many lines it prints.
   the `outputs/artifacts.json` manifest); a tool-first workspace-files capability; the host
   bridge and connectors (P2/P3); no human-file delete/overwrite exists in P1a.
 
-- **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
+- **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
   the `console/db` package tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
   vendored SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and
-  resolved 0.22.11) and cover schema v1/v2/v3/`user_version`, the `meta` flag, WAL
+  resolved 0.22.11) and cover schema v1/v2/v3/v4/`user_version`, the `meta` flag, WAL
   verification (a refused WAL is a clear error, never a silent fallback), append-only triggers
   on `launches`/`console_audit`, launch append/current/all/find-by-`request_id`/log ordering
   (including repeated `request_id` from stop copies and newest-row replay), audit append/list
@@ -396,7 +425,10 @@ sections below say what each suite covers, not how many lines it prints.
   rejecting bad Git rows and mixed modes), the v1→v2 migration (rows preserved;
   `artifacts.from` accepts `declared`; `human_files` created), the v2→v3 migration (rows
   preserved; nullable Git columns; `file_sessions.mode='repo'`; `projects`; fresh DB ends at
-  v3; a newer schema is refused and left untouched), and the one-time legacy import
+  v4; a newer schema is refused and left untouched), the v3→v4 migration (rows preserved;
+  `tools`/`tool_builds`/`capability_grants`/`control_events` added empty; fresh DB ends at
+  v4; a newer schema refused), tool/build/grant/event API and status/constraint tests
+  (including append-only `control_events` and one-live-name/grant rules), and the one-time legacy import
   (torn/malformed lines and entries skipped, `.imported` rename and warning, flag prevents
   re-import, a fresh DB sets the flag, a failed import returns an error and leaves the DB
   unmarked). Caller tests cover `console/core`

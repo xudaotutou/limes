@@ -882,6 +882,10 @@ struct McpServer {
   url : String
   key : String
   auth_header : String
+  /// Send `x-limes-session-id: <LIMES_SESSION_ID>` upstream. Only the console's own
+  /// control server (`limes_control`) is leased with this; external MCP servers never
+  /// receive a session id. The legacy environment path is always false.
+  session_header : Bool
 }
 
 ///|
@@ -947,7 +951,7 @@ async fn mcp_configured(server : String) -> McpLookup {
       }
     None => "authorization"
   }
-  McpConfigured({ url, key, auth_header, })
+  McpConfigured({ url, key, auth_header, session_header: false, })
 }
 
 ///|
@@ -1037,13 +1041,20 @@ fn mcp_arguments(body : String, tool : String) -> Result[@json.Json, String] {
 }
 
 ///|
-/// The auth headers for one server. The default header is `Authorization: Bearer <key>`;
-/// a custom header gets the key verbatim (the `x-api-key` style). No key configured means
-/// no auth header at all, which is what a public MCP endpoint wants.
-fn mcp_headers(srv : McpServer) -> Map[@http.CaseInsensitiveString, String] {
+/// The headers for one upstream MCP request: content type/accept, the credential, and --
+/// only when the console's lease set `session_header` -- this gateway's session id. The
+/// session id is injected from `LIMES_SESSION_ID`, never from the caller, and is never
+/// sent to an external MCP server.
+fn mcp_headers(
+  cfg : Cfg,
+  srv : McpServer,
+) -> Map[@http.CaseInsensitiveString, String] {
   let headers : Map[@http.CaseInsensitiveString, String] = Map([])
   headers["content-type"] = "application/json"
   headers["accept"] = "application/json, text/event-stream"
+  if srv.session_header {
+    headers["x-limes-session-id"] = cfg.session_id
+  }
   if srv.key.length() > 0 {
     let name = @http.CaseInsensitiveString(srv.auth_header)
     if srv.auth_header.to_lower() == "authorization" {
@@ -1142,7 +1153,9 @@ async fn handle_mcp(
     mcp_idempotency_key(body),
   )
   let started = @env.now()
-  let result = Some(@http.post_text(srv.url, payload, headers=mcp_headers(srv))) catch {
+  let result = Some(
+    @http.post_text(srv.url, payload, headers=mcp_headers(cfg, srv)),
+  ) catch {
     _ => None
   }
   match result {

@@ -93,7 +93,10 @@ pub fn gateway_environment(
 /// The agent's environment, assembled separately from the gateway's so a key cannot leak
 /// in. It never contains the provider key, the ledger owner, a wire style or a provider
 /// API base: the agent only knows its loopback gateway.
-pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
+pub fn agent_environment(
+  spec : SessionSpec,
+  session : String,
+) -> Array[(String, String)] {
   let env : Array[(String, String)] = [
     ("LIMES_LLM_PROXY", "1"),
     ("LIMES_API_BASE", "http://127.0.0.1:\{gateway_port}/v1"),
@@ -101,7 +104,10 @@ pub fn agent_environment(spec : SessionSpec) -> Array[(String, String)] {
     ("LIMES_WORKDIR", workdir_in_container),
     ("LIMES_EPHEMERAL", "1"),
     ("LIMES_HUMAN_DIR", human_root_in_container),
-    ("LIMES_MCP_CATALOG", state_root_in_container + "/mcp/catalog.json"),
+    (
+      "LIMES_MCP_CATALOG",
+      state_root_in_container + "/mcp/catalogs/" + session + ".json",
+    ),
   ]
   match spec.model {
     Some(model) => {
@@ -231,7 +237,7 @@ pub fn local_agent_arguments(
   )
   args.push("-v")
   args.push(bind_mount(human, human_root_in_container, true, selinux))
-  for entry in agent_environment(spec) {
+  for entry in agent_environment(spec, session) {
     let (name, value) = entry
     args.push("-e")
     args.push("\{name}=\{value}")

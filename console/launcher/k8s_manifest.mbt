@@ -139,7 +139,10 @@ pub fn pod_manifest(
     env_pair("LIMES_HOME", state_root_in_container),
     env_pair("LIMES_WORKDIR", workdir_in_container),
     env_pair("LIMES_SKILLS", "/skills"),
-    env_pair("LIMES_MCP_CATALOG", "/mcp/catalog.json"),
+    env_pair(
+      "LIMES_MCP_CATALOG",
+      state_root_in_container + "/mcp/catalogs/" + session + ".json",
+    ),
     env_pair("LIMES_DONE_FILE", "/session/agent.done"),
     env_pair("LIMES_EPHEMERAL", "1"),
     env_pair("LIMES_HUMAN_DIR", human_root_in_container),

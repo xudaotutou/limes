@@ -95,7 +95,9 @@ pub async fn build_app_with_config(
     config,
     launcher,
     mcp: @core.McpControl::disabled(),
+    mcp_registry: @core.McpControl::disabled(),
     mcp_seen_text: None,
+    mcp_signature: None,
     provider,
     legacy_echo: false,
   }
@@ -173,7 +175,9 @@ pub async fn build_app(token : String, ui_dist : String) -> @moonback.App {
     config,
     launcher,
     mcp: @core.McpControl::disabled(),
+    mcp_registry: @core.McpControl::disabled(),
     mcp_seen_text: None,
+    mcp_signature: None,
     provider,
     legacy_echo: true,
   }

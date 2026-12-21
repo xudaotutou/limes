@@ -899,4 +899,75 @@ else
   ok "kustomize rendered: no-Secret/no-Pod assertions skipped (no kubectl or kustomize on PATH)"
 fi
 
+# ---- Phase 1 tool sedimentation: optional toolhost example + console env/README -----------
+# The toolhost is operator-provisioned and its image is not released, so its manifests are an
+# applyable example outside the Kustomize base (the base must never reference it), mounting
+# the console's own state PVC read-only at /tools/active. The console gets commented env
+# examples and the K8s README documents the mount, env, reserved names and single-node limit.
+TOOLHOST_EXAMPLE="$ROOT/deploy/toolhost-k8s.example.yaml"
+if [ -f "$TOOLHOST_EXAMPLE" ] &&
+   grep -qF 'name: limes-toolhost' "$TOOLHOST_EXAMPLE" &&
+   grep -qF -- '--tools-dir' "$TOOLHOST_EXAMPLE" &&
+   grep -qF -- '- /tools/active' "$TOOLHOST_EXAMPLE" &&
+   grep -qF -- '--listen' "$TOOLHOST_EXAMPLE" &&
+   grep -qF -- '- 0.0.0.0:19876' "$TOOLHOST_EXAMPLE"; then
+  ok "toolhost example: deploy/toolhost-k8s.example.yaml runs limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876"
+else
+  bad "toolhost example: deploy/toolhost-k8s.example.yaml is missing or does not run serve --tools-dir /tools/active --listen 0.0.0.0:19876"
+fi
+if grep -qF 'claimName: limes-console-state' "$TOOLHOST_EXAMPLE" &&
+   grep -qF 'readOnly: true' "$TOOLHOST_EXAMPLE" &&
+   grep -qF 'mountPath: /tools/active' "$TOOLHOST_EXAMPLE" &&
+   grep -qF 'automountServiceAccountToken: false' "$TOOLHOST_EXAMPLE" &&
+   grep -qF 'image: limes-toolhost:dev' "$TOOLHOST_EXAMPLE"; then
+  ok "toolhost example: mounts the console state claim read-only at /tools/active, runs the operator-built image, and needs no ServiceAccount token"
+else
+  bad "toolhost example: does not mount limes-console-state read-only at /tools/active (or lacks the operator-built image/no-SA-token settings)"
+fi
+if ! grep -qE '^kind:[[:space:]]*Secret([[:space:]]|$)|secretGenerator|REPLACE_ME|sk-[A-Za-z0-9]{8}' "$TOOLHOST_EXAMPLE"; then
+  ok "toolhost example: defines no Secret, secretGenerator or placeholder key (the toolhost needs none)"
+else
+  bad "toolhost example: defines a Secret, secretGenerator or placeholder key"
+fi
+if ! grep -qF 'toolhost-k8s.example.yaml' "$ROOT/deploy/kustomization.yaml"; then
+  ok "toolhost example: is not part of the Kustomize base (operator-applied, not installed by default)"
+else
+  bad "toolhost example: was added to the Kustomize base (the image is not released)"
+fi
+for var in LIMES_TOOLHOST_URL LIMES_TOOL_AUTO_GLOBAL LIMES_TOOL_PROPOSALS; do
+  if grep -qE "^[[:space:]]*#[[:space:]]*[-{].*name: $var" "$CONSOLE"; then
+    ok "console: $var is a documented commented example"
+  else
+    bad "console: $var is not a documented commented example in deploy/console.yaml"
+  fi
+done
+if grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$CONSOLE" &&
+   grep -qF 'LIMES_MCP_INTERNAL_TOKEN' "$CONSOLE" &&
+   grep -qF 'tools/active' "$CONSOLE" &&
+   grep -qF 'tools/candidates' "$CONSOLE" &&
+   grep -qF 'limes-toolhost' "$CONSOLE"; then
+  ok "console: documents the limes_control internal URL/token pair, the tools/ artifacts and the operator toolhost"
+else
+  bad "console: does not document the limes_control internal URL/token pair, tools/ artifacts or the operator toolhost"
+fi
+if grep -qF 'deploy/toolhost-k8s.example.yaml' "$K8S_README" &&
+   grep -qF 'serve --tools-dir /tools/active --listen 0.0.0.0:19876' "$K8S_README" &&
+   grep -qF 'LIMES_TOOLHOST_URL' "$K8S_README" &&
+   grep -qF 'LIMES_TOOL_AUTO_GLOBAL' "$K8S_README" &&
+   grep -qF 'LIMES_TOOL_PROPOSALS' "$K8S_README"; then
+  ok "k8s README: documents the toolhost example/mount, LIMES_TOOLHOST_URL, LIMES_TOOL_AUTO_GLOBAL and LIMES_TOOL_PROPOSALS"
+else
+  bad "k8s README: does not document the toolhost example/mount and the tool-sedimentation env"
+fi
+if grep -qF 'limes-toolhost:dev' "$K8S_README" &&
+   grep -qF 'limes_con' "$K8S_README" &&
+   grep -qF 'read-only' "$K8S_README" &&
+   grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$K8S_README" &&
+   grep -qF 'reserved' "$K8S_README" &&
+   grep -qF 'schema v4' "$K8S_README"; then
+  ok "k8s README: documents the operator-built toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v4"
+else
+  bad "k8s README: missing the operator-built toolhost image, read-only mount, internal URL/token pair, reserved names or schema v4"
+fi
+
 if [ "$fails" -eq 0 ]; then echo "all deploy checks passed"; else echo "$fails deploy check(s) failed"; exit 1; fi

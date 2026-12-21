@@ -22,8 +22,22 @@ pub(all) struct McpServer {
   credential : String
   tools : Array[McpTool]
   /// Optional tool-artifact metadata (ADR 0017 §4). Absent means a legacy MCP server: it
-  /// keeps the old allowlist behaviour and is not listed by `GET /api/tools`.
+  /// keeps the old allowlist behaviour and is not listed by `GET /api/tools`. DB tools
+  /// carry it, but `GET /api/tools` skips independent servers so it stays the
+  /// operator-registry view (ADR 0033).
   artifact : ArtifactMeta?
+  /// True for servers synthesized by the console (DB active tools and `limes_control`):
+  /// their allowed-session rule is `allowed_sessions` and the operator registry's
+  /// `sessions` map does not apply, so operator allowlists cannot hide DB tools. False
+  /// for operator-registry servers (which keep the existing rules).
+  independent : Bool
+  /// Exact session allowlist for an independent server; None means every session.
+  /// Session-scoped DB tools list their proposing session; shared tools and the control
+  /// server use None.
+  allowed_sessions : Array[String]?
+  /// True when `/internal/mcp/lease` must return `session_header: true` so the gateway
+  /// adds `x-limes-session-id` (only the console control server).
+  session_header : Bool
 }
 
 ///|
@@ -98,6 +112,18 @@ fn mcp_parse_server(value : @json.Json) -> Result[McpServer, String] {
     Some(name) if name.trim().length() > 0 => name
     _ => return Err("an MCP server entry has no non-empty name")
   }
+  if name == "limes_control" {
+    return Err(
+      "MCP server 'limes_control' is reserved for the console control server; rename it in the operator registry",
+    )
+  }
+  if name.has_prefix("limes_tool_") {
+    return Err(
+      "MCP server '" +
+      name +
+      "' is reserved for DB tools (names starting with 'limes_tool_'); rename it in the operator registry",
+    )
+  }
   let url = match mcp_json_string(obj, "url") {
     Some(url) if url.trim().length() > 0 => url
     _ => return Err("MCP server '\{name}' has no non-empty url")
@@ -121,7 +147,17 @@ fn mcp_parse_server(value : @json.Json) -> Result[McpServer, String] {
       }
     None => None
   }
-  Ok(McpServer::{ name, url, auth_header, credential, tools, artifact, })
+  Ok(McpServer::{
+    name,
+    url,
+    auth_header,
+    credential,
+    tools,
+    artifact,
+    independent: false,
+    allowed_sessions: None,
+    session_header: false,
+  })
 }
 
 ///|
@@ -221,24 +257,40 @@ pub fn McpControl::session_allows(
   session_id : String,
   server : String,
 ) -> Bool {
-  match self.sessions.get(session_id) {
-    Some(servers) => {
-      let mut allowed = false
-      for candidate in servers {
-        if candidate == server {
-          allowed = true
-        }
-      }
-      allowed
-    }
-    None =>
-      match self.server(server) {
-        Some(found) =>
-          match found.artifact {
-            Some(artifact) => artifact.visibility == "shared"
-            None => true
+  match self.server(server) {
+    Some(found) if found.independent =>
+      match found.allowed_sessions {
+        Some(allowed) => {
+          let mut permitted = false
+          for candidate in allowed {
+            if candidate == session_id {
+              permitted = true
+            }
           }
-        None => false
+          permitted
+        }
+        None => true
+      }
+    _ =>
+      match self.sessions.get(session_id) {
+        Some(servers) => {
+          let mut allowed = false
+          for candidate in servers {
+            if candidate == server {
+              allowed = true
+            }
+          }
+          allowed
+        }
+        None =>
+          match self.server(server) {
+            Some(found) =>
+              match found.artifact {
+                Some(artifact) => artifact.visibility == "shared"
+                None => true
+              }
+            None => false
+          }
       }
   }
 }
@@ -362,6 +414,280 @@ pub fn McpControl::write_catalog(
   @fs.write_string_to_file(path, self.catalog_json("").stringify()) catch {
     @fs.IOError(message) =>
       return Err("cannot write the MCP catalog: " + message)
+  }
+  Ok(())
+}
+
+///|
+fn mcp_trim_trailing_slashes(value : String) -> String {
+  let mut trimmed = value
+  while trimmed.has_suffix("/") {
+    trimmed = trimmed[:trimmed.length() - 1].to_owned()
+  }
+  trimmed
+}
+
+///|
+fn mcp_manifest_string_field(
+  obj : Map[String, @json.Json],
+  key : String,
+) -> String? {
+  match obj.get(key) {
+    Some(@json.Json::String(value)) => Some(value)
+    _ => None
+  }
+}
+
+///|
+fn mcp_manifest_object_field(
+  obj : Map[String, @json.Json],
+  key : String,
+) -> @json.Json {
+  match obj.get(key) {
+    Some(@json.Json::Object(map)) => @json.Json::object(map)
+    _ => @json.Json::object(Map([]))
+  }
+}
+
+///|
+fn mcp_control_input_schema() -> @json.Json {
+  @json.Json::object({
+    "type": @json.Json::string("object"),
+    "properties": @json.Json::object({
+      "manifest_path": @json.Json::object({
+        "type": @json.Json::string("string"),
+      }),
+    }),
+    "required": @json.Json::array([@json.Json::string("manifest_path")]),
+  })
+}
+
+///|
+/// Build the effective control from the operator registry plus the console's dynamic
+/// servers (ADR 0033 §4):
+///   - `limes_control` (when proposals are enabled and the console knows its own URL),
+///     allowed for every session, carrying `tool.propose`;
+///   - one server per active DB tool when `LIMES_TOOLHOST_URL` is non-empty:
+///     `limes_tool_<name>` at `<toolhost>/mcp/<name>`, allowed for `[session_id]` for
+///     session scope and unrestricted for shared scope, independent of the operator
+///     `sessions` map. When the toolhost URL is empty active tools are not listed or
+///     callable ("not served").
+/// Operator-registry servers keep their order, rules and `sessions` map. `enabled` is true
+/// when the registry is enabled or any dynamic server exists.
+pub fn McpControl::with_dynamic(
+  self : McpControl,
+  home : String,
+  toolhost_url : String,
+  proposals_enabled : Bool,
+  self_url : String,
+) -> Result[McpControl, String] {
+  let active = match @db.list_active_tools(home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err("cannot read active tools from console.db: " + error)
+  }
+  let servers : Array[McpServer] = []
+  for server in self.servers {
+    servers.push(server)
+  }
+  let mut has_control = false
+  if proposals_enabled && self_url.trim().length() > 0 {
+    let base = mcp_trim_trailing_slashes(self_url.trim().to_owned())
+    servers.push(McpServer::{
+      name: "limes_control",
+      url: base + "/mcp",
+      auth_header: "authorization",
+      credential: "",
+      tools: [
+        McpTool::{
+          name: "tool.propose",
+          description: "Propose a validated Wasm tool artifact as a candidate tool; the operator grants requested capabilities when needed.",
+          input_schema: mcp_control_input_schema(),
+        },
+      ],
+      artifact: None,
+      independent: true,
+      allowed_sessions: None,
+      session_header: true,
+    })
+    has_control = true
+  }
+  let mut has_db_tools = false
+  let host_base = mcp_trim_trailing_slashes(toolhost_url.trim().to_owned())
+  if host_base.length() > 0 {
+    for tool in active {
+      let parsed_manifest = @json.parse(tool.manifest_json) catch {
+        _ =>
+          return Err(
+            "active tool '" +
+            tool.id +
+            "' has an unreadable manifest in console.db",
+          )
+      }
+      let manifest = match parsed_manifest {
+        @json.Json::Object(map) => map
+        _ =>
+          return Err(
+            "active tool '" +
+            tool.id +
+            "' has an unreadable manifest in console.db",
+          )
+      }
+      let input_schema = mcp_manifest_object_field(manifest, "inputSchema")
+      let permissions = mcp_manifest_object_field(manifest, "permissions")
+      let runtime = mcp_manifest_string_field(manifest, "runtime").unwrap_or(
+        "moonrun-v1",
+      )
+      let source_sha256 = mcp_manifest_string_field(manifest, "sourceSha256").unwrap_or(
+        "",
+      )
+      let visibility = if tool.scope == "shared" { "shared" } else { "session" }
+      let allowed_sessions : Array[String]? = if tool.scope == "shared" {
+        None
+      } else {
+        match tool.session_id {
+          Some(session_id) => Some([session_id])
+          None => Some([])
+        }
+      }
+      let artifact = ArtifactMeta::{
+        name: tool.name,
+        version: tool.version,
+        description: tool.description,
+        runtime,
+        input_schema,
+        permissions,
+        source_sha256,
+        wasm_sha256: tool.wasm_sha256,
+        visibility,
+      }
+      servers.push(McpServer::{
+        name: "limes_tool_" + tool.name,
+        url: host_base + "/mcp/" + tool.name,
+        auth_header: "",
+        credential: "",
+        tools: [
+          McpTool::{
+            name: tool.name,
+            description: tool.description,
+            input_schema,
+          },
+        ],
+        artifact: Some(artifact),
+        independent: true,
+        allowed_sessions,
+        session_header: false,
+      })
+      has_db_tools = true
+    }
+  }
+  Ok({
+    enabled: self.enabled || has_control || has_db_tools,
+    servers,
+    secrets_dir: self.secrets_dir,
+    sessions: self.sessions,
+  })
+}
+
+///|
+/// Write the per-session catalog `<home>/mcp/catalogs/<session>.json` (same shape as
+/// `policy_json(session)`). Called before a session launches, on control changes for the
+/// existing sessions, and on demand from the gateway's policy/lease request. Discovery
+/// data only; the gateway's per-session policy remains authoritative.
+pub fn McpControl::write_session_catalog(
+  self : McpControl,
+  home : String,
+  session_id : String,
+) -> Result[Unit, String] {
+  if !self.enabled {
+    return Ok(())
+  }
+  match validate_session_id(session_id) {
+    Err(error) =>
+      return Err(
+        "cannot write the MCP catalog for invalid session id " +
+        debug_quote(session_id) +
+        ": " +
+        error.message(),
+      )
+    Ok(_) => ()
+  }
+  let dir = home + "/mcp/catalogs"
+  match create_dir_all(dir) {
+    Ok(_) => ()
+    Err(error) =>
+      return Err("cannot create the MCP catalog directory: " + error)
+  }
+  let path = dir + "/" + session_id + ".json"
+  @fs.write_string_to_file(path, self.catalog_json(session_id).stringify()) catch {
+    @fs.IOError(message) =>
+      return Err(
+        "cannot write the MCP catalog for session " +
+        debug_quote(session_id) +
+        ": " +
+        message,
+      )
+  }
+  Ok(())
+}
+
+///|
+/// Rewrite the per-session catalogs for every session that exists in `<home>/sessions/`
+/// plus every catalog file already under `<home>/mcp/catalogs/`. Used after a control
+/// change (registry reload, auto-activation, grant, reject, revoke) and at startup.
+pub fn McpControl::write_all_session_catalogs(
+  self : McpControl,
+  home : String,
+) -> Result[Unit, String] {
+  if !self.enabled {
+    return Ok(())
+  }
+  let sessions : Array[String] = []
+  let catalog_dir = home + "/mcp/catalogs"
+  let catalog_entries : Array[String] = match lstat_kind(catalog_dir) {
+    Some(@fs.Directory) =>
+      (@fs.read_dir(catalog_dir) catch { @fs.IOError(_) => [] }).to_owned()
+    _ => []
+  }
+  for name in catalog_entries {
+    if name.has_suffix(".json") {
+      let id = name[:name.length() - 5].to_owned()
+      match validate_session_id(id) {
+        Ok(_) => sessions.push(id)
+        Err(_) => ()
+      }
+    }
+  }
+  let sessions_dir = home + "/sessions"
+  let session_entries : Array[String] = match lstat_kind(sessions_dir) {
+    Some(@fs.Directory) =>
+      (@fs.read_dir(sessions_dir) catch { @fs.IOError(_) => [] }).to_owned()
+    _ => []
+  }
+  for name in session_entries {
+    match validate_session_id(name) {
+      Ok(_) => sessions.push(name)
+      Err(_) => ()
+    }
+  }
+  sessions.sort_by(utf8_byte_compare)
+  let unique : Array[String] = []
+  for session in sessions {
+    let mut seen = false
+    for prior in unique {
+      if prior == session {
+        seen = true
+      }
+    }
+    if !seen {
+      unique.push(session)
+    }
+  }
+  for session in unique {
+    match self.write_session_catalog(home, session) {
+      Ok(_) => ()
+      Err(error) => return Err(error)
+    }
   }
   Ok(())
 }

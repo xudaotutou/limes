@@ -277,10 +277,13 @@ Six facts make that the case:
   are rows in `console.db` and snapshot bytes are under `files/<session>/artifacts/`; the
   console keeps both on its own `/state` PVC, so a session Pod never mounts or sees them and
   the agent cannot rewrite the console's record (P0.1, ADR 0032);
-- the console's **SQLite WAL database** `console.db` (schema v3: launches, idempotency, audit,
-  file-facts/`human_files` metadata, `projects` and Git source rows) is also on the console's
+- the console's **SQLite WAL database** `console.db` (schema v4: launches, idempotency, audit,
+  file-facts/`human_files` metadata, `projects`, Git source rows and the tool-sedimentation
+  `tools`/`tool_builds`/`capability_grants`/`control_events` tables) is also on the console's
   own `/state` PVC, never on the shared claim: WAL needs a local POSIX filesystem, so it
-  cannot live on the RWX/NFS claim; K8s stays single-node for the DB in Phase 1. The `human_files` rows are in the DB on
+  cannot live on the RWX/NFS claim; K8s stays single-node for the DB in Phase 1. `tools/`
+  candidate/active artifacts and the MCP catalogs live on that PVC too; the optional
+  operator-provisioned toolhost (`deploy/toolhost-k8s.example.yaml`) mounts it read-only. The `human_files` rows are in the DB on
   the console PVC while their bytes are on the human claim — back up and restore the pair
   together. Declared-artifact rows/snapshot bytes stay on the console PVC (`files/`), with the
   manifest read from the workspace copy. Those six facts still hold with P1b: the console image
@@ -367,11 +370,12 @@ its 501 for create).
    are in `console.db` on the console PVC. The script probes the console side by creating a
    directory under the node's `/var/lib/limes/human-channels` and asserting the console sees
    and can write `/state/human/<session>/`.
-3. **`console.db` schema v3 and backups.** A v1/v2 database migrates on first open (rows
+3. **`console.db` schema v4 and backups.** A v1/v2/v3 database migrates on first open (rows
    preserved: v2 adds `human_files` and `artifacts.from = 'declared'`; v3 adds nullable Git
-   columns on `sources`, `file_sessions.mode='repo'` and the `projects` table); a fresh DB ends
-   at v3; an older console refuses a newer DB, so keep a pre-upgrade backup if you may need to
-   run the old binary. Back up `console.db` + the snapshot blobs (console PVC) **and** the
+   columns on `sources`, `file_sessions.mode='repo'` and the `projects` table; v4 adds
+   `tools`/`tool_builds`/`capability_grants`/`control_events`); a fresh DB ends at v4; an older
+   console refuses a newer DB, so keep a pre-upgrade backup if you may need to run the old
+   binary. Back up `console.db` + the snapshot blobs + `tools/` (console PVC) **and** the
    human claim (`inbox.jsonl`, `files/` and `project.md`) together: restoring the DB without
    the human channel leaves dangling `human_files` rows and missing instructions. `console.db`
    and snapshots are on `limes-console-state`, human-file bytes/`project.md` on

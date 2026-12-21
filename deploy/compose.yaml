@@ -56,6 +56,14 @@ services:
       # LIMES_MCP_GITHUB_URL: https://api.githubcopilot.com/mcp/
       # LIMES_MCP_GITHUB_KEY_FILE: /mcp-secrets/github
       # LIMES_MCP_GITHUB_AUTH_HEADER: authorization   # the default; x-api-key also works
+      #
+      # Model-proposed DB tools (Phase 1 tool sedimentation, ADR 0033) are a console-managed
+      # path, not configured on this raw two-container file: run sessions through the console
+      # (deploy/console.yaml), start the operator toolhost on the console network with
+      # `limes-toolhost serve --tools-dir <console host home>/tools/active --listen
+      # 0.0.0.0:19876`, and set LIMES_TOOLHOST_URL for the console; the gateway then leases
+      # `limes_tool_<name>` URLs from the console like any other MCP server. The toolhost
+      # needs no key and no extra env here. See k8s/README.md and docs/local-first.md.
       # The agent's end is visible here, so the stack can finish instead of hanging on a
       # sidecar that serves forever.
       LIMES_GATEWAY_EXIT_FILE: /session/agent.done

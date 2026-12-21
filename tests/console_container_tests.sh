@@ -36,7 +36,7 @@
 #               allow_shell) clones it, the mock agent edits `README.md` and adds `new-file.txt`;
 #               assertions cover the seed (incl. `.git`), `/work` read-only and agent env (no
 #               git token), `GET /sources` git entry (kind/url/commit/title, no download) and
-#               `GET /sources/<id>/content` 400, `user_version=3`/`projects` table/`repo` mode,
+#               `GET /sources/<id>/content` 400, `user_version=4`/`projects` table/`repo` mode,
 #               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`; a
 #               finished no-changes session has an empty host-written diff, so both answer
 #               200 with an empty body — 404 is only before the diff exists, e.g. while
@@ -605,7 +605,7 @@ def session():
     check_env("agent", aenv, {
         "LIMES_LLM_PROXY": "1",
         "LIMES_API_BASE": "http://127.0.0.1:18990/v1",
-        "LIMES_MCP_CATALOG": "/state/mcp/catalog.json",
+        "LIMES_MCP_CATALOG": "/state/mcp/catalogs/" + sid + ".json",
     })
     session_token = aenv.get("LIMES_MCP_SESSION_TOKEN", "")
     expect_true("agent env LIMES_MCP_SESSION_TOKEN is set", len(session_token) > 0, "missing")
@@ -1376,10 +1376,10 @@ def repo_finished():
     expect("repo-finished: pushing the project branch did not move remote main",
            out.strip() if code == 0 else "", seed_commit)
 
-    # DB v3: repo mode, git source rows, projects row (the kept one), launch project_id, audit.
+    # DB v4: repo mode, git source rows, projects row (the kept one), launch project_id, audit.
     db = db_open_ro()
     try:
-        expect("repo-finished: PRAGMA user_version is 3", db.execute("PRAGMA user_version").fetchone()[0], 3)
+        expect("repo-finished: PRAGMA user_version is 4", db.execute("PRAGMA user_version").fetchone()[0], 4)
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         expect_true("repo-finished: schema has a projects table", "projects" in tables, "tables=%r" % (sorted(tables),))
         modes = dict(db.execute("SELECT session, mode FROM file_sessions").fetchall())
@@ -1641,11 +1641,11 @@ def db_base():
     db = db_open_ro()
     try:
         expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-        expect("db-base: PRAGMA user_version is 3 (schema v3)", db.execute("PRAGMA user_version").fetchone()[0], 3)
+        expect("db-base: PRAGMA user_version is 4 (schema v4)", db.execute("PRAGMA user_version").fetchone()[0], 4)
         expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files, projects exist",
-                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files", "projects"} <= tables,
+        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files, projects, tools, tool_builds, capability_grants, control_events exist",
+                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files", "projects", "tools", "tool_builds", "capability_grants", "control_events"} <= tables,
                     "tables=%r" % (sorted(tables),))
         source_cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
         expect_true("db-base: sources has the v3 nullable url/ref/commit columns",

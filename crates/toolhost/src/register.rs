@@ -216,10 +216,7 @@ fn write_registry_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    let temporary = parent.join(format!(
-        ".{file_name}.tmp-{}-{nonce}",
-        std::process::id()
-    ));
+    let temporary = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
     if let Err(error) = fs::write(&temporary, bytes) {
         let _ = fs::remove_file(&temporary);
         return Err(error).with_context(|| format!("writing {}", temporary.display()));
@@ -386,9 +383,7 @@ fn merge_sessions(
         let mut allowlist = match map.get(session) {
             None => Vec::new(),
             Some(Value::Array(items)) => items.clone(),
-            Some(_) => bail!(
-                "registry sessions[{session:?}] must be a JSON array of server names"
-            ),
+            Some(_) => bail!("registry sessions[{session:?}] must be a JSON array of server names"),
         };
         for server in server_names {
             let present = allowlist
@@ -659,7 +654,11 @@ mod tests {
             "session-b",
         ])
         .unwrap();
-        assert_eq!(first, fs::read(&registry).unwrap(), "re-run changed the file");
+        assert_eq!(
+            first,
+            fs::read(&registry).unwrap(),
+            "re-run changed the file"
+        );
 
         // Upgrade the artifact's version/digest; omit --url and --session to prove the
         // existing URL and allowlist are preserved.
@@ -687,7 +686,11 @@ mod tests {
             registry.to_str().unwrap(),
         ])
         .unwrap();
-        assert_eq!(bytes, fs::read(&registry).unwrap(), "update re-run changed the file");
+        assert_eq!(
+            bytes,
+            fs::read(&registry).unwrap(),
+            "update re-run changed the file"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -730,7 +733,10 @@ mod tests {
         assert_eq!(root["unknown_bottom"], seeded["unknown_bottom"]);
         assert_eq!(root["servers"][0], seeded["servers"][0]);
         assert_eq!(root["servers"][1], seeded["servers"][1]);
-        assert_eq!(root["sessions"]["session-x"], json!(["legacy", "other_tool"]));
+        assert_eq!(
+            root["sessions"]["session-x"],
+            json!(["legacy", "other_tool"])
+        );
         assert_eq!(root["sessions"]["session-b"], json!(["loop_tool"]));
         assert_eq!(root["servers"][2]["artifact"]["name"], "loop_tool");
         let _ = fs::remove_dir_all(dir);
@@ -847,7 +853,10 @@ mod tests {
         ])
         .unwrap();
         let root = read_json(&registry);
-        assert_eq!(root["sessions"]["session-a"], json!(["other_tool", "loop_tool"]));
+        assert_eq!(
+            root["sessions"]["session-a"],
+            json!(["other_tool", "loop_tool"])
+        );
         assert_eq!(
             root["sessions"]["session-b"],
             json!(["other_tool", "loop_tool"]),
@@ -934,7 +943,11 @@ mod tests {
             .unwrap_err()
         );
         assert!(error.contains("legacy MCP server"), "{error}");
-        assert_eq!(before, fs::read(&registry).unwrap(), "a refusal changed the registry");
+        assert_eq!(
+            before,
+            fs::read(&registry).unwrap(),
+            "a refusal changed the registry"
+        );
 
         // A different artifact owns the requested --server name.
         fs::write(
@@ -1279,41 +1292,71 @@ mod tests {
         for (values, expected) in [
             (vec!["register"], "at least one"),
             (
-                vec!["register", path, second_path, "--print", "--url", "http://127.0.0.1:9000/mcp", "--registry", registry],
+                vec![
+                    "register",
+                    path,
+                    second_path,
+                    "--print",
+                    "--url",
+                    "http://127.0.0.1:9000/mcp",
+                    "--registry",
+                    registry,
+                ],
                 "exactly one",
             ),
             (
                 vec!["register", path, "--url", "http://127.0.0.1:9000/mcp"],
                 "--registry",
             ),
-            (
-                vec!["register", path, "--registry", registry],
-                "--url",
-            ),
+            (vec!["register", path, "--registry", registry], "--url"),
             (
                 vec!["register", path, "--registry", registry, "--url", "ftp://x"],
                 "http:// or https://",
             ),
             (
-                vec!["register", path, "--registry", registry, "--url", "http://127.0.0.1:9000/mcp", "--visibility", "public"],
+                vec![
+                    "register",
+                    path,
+                    "--registry",
+                    registry,
+                    "--url",
+                    "http://127.0.0.1:9000/mcp",
+                    "--visibility",
+                    "public",
+                ],
                 "shared",
             ),
             (
-                vec!["register", path, "--registry", registry, "--url", "http://127.0.0.1:9000/mcp", "--server", "bad name"],
+                vec![
+                    "register",
+                    path,
+                    "--registry",
+                    registry,
+                    "--url",
+                    "http://127.0.0.1:9000/mcp",
+                    "--server",
+                    "bad name",
+                ],
                 "may only contain",
             ),
             (
-                vec!["register", path, "--registry", registry, "--url", "http://127.0.0.1:9000/mcp", "--session", ""],
+                vec![
+                    "register",
+                    path,
+                    "--registry",
+                    registry,
+                    "--url",
+                    "http://127.0.0.1:9000/mcp",
+                    "--session",
+                    "",
+                ],
                 "value",
             ),
             (
                 vec!["register", path, "--registry", registry, "--url"],
                 "needs a value",
             ),
-            (
-                vec!["register", path, "--bogus"],
-                "does not take",
-            ),
+            (vec!["register", path, "--bogus"], "does not take"),
         ] {
             let error = format!("{:#}", register(&values).unwrap_err());
             assert!(error.contains(expected), "{values:?}: {error}");

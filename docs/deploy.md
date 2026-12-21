@@ -441,9 +441,16 @@ installer at runtime; that path can fail offline and its install is session-loca
 ## Tools and the toolhost image
 
 The tool plane's loop is closed ([mcp.md](mcp.md#the-tool-loop-closed)): a session builds a
-tool in `limes:code-moonbit`, an operator serves the artifact with `limes-toolhost` and
-registers it in the console's MCP registry, and later tool-first sessions call it through
-`limes-mcp` → gateway. The **toolhost service image** is separate from the builder image:
+tool in `limes:code-moonbit`; in Phase 1 model-proposed tool sedimentation (ADR 0033) the
+model proposes it through `limes_control`/`tool.propose`, the console validates it into
+host-owned `<home>/tools/` and `console.db` schema v4, and the operator grants capabilities
+via `/api/tool-proposals` (empty-permission pure-compute tools auto-activate, session scope by
+default). The operator pre-provisions the toolhost **once** with
+`serve --tools-dir <home>/tools/active`, mounting the active directory read-only; it serves
+each active tool at `/mcp/<name>` and hot-reloads, without reading `console.db`. The manual
+path — serve explicit manifests + `limes-toolhost register` — remains for external MCP servers
+and manually served artifacts. Later tool-first sessions call either kind through `limes-mcp`
+→ gateway. The **toolhost service image** is separate from the builder image:
 
 `just image-toolhost` builds `limes-toolhost:dev` (`deploy/container/Containerfile.toolhost`):
 a Debian slim runtime with the static-musl `limes-toolhost` and `moonrun` under
@@ -454,7 +461,7 @@ network rule is:
 - a **host process** binds `127.0.0.1:<port>`;
 - a **container** on a private Compose/session network binds `0.0.0.0:<port>` inside that
   network and must be reachable **only from the gateway** — never publish the port on a public
-  interface.
+  interface. It executes artifacts; keep it on the private network and give it no key/DB.
 
 ### The local socket stack: `limes-console-net`
 
@@ -463,14 +470,29 @@ private network `limes-console-net`, and the console container is reachable on i
 `limes-console`. Run the operator-managed toolhost on that same network, bind it inside the
 network and register its network name — the gateway resolves it there:
 
+**Model-proposed (Phase 1): serve the active directory once.** The console materializes active
+DB tools under `<home>/tools/active/<name>/`; mount that directory read-only at the same path
+and pass `--tools-dir`:
+
 ```sh
 docker run -d --name limes-toolhost --network limes-console-net \
-  -v "$PWD/artifacts:/artifacts:ro" limes-toolhost:dev \
-  serve /artifacts/my-tool/dist/tool.manifest.json --listen 0.0.0.0:19876
-#   -> register http://limes-toolhost:19876/mcp
+  -v "$LIMES_HOME/tools/active:/tools/active:ro" limes-toolhost:dev \
+  serve --tools-dir /tools/active --listen 0.0.0.0:19876
+# console env: LIMES_TOOLHOST_URL=http://limes-toolhost:19876
+# per-tool URL: http://limes-toolhost:19876/mcp/<name>  (catalog server limes_tool_<name>)
 ```
 
-The console container mounts the registry file read-only at `/mcp/registry.json`
+`LIMES_TOOLHOST_URL` (base, trailing `/` trimmed) makes active DB tools callable; unset leaves
+them `served:false` and not listed. `LIMES_TOOL_AUTO_GLOBAL=1` lets empty-permission tools
+auto-activate shared (default: session); `LIMES_TOOL_PROPOSALS=0` disables `/mcp` proposals and
+`limes_control` while existing DB tools keep serving. `start` forwards those three env names;
+the console self URL for `limes_control` is `LIMES_LAUNCHER_MCP_INTERNAL_URL` and the service
+token is `LIMES_MCP_INTERNAL_TOKEN` (same pair the gateway uses for leases). The toolhost
+scans per request, so activation/replacement/revocation is hot; invalid/duplicate entries are
+skipped with a warning and an unknown `/mcp/<name>` is 404. On K8s, apply
+`deploy/toolhost-k8s.example.yaml` (below) and mount the console state PVC read-only; Phase 1 is
+single-node. The manual manifest-register recipe follows. The console container mounts the
+registry file read-only at `/mcp/registry.json`
 (`LIMES_MCP_CONFIG_FILE`) and, when present, the secrets directory at
 `/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`); `start`/`launcher` mounts them. The
 containerized local stack recipe is
@@ -481,7 +503,9 @@ outside the private network; it executes artifacts.
 
 Compose already puts the gateway on the stack's private network (and the agent shares the
 gateway's network namespace), so a toolhost service on the same network is reachable by its
-service name. Add the service with an override and mount the built artifacts read-only:
+service name. The raw two-container `deploy/compose.yaml` has no console, so it cannot use
+DB-backed model-proposed tools; for that use the console shape (`deploy/console.yaml` or the
+local `limes-console` stack above). This manual override mounts built artifacts read-only:
 
 ```yaml
 # /tmp/toolhost-overlay.yaml
@@ -520,9 +544,32 @@ Keep the registry file outside `MCP_CATALOG_DIR` (that directory is mounted into
 as `/mcp`) and outside `LIMES_HOME`; it is operator state, not discovery data. The toolhost
 container runs as uid 1000, so the mounted artifact files must be readable by that uid.
 
+### Kubernetes: operator-provisioned toolhost
+
+For the model-proposed path on K8s, [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml)
+is an applyable example (not part of the Kustomize base/overlays): a
+`Deployment/limes-toolhost` + `Service/limes-toolhost` (port 19876) running as uid 1000 with a
+read-only root filesystem, mounting the console's `limes-console-state` PVC **read-only** at
+`/tools/active` and running:
+
+```sh
+limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876
+```
+
+Build/load `limes-toolhost:dev` locally first (`just image-toolhost`; not published to GHCR
+in Phase 1), apply it after the console install, and set the console env
+`LIMES_TOOLHOST_URL=http://limes-toolhost:19876` (plus optional `LIMES_TOOL_AUTO_GLOBAL=1` /
+`LIMES_TOOL_PROPOSALS=0`; `deploy/console.yaml` has commented examples). `limes_control`
+appears with proposals on and `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`;
+the gateway lease that calls it needs the `LIMES_MCP_INTERNAL_TOKEN` Secret. Active DB tools are then served at
+`http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`). Phase 1 is
+single-node: both Pods mount the RWO `limes-console-state` PVC on the same node. The toolhost
+has no DB, key or compiler and no Secret; keep the Service cluster-internal. Details are in
+[k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
+
 The `gateway` service needs the console lease/registry path for that registry to be used:
 with the console (`deploy/console.yaml`, below) the console's `LIMES_MCP_CONFIG_FILE` names the
-registry, hot-reloads it, writes the catalog, and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`
+registry, hot-reloads it, writes the catalogs, and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`
 / token; the operator then starts sessions through the console. For the containerized local
 stack the toolhost runs on `limes-console-net` and the registry URL is
 `http://limes-toolhost:19876/mcp`; the recipe is in
@@ -557,10 +604,18 @@ the same format as the [artifact metadata example](mcp.md#artifact-metadata-and-
 }
 ```
 
-The toolhost is operator-managed ([ADR 0018](adr/0018-toolhost-lifecycle.md)): the console
-records and leases the URL but never starts or stops the process. With the registry file
-unset the console runs with MCP disabled. Keep the toolhost off public networks and out of the
-agent's mounts except as needed: it holds no key and no compiler, but it executes artifacts.
+The toolhost is operator-managed ([ADR 0018](adr/0018-toolhost-lifecycle.md),
+[ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)): the console records/leases the URL
+and materializes the active directory, but never starts or stops the process. The console
+pre-provisions it once; per-tool restarts/registry edits are not needed for DB tools. With no
+registry, no `LIMES_TOOLHOST_URL` and no control server configured, MCP stays disabled and no
+catalog is written; with the registry unset but a toolhost URL and/or control server
+configured, DB tools/`limes_control` still work. Keep the toolhost off public networks and out
+of the agent's mounts except as needed: it holds no key, DB or compiler, but it executes
+artifacts. `deploy/toolhost-k8s.example.yaml` is the optional K8s Deployment/Service that
+mounts `limes-console-state` read-only at `/tools/active`; it is not part of the Kustomize
+base/overlays (the image is built locally with `just image-toolhost` and loaded into the
+node).
 
 In Compose, keep the gateway on the shipped image and give only the agent the toolbox image —
 the minimal override pins one service:
@@ -977,24 +1032,28 @@ rules, and [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for 
 detail.
 
 **Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`)
-holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v3**), upload staging, the
-file-store snapshot blobs and the console's other state. Schema v3 adds nullable
-`sources.url/ref/commit`, `file_sessions.mode='repo'` and the `projects` table. On the first start after the upgrade,
-the console imports any legacy `launches.jsonl`, `console-audit.jsonl` and
+holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v4**), upload staging, the
+file-store snapshot blobs, `tools/candidates/` + `tools/active/`, the MCP catalogs and the
+console's other state. Schema v3 adds nullable `sources.url/ref/commit`,
+`file_sessions.mode='repo'` and the `projects` table; schema v4 adds `tools`, `tool_builds`,
+`capability_grants` and append-only `control_events` (ADR 0033). On the first start after the
+upgrade, the console imports any legacy `launches.jsonl`, `console-audit.jsonl` and
 `files/<session>/{sources,artifacts}.json` into `console.db` once and renames consumed files
 `<name>.imported` (inert; a rename failure is only a warning). A v1 DB migrates to v2 on first
 open with rows preserved (`human_files` added; `artifacts.from` widened to include `declared`);
-a v2 DB migrates to v3 the same way (Git columns, `mode='repo'`, `projects`); a fresh DB ends
-at v3; an older console refuses a newer DB, so take a pre-upgrade backup if you may need to run
-the old binary. The legacy importer is unchanged (it imports only `outputs`/`pinned` rows,
-never `declared`; imported sources get `NULL` Git columns). Back up the DB with SQLite's
+a v2 DB migrates to v3 (Git columns, `mode='repo'`, `projects`), and a v3 DB migrates to v4
+(tool tables added; existing tables untouched); a fresh DB ends at v4; an older console
+refuses a newer DB, so take a pre-upgrade backup if you may need to run the old binary. The
+legacy importer is unchanged (it imports only `outputs`/`pinned` rows, never `declared`;
+imported sources get `NULL` Git columns). Back up the DB with SQLite's
 `.backup`/`VACUUM INTO` or stop the console and copy `console.db` **with** `-wal`/`-shm`;
 copying only `console.db` while it runs can lose committed transactions. The DB lives on the
 console's PVC, which is deleted with the namespace/PVC — back it up separately from the
 hostPath session-records and human-channels directories (session records, repo seeds, work
 copies, human-file bytes and `project.md` survive on the node; `console.db` including
-`projects`/Git source rows, snapshots, launch/audit history, `human_files` rows and file facts
-do not, and `human_files` rows must be restored with the human-channel files or they dangle).
+`projects`/Git/tool rows and control events, snapshots, `tools/`, launch/audit history,
+`human_files` rows and file facts do not, and `human_files` rows must be restored with the
+human-channel files or they dangle).
 Pushed branches live in the Git remote (not in any backup); `git.token` is a separate secret. WAL needs
 a local POSIX filesystem; do not move the console's `/state` to an RWX/NFS claim. See
 [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) and
