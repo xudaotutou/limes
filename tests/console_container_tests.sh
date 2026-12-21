@@ -23,11 +23,13 @@
 #   database    the control-plane store: a legacy `launches.jsonl` + `console-audit.jsonl`
 #               seeded before the first start are imported once into `console.db` and renamed
 #               `.imported`; `console.db` is mode 0600, SQLite WAL (`journal_mode=wal`;
-#               `-wal`/`-shm` are transient sidecars), schema v2 (`human_files` table;
-#               `artifacts.from` is outputs|pinned|declared); `launches`, `console_audit`,
-#               `file_sessions`, `sources`, `artifacts` and `human_files` rows are read with
-#               Python sqlite3 (read-only while running, read-write after `down`). `down`
-#               keeps `console.db`, the human file and the artifact snapshots.
+#               `-wal`/`-shm` are transient sidecars), schema v3 (`file_sessions.mode` is
+#               files|empty|repo; `sources` has Git `url`/`ref`/`commit`; `human_files`,
+#               `artifacts.from` outputs|pinned|declared and `projects` exist); `launches`,
+#               `console_audit`, `file_sessions`, `sources`, `artifacts`, `human_files` and
+#               `projects` rows are read with Python sqlite3 (read-only while running,
+#               read-write after `down`). `down` keeps `console.db`, the human file, the
+#               repo seed and the artifact snapshots.
 #   repo        Git repository sources, Projects, patch export and push (P1b) on the same
 #               mock-LLM console: a bare repo fixture under `$STATE/git-fixtures/repo.git` is
 #               seeded on `main`; a repo session (`sources:[{kind:"git",url:"file:///state/..."}]`,

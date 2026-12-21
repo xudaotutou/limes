@@ -9,7 +9,7 @@ Linux host bootstrap for it, and single-host sessions are created through the Do
 
 | | |
 |---|---|
-| version | `0.17.0`: the rename release — one name for the runtime, the images and the environment ([renaming](docs/rename.md)) |
+| version | `0.18.0`: the file I/O and SQLite control-plane release — session sources (uploads, Git, Projects), human files, declared artifacts, patch export/push, and a WAL `console.db` |
 | checks | **1203** offline shell checks, **252** Rust tests and **617** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the Node launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev`, `limes:code-moonbit`, and the containerized console + socket launcher (`just console-container-test`); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI + `git` (the Consolefiles copy `build/console/limes-console` + `build/ui`; P1b repository sources use the console image's git; the agent image stays git-free). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
@@ -66,8 +66,10 @@ Limes turns that into an architecture:
   registry and its credential lease. Its structured control-plane facts (launches,
   `request_id` idempotency, quota/retention inputs, console audit, file-facts metadata) live
   in one SQLite WAL database, `<home>/console.db` (schema v3), through the sixth console
-  package `console/db` ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md), Phase 1 +
-  P1a/P1b schema v2/v3); session records, the gateway usage ledger, transcripts, the human
+  package `console/db`, which calls SQLite through `moonbit-community/sqlite3@0.2.5`
+  (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11)
+  ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md), Phase 1 + P1a/P1b schema
+  v2/v3); session records, the gateway usage ledger, transcripts, the human
   channel (`inbox.jsonl`, human files, `project.md`), repo seeds, artifact snapshots, the MCP
   registry/catalog and the Git token (`git.token`/env) stay files/secrets. It replaced the earlier Rust console, which served
   as the behaviour oracle during the port and is no longer in the tree; the Rust host,
@@ -598,6 +600,7 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
+| [Release notes v0.18.0](docs/releases/v0.18.0.md) | what shipped in this release: session file I/O (sources, human files, declared artifacts, Git, Projects, patch export/push), the SQLite WAL control plane `console.db` (schema v3), deployment, fixes, upgrade notes and verification |
 | [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, **Files and outputs** (attach flow, **Git repository sources**, **Projects**/`project.md`, **human files on `/human/files`**, **declared artifacts via `outputs/artifacts.json`**, **patch export** and **push**, `sources/`/`outputs/`/Keep, Sources/Workspace/Outputs/Diff, safe previews, shell requirement, limits, storage/retention, K8s shared + human claims, `/api/host`), **Console state store `console.db`** (SQLite WAL, schema v3/migration, legacy import, backups, WAL filesystem/replica limits), the Tools operator recipe (toolhost on the network, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
 | [Console on Windows and Kiri](docs/kiri-local.md) | the same containerized shape on Windows/Kiri: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, default `limes-console:dev` image, soft stop, MCP network, limits |
 | [Deploying](docs/deploy.md) | the unified shape (socket launcher vs Kubernetes), Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image, `limes-toolhost` service image and `limes-console:dev` console image; toolhost on `limes-console-net` |

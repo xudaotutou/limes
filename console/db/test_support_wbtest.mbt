@@ -3,14 +3,6 @@
 /// open handle for assertion queries, and small row/JSON builders.
 
 ///|
-#borrow(path)
-extern "C" fn test_file_mode_ffi(path : Bytes) -> Int32 = "limes_db_test_file_mode"
-
-///|
-#borrow(path)
-extern "C" fn test_open_readonly_ffi(path : Bytes) -> Int64 = "limes_db_test_open_readonly"
-
-///|
 fn check(condition : Bool, message : String) -> Unit raise {
   if !condition {
     fail(message)
@@ -80,7 +72,7 @@ fn exists(path : String) -> Bool {
 ///|
 /// Open the raw handle at `path` (creating the file), for setting up fixtures or asking
 /// assertion queries.
-fn raw_open_path(path : String) -> Int64 raise {
+fn raw_open_path(path : String) -> @sqlite3.Connection raise {
   match open_raw(path) {
     Ok(handle) => handle
     Err(error) => fail(error)
@@ -88,12 +80,12 @@ fn raw_open_path(path : String) -> Int64 raise {
 }
 
 ///|
-fn raw_close(handle : Int64) -> Unit {
-  raw_close_ffi(handle)
+fn raw_close(handle : @sqlite3.Connection) -> Unit {
+  close_connection(handle)
 }
 
 ///|
-fn raw_exec_ok(handle : Int64, sql : String) -> Unit raise {
+fn raw_exec_ok(handle : @sqlite3.Connection, sql : String) -> Unit raise {
   match exec_sql(handle, sql) {
     Ok(_) => ()
     Err(error) => fail("exec failed for " + sql + ": " + error)
@@ -101,7 +93,7 @@ fn raw_exec_ok(handle : Int64, sql : String) -> Unit raise {
 }
 
 ///|
-fn raw_exec_error(handle : Int64, sql : String) -> String {
+fn raw_exec_error(handle : @sqlite3.Connection, sql : String) -> String {
   match exec_sql(handle, sql) {
     Ok(_) => ""
     Err(error) => error
@@ -109,7 +101,7 @@ fn raw_exec_error(handle : Int64, sql : String) -> String {
 }
 
 ///|
-fn raw_text(handle : Int64, sql : String) -> Array[String] raise {
+fn raw_text(handle : @sqlite3.Connection, sql : String) -> Array[String] raise {
   match query_text_column(handle, sql, []) {
     Ok(values) => values
     Err(error) => fail("query failed for " + sql + ": " + error)
@@ -118,7 +110,7 @@ fn raw_text(handle : Int64, sql : String) -> Array[String] raise {
 
 ///|
 fn raw_text_bind(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   sql : String,
   binds : Array[Bind],
 ) -> Array[String] raise {
@@ -129,7 +121,7 @@ fn raw_text_bind(
 }
 
 ///|
-fn raw_int(handle : Int64, sql : String) -> Array[Int64] raise {
+fn raw_int(handle : @sqlite3.Connection, sql : String) -> Array[Int64] raise {
   match query_int_column(handle, sql, []) {
     Ok(values) => values
     Err(error) => fail("query failed for " + sql + ": " + error)
@@ -137,7 +129,7 @@ fn raw_int(handle : Int64, sql : String) -> Array[Int64] raise {
 }
 
 ///|
-fn raw_text_one(handle : Int64, sql : String) -> String raise {
+fn raw_text_one(handle : @sqlite3.Connection, sql : String) -> String raise {
   let values = raw_text(handle, sql)
   if values.length() != 1 {
     fail(
@@ -148,7 +140,7 @@ fn raw_text_one(handle : Int64, sql : String) -> String raise {
 }
 
 ///|
-fn raw_int_one(handle : Int64, sql : String) -> Int64 raise {
+fn raw_int_one(handle : @sqlite3.Connection, sql : String) -> Int64 raise {
   let values = raw_int(handle, sql)
   if values.length() != 1 {
     fail(
@@ -159,13 +151,30 @@ fn raw_int_one(handle : Int64, sql : String) -> Int64 raise {
 }
 
 ///|
-fn file_mode(path : String) -> Int32 {
-  test_file_mode_ffi(@utf8.encode(path))
-}
-
-///|
-fn read_only_open(path : String) -> Int64 {
-  test_open_readonly_ffi(@utf8.encode(path))
+/// The permission bits of `path` as the octal digits `stat -c %a` prints ("600"). The
+/// community SQLite client exposes no stat/mode API, so the tests ask the system; this is
+/// test tooling only (Linux/CI), not production code.
+async fn file_mode(path : String) -> String {
+  let result = @process.run(
+    "stat",
+    ["-c", "%a", path],
+    inherit_env=true,
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+    cancel_handler=@process.hard_cancel(),
+  ) catch {
+    error => fail("could not stat " + path + ": " + error.to_string())
+  }
+  if result.exit_code != 0 {
+    fail(
+      "stat failed for " +
+      path +
+      ": " +
+      @utf8.decode_lossy(result.stderr_binary()),
+    )
+  }
+  @utf8.decode_lossy(result.stdout_binary()).trim().to_owned()
 }
 
 ///|
@@ -298,7 +307,7 @@ fn artifact_row(
 }
 
 ///|
-fn has_trigger(handle : Int64, name : String) -> Bool raise {
+fn has_trigger(handle : @sqlite3.Connection, name : String) -> Bool raise {
   let rows = raw_text_bind(
     handle,
     "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?",

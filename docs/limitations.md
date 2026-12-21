@@ -648,17 +648,35 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     backed up/restored together, and `projects`/Git source rows, repo seeds, `project.md`,
     snapshots, human files and remote branches are separate pieces (the remote branch and
     `git.token` are not in the DB or backups).
-  - **A vendored native library and a sixth package.** `console/db` carries a pinned SQLite
-    3.55.0 amalgamation (single native-stub TU, static link) and is allow-listed for the
-    `.imported` renames; the console package count is six and the tracked interface count
-    eighteen. The static console binary grows by the linked SQLite code; `just
-    moon-console-musl` and the console images must keep building. Future migrations are
-    forward-only.
+  - **A community SQLite client and a sixth package.** `console/db` calls SQLite through
+    `moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored SQLite **3.49.1**; native+wasm;
+    transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), statically linked,
+    and is allow-listed for the `.imported` renames; the console package count is six and the
+    tracked interface count eighteen. The community client replaced the in-repo SQLite 3.55.0
+    amalgamation, `native.c` and `LICENSE.sqlite` (10.5 MB / 291,588 lines removed).
+    `console/db` has no C files and no hand-written SQLite bindings; `ffi.mbt` remains a thin
+    package-private helper over `@sqlite3` with only two libc `extern "C"` calls — `chmod`
+    (keep/pre-create `console.db` at `0600`; a no-op on Windows) and `rename` (the legacy
+    importer's `.imported` markers) — plus statement glue (`prepare_next` for nested SQL,
+    `Value` for nullable columns, `changes()` via `SELECT changes()`, swallowed
+    `Statement::finalize` errors, SQLite error text preserved). There is no vendored SQLite C
+    source for the security scan to exclude. Tradeoffs: the engine is **3.49.1** rather than
+    3.55.0 (the schema/migrations use no 3.55-only feature and the file format is compatible);
+    the old `SQLITE_DQS=0` and `SQLITE_OMIT_LOAD_EXTENSION` compile-time flags are no longer
+    set; the binding exposes no public `exec`/`last_insert_rowid` helpers (SQL/prepared
+    statements are used instead); and the static musl link prints
+    `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked applications…` from
+    the extension loader (compiled in, unreachable through the binding's API), alongside the
+    pre-existing MoonBit core `statx`/`getaddrinfo` warnings. `just moon-console-musl` and the
+    console images must keep building; future migrations are forward-only.
   - **Evidence.** `console/db` tests (schema/triggers/Projects/Git columns, v2→v3 migration,
     `mode='repo'`, WAL check, launch/audit/file-facts APIs, legacy import
     once/torn/malformed/`.imported`), caller/server tests, re-recorded DB-backed store
     representation (43 cases), the container smoke's `console.db` assertions (v3, `projects`,
-    `repo` mode, `git_push`/`project_*` audit) and the static musl link are the evidence; a
+    `repo` mode, `git_push`/`project_*` audit) and the static musl link (7,454,320 bytes;
+    `not a dynamic executable`; built against `moonbit-community/sqlite3@0.2.5`; the
+    `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen'…` warning and the pre-existing MoonBit
+    core `statx`/`getaddrinfo` warnings are expected, not failures) are the evidence; a
     live Docker/Podman/K8s DB run is still CI-only/not recorded from this tree, and
     Windows/Kiri WAL on a WSL ext4/Kiri volume is unverified live.
     Error messages that name `console.db` and the move from JSONL entries to `console.db` rows

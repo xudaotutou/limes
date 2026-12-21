@@ -4,7 +4,7 @@
 /// sources, projects, one-shot helpers and persistence across reopen.
 
 ///|
-test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
+async test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
   let root = temp_root("open")
   let home = join_path(join_path(root, "nested"), "deep")
   defer remove_tree(root)
@@ -12,7 +12,7 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   let path = control_db_path(home)
   assert_eq(path, home + "/console.db")
   assert_eq(exists(path), true)
-  assert_eq(file_mode(path), 0o600)
+  assert_eq(file_mode(path), "600")
   assert_eq(raw_text_one(db.handle, "PRAGMA journal_mode"), "wal")
   assert_eq(raw_int_one(db.handle, "PRAGMA synchronous"), 2L)
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
@@ -23,16 +23,20 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   // database's 0600 mode (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
   assert_eq(exists(path + "-shm"), true)
-  assert_eq(file_mode(path + "-wal"), 0o600)
-  assert_eq(file_mode(path + "-shm"), 0o600)
-  // A separate read-only connection sees committed rows while the console is running.
+  assert_eq(file_mode(path + "-wal"), "600")
+  assert_eq(file_mode(path + "-shm"), "600")
+  // A second connection sees committed rows while the console is running. (The community
+  // client exposes no read-only open; this is an independent connection on the same file.)
   let line = launch_json(1L, "s1", Some("req-1"))
   match db.append_launch(line) {
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  let ro = read_only_open(path)
-  check(ro != 0, "read-only open should succeed while the console runs")
+  let ro = match open_raw(path) {
+    Ok(conn) => conn
+    Err(error) =>
+      fail("second connection should open while the console runs: " + error)
+  }
   raw_exec_ok(ro, "PRAGMA busy_timeout = 5000")
   let seen = raw_text_bind(
     ro,
@@ -57,14 +61,14 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
 }
 
 ///|
-test "db: an existing database file with broader permissions is tightened to 0600" {
+async test "db: an existing database file with broader permissions is tightened to 0600" {
   let home = make_home("mode")
   defer remove_tree(home)
   let path = control_db_path(home)
   write_file(path, "")
   let db = open_ok(home)
   defer db.close()
-  assert_eq(file_mode(path), 0o600)
+  assert_eq(file_mode(path), "600")
   assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 3L)
 }
 
@@ -803,7 +807,7 @@ test "db: artifacts order by created_at then id, get by session, replace and rol
 }
 
 ///|
-test "db: one-shot helpers open and close; reads on a fresh home return empty" {
+async test "db: one-shot helpers open and close; reads on a fresh home return empty" {
   let root = temp_root("oneshot")
   let home = join_path(root, "state")
   defer remove_tree(root)
@@ -842,7 +846,7 @@ test "db: one-shot helpers open and close; reads on a fresh home return empty" {
   assert_eq(audit[0].ts, 60L)
   assert_eq(audit[0].user, "alice")
   // The one-shot helpers created the file 0600.
-  assert_eq(file_mode(control_db_path(home)), 0o600)
+  assert_eq(file_mode(control_db_path(home)), "600")
   // Reads on a home that does not exist yet are "no records", not an error.
   let empty_home = join_path(root, "empty")
   let none = match current_launch_json(empty_home, "x") {

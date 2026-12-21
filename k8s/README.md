@@ -365,7 +365,9 @@ Pod to see the console's seed and work copy, which RWO or node-local storage can
 ### Control-plane database (`console.db`)
 
 The console's launch log, console audit log and file-facts metadata live in a SQLite database
-at `<home>/console.db` (SQLite WAL; `console.db-wal`/`console.db-shm` are transient sidecars
+at `<home>/console.db` (SQLite WAL through `moonbit-community/sqlite3@0.2.5`: SQLite 3.49.1,
+native+wasm, Apache-2.0, statically linked, with transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11;
+`console.db-wal`/`console.db-shm` are transient sidecars
 that exist while a connection is open) on the console's own `/state` PVC
 (`limes-console-state`), not on the shared
 `session-records` claim and not in a session Pod:
@@ -452,7 +454,7 @@ Everything an operator edits is in the overlay's `kustomization.yaml` (plus the 
 component for a multi-node RWX swap):
 
 - **Images.** The `images:` block pins `ghcr.io/xudaotutou/limes:edge` (runtime) and
-  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.17.0` or
+  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.18.0` or
   `digest: sha256:...`, or use a mirror with `newName`. Keep two values in step: the applied
   console image, and `LIMES_LAUNCHER_IMAGE` in the console patch, which is the string the
   console copies into each session Pod (kustomize's `images:` transformer does not rewrite an

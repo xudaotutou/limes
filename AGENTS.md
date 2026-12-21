@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working here. This is a map, not the manual: every statement should
-point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+point at a file you can open. Limes v0.18.0, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
 ## What this is
 
@@ -86,9 +86,12 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   `file_sessions` (`files`/`empty`/`repo`), `sources` (uploads or one Git row with
   `url`/`ref`/`commit`), `human_files`, `artifacts`, `projects`; `meta`; schema
   `user_version=3`: P1a adds `human_files`/`artifacts.from = 'declared'`, P1b adds Git columns,
-  `mode='repo'` and `projects`). `console/db` is the sixth console package and
-  the only SQLite user (vendored 3.55.0 amalgamation via a native-stub, static link; WAL
-  verified, `synchronous=FULL`, `0600`). New sessions no longer write `launches.jsonl`,
+  `mode='repo'` and `projects`). `console/db` is the sixth console package and the
+  only package that calls SQLite — through `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
+  vendored SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11; statically
+  linked; WAL verified, `synchronous=FULL`, `0600`). `console/db` has no C files or
+  hand-written SQLite bindings; `ffi.mbt` is a thin helper over `@sqlite3` with only libc
+  `chmod`/`rename` externs. New sessions no longer write `launches.jsonl`,
   `console-audit.jsonl`, `files/<session>/{sources,artifacts}.json`; that legacy set is
   imported once on first open and renamed `.imported`; the v1→v2 and v2→v3 schema migrations
   preserve rows and leave the importer unchanged. Session records, the gateway usage ledger,
@@ -123,7 +126,7 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `crates/host/` | `limes`: Rust binary embedding wasmtime 51; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`; the executor seam and provider SPI in `crates/host/src/sandbox.rs`, the OpenSandbox client in `crates/host/src/sandbox_opensandbox.rs`, local bubblewrap planning/probes in `crates/host/src/bwrap.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command, optionally masks secrets in model requests and restores them in replies (`LIMES_GATEWAY_REDACT`, `gateway/src/redact.mbt`), and appends only its usage ledger. Built twice: `build/gateway/limes-llm-gateway` (dynamic glibc, for the host and `just check`) and `build/gateway/limes-llm-gateway-musl` (dynamic musl, what the Alpine image copies). Its TLS client dlopens `libssl.so.3`, so the image installs `libssl3` and the two artifacts are not interchangeable. [gateway/README.md](gateway/README.md), [ADR 0003](docs/adr/0003-isolation-gateway.md). |
-| `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`), **six packages**: `src/` executable and the host `setup`/`start`/`down` bootstrap plus `serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit (via `console/db`)/quota/retention, `launcher/` the socket launcher (Engine API; `kiri`/`docker`/`podman` profiles, soft stop) + legacy host-CLI local profiles + K8s Pods + launch records (via `console/db`)/probes + the session file store (`files.mbt`: upload staging, source materialization, workspace tree/read, snapshot blobs, `FileLimits`), **P1a human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumption), the **declared-artifact manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) and **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`; `git` is in the console image, not the agent); `server/` also owns `/api/projects`, `/export/patch` and `/push`; `session/` the MoonBit session reader, **`db/` the sixth package**: vendored SQLite 3.55.0 amalgamation + `native.c` native-stub, schema v1/v2/v3 + migrations, legacy importer and the only SQLite calls (`control_db_path`, launches/audit/file-facts/`human_files`/`projects`/Git-source APIs); `tests/` the 43-case black-box contract harness (DB-backed) and golden store. `console/server`, `core`, `session` and `db` never name a provider key or spawn a process; only `launcher` and `src` do. `server/` streams upload bytes into `launcher` and reads everything else from launcher/`db`; DB writes go only through `console/db` (allow-listed for SQLite + `.imported` renames; vendored `sqlite3.c` excluded), file writes stay in `launcher`, no sixth *guest* import. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md), [ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md). |
+| `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`), **six packages**: `src/` executable and the host `setup`/`start`/`down` bootstrap plus `serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit (via `console/db`)/quota/retention, `launcher/` the socket launcher (Engine API; `kiri`/`docker`/`podman` profiles, soft stop) + legacy host-CLI local profiles + K8s Pods + launch records (via `console/db`)/probes + the session file store (`files.mbt`: upload staging, source materialization, workspace tree/read, snapshot blobs, `FileLimits`), **P1a human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumption), the **declared-artifact manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) and **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`; `git` is in the console image, not the agent); `server/` also owns `/api/projects`, `/export/patch` and `/push`; `session/` the MoonBit session reader, **`db/` the sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3 + migrations, legacy importer and the only SQLite calls (`control_db_path`, launches/audit/file-facts/`human_files`/`projects`/Git-source APIs); `tests/` the 43-case black-box contract harness (DB-backed) and golden store. `console/server`, `core`, `session` and `db` never name a provider key or spawn a process; only `launcher` and `src` do. `server/` streams upload bytes into `launcher` and reads everything else from launcher/`db`; DB writes go only through `console/db` (allow-listed for the `.imported` renames; there is no vendored SQLite C source to exclude), file writes stay in `launcher`, no sixth *guest* import. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md), [ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md). |
 | `crates/session/` | `limes-session`: the Rust reader of a session directory used by the CLI and `limes watch`. The MoonBit console reads through `console/session`; both are exercised by the golden black-box harness and shared fixtures. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`), which also carries the `register` operator helper and shells out to `moonrun`. Not in the runtime image; it ships in `limes:code-moonbit` and the `limes-toolhost:dev` service image, and the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md), [ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)). |
@@ -385,11 +388,14 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   (`launches`/`console_audit` append-only triggers; `file_sessions` (`files`/`empty`/`repo`),
   `sources` (uploads or one Git row with `url`/`ref`/`commit`), `human_files`, `artifacts`,
   `projects`; `meta`; `user_version=3`; `artifacts.from` ∈ `outputs`/`pinned`/`declared`).
-  `console/db` is the only SQLite user; the only DB writers are `console/db` (plus its
-  one-time legacy importer), `console/launcher`/`console/core` (which call it), and
-  `console/server`'s `/api/projects` handlers (project rows only, through `console/db`); the
-  server writes no files or other rows; the vendored SQLite amalgamation is pinned and
-  excluded from the source scan; `console/db/*` is allow-listed for the `.imported` renames.
+  `console/db` is the only package that calls SQLite, through
+  `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive
+  `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11); the only DB writers are `console/db` (plus its one-time legacy
+  importer), `console/launcher`/`console/core` (which call it), and `console/server`'s
+  `/api/projects` handlers (project rows only, through `console/db`); the server writes no
+  files or other rows; with the community client there is no vendored SQLite C source to
+  exclude from the scan, and `console/db/*` is still allow-listed for the `.imported`
+  renames.
   The DB is `0600` under `<home>`, host-owned/outside the agent, and on K8s on the console's
   own `/state` PVC (not the shared claim). WAL must be verified on open with a clear error (no
   fallback); `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`,
@@ -491,8 +497,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   human files share the source limits; the manifest has a fixed 256 KiB cap; Git adds URL
   1–2048, ref/branch 200, project name 1–100, instructions 16,384 bytes and 120 s clone/push
   timeouts; `git` is in the console image.
-- **SQLite control-plane store** (ADR 0032 Phase 1 + P1a/P1b schema v2/v3): `console/db` tests
-  cover schema v1/v2/v3/`user_version`, the `meta` flag, WAL verification/refusal error, append-only
+- **SQLite control-plane store** (ADR 0032 Phase 1 + P1a/P1b schema v2/v3, plus the SQLite
+  client change): `console/db` tests (run through `moonbit-community/sqlite3@0.2.5`) cover
+  schema v1/v2/v3/`user_version`, the `meta` flag, WAL verification/refusal error, append-only
   triggers, launch append/current/all/find-by-`request_id`/log ordering (stop-copy repeats,
   newest row), audit append/list, transactional `file_sessions`/`sources`/`artifacts`
   save/list/delete/get, `human_files` insert/list/get/duplicates, `projects` CRUD/order/update
@@ -506,8 +513,12 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   exists at `0600` with WAL active, rows present (including `human_files`, `projects`,
   `mode='repo'` and Git source rows), no legacy JSON written for new sessions, snapshots still
   under `files/<id>/artifacts/` (including the declared artifact), and `down` leaving DB +
-  human-file bytes + repo seed + snapshots; `just
-  moon-console-musl` proves the static SQLite link; deploy parity covers the console's own
+  human-file bytes + repo seed + snapshots; `just moon-console-musl` builds the 7,454,320-byte
+  static binary (`not a dynamic executable`) against `moonbit-community/sqlite3`; the link
+  emits `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked applications…`
+  (extension loading compiled in but unreachable through the public API) plus the
+  pre-existing MoonBit core `statx`/`getaddrinfo` warnings; the old
+  `SQLITE_DQS=0`/`SQLITE_OMIT_LOAD_EXTENSION` compile flags are gone; deploy parity covers the console's own
   `limes-console-state` volume and the shared-claim mounts, and the manifests/README pin
   `console.db` to the own PVC (not the shared claim) and human-file bytes to the human claim.
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/`. The UI wire
@@ -598,9 +609,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   K8s own PVC, Windows/Kiri volume); [docs/architecture.md](docs/architecture.md#storage-and-trust-domains-sqlite-wal-plus-files)
   has the per-trust-domain model and ownership; [docs/limitations.md](docs/limitations.md) has
   the Phase 1/P1a/P1b scope/limits; [ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md)
-  is accepted (schema v2/v3 update blocks; Phase 2 `session.db`/`usage.db`, Phase 3 Postgres
-  pending); [k8s/README.md](k8s/README.md) has the K8s PVC/backup detail (console PVC + human
-  claim + shared claim).
+  is accepted (schema v2/v3 and SQLite-client updates; Phase 2 `session.db`/`usage.db`, Phase 3
+  Postgres pending); [k8s/README.md](k8s/README.md) has the K8s PVC/backup detail (console PVC +
+  human claim + shared claim).
 - ADRs live in `docs/adr/NNNN-slug.md` and carry `Status:` and `Date:` lines. They record a
   decision at a date: do not rewrite their history or update their numbers — add an update
   block or a new ADR.

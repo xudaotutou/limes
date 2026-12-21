@@ -695,9 +695,12 @@ secret or Git token enters the DB. `human_files` rows are in the DB but the byte
 different trust domain from the console PVC; on K8s that is the `limes-human-channels` claim,
 shared read-only with the session Pod as `/human`.
 
-**Ownership and security.** `console/db` (the sixth console package, linked statically with the
-vendored SQLite amalgamation) is the only writer; its legacy importer does the one-time file
-import. `console/launcher` and `console/core` call it; `console/server` writes no files and no
+**Ownership and security.** `console/db` (the sixth console package, which calls SQLite
+through `moonbit-community/sqlite3@0.2.5` — Apache-2.0, SQLite 3.49.1, native+wasm, with
+transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11 — and links it statically)
+is the only writer; its legacy importer does the one-time file import. `console/db` has no C
+files or hand-written SQLite bindings; `ffi.mbt` is a thin helper over `@sqlite3` with only
+libc `chmod`/`rename` externs. `console/launcher` and `console/core` call it; `console/server` writes no files and no
 launch/file-fact rows, its only DB write being project rows for `/api/projects` through
 `console/db` (audited).
 The DB is `0600` under `<home>`, host-owned and outside the agent's write reach (local `/state`

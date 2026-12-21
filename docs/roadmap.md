@@ -248,7 +248,8 @@ rules from that review are the **Freehand check** in
 was later moved into `console.db` (next section); snapshot bytes stayed files.
 
 **What remains:** P2 the local-only loopback host bridge for native folder pick and "Save to
-folder" (`GET /api/host` carries `host_bridge: null` until then); P3 connectors. No host
+folder" (`GET /api/host` carries `host_bridge: null` until then; it follows model-proposed tool
+sedimentation Phase 1 — see [What is next](#what-is-next)); P3 connectors. No host
 mounts, no live folder sync and no mid-session source changes in P0/P1a/P1b; a tool-first file
 path needs a workspace-files MCP capability with enforced `fsRead`/`fsWrite`, not a typed
 import. **P1a** (human files and model-declared artifacts) and **P1b** (Git sources, Projects,
@@ -268,12 +269,17 @@ database, `<home>/console.db` — **Phase 1** of
   `artifacts.from = 'declared'`); `journal_mode=WAL` verified (no fallback),
   `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`.
   `request_id` is not unique (stop copies repeat it; replay uses the newest row).
-- **New sixth console package `console/db`** (eighteen tracked interfaces): vendored, pinned
-  SQLite 3.55.0 amalgamation compiled through a single native-stub TU and linked statically;
-  it owns the schema, migrations and the one-time legacy importer. `console/launcher` and
-  `console/core` call it; `console/server` writes no files (its `/api/projects` handlers write
-  project rows through `console/db`); `scripts/check-console-security.sh`
-  allow-lists `console/db` for the `.imported` renames and excludes the vendored source.
+- **New sixth console package `console/db`** (eighteen tracked interfaces): calls SQLite
+  through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive
+  `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), statically linked; it owns the
+  schema, migrations and the one-time legacy importer. `console/db` has no C files or
+  hand-written SQLite bindings; `ffi.mbt` remains a thin helper over `@sqlite3` with only libc
+  `chmod`/`rename` externs. `console/launcher` and `console/core` call it; `console/server`
+  writes no files (its `/api/projects` handlers write project rows through `console/db`);
+  `scripts/check-console-security.sh` allow-lists `console/db` for the `.imported` renames and
+  there is no vendored C source to exclude. (The first build used an in-repo SQLite 3.55.0
+  amalgamation, `native.c` and `LICENSE.sqlite`; they were removed and replaced by this
+  community client before release — ADR 0032 update.)
 - **Legacy import:** first open imports `launches.jsonl`, `console-audit.jsonl` and
   `files/<session>/{sources,artifacts}.json` in one `BEGIN IMMEDIATE` transaction (torn or
   malformed entries skipped), sets `legacy_imported`, and renames consumed files
@@ -299,7 +305,8 @@ database, `<home>/console.db` — **Phase 1** of
 **What remains:** **Phase 2** — per-session `session.db` and gateway `usage.db`, with their
 import/migration from the session files and usage ledger. **Phase 3** — Postgres (or another
 server DB) for multi-node/HA, backups/failover and the shared-store seam; K8s stays
-local-first, single-node until then. Also open: Windows/Kiri WAL beyond WSL ext4, and
+local-first, single-node until then. Both are trigger-based, not scheduled (see
+[What is next](#what-is-next)). Also open: Windows/Kiri WAL beyond WSL ext4, and
 first-party DB inspect/backup/prune tooling; a `console.db` on NFS/RWX or one physical DB for
 all trust domains stays rejected.
 
@@ -416,20 +423,81 @@ unchanged.
   a project session with `project.md`, and asserts DB v3, audit rows and persistence after
   `down`; `git` is in the console image. No live Docker/Podman/Kubernetes run is recorded from
   this tree yet.
-- **Still pending:** P2 host bridge, P3 connectors; PR creation/`gh`, SSH remotes, force push,
-  a zip artifact bundle, live/shared project checkouts, multi-repo sessions, GitHub App auth and
-  a tool-first workspace-files capability. Phase 2 `session.db`/`usage.db` and Phase 3
-  Postgres remain below.
+- **Still pending:** P2 host bridge (after tool sedimentation Phase 1), P3 connectors; PR
+  creation/`gh`, SSH remotes, force push, a zip artifact bundle, live/shared project checkouts,
+  multi-repo sessions, GitHub App auth and a tool-first workspace-files capability. Phase 2
+  `session.db`/`usage.db` and Phase 3 Postgres remain trigger-based, below
+  ([What is next](#what-is-next)).
+
+## v0.18.0 — session file I/O, the SQLite control plane, and Git/Projects
+
+The 2026-12-21 release closes the session-file and control-plane work and adds Git and
+Projects to the console. Full notes, upgrade steps and verification are in the
+[release notes](releases/v0.18.0.md); the feature sections above carry the detail.
+
+- **Session file I/O (P0/P0.1/P1a/P1b).** Uploads, one Git repository or one Project become a
+  read-only seed; the agent works in a throwaway copy and the host writes `workspace.diff`;
+  `outputs/` is snapshotted lazily and files can be pinned; deliverables can be declared in
+  `outputs/artifacts.json`; human files attach to a running session at `/human/files/…`; patch
+  export is `limes-<id>.patch` (404 only before the diff is written; a finished no-change
+  session returns an empty 200 body); a person can push a branch (default `limes/<session>`,
+  no force; 409 `no changes to push` creates no branch). The five imports, host/WIT, gateway
+  and agent images are unchanged. See [sources, workspace, artifacts](#session-file-io-sources-workspace-artifacts-2026-12-21),
+  [P1a](#human-files-declared-artifacts-and-schema-v2-p1a-2026-12-21) and
+  [P1b](#git-sources-projects-patch-export-and-push-p1b-2026-12-21).
+- **SQLite control plane Phase 1 (`console.db`, schema v3).** Launches, `request_id`
+  idempotency, the audit trail (eleven actions), file facts, `human_files`, `artifacts`,
+  `projects` and Git source rows live in one WAL database on the console's own state root; the
+  legacy JSONL/JSON files import once and are renamed `.imported`. The client is
+  `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; the earlier
+  in-repo 3.55.0 amalgamation was replaced before release). Phase 2 (`session.db`, `usage.db`)
+  and Phase 3 (Postgres) remain **trigger-based**, not scheduled. See
+  [the Phase 1 section](#sqlite-wal-control-plane-store-phase-1-consoledb-2026-12-21) and
+  [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md).
+- **Deployment and verification.** The console image carries `git` (control-plane only), the
+  local bootstrap reads `/config/git.token`, K8s uses the shared claim for file/repo/Project
+  seeds and the human claim for human files/messages (with `project.md` visible only when the
+  human claim is shared; no separate human-claim 501). The 43-case golden harness is unchanged; the
+  container smoke proves the files, human-file, declared-artifact and repo/patch/push/Project
+  paths. Counts and evidence are in the [release notes](releases/v0.18.0.md#verification).
 
 ## What is next
 
-The **control-plane SQLite store shipped Phase 1** on 2026-12-21 (item 11 below); Phase 2
-(`session.db`, `usage.db`) and Phase 3 (Postgres for multi-node/HA) are the follow-on. The
-**session file I/O P0/P0.1/P1a/P1b shipped** on 2026-12-21 (item 10 below); P1b was the
-last ADR 0031 phase, so P2 host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
-on 2026-12-20 (item 1); what remains there is operator-managed deployment work, not a missing
-join in the loop. The **local sandbox**
-(item 2) is the active runtime track. The security stack of
+The **session file I/O P0/P0.1/P1a/P1b shipped** on 2026-12-21 (item 10; see
+[v0.18.0](#v0180--session-file-io-the-sqlite-control-plane-and-gitprojects)); the
+**control-plane SQLite store shipped Phase 1** the same day (item 11); and the **Wasm tools
+closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed re-prioritization after
+v0.18.0** is:
+
+- **Next main track — model-proposed tool sedimentation Phase 1.** A follow-on ADR (0033,
+  being drafted) designs it. Phase 1 adds `console.db` **v4** tables for tools, tool versions,
+  tool builds, capability grants and control events; the console registry/catalog becomes
+  DB-backed; `tool.propose` is an **MCP tool** offered in builder sessions, not a sixth import;
+  forge builds and validates the candidate. **Empty-grant pure-compute tools may
+  auto-activate; everything else is operator-approved.** Candidates are not callable until
+  granted, and the model cannot self-grant. Phase 1 has **no automatic deactivation, no
+  executor routing and no workspace tools**. The console remains the single writer of
+  `console.db`; the toolhost must not read or write it. The operator publish step becomes
+  **proposal → validation → grant**.
+- **Then — P2 host bridge.** The local-only loopback host bridge for native folder
+  pick/snapshot and "Save to folder" follows tool sedimentation Phase 1. The
+  workspace-files/executor contract comes later still; P3 connectors and object storage follow
+  the host bridge.
+- **In parallel / prerequisite — security and evidence.** Egress control (item 6),
+  tamper-evident evidence (item 5), a gateway spend ceiling (item 3) and short-lived
+  credentials (item 4) are the precondition for letting capabilities — including proposed
+  tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
+  inspect/backup/prune CLI are smaller items tracked beside them.
+- **SQLite Phase 2/3 are trigger-based, not scheduled.** They start only when a concrete
+  trigger appears: a cross-session evidence/audit query that single-writer `console.db` should
+  not carry, a multi-writer/multi-replica need, a tamper-evidence requirement files cannot
+  meet, or an HA requirement. Until then `console.db` stays the single-node local WAL store;
+  there is no DB service in the local-first path.
+- **Deferred, not in the next track:** PR creation/`gh`, SSH remotes, force push, a zip
+  bundle, live project checkouts, multi-repository sessions, P3 connectors/object storage,
+  automatic tool deactivation and tools baked into the image.
+
+The **local sandbox** (item 2) remains the active runtime track, and the security stack of
 [ADR 0005](adr/0005-security-posture.md) (items 3–6) still follows. In-house Wasm workloads
 are deferred for a mature open-source runtime
 ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)), and real OpenSandbox integration
@@ -438,7 +506,7 @@ is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are l
 deferred — it was rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md))
 and is listed under [Deliberately not built](#deliberately-not-built).
 
-1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped, 2026-12-20).**
+1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped, 2026-12-20; proposed-tool follow-on next).**
    The tool plane (`limes-forge` → `limes-toolhost` → gateway → console registry/`GET /api/tools`
    → `limes-mcp`; [ADR 0017](adr/0017-tool-artifacts-and-toolhost.md),
    [ADR 0018](adr/0018-toolhost-lifecycle.md)) is now a loop a model and an operator can
@@ -462,9 +530,16 @@ and is listed under [Deliberately not built](#deliberately-not-built).
      it; session B (tool-first) discovers it with `limes-mcp list` and calls it; the result
      reaches the transcript and the ledger.
 
-   **What remains** (not missing joins): publishing is still an operator action; the builder
-   is `limes:code-moonbit` only; the toolhost is operator-managed and a bad registry edit keeps
-   the last good state; local MCP needs the operator env and a reachable console; a
+   **What remains** (not missing joins): publishing is still an operator action today — the
+   next main track (model-proposed tool sedimentation Phase 1; follow-on ADR 0033, being
+   drafted) changes that step to **proposal → forge validation → operator grant**:
+   `tool.propose` is an MCP tool offered in builder sessions (not a sixth import); candidates
+   are not callable and the model cannot self-grant; **empty-grant pure-compute tools may
+   auto-activate, everything else is operator-approved**; the console stays the single writer
+   of `console.db` and the toolhost must not read or write it; Phase 1 has no automatic
+   deactivation, executor routing or workspace tools. The builder is `limes:code-moonbit` only;
+   the toolhost is operator-managed and a bad registry edit keeps the last good state; local
+   MCP needs the operator env and a reachable console; a
    structurally separated sandbox still needs the MCP broker; OAuth refresh and a stateful SSE
    client remain [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); no marketplace or
    OCI signing. **M2 — native calls — is withdrawn:** the typed `tools` sixth import was
@@ -528,8 +603,8 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
-10. **Session file I/O after P0 — P1a/P1b shipped; then the host bridge, then connectors.**
-    P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
+10. **Session file I/O after P0 — P1a/P1b shipped; host bridge after tool sedimentation, then
+    connectors.** P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
     **P1a** shipped the same day: mid-session human files on `/human/files` and model-declared
     artifacts via the optional `outputs/artifacts.json` manifest (the `record_artifact` path
     realized as a model-written manifest, since the toolhost has no workspace mount), with
@@ -539,18 +614,21 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     Projects get their own seeds, patch export is the review unit, and a person-initiated push
     to `limes/<session>` (no force) is the export; schema v3 and eleven audit actions (see
     [the P1b section](#git-sources-projects-patch-export-and-push-p1b-2026-12-21)). PR
-    creation, SSH remotes, force push and a zip bundle remain future; an MCP
-    `record_artifact` call form remains future. **P2:** the local-only
-    loopback host bridge in the Linux `limes-console` and Windows `tools/limes-launcher` for
-    native folder pick/snapshot and "Save to folder". **P3:** connectors and object storage.
-    Deliberately not in those phases either: host mounts as the primary UX, live bidirectional
-    sync, a sixth guest import — file sessions stay shell sessions until an operator-installed
-    workspace-files MCP capability with enforced `fsRead`/`fsWrite` lands
+    creation, SSH remotes, force push, a zip bundle, live project checkout and
+    multi-repository sessions remain future; an MCP `record_artifact` call form remains future.
+    **P2:** the local-only loopback host bridge in the Linux `limes-console` and Windows
+    `tools/limes-launcher` for native folder pick/snapshot and "Save to folder"; it follows
+    model-proposed tool sedimentation Phase 1 (above) rather than running next. **P3:**
+    connectors and object storage follow the host bridge. The workspace-files/executor contract
+    (a later, operator-installed capability with enforced `fsRead`/`fsWrite`) comes later
+    still. Deliberately not in those phases either: host mounts as the primary UX, live
+    bidirectional sync, a sixth guest import — file sessions stay shell sessions until that
+    capability lands
     ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
     [limitations](limitations.md)). (For file I/O there is still no extra package; the later
     SQLite work added `console/db` as the deliberate sixth console package — ADR 0032.)
-11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres).** Phase 1 shipped
-    2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
+11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres), trigger-based.**
+    Phase 1 shipped 2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
     launches, `request_id` idempotency, quota/retention inputs, the console audit trail and
     file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`, and
     schema v3 adds Git source columns, `mode='repo'` and `projects` (ADR 0032 schema v2/v3
@@ -558,10 +636,15 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     migrating the session record and the hash-chained usage ledger into their own trust-domain
     databases, with import/migration and the same WAL/local-FS constraints. **Phase 3:**
     Postgres (or another server DB) for multi-node/HA Kubernetes, shared-store backups and
-    failover; K8s stays local-first and single-node until then. Also open: Windows/Kiri WAL on
-    volumes beyond WSL ext4, and a first-party DB inspect/backup/prune command. Deliberately
-    not in any phase: one physical database for all trust domains, a WAL DB on NFS/RWX, or a
-    DB service in the local-first path.
+    failover; K8s stays local-first and single-node until then. **Both phases are trigger-based,
+    not scheduled.** Phase 2 starts only when a concrete trigger appears — a cross-session
+    evidence/audit query that single-writer `console.db` should not carry, a
+    multi-writer/multi-replica need, or a tamper-evidence requirement files cannot meet; Phase 3
+    starts only when multi-node/HA is actually required. Until a trigger lands, Phase 1's
+    single-writer `console.db` stays and there is no DB service in the local-first path. Also
+    open: Windows/Kiri WAL on volumes beyond WSL ext4, and a first-party DB
+    inspect/backup/prune command. Deliberately not in any phase: one physical database for all
+    trust domains, a WAL DB on NFS/RWX, or a DB service in the local-first path.
 
 ### Deferred, adopt later
 

@@ -414,8 +414,8 @@ the server still writes no files, launch records, file facts or human files, and
 route only reads. The human-file attach is a launcher helper that writes
 the human-channel blob and the `human_files` row; the declared-artifact snapshot is the same
 launcher snapshot helper reading the model-written manifest. `scripts/check-console-security.sh` allow-lists `console/db` for the legacy
-`.imported` renames and excludes the vendored SQLite amalgamation; no other write exception or
-extra package is added. `console/core` config is unchanged: the `FileLimits` are parsed from
+`.imported` renames; with the community SQLite client there is no vendored SQLite C source
+to exclude. No other write exception or extra package is added. `console/core` config is unchanged: the `FileLimits` are parsed from
 the console process environment in the launcher. Uploads are the one body that bypasses the
 64 KiB JSON reader (raw bytes streamed to staging); `POST /api/sessions` still uses the JSON
 reader.
@@ -482,7 +482,7 @@ The split is by **trust domain and writer**, not by convenience:
 
 | domain | where | writer | why there |
 |---|---|---|---|
-| **console control plane** | `<home>/console.db` (+ `-wal`/`-shm`), SQLite WAL, `0600` | `console/db` (C SQLite) via `console/server` (project rows only), `console/core` and `console/launcher`; legacy importer once | launches, `request_id` idempotency, quota/retention inputs, `console_audit`, `file_sessions`/`sources` (Git columns)/`human_files`/`artifacts`/`projects` metadata; queries and transactions belong in a DB; no Git token |
+| **console control plane** | `<home>/console.db` (+ `-wal`/`-shm`), SQLite WAL, `0600` | `console/db` via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1) — called by `console/server` (project rows only), `console/core` and `console/launcher`; legacy importer once | launches, `request_id` idempotency, quota/retention inputs, `console_audit`, `file_sessions`/`sources` (Git columns)/`human_files`/`artifacts`/`projects` metadata; queries and transactions belong in a DB; no Git token |
 | **session record** | `sessions/<id>/` | the session process (`limes`); the agent may write its own record | still files in Phase 1; the model owns its transcript, and two readers (`crates/session`, `console/session`) already share this layout; Phase 2 is `session.db` |
 | **gateway ledger** | `audit/usage.jsonl` | the gateway, hash-chained | separate evidence chain outside the agent; Phase 2 is `usage.db` |
 | **file blobs / human side / MCP** | `files/<id>/artifacts/`, `uploads/`, `workspaces/` (including a repo seed and `.git`), `ephemeral/`, `human/` (including `human/files/` and `project.md`), MCP registry + catalog, config/keys (including `git.token`), tool artifacts | console launcher / host / operator / gateway as before | bytes belong in files; the human channel is written by the console/host and read-only to the agent; MCP is an operator-edited registry plus an agent-read derived catalog; secrets (`provider.key`, MCP secrets, `git.token`) are never in a DB or a session |
@@ -509,13 +509,26 @@ PVC, not the shared session-storage claim, so K8s stays single-node in Phase 1; 
 is Phase 3 (Postgres), not a shared WAL file.
 
 **Ownership and write reach.** `console/db` is the sixth console package and the only package
-that touches SQLite: it owns the vendored, pinned SQLite 3.55.0 amalgamation (single native
-stub TU, static link), the schema, migrations and the one-time legacy importer; all DB writes
-go through it. `console/server` writes no files; its only DB write is project rows for
-`/api/projects` through `console/db` (launch/file-fact/human-file/audit rows go through the
-launcher/core); `scripts/check-console-security.sh` allow-lists `console/db` for the `.imported`
-renames and excludes the vendored SQLite source, and `console/core/audit.mbt` no longer writes
-a file. The console package count is six (`src`, `server`, `core`, `launcher`, `session`,
+that calls SQLite: it reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
+vendored SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and
+resolved 0.22.11), statically linked, and owns the schema, migrations and the one-time legacy
+importer; all DB writes go through it. `console/db` has no C files and no hand-written SQLite
+bindings; `ffi.mbt` is a thin package-private helper over `@sqlite3` with only two libc
+`extern "C"` calls (`chmod` to keep/pre-create `console.db` at `0600`, a no-op on Windows; and
+`rename` for the legacy `.imported` markers), plus statement glue (`prepare_next` for nested
+SQL, `Value` for nullable columns, `changes()` via `SELECT changes()`, swallowed
+`Statement::finalize` errors, SQLite error text preserved). The community client replaced the
+earlier in-repo SQLite 3.55.0 amalgamation, `native.c` and `LICENSE.sqlite`; the old
+`SQLITE_DQS=0`/`SQLITE_OMIT_LOAD_EXTENSION` compile flags no longer apply, and the static musl
+link (7,454,320 bytes; `not a dynamic executable`) prints
+`libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked applications…` from the
+extension loader, which the binding's API does not expose, plus the pre-existing MoonBit core
+`statx`/`getaddrinfo` warnings (see [limitations](limitations.md) and
+[ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)). `console/server` writes no files; its
+only DB write is project rows for `/api/projects` through `console/db` (launch/file-fact/
+human-file/audit rows go through the launcher/core); `scripts/check-console-security.sh`
+allow-lists `console/db` for the `.imported` renames — there is no vendored SQLite C source to
+exclude — and `console/core/audit.mbt` no longer writes a file. The console package count is six (`src`, `server`, `core`, `launcher`, `session`,
 `db`) and the tracked interface count is eighteen. `git` is a control-plane dependency of the
 console image (`console/launcher/git.mbt`), not a new package, tool or guest import; the
 credential boundary is unchanged (the gateway still holds only the model credential, and the

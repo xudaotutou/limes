@@ -115,16 +115,14 @@ fn ensure_dir_all(path : String) -> Result[Unit, String] {
 /// An open handle to `<home>/console.db`. Close it with `close` when done; the one-shot
 /// helpers in this file open and close for you.
 pub(all) struct ControlDb {
-  priv handle : Int64
+  priv handle : @sqlite3.Connection
 }
 
 ///|
-fn open_raw(path : String) -> Result[Int64, String] {
-  let handle = raw_open_ffi(@utf8.encode(path))
-  if handle == 0 {
-    Err("could not open " + path + ": " + last_error())
-  } else {
-    Ok(handle)
+fn open_raw(path : String) -> Result[@sqlite3.Connection, String] {
+  match open_connection(path) {
+    Ok(conn) => Ok(conn)
+    Err(detail) => Err("could not open " + path + ": " + detail)
   }
 }
 
@@ -172,7 +170,7 @@ pub fn open_control_db(home : String) -> Result[ControlDb, String] {
 ///|
 /// Close the database handle. The handle must not be used afterwards.
 pub fn ControlDb::close(self : ControlDb) -> Unit {
-  raw_close_ffi(self.handle)
+  close_connection(self.handle)
 }
 
 // --- shared row helpers ----------------------------------------------------------------
@@ -205,7 +203,7 @@ fn parse_launch_fields(
 
 ///|
 fn insert_launch_row(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   ts : Int64,
   session : String,
   request_id : String?,
@@ -224,7 +222,7 @@ fn insert_launch_row(
 
 ///|
 fn insert_audit_row(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   ts : Int64,
   user : String,
   action : String,
@@ -245,7 +243,10 @@ fn insert_audit_row(
 }
 
 ///|
-fn insert_source_row(handle : Int64, row : SourceRow) -> Result[Unit, String] {
+fn insert_source_row(
+  handle : @sqlite3.Connection,
+  row : SourceRow,
+) -> Result[Unit, String] {
   run_write(
     handle,
     "INSERT INTO sources(id, session, kind, title, path, bytes, sha256, original_name, created_at, url, ref, \"commit\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -387,7 +388,7 @@ fn validate_source_row(
 
 ///|
 fn insert_artifact_row(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   row : ArtifactRow,
 ) -> Result[Unit, String] {
   run_write(
@@ -408,7 +409,7 @@ fn insert_artifact_row(
 
 ///|
 fn insert_human_file_row(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   row : HumanFileRow,
 ) -> Result[Unit, String] {
   run_write(

@@ -384,7 +384,9 @@ sections below say what each suite covers, not how many lines it prints.
   bridge and connectors (P2/P3); no human-file delete/overwrite exists in P1a.
 
 - **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
-  the `console/db` package tests cover schema v1/v2/v3/`user_version`, the `meta` flag, WAL
+  the `console/db` package tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
+  vendored SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and
+  resolved 0.22.11) and cover schema v1/v2/v3/`user_version`, the `meta` flag, WAL
   verification (a refused WAL is a clear error, never a silent fallback), append-only triggers
   on `launches`/`console_audit`, launch append/current/all/find-by-`request_id`/log ordering
   (including repeated `request_id` from stop copies and newest-row replay), audit append/list
@@ -407,9 +409,22 @@ sections below say what each suite covers, not how many lines it prints.
   `launches.jsonl`/`console-audit.jsonl`/`files/<id>/{sources,artifacts}.json` is written for
   new sessions, snapshots remain under `files/<id>/artifacts/` (including the declared
   artifact), a refused create leaves no rows/seed, and `down` leaves the DB, human-file bytes
-  and snapshots. `just moon-console-musl`
-  proves the static binary links the vendored SQLite, and deploy parity covers the console's own
-  `limes-console-state` volume and the shared-claim mounts, with the manifests/README pinning
+  and snapshots. `console/db` has no C files or hand-written SQLite bindings: `ffi.mbt` is a
+  thin helper over `@sqlite3` with only two libc `extern "C"` calls (`chmod` for the `0600` DB
+  file, a no-op on Windows, and `rename` for `.imported`), plus statement glue (`prepare_next`
+  for nested SQL, `Value` for nullable columns, `changes()` via `SELECT changes()`, swallowed
+  `Statement::finalize` errors, SQLite error text preserved). No HTTP status or error text
+  changed, so the loopback and container smoke need no adjustment. `just moon-console-musl` builds
+  the 7,454,320-byte static binary (`not a dynamic executable`) against
+  `moonbit-community/sqlite3@0.2.5`; the link emits
+  `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked applications…` from the
+  extension loader (compiled in, unreachable through the binding's API), alongside the
+  pre-existing MoonBit core `statx`/`getaddrinfo` warnings. The moved-off client tradeoffs
+  are the older SQLite **3.49.1** engine (no schema change), the loss of the old
+  `SQLITE_DQS=0`/`SQLITE_OMIT_LOAD_EXTENSION` compile flags, and the absence of public
+  `exec`/`last_insert_rowid` helpers (SQL/prepared statements are used). Deploy parity covers
+  the console's own `limes-console-state` volume and the shared-claim mounts, with the
+  manifests/README pinning
   `console.db` to the own PVC (not the shared claim), human files/`project.md` to the human
   claim, and repo seeds to the shared claim; the console image carries `git` for clone/push
   (image size note in deploy/README). Not covered here: a live Docker/Podman/K8s
@@ -502,9 +517,10 @@ sections below say what each suite covers, not how many lines it prints.
   binary over loopback (fail-closed startup, port 0, auth-before-404, static/traversal, the
   64 KiB body limit, SIGTERM drain). `scripts/check-console-security.sh`, wired into
   `just check`, is the source gate: only `console/launcher`/`console/src` name a key or spawn
-  a process, only allow-listed modules write files (`console/db` is allow-listed for SQLite
-  and the legacy `.imported` renames; the vendored `sqlite3.c` is excluded from the source
-  scan), and MoonBack is imported only by `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
+  a process, only allow-listed modules write files (`console/db` is allow-listed for the
+  legacy `.imported` renames; with the community SQLite client there is no vendored
+  `sqlite3.c` to exclude from the source scan), and MoonBack is imported only by
+  `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
   against `console/tests/golden/` — 18 normalised transcripts captured from the Rust console
   before it was removed and 25 recorded from the candidate (the eight earlier candidate cases —

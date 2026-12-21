@@ -114,10 +114,16 @@ The console module is one of the six members of the root `moon.work`; its packag
 `console/db` (with `console/tests/` holding the Python black-box harness, not a MoonBit
 package). `console/server` is the only package that imports MoonBack; `console/core`,
 `console/launcher`, `console/session` and `console/db` are framework-free and testable
-without a socket. `console/db` is the only SQLite package: it carries the vendored 3.55.0
-amalgamation and its `native-stub`, schema v1/v2/v3 and migrations (P1a schema v2 adds
+without a socket. `console/db` is the only package that calls SQLite: it uses
+`moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive
+`moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3 and migrations (P1a schema v2 adds
 `human_files` and `artifacts.from = 'declared'`; P1b schema v3 adds Git source columns,
-`file_sessions.mode='repo'` and `projects`), and the legacy importer. The P1a human-file and
+`file_sessions.mode='repo'` and `projects`), and the legacy importer. It has no C files or
+hand-written SQLite bindings: `ffi.mbt` is a thin helper over `@sqlite3` with only two libc
+`extern "C"` calls (`chmod` for the `0600` DB file, a no-op on Windows, and `rename` for
+`.imported`); nested SQL uses `prepare_next`, nullable columns use `Value`, `changes()` uses
+`SELECT changes()`, `Statement::finalize` errors are swallowed, and SQLite error text is
+preserved. The P1a human-file and
 declared-manifest helpers live in `console/launcher/human_files.mbt` and
 `console/launcher/artifact_manifest.mbt`; P1b Git clone/push/token lives in
 `console/launcher/git.mbt` and is a console control-plane dependency (the console image
@@ -206,8 +212,9 @@ just moon-console-golden             # contract harness against console/tests/go
   `moonbitlang/moonback`; `console/src`, `core`, `launcher`, `session` and `db` stay
   framework-free. `scripts/check-console-security.sh` fails if MoonBack leaks out, if a
   module outside `launcher`/`src` names a provider key or spawns a process, or if a file write
-  appears outside the allow-listed modules (`console/db` is allow-listed for SQLite and the
-  legacy `.imported` renames; vendored `sqlite3.c` is excluded from the source scan).
+  appears outside the allow-listed modules (`console/db` is allow-listed for the legacy
+  `.imported` renames; with the community SQLite client there is no vendored `sqlite3.c` to
+  exclude from the source scan).
 - **Two session readers.** Rust `crates/session` serves the CLI and `limes watch`; MoonBit
   `console/session` serves the console. Keep their observable semantics in step: the shared
   parity corpus (`tests/fixtures/sessions/`) pins both readers to the same golden records in
@@ -323,10 +330,14 @@ console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podm
                                    (`human_files.mbt`), the declared-manifest reader
                                    (`artifact_manifest.mbt`: `outputs/artifacts.json`), and P1b Git
                                    clone/push/token/project materialization (`git.mbt`)
-console/db/                        sixth console package: vendored SQLite 3.55.0 amalgamation +
-                                   `native.c` native-stub, schema v1/v2/v3 + migrations, legacy importer,
-                                   launches/audit/file-facts/human_files/projects/Git-source APIs
-                                   (only SQLite user; ADR 0032)
+console/db/                        sixth console package: SQLite through
+                                   `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm;
+                                   transitive `moonbitlang/async`, declared 0.22.7 and resolved
+                                   0.22.11), schema v1/v2/v3 + migrations, legacy importer,
+                                   launches/audit/file-facts/human_files/projects/Git-source APIs,
+                                   plus the thin `ffi.mbt` helper (libc `chmod`/`rename` externs
+                                   only; no C files or hand-written SQLite bindings); only
+                                   package that calls SQLite; statically linked; ADR 0032
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store (P1a
                                    human files/declared manifest and P1b Git/Projects/push/patch are

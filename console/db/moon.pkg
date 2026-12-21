@@ -1,17 +1,20 @@
 import {
+  "moonbit-community/sqlite3",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "moonbitlang/x/fs",
 }
 
 import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 } for "wbtest"
 
 supported_targets = "native"
 
 options(
-  "native-stub": [ "native.c" ],
+  "allow-experimental-packages": [ "moonbitlang/core/async/process" ],
 )
 
 warnings = "-reserved_keyword"

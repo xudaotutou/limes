@@ -292,6 +292,7 @@ test "cli: general help names the serve environment and lists every command" {
   for
     name in [
       "LIMES_CONSOLE_TOKEN", "LIMES_CONSOLE_LISTEN", "LIMES_UI_DIST", "LIMES_HOME",
+      "LIMES_GIT_TOKEN", "LIMES_GIT_TOKEN_FILE", "LIMES_GIT_USERNAME",
     ] {
     check(help.contains(name), "general help names \{name}")
   }
@@ -299,6 +300,10 @@ test "cli: general help names the serve environment and lists every command" {
     check(help.contains(command), "general help lists \{command}")
   }
   check(help.contains("--config-dir"), "general help documents --config-dir")
+  check(
+    help.contains("git.token"),
+    "general help documents the config-dir git.token file",
+  )
   check(
     help.contains("--console-image"),
     "general help documents --console-image",
@@ -339,7 +344,7 @@ test "cli: per-command help documents the flags" {
   for
     name in [
       "LIMES_MCP_CONFIG_FILE", "LIMES_MCP_SECRETS_DIR", "LIMES_LAUNCHER_USER", "LIMES_LAUNCHER_SELINUX",
-      "limes-console-net", "/run/runtime.sock",
+      "limes-console-net", "/run/runtime.sock", "git.token",
     ] {
     check(start_help.contains(name), "start help names \{name}")
   }
@@ -356,5 +361,9 @@ test "cli: per-command help documents the flags" {
   check(
     usage_text(HelpTopic::Serve).contains("LIMES_CONSOLE_TOKEN"),
     "serve help names LIMES_CONSOLE_TOKEN",
+  )
+  check(
+    usage_text(HelpTopic::Serve).contains("LIMES_GIT_TOKEN"),
+    "serve help names LIMES_GIT_TOKEN",
   )
 }

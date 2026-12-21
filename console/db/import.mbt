@@ -66,17 +66,12 @@ fn read_legacy_file(path : String) -> Result[String?, String] {
 
 ///|
 fn rename_legacy_file(from : String, to : String) -> Result[Unit, String] {
-  let error = raw_rename_ffi(@utf8.encode(from), @utf8.encode(to))
-  if error.length() == 0 {
-    Ok(())
-  } else {
-    Err(@utf8.decode_lossy(error))
-  }
+  rename_path(from, to)
 }
 
 ///|
 /// The `meta['legacy_imported']` guard.
-fn read_legacy_imported(handle : Int64) -> Result[Bool, String] {
+fn read_legacy_imported(handle : @sqlite3.Connection) -> Result[Bool, String] {
   let values = match
     query_text_column(handle, "SELECT value FROM meta WHERE key = ?", [
       Bind::Text("legacy_imported"),
@@ -235,7 +230,10 @@ fn is_valid_prefixed_id(id : String, prefix : String) -> Bool {
 // --- launches ---------------------------------------------------------------------------
 
 ///|
-fn import_launches_text(handle : Int64, text : String) -> Result[Unit, String] {
+fn import_launches_text(
+  handle : @sqlite3.Connection,
+  text : String,
+) -> Result[Unit, String] {
   for line in legacy_lines(text) {
     match parse_launch_fields(line) {
       Err(_) => () // torn or invalid line: skip, like the old reader
@@ -283,7 +281,10 @@ fn parse_legacy_audit_line(
 }
 
 ///|
-fn import_audit_text(handle : Int64, text : String) -> Result[Unit, String] {
+fn import_audit_text(
+  handle : @sqlite3.Connection,
+  text : String,
+) -> Result[Unit, String] {
   for line in legacy_lines(text) {
     match parse_legacy_audit_line(line) {
       None => ()
@@ -419,7 +420,7 @@ fn parse_legacy_artifact_entry(item : Json, session : String) -> ArtifactRow? {
 /// (not an object, wrong version/session/mode, no `sources` array) is skipped as a whole;
 /// individually malformed entries are skipped one by one.
 fn import_sources_doc(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   session : String,
   text : String,
   seen_ids : Map[String, Bool],
@@ -496,7 +497,7 @@ fn import_sources_doc(
 /// Import one legacy `files/<session>/artifacts.json`. Snapshot blobs under
 /// `files/<session>/artifacts/` are left untouched.
 fn import_artifacts_doc(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   session : String,
   text : String,
   seen_ids : Map[String, Bool],
@@ -548,7 +549,7 @@ fn import_artifacts_doc(
 /// entries and decoy `sessions/<id>/...` files are ignored; a legacy file whose document is
 /// malformed is skipped (and still renamed after commit, so it is visibly inert).
 fn import_legacy_files(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   home : String,
   rename_jobs : Array[(String, String)],
 ) -> Result[Unit, String] {
@@ -615,7 +616,7 @@ fn import_legacy_files(
 /// Read and insert every legacy file into the open transaction, recording the post-commit
 /// `.imported` rename jobs. Returns an error on I/O or DB failure (the caller rolls back).
 fn import_legacy_into(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   home : String,
   rename_jobs : Array[(String, String)],
 ) -> Result[Unit, String] {
@@ -650,7 +651,7 @@ fn import_legacy_into(
 /// The one-time legacy import called by `open_control_db`. Returns `Ok` without touching
 /// legacy files when `meta['legacy_imported']` is already set.
 fn import_legacy_state(
-  handle : Int64,
+  handle : @sqlite3.Connection,
   home : String,
   db_path : String,
 ) -> Result[Unit, String] {

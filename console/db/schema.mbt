@@ -163,7 +163,7 @@ let schema_v3_sql : String =
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
-fn configure_connection(handle : Int64) -> Result[Unit, String] {
+fn configure_connection(handle : @sqlite3.Connection) -> Result[Unit, String] {
   match exec_sql(handle, "PRAGMA busy_timeout = 5000") {
     Err(error) => return Err("could not set busy_timeout: " + error)
     Ok(_) => ()
@@ -197,7 +197,7 @@ fn configure_connection(handle : Int64) -> Result[Unit, String] {
 
 ///|
 /// The file's `PRAGMA user_version`.
-fn read_user_version(handle : Int64) -> Result[Int64, String] {
+fn read_user_version(handle : @sqlite3.Connection) -> Result[Int64, String] {
   let versions = match query_int_column(handle, "PRAGMA user_version", []) {
     Ok(values) => values
     Err(error) => return Err("could not read user_version: " + error)
@@ -213,7 +213,7 @@ fn read_user_version(handle : Int64) -> Result[Int64, String] {
 /// processes opening a fresh home serialize and only one runs the migration. Every step is
 /// applied in order: v0 → v1 → v2 → v3. The final version is recorded only together with
 /// the whole migration, so a crash or error leaves the previous version and schema intact.
-fn migrate_schema(handle : Int64) -> Result[Unit, String] {
+fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
       return Err("could not start the migration transaction: " + error)

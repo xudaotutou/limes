@@ -537,3 +537,81 @@ a patch, pushes a branch, creates a project session and asserts DB v3 rows, `pro
 `.git`, audit rows and persistence after `down`. An older console refuses v3; schema
 compatibility is forward-only. P2 host bridge, P3 connectors, SSH remotes, PR creation and a zip
 artifact bundle remain future (ADR 0031 P1b update).
+
+## Update (2026-12-21): SQLite client dependency changed
+
+Before v0.18.0 shipped, the hand-written SQLite integration described above was replaced:
+`console/db` now calls SQLite through the community package
+**`moonbit-community/sqlite3@0.2.5`** (Apache-2.0; vendored **SQLite 3.49.1**; native and wasm
+targets). The transitive **`moonbitlang/async`** dependency is declared 0.22.7 and resolved 0.22.11
+by the workspace (already present through other packages), and
+`console/moon.mod` adds only `moonbit-community/sqlite3@0.2.5` with no conflict. The in-repo
+SQLite 3.55.0 amalgamation (`sqlite3.c`/`sqlite3.h`), `native.c` and `LICENSE.sqlite` were
+removed (10.5 MB / 291,588 lines of C). This update supersedes the parts of the original ADR
+and its earlier updates that specify a vendored amalgamation, a `native-stub` C shim,
+hand-written SQLite bindings, the `SQLITE_DQS=0` / `SQLITE_OMIT_LOAD_EXTENSION` compile flags,
+or a source-scan exclusion for `console/db/sqlite3.c`. The rest of the ADR stands.
+
+**Why.** The hand-written C shim and vendored amalgamation were the repository's only native C
+integration and a maintained-by-hand SQLite boundary. A community-maintained binding — an
+official `moonbit-community` package, Apache-2.0, with native and wasm targets — removes that
+in-repo SQLite C source/build while keeping SQLite embedded in the console binary. Static
+linking is still verified: `just moon-console-musl` builds the console against the package and
+links the static musl binary (7,454,320 bytes; `not a dynamic executable`). The static link
+emits the expected warning `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen' in statically linked
+applications…` from the extension loader, which is unreachable through the binding's public
+API, alongside the pre-existing MoonBit core `statx`/`getaddrinfo` warnings. The dependency is
+pinned to `moonbit-community/sqlite3@0.2.5`, not a floating range.
+
+**What `console/db` looks like now.** There are no C files and no hand-written SQLite bindings
+under `console/db`; `ffi.mbt` is a thin, package-private helper over `@sqlite3`. It still has
+exactly two libc `extern "C"` calls — `chmod` (keep/pre-create `console.db` at `0600`; a no-op
+on Windows) and `rename` (the legacy importer's atomic `.imported` markers) — plus the
+statement glue: nested/multi-statement SQL is split with `prepare_next`, nullable columns are
+read as `@sqlite3.Value` so SQL NULL is not confused with `""`, `changes()` is read through
+`SELECT changes()` where needed, and `Statement::finalize` errors are swallowed so they cannot
+mask the original step error. SQLite diagnostics (`SqliteError.msg`) are kept as the error
+text, so downstream messages and tests are unchanged.
+
+**Tradeoffs.** The moved-off engine is the first thing to know about:
+
+- **SQLite 3.55.0 → 3.49.1.** The vendored engine is older than the amalgamation it replaces.
+  The schema, migrations and queries use features present in 3.49.1 and rely on no
+  3.55-only behavior; the on-disk file format and `user_version = 3` are unchanged, so no
+  database migration is added.
+- **Compile-time hardening flags.** The previous build set `SQLITE_DQS=0` (rejecting
+  double-quoted string literals) and `SQLITE_OMIT_LOAD_EXTENSION`; neither is set by the
+  community package. SQLite's default DQS behavior therefore applies, and the extension loader
+  is compiled into the binary — but no API in the binding exposes extension loading, and the
+  static-link `dlopen` warning is for code that cannot be reached through that API.
+- **No public `exec` / `last_insert_rowid` helpers.** The binding does not expose those
+  helpers; `console/db` uses prepared statements and SQL (`prepare`/`prepare_next`) for DDL,
+  the schema/migrations and last-insert-id paths.
+- **A transitive `moonbitlang/async` dependency** (declared 0.22.7 and resolved 0.22.11) joins
+  the console build graph.
+- **The static link is still the proof.** `just moon-console-musl` and the console image builds
+  remain required; the warning above is expected, not suppressed.
+
+**What does not change.** `console/db` remains the sixth console package (eighteen tracked
+interfaces) and the only package that calls SQLite; all DB writes go through it, and
+`console/server`'s `/api/projects` handlers remain the one server DB write (project rows only;
+audited). `console/db` is still allow-listed for the legacy `.imported` renames; it has no C
+files, and `ffi.mbt` (with the two libc externs above) is scanned like the rest of the source.
+The security gate's source walk covers the repository's production sources with no
+`sqlite3.c` exclusion; `native.c` is gone too. The guarantees are unchanged: `console.db` is
+`0600`, host-owned, on a local POSIX filesystem (WAL verified on open, no fallback),
+`synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`, one
+console writer with `BEGIN IMMEDIATE` transactions, append-only `launches`/`console_audit`
+triggers, schema v3 with the v1→v2→v3 migrations, the one-time legacy import and `.imported`
+renames, the no-downgrade refusal of newer schemas, and the backup/restore procedure. There is
+still no DB service; Phase 2 (`session.db`, `usage.db`) and Phase 3 (Postgres) remain
+trigger-based and deferred. The console package/interface counts and the test counts do not
+change with the client.
+
+**Evidence.** `console/db` tests exercise schema, migrations, triggers, WAL verification and
+the control-plane APIs through the community binding; `just moon-console-musl` builds the
+static binary (7,454,320 bytes; `not a dynamic executable`) with the expected extension-loader
+`dlopen` warning; the 43-case golden harness, the loopback smoke and the container smoke remain
+unchanged. The migration landed and is green locally (`console-test`, golden, smoke, security
+gate, static musl); **v0.18.0 tags are cut only after CI `test` + `packaging` and the release
+job pass on the release commit.**

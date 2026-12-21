@@ -1234,6 +1234,19 @@ not in JSON/JSONL files:
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
+`console/db` reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; vendored
+SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved
+0.22.11), statically linked into the console binary. The earlier in-repo SQLite 3.55.0
+amalgamation, `native.c` and `LICENSE.sqlite` are gone. `console/db` has no C files or
+hand-written SQLite bindings; `ffi.mbt` is a thin helper over `@sqlite3` with only two libc
+`extern "C"` calls (`chmod` for the `0600` DB file, no-op on Windows; `rename` for the legacy
+`.imported` markers). Static musl builds the 7,454,320-byte binary (`not a dynamic executable`)
+with the expected `libffi.a(sqlite3.o): unixDlOpen: Using 'dlopen'…` warning from the
+unreachable extension loader (plus the pre-existing MoonBit core warnings). The tradeoffs
+(3.49.1 vs 3.55.0, the old compile-time flags, no public `exec`/`last_insert_rowid`) are in
+[limitations](limitations.md) and the
+[ADR 0032 update](adr/0032-sqlite-wal-control-plane-store.md).
+
 `console.db` is created `0600` under `<home>`; SQLite's `console.db-wal` and `console.db-shm`
 live beside it. On every open the console sets `journal_mode=WAL` (verified — if the filesystem
 refuses WAL the console fails with a clear error and does not fall back),
