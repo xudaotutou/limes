@@ -136,7 +136,12 @@ files attached to a running session it also writes
 read-only at `/human` with `subPath: <session>`, so the host reads `/human/inbox.jsonl` and
 the agent reads `/human/files/<relpath>` (read-only; human files are never copied into the
 seed, `sources` or the DB's `sources`/`file_sessions` tables). The claim must be writable by the console's
-uid 1000 and readable by the session Pods. Messages work only when this claim
+uid 1000 and readable by the session Pods. Human files are created **agent-readable**: the
+session's `files/` directory (and a session directory the console creates) are `0755` and each
+human file is `0644` — the same readability as `inbox.jsonl` — because under the root
+bootstrap the console runs as `0:0` while the session Pod runs as uid 1000; a pre-existing
+human directory's mode is left unchanged. They are deliberately not private `0700`/`0600`.
+Messages work only when this claim
 is configured (`LIMES_LAUNCHER_HUMAN_PVC`) and mounted on both sides: without it the console's
 message API still refuses and the UI disables messaging, while the rest of the console keeps
 working. Human files have the same requirement: `POST /api/sessions/{id}/human-files` answers
@@ -183,7 +188,9 @@ RWX/NFS claim. This install is single-node only; multi-node/HA needs the Phase 2
 step the console starts but every session fails to write its record and ledger, and the
 console cannot write a human inbox or human files: the PV's `DirectoryOrCreate` only creates
 a root-owned directory when the path is missing, which uid 1000 cannot write. The
-`human-channels` directory holds each session's `inbox.jsonl` and `files/` subdirectory.
+`human-channels` directory holds each session's `inbox.jsonl` and `files/` subdirectory; the
+console creates `files/` as `0755` and files as `0644` inside it (agent-readable across uids),
+while the host directory itself stays writable by uid 1000 (`0777`/`0775`).
 
 **Not a security boundary or a backup.** A privileged or hostPID Pod on the node can read
 every session record and human message under `/var/lib/limes/`, and nothing backs those
@@ -236,8 +243,10 @@ A person can also attach **human files** to a *running* session (the composer's 
 the console writes them to `<home>/human/<session>/files/<relpath>` on the human-channels
 claim and the agent reads them read-only at `/human/files/<relpath>`. They are not sources —
 nothing is copied into the seed or `sources`, no restart happens — and they are listed from
-the `human_files` table in `console.db`. Limits are shared with sources, and on K8s the
-human-channel claim is required (same as messages).
+the `human_files` table in `console.db`. Human files are written `0644` in `0755`
+`files/` directories (agent-readable even when the agent uid differs from the console's under
+the root bootstrap; a pre-existing human directory mode is preserved). Limits are shared with
+sources, and on K8s the human-channel claim is required (same as messages).
 
 With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
 offers attaching files, the session Files view, and attaching human files to a running

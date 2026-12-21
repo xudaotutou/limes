@@ -40,10 +40,11 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   files + P1a model-declared files from the optional `outputs/artifacts.json` manifest,
   `from: "declared"`). **P1a human files**: a person attaches files to a *running* session on
   the human channel (`POST /api/sessions/{id}/human-files`; UI **Attach file** in the message
-  composer); bytes live at `<home>/human/<session>/files/<relpath>` (read-only at
-  `/human/files/<relpath>` in the agent), metadata rows in `console.db` (`human_files`), no
-  seed copy, no `sources` row, no restart, no auto message, no overwrite/delete, shared source
-  limits. Host-owned file facts: metadata rows in `<home>/console.db` (`file_sessions`,
+  composer); bytes live at `<home>/human/<session>/files/<relpath>` (dirs `0755`, files
+  `0644` so a different-uid agent can read them under the root bootstrap; read-only at
+  `/human/files/<relpath>` in the agent; not private/secret), metadata rows in `console.db`
+  (`human_files`), no seed copy, no `sources` row, no restart, no auto message, no
+  overwrite/delete, shared source limits. Host-owned file facts: metadata rows in `<home>/console.db` (`file_sessions`,
   `sources`, `human_files`, `artifacts`) and snapshot blobs under
   `<home>/files/<session>/artifacts/`, never in the agent-writable session record. The
   declared manifest is model-written input (`record_artifact` realized as a manifest, not an
@@ -321,9 +322,10 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   not modify them); on K8s both are on the console's own `/state` PVC, not on the shared
   claim, so the Pod does not see them. **Human files** (P1a) are a separate data class:
   `human_files` rows in `console.db` and bytes at `<home>/human/<session>/files/<relpath>` on
-  the human channel (read-only `/human/files/<relpath>` in the agent; K8s human claim
-  `limes-human-channels`), written only by the console's attach for a running session, no
-  overwrite/delete, no auto message, never a source. **Declared artifacts** come from the
+  the human channel (dirs `0755`, files `0644` so an agent running as a different uid under
+  the root bootstrap can read them; read-only `/human/files/<relpath>` in the agent; K8s human
+  claim `limes-human-channels`; not private/secret), written only by the console's attach for
+  a running session, no overwrite/delete, no auto message, never a source. **Declared artifacts** come from the
   model-written optional `outputs/artifacts.json` manifest (model-authored input, tolerant
   parse; snapshot rows/bytes host-owned); `record_artifact` is a manifest, not an MCP tool or
   capability. Session records remain model-writable as
@@ -406,8 +408,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   never under the agent-writable `sessions/<session>/`; decoys in the session dir are ignored;
   the session record/launch record resolves the session first, and snapshotting requires the
   session record directory), the **P1a human-file helpers** (`human_files.mbt`: running
-  session, staged-upload reuse, normalized nested names, conflict/count/total errors, `0600`
-  files in `0700` human dirs, DB-failure rollback, staging consumed only on success, no
+  session, staged-upload reuse, normalized nested names, conflict/count/total errors, `0755`
+  human dirs/`0644` files (agent-readable; pre-existing dir mode preserved), DB-failure
+  rollback, staging consumed only on success, no
   message/seed/workspace change, list order) and the **declared-manifest snapshot**
   (`artifact_manifest.mbt`: valid/invalid/oversize manifests, titles, duplicates,
   missing/symlink/outside paths, manifest excluded, declared-under-`outputs/` replacement,

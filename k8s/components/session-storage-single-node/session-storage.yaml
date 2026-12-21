@@ -70,7 +70,9 @@ spec:
 # Human messages and human files: the console writes <session>/inbox.jsonl and
 # <session>/files/<relpath> under this claim and each session Pod reads its own <session>
 # directory, mounted read-only at /human (so the agent sees /human/inbox.jsonl and
-# /human/files/<relpath>).
+# /human/files/<relpath>). Human files are 0644 in 0755 dirs (pre-existing human dir mode
+# preserved), readable by the agent even when its uid differs from the console's under the
+# root bootstrap; never private 0700/0600.
 apiVersion: v1
 kind: PersistentVolume
 metadata:

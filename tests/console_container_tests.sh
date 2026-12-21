@@ -35,8 +35,12 @@
 #               the seed and the host-only file-fact rows in `console.db`, launches with the
 #               seed at /work and writable session/ephemeral dirs. A human file
 #               (`human-note.txt`) is uploaded and attached to the *running* session
-#               (`POST .../human-files`), the mock LLM waits for `/human/files/human-note.txt`,
-#               writes `outputs/report.md` including the human note plus
+#               (`POST .../human-files`); the human channel dirs are 0755 and the file 0644
+#               (agent-readable even when the agent runs as a different uid under the root
+#               bootstrap; never private 0700/0600). The mock LLM waits up to 10s for
+#               `/human/files/human-note.txt` (falling back to "human note missing" so the
+#               report still lands inside the 25s wait), writes `outputs/report.md` including
+#               the human note plus
 #               `outputs/artifacts.json` declaring it with title "Smoke report"; duplicate and
 #               not-running attaches are refused (409, staging kept). After the run
 #               `GET /workspace` shows the tree, `GET /diff` is a non-empty diff,
@@ -881,6 +885,22 @@ def files_finished():
                     "content=%r" % (report[:120],))
     expect("files-finished: the host human file human/<id>/files/human-note.txt matches the operator's bytes",
            read_bytes(human_path), human_fixture)
+    # The agent may run as a different uid than the console (the root bootstrap hands
+    # sessions to uid 1000), so the human channel must be readable/traversable across uids:
+    # human/<id> and files/ are 0755-ish, the file is 0644 (like inbox.jsonl), never private
+    # 0700/0600. The human dir itself may be launcher-created or pre-existing, so only require
+    # other-read+exec on it; files/ and the file are exact.
+    try:
+        human_dir_mode = os.stat(state + "/human/" + sid).st_mode & 0o777
+        files_dir_mode = oct(os.stat(state + "/human/" + sid + "/files").st_mode & 0o777)
+        human_file_mode = oct(os.stat(human_path).st_mode & 0o777)
+    except OSError:
+        human_dir_mode = 0
+        files_dir_mode = human_file_mode = "missing"
+    expect_true("files-finished: the human channel dir is other-readable and traversable (not private 0700)",
+                (human_dir_mode & 0o005) == 0o005, "mode=%s" % oct(human_dir_mode))
+    expect("files-finished: the human files dir is 0755 (agent-traversable)", files_dir_mode, "0o755")
+    expect("files-finished: the human file is 0644 (agent-readable, like inbox.jsonl)", human_file_mode, "0o644")
     nested = read_bytes(E("FILES_NESTED")) or b""
     text = read_bytes(E("FILES_TEXT")) or b""
 
@@ -1752,6 +1772,9 @@ PY
   run_checks python3 "$TMP/assert.py" files-created
 
   # --- human file: attach to the running session on the human channel (P1a) ---
+  # The file must stay agent-readable: human/<id> + files/ are traversable (0755) and
+  # human-note.txt is 0644 (like inbox.jsonl), because under the root bootstrap the agent
+  # container runs as a different uid than the console.
   echo "-- attaching a human file to the running session --"
   api POST /api/uploads "$(printf '{"name":"human-note.txt","size":%s}' "$FILES_HUMAN_NOTE_SIZE")"
   if [ "$API_CODE" != "201" ]; then
@@ -2257,7 +2280,7 @@ PY
   cat > "$MOCK_REPLIES" <<'MOCK'
 {"action":"exec","shell":"echo ready > \"$LIMES_SESSION_DIR/ready\"; sleep 60","stream":true,"timeout_s":120}
 {"action":"done","summary":"stopped by a human"}
-@key=write outputs/report.md and finish {"action":"exec","shell":"i=0; while [ ! -f /human/files/human-note.txt ] && [ \"$i\" -lt 300 ]; do i=$((i+1)); sleep 0.1; done; mkdir -p outputs && { printf '# Smoke report\\n\\n'; cat /human/files/human-note.txt 2>/dev/null || printf 'human note missing\\n'; } > outputs/report.md && printf '{\"version\":1,\"artifacts\":[{\"path\":\"outputs/report.md\",\"title\":\"Smoke report\"}]}\\n' > outputs/artifacts.json","timeout_s":60}
+@key=write outputs/report.md and finish {"action":"exec","shell":"i=0; while [ ! -f /human/files/human-note.txt ] && [ \"$i\" -lt 100 ]; do i=$((i+1)); sleep 0.1; done; mkdir -p outputs && { printf '# Smoke report\\n\\n'; cat /human/files/human-note.txt 2>/dev/null || printf 'human note missing\\n'; } > outputs/report.md && printf '{\"version\":1,\"artifacts\":[{\"path\":\"outputs/report.md\",\"title\":\"Smoke report\"}]}\\n' > outputs/artifacts.json","timeout_s":60}
 @key=write outputs/report.md and finish {"action":"done","summary":"wrote outputs/report.md with the human note"}
 MOCK
 

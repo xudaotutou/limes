@@ -927,7 +927,11 @@ claim is mounted on both sides; when it is unset or not mounted, the console's m
 missing/mismatched), and the UI disables messaging/home-file attach, while the rest of the
 console keeps working. Human-file bytes live on this claim at
 `<home>/human/<session>/files/<relpath>`; `human_files` rows are in `console.db` on the
-console's own PVC, so back up the DB and the human claim together. Declared artifacts
+console's own PVC, so back up the DB and the human claim together. Human-channel directories
+are created `0755` and files `0644` (a pre-existing human directory's mode is preserved) so
+the Pod can read `/human/files/…` as its own uid; `inbox.jsonl` is `0644` for the same reason.
+The Pod's `/human` mount is read-only, the console is the only writer, and human files are not
+secret (readable by anything that can read the claim). Declared artifacts
 (`outputs/artifacts.json`) need no new storage: the manifest is read from the workspace copy
 and snapshot bytes stay under `<home>/files/<session>/artifacts/` on the console's own PVC. **File sources** need
 `LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`

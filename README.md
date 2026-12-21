@@ -145,7 +145,10 @@ model-written `outputs/artifacts.json` manifest (`from: "declared"`) — metadat
 snapshot blobs under host-owned `files/<session>/artifacts/`. While a session runs, the message
 composer's **Attach file** adds **human files** to the human channel (`human/<session>/files/`,
 read-only `/human/files/<name>` in the agent; not sources, no auto-message, no delete); they
-share the source limits and need a running session (and the human claim on K8s). File sessions
+share the source limits and need a running session (and the human claim on K8s). Human-channel
+dirs are `0755` and files `0644` so the agent can read them even as a different uid under the
+root bootstrap (`inbox.jsonl` is `0644` too); the mount stays read-only, the launcher is the
+only writer, and the files are not secret. File sessions
 need `allow_shell`:
 the **Run commands** toggle is off by default and attaching files does not tick it — the
 person ticks it and Create is blocked until they do (P0.1 explicit consent); the launcher's
@@ -506,8 +509,9 @@ A short list; each line names the document that argues it.
   `limes watch`/`say`/`stop` for a terminal with no service at all; `watch` follows the
   timeline and tails a running command's live output.
 - **Files in and out** — attach uploaded files to a new session, add **human files** to a
-  running session from the composer (read-only `/human/files/<name>` in the agent; no
-  auto-message, no delete), read Sources / Workspace / Outputs / Diff, safely preview or
+  running session from the composer (read-only `/human/files/<name>` in the agent; `0755`
+  dirs/`0644` files so a different-uid agent can read them; no auto-message, no delete; not
+  secret), read Sources / Workspace / Outputs / Diff, safely preview or
   download files, and keep deliverables by writing `outputs/`, pinning a file (**Keep as
   output**) or declaring them in the optional model-written `outputs/artifacts.json` manifest
   (`from: "declared"`); artifacts are snapshotted host-owned under `files/<session>/` so they

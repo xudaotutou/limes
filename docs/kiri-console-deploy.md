@@ -305,7 +305,9 @@ file sources on: the launcher sees `LIMES_LAUNCHER_STATE_PVC`, gives each sessio
 from the claim's `workspaces/<session>` subPath (read-only), the console materializes the
 seed under `<home>/workspaces/<session>/sources/` before launch, and the host writes its
 working copy and diff under `<home>/ephemeral/<session>/`; human files live on the human claim
-at `<home>/human/<session>/files/`. `console.db` (+ `-wal`/`-shm`) and the snapshot blobs under
+at `<home>/human/<session>/files/` (`0755` dirs/`0644` files so the Pod can read them as its own
+uid; a pre-existing human-dir mode is preserved; the `/human` mount is read-only and the files
+are not secret). `console.db` (+ `-wal`/`-shm`) and the snapshot blobs under
 `<home>/files/<session>/artifacts/` stay on the console's own `/state` PVC
 (`limes-console-state`), not on the shared session-records claim; the session Pod has no
 `console.db` or `files/` directory. On the first start after the upgrade the console
@@ -339,8 +341,11 @@ its 501 for create).
    `$LIMES_HOME/human/<session>/inbox.jsonl` and P1a `$LIMES_HOME/human/<session>/files/<relpath>`.
    The launcher mounts the same claim read-only at `/human` in each session Pod with `subPath:
    <session>`, so the host reads `/human/inbox.jsonl` and `/human/files/<relpath>` (the console
-   writes the files; the Pod never writes the human claim). The claim must be writable by
-   console uid 1000 and readable by session Pods. Human-file attach requires the launch
+   writes the files; the Pod never writes the human claim). Human dirs/files are `0755`/`0644`
+   (a pre-existing human-dir mode is preserved), matching `inbox.jsonl`'s `0644`, so a Pod
+   running as a different uid can read them; the mount is read-only and the files are not
+   secret. The claim must be writable by console uid 1000 and readable by session Pods.
+   Human-file attach requires the launch
    record's `human_claim` to match the configured claim (501 otherwise); `human_files` rows
    are in `console.db` on the console PVC. The script probes the console side by creating a
    directory under the node's `/var/lib/limes/human-channels` and asserting the console sees

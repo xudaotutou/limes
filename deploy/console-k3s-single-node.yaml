@@ -40,7 +40,10 @@
 #                                      the host reads /human/inbox.jsonl and the agent reads
 #                                      /human/files/<relpath>. The claim must be writable by
 #                                      uid 1000 and readable by the session Pods; the
-#                                      human-channels host directory holds the inbox and files/
+#                                      human-channels host directory holds the inbox and files/.
+#                                      Human files are 0644 in 0755 dirs (pre-existing dir mode
+#                                      preserved) so the agent can read them across uids under
+#                                      the root bootstrap; never private 0700/0600.
 #
 #   Files and outputs (file sources): attaching files to a session needs the same
 #   session-records claim plus the console's /state/workspaces and /state/ephemeral mounts

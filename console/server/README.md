@@ -103,7 +103,8 @@ auth-before-404/405 and their full status contract is in
 [console/README.md](../README.md#session-files-uploads-sources-artifacts) and
 [docs/local-first.md](../../docs/local-first.md#files-and-outputs). P1a's artifact list
 snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json`
-(`from: "declared"`); human-file bytes are on the human channel and their rows in
+(`from: "declared"`); human-file bytes are on the human channel (`0755` dirs/`0644` files so
+a different-uid agent can read them; the mount is read-only; not secret) and their rows in
 `console.db`; the server itself writes neither files nor DB rows.
 
 There are no stubbed routes. `POST /api/echo` exists only in the `build_app` shim.

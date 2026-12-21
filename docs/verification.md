@@ -262,8 +262,9 @@ sections below say what each suite covers, not how many lines it prints.
   workspace volume with and without `state_pvc`, and the **P1a human-file and declared-manifest
   paths**: `attach_human_file` (running-session requirement, staged-upload validation reuse,
   normalized nested names, same-name/conflict and shared source-limit errors, `hf_<24 hex>`
-  ids, `0600` files in `0700` human dirs, DB failure rollback/pruning, staging consumed only on
-  success, no message written, no workspace/seed change) and `list_human_files`; the
+  ids, `0755` human dirs/`0644` files readable by a different-uid agent with a pre-existing
+  human-dir mode preserved, DB failure rollback/pruning, staging consumed only on success, no
+  message written, no workspace/seed change) and `list_human_files`; the
   `outputs/artifacts.json` reader/snapshot (valid/invalid/oversized manifests, title
   default/length, duplicate first-wins, missing/non-regular/symlink/outside paths skipped,
   manifest excluded from outputs, declared-under-`outputs/` replaces the convention entry,
@@ -283,7 +284,10 @@ sections below say what each suite covers, not how many lines it prints.
   P1a routes: `GET`/`POST /api/sessions/{id}/human-files` (auth-before-404/405,
   `Allow: GET,POST`, exact path, files-off 400, scope 404, not-running/conflict 409, too-large
   413, bad upload 400, K8s human-claim 501, `201 {file}`, unaudited list, `human_file` audit
-  ok true/false on the attach rule). The 43-case golden harness stays 43 cases;
+  ok true/false on the attach rule); the human-file tests also assert the channel modes
+  (`0755` dirs, `0644` files so a different-uid agent can read them; a pre-existing human
+  directory's mode is kept), and the container smoke asserts the same modes on the host human
+  directory, its `files/` dir and `human-note.txt`. The 43-case golden harness stays 43 cases;
   cases whose transcripts observed the legacy JSONL store/error text are re-recorded from the
   candidate for the `console.db` representation (still 43 cases), and the tool-first
   `launcher/local_create_idempotent` case keeps `fsWrite: false`

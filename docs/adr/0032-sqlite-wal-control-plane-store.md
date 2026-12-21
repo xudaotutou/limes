@@ -419,9 +419,14 @@ the **human channel** at `<home>/human/<session>/files/<relpath>` — the same c
 `artifacts` metadata point at bytes under `<home>/workspaces/` and `<home>/files/` (console
 state PVC, not shared with the Pod), whereas human-file bytes must be visible to the agent at
 `/human`, so they live on the human claim (`limes-human-channels` on K8s; the launcher mounts
-`<home>/human/<session>` read-only at `/human` for socket/local/K8s). The console writes both
-the row and the bytes; the agent reads the bytes read-only and cannot write, overwrite or delete
-them; the model cannot add or remove sources. The P1a audit action `human_file` (the seventh
+`<home>/human/<session>` read-only at `/human` for socket/local/K8s). Human-channel directories
+are created `0755` and files `0644` (a pre-existing human directory's mode is preserved), so
+the agent can read them even when the root bootstrap runs it as a different uid; the sibling
+`inbox.jsonl` is `0644` for the same reason. Human files are **not secret** (unlike the
+`0600` DB or upload staging): anyone who can read the human channel/claim can read them, and
+they are person input, untrusted content to the model. The console writes both the row and the
+bytes; the agent reads the bytes read-only (the mount is read-only) and cannot write, overwrite
+or delete them; the model cannot add or remove sources. The P1a audit action `human_file` (the seventh
 console action, alongside launch/stop/message/attach/artifact_pin/artifact_download) records
 attach success/failure in `console_audit`.
 
@@ -433,7 +438,9 @@ human-file delete in P1a. A backup set must include `console.db` (which now carr
 entries; restoring `console.db` without the human channel leaves rows pointing at missing bytes
 (and vice versa). The DB remains `0600`, host-owned and outside the agent's write reach; the
 human channel is mounted read-only into the agent and must be treated as trusted person input
-(untrusted content to the model), like uploads.
+(untrusted content to the model), like uploads. Human-file bytes are `0644` under `0755` human
+directories so a different-uid agent can read them — not private like the DB; the read-only
+mount, not file mode, is what keeps the agent from writing them.
 
 **Evidence (P1a).** `console/db` tests cover the v1→v2 migration (rows preserved),
 fresh-v2 creation and the `human_files` APIs; launcher/server tests cover the human-files

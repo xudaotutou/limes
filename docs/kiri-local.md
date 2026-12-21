@@ -306,7 +306,9 @@ mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v2** (
 older console refuses a v2 DB, so take a backup before upgrading if you may need the old
 binary). The agent's `/state` bind is read-only, so it can read but not write the DB, the
 `files/<session>/` snapshot blobs or the human channel; human files live under
-`<home>/human/<session>/files/` and are read-only at `/human/files/…` in the agent. The DB is
+`<home>/human/<session>/files/` (dirs `0755`/files `0644` so the agent can read them even as a
+different uid under the root bootstrap; not secret) and are read-only at `/human/files/…` in
+the agent. The DB is
 one replica only — do not run two consoles against the same state root. Legacy
 `launches.jsonl`/`console-audit.jsonl`/`files/<s>/sources.json`/`artifacts.json` are imported
 once on first open and renamed `.imported`; back up `console.db` with SQLite `.backup`/`VACUUM

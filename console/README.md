@@ -34,7 +34,7 @@ that console.
 | `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve` | complete |
 | `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, `/api/host`) — reads from launcher/`db`, streams bytes into launcher, writes no files or DB rows | complete |
 | `console/core/` | config, ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention | complete |
-| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download, declared-manifest snapshot), **human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumed on success, `0600` human-channel blobs) and the **manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) | complete |
+| `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download, declared-manifest snapshot), **human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumed on success, `0644` human-channel blobs in `0755` dirs readable by the agent) and the **manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
 | `console/db/` | **sixth package**: vendored, pinned SQLite 3.55.0 amalgamation (`sqlite3.c`/`.h`) + `native.c` native-stub TU, schema v1/v2 + migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources`/`human_files`/`artifacts` APIs (`artifacts.from` ∈ `outputs`/`pinned`/`declared`); the only SQLite user; statically linked into the console binary | complete |
 | `console/tests/` | black-box 43-case contract harness (DB-backed: reads `console.db` for launches/audit; human files and the declared manifest are not golden cases), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for new/changed cases; oracle modes kept) |
@@ -236,8 +236,9 @@ human-file bytes stay on the human channel, and the legacy JSON files are import
   staging under `<home>/uploads/<upload-id>/` (`meta.json`, `blob`), seed materialization
   (`<home>/workspaces/<session>/sources/…`), snapshot blobs under
   `<home>/files/<session>/artifacts/<id>/…`, and P1a human-file bytes under
-  `<home>/human/<session>/files/<name>` (`human_files.mbt`; read-only at
-  `/human/files/<name>` in the agent). `console/db` writes the metadata rows
+  `<home>/human/<session>/files/<name>` (`human_files.mbt`; dirs `0755`, files `0644` so a
+  different-uid agent can read them; read-only at `/human/files/<name>` in the agent; not
+  private/secret). `console/db` writes the metadata rows
   (`file_sessions`, `sources`, `human_files`, `artifacts`) — the only DB writer besides its
   legacy importer. File-fact rows/blobs are host-owned and outside the agent-writable
   `<home>/sessions/<session>/` record: on the local socket path the agent's `/state` bind is
@@ -274,9 +275,11 @@ human-file bytes stay on the human channel, and the legacy JSON files are import
   `attach_human_file`: running session required (409 with the `human files need a running
   session: …` prefix), completed/expired/pending/bad upload → 400 (shared upload validation),
   normalized nested names; same name → 409, count/total → 409, per-file/total bytes → 413;
-  writes the blob `0600` under `0700` dirs, inserts the `human_files` row (`hf_<24 hex>`),
-  consumes staging on success, rolls the blob/dirs back on DB failure and keeps staging on a
-  failed attach. Success is `201 {"file":{…}}`; attaching writes **no** inbox line, does not
+  writes the blob `0644` under `0755` dirs (a pre-existing human-directory mode is preserved;
+  these are agent-readable and **not secret**, unlike the `0600` DB/staging), inserts the
+  `human_files` row (`hf_<24 hex>`), consumes staging on success, rolls the blob/dirs back on
+  DB failure and keeps staging on a failed attach. The channel is mounted read-only in the
+  agent, so it still cannot write or overwrite; the launcher is the only writer. Success is `201 {"file":{…}}`; attaching writes **no** inbox line, does not
   change sources/seed/workspace, and has no delete/rename/overwrite endpoint. `GET
   /api/host` is unchanged (`files` covers human files too); the composer's **Attach file**
   control is enabled only when `send_message`, running and `files: true`.
@@ -404,8 +407,9 @@ Windows/Kiri launcher does not forward them yet.
 - Session files and control-plane store: `sessions/<session>/` record files — `meta.json`,
   `memory/transcript.json`, `human/inbox.jsonl` (with the sibling `requests.jsonl` intake
   sidecar), `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`/`.lock`; P1a human-file bytes
-  under `human/<session>/files/<relpath>` (read-only at `/human/files/<relpath>` in the
-  agent); `console.db` (+ `-wal`/`-shm`; schema v2 tables `launches`, `console_audit`,
+  under `human/<session>/files/<relpath>` (`0755` dirs/`0644` files so a different-uid agent
+  can read them; read-only at `/human/files/<relpath>` in the agent; not secret); `console.db`
+  (+ `-wal`/`-shm`; schema v2 tables `launches`, `console_audit`,
   `file_sessions`, `sources`, `human_files`, `artifacts` with `from` ∈
   `outputs`/`pinned`/`declared`, `meta`); snapshot blobs under
   `files/<session>/artifacts/<artifact-id>/…`; the seed under
@@ -515,8 +519,9 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   `files` and `host_bridge: null` (P2 bridge, P1b Git/projects, P3 connectors pending).
 - **P1a human files and declared artifacts (ADR 0031 P1a update).** Human files are a separate
   data class: `human_files` rows in `console.db` and bytes on the human channel
-  (`human/<session>/files/`, read-only `/human/files/<name>` in the agent; K8s human claim
-  `limes-human-channels`), written only by `attach_human_file` for a running session; they are
+  (`human/<session>/files/`, dirs `0755`/files `0644` so a different-uid agent can read them;
+  read-only `/human/files/<name>` in the agent; K8s human claim `limes-human-channels`; not
+  private/secret), written only by `attach_human_file` for a running session; they are
   not sources, send no auto message, share the source limits, allow nested names, refuse
   overwrite (409) and have no delete in P1a; the seventh audit action is `human_file`.
   `record_artifact` is realized as the optional model-written `outputs/artifacts.json`

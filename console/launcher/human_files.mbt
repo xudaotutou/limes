@@ -7,9 +7,11 @@
 ///
 /// Limits reuse `FileLimits`: per file `max_upload_bytes`, per session count
 /// `max_sources`, per session total bytes `max_session_source_bytes`. The metadata rows
-/// live in the `human_files` table of `<home>/console.db`; blobs are written 0600 under
-/// private 0700 directories. Staging uploads are consumed only after a successful
-/// attach; a failed attach keeps the staging upload for a retry.
+/// live in the `human_files` table of `<home>/console.db`; blobs are 0644 under 0755
+/// directories so the session's agent can read them even when it runs as a different uid
+/// under the root bootstrap (the sibling `inbox.jsonl` is readable for the same reason;
+/// the mount itself is read-only in the agent). Staging uploads are consumed only after a
+/// successful attach; a failed attach keeps the staging upload for a retry.
 
 ///|
 /// Prefix of human-file ids (`hf_` + 24 lowercase hex).
@@ -96,6 +98,79 @@ fn human_file_dir_chain(
 }
 
 ///|
+/// Ensure a human-channel directory exists and stays traversable by the agent. The human
+/// channel is read by the session's agent (which may run as a different uid under the
+/// root bootstrap), so unlike the console's private state dirs these are 0755 and a
+/// pre-existing mode is left alone; `inbox.jsonl` beside them is 0644 for the same reason.
+async fn ensure_human_dir_mode(path : String) -> Result[Unit, String] {
+  let exists = @fs.exists(path) catch { _ => false }
+  if exists {
+    let kind = @fs.kind(path, follow_symlink=false) catch {
+      error =>
+        return Err(
+          "could not inspect \{debug_quote(path)}: \{error.to_string()}",
+        )
+    }
+    match kind {
+      Directory => Ok(())
+      SymLink =>
+        Err(
+          conflict_prefix + debug_quote(path) + " is a symlink, not a directory",
+        )
+      _ =>
+        Err(
+          conflict_prefix + debug_quote(path) + " exists but is not a directory",
+        )
+    }
+  } else {
+    @fs.mkdir(path, permission=0o755, recursive=true, allow_existing=true) catch {
+      error =>
+        return Err(
+          "could not create \{debug_quote(path)}: \{error.to_string()}",
+        )
+    }
+    Ok(())
+  }
+}
+
+///|
+/// Write one human file at `<root>/<relpath>` (both already validated and normalized):
+/// parent directories 0755, the file 0644 (readable by the agent), never overwriting
+/// (`CreateNew`). The caller has already checked the target does not exist and is not a
+/// symlink.
+async fn write_human_file_under(
+  root : String,
+  relpath : String,
+  bytes : Bytes,
+) -> Result[Unit, String] {
+  let parts : Array[String] = []
+  for part in relpath.split("/") {
+    parts.push(part.to_owned())
+  }
+  let mut current = root
+  for index in 0..<parts.length() {
+    current = join_path(current, parts[index])
+    if index == parts.length() - 1 {
+      @fs.write_binary(current, bytes, create_mode=CreateNew, permission=0o644) catch {
+        error =>
+          return Err(
+            "could not write \{debug_quote(current)}: \{error.to_string()}",
+          )
+      }
+      @fs.chmod(current, 0o644) catch {
+        _ => ()
+      }
+    } else {
+      match ensure_human_dir_mode(current) {
+        Ok(_) => ()
+        Err(error) => return Err(error)
+      }
+    }
+  }
+  Ok(())
+}
+
+///|
 /// Undo a failed human-file write: remove the target file if it was created, then remove
 /// only the directories this attempt created, deepest first, and only when empty. A
 /// pre-existing human channel directory (for example the K8s mount point or one holding
@@ -133,10 +208,10 @@ pub fn is_human_file_not_running(error : String) -> Bool {
 ///|
 /// Attach one completed staging upload as a human file on a running session's human
 /// channel. The upload's normalized name becomes the file name; the blob is copied to
-/// `<home>/human/<session>/files/<name>` (0600, private 0700 parents, no overwrite, no
-/// symlink following), a `human_files` row is inserted, and the staging upload is
-/// consumed. On a DB failure the written file and any directories this call created are
-/// removed; a failed attach keeps the staging upload.
+/// `<home>/human/<session>/files/<name>` (0644, 0755 parents so the agent can read it, no
+/// overwrite, no symlink following), a `human_files` row is inserted, and the staging
+/// upload is consumed. On a DB failure the written file and any directories this call
+/// created are removed; a failed attach keeps the staging upload.
 pub async fn attach_human_file(
   home : String,
   session : String,
@@ -276,21 +351,15 @@ pub async fn attach_human_file(
   for dir in dirs {
     existed.push(path_is_dir(dir))
   }
-  match ensure_private_dir(human) {
+  match ensure_human_dir_mode(human) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  match ensure_private_dir(files_root) {
+  match ensure_human_dir_mode(files_root) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
-  @fs.chmod(files_root, 0o700) catch {
-    _ => ()
-  }
-  @fs.chmod(human, 0o700) catch {
-    _ => ()
-  }
-  match write_private_file_under(files_root, name, bytes) {
+  match write_human_file_under(files_root, name, bytes) {
     Ok(_) => ()
     Err(error) => {
       rollback_human_file_write(target, dirs, existed)

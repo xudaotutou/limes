@@ -409,7 +409,8 @@ $LIMES_HOME/
   files/<session>/artifacts/<artifact-id>/<relpath>  snapshot blobs of outputs/, declared and pinned files
   files/<session>/*.json.imported                  legacy metadata imported once (inert)
   human/<session>/inbox.jsonl                      the human channel (messages)
-  human/<session>/files/<relpath>                  human files (read-only at /human/files/… in the agent)
+  human/<session>/files/<relpath>                  human files (0755 dirs, 0644 files, readable by
+                                                   the agent at /human/files/…; mount read-only; not secret)
   sessions/<session>/                              the session record (meta, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>           materialized read-only seed
   ephemeral/<session>/work/                        working copy (retention-pruned)
@@ -449,9 +450,10 @@ are imported once on first open and renamed `.imported`; new sessions do not wri
   sha256?}`), `PUT /api/uploads/{id}/content`, then `POST /api/sessions/{id}/human-files` with
   `{"upload_id":"…"}` (`201 {"file":{id,name,path,bytes,sha256,created_at}}`; `path` =
   `/human/files/<name>`). `GET /api/sessions/{id}/human-files` lists them in insertion order
-  (`{session, files}`). Attaching writes `<human>/files/<relpath>` (`0600`, `0700` dirs),
-  inserts the `human_files` row (id `hf_<24 hex>`) and consumes the staging upload; on failure
-  before success the staging stays for retry. It requires a running session (`409` otherwise),
+  (`{session, files}`). Attaching writes `<human>/files/<relpath>` (dirs `0755`, files `0644`
+  so the agent can read them even under a different uid; a pre-existing human-directory mode is
+  preserved; not private/secret), inserts the `human_files` row (id `hf_<24 hex>`) and consumes
+  the staging upload; on failure before success the staging stays for retry. It requires a running session (`409` otherwise),
   refuses an existing name (`409`), enforces the **shared source limits** (count/total `409`,
   per-file/total bytes `413`), and on K8s needs a reachable human claim (same check as
   `POST /messages`; `501` when the launch's `human_claim` is missing/mismatched). It sends **no**
@@ -514,7 +516,8 @@ are imported once on first open and renamed `.imported`; new sessions do not wri
   single-node overlays use hostPath), while multi-node/HA for the control-plane DB itself is
   Phase 3 of ADR 0032 (Postgres). **Human files** need the human claim
   (`LIMES_LAUNCHER_HUMAN_PVC`, `limes-human-channels`): the console mounts it at
-  `/state/human` and the Pod at `/human` (`subPath: <session>`); the bytes stay on that claim,
+  `/state/human` and the Pod at `/human` (`subPath: <session>`); the bytes stay on that claim
+  (`0755` dirs/`0644` files so the Pod can read them as its own uid; the mount is read-only),
   while `human_files` rows are in `console.db` on the console's own PVC. Without the claim,
   messages and human-file attach are unavailable (501 when the launch record's `human_claim` is
   missing/mismatched). **Model-declared artifacts** need no new storage: the manifest is read
@@ -542,9 +545,11 @@ are imported once on first open and renamed `.imported`; new sessions do not wri
   keep the pair together.
 - **Visibility.** The console is single-operator: anyone holding the token can read every
   launch/audit row in `console.db` and every source, human file and artifact under the
-  console's home; there are no per-file ACLs or share links. Human files, like uploads, are
-  untrusted input to the model. Backups of `console.db` and the human channel are as sensitive
-  as the session records and audit ledger.
+  console's home; there are no per-file ACLs or share links. Human files are **not secret**:
+  they are `0644` under `0755` human dirs (so a different-uid agent can read them) and anyone
+  who can read the human channel/claim can read them, unlike the `0600` DB/staging; like
+  uploads they are untrusted input to the model. Backups of `console.db` and the human channel
+  are as sensitive as the session records and audit ledger.
 
 
 ## Console state store: SQLite WAL

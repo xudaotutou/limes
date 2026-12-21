@@ -26,7 +26,9 @@
 #     /human/inbox.jsonl; for human files attached to a running session the console writes
 #     <home>/human/<session>/files/<relpath> and each session Pod reads
 #     /human/files/<relpath> from the same claim. The claim must be writable by console uid
-#     1000 and readable by the session Pods.
+#     1000 and readable by the session Pods. Human files are 0644 in 0755 dirs (a pre-existing
+#     human dir mode is preserved), agent-readable across uids under the root bootstrap;
+#     never private 0700/0600.
 #   * the /state/workspaces and /state/ephemeral mounts (with LIMES_LAUNCHER_STATE_PVC) are
 #     also what enable file sources: the console writes the seed under
 #     <claim>/workspaces/<session>/sources/ and reads the work copy/diff under

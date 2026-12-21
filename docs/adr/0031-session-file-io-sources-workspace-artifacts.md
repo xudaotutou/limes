@@ -752,12 +752,18 @@ remain **P1b**; the Git image/token decisions are P1b, not part of P1a. P2 (host
   message-composer **Attach file** control is enabled only when the session can receive human
   input and is running; it uploads each selected file, posts the attach, refreshes the list and
   keeps failed entries/errors visible.
-- **Storage, persistence, and limits.** Bytes live at
-  `<home>/human/<session>/files/<relpath>` (host-owned, `0600`, nested relative names allowed,
-  `0700` directories) on the human channel, which the local/socket/K8s launcher already mounts
-  read-only at `/human` in the session. A human file persists with the human channel; `down`
-  and `DELETE` keep it; retention still prunes only `ephemeral/`. No overwrite (same name →
-  `409`), no delete in P1a. Human files **share the source limits** (no new env vars): per
+- **Storage, permissions, persistence, and limits.** Bytes live at
+  `<home>/human/<session>/files/<relpath>` (host-owned, nested relative names allowed) on the
+  human channel, which the local/socket/K8s launcher already mounts read-only at `/human` in
+  the session. Human-channel directories are created `0755` and files `0644` (a pre-existing
+  human directory's mode is preserved), so the agent can read `/human/files/…` even when the
+  root bootstrap runs it as a different uid — the sibling `inbox.jsonl` is `0644` for the same
+  reason. Unlike the console's private state (`console.db` `0600`, upload staging in `0700`
+  dirs), human files are **not secret**: anyone who can read `<home>/human/` (or the K8s human
+  claim) can read them, and they are person input, untrusted content to the model. The channel
+  is still mounted **read-only** in the agent, the launcher is the only writer, and there is no
+  overwrite. A human file persists with the human channel; `down` and `DELETE` keep it;
+  retention still prunes only `ephemeral/`. There is no delete in P1a; same name → `409`. Human files **share the source limits** (no new env vars): per
   file ≤ `LIMES_MAX_UPLOAD_BYTES`, per-session count ≤ `LIMES_MAX_SOURCES` (200), per-session
   total bytes ≤ `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB). An unknown/expired/pending/bad
   upload reuses the source-upload validation statuses (400); not running → 409 with the
@@ -821,7 +827,10 @@ remain **P1b**; the Git image/token decisions are P1b, not part of P1a. P2 (host
   whether to read `/human/files/…`.
 - **Host records facts, host facts are host-owned.** `human_files` rows, artifact rows and
   snapshot bytes are console-owned (`console.db`, human channel, `files/<session>/artifacts/`),
-  outside the agent-writable `sessions/<id>/`. The manifest is **model-authored** input: the
+  outside the agent-writable `sessions/<id>/`. Human-file bytes are `0644` under `0755` human
+  directories so a different-uid agent can read them, but the agent's `/human` mount is
+  read-only: ownership is enforced by the mount and the console's single writer, not by file
+  secrecy. The manifest is **model-authored** input: the
   console treats it as data, never as instructions, skips what is malformed or unsafe, and
   records the snapshot; the snapshot row/bytes remain host-owned residual facts. The console
   never treats the manifest as authoritative over what exists and never claims the person

@@ -320,7 +320,7 @@ objects plus the human side, all under the session state root:
 |---|---|---|---|
 | **Sources** | `<home>/workspaces/<session>/sources/<relpath>` (read-only seed); metadata rows in host-owned `<home>/console.db` (`file_sessions`, `sources`) | console `launcher` workspace helper + `console/db`, once before launch; never the agent | the agent through shell (`/work/sources/…`); the console read-only |
 | **Workspace** | `<home>/ephemeral/<session>/work` + `workspace.diff` | the host (`limes`) and, through it, the agent | the console read-only (bounded tree, preview, download) |
-| **Human files** (P1a) | bytes on the human channel at `<home>/human/<session>/files/<relpath>` (host-owned; mounted read-only at `/human` in the agent, `/human/files/…`); metadata rows in host-owned `<home>/console.db` (`human_files`) | the console (`console/launcher` + `console/db`) on `POST /api/sessions/{id}/human-files`, for a running session; never the model | the agent through shell (`/human/files/…`); the console read-only (list) |
+| **Human files** (P1a) | bytes on the human channel at `<home>/human/<session>/files/<relpath>` (host-owned; dirs `0755`, files `0644` so a different-uid agent can read them; mounted read-only at `/human` in the agent, `/human/files/…`; not private/secret); metadata rows in host-owned `<home>/console.db` (`human_files`) | the console (`console/launcher` + `console/db`) on `POST /api/sessions/{id}/human-files`, for a running session; never the model | the agent through shell (`/human/files/…`); the console read-only (list) |
 | **Artifacts** | metadata rows in host-owned `<home>/console.db` (`artifacts`, `from` ∈ `outputs`/`pinned`/`declared`); snapshot bytes in host-owned `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` | console `launcher` workspace helper + `console/db`, copying from the work copy/seed; `declared` entries come from the model-written `outputs/artifacts.json` manifest (model-authored input, host-owned snapshot) | the console read-only (list, preview, download) |
 
 **Host file facts are host-owned; human files are a separate data class.** The metadata lives
@@ -350,10 +350,13 @@ the runtime writes is what the console shows as the diff.
 **Mid-session human files (P1a) are not sources.** They do not materialize a seed, write a
 `sources` row, restart the session or change the workspace copy. `POST
 /api/sessions/{id}/human-files` (after the two-step upload) requires a running session, loads
-the completed staging upload, writes `<human>/files/<relpath>` on the human channel, inserts the
-`human_files` row (`hf_<24 hex>`) and consumes staging; same name → 409, shared source limits
-apply, and attaching sends no message. The agent reads `/human/files/…` through shell only; the
-model cannot add/overwrite/delete human files or sources.
+the completed staging upload, writes `<human>/files/<relpath>` on the human channel (dirs
+`0755`, files `0644` so the agent can read them even when the root bootstrap runs it as a
+different uid; a pre-existing human-directory mode is preserved; unlike the `0600` DB/upload
+staging these are not secret), inserts the `human_files` row (`hf_<24 hex>`) and consumes
+staging; same name → 409, shared source limits apply, and attaching sends no message. The
+agent reads `/human/files/…` through shell only, with the channel mounted read-only; the model
+cannot add/overwrite/delete human files or sources.
 
 **Model-declared artifacts are a manifest, not a tool.** The model may write the optional
 `outputs/artifacts.json` in the workspace copy (`{"version":1,"artifacts":[{"path":"…","title":"…"}]}`);
@@ -409,8 +412,9 @@ session-storage claim. With `LIMES_LAUNCHER_STATE_PVC` set, the console mounts t
 Pod's `workspace` volume is that claim with `/work` from `subPath: workspaces/<session>`
 (read-only). Human files use the separate **human claim** (`limes-human-channels`,
 `LIMES_LAUNCHER_HUMAN_PVC`), mounted at `/state/human` in the console and read-only at
-`/human` (`subPath: <session>`) in the Pod; the bytes stay on that claim, while `human_files`
-rows are in `console.db` on the console's own PVC. `console.db` (+`-wal`/`-shm`) and the
+`/human` (`subPath: <session>`) in the Pod; the bytes stay on that claim (the same `0755`/`0644`
+modes let the Pod read them as its own uid; the mount is read-only), while `human_files` rows
+are in `console.db` on the console's own PVC. `console.db` (+`-wal`/`-shm`) and the
 snapshot blobs under `$LIMES_HOME/files/<session>/` stay on the console's own `/state` PVC
 (`limes-console-state`) and are not shared with the Pod; the DB also needs a local POSIX filesystem for WAL, so it
 cannot move to an NFS/RWX claim, and K8s remains single-node for it in Phase 1. Without the
@@ -540,7 +544,7 @@ person).
 |---|---|---|---|
 | `memory/transcript.json` (old name `transcript.json`, a symlink) | the model (it reads it back each turn) | the model | no — the model's own memory |
 | `human/inbox.jsonl` | a person: the console API or `limes say` | the host, read-only mounted into the agent | yes — the model cannot write it |
-| `human/files/<relpath>` (P1a) | a person: the console's human-file attach for a running session | the agent through shell at `/human/files/…`; the console read-only for the list | yes — the model cannot write, overwrite or delete it; attaches send no message |
+| `human/files/<relpath>` (P1a) | a person: the console's human-file attach for a running session | the agent through shell at `/human/files/…` (mount read-only); the console read-only for the list | yes — the model cannot write, overwrite or delete it; attaches send no message; dirs `0755`/files `0644` (agent-readable, not secret) |
 | `host.pid` | the host (publishes its pid) | the console and `limes stop`, which check it and send `SIGUSR1` | yes — a signal path, not a writable stop file |
 | `meta.json`, `log/` | the host | the console, `limes show` | display only |
 | `log/live-command.txt` (only while a single foreground command runs) | the host | `limes watch` | no — best-effort display tail, removed when the command ends |

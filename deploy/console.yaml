@@ -86,6 +86,10 @@
 #   Human files: a person can attach files to a running session (the composer's Attach file);
 #   the console writes <home>/human/<session>/files/<relpath> on the same claim and the agent
 #   reads them read-only at /human/files/<relpath> through the Pod's existing /human mount.
+#   Human files are created agent-readable: <session>/files/ (and a session dir the console
+#   creates) are 0755 and each file is 0644, the same readability as inbox.jsonl, because
+#   under the root bootstrap the console runs as 0:0 while the session Pod runs as uid 1000;
+#   a pre-existing human dir mode is left unchanged. They are not private 0700/0600.
 #   Human files are not sources (nothing is copied into the seed or sources, no restart);
 #   they share the source limits, are refused when the session is not running or the name
 #   already exists (409), and are never auto-announced in the inbox. They persist with the

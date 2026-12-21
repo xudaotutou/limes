@@ -628,12 +628,17 @@ source list. The person remains the source authority; the model decides whether 
 - **Running session only.** The attach control and API require a running session (a launch
   record with no `stopped_at` and a non-terminal `meta.json`). Otherwise the launcher refuses
   with `409` and a message starting `human files need a running session: …`.
-- **Storage and agent path.** Bytes are written to
-  `<home>/human/<session>/files/<relpath>` (host-owned, files `0600`, nested relative names
-  allowed, directories `0700`) on the human channel the launcher already mounts read-only at
-  `/human`. The agent reads a file at `/human/files/<relpath>`, for example
-  `/human/files/report.csv`; it cannot write, overwrite or delete it. The workspace copy is
-  untouched.
+- **Storage, permissions and agent path.** Bytes are written to
+  `<home>/human/<session>/files/<relpath>` (host-owned, nested relative names allowed) on the
+  human channel the launcher already mounts read-only at `/human`. Human-channel directories are
+  created **`0755`** and files **`0644`** (a pre-existing human directory's mode is preserved),
+  so the agent can read them even when the root bootstrap runs it as a different uid; the
+  sibling `inbox.jsonl` is `0644` for the same reason. They are **not private/secret** like the
+  console's `0600` state: anyone who can read `<home>/human/` (or the K8s human claim) can read
+  them, and they are person input, untrusted content to the model. The agent reads a file at
+  `/human/files/<relpath>` — for example `/human/files/report.csv`; the `/human` mount is
+  read-only, so it cannot write them, the launcher is the only writer, and there is no
+  overwrite/delete. The workspace copy is untouched.
 - **No auto message.** Attaching does not write `inbox.jsonl`, does not send a message and
   leaves the draft untouched. The composer shows a staged row for each file while it uploads
   and attaches (with Retry/Remove); a failure keeps the row and shows an error notice (Retry
@@ -861,7 +866,8 @@ numeric Unix seconds. See
   files/<session>/artifacts/<artifact-id>/<relpath>   snapshot blobs (host-owned)
   files/<session>/{sources,artifacts}.json.imported   legacy metadata (inert after import)
   human/<session>/inbox.jsonl         the human channel (messages)
-  human/<session>/files/<relpath>     human files (host-owned, read-only at /human/files/… in the agent)
+  human/<session>/files/<relpath>     human files (0644 in 0755 dirs, readable by the agent at
+                                      /human/files/…; read-only mount; not private/secret)
   sessions/<session>/                 the session record (`meta.json`, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>                 materialized read-only seed
   ephemeral/<session>/work/                              working copy (agent rw, retention-pruned)
@@ -919,7 +925,9 @@ the exception: their bytes live under `<home>/human/<session>/files/` on the **h
 (`limes-human-channels`, `LIMES_LAUNCHER_HUMAN_PVC`), which the console mounts at
 `/state/human` and each session Pod mounts read-only at `/human` (`subPath: <session>`) — so
 the agent can read `/human/files/…` there, while the `human_files` rows stay in `console.db` on
-the console's own PVC. Without the human claim, messages and human-file attach are unavailable
+the console's own PVC. The same `0755`/`0644` modes apply on the claim so the Pod can read the
+files as its own uid; the mount stays read-only and the claim is not secret to anything that
+can mount/read it. Without the human claim, messages and human-file attach are unavailable
 (501 when the launch record's `human_claim` is missing/mismatched). The DB also needs
 a local POSIX filesystem (WAL), so it cannot move to an NFS/RWX claim; K8s stays single-node
 for the console DB in Phase 1, and multi-node/HA is Phase 3 of ADR 0032. With the DB on the
@@ -972,7 +980,7 @@ not in JSON/JSONL files:
 | console audit (`attach`, `artifact_pin`, `artifact_download`, `human_file`, launch/message/stop) | `console.db` → `console_audit` (append-only) |
 | attached-source, human-file and artifact metadata | `console.db` → `file_sessions`, `sources`, `human_files`, `artifacts` (`from` ∈ `outputs`/`pinned`/`declared`) |
 | artifact snapshot bytes | files: `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` |
-| human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (read-only at `/human/files/…` in the agent) |
+| human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` in the agent even for a different uid; read-only mount; not private/secret) |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
 `console.db` is created `0600` under `<home>`; SQLite's `console.db-wal` and `console.db-shm`
@@ -1328,7 +1336,7 @@ Under the state home:
 | `ephemeral/<id>/` | the host (ephemeral runs) | disposable workspace copies and `workspace.diff`; the only thing retention prunes |
 | `uploads/<upload-id>/` | the console's launcher | staged upload bytes (`blob`) and `meta.json` while a person composes a session; TTL-swept, never a source until create |
 | `human/<session>/inbox.jsonl` | the console or `limes say` | the human channel for a launched session (messages); read-only at `/human/inbox.jsonl` in the agent |
-| `human/<session>/files/<relpath>` | the console (P1a human-file attach) | human files attached to a running session; read-only at `/human/files/<relpath>` in the agent; on K8s on the human claim, not the console state PVC; no delete in P1a |
+| `human/<session>/files/<relpath>` | the console (P1a human-file attach) | human files attached to a running session (`0755` dirs, `0644` files so a different-uid agent can read them; not private/secret); read-only at `/human/files/<relpath>` in the agent; on K8s on the human claim, not the console state PVC; no delete in P1a |
 | `workspaces/<session>/` | the console's launcher | the read-only workspace seed for a session the console started; file sources are materialized under `sources/` before launch |
 | `launches.jsonl` / `console-audit.jsonl` | legacy only | old append logs; imported once into `console.db` (`launches` / `console_audit`) on first open and renamed `.imported`; no longer written or read as the live store |
 | `*.imported` (e.g. `launches.jsonl.imported`, `files/<session>/sources.json.imported`) | the legacy importer | inert copies of consumed legacy files; safe to archive/delete once the DB is verified |
@@ -1527,6 +1535,7 @@ a live Docker/Podman/Kubernetes file run is not recorded yet.
 | `POST /api/sessions` returns 409 for duplicate source names, or upload returns 413/415 | Duplicate materialized names are a conflict (rename the file); 413 means the upload exceeds `LIMES_MAX_UPLOAD_BYTES`/`LIMES_MAX_SESSION_SOURCE_BYTES` or a preview exceeds `LIMES_MAX_PREVIEW_BYTES`; 415 means the preview content type is not text or a raster image — download the file instead. |
 | A source or output is "missing" after retention | Retention prunes only `ephemeral/` (the working copy and diff); the seed under `workspaces/<session>/sources/`, the `sources`/`artifacts` rows in `console.db` and the snapshot blobs under `files/<session>/artifacts/` persist. `outputs/` are snapshotted when the artifacts list is read after the session stops, and a file is kept when pinned (**Keep as output**); list or pin before `DELETE`/retention to keep a deliverable. Sources, human files and artifacts are not pruned by retention. |
 | Human-file attach fails (409/413/400/501) | The composer's **Attach file** needs a running session, a complete unexpired staged upload, a name not already used in that session, room under the shared source limits (`LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_SESSION_SOURCE_BYTES`), and the file capability (`files: true`; 400 when off). On K8s it also needs the human claim (`LIMES_LAUNCHER_HUMAN_PVC`; 501 when the launch record's `human_claim` is missing/mismatched). It sends no message and has no delete/overwrite; list the attached files with their `/human/files/<name>` path. |
+| The agent cannot read `/human/files/<name>` (`permission denied`) | Human-channel directories are created `0755` and files `0644` so an agent running as a different uid (root bootstrap, or the K8s Pod's user) can read them; `inbox.jsonl` is `0644` for the same reason. A **pre-existing** human-channel directory keeps its mode — attach does not chmod it — so make sure `<home>/human/<session>` (and `files/`) is traversable (`0755` or at least `o+x`) for the agent's uid. The `/human` mount is read-only regardless, so the agent still cannot write; the launcher is the only writer. Human files are not secret: anyone who can read the human directory/claim can read them. |
 | A declared artifact from `outputs/artifacts.json` is missing | The session may still be running (snapshots happen when it stops), the manifest may be malformed/oversized (ignored, not an error; 256 KiB cap), an entry may be invalid/duplicate/over-limit or its path missing/non-regular/symlink/outside the workspace, or the path is `outputs/artifacts.json` itself (never an artifact). Check the Outputs tab after the session stops; `outputs/` and pin still work without the manifest. |
 | The console refuses to start with a WAL / `could not open …` error for `console.db` | SQLite WAL needs a local POSIX filesystem. The state root is on NFS/SMB/RWX or a Windows DrvFs mount; move `LIMES_HOME`/`--state-dir` to a local disk or a WSL ext4/Kiri volume. WAL refusal is deliberate — there is no fallback journal mode. |
 | `console.db` says `database is locked` or `permission denied` | `database is locked`: a second writer holds the DB (second console replica or an external `sqlite3` write); keep one console replica and use read-only queries/`.backup` (`busy_timeout` is 5 s). `permission denied`: the console user must own `<home>` and the `console.db`/`-wal`/`-shm` files. |

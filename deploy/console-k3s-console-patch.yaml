@@ -62,8 +62,10 @@ spec:
             # running session, $LIMES_HOME/human/<session>/files/<relpath>; the launcher gives
             # each session Pod the same claim read-only at /human with subPath: <session>, so
             # the host reads /human/inbox.jsonl and the agent reads /human/files/<relpath>.
-            # Human files are not sources and need this claim on K8s. The claim must be
-            # writable by uid 1000 and readable by the session Pods.
+            # Human files are 0644 in 0755 dirs (pre-existing human dir mode preserved), so
+            # the agent can read them across uids under the root bootstrap; never private
+            # 0700/0600. Human files are not sources and need this claim on K8s. The claim
+            # must be writable by uid 1000 and readable by the session Pods.
             - { name: human-channels, mountPath: /state/human }
       volumes:
         - name: session-records

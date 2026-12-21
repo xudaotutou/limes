@@ -415,7 +415,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   - **Human files are not sources, and P1a is deliberately narrow.** A person can attach
     files to a **running** session on the human channel (`POST /api/uploads` → `PUT
     …/content` → `POST /api/sessions/{id}/human-files`; UI **Attach file** in the message
-    composer); the agent reads them read-only at `/human/files/<relpath>`. They add no seed
+    composer); the agent reads them read-only at `/human/files/<relpath>`. Human-channel
+    directories are created `0755` and files `0644` (a pre-existing human directory's mode is
+    preserved), so the agent can read them even when the root bootstrap runs it as a different
+    uid (`inbox.jsonl` is `0644` for the same reason); they are **not secret** like the `0600`
+    console state — anyone who can read the human channel/claim can read them. The `/human`
+    mount stays read-only, the launcher is the only writer, and there is no overwrite. They add no seed
     copy, no `sources` row and no restart, and attaching sends **no** automatic message — the
     person tells the model the path. A non-running session is refused (409); an existing name
     is refused (409; no overwrite); a full channel/total is 409 and an over-limit file/total is

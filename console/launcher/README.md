@@ -35,7 +35,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
 | `k8s.mbt` | `K8sLauncher`: kubectl create/get/delete/events, key source, human PVC |
 | `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`, `from` ∈ `outputs`/`pinned`/`declared`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
-| `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0600` blob on the human channel, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
+| `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0644` blob in `0755` human dirs so the agent can read it, pre-existing human-dir mode preserved, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
@@ -185,9 +185,14 @@ name (nested relative names allowed), enforces the **shared source limits** (per
 `conflict: a human file named "<name>" already exists in this session's human channel…`, count
 `conflict: this session's human channel already holds N files; the limit is M`, total
 `too_large: this session's human channel would hold N bytes; the limit is M`), writes the blob
-`0600` under `0700` directories at `<home>/human/<session>/files/<name>` (no overwrite or
-symlink following), inserts the `human_files` row (`hf_<24 hex>`), and consumes the staging
-upload only after success (a cleanup failure is a warning). On a DB failure it removes the
+`0644` under `0755` directories at `<home>/human/<session>/files/<name>` (a pre-existing
+human-directory mode is left alone; no overwrite or symlink following), inserts the
+`human_files` row (`hf_<24 hex>`), and consumes the staging upload only after success (a
+cleanup failure is a warning). The `0755`/`0644` modes are deliberate: the session's agent may
+run as a different uid under the root bootstrap and must be able to read `/human/files/…`
+(the sibling `inbox.jsonl` is `0644` for the same reason). Unlike the console's private
+`0700`/`0600` state, human files are **not secret**; the `/human` mount is read-only in the
+agent and the launcher is the only writer, so readability never grants write access. On a DB failure it removes the
 written blob and only the directories it created; a failed attach keeps staging for retry. It
 never writes the inbox, sources, seed or workspace copy. `list_human_files` returns rows in
 insertion order; a missing DB/rows is `[]`. `HumanFile.path` is the agent-visible
@@ -433,9 +438,10 @@ environment, so there is one config source of truth.
   at `/human`; K8s with `LIMES_LAUNCHER_HUMAN_PVC` creates the subPath directory before
   `kubectl create` and mounts the claim read-only at `/human` with `subPath: <session>`; the
   record carries `human_claim` and the gateway never mounts it. P1a human files are written by
-  the console under `<home>/human/<session>/files/` and read by the agent at
-  `/human/files/<relpath>` on the same read-only mount; the launcher creates the `files`
-  directory chain and rolls back only what it created.
+  the console under `<home>/human/<session>/files/` (`0755` dirs/`0644` files so a
+  different-uid agent can read them; a pre-existing human-dir mode is preserved; not secret)
+  and read by the agent at `/human/files/<relpath>` on the same read-only mount; the launcher
+  creates the `files` directory chain and rolls back only what it created.
 - **Diagnostics**: local reports only a non-zero exit code. K8s reports phase,
   `agent`/`gateway` container states, and at most 10 newest events scoped to the Pod,
   with a `--request-timeout=5s` and an outer 5 s child bound; only status fields are
@@ -482,7 +488,7 @@ Command: `moon test --target native console/launcher` (from the repository root;
   order, owner file, human channel.
 - `files_wbtest.mbt`/`artifact_manifest` coverage: upload lifecycle, source materialization and
   rollback, host-owned layout, snapshot/pin, **P1a human files** (running-session/conflict/
-  limit/staging/rollback/no-message/`0600` checks) and the **declared-manifest snapshot**
+  limit/staging/rollback/no-message/`0755`-dirs/`0644`-files checks) and the **declared-manifest snapshot**
   (tolerant parse, title/duplicate/path rules, replace/add/history/limits).
 - `launcher_wbtest.mbt`: Noop, `launcher_from_config` for Local/K8s, 501 text.
 

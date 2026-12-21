@@ -128,7 +128,7 @@ async test "human files: nested names, insertion order and an existing human cha
 
 ///|
 #cfg(not(platform="windows"))
-async test "human files: host directories are 0700 and the blob is 0600" {
+async test "human files: dirs are 0755 and blobs 0644 so the agent can read them" {
   let home = fh_home("human-files-modes")
   let limits = FileLimits::default()
   let session = "hf-mode"
@@ -138,11 +138,51 @@ async test "human files: host directories are 0700 and the blob is 0600" {
     Ok(_) => ()
     Err(error) => fail("attach failed: " + error)
   }
-  @debug.assert_eq(stat_mode(human_dir(home, session)), Some("700"))
-  @debug.assert_eq(stat_mode(human_files_dir(home, session)), Some("700"))
+  // The human channel and its files are read by the session's agent, which may run as a
+  // different uid under the root bootstrap (the sibling inbox.jsonl is 0644); they must
+  // stay traversable/readable, unlike the console's private 0700/0600 state.
+  @debug.assert_eq(stat_mode(human_dir(home, session)), Some("755"))
+  @debug.assert_eq(stat_mode(human_files_dir(home, session)), Some("755"))
   @debug.assert_eq(
     stat_mode(join_path(human_files_dir(home, session), "mode.txt")),
-    Some("600"),
+    Some("644"),
+  )
+  // Nested names get traversable parents too.
+  let nested = hf_stage(home, "docs/deep/mode.txt", "nested", limits)
+  match attach_human_file(home, session, nested.upload_id, limits) {
+    Ok(_) => ()
+    Err(error) => fail("nested attach failed: " + error)
+  }
+  @debug.assert_eq(
+    stat_mode(join_path(human_files_dir(home, session), "docs")),
+    Some("755"),
+  )
+  @debug.assert_eq(
+    stat_mode(join_path(human_files_dir(home, session), "docs/deep")),
+    Some("755"),
+  )
+  @debug.assert_eq(
+    stat_mode(join_path(human_files_dir(home, session), "docs/deep/mode.txt")),
+    Some("644"),
+  )
+  // A pre-existing human directory keeps its mode: attach never tightens or rewrites the
+  // mounted channel directory.
+  let pre = "hf-mode-pre"
+  fh_launch(home, pre, false)
+  fh_mkdir(human_dir(home, pre))
+  @fs.chmod(human_dir(home, pre), 0o750) catch {
+    _ => ()
+  }
+  let pre_upload = hf_stage(home, "pre.txt", "pre", limits)
+  match attach_human_file(home, pre, pre_upload.upload_id, limits) {
+    Ok(_) => ()
+    Err(error) => fail("pre-existing channel attach failed: " + error)
+  }
+  @debug.assert_eq(stat_mode(human_dir(home, pre)), Some("750"))
+  @debug.assert_eq(stat_mode(human_files_dir(home, pre)), Some("755"))
+  @debug.assert_eq(
+    stat_mode(join_path(human_files_dir(home, pre), "pre.txt")),
+    Some("644"),
   )
   cleanup(join_path(home, ".."))
 }
