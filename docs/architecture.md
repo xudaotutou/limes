@@ -393,8 +393,10 @@ logs, DB, sources, launch records, gateway or agent env), errors/stderr are reda
 commit (full clone). **Projects** are operator-authored rows in `console.db`; a project session
 clones the project's repo/ref into its own seed and writes `project.md` under
 `<home>/human/<session>/` (on the human claim when configured); `project_id` lives in the
-launch record, not as a DB FK, so deleting a project leaves existing sessions untouched. **Export** is `GET /api/sessions/{id}/export/patch` (the `workspace.diff`
-attachment); **push** is a person action (`POST /api/sessions/{id}/push`) that commits staged
+launch record, not as a DB FK, so deleting a project leaves existing sessions untouched.
+**Export** is `GET /api/sessions/{id}/export/patch` (the `workspace.diff` attachment; 404 only
+before the host writes it, 200 with an empty attachment when a finished session has no
+changes); **push** is a person action (`POST /api/sessions/{id}/push`) that commits staged
 changes in the disposable work copy and pushes `HEAD:refs/heads/<branch>` (default
 `limes/<session>`) without force, with the same token/env/redaction rules and a 120 s timeout;
 the seed, diff and source row are unchanged. No PR creation, `gh`, force push, SSH or model

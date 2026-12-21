@@ -971,9 +971,12 @@ remains the only code that writes repo seeds/`project.md`/pushes.
 `workspace.diff` is the reviewable unit. `GET/HEAD /api/sessions/{id}/export/patch` returns the
 host-written diff as an attachment: `Content-Type: text/plain; charset=utf-8`,
 `Content-Disposition: attachment; filename="limes-<id>.patch"`, `X-Content-Type-Options:
-nosniff`; 404 if no diff has been written yet (`no diff has been written for session "<id>"
-yet`), 413 when the stored diff exceeds the 16 MiB diff read bound; HEAD is metadata only; both
-are unaudited. It is the same diff the Diff tab shows, not
+nosniff`; **404 only when the host has not written `workspace.diff` yet**
+(`no diff has been written for session "<id>" yet`, e.g. a running session or one with no
+record). A **finished session with no changes has an empty `workspace.diff`**: both
+`GET …/diff` and `GET/HEAD …/export/patch` return **200 with an empty body** (the patch is an
+empty attachment), not 404; 413 when the stored diff exceeds the 16 MiB diff read bound; HEAD
+is metadata only; both are unaudited. It is the same diff the Diff tab shows, not
 a git patch (`git diff` output); the artifact bundle stays individual artifact downloads — a
 zip bundle is future. The UI exposes **Download patch** (bearer fetch → blob download).
 
@@ -991,7 +994,9 @@ zip bundle is future. The UI exposes **Download patch** (bearer fetch → blob d
 - **Defaults and errors.** Default branch `limes/<session>`; default commit message
   `limes: session <id>`. If `HEAD` equals the source row's base commit (no commits or staged
   changes beyond the base), it refuses with 409 `no changes to push: session "<id>" has no
-  commits or working-tree changes beyond <base>`. A non-repo session is 409 `session "<id>" has
+  commits or working-tree changes beyond <base>` and **creates no remote branch** (nothing is
+  pushed); an empty `workspace.diff` on the finished no-change session is therefore not a
+  pushable change. A non-repo session is 409 `session "<id>" has
   no git repository source`; a running session is 409 `session "<id>" is still running: stop it
   before pushing`; a missing working copy is 409 `the working copy for session "<id>" is gone;
   nothing to push`; a remote/auth/push failure is **409** with redacted detail

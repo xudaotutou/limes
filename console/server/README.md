@@ -95,8 +95,8 @@ table.
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
 | GET, POST | `/api/projects` | list `{projects:[…]}` newest first; create `{name, repo_url, ref?, instructions?}` → 201 `{project}`; create audited `project_create` |
 | GET, PUT, DELETE | `/api/projects/{id}` | get `{project}`; full-replace → 200 `{project}`; delete → 204; unknown id 404 `no project with id "<id>"`; update/delete audited `project_update`/`project_delete` (204/404) |
-| GET, HEAD | `/api/sessions/{id}/export/patch` | `workspace.diff` as `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`); 404 `no diff has been written for session "<id>" yet`; unaudited |
-| POST | `/api/sessions/{id}/push` | person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 400 bad body/branch; 409 no Git source/running/missing work copy/no changes/remote failure (redacted); audits `git_push` true/false |
+| GET, HEAD | `/api/sessions/{id}/export/patch` | `workspace.diff` as `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`); 404 only before the host has written the diff (`no diff has been written for session "<id>" yet`), **200 with an empty body** (empty attachment) for a finished no-change session; 413 over the diff read bound; unaudited |
+| POST | `/api/sessions/{id}/push` | person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 400 bad body/branch; 409 no Git source/running/missing work copy/no changes (no remote branch created)/remote failure (redacted); audits `git_push` true/false |
 | POST | `/api/sessions/{id}/messages` | validate one-line text, append to the human inbox, audit |
 | GET | `/api/sessions/{id}/human-files` | list attached human files `{session, files:[{id,name,path,bytes,sha256,created_at}]}` (`path` = `/human/files/<name>`), insertion order, unaudited; no running requirement (files persist) |
 | POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
@@ -171,7 +171,9 @@ rejected before the body).
   and the declared-artifact list path. P1b coverage adds `/api/projects` CRUD (validation,
   `Allow`, 404, audit rows), create from `{kind:"git",...}`/`project_id` (one mode, unknown
   project, URL/ref validation, grant/capability refusal, clone rollback, `project_id` in the
-  launch record), `GET/HEAD /export/patch`, `/push` (400/409/success/audit), the Git source
+  launch record), `GET/HEAD /export/patch` (404 pre-write vs 200 empty for a finished
+  no-change session; `/diff` empty there too), `/push` (400/409/success/audit; no-change
+  creates no remote branch), the Git source
   entry/content-400 and the eleven audit actions.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by

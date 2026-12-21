@@ -310,17 +310,21 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
   sources/launch records/gateway/agent env); clone/push use a 120 s timeout.
 - **Export patch and push (P1b).** `GET/HEAD /api/sessions/{id}/export/patch` returns the
   host-written `workspace.diff` as `text/plain; charset=utf-8`, `Content-Disposition:
-  attachment; filename="limes-<id>.patch"`, `nosniff`; 404 (`no diff has been written for
-  session "<id>" yet`) when absent; unaudited. `POST /api/sessions/{id}/push` takes
-  `{branch?}` (bad body/branch → 400), requires a repo session (409 `session "<id>" has no git
-  repository source`), not running (409 `… is still running: stop it before pushing`), a
-  working copy (409 `the working copy … is gone; nothing to push`), and changes beyond the
-  source commit (409 `no changes to push: …`); the launcher stages/commits in
-  `ephemeral/<session>/work` with author `Limes <agent@localhost>` and message
-  `limes: session <id>`, then pushes `HEAD:refs/heads/<branch>` without force (remote/auth/
-  push failure → 409 `push failed for branch "<branch>": …`, redacted). Success is `200
-  {session, branch, commit, pushed:true}`; `git_push` audits true/false (never the token).
-  The seed, `workspace.diff` and source row are not changed.
+  attachment; filename="limes-<id>.patch"`, `nosniff`. **404 only when the host has not
+  written `workspace.diff` yet** (`no diff has been written for session "<id>" yet` — e.g. a
+  running session or one with no record); a **finished session with no changes has an empty
+  `workspace.diff`**, so `/diff` and `/export/patch` both return **200 with an empty body**
+  (an empty attachment); 413 over the 16 MiB diff read bound; unaudited. `POST
+  /api/sessions/{id}/push` takes `{branch?}` (bad body/branch → 400), requires a repo session
+  (409 `session "<id>" has no git repository source`), not running (409 `… is still running:
+  stop it before pushing`), a working copy (409 `the working copy … is gone; nothing to
+  push`), and changes beyond the source commit (409 `no changes to push: …`; **no remote
+  branch is created**); the launcher stages/commits in `ephemeral/<session>/work` with author
+  `Limes <agent@localhost>` and message `limes: session <id>`, then pushes
+  `HEAD:refs/heads/<branch>` without force (remote/auth/push failure → 409 `push failed for
+  branch "<branch>": …`, redacted). Success is `200 {session, branch, commit, pushed:true}`;
+  `git_push` audits true/false (never the token). The seed, `workspace.diff` and source row
+  are not changed.
 - **Human files (P1a).** `GET/POST /api/sessions/{id}/human-files` (exact path,
   `Allow: GET,POST`; `/human-files/` and extra segments are 404). `GET` returns `{session,
   files:[{id,name,path,bytes,sha256,created_at}]}` in insertion order (`path` =
@@ -372,7 +376,8 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
   `url`/`ref?`/`commit` with `path:""`, `bytes:0`, `sha256:""`; `…/sources/{sid}/content` for
   a Git source is 400 `source "<sid>" is a git repository, not a downloadable file`),
   `GET/HEAD …/export/patch`, `GET …/diff`
-  (`text/plain; charset=utf-8` or 404 JSON if absent), `GET/POST …/artifacts`
+  (`text/plain; charset=utf-8`; 404 JSON only before the host has written the diff, 200 with
+  an empty body for a finished no-change session), `GET/POST …/artifacts`
   (`{session, artifacts}`; rows from `console.db`, lazy snapshot of `outputs/` into
   `files/<id>/artifacts/` when the session is not running; pin returns
   `201 {artifact, created:true}` / `200 {artifact, created:false}`),
@@ -407,8 +412,8 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
 | `POST /api/sessions/{id}/human-files` | attach `{upload_id}` to a running session → 201 `{file}`; 409 not running/conflict, 413 too large, 400 bad upload/files off, 501 K8s human channel unreachable; audits `human_file` |
 | `GET /api/sessions/{id}/sources` | `{session, sources}` from `console.db` `sources`; no bytes; a Git entry adds `url`/`ref?`/`commit` |
 | `GET /api/sessions/{id}/sources/{sid}/content` | attachment from the seed; not audited; a Git source is 400 (`… is a git repository, not a downloadable file`) |
-| `GET /api/sessions/{id}/export/patch` | HEAD too: `workspace.diff` as `limes-<id>.patch` attachment, `text/plain; charset=utf-8`, `nosniff`; 404 when absent; unaudited |
-| `POST /api/sessions/{id}/push` | person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 409 no repo/running/missing work copy/no changes/remote failure, 400 bad body/branch; audits `git_push` |
+| `GET /api/sessions/{id}/export/patch` | HEAD too: `workspace.diff` as `limes-<id>.patch` attachment, `text/plain; charset=utf-8`, `nosniff`; 404 only before the host has written the diff, **200 with an empty body** (empty attachment) for a finished no-change session, 413 over the diff read bound; unaudited |
+| `POST /api/sessions/{id}/push` | person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 409 no repo/running/missing work copy/no changes (no remote branch created)/remote failure, 400 bad body/branch; audits `git_push` |
 | `GET /api/projects` | `{projects:[{id,name,repo_url,ref?,instructions,created_at,updated_at}]}` newest first |
 | `POST /api/projects` | create `{name, repo_url, ref?, instructions?}` → 201 `{project}`; audits `project_create` |
 | `GET /api/projects/{id}` | `{project}`; 404 `no project with id "<id>"` |
@@ -416,7 +421,7 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
 | `DELETE /api/projects/{id}` | delete only the project row → 204; audits `project_delete` |
 | `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries[], skipped[], truncated}` |
 | `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | preview or attachment; GET/HEAD |
-| `GET /api/sessions/{id}/diff` | `text/plain; charset=utf-8`; 404 JSON if absent; bounded read |
+| `GET /api/sessions/{id}/diff` | `text/plain; charset=utf-8`; 404 JSON only before the host has written it; 200 with an empty body for a finished no-change session; bounded read |
 | `GET /api/sessions/{id}/artifacts` | `{session, artifacts}`; lazy `outputs/` + declared-manifest snapshot when not running |
 | `POST /api/sessions/{id}/artifacts` | pin `{path, title?}`; 201 `{artifact, created:true}` / 200 `{artifact, created:false}`; audits `artifact_pin` |
 | `GET /api/sessions/{id}/artifacts/{aid}` | attachment; GET audits `artifact_download` (ok true/false), HEAD does not audit |
@@ -633,10 +638,12 @@ does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#a
   `url`/`ref`/40-hex `commit`; `file_sessions.mode="repo"`. Projects are operator-authored
   `projects` rows (`prj_<24 hex>`) with `project_id` in the launch record and `project.md` on
   the human channel (not prompt-injected; no live shared checkout; delete removes only the
-  row). `GET/HEAD …/export/patch` is the `limes-<id>.patch` attachment; `POST …/push` is a
-  person action (default branch `limes/<session>`, author `Limes <agent@localhost>`, message
-  `limes: session <id>`, no force; 409 for no repo/running/missing work copy/no changes/remote
-  failure; `git_push` audit). No PR/`gh`, SSH, force push, zip bundle or model push.
+  row). `GET/HEAD …/export/patch` is the `limes-<id>.patch` attachment (404 only before the
+  host writes `workspace.diff`; a finished no-change session returns 200 with an empty
+  attachment); `POST …/push` is a person action (default branch `limes/<session>`, author
+  `Limes <agent@localhost>`, message `limes: session <id>`, no force; 409 for no
+  repo/running/missing work copy/no changes (no remote branch created)/remote failure;
+  `git_push` audit). No PR/`gh`, SSH, force push, zip bundle or model push.
   **[ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md).**
 - **SQLite WAL `console.db` for the control-plane facts (Phase 1 + P1a/P1b schema v2/v3,
   ADR 0032).** `console/db` is the sixth console package (eighteen tracked interfaces) and the

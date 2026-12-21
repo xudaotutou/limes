@@ -444,16 +444,20 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     redacted. `file://` is only for local/offline tests and smoke fixtures.
   - **Export is the patch; push is a person action; PR/force/SSH/bundle are not built.**
     `GET/HEAD /api/sessions/{id}/export/patch` returns `workspace.diff` as
-    `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; 404 when no diff,
-    413 over the 16 MiB diff read bound; unaudited). It is the workspace diff, not a
+    `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; **404 only before
+    the host has written `workspace.diff`** — e.g. still running/no record; a finished session
+    with no changes has an empty `workspace.diff`, so `/diff` and `/export/patch` both return
+    **200 with an empty body**/empty attachment; 413 over the 16 MiB diff read bound;
+    unaudited). It is the workspace diff, not a
     `git format-patch`; a **zip artifact bundle**
     is future (artifacts download individually). `POST /api/sessions/{id}/push {branch?}` is a
     person action on a finished repo session: it stages changes in `ephemeral/<session>/work`,
     commits them if staged (author `Limes <agent@localhost>`, message `limes: session <id>`),
     and pushes `HEAD:refs/heads/<branch>` (default `limes/<session>`) **without force** to the
     source row's remote; the seed/diff/source row are unchanged. It is 409 for a non-repo
-    session, a running session, a missing work copy, no changes beyond the base commit, or a
-    remote/auth/push failure; 400 for a bad body/branch; 500 for missing `git`, a configured
+    session, a running session, a missing work copy, no changes beyond the base commit (no
+    remote branch is created), or a remote/auth/push failure; 400 for a bad body/branch; 500
+    for missing `git`, a configured
     token-file error or an internal failure. There is **no force push, no PR
     creation/`gh`/provider API, no GitHub App flow, no branch-protection/base-branch
     selection, no SSH and no model-initiated push**; a work-copy commit in `ephemeral/` is

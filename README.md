@@ -47,9 +47,10 @@ Limes turns that into an architecture:
   only, no SSH), **Projects** (persistent `{name, repo_url, ref?, instructions}` templates;
   instructions are written to `/human/project.md`, operator-authored and not prompt-injected;
   on K8s the Pod sees them only when the human claim is shared),
-  **patch export** (`GET /api/sessions/{id}/export/patch` → `limes-<id>.patch`) and
-  **person-initiated push** (`POST /api/sessions/{id}/push` → branch `limes/<session>` by
-  default, no force). Host-owned file facts live in `console.db` (`file_sessions`, `sources`,
+  **patch export** (`GET /api/sessions/{id}/export/patch` → `limes-<id>.patch`; 404 only
+  before the host writes `workspace.diff`, a finished no-change session returns 200 with an
+  empty attachment) and **person-initiated push** (`POST /api/sessions/{id}/push` → branch
+  `limes/<session>` by default, no force; 409 `no changes to push` creates no branch). Host-owned file facts live in `console.db` (`file_sessions`, `sources`,
   `human_files`, `artifacts`, `projects` rows; schema v3) with snapshot blobs under
   `files/<session>/artifacts/`, repo seeds (including `.git`) under `workspaces/<session>/`,
   and human-file bytes/`project.md` on the human channel, not in the agent-writable session
@@ -170,8 +171,10 @@ a Project selects a saved repo+ref+instructions template and writes non-empty in
 `/human/project.md` (operator-authored, not prompt-injected; no live shared checkout). The
 **Projects** view lists, creates, deletes and uses templates (no edit form; `PUT` is API-only);
 a Git source row shows URL/ref/resolved commit; the
-Files view adds **Download patch** (`GET …/export/patch` → `limes-<id>.patch`) and **Push
-branch** (`POST …/push`, default `limes/<session>`, person action, no force). File/repo/project
+Files view adds **Download patch** (`GET …/export/patch` → `limes-<id>.patch`: 404 only before
+the host writes `workspace.diff`; a finished session with no changes has an empty diff and
+returns 200 with an empty attachment) and **Push branch** (`POST …/push`, default
+`limes/<session>`, person action, no force; 409 `no changes to push` creates no branch). File/repo/project
 sessions need `allow_shell`:
 the **Run commands** toggle is off by default and attaching files or choosing a repo/project
 does not tick it — the person ticks it and Create is blocked until they do (P0.1/P1b explicit

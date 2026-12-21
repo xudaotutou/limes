@@ -387,16 +387,19 @@ unchanged.
   deleting a project removes only the project row and leaves existing sessions, seeds,
   `project.md` and remote branches untouched. No source/repo mixes with a project.
 - **Export and push.** `GET/HEAD /api/sessions/{id}/export/patch` returns `workspace.diff` as
-  `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; 404 if no diff;
-  unaudited): the patch is the workspace diff, not `git format-patch`; a zip bundle is future.
-  `POST /api/sessions/{id}/push {branch?}` is a **person action** on a finished repo session:
-  stage all changes in `ephemeral/<session>/work`, commit if staged (author
-  `Limes <agent@localhost>`, message `limes: session <id>`), and push
-  `HEAD:refs/heads/<branch>` to the source remote **without force** (default branch
-  `limes/<session>`; timeout 120 s; same token/env/redaction). 409 for no Git source, running,
-  missing work copy, no changes beyond the base commit, or remote failure; 400 for bad
-  body/branch; `git_push` is the audit action. The seed, diff and source row are unchanged. No
-  PR creation/`gh`, force push, SSH, GitHub App auth or model-initiated push.
+  `limes-<id>.patch` (`text/plain; charset=utf-8`, attachment, `nosniff`; **404 only before the
+  host has written `workspace.diff`**, e.g. still running/no record; a finished session with
+  no changes has an empty `workspace.diff`, so `/diff` and `/export/patch` both return **200
+  with an empty body**/empty attachment; unaudited): the patch is the workspace diff, not
+  `git format-patch`; a zip bundle is future. `POST /api/sessions/{id}/push {branch?}` is a
+  **person action** on a finished repo session: stage all changes in
+  `ephemeral/<session>/work`, commit if staged (author `Limes <agent@localhost>`, message
+  `limes: session <id>`), and push `HEAD:refs/heads/<branch>` to the source remote **without
+  force** (default branch `limes/<session>`; timeout 120 s; same token/env/redaction). 409 for
+  no Git source, running, missing work copy, no changes beyond the base commit (no remote
+  branch is created), or remote failure; 400 for bad body/branch; `git_push` is the audit
+  action. The seed, diff and source row are unchanged. No PR creation/`gh`, force push, SSH,
+  GitHub App auth or model-initiated push.
 - **Schema v3 and audit.** `sources` gains nullable `url`/`ref`/`commit`; `file_sessions` is
   rebuilt for `mode='repo'`; `projects` is created; v2→v3 migration preserves rows, a fresh DB
   ends at v3, an older console refuses v3, and the importer is unchanged. `console_audit` now

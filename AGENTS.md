@@ -55,9 +55,11 @@ point at a file you can open. Limes v0.17.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   `LIMES_GIT_USERNAME` default `x-access-token`) and never in argv/logs/DB/sources/launch
   records/gateway/agent env. URLs are `https`/`http`/`file` only (no SSH, no credentials in
   the URL); `.git` is copied to the work copy and excluded from `workspace.diff`; export is
-  `GET /api/sessions/{id}/export/patch` (`limes-<id>.patch`); push is a **person** action
+  `GET /api/sessions/{id}/export/patch` (`limes-<id>.patch`; 404 only before the host has
+  written `workspace.diff`, while a finished no-change session has an empty `workspace.diff`
+  and returns 200 with an empty attachment, as does `/diff`); push is a **person** action
   (`POST /api/sessions/{id}/push`, default branch `limes/<session>`, no force, author
-  `Limes <agent@localhost>`). Host-owned file facts: metadata rows in `<home>/console.db` (`file_sessions`,
+  `Limes <agent@localhost>`; 409 `no changes to push` creates no remote branch). Host-owned file facts: metadata rows in `<home>/console.db` (`file_sessions`,
   `sources`, `human_files`, `artifacts`, `projects`) and snapshot blobs under
   `<home>/files/<session>/artifacts/`, never in the agent-writable session record. The
   declared manifest is model-written input (`record_artifact` realized as a manifest, not an
@@ -473,10 +475,13 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   for token resolution/redaction/env filtering, URL/ref/branch validation, clone
   (branch/tag shallow vs commit full), seed cap/rollback, push (defaults/no changes/no
   force/failure) and project materialization/`project.md`; server tests for Git/project create
-  extensions, `/api/projects` CRUD, `/export/patch`, `/push` statuses and all eleven audit
-  actions; UI tests for Repository/Project modes and consent/mixing, the Projects view, the
-  Git source row, Download patch, Push branch and the project tag button; the container smoke adds
-  the bare-repo fixture, repo session, patch export, push to the bare remote, project session
+  extensions, `/api/projects` CRUD, `/export/patch` (404 pre-write vs 200 empty for a
+  finished no-change session; `/diff` empty there too), `/push` statuses (no-change 409
+  creates no remote branch) and all eleven audit actions; UI tests for Repository/Project
+  modes and consent/mixing, the Projects view, the Git source row, Download patch, Push
+  branch and the project tag button; the container smoke adds the bare-repo fixture, repo
+  session, patch export, no-changes empty diff/patch and 409/no-branch push, push to the
+  bare remote, project session
   with `project.md`, DB v3 and `git_push`/`project_*` audit. The 43-case golden harness stays
   43 cases (human files, Projects, Git and push/patch are not golden cases; `project_id` is
   omitted when absent so existing transcripts stay identical; the tool-first

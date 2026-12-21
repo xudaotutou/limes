@@ -297,8 +297,11 @@ a project does not touch existing sessions, seeds or `project.md`.
 
 **Patch export** is `GET`/`HEAD /api/sessions/{id}/export/patch`: it returns the host-written
 `workspace.diff` as `text/plain; charset=utf-8`, `Content-Disposition: attachment;
-filename="limes-<id>.patch"`, `nosniff`; 404 when no diff exists; unaudited. Artifact bundles
-stay individual artifact downloads (a zip bundle is future).
+filename="limes-<id>.patch"`, `nosniff`; 404 only before the host has written the diff (e.g. a
+running session or no record). A finished session with no changes has an empty
+`workspace.diff`, so `/diff` and `/export/patch` both return 200 with an empty body (an empty
+attachment); unaudited. Artifact bundles stay individual artifact downloads (a zip bundle is
+future).
 
 **Push** is the person action `POST /api/sessions/{id}/push` with an optional
 `{"branch":"…"}` (default `limes/<session>`; validated branch names only): the launcher, in
@@ -306,7 +309,8 @@ the finished session's work copy, stages uncommitted changes (`add -A`), commits
 needed as `Limes <agent@localhost>` with message `limes: session <id>`, and pushes
 `HEAD:refs/heads/<branch>` to the repository source's remote URL without force. A missing
 git source, a still-running session, a missing work copy, a no-op push (HEAD equals the seed's
-base commit) and remote/auth failures are 409; invalid branch/body is 400; success is 200
+base commit; **no remote branch is created**) and remote/auth failures are 409; invalid
+branch/body is 400; success is 200
 `{session, branch, commit, pushed:true}` and is audited `git_push` (failed attempts after
 auth/scope are audited `ok:false`). Push never changes the seed or `workspace.diff`. On K8s
 it runs from the console Pod against the remote URL, so an `https://` push needs console

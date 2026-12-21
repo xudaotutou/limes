@@ -299,9 +299,11 @@ sections below say what each suite covers, not how many lines it prints.
   repo seed + Git row + `project_id` in the launch record, rollback on clone/start failure,
   `request_id` replay, no staging consumed), `/api/projects` CRUD (exact routes, `Allow`,
   validation, 404, no audit on reads, audit on create/update/delete), `GET/HEAD
-  /api/sessions/{id}/export/patch` (headers/filename/404/HEAD/unaudited), `POST
-  /api/sessions/{id}/push` (body/branch validation, non-repo/running/missing-work-copy/
-  no-changes/remote 409, success shape, `git_push` audit true/false), a Git source in
+  /api/sessions/{id}/export/patch` (headers/filename, **200 with an empty body for a finished
+  no-change session**, `GET /diff` empty there too, 404 only before the host has written the
+  diff, 413, `HEAD`, unaudited), `POST /api/sessions/{id}/push` (body/branch validation,
+  non-repo/running/missing-work-copy/no-changes/remote 409, a no-change push creates no
+  remote branch, success shape, `git_push` audit true/false), a Git source in
   `GET /sources` and 400 on `…/content`, and the P1a routes: `GET`/`POST
   /api/sessions/{id}/human-files` (auth-before-404/405,
   `Allow: GET,POST`, exact path, files-off 400, scope 404, not-running/conflict 409, too-large
@@ -345,7 +347,8 @@ sections below say what each suite covers, not how many lines it prints.
   no diff has been written for this session"), and **Push branch** (`#push-branch-input`,
   `#push-branch`; blank sends `{}` → default `limes/<session>`, success notice `pushed <branch>
   at <commit>` clears input, error keeps input and shows `could not push the branch (HTTP N):
-  …`, disabled while running/sources loading/non-repo). The
+  …`, disabled while running/sources loading/non-repo; the 404 pre-write notice shows, while
+  an empty finished diff downloads an empty patch). The
   CI-only container smoke's **files phase** now uploads a file and a nested name, `GET /api/host` reports `files: true`, creates a shell session with
   `sources` from a mock model that waits (bounded) for `/human/files/human-note.txt`, includes
   it in `outputs/report.md` and writes `outputs/artifacts.json` declaring `outputs/report.md`
@@ -364,7 +367,11 @@ sections below say what each suite covers, not how many lines it prints.
   asserts the Git source entry (URL/ref/40-hex commit), the seed (repo + `.git`, `/work`
   read-only to the agent) and DB `mode=repo`/source row, exports the patch attachment with the
   change, pushes `branch:"smoke-branch"` to the bare remote (file://, no token) and verifies
-  the remote branch/commit/file with host `git`, creates a project (`POST /api/projects`) and
+  the remote branch/commit/file with host `git`; a second, **no-changes repo session** asserts
+  both `/diff` and `/export/patch` return **200 with an empty body** (an empty attachment;
+  the 404 is only before the diff exists, e.g. while running) and that a push answers 409
+  `no changes to push` and creates no remote branch; it then creates a project (`POST
+  /api/projects`) and
   a project session (instructions read by the mock from `/human/project.md` into the report),
   checks project CRUD/validation, DB v3 (`user_version==3`, `sources` columns, `projects`,
   `mode=repo`), the `git_push`/`project_create`/`project_*` audit rows, and that `down` keeps

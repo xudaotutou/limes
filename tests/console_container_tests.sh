@@ -35,8 +35,10 @@
 #               assertions cover the seed (incl. `.git`), `/work` read-only and agent env (no
 #               git token), `GET /sources` git entry (kind/url/commit/title, no download) and
 #               `GET /sources/<id>/content` 400, `user_version=3`/`projects` table/`repo` mode,
-#               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`, 404
-#               when no diff), `POST .../push {branch:"smoke-branch"}` (200 branch/commit,
+#               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`; a
+#               finished no-changes session has an empty host-written diff, so both answer
+#               200 with an empty body — 404 is only before the diff exists, e.g. while
+#               running), `POST .../push {branch:"smoke-branch"}` (200 branch/commit,
 #               idempotent re-push, 400 bad branch, 409 no-changes and non-repo), verified on
 #               the host with `git -C <bare>`; Projects CRUD/validation/404 and a project
 #               session that reads `/human/project.md` into `outputs/project-report.md`, pushes
@@ -1324,12 +1326,21 @@ def repo_finished():
     expect("repo-finished: pushing smoke-branch did not move the remote main branch",
            out.strip() if code == 0 else "", seed_commit)
 
-    # No-changes repo session: 404 patch, 409 push, no branch created.
-    noop_patch = read_json(E("REPO_NOOP_PATCH_JSON"))
-    expect_true("repo-finished: export/patch with no diff answers 404 naming the missing diff",
-                isinstance(noop_patch, dict)
-                and "no diff has been written" in (noop_patch.get("error") or ""),
-                repr(noop_patch)[:200])
+    # No-changes repo session: the host still writes an empty workspace.diff, so export/patch
+    # and /diff are 200 with an empty body (404 is only before the diff is written, e.g. while
+    # running — covered by the server unit tests). Push is 409 and creates no branch.
+    noop_patch = read_bytes(E("REPO_NOOP_PATCH_BIN"))
+    noop_patch_hdr = read_headers(E("REPO_NOOP_PATCH_HDR"))
+    expect("repo-finished: export/patch on the no-changes session has an empty body",
+           noop_patch, b"")
+    headers_are("repo-finished: no-changes export/patch is a text attachment named limes-<id>.patch with nosniff and length 0",
+                noop_patch_hdr, content_type="text/plain; charset=utf-8",
+                disposition="attachment", length=0)
+    expect_true("repo-finished: no-changes export/patch's attachment names limes-<id>.patch",
+                "limes-%s.patch" % noop_sid in str(noop_patch_hdr.get("content-disposition", "")),
+                repr(noop_patch_hdr.get("content-disposition")))
+    expect("repo-finished: GET /diff on the no-changes session has an empty body",
+           read_bytes(E("REPO_NOOP_DIFF_BIN")), b"")
     noop_push = read_json(E("REPO_NOOP_PUSH_JSON"))
     expect_true("repo-finished: pushing a repo session with no changes answers 409 'no changes to push'",
                 isinstance(noop_push, dict)
@@ -2933,7 +2944,7 @@ repo_phase() {
   check "the bare remote now has refs/heads/smoke-branch at the pushed commit" "$REPO_PUSH_COMMIT" \
     "$(git -C "$REPO_BARE_DIR" rev-parse --verify refs/heads/smoke-branch 2>/dev/null || true)"
 
-  # --- a repo session with no changes: export patch 404 and push 409 (no remote branch) ---
+  # --- a repo session with no changes: export patch + /diff are 200 empty; push 409, no branch ---
   api POST /api/sessions "$(printf '{"task":"do nothing","session":"%s","allow_shell":true,"sources":[{"kind":"git","url":"%s"}]}' "$SID_REPO_NOOP" "$REPO_URL")"
   check "POST /api/sessions (repo source, no changes) answers 201" "201" "$API_CODE"
   if [ "$API_CODE" = "201" ]; then
@@ -2959,8 +2970,15 @@ repo_phase() {
       print_repo_diagnostics
       bad "the no-changes repo session finished within 60s"
     fi
-    api_raw GET "/api/sessions/$SID_REPO_NOOP/export/patch" "$TMP/repo-noop-patch.json" -D "$TMP/repo-noop-patch.hdr"
-    check "GET .../export/patch with no diff answers 404" "404" "$API_CODE"
+    # A finished session with no changes still gets an empty host-written workspace.diff,
+    # so export/patch and /diff answer 200 with an empty body; 404 is only for a session
+    # whose diff has not been written yet (e.g. while it is running; covered by server tests).
+    api_raw GET "/api/sessions/$SID_REPO_NOOP/export/patch" "$TMP/repo-noop-patch.bin" -D "$TMP/repo-noop-patch.hdr"
+    check "GET .../export/patch on a no-changes session answers 200" "200" "$API_CODE"
+    check "the no-changes export/patch body is empty" "0" "$(wc -c < "$TMP/repo-noop-patch.bin" 2>/dev/null | tr -d ' ')"
+    api_raw GET "/api/sessions/$SID_REPO_NOOP/diff" "$TMP/repo-noop-diff.bin" -D "$TMP/repo-noop-diff.hdr"
+    check "GET /diff on a no-changes session answers 200" "200" "$API_CODE"
+    check "the no-changes /diff body is empty" "0" "$(wc -c < "$TMP/repo-noop-diff.bin" 2>/dev/null | tr -d ' ')"
     api POST "/api/sessions/$SID_REPO_NOOP/push" '{}'
     cp "$TMP/api.json" "$TMP/repo-noop-push.json" 2>/dev/null || true
     check "push on a repo session with no changes answers 409" "409" "$API_CODE"
@@ -3158,7 +3176,9 @@ PY
     REPO_PATCH_HEAD_BIN="$TMP/repo-patch-head.bin" REPO_PATCH_HEAD_HDR="$TMP/repo-patch-head.hdr" \
     REPO_PUSH_JSON="$TMP/repo-push.json" REPO_PUSH2_JSON="$TMP/repo-push2.json" \
     REPO_BAD_BRANCH_JSON="$TMP/repo-bad-branch.json" \
-    REPO_NOOP_PATCH_JSON="$TMP/repo-noop-patch.json" REPO_NOOP_PUSH_JSON="$TMP/repo-noop-push.json" \
+    REPO_NOOP_PATCH_BIN="$TMP/repo-noop-patch.bin" REPO_NOOP_PATCH_HDR="$TMP/repo-noop-patch.hdr" \
+    REPO_NOOP_DIFF_BIN="$TMP/repo-noop-diff.bin" REPO_NOOP_DIFF_HDR="$TMP/repo-noop-diff.hdr" \
+    REPO_NOOP_PUSH_JSON="$TMP/repo-noop-push.json" \
     PROJECT_CREATED_JSON="$TMP/project-created.json" \
     PROJECT_UPDATED_JSON="$TMP/project-updated.json" \
     PROJECT_GET_JSON="$TMP/project-get.json" \

@@ -703,15 +703,19 @@ person's push action.
 - **Download patch.** `GET /api/sessions/{id}/export/patch` (and `HEAD`) returns the host-written
   `workspace.diff` as an attachment: `text/plain; charset=utf-8`,
   `Content-Disposition: attachment; filename="limes-<id>.patch"`,
-  `X-Content-Type-Options: nosniff`; 404 (`no diff has been written for session "<id>" yet`) when
-  there is no diff, 413 when the stored diff exceeds the 16 MiB diff read bound; `HEAD` is
-  metadata only; both are unaudited. The **Download patch** control in the Files view fetches
-  it with the bearer token and downloads the blob as `limes-<id>.patch`; a 404 is reported as
-  "no patch to export yet: no diff has been written for this session". **Download patch** is
-  available whenever the Files view is open (any session with a diff, including running or
-  non-repo sessions); only push is gated. It is the same diff the Diff tab shows (not a `git
-  format-patch`); the artifact bundle remains individual artifact downloads — a zip bundle is
-  future.
+  `X-Content-Type-Options: nosniff`. **404 only before the host has written `workspace.diff`**
+  (`no diff has been written for session "<id>" yet` — e.g. while the session is running or
+  with no record); a **finished session with no changes has an empty `workspace.diff`**, so
+  both `GET …/diff` and `GET/HEAD …/export/patch` return **200 with an empty body** (the patch
+  is an empty attachment), not 404. 413 when the stored diff exceeds the 16 MiB diff read
+  bound; `HEAD` is metadata only; both are unaudited. The **Download patch** control in the
+  Files view fetches it with the bearer token and downloads the blob as `limes-<id>.patch`;
+  the 404 pre-write case is reported as "no patch to export yet: no diff has been written for
+  this session", while a finished no-change session downloads an empty patch. **Download
+  patch** is available whenever the Files view is open (the server allows it for any session,
+  running or non-repo included; it returns 404 only until the diff exists); only push is
+  gated. It is the same diff the Diff tab shows (not a `git format-patch`); the artifact
+  bundle remains individual artifact downloads — a zip bundle is future.
 - **Push branch.** `POST /api/sessions/{id}/push` with `{"branch":"…"}` (optional) is a **person
   action** on a finished repo session. The launcher stages all changes in the
   `ephemeral/<session>/work` copy (`git add -A`); if anything is staged it commits with author
@@ -726,8 +730,9 @@ person's push action.
 - **Push errors.** 409 for: no Git source (`session "<id>" has no git repository source`), still
   running (`session "<id>" is still running: stop it before pushing`), missing work copy (`the
   working copy for session "<id>" is gone; nothing to push`), no changes (`no changes to push:
-  session "<id>" has no commits or working-tree changes beyond <base>`), and remote/auth/push
-  failure (`push failed for branch "<branch>": <redacted detail>`). Invalid body/branch is 400;
+  session "<id>" has no commits or working-tree changes beyond <base>`; **no remote branch is
+  created**), and remote/auth/push failure (`push failed for branch "<branch>": <redacted
+  detail>`). Invalid body/branch is 400;
   missing `git`, a configured token-file error or an internal failure is 500. A failed attempt
   after auth/scope is audited as `git_push` false. The UI's **Push branch** control (optional
   branch input, placeholder `limes/<session>`; blank sends `{}` so the server defaults) is
@@ -918,11 +923,13 @@ branch** for a finished repository session):
   longer running and that the agent may also declare artifacts in the optional model manifest
   `outputs/artifacts.json`; the empty state names `outputs/`.
 - **Diff** — `GET /api/sessions/{id}/diff`: `workspace.diff` as text; `404` before the host has
-  written one ("No diff has been written yet.").
+  written one ("No diff has been written yet."). A finished session with no changes has an
+  empty `workspace.diff`, so `/diff` returns `200` with an empty body.
 
 **Download patch** (`#export-patch`) fetches `GET /api/sessions/{id}/export/patch` with the
-bearer header and downloads the diff as `limes-<id>.patch`; a missing diff (`404`) is reported
-as "no patch to export yet: no diff has been written for this session".
+bearer header and downloads the diff as `limes-<id>.patch`. A pre-write `404` is reported as
+"no patch to export yet: no diff has been written for this session"; a finished no-change
+session's empty `workspace.diff` is a `200` empty patch that downloads as an empty file.
 **Push branch** (`#push-branch-input` placeholder `limes/<session>`, `#push-branch`) posts
 `POST /api/sessions/{id}/push` with `{}` when the branch is blank (server default
 `limes/<session>`) or `{branch}` when typed; it is disabled while the session is running, while
@@ -1025,15 +1032,15 @@ reads, `POST /api/uploads` allows `POST` only, and `PUT` is allowed only for upl
 | `GET /api/projects/{id}` | `{project}`; 404 for an unknown id |
 | `PUT /api/projects/{id}` | Full replace (same body) → 200 `{project}`; audits `project_update` |
 | `DELETE /api/projects/{id}` | Delete only the project row → 204; audits `project_delete` |
-| `GET /api/sessions/{id}/export/patch` | HEAD too: `workspace.diff` as `text/plain; charset=utf-8` attachment `limes-<id>.patch`, `nosniff`; 404 when no diff, 413 over the 16 MiB diff read bound; unaudited |
-| `POST /api/sessions/{id}/push` | Person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 409 no repo/running/missing work copy/no changes/remote failure, 400 bad body/branch, 500 missing git/token-file/internal failure; audits `git_push` |
+| `GET /api/sessions/{id}/export/patch` | HEAD too: `workspace.diff` as `text/plain; charset=utf-8` attachment `limes-<id>.patch`, `nosniff`; 404 only before the host has written the diff, **200 with an empty body** (empty attachment) for a finished no-change session, 413 over the 16 MiB diff read bound; unaudited |
+| `POST /api/sessions/{id}/push` | Person action `{branch?}` → 200 `{session, branch, commit, pushed:true}`; 409 no repo/running/missing work copy/no changes (creates no remote branch)/remote failure, 400 bad body/branch, 500 missing git/token-file/internal failure; audits `git_push` |
 | `GET /api/sessions/{id}/human-files` | `{session, files}` from `console.db` (`human_files`; each item `{id, name, path, bytes, sha256, created_at}`, `path` = `/human/files/<name>`); unaudited |
 | `POST /api/sessions/{id}/human-files` | Attach `{upload_id}` to a running session: `201 {file}`; 409 not running/conflict, 413 too large, 400 bad upload/path, 400 files off, 501 human channel unavailable on K8s; audited as `human_file` |
 | `GET /api/sessions/{id}/sources` | `{session, sources}` from `console.db` (`sources` table; no bytes); a Git entry adds `url`, `ref?`, `commit` and has `path:""`, `bytes:0`, `sha256:""` |
 | `GET /api/sessions/{id}/sources/{sid}/content` | Download an uploaded source (attachment; not audited); a Git source is 400 (`… is a git repository, not a downloadable file`) |
 | `GET /api/sessions/{id}/workspace` | `{session, root, running, diff, entries, skipped, truncated}` (`root` is `work`/`seed`) |
 | `GET /api/sessions/{id}/workspace/file?path=…[&download=1]` | Preview or download one workspace file |
-| `GET /api/sessions/{id}/diff` | `workspace.diff` as `text/plain; charset=utf-8`; 404 JSON if absent |
+| `GET /api/sessions/{id}/diff` | `workspace.diff` as `text/plain; charset=utf-8`; 404 JSON only before the host has written it; 200 with an empty body for a finished no-change session |
 | `GET /api/sessions/{id}/artifacts` | `{session, artifacts}`; snapshots `outputs/` lazily when the session is not running |
 | `POST /api/sessions/{id}/artifacts` | Pin `{path, title?}`: 201 `{artifact, created:true}`, 200 `{artifact, created:false}` |
 | `GET /api/sessions/{id}/artifacts/{aid}` | Download an artifact (attachment; GET audited as `artifact_download`, HEAD not audited) |
@@ -1347,8 +1354,10 @@ only copy.
   failure: push works only for a finished repo session whose `ephemeral/<session>/work` still
   exists and has commits or staged working-tree changes beyond the source commit; use
   **Push branch** (or `POST /api/sessions/{id}/push`) with a valid branch (default
-  `limes/<session>`; an invalid branch is 400). Missing `git`, a configured token-file error or
-  an internal failure is 500. No force push is possible; the remote is the source row's URL
+  `limes/<session>`; an invalid branch is 400). A no-change push creates no remote branch (the
+  finished session's empty diff is not a pushable change). Missing `git`, a configured
+  token-file error or an internal failure is 500. No force push is possible; the remote is
+  the source row's URL
   with the console token resolution; local tests use `file://` and no token. A failed attempt
   after auth/scope is audited as `git_push` false; the token/URL credentials never appear in
   the error.

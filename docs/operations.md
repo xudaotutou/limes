@@ -498,14 +498,19 @@ are imported once on first open and renamed `.imported`; new sessions do not wri
   remotes are not supported (no keys in the image); `file://` is for local/offline/tests.
 - **Export a patch and push a branch (P1b).** `GET/HEAD /api/sessions/{id}/export/patch`
   returns `workspace.diff` as a `text/plain; charset=utf-8` attachment
-  `limes-<id>.patch` with `nosniff`; 404 when no diff exists, 413 when the stored diff exceeds
-  the 16 MiB diff read bound; unaudited (the UI's **Download patch**). `POST /api/sessions/{id}/push` `{branch?}` is a **person action** on a finished repo
+  `limes-<id>.patch` with `nosniff`; **404 only when the host has not written `workspace.diff`
+  yet** (`no diff has been written for session "<id>" yet`, e.g. still running or no record);
+  a finished session with no changes has an empty `workspace.diff`, so both `/diff` and
+  `/export/patch` return **200 with an empty body** (empty attachment); 413 when the stored
+  diff exceeds the 16 MiB diff read bound; unaudited (the UI's **Download patch**).
+  `POST /api/sessions/{id}/push` `{branch?}` is a **person action** on a finished repo
   session: it stages all changes in `ephemeral/<session>/work`, commits if anything is staged
   (author `Limes <agent@localhost>`, message `limes: session <id>`), and pushes
   `HEAD:refs/heads/<branch>` to the source row's remote **without force** (default branch
   `limes/<session>`; timeout 120 s; same token/env/redaction as clone). It does not change the
   seed, `workspace.diff` or the source row. 409 for no Git source, still running, missing work
-  copy, no changes beyond the base commit, or remote/auth/push failure (redacted detail); 400
+  copy, no changes beyond the base commit (it **creates no remote branch**), or remote/auth/
+  push failure (redacted detail); 400
   for a bad body/branch; missing `git`, a configured token-file error or an internal failure is
   500. Success is `200 {session, branch, commit, pushed:true}`; `git_push` is audited (never
   the token). No PR creation/`gh`, no force push and no push by the model.
