@@ -166,6 +166,10 @@ session-records claim. Session Pods never see `console.db`.
 
 ### 4. Schema v1
 
+> **Update:** schema v2 (2026-12-21) adds `human_files` and widens `artifacts.from` to include
+> `declared`; see the schema v2 update block at the end. The v1 shape below is the baseline the
+> v1→v2 migration preserves.
+
 `schema v1` is owned by `console/db` and versioned by `PRAGMA user_version = 1`; later
 migrations are by version, never by reinterpreting an existing table. It contains:
 
@@ -369,3 +373,74 @@ No open question blocks Phase 1. Deliberately deferred, not silently decided:
 - **Operational tooling:** a first-party `limes-console db` inspect/backup command, automated
   pruning of old `console.db`/audit rows, and automated backups are future work; Phase 1 uses
   SQLite's own `.backup`/`VACUUM INTO` and the documented copy procedure.
+
+## Update (2026-12-21): schema v2 — `human_files` and model-declared artifacts
+
+P1a of [ADR 0031](0031-session-file-io-sources-workspace-artifacts.md) adds two structured
+facts to the same control-plane store and bumps `console.db` to **schema v2**
+(`PRAGMA user_version = 2`). It is an additive migration, not a new database: existing rows are
+preserved and the legacy importer is unchanged.
+
+**What v2 adds.**
+
+- `human_files(id TEXT PRIMARY KEY, session TEXT NOT NULL, name TEXT NOT NULL, bytes INTEGER
+  NOT NULL, sha256 TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(session, name))` with
+  `human_files_session` on `(session)`. It records files a person attaches to a **running**
+  session through the human channel; the bytes are at
+  `<home>/human/<session>/files/<relpath>` and the agent reads them read-only at
+  `/human/files/<relpath>`. `id` is `hf_<24 lowercase hex>`; `name` is the normalized relative
+  path; `created_at` is Unix seconds. No overwrite (the `UNIQUE(session, name)` constraint) and
+  no delete in P1a.
+- `artifacts.from` now allows `outputs`, `pinned` and `declared` (`CHECK ("from" IN
+  ('outputs','pinned','declared'))`). `declared` rows come from the model-written
+  `outputs/artifacts.json` manifest (ADR 0031 P1a); the manifest is model-authored, but the
+  snapshot row and bytes are still host-owned facts the console records. Declared paths under
+  `outputs/` replace the convention `from: "outputs"` entry for the same path; declared paths
+  elsewhere are additional `from: "declared"` artifacts.
+
+**Migration v1 → v2 (on open, forward-only).** `console/db` runs the migration inside one
+`BEGIN IMMEDIATE` transaction: rebuild the `artifacts` table (drop `artifacts_session`, rename
+the old table, create the new one with the wider CHECK, copy rows, drop the old table,
+recreate the index), create `human_files` and its index, and set `user_version = 2`. A crash
+or error rolls the whole step back and leaves `user_version` at 1. A fresh DB runs v1 then v2 and ends at
+v2. Existing v1 rows (launches, audit, file sessions, sources, outputs/pinned artifacts) are
+copied unchanged. A DB written by an older console is never downgraded: a v1 binary refuses
+`user_version = 2` (the existing "newer schema version is refused and left untouched" rule).
+Opening a v1 DB with the v2 binary migrates it; there is no automatic down-migration, so keep a
+pre-migration backup if you may need to run the old binary afterwards (restore the backup with
+the console stopped). The legacy importer still imports only `outputs`/`pinned` artifact rows
+from `files/<session>/artifacts.json`; a legacy entry claiming `from: "declared"` is skipped
+as malformed legacy input, and the importer never invents `declared` rows.
+
+**Data class and ownership of `human_files`.** A `human_files` row is console-owned metadata in
+`console.db` (on the console's own `limes-console-state` PVC on K8s), while the file bytes are on
+the **human channel** at `<home>/human/<session>/files/<relpath>` — the same channel as
+`inbox.jsonl`. That is a different trust domain from the host file facts: `sources` and
+`artifacts` metadata point at bytes under `<home>/workspaces/` and `<home>/files/` (console
+state PVC, not shared with the Pod), whereas human-file bytes must be visible to the agent at
+`/human`, so they live on the human claim (`limes-human-channels` on K8s; the launcher mounts
+`<home>/human/<session>` read-only at `/human` for socket/local/K8s). The console writes both
+the row and the bytes; the agent reads the bytes read-only and cannot write, overwrite or delete
+them; the model cannot add or remove sources. The P1a audit action `human_file` (the seventh
+console action, alongside launch/stop/message/attach/artifact_pin/artifact_download) records
+attach success/failure in `console_audit`.
+
+**Retention, backup, compatibility.** `human_files` rows and human-file bytes persist with the
+human channel across `down`/`DELETE`; retention still prunes only `ephemeral/`, and there is no
+human-file delete in P1a. A backup set must include `console.db` (which now carries
+`human_files`) and the human channel directory (`<home>/human/`, or on K8s the
+`limes-human-channels` claim) beside the existing `files/`, `workspaces/` and `sessions/`
+entries; restoring `console.db` without the human channel leaves rows pointing at missing bytes
+(and vice versa). The DB remains `0600`, host-owned and outside the agent's write reach; the
+human channel is mounted read-only into the agent and must be treated as trusted person input
+(untrusted content to the model), like uploads.
+
+**Evidence (P1a).** `console/db` tests cover the v1→v2 migration (rows preserved),
+fresh-v2 creation and the `human_files` APIs; launcher/server tests cover the human-files
+attach/list path, running-session/limit/conflict errors, the declared-manifest snapshot
+semantics and `human_file` audit rows; the 43-case golden harness stays 43 cases (the new
+routes/manifest are not golden cases); the container smoke's files phase attaches a human file,
+waits for the mock agent to read it and declare an artifact, and asserts `human_files` rows,
+the host file, `from: "declared"`, `human_file` audit and persistence after `down`. Phase 2
+(`session.db`/`usage.db`) and Phase 3 (Postgres) remain pending; Git/Projects/export are P1b,
+not part of this schema change.

@@ -390,10 +390,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   as the host uid:gid, adding the socket group on Docker/Kiri; Podman `keep-id` and non-1000
   host users are unit-tested, not live-verified. The legacy host-CLI launcher
   (`local`/`kiri`/`docker`/`podman`) stays for compatibility and tests only.
-- **Session file I/O is P0/P0.1 — uploads, sources, `outputs/`, pins, host-owned facts — with these limits.**
+- **Session file I/O is P0/P0.1/P1a — uploads, sources, human files, `outputs/`, declared
+  artifacts, pins, host-owned facts — with these limits.**
   Since 2026-12-21 ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)) a
-  console session can be created with uploaded sources, work in the ephemeral copy, and keep
-  deliverables as artifacts. What is deliberately absent or unproven:
+  console session can be created with uploaded sources, receive human files while running,
+  work in the ephemeral copy, and keep deliverables as artifacts (including model-declared
+  ones from `outputs/artifacts.json`). What is deliberately absent or unproven:
   - **File sessions require `allow_shell: true` — an explicit person consent.** The five
     imports have no file API; the agent reads and writes only through `work.execute`
     (`bash -lc`). Attaching files never ticks the UI's **Run commands** toggle: the person
@@ -403,25 +405,62 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     gap where a shell session's grant said `fsWrite: false` is closed
     ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update). A future tool-first file
     path would be an operator-installed **workspace-files MCP capability** with enforced
-    `fsRead`/`fsWrite` (or a P1 `record_artifact`), not a sixth import and not a
-    harness-specific loophole; the shell requirement stands until that exists.
+    `fsRead`/`fsWrite`, not a sixth import and not a harness-specific loophole; the shell
+    requirement stands until that exists. P1a's `outputs/artifacts.json` manifest is a
+    model-written file, not a capability, and a tool-first session cannot read sources or
+    `/human/files/…` through the five imports.
   - **Sources are fixed at creation.** There is no mid-session add/remove. The seed is
     materialized before launch; a materialization failure starts nothing, and a launch failure
     rolls the seed back and keeps staging for retry until TTL.
+  - **Human files are not sources, and P1a is deliberately narrow.** A person can attach
+    files to a **running** session on the human channel (`POST /api/uploads` → `PUT
+    …/content` → `POST /api/sessions/{id}/human-files`; UI **Attach file** in the message
+    composer); the agent reads them read-only at `/human/files/<relpath>`. They add no seed
+    copy, no `sources` row and no restart, and attaching sends **no** automatic message — the
+    person tells the model the path. A non-running session is refused (409); an existing name
+    is refused (409; no overwrite); a full channel/total is 409 and an over-limit file/total is
+    413; human files share the source limits (per file `LIMES_MAX_UPLOAD_BYTES`, count
+    `LIMES_MAX_SOURCES`, total `LIMES_MAX_SESSION_SOURCE_BYTES`). There is **no delete, rename
+    or overwrite** in P1a; human files persist with the human channel across `down`/`DELETE`,
+    retention still prunes only `ephemeral/`, and K8s needs the human claim
+    (`LIMES_LAUNCHER_HUMAN_PVC`; 501 when the launch's `human_claim` is missing/mismatched).
+    Only a shell session can read `/human/files/…`; `GET /api/sessions/{id}/human-files` is
+    unaudited and the attach is audited as `human_file` (the seventh action). A `human_files`
+    row and its bytes are a pair on different volumes (DB on the console PVC; bytes on the
+    human claim on K8s) — restoring one without the other leaves a dangling record.
+  - **Model-declared artifacts are an optional manifest, not an MCP tool.**
+    `record_artifact` is realized as a model-written `outputs/artifacts.json` in the workspace
+    copy (the toolhost has no workspace mount, so a tool call could not read declared files);
+    a call form remains future if a workspace capability lands. Declared paths elsewhere in
+    the workspace become `from: "declared"` snapshots; declared paths under `outputs/` replace
+    the convention `from: "outputs"` row. The manifest is **model-authored input**: it is
+    optional, capped at 256 KiB (larger → declarations ignored, no error), declared entries are
+    capped at `LIMES_MAX_ARTIFACTS`, malformed/invalid/duplicate/missing/non-regular/symlink/
+    outside paths and `outputs/artifacts.json` itself are skipped tolerantly (never a snapshot
+    failure), and titles longer than 200 UTF-8 bytes are skipped. A declared file over
+    `LIMES_MAX_ARTIFACT_BYTES` fails the snapshot with `too_large: artifact "<path>" is N
+    bytes; the artifact limit is M bytes`; the existing count conflict applies. Declared
+    snapshots are still host-owned rows/bytes; the console never treats the manifest as
+    instructions or as proof the person kept a file. `outputs/` and pin work without it.
   - **No host mounts, live sync or native folder picker.** Uploaded files enter only through
     the console's two-step upload API; a local folder is never bound into a session, and there
     is no folder snapshot or "Save to folder". That is the P2 host bridge (Linux MoonBit entry,
     Windows Node launcher); P0's `GET /api/host` reports `host_bridge: null`, and remote/K8s
     consoles will not get native folder access.
-  - **K8s needs the shared session-storage claim.** File sources require
+  - **K8s needs the shared session-storage and human claims.** File sources require
     `LIMES_LAUNCHER_STATE_PVC`, the console's `/state/workspaces` + `/state/ephemeral` mounts
     and the session Pod's `/work` from `subPath: workspaces/<session>`; without it the default
     `emptyDir` manifest reports `files: false` and uploads or a create with `sources` are refused
     with 400 (the read-only `none` launcher keeps its 501 for create). `console.db` and the
     snapshot blobs under `files/<session>/` stay on the console's own `/state` PVC and are not
-    on the shared claim, so a session Pod does not see them. Multi-node
-    clusters need an RWX storage class for the seed/work-copy claim; the shipped overlays are
-    single-node hostPath, and the control-plane DB is single-node Phase 1 (see below).
+    on the shared claim, so a session Pod does not see them. Human files require the human claim
+    (`LIMES_LAUNCHER_HUMAN_PVC`; console `/state/human`, Pod `/human` `subPath: <session>`
+    read-only); without it, messages and human-file attach are unavailable (501 when the launch
+    record's `human_claim` is missing/mismatched), while `human_files` rows live in `console.db`
+    on the console PVC. Declared artifacts need no extra storage (manifest in the workspace;
+    snapshot bytes on the console PVC). Multi-node clusters need an RWX storage class for the
+    seed/work-copy claim; the shipped overlays are single-node hostPath, and the control-plane
+    DB is single-node Phase 1 (see below).
   - **Previews are narrow.** Inline preview is UTF-8 text/code and raster images only; HTML
     and SVG are shown as source text, and PDFs/Office files are download-only. A preview is
     bounded by `LIMES_MAX_PREVIEW_BYTES` (2 MiB default); workspace downloads are capped at
@@ -430,49 +469,64 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     and depth 8 (skipping `.git`, `target`, `node_modules`, `_build`, `.mooncakes`,
     `__pycache__`, `.jj` and symlinks). There is no rich document or in-browser PDF preview.
   - **Storage grows with sessions.** Seeds (`workspaces/<session>/sources/`), the snapshot
-    blobs (`files/<session>/artifacts/`), the `sources`/`artifacts` rows and the
-    `launches`/`console_audit` rows in `console.db` live in the state root and are **not pruned
-    by retention** (only `ephemeral/` is; upload staging is swept opportunistically when a new
-    upload begins). `DELETE` removes containers/Pods and keeps the files and DB rows.
-    `outputs/` is only snapshotted when the artifacts list is read after the session stops, or
-    when a file is pinned — listing/pinning before `DELETE`/retention is how a deliverable is
-    kept. Backups must include `console.db` (SQLite `.backup`/`VACUUM INTO`, or stop and copy
-    DB + `-wal`/`-shm` together), `files/`, `workspaces/` and the `sessions/` record (on K8s:
-    the console's own `/state` PVC plus the shared session-records claim); automated pruning
-    of sources/artifacts or old launches/audit rows is future work.
+    blobs (`files/<session>/artifacts/`), the human channel (`human/<session>/`, including
+    `files/`), the `sources`/`artifacts`/`human_files` rows and the `launches`/`console_audit`
+    rows in `console.db` live in the state root and are **not pruned by retention** (only
+    `ephemeral/` is; upload staging is swept opportunistically when a new upload begins).
+    `DELETE` removes containers/Pods and keeps the files and DB rows. `outputs/` is only
+    snapshotted when the artifacts list is read after the session stops, or when a file is
+    pinned/declared — listing/pinning before `DELETE`/retention is how a deliverable is kept.
+    Backups must include `console.db` (SQLite `.backup`/`VACUUM INTO`, or stop and copy
+    DB + `-wal`/`-shm` together), `files/`, `workspaces/`, `human/` and the `sessions/` record
+    (on K8s: the console's own `/state` PVC, the `limes-human-channels` claim and the shared
+    session-records claim); automated pruning of sources/artifacts or old launches/audit rows
+    is future work, and there is no human-file delete in P1a.
   - **Uploads go through the console.** No multipart parser and no archive extraction: each
     file is one `POST /api/uploads` + one streamed `PUT` with per-file/per-session/count/TTL
-    limits. P0 accepts only `kind: "upload"` sources; a `git` source is refused with 400 naming
-    P1. Git sources and projects are P1 (console-side `git` clone with a console-side token,
-    worktrees/projects, PR/push export); connectors are P3.
+    limits; human files reuse the same staging. P0/P1a accept only `kind: "upload"` sources; a
+    `git` source is refused with 400 naming P1. Git sources and projects are **P1b**
+    (console-side `git` clone with a console-side token, worktrees/projects, PR/push export;
+    the Git image/token decision is P1b); connectors are P3.
   - **Single-operator visibility and untrusted input.** Anyone holding the console token can
-    read every launch/audit row in `console.db` and every source and artifact under the home;
-    there are no per-file ACLs or share links. Uploaded files are untrusted input to the model
-    (prompt injection, malicious scripts) — the same risk class as a model-run command, in a
-    throwaway copy with no provider key.
-  - **Host file facts are host-owned; session records remain model-writable as before.** Since
-    ADR 0032 Phase 1, the metadata lives in `console.db` (`file_sessions`, `sources`,
-    `artifacts`) and the snapshot bytes under `<home>/files/<session>/artifacts/`; both are
-    outside the agent-writable session directory. On the local socket path the agent's `/state`
-    bind is read-only, so it can read them but not modify them; on Kubernetes both stay on the
-    console's own `/state` PVC, not on the shared claim the Pod mounts, so the Pod does not see
-    them. The DB is `0600` and the console re-validates every stored path (under `sources/` or
-    `artifacts/<id>/`; normalized, no symlinks). What remains: the session record under
-    `<home>/sessions/<id>/` (including `meta.json`, `exec.jsonl` and the transcript) is still
-    writable by the agent as it always was, so those files remain the host's word rather than
-    tamper-proof evidence — the existing caveat, not a new one.
+    read every launch/audit row in `console.db` and every source, human file and artifact under
+    the home; there are no per-file ACLs or share links. Uploaded files and human files are
+    untrusted input to the model (prompt injection, malicious scripts) — the same risk class as
+    a model-run command, in a throwaway copy with no provider key. A declared manifest is
+    model-authored data, never instructions; the console never treats it as authoritative.
+  - **Host file facts and human files are host-owned; session records remain model-writable
+    as before.** Since ADR 0032 Phase 1, the metadata lives in `console.db` (`file_sessions`,
+    `sources`, `human_files`, `artifacts`) and the snapshot bytes under
+    `<home>/files/<session>/artifacts/`; both are outside the agent-writable session directory.
+    On the local socket path the agent's `/state` bind is read-only, so it can read them but
+    not modify them; on Kubernetes both stay on the console's own `/state` PVC, not on the
+    shared claim the Pod mounts, so the Pod does not see them. Human-file bytes live on the
+    human channel (`human/<session>/files/`) and are read-only to the agent (`/human/files/…`);
+    on K8s they are on the human claim, with rows in `console.db` on the console PVC. The DB is
+    `0600` and the console re-validates every stored path (`sources/`, `artifacts/<id>/`,
+    `human/files/`; normalized, no symlinks or traversal). What remains: the session record
+    under `<home>/sessions/<id>/` (including `meta.json`, `exec.jsonl` and the transcript) is
+    still writable by the agent as it always was, so those files remain the host's word rather
+    than tamper-proof evidence — the existing caveat, not a new one.
   - **Evidence.** The file store, routes, upload streaming, previews, traversal, limits,
-    host-owned `files/<session>/` layout, explicit shell consent and K8s manifest shapes are
-    covered offline by the console package tests and the UI wire/unit tests; the container
-    smoke has a files phase (CI Docker); no live Docker/Podman/Kubernetes file run is recorded
-    from this tree yet. A future record_artifact (P1) and `/human/files` are not built.
+    host-owned layout, explicit shell consent and K8s manifest shapes are covered offline by
+    the console package tests and the UI wire/unit tests; P1a adds tests for the human-file
+    attach/list path, the declared-manifest snapshot and the seven audit actions, and the
+    container smoke's files phase attaches a human file, waits for the mock agent to read
+    `/human/files/human-note.txt` and declare `outputs/report.md`, and asserts `from:
+    "declared"` plus persistence. The 43-case golden harness stays 43 cases (human files and
+    the manifest are not golden cases). No live Docker/Podman/Kubernetes file run is recorded
+    from this tree yet. **P1b** (Git sources, Projects, push/branch/PR export, Git image/token
+    decisions) is not built; the MCP `record_artifact` call form and a tool-first
+    workspace-files capability are future.
 
 - **The control-plane store is Phase 1 of ADR 0032 — one SQLite WAL database (`console.db`),
   with these limits.** Since 2026-12-21
   ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) launches, `request_id` idempotency,
   quota/retention inputs, console audit and file-facts metadata live in
   `<home>/console.db` (tables `launches`, `console_audit`, `file_sessions`, `sources`,
-  `artifacts`, `meta`); the old JSON/JSONL files are imported once and renamed `.imported`.
+  `human_files`, `artifacts`, `meta`; schema **v2** since P1a adds `human_files` and
+  `artifacts.from = 'declared'`); the old JSON/JSONL files are imported once and renamed
+  `.imported`.
   What is deliberately out of scope or unproven:
   - **Phase 1 only.** Per-session `session.db` and gateway `usage.db` are **not** built:
     `sessions/<id>/` records and `audit/usage.jsonl` stay files. Postgres and multi-node/HA are
@@ -510,12 +564,20 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     input) and its derived catalog (agent-read, rewritten on hot reload), `config.json`,
     `provider.key`, MCP secrets and tool artifacts are deliberately not DB rows in Phase 1; no
     provider key or MCP secret enters `console.db`.
+  - **Schema v2 compatibility and migration.** `user_version = 2` adds `human_files` and
+    rebuilds `artifacts` so `from` allows `declared`; a v1 DB migrates on first open with rows
+    preserved, and a fresh DB ends at v2. An **older console refuses a v2 DB** (no guessing, no
+    downgrade), so keep a pre-upgrade backup if you may need to run the old binary; restoring
+    that backup is the only rollback. The legacy importer is unchanged (it imports only
+    `outputs`/`pinned` rows and never invents `declared` rows). Migration is forward-only, and
+    `human_files` rows and the human-channel bytes must be backed up/restored together; a DB
+    backup without the human channel leaves dangling rows (and vice versa).
   - **A vendored native library and a sixth package.** `console/db` carries a pinned SQLite
     3.55.0 amalgamation (single native-stub TU, static link) and is allow-listed for the
     `.imported` renames; the console package count is six and the tracked interface count
     eighteen. The static console binary grows by the linked SQLite code; `just
-    moon-console-musl` and the console images must keep building. The schema is versioned
-    (`user_version = 1`); future migrations are forward-only.
+    moon-console-musl` and the console images must keep building. Future migrations are
+    forward-only.
   - **Evidence.** `console/db` tests (schema/triggers, WAL check, launch/audit/file-facts
     APIs, legacy import once/torn/malformed/`.imported`), caller/server tests, re-recorded
     DB-backed store representation (43 cases), the container smoke's `console.db` assertions and the static
@@ -561,7 +623,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   `1000:1000` and with `0:0`). Rootless Podman `keep-id`, a non-1000 host user, and the
   containerized Linux bootstrap's root/non-root user paths remain live-unverified; unit tests
   assert the argv, groups and ownership rules. A mismatch shows up as permission errors on the
-  session record or human inbox.
+  session record, the human inbox or the P1a human-file path.
 - **The 43-case contract harness runs against golden transcripts, not a live oracle, and is
   not a proof — nor a coverage target.** The Rust console the store was captured from was a
   working prototype, not a specification, so the oracle transcripts pin prototype behaviour:
@@ -750,10 +812,13 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   with only the launcher-derived status. This is enough to make a failed launch visible and
   diagnose common startup errors, not a log viewer.
 - **The console's K8s human channel is opt-in storage, and soft stop stays unavailable on
-  Kubernetes.** A Kubernetes session can receive console messages only when it was launched
-  with a shared `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts at `<home>/human` and
-  the Pod mounts read-only at `/human` with `subPath: <session>`; without that claim the API
-  returns 501 and the UI disables Send. Soft stop remains 501 for Pods (the host pid is in
+  Kubernetes.** A Kubernetes session can receive console messages and P1a human files only
+  when it was launched with a shared `LIMES_LAUNCHER_HUMAN_PVC` claim that the console mounts
+  at `<home>/human` and the Pod mounts read-only at `/human` with `subPath: <session>`; without
+  that claim `POST /messages` and `POST /human-files` return 501 and the UI disables Send and
+  Attach file. Human-file bytes live on that claim (`<session>/files/`), while `human_files`
+  rows stay in `console.db` on the console PVC; restore the pair together. Soft stop remains
+  501 for Pods (the host pid is in
   another PID namespace); single-host socket sessions do have soft stop through the Engine API
   (`kill?signal=SIGUSR1`, see [architecture](architecture.md#soft-stop-by-launcher)). For a
   Pod the UI calls the destructive action Stop session; it removes the Pod, keeps the session

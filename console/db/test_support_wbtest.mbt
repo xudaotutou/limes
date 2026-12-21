@@ -276,3 +276,21 @@ fn contains_value(values : Array[String], target : String) -> Bool {
   }
   false
 }
+
+///|
+fn human_row(
+  session : String,
+  hex_digit : String,
+  name : String,
+  bytes : Int64,
+  created_at : Int64,
+) -> HumanFileRow {
+  {
+    id: "hf_" + hex_digit.repeat(24),
+    session,
+    name,
+    bytes,
+    sha256: "c".repeat(64),
+    created_at,
+  }
+}

@@ -8,7 +8,8 @@
 ///
 /// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
 ///   `/api/uploads`, the three `/sessions/{id}/{events,messages,stop}` routes and the
-///   session file routes (`sources`, `workspace`, `diff`, `artifacts`) match exactly;
+///   session file routes (`sources`, `workspace`, `diff`, `artifacts`, `human-files`)
+///   match exactly;
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
 /// - a session id segment may be empty only on the suffixed routes
 ///   (`/api/sessions//events` matches with id `""`), matching matchit's behaviour for
@@ -28,6 +29,7 @@ priv enum RouteKind {
   SessionArtifacts
   SessionArtifactDetail
   SessionArtifactPreview
+  SessionHumanFiles
   Uploads
   UploadContent
   UploadDetail
@@ -151,6 +153,16 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
       raw_aid: "",
       raw_tail: "",
       allow: "GET,HEAD,POST",
+    })
+  }
+  if suffix == "/human-files" {
+    return Some({
+      kind: SessionHumanFiles,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "GET,POST",
     })
   }
   // /sources/{sid}/content — the id is one segment, still percent-encoded here.

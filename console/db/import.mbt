@@ -17,6 +17,11 @@
 ///
 /// This is the only writer of legacy files: it renames them, it never edits or deletes
 /// them. Snapshot blobs (`files/<session>/artifacts/<id>/...`) are left untouched.
+///
+/// The importer is deliberately frozen at the v1 readers' rules: it accepts only
+/// `from` values `outputs` and `pinned`, even though schema v2 allows `declared` for rows
+/// written by the new launcher. A legacy `artifacts.json` entry with `from: "declared"` is
+/// malformed as legacy input and is skipped like any other bad entry.
 
 ///|
 let legacy_launches_file : String = "launches.jsonl"
@@ -391,6 +396,8 @@ fn parse_legacy_artifact_entry(item : Json, session : String) -> ArtifactRow? {
     Some(value) => value
     None => return None
   }
+  // Legacy files predate schema v2; only the two v1 values are accepted here. `declared`
+  // is valid for new rows (schema CHECK) but not for the one-time legacy import.
   if from != "outputs" && from != "pinned" {
     return None
   }

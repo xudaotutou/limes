@@ -108,7 +108,7 @@ not work. Both sides must mount the same ReadWriteMany storage, while the k3s de
 |---|---|
 | PV/PVC `limes-session-records` | static `hostPath` `/var/lib/limes/session-records`, `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`; the claim is bound to the PV by `volumeName` |
 | PV/PVC `limes-usage-ledger` | static `hostPath` `/var/lib/limes/usage-ledger`, same shape, for the gateway's `usage.jsonl` |
-| PV/PVC `limes-human-channels` | static `hostPath` `/var/lib/limes/human-channels`, same shape, 1Gi, for the human message channel |
+| PV/PVC `limes-human-channels` | static `hostPath` `/var/lib/limes/human-channels`, same shape, 1Gi, for the human channel: messages (`<session>/inbox.jsonl`) and human files (`<session>/files/...`) |
 | console Deployment patch | `LIMES_LAUNCHER_STATE_PVC=limes-session-records`, `LIMES_LAUNCHER_AUDIT_PVC=limes-usage-ledger`, `LIMES_LAUNCHER_HUMAN_PVC=limes-human-channels`, `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`; mounts `session-records` at `/state/sessions` (`subPath: sessions`), `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`), `usage-ledger` at `/state/audit`, and `human-channels` at `/state/human` (the claim root, no subPath) |
 
 Why `subPath: sessions` (and `workspaces`/`ephemeral`): a session Pod mounts the claim as
@@ -130,19 +130,30 @@ rewrite the facts; only the seed (`workspaces/<session>`) and the work copy/diff
 (`ephemeral/<session>`) need to be shared.
 
 The human channel has the opposite shape: the console mounts the claim **root** at
-`/state/human` (no subPath) and writes `$LIMES_HOME/human/<session>/inbox.jsonl`, while each
-session Pod mounts the same claim read-only at `/human` with `subPath: <session>`, so the host
-reads `/human/inbox.jsonl`. The claim must be writable by the console's uid 1000 and readable
-by session Pods. Messages work only when this claim is configured (`LIMES_LAUNCHER_HUMAN_PVC`)
-and mounted on both sides: without it the console's message API still refuses and the UI disables messaging,
-while the rest of the console keeps working.
+`/state/human` (no subPath) and writes `$LIMES_HOME/human/<session>/inbox.jsonl`; for human
+files attached to a running session it also writes
+`$LIMES_HOME/human/<session>/files/<relpath>`. Each session Pod mounts the same claim
+read-only at `/human` with `subPath: <session>`, so the host reads `/human/inbox.jsonl` and
+the agent reads `/human/files/<relpath>` (read-only; human files are never copied into the
+seed, `sources` or the DB's `sources`/`file_sessions` tables). The claim must be writable by the console's
+uid 1000 and readable by the session Pods. Messages work only when this claim
+is configured (`LIMES_LAUNCHER_HUMAN_PVC`) and mounted on both sides: without it the console's
+message API still refuses and the UI disables messaging, while the rest of the console keeps
+working. Human files have the same requirement: `POST /api/sessions/{id}/human-files` answers
+501 when the launch record has no matching `human_claim`, and the UI disables the attach
+control. Human files share the source limits (`LIMES_MAX_UPLOAD_BYTES` per file,
+`LIMES_MAX_SOURCES` count, `LIMES_MAX_SESSION_SOURCE_BYTES` per session; no new variables),
+are refused for a non-running session (409), never overwrite an existing name (409), and stay
+on the human-channels claim: they survive `DELETE` and `down` (retention prunes only
+`ephemeral/`) and are not on the session-records claim. A human file is not auto-announced in
+the inbox; the person tells the model the `/human/files/<name>` path.
 
 The three claim names, host paths and shape are the same as the validated Kiri single-node
 design (`deploy/console-k3s-single-node.yaml`, `deploy/console-k3s-console-patch.yaml`, and
 `scripts/kiri-session-storage.ps1`; see [the Kiri channel](../docs/kiri-console-deploy.md)).
 Both install paths can share the claims; apply one path, not both. To opt out, remove the
-`components:` entry from the overlay: session Pods return to `emptyDir`, messages are
-unavailable, and file sources are off (`GET /api/host` reports `files: false`).
+`components:` entry from the overlay: session Pods return to `emptyDir`, messages and human
+files are unavailable, and file sources are off (`GET /api/host` reports `files: false`).
 
 **Single-node only.** `hostPath` pins all three directories to one node. On a multi-node
 cluster a session Pod scheduled on another node sees a different, empty directory and the
@@ -156,7 +167,9 @@ keep `console-patch.yaml` unchanged, and point the overlay's `components:` entry
 copy. The launcher variables, mount paths, `subPath: sessions`, `subPath: workspaces`,
 `subPath: ephemeral` and the human channel's claim-root/`subPath: <session>` shape stay the
 same. File sources require that RWX claim: the session Pod's `/work` is
-`workspaces/<session>` on the same claim the console writes.
+`workspaces/<session>` on the same claim the console writes. Human messages and human files
+similarly need the shared `limes-human-channels` claim mounted by both the console and every
+session Pod; `hostPath` cannot serve a multi-node cluster for that either.
 
 The console's own `console.db` is a separate constraint: SQLite WAL needs a local POSIX
 filesystem, so it stays on the RWO `limes-console-state` PVC and must never be moved to the
@@ -168,8 +181,9 @@ RWX/NFS claim. This install is single-node only; multi-node/HA needs the Phase 2
 `install -d` command above; on Kiri, `kiri exec kiri-k8s install -d -o 1000 -g 1000 -m 0777
 ...` or `pwsh scripts/kiri-session-storage.ps1`, which also asserts the mode). Without that
 step the console starts but every session fails to write its record and ledger, and the
-console cannot write a human inbox: the PV's `DirectoryOrCreate` only creates a root-owned
-directory when the path is missing, which uid 1000 cannot write.
+console cannot write a human inbox or human files: the PV's `DirectoryOrCreate` only creates
+a root-owned directory when the path is missing, which uid 1000 cannot write. The
+`human-channels` directory holds each session's `inbox.jsonl` and `files/` subdirectory.
 
 **Not a security boundary or a backup.** A privileged or hostPID Pod on the node can read
 every session record and human message under `/var/lib/limes/`, and nothing backs those
@@ -206,16 +220,37 @@ things line up to make that work:
   `console.db` and the artifact snapshot bytes under `files/`; it is neither a hostPath nor
   mounted into session Pods.
 
+**Model-declared artifacts and human files (P1a).** The agent can declare deliverables by
+writing an optional manifest `outputs/artifacts.json` in its workspace copy
+(`{"version":1,"artifacts":[{"path":"outputs/report.md","title":"Final report"},{"path":"analysis/data.csv"}]}`).
+When the session is no longer running, the snapshot copies each valid declared file with
+`from: "declared"` and the declared title: a declared path under `outputs/` replaces the
+convention `from: "outputs"` entry for that path (declared title wins), a declared path
+elsewhere in the work copy is an additional declared artifact, and `outputs/artifacts.json`
+itself is never an artifact. Manifest validation is tolerant (malformed entries/paths are
+skipped; the manifest is capped at 256 KiB); snapshot blobs still land under
+`files/<session>/artifacts/<artifact-id>/<relpath>` on `limes-console-state`, and human pins
+remain `from: "pinned"`. `from` is now `outputs|pinned|declared`.
+
+A person can also attach **human files** to a *running* session (the composer's Attach file):
+the console writes them to `<home>/human/<session>/files/<relpath>` on the human-channels
+claim and the agent reads them read-only at `/human/files/<relpath>`. They are not sources —
+nothing is copied into the seed or `sources`, no restart happens — and they are listed from
+the `human_files` table in `console.db`. Limits are shared with sources, and on K8s the
+human-channel claim is required (same as messages).
+
 With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
-offers attaching files and the session Files view. A file session must be created with
+offers attaching files, the session Files view, and attaching human files to a running
+session. A file session must be created with
 `allow_shell: true` (sources are read with shell commands; a tool-first session with sources
 is refused with 400 before any Pod is created). Sources are fixed at creation and are not
 injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
 belong under `<workdir>/outputs/`. Sources and artifact snapshots are not pruned by
 retention: the source seed lives on the `session-records` claim (10Gi in the component),
-while `console.db` and the artifact snapshots under `files/` live on `limes-console-state`
-(1Gi by default in `deploy/console.yaml`). Budget and back up both; Kubernetes does not back
-up the three host directories or the console state PVC.
+human files live on the `human-channels` claim, while `console.db` and the artifact snapshots
+under `files/` live on `limes-console-state` (1Gi by default in `deploy/console.yaml`). Budget
+and back up all of them; Kubernetes does not back up the three host directories or the
+console state PVC.
 
 The default `deploy/console.yaml` (without this component or the Kiri patch) has no
 `LIMES_LAUNCHER_STATE_PVC` and no `/state/workspaces` or `/state/ephemeral` mounts, so
@@ -236,14 +271,23 @@ that exist while a connection is open) on the console's own `/state` PVC
 | table | holds |
 |---|---|
 | `launches` | every launch record (append-only, including stop-marked copies); `record_json` is the exact record JSON |
-| `console_audit` | one row per control action (`launch`, `stop`, `message`, `attach`, `artifact_pin`, `artifact_download`): `ts, user, action, session, ok` |
-| `file_sessions`, `sources`, `artifacts` | file mode, attached-source metadata and artifact metadata; artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
+| `console_audit` | one row per control action (`launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`): `ts, user, action, session, ok` |
+| `file_sessions`, `sources`, `artifacts` | file mode, attached-source metadata and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
+| `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
 
 `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
 legacy names only: the first open of a fresh database imports them once and renames each file
 to `<name>.imported` (a malformed line is skipped, not fatal). After that they are inert, and
 new sessions write no JSON facts. `files/<session>/` is still used for artifact snapshot
 bytes and stays on `limes-console-state` alongside the database.
+
+**Schema v2 and migration.** A fresh database ends at `PRAGMA user_version = 2`. Opening a v1
+database migrates it in place on first open (inside the open transaction): it creates
+`human_files` and rebuilds `artifacts` so `from` also accepts `declared`; existing launches,
+audit rows, sources, pinned/outputs artifacts and snapshot blobs are preserved. An older
+console build refuses a v2 database, so back it up before downgrading. No manual step is
+needed on upgrade — the first console start against the existing `limes-console-state` PVC
+migrates it.
 
 The database file is created mode 0600 with `journal_mode=WAL` (the open fails clearly if the
 filesystem refuses WAL), `synchronous=FULL` and `busy_timeout=5000`. **WAL needs a local POSIX
@@ -257,8 +301,9 @@ supports WAL — never a Windows DrvFs bind mount.
 SQLite's own copy (`sqlite3 /state/console.db ".backup '/backup/console.db'"` or
 `VACUUM INTO`), or stop the console and copy `console.db` **together with** its `-wal`/`-shm`
 files when they are present, consistently. Copy `files/<session>/artifacts/...` alongside the database, because the
-`artifacts` rows reference those snapshot blobs. `limes-console-state` is a PVC, not a backup;
-Kubernetes does not back it up.
+`artifacts` rows reference those snapshot blobs. Human files live on the human-channels claim
+(`/var/lib/limes/human-channels/<session>/files/...`), so include that host directory in the
+backup too. `limes-console-state` is a PVC, not a backup; Kubernetes does not back it up.
 
 ## In-cluster Magpie vs outside
 
@@ -346,9 +391,10 @@ component for a multi-node RWX swap):
 
 Installed by an overlay: `Namespace/limes`, `ServiceAccount/limes-console`,
 `Role`/`RoleBinding` (create/get/delete Pods in this namespace only, no access to Secrets),
-`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` with its
-`-wal`/`-shm` files for launches, console audit and file facts, artifact snapshots under
-`files/<session>/artifacts/`, and disposable workspace copies), the three storage objects
+`PersistentVolumeClaim/limes-console-state` (1Gi `ReadWriteOnce` — `console.db` schema v2
+with its transient `-wal`/`-shm` files for launches, console audit, file facts and
+`human_files`, artifact snapshots under `files/<session>/artifacts/` (outputs, declared and
+pinned), and disposable workspace copies), the three storage objects
 `PersistentVolume`/`PersistentVolumeClaim` pairs `limes-session-records`,
 `limes-usage-ledger` and `limes-human-channels` (static hostPath, `ReadWriteMany`,
 `storageClassName: ""`, reclaim `Retain`; the PVs are cluster-scoped and the claims are bound
@@ -359,9 +405,10 @@ by `volumeName`), and `Deployment/limes-console` (one replica, `ClusterIP` `Serv
 `/state/audit` and `human-channels` at `/state/human`, as described in
 [Session storage](#session-storage-single-node-hostpath). That storage is single-node only;
 the `session-records` claim also holds the file-source `workspaces/` and `ephemeral/`
-directories, so file sources are enabled by the same install; `console.db` and the artifact
-snapshot bytes under `files/<session>/artifacts/` stay on `limes-console-state` (not on the
-claim), and `console.db` needs that local POSIX volume (single-node; HA is Phase 2).
+directories, so file sources are enabled by the same install and human files/messages work
+through `limes-human-channels`; `console.db` and the artifact snapshot bytes under
+`files/<session>/artifacts/` stay on `limes-console-state` (not on the claim), and
+`console.db` needs that local POSIX volume (single-node; HA is Phase 2).
 
 Not installed: the two Secrets (created above), any `Secret` object, and the **one-off
 session Pod** `deploy/kubernetes.yaml` describes. The base carries it on purpose —
@@ -392,10 +439,13 @@ kubectl --context <context> logs -f limes-session -c agent
 
 Re-applying an overlay is the upgrade: the Deployment restarts on a changed console image and
 the console patch is re-merged, the PVCs (and therefore `console.db` with its `-wal`/`-shm`
-files and the artifact snapshots under `files/` in `limes-console-state`, plus the shared
-session records, file-source workspaces/working copies, usage ledger and human channels) are
-kept, the PVs and their host directories are untouched, and the Secrets are untouched because
-no kustomization defines them. Session Pods already launched keep running.
+files — migrated to schema v2 on the first start — and the artifact snapshots under `files/`
+in `limes-console-state`, plus the shared session records, file-source workspaces/working
+copies, usage ledger, and human messages/human files) are kept, the PVs and their host
+directories are untouched, and the Secrets are untouched because no kustomization defines
+them. Session Pods already launched keep running. Back up `console.db` and the snapshot blobs
+before upgrading in case you need to restore or downgrade; an older console refuses a v2
+database.
 
 ```sh
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
@@ -406,7 +456,7 @@ Deployment, Service and RBAC, all four PVCs, and the three cluster-scoped
 `PersistentVolume` objects; the PVs can stay pending until their claims are released. The
 PVs use reclaim policy `Retain`, and Kubernetes never deletes a `hostPath` directory:
 **the session records (including file-source `workspaces/` and `ephemeral/`), usage ledger
-and human channels under
+and human channel (inbox and human files) under
 `/var/lib/limes/session-records`, `/var/lib/limes/usage-ledger` and
 `/var/lib/limes/human-channels` survive on the node**, so a later apply recreates the same
 PV/PVC names and picks up the existing data. The console's own `console.db` (launches,

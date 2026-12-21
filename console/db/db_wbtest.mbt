@@ -1,7 +1,7 @@
 ///|
-/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v1 and
-/// migrations, append-only triggers, launches, audit, file facts, one-shot helpers and
-/// persistence across reopen.
+/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v2 and
+/// migrations, append-only triggers, launches, audit, file facts, human files, one-shot
+/// helpers and persistence across reopen.
 
 ///|
 test "db: open creates nested home, 0600 file and verified WAL; external read sees commits" {
@@ -18,7 +18,7 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
   assert_eq(raw_int_one(db.handle, "PRAGMA busy_timeout"), 5000L)
   assert_eq(raw_int_one(db.handle, "PRAGMA wal_autocheckpoint"), 1000L)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 1L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
   // WAL side files exist while the console holds the database open and inherit the
   // database's 0600 mode (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
@@ -46,7 +46,7 @@ test "db: open creates nested home, 0600 file and verified WAL; external read se
   // Reopen: same schema version, rows persist, WAL still verified.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 1L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 2L)
   assert_eq(raw_text_one(db2.handle, "PRAGMA journal_mode"), "wal")
   let log = match db2.launch_log_json() {
     Ok(values) => values
@@ -65,11 +65,11 @@ test "db: an existing database file with broader permissions is tightened to 060
   let db = open_ok(home)
   defer db.close()
   assert_eq(file_mode(path), 0o600)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 1L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
 }
 
 ///|
-test "db: schema v1 has the contract tables, indexes and append-only triggers" {
+test "db: schema v2 has the contract tables, indexes, CHECKs and append-only triggers" {
   let home = make_home("schema")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -80,17 +80,23 @@ test "db: schema v1 has the contract tables, indexes and append-only triggers" {
   )
   for
     expected in [
-      "artifacts", "console_audit", "file_sessions", "launches", "meta", "sources",
+      "artifacts", "console_audit", "file_sessions", "human_files", "launches", "meta",
+      "sources",
     ] {
     check(contains_value(tables, expected), "missing table " + expected)
   }
+  check(
+    !contains_value(tables, "artifacts_v1_old"),
+    "v1 artifacts table left behind",
+  )
   let indexes = raw_text(
     db.handle,
     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   )
   for
     expected in [
-      "artifacts_session", "launches_request_id", "launches_session", "sources_session",
+      "artifacts_session", "human_files_session", "launches_request_id", "launches_session",
+      "sources_session",
     ] {
     check(contains_value(indexes, expected), "missing index " + expected)
   }
@@ -122,6 +128,27 @@ test "db: schema v1 has the contract tables, indexes and append-only triggers" {
   assert_eq(artifact_columns[1], "session")
   assert_eq(artifact_columns[6], "from")
   assert_eq(artifact_columns[7], "created_at")
+  // The artifacts CHECK is rebuilt to admit "declared".
+  let artifacts_sql = raw_text_one(
+    db.handle,
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'artifacts'",
+  )
+  check(
+    artifacts_sql.contains("'declared'"),
+    "artifacts CHECK should allow declared: " + artifacts_sql,
+  )
+  // human_files columns, in contract order
+  let human_columns = raw_text(
+    db.handle,
+    "SELECT name FROM pragma_table_info('human_files') ORDER BY cid",
+  )
+  assert_eq(human_columns.length(), 6)
+  assert_eq(human_columns[0], "id")
+  assert_eq(human_columns[1], "session")
+  assert_eq(human_columns[2], "name")
+  assert_eq(human_columns[3], "bytes")
+  assert_eq(human_columns[4], "sha256")
+  assert_eq(human_columns[5], "created_at")
 }
 
 ///|
@@ -130,20 +157,24 @@ test "db: a newer schema version is refused and left untouched" {
   defer remove_tree(home)
   let path = control_db_path(home)
   let raw = raw_open_path(path)
-  raw_exec_ok(raw, "PRAGMA user_version = 2")
+  raw_exec_ok(raw, "PRAGMA user_version = 3")
   raw_close(raw)
   let error = open_err(home)
   check(
     error.contains("newer than this console supports"),
     "error should mention the newer version: " + error,
   )
+  check(
+    error.contains("(v2)"),
+    "error should name the supported version: " + error,
+  )
   let raw2 = raw_open_path(path)
-  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 2L)
+  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 3L)
   raw_close(raw2)
 }
 
 ///|
-test "db: a version-0 database with tables already present is brought to v1" {
+test "db: a version-0 database with tables already present is brought to v2" {
   let home = make_home("migration-zero")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -153,8 +184,16 @@ test "db: a version-0 database with tables already present is brought to v1" {
   raw_close(raw)
   let db = open_ok(home)
   defer db.close()
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 1L)
-  // The idempotent v1 script did not disturb the tables.
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
+  // v1 ran (idempotently) and then v2 migrated the artifacts table / added human_files.
+  let tables = raw_text(
+    db.handle,
+    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+  )
+  check(
+    contains_value(tables, "human_files"),
+    "v2 human_files table should exist",
+  )
   let log = match db.launch_log_json() {
     Ok(values) => values
     Err(error) => fail(error)
@@ -823,4 +862,374 @@ test "db: open fails clearly for a home that is a file, a directory db and a cor
     ),
     "corrupt error: " + corrupt_error,
   )
+}
+
+///|
+test "db: a v1 database migrates to v2 preserving rows and admitting declared and human files" {
+  let home = make_home("migration-v1-v2")
+  defer remove_tree(home)
+  let path = control_db_path(home)
+  let src_a = "src_" + "a".repeat(24)
+  let art_a = "art_" + "a".repeat(24)
+  let art_b = "art_" + "b".repeat(24)
+  let launch_line = launch_json(10L, "s1", Some("req-1"))
+  // Build a real Phase 1 database by hand: v1 schema, user_version=1, rows in every table.
+  let raw = raw_open_path(path)
+  raw_exec_ok(raw, schema_v1_sql)
+  raw_exec_ok(raw, "PRAGMA user_version = 1")
+  raw_exec_ok(
+    raw,
+    "INSERT INTO launches(ts, session, request_id, record_json) VALUES (10, 's1', 'req-1', '" +
+    launch_line +
+    "')",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO console_audit(ts, user, action, session, ok) VALUES (11, 'alice', 'launch', 's1', 1)",
+  )
+  raw_exec_ok(
+    raw, "INSERT INTO file_sessions(session, mode) VALUES ('s1', 'files')",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO sources(id, session, kind, title, path, bytes, sha256, original_name, created_at) VALUES ('" +
+    src_a +
+    "', 's1', 'upload', 'a.txt', 'sources/a.txt', 3, 'h', 'a.txt', 100)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('" +
+    art_a +
+    "', 's1', 'A', 'outputs/a.txt', 4, 'h', 'outputs', 20)",
+  )
+  raw_exec_ok(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('" +
+    art_b +
+    "', 's1', 'B', 'outputs/b.txt', 5, 'h', 'pinned', 10)",
+  )
+  // v1's CHECK rejects "declared" before the migration.
+  let v1_declared = raw_exec_error(
+    raw,
+    "INSERT INTO artifacts(id, session, title, path, bytes, sha256, \"from\", created_at) VALUES ('art_" +
+    "c".repeat(24) +
+    "', 's1', 'C', 'outputs/c.txt', 1, 'h', 'declared', 1)",
+  )
+  check(
+    v1_declared.contains("CHECK"),
+    "v1 should reject declared: " + v1_declared,
+  )
+  raw_close(raw)
+
+  // The first open runs only the v1→v2 step, in place.
+  let db = open_ok(home)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 2L)
+  // Every v1 row survived.
+  let log = match db.launch_log_json() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(log.length(), 1)
+  assert_eq(log[0], launch_line)
+  let audits = match db.list_audit() {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(audits.length(), 1)
+  assert_eq(audits[0].user, "alice")
+  assert_eq(audits[0].ok, true)
+  let mode = match db.file_facts_mode("s1") {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  assert_eq(expect_some(mode, "s1 mode"), "files")
+  let sources = match db.list_sources("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(sources.length(), 1)
+  assert_eq(sources[0].id, src_a)
+  let artifacts = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(artifacts.length(), 2)
+  assert_eq(artifacts[0].id, art_b)
+  assert_eq(artifacts[0].from, "pinned")
+  assert_eq(artifacts[0].title, "B")
+  assert_eq(artifacts[0].bytes, 5L)
+  assert_eq(artifacts[0].created_at, 10L)
+  assert_eq(artifacts[1].id, art_a)
+  assert_eq(artifacts[1].from, "outputs")
+  assert_eq(artifacts[1].title, "A")
+  // The rebuild left no old table behind and recreated both indexes and all triggers.
+  let tables = raw_text(
+    db.handle,
+    "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+  )
+  check(
+    contains_value(tables, "human_files"),
+    "human_files should exist after migration",
+  )
+  check(
+    !contains_value(tables, "artifacts_v1_old"),
+    "artifacts_v1_old should be dropped",
+  )
+  let indexes = raw_text(
+    db.handle,
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+  )
+  check(
+    contains_value(indexes, "artifacts_session"),
+    "artifacts_session should be recreated",
+  )
+  check(
+    contains_value(indexes, "human_files_session"),
+    "human_files_session should exist",
+  )
+  for
+    trigger in [
+      "console_audit_no_delete", "console_audit_no_update", "launches_no_delete",
+      "launches_no_update",
+    ] {
+    check(
+      has_trigger(db.handle, trigger),
+      "missing trigger " + trigger + " after migration",
+    )
+  }
+  // Append-only triggers still reject UPDATE/DELETE after the migration.
+  check(
+    raw_exec_error(db.handle, "UPDATE launches SET ts = 1").contains(
+      "append-only",
+    ),
+    "launch UPDATE should still be rejected",
+  )
+  check(
+    raw_exec_error(db.handle, "DELETE FROM console_audit").contains(
+      "append-only",
+    ),
+    "audit DELETE should still be rejected",
+  )
+  // The migrated artifacts table now admits "declared" through the API.
+  let declared = artifact_row("s1", "d", "analysis/data.csv", "declared", 30L)
+  match db.save_artifacts("s1", [declared]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let after = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after.length(), 1)
+  assert_eq(after[0].id, declared.id)
+  assert_eq(after[0].from, "declared")
+  // New human files can be stored in the same migrated DB.
+  let human = human_row("s1", "1", "note.txt", 5L, 100L)
+  match db.insert_human_file(human) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let humans = match db.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(humans.length(), 1)
+  assert_eq(humans[0].id, human.id)
+  db.close()
+  // Reopen: still v2, rows persist, and no second migration/rebuild happens.
+  let db2 = open_ok(home)
+  defer db2.close()
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 2L)
+  let artifacts2 = match db2.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(artifacts2.length(), 1)
+  assert_eq(artifacts2[0].from, "declared")
+  let humans2 = match db2.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(humans2.length(), 1)
+  assert_eq(humans2[0].name, "note.txt")
+}
+
+///|
+test "db: human files insert, list in insertion order, get by session and reject duplicates" {
+  let home = make_home("human-files")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  let a = human_row("s1", "a", "note.txt", 5L, 100L)
+  let b = human_row("s1", "b", "dir/deep.txt", 7L, 101L)
+  let c = human_row("s2", "c", "note.txt", 3L, 102L)
+  // Empty before the first insert.
+  let empty = match db.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(empty.length(), 0)
+  for row in [a, b, c] {
+    match db.insert_human_file(row) {
+      Ok(_) => ()
+      Err(error) => fail(error)
+    }
+  }
+  // rowid ASC = insertion order, and every field round-trips.
+  let listed = match db.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(listed.length(), 2)
+  assert_eq(listed[0].id, a.id)
+  assert_eq(listed[0].session, "s1")
+  assert_eq(listed[0].name, "note.txt")
+  assert_eq(listed[0].bytes, 5L)
+  assert_eq(listed[0].sha256, a.sha256)
+  assert_eq(listed[0].created_at, 100L)
+  assert_eq(listed[1].id, b.id)
+  assert_eq(listed[1].name, "dir/deep.txt")
+  assert_eq(listed[1].bytes, 7L)
+  // Another session is isolated; the same name may exist in a different session.
+  let s2 = match db.list_human_files("s2") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(s2.length(), 1)
+  assert_eq(s2[0].id, c.id)
+  let other = human_row("s3", "d", "note.txt", 1L, 103L)
+  match db.insert_human_file(other) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  // get_human_file is scoped to the session.
+  let found = match db.get_human_file("s1", a.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  match found {
+    Some(row) => {
+      assert_eq(row.id, a.id)
+      assert_eq(row.name, "note.txt")
+      assert_eq(row.bytes, 5L)
+    }
+    None => fail("get_human_file should find the row")
+  }
+  let wrong_session = match db.get_human_file("s2", a.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(wrong_session, "human file of another session")
+  let missing = match db.get_human_file("s1", "hf_" + "f".repeat(24)) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  expect_none(missing, "unknown human file id")
+  // Duplicate id is rejected.
+  match db.insert_human_file(human_row("s1", "a", "other.txt", 1L, 1L)) {
+    Ok(_) => fail("duplicate id should be rejected")
+    Err(error) =>
+      check(
+        error.has_prefix("could not insert the human file: "),
+        "duplicate id prefix: " + error,
+      )
+  }
+  // Duplicate (session, name) with a fresh id is rejected.
+  match db.insert_human_file(human_row("s1", "e", "note.txt", 1L, 1L)) {
+    Ok(_) => fail("duplicate (session, name) should be rejected")
+    Err(error) =>
+      check(
+        error.has_prefix("could not insert the human file: "),
+        "duplicate name prefix: " + error,
+      )
+  }
+  // Rejected inserts did not change the stored rows.
+  let after = match db.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after.length(), 2)
+  assert_eq(after[0].id, a.id)
+  assert_eq(after[1].id, b.id)
+  db.close()
+  // Persistence across reopen.
+  let db2 = open_ok(home)
+  defer db2.close()
+  let persisted = match db2.list_human_files("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(persisted.length(), 2)
+  assert_eq(persisted[0].name, "note.txt")
+  assert_eq(persisted[1].name, "dir/deep.txt")
+  let got = match db2.get_human_file("s1", b.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  match got {
+    Some(row) => assert_eq(row.name, "dir/deep.txt")
+    None => fail("human file should persist across reopen")
+  }
+}
+
+///|
+test "db: declared artifacts save, list and get like outputs and pinned" {
+  let home = make_home("declared-artifacts")
+  defer remove_tree(home)
+  let db = open_ok(home)
+  defer db.close()
+  let a = artifact_row("s1", "a", "outputs/a.txt", "outputs", 10L)
+  let b = artifact_row("s1", "b", "analysis/data.csv", "declared", 20L)
+  match db.save_artifacts("s1", [a, b]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let listed = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(listed.length(), 2)
+  assert_eq(listed[0].id, a.id)
+  assert_eq(listed[1].id, b.id)
+  assert_eq(listed[1].from, "declared")
+  assert_eq(listed[1].path, "analysis/data.csv")
+  assert_eq(listed[1].title, "analysis/data.csv")
+  let got = match db.get_artifact("s1", b.id) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  match got {
+    Some(row) => {
+      assert_eq(row.from, "declared")
+      assert_eq(row.path, "analysis/data.csv")
+    }
+    None => fail("declared artifact should be found by get_artifact")
+  }
+  // Replacing with a declared-only list works and keeps the value.
+  match db.save_artifacts("s1", [b]) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
+  let replaced = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(replaced.length(), 1)
+  assert_eq(replaced[0].from, "declared")
+  // Unknown from values are still rejected.
+  match
+    db.save_artifacts("s1", [
+      artifact_row("s1", "c", "outputs/c.txt", "invented", 1L),
+    ]) {
+    Ok(_) => fail("invented from should be rejected")
+    Err(error) =>
+      check(
+        error.has_prefix("could not save artifacts: "),
+        "invented from prefix: " + error,
+      )
+  }
+  let after = match db.list_artifacts("s1") {
+    Ok(values) => values
+    Err(error) => fail(error)
+  }
+  assert_eq(after.length(), 1)
+  assert_eq(after[0].id, b.id)
 }

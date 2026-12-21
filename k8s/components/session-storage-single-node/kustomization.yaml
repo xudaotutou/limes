@@ -23,21 +23,29 @@
 #     human channel claim ROOT at /state/human (no subPath). The console writes
 #     <home>/human/<session>/inbox.jsonl; the launcher mounts the same claim read-only at
 #     /human with subPath: <session> in each session Pod, so the host reads
-#     /human/inbox.jsonl. The claim must be writable by console uid 1000 and readable by
-#     the session Pods.
+#     /human/inbox.jsonl; for human files attached to a running session the console writes
+#     <home>/human/<session>/files/<relpath> and each session Pod reads
+#     /human/files/<relpath> from the same claim. The claim must be writable by console uid
+#     1000 and readable by the session Pods.
 #   * the /state/workspaces and /state/ephemeral mounts (with LIMES_LAUNCHER_STATE_PVC) are
 #     also what enable file sources: the console writes the seed under
 #     <claim>/workspaces/<session>/sources/ and reads the work copy/diff under
 #     <claim>/ephemeral/<session>/; the session Pod's /work is the claim's
 #     workspaces/<session> subPath (read-only). With the component installed,
 #     GET /api/host reports files:true; deploy/console.yaml alone leaves file sources off
-#     (files:false). File-facts metadata lives in /state/console.db and artifact snapshots
-#     under /state/files/<session>/artifacts/; both stay on limes-console-state (not on the
-#     claim, never mounted into a session Pod, so the agent cannot rewrite them), and only
-#     the seed and work copy are shared. console.db is SQLite WAL and needs a local POSIX
-#     filesystem: keep it on the console's RWO state PVC, never on the RWX/NFS claim; the
-#     install is single-node only (multi-node/HA is Phase 2/Postgres). Back it up with
-#     sqlite3 ".backup"/"VACUUM INTO" (or a consistent DB+WAL/SHM copy) plus the snapshots.
+#     (files:false). File-facts metadata (including human_files) lives in /state/console.db
+#     (schema v2; artifacts.from = outputs|pinned|declared) and artifact snapshots under
+#     /state/files/<session>/artifacts/; both stay on limes-console-state (not on the claim,
+#     never mounted into a session Pod, so the agent cannot rewrite them), and only the seed
+#     and work copy are shared. Declared artifacts come from the model-written
+#     outputs/artifacts.json in the work copy; the manifest itself is never an artifact.
+#     Human files live on the human-channels claim at <home>/human/<session>/files/<relpath>
+#     and are read-only at /human/files/<relpath>; they are not sources and need the human
+#     claim on K8s. console.db is SQLite WAL and needs a local POSIX filesystem: keep it on
+#     the console's RWO state PVC, never on the RWX/NFS claim; the install is single-node
+#     only (multi-node/HA is Phase 2/Postgres). A v1 database migrates to v2 on first open;
+#     an older console refuses v2. Back it up with sqlite3 ".backup"/"VACUUM INTO" (or a
+#     consistent DB+WAL/SHM copy) plus the snapshots and the human-channels host dir.
 #
 # Same names and shape as the validated Kiri single-node design in
 # deploy/console-k3s-single-node.yaml and deploy/console-k3s-console-patch.yaml: the two

@@ -345,3 +345,126 @@ test "explicit Run commands consent: files never grant shell on their own" {
     _ => fail("expected a sources array")
   }
 }
+
+///|
+test "declared artifacts: label and the optional manifest hint copy" {
+  // The model can declare deliverables in outputs/artifacts.json; those rows carry
+  // from:"declared" and the declared title. The card label says who declared them.
+  assert_eq(artifact_from_text("declared"), "declared by the agent")
+  assert_eq(artifact_from_text("outputs"), "from outputs/")
+  assert_eq(artifact_from_text("pinned"), "kept from workspace")
+  assert_eq(artifact_from_text("other"), "other")
+  // A declared row parses like any other artifact, keeping its title and workspace path.
+  let list = parse_artifacts(
+    "{\"session\":\"s1\",\"artifacts\":[{\"id\":\"art_d\",\"title\":\"Final report\"," +
+    "\"path\":\"analysis/data.csv\",\"bytes\":12,\"from\":\"declared\"," +
+    "\"created_at\":1797811320}]}",
+  )
+  assert_eq(list.length(), 1)
+  assert_eq(list[0].title, "Final report")
+  assert_eq(list[0].from, "declared")
+  assert_eq(list[0].path, "analysis/data.csv")
+  assert_eq(artifact_from_text(list[0].from), "declared by the agent")
+}
+
+///|
+test "human-channel helpers: agent path, attach body and state words" {
+  assert_eq(human_agent_path("note.txt"), "/human/files/note.txt")
+  assert_eq(human_agent_path("docs/a b.txt"), "/human/files/docs/a b.txt")
+  // The attach body names only the staged upload; the name comes from the upload's metadata.
+  assert_eq(human_attach_body("up_1"), "{\"upload_id\":\"up_1\"}")
+  let escaped = parse_json(human_attach_body("up_\"x\""))
+  assert_eq(json_string(escaped, "upload_id"), "up_\"x\"")
+  assert_eq(human_staged_text("ready"), "ready")
+  assert_eq(human_staged_text("uploading"), "uploading…")
+  assert_eq(human_staged_text("attaching"), "attaching…")
+  assert_eq(human_staged_text("failed"), "failed")
+  assert_eq(human_staged_text("weird"), "ready")
+  // The confirmation names the agent path; several files say how many and where the last one is.
+  assert_eq(
+    human_attached_notice(1, "/human/files/a.txt"),
+    "attached at /human/files/a.txt",
+  )
+  assert_eq(
+    human_attached_notice(2, "/human/files/docs/b.txt"),
+    "attached 2 files; last at /human/files/docs/b.txt",
+  )
+}
+
+///|
+test "parse_human_files: envelope, bare array and tolerant rows" {
+  let list = parse_human_files(
+    "{\"session\":\"s1\",\"files\":[{\"id\":\"hf_1\",\"name\":\"note.txt\"," +
+    "\"path\":\"/human/files/note.txt\",\"bytes\":29,\"sha256\":\"abc\"," +
+    "\"created_at\":1797811500},{\"id\":\"hf_2\",\"name\":\"docs/data.csv\",\"bytes\":8}]}",
+  )
+  assert_eq(list.length(), 2)
+  assert_eq(list[0].id, "hf_1")
+  assert_eq(list[0].name, "note.txt")
+  assert_eq(list[0].path, "/human/files/note.txt")
+  assert_eq(list[0].bytes, 29.0)
+  // A row without a path gets the agent path built from its name; a bare array parses too.
+  assert_eq(list[1].name, "docs/data.csv")
+  assert_eq(list[1].path, "/human/files/docs/data.csv")
+  assert_eq(list[1].bytes, 8.0)
+  let bare = parse_human_files(
+    "[{\"id\":\"hf_3\",\"name\":\"x.txt\",\"bytes\":1}]",
+  )
+  assert_eq(bare.length(), 1)
+  assert_eq(bare[0].path, "/human/files/x.txt")
+  // Missing/mistyped fields default; malformed or missing lists are empty, never an error.
+  assert_eq(parse_human_files("{\"session\":\"s1\"}").length(), 0)
+  assert_eq(parse_human_files("{\"files\":\"none\"}").length(), 0)
+  assert_eq(parse_human_files("not json").length(), 0)
+  assert_eq(parse_human_files("[]").length(), 0)
+}
+
+///|
+test "parse_human_attach_path: reads {file:{path}} and tolerates other bodies" {
+  assert_eq(
+    parse_human_attach_path(
+      "{\"file\":{\"id\":\"hf_1\",\"name\":\"note.txt\",\"path\":\"/human/files/note.txt\",\"bytes\":29}}",
+    ),
+    "/human/files/note.txt",
+  )
+  assert_eq(parse_human_attach_path("{\"file\":{\"name\":\"note.txt\"}}"), "")
+  assert_eq(parse_human_attach_path("{\"ok\":true}"), "")
+  assert_eq(parse_human_attach_path("not json"), "")
+}
+
+///|
+test "human_attach_unavailable: explicit reasons for each disabled state" {
+  let running = parse_detail(
+    "{\"running\":true,\"backend\":\"local\",\"capabilities\":{\"send_message\":true," +
+    "\"stop_command\":true,\"stop_session\":true}}",
+  )
+  let stopped = parse_detail(
+    "{\"running\":false,\"backend\":\"local\",\"capabilities\":{\"send_message\":true," +
+    "\"stop_command\":true,\"stop_session\":true}}",
+  )
+  let no_channel = parse_detail(
+    "{\"running\":true,\"backend\":\"k8s\",\"capabilities\":{\"send_message\":false," +
+    "\"stop_command\":false,\"stop_session\":true}}",
+  )
+  match (running, stopped, no_channel) {
+    (Some(running), Some(stopped), Some(no_channel)) => {
+      // Ready only when the session can take human input, is running and files are on.
+      assert_eq(human_attach_unavailable(running, true), "")
+      // Not running: the title says files are read while the agent runs.
+      let stopped_reason = human_attach_unavailable(stopped, true)
+      assert_true(
+        stopped_reason.contains("Human files are read while the agent runs"),
+      )
+      assert_true(stopped_reason.contains("not running"))
+      // No human channel (k8s): the same sentence Send uses explains the missing channel.
+      let channel_reason = human_attach_unavailable(no_channel, true)
+      assert_true(channel_reason.contains("No shared human channel"))
+      // Files off on this console: the capability explanation, even if running/sendable.
+      assert_eq(
+        human_attach_unavailable(running, false),
+        files_unavailable_text(),
+      )
+    }
+    _ => fail("expected parsed session details")
+  }
+}

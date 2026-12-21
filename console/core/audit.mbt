@@ -4,7 +4,7 @@
 //
 // | store | written by | answers |
 // |---|---|---|
-// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message), when, against which session, and whether it worked |
+// | console_audit in $LIMES_HOME/console.db | the console | who asked the control plane to do what (launch, stop, message, attach, artifact_pin, artifact_download, human_file), when, against which session, and whether it worked |
 // | the gateway's usage.jsonl (audit docs) | the gateway | what a model call cost, hash-chained |
 //
 // They are complementary by construction: the console never sees a provider response and the
@@ -63,13 +63,19 @@ pub const ACTION_ARTIFACT_PIN : String = "artifact_pin"
 pub const ACTION_ARTIFACT_DOWNLOAD : String = "artifact_download"
 
 ///|
+/// A human file was attached to a running session's human channel
+/// (POST /api/sessions/{id}/human-files). `ok` is false when the attach failed
+/// (session not running, duplicate name, limit, bad upload or write failure).
+pub const ACTION_HUMAN_FILE : String = "human_file"
+
+///|
 /// One audit entry: the pre-SQLite JSON line shape, kept for the pure serializer and tests.
 pub(all) struct ConsoleAuditEntry {
   /// Unix seconds when the action was recorded.
   ts : UInt64
   /// The authenticated user who asked for it.
   user : String
-  /// launch, stop or message.
+  /// launch, stop, message, attach, artifact_pin, artifact_download or human_file.
   action : String
   /// The session the action targeted.
   session : String

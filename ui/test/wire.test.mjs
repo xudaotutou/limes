@@ -226,6 +226,18 @@ const uploads = new Map();
 let uploadSeq = 0;
 const uploadFailNames = new Set();
 const putFailNames = new Set();
+// P1a human files: `humanFilesBySession` holds attached rows; `humanFilesStatus` simulates an
+// older console / files-off GET (400/404); `deferNextHumanFiles` holds the next GET open (stale
+// response test); `deferNextUploadBegin` holds the next POST /api/uploads open (session switch
+// while a batch is in flight).
+const humanFilesBySession = {};
+const humanAttachFailNames = new Set();
+let humanFileSeq = 0;
+let humanFilesStatus = 200;
+let deferNextHumanFiles = false;
+let releaseHumanFiles = null;
+let deferNextUploadBegin = false;
+let releaseUploadBegin = null;
 let pinSeq = 0;
 const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const fileTexts = {
@@ -553,24 +565,33 @@ globalThis.fetch = async (url, init = {}) => {
     try {
       body = JSON.parse(init.body ?? "{}");
     } catch {}
-    if (uploadFailNames.has(body.name)) {
-      uploadFailNames.delete(body.name);
-      return respond(500, { error: "staging refused for " + body.name });
+    const reply = () => {
+      if (uploadFailNames.has(body.name)) {
+        uploadFailNames.delete(body.name);
+        return respond(500, { error: "staging refused for " + body.name });
+      }
+      uploadSeq += 1;
+      const upload_id = "up_" + String(uploadSeq).padStart(2, "0");
+      uploads.set(upload_id, {
+        name: body.name,
+        size: body.size,
+        state: "pending",
+        bytes: 0,
+      });
+      return respond(201, {
+        upload_id,
+        name: body.name,
+        size: body.size,
+        expires_at: "2026-12-21T01:00:00Z",
+      });
+    };
+    if (deferNextUploadBegin) {
+      deferNextUploadBegin = false;
+      return await new Promise((resolve) => {
+        releaseUploadBegin = () => resolve(reply());
+      });
     }
-    uploadSeq += 1;
-    const upload_id = "up_" + String(uploadSeq).padStart(2, "0");
-    uploads.set(upload_id, {
-      name: body.name,
-      size: body.size,
-      state: "pending",
-      bytes: 0,
-    });
-    return respond(201, {
-      upload_id,
-      name: body.name,
-      size: body.size,
-      expires_at: "2026-12-21T01:00:00Z",
-    });
+    return reply();
   }
   const uploadPut = pathOnly.match(/^\/api\/uploads\/([^/]+)\/content$/);
   if (uploadPut && method === "PUT") {
@@ -593,6 +614,67 @@ globalThis.fetch = async (url, init = {}) => {
   if (uploadDelete && method === "DELETE") {
     uploads.delete(decodeURIComponent(uploadDelete[1]));
     return respond(200, { ok: true });
+  }
+  // P1a human files: GET lists the session's human channel; POST attaches a completed staging
+  // upload by id (conflict on an existing name; success consumes the staging entry).
+  const humanFiles = pathOnly.match(/^\/api\/sessions\/([^/]+)\/human-files$/);
+  if (humanFiles) {
+    const id = decodeURIComponent(humanFiles[1]);
+    if (method === "GET") {
+      if (humanFilesStatus !== 200) {
+        return respond(humanFilesStatus, {
+          error: "human files are not available on this console",
+        });
+      }
+      const reply = () =>
+        respond(200, { session: id, files: humanFilesBySession[id] ?? [] });
+      if (deferNextHumanFiles) {
+        deferNextHumanFiles = false;
+        return await new Promise((resolve) => {
+          releaseHumanFiles = () => resolve(reply());
+        });
+      }
+      return reply();
+    }
+    if (method === "POST") {
+      let body = {};
+      try {
+        body = JSON.parse(init.body ?? "{}");
+      } catch {}
+      const upload = uploads.get(body.upload_id);
+      if (!upload || upload.state !== "complete") {
+        return respond(400, {
+          error:
+            "no completed upload with id " + JSON.stringify(body.upload_id ?? ""),
+        });
+      }
+      if (humanAttachFailNames.has(upload.name)) {
+        humanAttachFailNames.delete(upload.name);
+        return respond(500, { error: "human channel unavailable" });
+      }
+      const list = humanFilesBySession[id] ?? [];
+      if (list.some((file) => file.name === upload.name)) {
+        return respond(409, {
+          error:
+            'a human file named "' +
+            upload.name +
+            '" already exists in this session\'s human channel',
+        });
+      }
+      humanFileSeq += 1;
+      const file = {
+        id: "hf_" + String(humanFileSeq).padStart(2, "0"),
+        name: upload.name,
+        path: "/human/files/" + upload.name,
+        bytes: upload.size,
+        sha256: "e".repeat(64),
+        created_at: 1797811500 + humanFileSeq,
+      };
+      list.push(file);
+      humanFilesBySession[id] = list;
+      uploads.delete(body.upload_id);
+      return respond(201, { file });
+    }
   }
   const sessionFile = pathOnly.match(
     /^\/api\/sessions\/([^/]+)\/(sources|workspace|diff|artifacts)$/,
@@ -1799,6 +1881,16 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   uploadFailNames.clear();
   putFailNames.clear();
   uploadSeq = 0;
+  for (const key of Object.keys(humanFilesBySession)) {
+    delete humanFilesBySession[key];
+  }
+  humanFileSeq = 0;
+  humanAttachFailNames.clear();
+  humanFilesStatus = 200;
+  deferNextHumanFiles = false;
+  releaseHumanFiles = null;
+  deferNextUploadBegin = false;
+  releaseUploadBegin = null;
   pinSeq = 0;
   sourcesBySession = defaultSources();
   workspaceBySession = defaultWorkspace();
@@ -3278,6 +3370,528 @@ await connect2();
 await wait(200);
 assert(q2("#files-view") === null, "files 401: reconnecting starts with the Files view closed");
 assert(q2("#token-input") === null, "files 401: the session list is back after reconnecting");
+
+
+// ---------------------------------------------------------------------------------------
+// P1a: human files in the message composer + model-declared artifacts. A person attaches files
+// to a running session's human channel through the same two-step upload (`POST /api/uploads`
+// then `PUT .../content`) and `POST /api/sessions/{id}/human-files {upload_id}`; the agent reads
+// them at `/human/files/<name>`. Nothing is auto-sent. Declared artifacts carry `from:"declared"`
+// and a declared title; the Outputs tab hints at the optional `outputs/artifacts.json` manifest.
+// `reset2` clears `humanFilesBySession` and the deferral/failure switches; fixtures below set
+// them per block.
+// ---------------------------------------------------------------------------------------
+const humanFileOf = (name, text) =>
+  new dom2.window.File([text], name, { type: "text/plain" });
+const pickHumanFiles = (files) => {
+  const input = q2("#human-file-input");
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  input.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+const humanAttachPosts = (mark = 0) =>
+  calls.slice(mark).filter(
+    (call) =>
+      call.method === "POST" && /^\/api\/sessions\/[^/]+\/human-files$/.test(String(call.url)),
+  );
+const humanFilesGets = (mark = 0) =>
+  calls.slice(mark).filter(
+    (call) =>
+      call.method === "GET" && /^\/api\/sessions\/[^/]+\/human-files$/.test(String(call.url)),
+  );
+const humanStagedRows = () => qa2("#human-staged .human-staged");
+const humanStagedStates = () =>
+  humanStagedRows().map((li) => li.getAttribute("data-state"));
+const humanListNames = () =>
+  qa2("#human-files .human-file").map((li) => li.getAttribute("data-file"));
+
+// 1. Composer controls and gating: Attach file is enabled only when the session can receive
+//    human input and is running (and the console serves file sources); disabled states carry a
+//    clear title. The hidden multi-file input is always present; an empty human-files list is
+//    not rendered.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+assert(q2("#human-attach") !== null, "human attach: the composer has an Attach file button");
+assert(q2("#human-attach")?.textContent === "Attach file", "human attach: the button is labelled Attach file", q2("#human-attach")?.textContent);
+assert(
+  q2("#human-file-input") !== null &&
+    q2("#human-file-input")?.getAttribute("type") === "file" &&
+    q2("#human-file-input")?.getAttribute("multiple") !== null,
+  "human attach: a hidden multi-file input sits beside the button",
+);
+assert(q2("#human-attach")?.disabled === false, "human attach: enabled for a running, sendable local session");
+assert(
+  (q2("#human-attach")?.getAttribute("title") ?? "").includes("/human/files/"),
+  "human attach: the enabled title names the agent path",
+  q2("#human-attach")?.getAttribute("title"),
+);
+assert(q2("#human-file-input")?.disabled === false, "human attach: the file input is enabled with the button");
+assert(q2("#human-files") === null && q2("#human-files-hint") === null, "human files: an empty list is hidden");
+assert(q2("#human-zone") === null, "human files: no empty human-zone is rendered");
+assert(humanFilesGets().length >= 1, "human files: GET /human-files is loaded on session select");
+
+// A finished session: Attach file is disabled, with the running explanation.
+click2(row2("bench"));
+await wait(180);
+assert(q2("#human-attach")?.disabled === true, "human attach: disabled for a session that is not running");
+assert(
+  (q2("#human-attach")?.getAttribute("title") ?? "").includes("Human files are read while the agent runs") &&
+    (q2("#human-attach")?.getAttribute("title") ?? "").includes("not running"),
+  "human attach: the disabled title says human files are read while the agent runs",
+  q2("#human-attach")?.getAttribute("title"),
+);
+assert(q2("#human-file-input")?.disabled === true, "human attach: the file input is disabled with the button");
+
+// A session without a human channel (k8s, send_message:false): disabled, Send's wording reused.
+await reset2([probeBase(), benchBase()], {
+  probe: {
+    backend: "k8s",
+    running: true,
+    capabilities: { send_message: false, stop_command: false, stop_session: true },
+  },
+});
+click2(row2("probe"));
+await wait(180);
+assert(q2("#human-attach")?.disabled === true, "human attach: disabled when the session cannot receive human input");
+assert(
+  (q2("#human-attach")?.getAttribute("title") ?? "").includes("No shared human channel"),
+  "human attach: the disabled title names the missing human channel",
+  q2("#human-attach")?.getAttribute("title"),
+);
+
+// Files off on this console: disabled with the capability explanation.
+await reset2([probeBase(), benchBase()], {}, { hostFiles: false });
+click2(row2("probe"));
+await wait(180);
+assert(q2("#human-attach")?.disabled === true, "human attach: disabled when /api/host reports files:false");
+assert(
+  q2("#human-attach")?.getAttribute("title") === UNAVAILABLE_FILES,
+  "human attach: the disabled title explains the missing file capability",
+  q2("#human-attach")?.getAttribute("title"),
+);
+
+// 2. One file: two-step upload -> POST human-files -> list reload + ok notice; never auto-sends
+//    a message and never touches the draft.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+const humanNote = humanFileOf("human-note.txt", "human note from the operator\n");
+const oneMark = calls.length;
+pickHumanFiles([humanNote]);
+await wait(500);
+const oneUploads = uploadPosts(oneMark);
+const onePuts = uploadPuts(oneMark);
+const oneAttaches = humanAttachPosts(oneMark);
+assert(oneUploads.length === 1 && oneUploads[0]?.url === "/api/uploads", "human attach: POST /api/uploads begins the staging upload");
+assert(
+  onePuts.length === 1 &&
+    onePuts[0]?.url === "/api/uploads/up_01/content" &&
+    onePuts[0]?.init?.headers?.Authorization === "Bearer devtoken" &&
+    onePuts[0]?.init?.headers?.["Content-Type"] === "application/octet-stream",
+  "human attach: PUT /api/uploads/{id}/content sends the File bytes with the bearer header",
+  JSON.stringify(onePuts[0]?.init?.headers ?? null),
+);
+assert(oneAttaches.length === 1 && oneAttaches[0]?.url === "/api/sessions/probe/human-files", "human attach: the bytes are attached through POST /api/sessions/{id}/human-files");
+assert(oneAttaches[0]?.init?.headers?.Authorization === "Bearer devtoken", "human attach: the attach POST carries the bearer token");
+assert(JSON.parse(oneAttaches[0]?.init?.body ?? "{}").upload_id === "up_01", "human attach: the attach body names the staged upload id", oneAttaches[0]?.init?.body);
+assert(q2("#human-staged") === null, "human attach: the staged entry is cleared after success");
+assert(humanListNames().join(",") === "human-note.txt", "human attach: the list reloads with the attached file", humanListNames().join(","));
+const humanRow = q2('#human-files .human-file[data-file="human-note.txt"]');
+assert(
+  (humanRow?.textContent ?? "").includes("human-note.txt") &&
+    (humanRow?.textContent ?? "").includes("/human/files/human-note.txt") &&
+    (humanRow?.textContent ?? "").includes(humanNote.size + " B"),
+  "human files: a row shows the name, the agent path and the size",
+  humanRow?.textContent,
+);
+assert(
+  (q2("#human-files-hint")?.textContent ?? "").includes("The agent can read these at /human/files/…") &&
+    (q2("#human-files-hint")?.textContent ?? "").includes("shell sessions"),
+  "human files: the hint says where the agent reads them",
+  q2("#human-files-hint")?.textContent,
+);
+assert(q2("#notice")?.textContent === "attached at /human/files/human-note.txt", "human attach: the ok notice names the agent path", q2("#notice")?.textContent);
+assert(q2("#notice")?.classList.contains("ok") === true, "human attach: the confirmation uses the success colour");
+assert(humanFilesGets(oneMark).length >= 1, "human attach: the human-files list is reloaded after attaching");
+assert(
+  calls.slice(oneMark).filter((call) => call.method === "POST" && /\/messages$/.test(String(call.url))).length === 0,
+  "human attach: no message is auto-sent",
+);
+assert(q2("#say-input")?.value === "", "human attach: the message draft is left untouched", q2("#say-input")?.value);
+
+// 3. Several files on one selection: strictly sequential upload -> attach, list order kept.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+const seqMark = calls.length;
+pickHumanFiles([
+  humanFileOf("first.txt", "one\n"),
+  humanFileOf("docs/second.txt", "two\n"),
+]);
+await wait(900);
+const seqSteps = calls
+  .slice(seqMark)
+  .filter(
+    (call) =>
+      (call.method === "POST" || call.method === "PUT") &&
+      (String(call.url) === "/api/uploads" ||
+        /^\/api\/uploads\/[^/]+\/content$/.test(String(call.url)) ||
+        /^\/api\/sessions\/[^/]+\/human-files$/.test(String(call.url))),
+  )
+  .map((call) => call.method + " " + call.url);
+assert(
+  seqSteps.join(" | ") ===
+    "POST /api/uploads | PUT /api/uploads/up_01/content | POST /api/sessions/probe/human-files | " +
+      "POST /api/uploads | PUT /api/uploads/up_02/content | POST /api/sessions/probe/human-files",
+  "human attach: multiple files upload and attach one at a time, in selection order",
+  seqSteps.join(" | "),
+);
+assert(humanListNames().join(",") === "first.txt,docs/second.txt", "human attach: both files appear in the list in attach order", humanListNames().join(","));
+assert(
+  q2("#notice")?.textContent === "attached 2 files; last at /human/files/docs/second.txt",
+  "human attach: the multi-file notice counts them and names the last agent path",
+  q2("#notice")?.textContent,
+);
+assert(q2("#human-staged") === null, "human attach: all staged entries clear after the batch");
+
+// 4. A failed staging POST keeps the entry, shows the error and does not PUT/attach; Retry
+//    re-runs it and the entry clears on success.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+uploadFailNames.add("fail.txt");
+const failMark = calls.length;
+pickHumanFiles([humanFileOf("fail.txt", "retry me\n")]);
+await wait(350);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not attach fail.txt") &&
+    (q2("#notice")?.textContent ?? "").includes("HTTP 500") &&
+    (q2("#notice")?.textContent ?? "").includes("staging refused for fail.txt"),
+  "human attach: a failed staging POST is reported in the notice with the API error",
+  q2("#notice")?.textContent,
+);
+assert(humanStagedStates().join(",") === "failed", "human attach: the failed entry stays staged", humanStagedStates().join(","));
+assert(
+  humanStagedRows().length === 1 && humanStagedRows()[0]?.getAttribute("data-file") === "fail.txt",
+  "human attach: the failed entry keeps its file name",
+);
+assert(q2("#human-staged-retry-0") !== null && q2("#human-staged-remove-0") !== null, "human attach: a failed entry offers Retry and Remove");
+assert(uploadPuts(failMark).length === 0 && humanAttachPosts(failMark).length === 0, "human attach: a failed staging POST stops before PUT and the attach POST");
+assert(q2("#human-files") === null, "human attach: a failed attach adds no list row");
+assert(q2("#human-attach")?.disabled === false, "human attach: the control is usable again after the failed batch");
+const retryHumanMark = calls.length;
+click2(q2("#human-staged-retry-0"));
+await wait(550);
+assert(
+  uploadPosts(retryHumanMark).length === 1 &&
+    uploadPuts(retryHumanMark).length === 1 &&
+    humanAttachPosts(retryHumanMark).length === 1,
+  "human attach: Retry re-runs the upload and attach for the failed entry",
+);
+assert(q2("#human-staged") === null, "human attach: a successful Retry clears the entry");
+assert(humanListNames().join(",") === "fail.txt", "human attach: the retried file appears in the list");
+assert(q2("#notice")?.textContent === "attached at /human/files/fail.txt", "human attach: the retry ends with the ok notice", q2("#notice")?.textContent);
+assert(q2("#notice")?.classList.contains("ok") === true, "human attach: the retry confirmation uses the success colour");
+
+// 5. A 409 name conflict keeps the staged entry and its staging id, shows the console's
+//    sentence, and Remove drops the entry (with its retained staging upload best-effort).
+await reset2([probeBase(), benchBase()]);
+humanFilesBySession.probe = [
+  {
+    id: "hf_existing",
+    name: "human-note.txt",
+    path: "/human/files/human-note.txt",
+    bytes: 5,
+    sha256: "f".repeat(64),
+    created_at: 1797811400,
+  },
+];
+click2(row2("probe"));
+await wait(180);
+assert(humanListNames().join(",") === "human-note.txt", "human files: an already-attached file is listed on select", humanListNames().join(","));
+const conflictHumanMark = calls.length;
+pickHumanFiles([humanFileOf("human-note.txt", "different bytes\n")]);
+await wait(500);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("HTTP 409") &&
+    (q2("#notice")?.textContent ?? "").includes("already exists in this session's human channel"),
+  "human attach: a 409 conflict shows the server's sentence verbatim with the status",
+  q2("#notice")?.textContent,
+);
+assert(humanStagedStates().join(",") === "failed", "human attach: a conflict keeps the failed entry", humanStagedStates().join(","));
+assert(
+  (humanStagedRows()[0]?.getAttribute("data-file") ?? "") === "human-note.txt" &&
+    (humanStagedRows()[0]?.getAttribute("title") ?? "").includes("already exists"),
+  "human attach: the kept entry names the file and carries the error in its title",
+  humanStagedRows()[0]?.getAttribute("title"),
+);
+assert(humanAttachPosts(conflictHumanMark).length === 1, "human attach: the conflict came from the attach POST after the upload");
+assert(humanListNames().join(",") === "human-note.txt", "human attach: a conflict does not add a second row", humanListNames().join(","));
+assert(q2("#human-staged-retry-0") !== null && q2("#human-staged-remove-0") !== null, "human attach: a conflicted entry still offers Retry and Remove");
+assert(q2("#human-attach")?.disabled === false, "human attach: the control is usable again after the conflict");
+const removeHumanMark = calls.length;
+click2(q2("#human-staged-remove-0"));
+await wait(220);
+assert(q2("#human-staged") === null, "human attach: Remove clears the failed entry");
+const humanDeletes = calls.slice(removeHumanMark).filter((call) => call.method === "DELETE" && String(call.url).startsWith("/api/uploads/"));
+assert(
+  humanDeletes.length === 1 && humanDeletes[0]?.url === "/api/uploads/up_01",
+  "human attach: removing an attach-failed entry drops its retained staging upload",
+  JSON.stringify(humanDeletes.map((call) => call.url)),
+);
+
+// 5b. A transient attach failure keeps the staged entry *and* its upload id: Retry re-sends only
+//     the attach POST for the same upload (no second staging upload).
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+humanAttachFailNames.add("retry-attach.txt");
+const attachRetryMark = calls.length;
+pickHumanFiles([humanFileOf("retry-attach.txt", "attach retry\n")]);
+await wait(500);
+assert(
+  uploadPosts(attachRetryMark).length === 1 &&
+    uploadPuts(attachRetryMark).length === 1 &&
+    humanAttachPosts(attachRetryMark).length === 1,
+  "human attach retry: the upload completed before the attach failed",
+);
+assert(humanStagedStates().join(",") === "failed", "human attach retry: the failed entry is kept", humanStagedStates().join(","));
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not attach retry-attach.txt") &&
+    (q2("#notice")?.textContent ?? "").includes("HTTP 500") &&
+    (q2("#notice")?.textContent ?? "").includes("human channel unavailable"),
+  "human attach retry: the attach failure keeps the entry and shows the API error",
+  q2("#notice")?.textContent,
+);
+assert(q2("#human-files") === null, "human attach retry: nothing was added to the list");
+const attachRetryRun = calls.length;
+click2(q2("#human-staged-retry-0"));
+await wait(500);
+assert(
+  uploadPosts(attachRetryRun).length === 0 && uploadPuts(attachRetryRun).length === 0,
+  "human attach retry: Retry reuses the retained upload id instead of uploading again",
+  "posts=" + uploadPosts(attachRetryRun).length + " puts=" + uploadPuts(attachRetryRun).length,
+);
+const attachRetryPosts = humanAttachPosts(attachRetryRun);
+assert(
+  attachRetryPosts.length === 1 &&
+    JSON.parse(attachRetryPosts[0]?.init?.body ?? "{}").upload_id === "up_01",
+  "human attach retry: Retry re-sends the attach for the same upload id",
+  JSON.stringify(attachRetryPosts.map((call) => call.init?.body ?? null)),
+);
+assert(q2("#human-staged") === null && humanListNames().join(",") === "retry-attach.txt", "human attach retry: the retried attach clears the entry and lists the file");
+assert(
+  q2("#notice")?.textContent === "attached at /human/files/retry-attach.txt" &&
+    q2("#notice")?.classList.contains("ok") === true,
+  "human attach retry: the retry ends with the ok notice",
+  q2("#notice")?.textContent,
+);
+
+// 5c. A failed PUT drops the staging id: Retry starts a fresh staging upload and attach.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+putFailNames.add("putfail.txt");
+const putRetryMark = calls.length;
+pickHumanFiles([humanFileOf("putfail.txt", "put retry\n")]);
+await wait(500);
+assert(
+  uploadPosts(putRetryMark).length === 1 &&
+    uploadPuts(putRetryMark).length === 1 &&
+    humanAttachPosts(putRetryMark).length === 0,
+  "human put retry: a failed PUT stops before the attach POST",
+);
+assert(humanStagedStates().join(",") === "failed", "human put retry: the failed entry is kept", humanStagedStates().join(","));
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not attach putfail.txt") &&
+    (q2("#notice")?.textContent ?? "").includes("HTTP 500") &&
+    (q2("#notice")?.textContent ?? "").includes("content refused for putfail.txt"),
+  "human put retry: the PUT failure is reported with its status and message",
+  q2("#notice")?.textContent,
+);
+const putRetryRun = calls.length;
+click2(q2("#human-staged-retry-0"));
+await wait(600);
+assert(
+  uploadPosts(putRetryRun).length === 1 &&
+    uploadPuts(putRetryRun).length === 1 &&
+    humanAttachPosts(putRetryRun).length === 1,
+  "human put retry: Retry re-POSTs the staging upload, PUTs the bytes and attaches",
+);
+assert(humanListNames().join(",") === "putfail.txt", "human put retry: the retried file appears in the list");
+assert(
+  q2("#notice")?.textContent === "attached at /human/files/putfail.txt" &&
+    q2("#notice")?.classList.contains("ok") === true,
+  "human put retry: the retry ends with the ok notice",
+  q2("#notice")?.textContent,
+);
+
+// 6. A mid-flight session switch must not attach to the wrong session: while POST /api/uploads
+//    is still pending the person picks another session; the stale response neither PUTs the
+//    content nor calls human-files, and the staged entry is cleared from the composer.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+deferNextUploadBegin = true;
+const switchMark = calls.length;
+pickHumanFiles([humanFileOf("switch.txt", "switch me\n")]);
+await wait(160);
+assert(
+  q2("#human-staged") !== null && humanStagedStates().join(",") === "uploading",
+  "human switch: the entry shows as uploading while the staging request is in flight",
+  humanStagedStates().join(","),
+);
+assert(
+  q2("#human-attach")?.disabled === true &&
+    (q2("#human-attach")?.getAttribute("title") ?? "").includes("Attaching files"),
+  "human switch: Attach file is disabled while a batch is in flight",
+  q2("#human-attach")?.getAttribute("title"),
+);
+assert(typeof releaseUploadBegin === "function", "human switch: the upload-begin request is pending for the test");
+click2(row2("bench"));
+await wait(160);
+assert(q2("#human-staged") === null && q2("#human-zone") === null, "human switch: changing sessions clears the staged human file");
+assert(q2("#human-files") === null, "human switch: the newly selected session shows no human files");
+releaseUploadBegin();
+await wait(300);
+assert(uploadPuts(switchMark).length === 0, "human switch: the stale batch never PUTs content after the selection changed");
+assert(humanAttachPosts(switchMark).length === 0, "human switch: the stale batch never calls human-files after the selection changed");
+assert(
+  (humanFilesBySession.probe ?? []).length === 0 && (humanFilesBySession.bench ?? []).length === 0,
+  "human switch: no file was attached to either session",
+);
+const staleUploadDeletes = calls.slice(switchMark).filter((call) => call.method === "DELETE" && String(call.url).startsWith("/api/uploads/"));
+assert(
+  staleUploadDeletes.length === 1 && staleUploadDeletes[0]?.url === "/api/uploads/up_01",
+  "human switch: the staging upload reserved after the switch is dropped best-effort",
+  JSON.stringify(staleUploadDeletes.map((call) => call.url)),
+);
+
+// 7. Human-files list: 400/404 (files off / older console) hide it quietly; a late list for the
+//    previous session is ignored after switching.
+await reset2([probeBase(), benchBase()]);
+humanFilesStatus = 400;
+click2(row2("probe"));
+await wait(180);
+assert(q2("#human-files") === null && q2("#human-files-hint") === null, "human files: a 400 hides the list");
+assert(q2("#notice")?.textContent === "", "human files: a 400 raises no error notice", q2("#notice")?.textContent);
+humanFilesStatus = 404;
+click2(row2("bench"));
+await wait(180);
+assert(q2("#human-files") === null, "human files: a 404 hides the list");
+humanFilesStatus = 200;
+humanFilesBySession.bench = [
+  {
+    id: "hf_b",
+    name: "bench-note.txt",
+    path: "/human/files/bench-note.txt",
+    bytes: 11,
+    sha256: "f".repeat(64),
+    created_at: 1797811400,
+  },
+];
+click2(row2("bench"));
+await wait(180);
+assert(humanListNames().join(",") === "bench-note.txt", "human files: the list loads once the endpoint answers", humanListNames().join(","));
+humanFilesBySession.probe = [
+  {
+    id: "hf_p",
+    name: "probe-note.txt",
+    path: "/human/files/probe-note.txt",
+    bytes: 9,
+    sha256: "f".repeat(64),
+    created_at: 1797811401,
+  },
+];
+deferNextHumanFiles = true;
+click2(row2("probe"));
+await wait(160);
+assert(typeof releaseHumanFiles === "function", "human files: the probe list request is pending for the test");
+click2(row2("bench"));
+await wait(180);
+assert(humanListNames().join(",") === "bench-note.txt", "human files: switching sessions loads the new session's list");
+releaseHumanFiles();
+await wait(220);
+assert(humanListNames().join(",") === "bench-note.txt", "human files: a late list for the previous session is ignored", humanListNames().join(","));
+assert(
+  (q2("#human-files")?.textContent ?? "").includes("bench-note.txt") &&
+    !(q2("#human-files")?.textContent ?? "").includes("probe-note.txt"),
+  "human files: the stale list does not replace the current one",
+  q2("#human-files")?.textContent,
+);
+
+// 8. Declared artifacts: `from:"declared"` gets the agent-declared label and shows its declared
+//    title; the Outputs tab (including the empty state) points at the optional manifest.
+await reset2([probeBase(), benchBase()]);
+artifactsBySession.probe = [
+  {
+    id: "art_decl",
+    title: "Final report",
+    path: "analysis/report.md",
+    bytes: 20,
+    sha256: "a".repeat(64),
+    from: "declared",
+    created_at: 1797811320,
+  },
+  {
+    id: "art_out",
+    title: "outputs/report.md",
+    path: "outputs/report.md",
+    bytes: 42,
+    sha256: "b".repeat(64),
+    from: "outputs",
+    created_at: 1797811321,
+  },
+];
+click2(row2("probe"));
+await wait(180);
+click2(q2("#files-toggle"));
+await wait(260);
+click2(q2("#files-tab-outputs"));
+await wait(260);
+assert(qa2("#artifacts .artifact-card").length === 2, "declared: the Outputs tab lists declared and collected artifacts", String(qa2("#artifacts .artifact-card").length));
+const declaredCard = q2('#artifacts [data-artifact="art_decl"]');
+assert(declaredCard?.getAttribute("data-from") === "declared", "declared: the card carries data-from=declared");
+assert(
+  (declaredCard?.textContent ?? "").includes("Final report") &&
+    (declaredCard?.textContent ?? "").includes("declared by the agent") &&
+    (declaredCard?.textContent ?? "").includes("analysis/report.md"),
+  "declared: the card shows the declared title, label and path",
+  declaredCard?.textContent,
+);
+assert(
+  (q2("#outputs-declared-hint")?.textContent ?? "").includes("outputs/artifacts.json"),
+  "declared: the Outputs hint names the optional model manifest",
+  q2("#outputs-declared-hint")?.textContent,
+);
+artifactsBySession.probe = [];
+click2(q2("#files-tab-outputs"));
+await wait(260);
+assert(
+  q2("#outputs-empty")?.textContent === "No outputs yet. Ask the agent to write deliverables under outputs/.",
+  "declared empty: the empty sentence is unchanged",
+  q2("#outputs-empty")?.textContent,
+);
+assert(
+  (q2("#outputs-declared-hint")?.textContent ?? "").includes("outputs/artifacts.json"),
+  "declared empty: the empty state still mentions the optional outputs/artifacts.json manifest",
+  q2("#outputs-declared-hint")?.textContent,
+);
+
+// 9. A 401 during a human upload returns to the token form; reconnecting starts with no staged
+//    or listed human files.
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(180);
+unauthorized = true;
+pickHumanFiles([humanFileOf("auth.txt", "x")]);
+await wait(300);
+assert(q2("#token-input") !== null, "human 401: a 401 during upload returns to the token form");
+assert(dom2.window.sessionStorage.getItem("limesToken") === null, "human 401: the stale token was removed");
+unauthorized = false;
+await connect2();
+await wait(220);
+assert(q2("#human-staged") === null && q2("#human-zone") === null, "human 401: reconnecting starts with a clean composer");
 
 
 out("");

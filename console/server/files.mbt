@@ -322,7 +322,7 @@ fn source_json(source : @launcher.Source) -> @json.Json {
 
 ///|
 /// The wire view of one artifact: the launcher's `Artifact` JSON shape (workspace-relative
-/// `path`; `from` outputs|pinned; Unix-seconds `created_at`).
+/// `path`; `from` outputs|pinned|declared; Unix-seconds `created_at`).
 fn artifact_json(artifact : @launcher.Artifact) -> @json.Json {
   artifact.to_json()
 }
@@ -1371,6 +1371,142 @@ async fn handle_artifact_preview(
 }
 
 ///|
+/// `POST /api/sessions/{id}/human-files` — attach one completed staging upload to a
+/// running session's human channel: `{upload_id}`. The file lands under
+/// `<home>/human/<session>/files/<name>` and the agent reads it at `/human/files/<name>`.
+/// 201 with `{"file": {...}}` on success. The attempt is audited as `human_file` (ok true
+/// on success, false on a failed attach); malformed bodies, a disabled files capability,
+/// an unknown session and an unreachable K8s human channel are refused before the attempt
+/// and are not audited.
+async fn handle_human_files_attach(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  identity : @core.Identity,
+  id : String,
+) -> Result[Unit, ApiError] {
+  let prefix = "body must be a JSON object with an \"upload_id\" string"
+  let raw = match read_json_body(req, prefix) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let fields = match raw {
+    @json.Json::Object(fields) => fields
+    _ =>
+      return Err(
+        api_reject(
+          prefix, "Failed to deserialize the JSON body into the target type: expected a JSON object",
+        ),
+      )
+  }
+  let upload_id = match fields.get("upload_id") {
+    Some(@json.Json::String(value)) => value
+    Some(_) =>
+      return Err(
+        api_reject(
+          prefix, "Failed to deserialize the JSON body into the target type: upload_id: invalid type, expected a string",
+        ),
+      )
+    None =>
+      return Err(
+        api_reject(
+          prefix, "Failed to deserialize the JSON body into the target type: missing field `upload_id`",
+        ),
+      )
+  }
+  if !files_available(state.config) {
+    return Err(api_error(400, files_unavailable_message(state.config)))
+  }
+  match require_session_file_scope(state, id) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  // On Kubernetes the human channel is shared only through the launch record's
+  // human_claim; the same 501 as POST /messages refuses an unreachable channel.
+  let records = launch_records(state)
+  match records.get(id) {
+    Some(record) =>
+      if record.backend == "k8s" {
+        match check_k8s_human_channel(state, id, record) {
+          Err(error) => return Err(error)
+          Ok(_) => ()
+        }
+      }
+    None => ()
+  }
+  let limits = match file_limits() {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let home = state.config.home
+  let outcome = @launcher.attach_human_file(home, id, upload_id, limits)
+  match outcome {
+    Ok(file) => {
+      @core.record(home, identity.user, @core.ACTION_HUMAN_FILE, id, true)
+      send_json_value(req, res, 201, Json::object({ "file": file.to_json() }))
+      Ok(())
+    }
+    Err(error) => {
+      @core.record(home, identity.user, @core.ACTION_HUMAN_FILE, id, false)
+      Err(map_human_file_attach_error(error))
+    }
+  }
+}
+
+///|
+/// Map an `attach_human_file` error using the launcher's stable prefixes: not-running,
+/// duplicate/count conflicts are 409; byte limits are 413; unknown/expired/pending
+/// uploads and bad paths are 400; anything else is 500.
+fn map_human_file_attach_error(error : String) -> ApiError {
+  if @launcher.is_human_file_not_running(error) ||
+    @launcher.is_conflict_error(error) {
+    api_error(409, error)
+  } else if @launcher.is_too_large_error(error) {
+    api_error(413, error)
+  } else if @launcher.is_not_found_error(error) ||
+    @launcher.is_invalid_path_error(error) ||
+    error.contains("expired") ||
+    error.contains("not complete") {
+    api_error(400, error)
+  } else {
+    api_error(500, "could not attach the human file: " + error)
+  }
+}
+
+///|
+/// `GET /api/sessions/{id}/human-files` — the session's attached human files with their
+/// agent-visible paths (`/human/files/<name>`), in insertion order. Unaudited.
+async fn handle_human_files_list(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  id : String,
+) -> Result[Unit, ApiError] {
+  match require_session_file_scope(state, id) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let files = match @launcher.list_human_files(state.config.home, id) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        api_error(500, "could not read the session's human files: " + error),
+      )
+  }
+  let items : Array[@json.Json] = []
+  for file in files {
+    items.push(file.to_json())
+  }
+  send_json_value(
+    req,
+    res,
+    200,
+    Json::object({ "session": Json::string(id), "files": Json::array(items) }),
+  )
+  Ok(())
+}
+
+///|
 /// Dispatch one file-surface route after `dispatch` has authenticated the request and
 /// decoded the path parameters. Every handler writes its own response (JSON, raw bytes,
 /// text or 204) so streaming and HEAD work without buffering a reply object.
@@ -1403,6 +1539,12 @@ async fn handle_file_route(
     SessionArtifactDetail =>
       handle_artifact_download(state, req, res, identity, id, aid)
     SessionArtifactPreview => handle_artifact_preview(state, req, res, id, aid)
+    SessionHumanFiles =>
+      if req.meth is @http.Post {
+        handle_human_files_attach(state, req, res, identity, id)
+      } else {
+        handle_human_files_list(state, req, res, id)
+      }
     _ => Ok(())
   }
 }

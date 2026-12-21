@@ -137,3 +137,14 @@ test "audit: append creates the home directory when it does not exist" {
   assert_eq(rows[0].action, "stop")
   assert_eq(rows[0].ts, 1L)
 }
+
+///|
+test "audit: the seven action constants keep their documented wire values" {
+  assert_eq(@core.ACTION_LAUNCH, "launch")
+  assert_eq(@core.ACTION_STOP, "stop")
+  assert_eq(@core.ACTION_MESSAGE, "message")
+  assert_eq(@core.ACTION_ATTACH, "attach")
+  assert_eq(@core.ACTION_ARTIFACT_PIN, "artifact_pin")
+  assert_eq(@core.ACTION_ARTIFACT_DOWNLOAD, "artifact_download")
+  assert_eq(@core.ACTION_HUMAN_FILE, "human_file")
+}

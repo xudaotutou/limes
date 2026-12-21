@@ -268,7 +268,7 @@ The console creates a session in one request; there is no draft-session lifecycl
 1. The browser (or host bridge) uploads each file to staging (`POST /api/uploads` then
    `PUT /api/uploads/{id}/content`), getting upload ids.
 2. `POST /api/sessions` carries `sources: [{ "kind": "upload", "upload_id": "…" }, …]`
-   (and, P1, `{ "kind": "git", "url": "…", "ref": "…" }`). P0 accepts only `kind: "upload"`;
+   (and, P1b, `{ "kind": "git", "url": "…", "ref": "…" }`). P0 accepts only `kind: "upload"`;
    an unknown kind (including `git`) is refused with 400 naming P1. The handler validates the
    request, quota, and that `allow_shell` is true when sources are present (see §6).
 3. The handler resolves the session id (the requested one, else a fresh id) and calls the
@@ -460,7 +460,7 @@ loopback bridge:
 
 ### 10. Git as a first-class source (P1)
 
-**P0 accepts only `kind: "upload"`;** a `git` source (and `repos`/projects) is P1 and is
+**P0 accepts only `kind: "upload"`;** a `git` source (and `repos`/projects) is P1b and is
 refused with a 400 naming P1. The resolved answer keeps Git on the console side: `git` ships
 in the console image and the clone runs in the launcher, with the token from a console-side
 secret on the host, never in argv, logs, `sources.json` or the agent environment; local Git
@@ -572,8 +572,9 @@ are read from the console process environment by `FileLimits` in `console/launch
   state root and are not pruned by today's retention; only `ephemeral/` copies are, and upload
   staging is removed by the upload TTL sweep. Operators get limits and a documented layout;
   automated pruning of sources/artifacts is future work.
-- **Git (P1) adds a binary and a credential surface** (git in the console image, a token
-  source, clone/push bounds); it is kept out of P0 so the files path can land without it.
+- **Git (P1b) adds a binary and a credential surface** (git in the console image, a token
+  source, clone/push bounds); it is kept out of P0 so the files path can land without it. P1a
+  (below) landed the human-file and model-declared-artifact increments first.
 - **The host bridge (P2) is local-only and two implementations** (Linux MoonBit entry,
   Windows Node launcher); remote browsers and K8s do not get native folder access. P0's
   `GET /api/host` reports `host_bridge: null`.
@@ -581,11 +582,12 @@ are read from the console process environment by `FileLimits` in `console/launch
   this is intentional and matches the diff-first model.
 - **Preview support is deliberately narrow** (text, raster images; everything else is a
   download). Rich document preview is a later UI increment, not an API blocker.
-- **The session is still one task.** Sources are attached at creation; adding files to a
-  running session (or removing a source reference) is not in P0. If needed, P1 adds
-  mid-session human files on the human side (`/human/files`; the human is the source
-  authority) and a materialize step, not a model-writable source directory; the workspace copy
-  stays untouched.
+- **Sources are still fixed at creation.** Adding files to a running session (or removing a
+  source reference) is not in P0 and does **not** change the source list in P1a: the P1a
+  increment adds mid-session **human files** on the human side (`/human/files`; the human is
+  the source authority) with no seed copy, no `sources` row and no materialize step, not a
+  model-writable source directory; the workspace copy stays untouched. Removing a source
+  reference is not planned for P1a.
 
 ## Resolved questions
 
@@ -597,12 +599,16 @@ recommended answer:
    auto-check/lock). No non-shell file path in P0; a future tool-first file session would use
    an operator-installed workspace-files MCP capability (`fsRead`/`fsWrite` enforced), not a
    sixth import.
-2. **P0 order — files/artifacts first.** Git and projects are P1; the host bridge is P2;
+2. **P0 order — files/artifacts first.** Git and projects are P1/P1b; the host bridge is P2;
    connectors are P3.
 3. **Source mutability — sources fixed at creation.** Mid-session add/remove is not in P0.
+   P1a's mid-session human files are on the human channel (`/human/files`), not sources, and
+   add no seed copy or `sources` row.
 4. **Artifacts — `outputs/` convention plus explicit pin** (Keep/pin in the UI and
    `POST /api/sessions/{id}/artifacts`). `outputs/` is a display-only convention; no separate
-   artifact-recording tool in P0 (an optional model-declared `record_artifact` is P1).
+   artifact-recording tool in P0. P1a realizes the optional model-declared `record_artifact`
+   as a model-written `outputs/artifacts.json` manifest, not an MCP tool (see the P1a update
+   block).
 5. **Host bridge — accepted as local-only loopback**, started by the host entry (Linux
    MoonBit `limes-console`, Windows Node `tools/limes-launcher`) for native folder pick/save;
    K8s and remote consoles hide the capability. P2; P0 reports `host_bridge: null`.
@@ -667,15 +673,21 @@ check is not ready):
 - **Capability should be harness-neutral where possible.** The five imports have no file API.
   Shell (`work.execute`) is P0's only file path, so a file session is a shell session; a
   future tool-first path must be a real workspace-files capability with enforced
-  `fsRead`/`fsWrite` (for example an operator-installed MCP workspace-files tool, or
-  `record_artifact`), not a typed sixth import and not a per-harness loophole. Every harness
-  gets the same capability or none.
+  `fsRead`/`fsWrite` (for example an operator-installed MCP workspace-files tool; P1a's
+  `record_artifact` is a model-written manifest, not a capability), not a typed sixth import
+  and not a per-harness loophole. Every harness gets the same capability or none.
 - **The human is the source authority.** The person decides what enters as a source; the
-  model cannot add or remove sources. Mid-session human files belong on the human side
-  (`/human/files`, P1), not in a model-writable path; the source list is the provenance.
+  model cannot add or remove sources. P1a's mid-session human files belong on the human side
+  (`/human/files`, `<home>/human/<session>/files/`), not in a model-writable path and not in
+  the source list; attaching one sends **no** automatic message, and the person tells the
+  model the path. The source list stays the provenance for sources; `human_files` rows and the
+  human channel are the record for human files.
 - **Model-declared artifacts are optional.** `outputs/` is a display-only convention a person
-  can rely on; an explicit `record_artifact` call is a P1 convenience, never required and
-  never a host policy. Files remain downloadable without it; the console does not auto-curate.
+  can rely on; P1a's model-written `outputs/artifacts.json` manifest (`record_artifact`
+  realized as a manifest, not an MCP tool or a call) is a convenience, never required and
+  never a host policy. The manifest is model-authored; the snapshot rows/bytes remain
+  host-owned residual facts, and a malformed or missing manifest is simply ignored. Files
+  remain downloadable without it; the console does not auto-curate.
 - **No approval, planner, compactor or scheduler.** No per-file or per-command approval, no
   planner choosing which files to read or keep, no compactor rewriting source or workspace
   content, no scheduler. The model decides what to read and write; the person decides what to
@@ -713,3 +725,130 @@ check above:
 - WAL/pragmas, backups, K8s single-node, Windows/Kiri volume and Phase 2/3 limits are in
   [ADR 0032](0032-sqlite-wal-control-plane-store.md). The Freehand check and the P0.1
   host-owned principle stand unchanged.
+
+
+## Update (2026-12-21): P1a — mid-session human files and model-declared artifacts
+
+The first P1 increment landed on 2026-12-21, alongside `console.db` schema v2 (ADR 0032
+update block). It adds two things without changing the five imports, the gateway, the toolhost
+or the sources rules: **human files on `/human/files`** and **model-declared artifacts via an
+optional `outputs/artifacts.json` manifest**. Git sources, Projects, and push/branch/PR export
+remain **P1b**; the Git image/token decisions are P1b, not part of P1a. P2 (host bridge) and P3
+(connectors) are unchanged.
+
+### Human files (the person, mid-session)
+
+- **What it is.** A person can add files to a **running** session on the human channel. They
+  are **not sources**: no seed copy, no `sources`/`file_sessions` rows, no restart, and no
+  model-writable path. The agent reads them read-only at `/human/files/<relpath>` inside the
+  existing `/human` mount; the human remains the source authority and the model decides
+  whether to read them.
+- **Flow.** Two-step staging upload (`POST /api/uploads` → `PUT /api/uploads/{id}/content`),
+  then `POST /api/sessions/{id}/human-files` with `{"upload_id":"…"}`. `GET
+  /api/sessions/{id}/human-files` lists `{id, name, path, bytes, sha256, created_at}` in
+  insertion order, where `path` is the agent-visible `/human/files/<name>`. Success is `201
+  {"file":{…}}`. Attaching does **not** write to the inbox and does not auto-send a message:
+  the UI shows the agent path, and the person tells the model where to look. The UI's
+  message-composer **Attach file** control is enabled only when the session can receive human
+  input and is running; it uploads each selected file, posts the attach, refreshes the list and
+  keeps failed entries/errors visible.
+- **Storage, persistence, and limits.** Bytes live at
+  `<home>/human/<session>/files/<relpath>` (host-owned, `0600`, nested relative names allowed,
+  `0700` directories) on the human channel, which the local/socket/K8s launcher already mounts
+  read-only at `/human` in the session. A human file persists with the human channel; `down`
+  and `DELETE` keep it; retention still prunes only `ephemeral/`. No overwrite (same name →
+  `409`), no delete in P1a. Human files **share the source limits** (no new env vars): per
+  file ≤ `LIMES_MAX_UPLOAD_BYTES`, per-session count ≤ `LIMES_MAX_SOURCES` (200), per-session
+  total bytes ≤ `LIMES_MAX_SESSION_SOURCE_BYTES` (128 MiB). An unknown/expired/pending/bad
+  upload reuses the source-upload validation statuses (400); not running → 409 with the
+  launcher's `human files need a running session: …`; conflict → 409; too large → 413; bad
+  path/name → 400.
+- **Kubernetes and audit.** Human files live on the human claim (`limes-human-channels`), not
+  the console state PVC: the console mounts it at `/state/human` and the Pod mounts its
+  `<session>` subPath read-only at `/human`; `POST /human-files` needs the same reachable
+  human-channel check as `POST /messages` (501 when the launch record's `human_claim` is
+  missing/mismatched; local/socket have no such check). `console.db` schema v2 adds
+  `human_files` rows; the seventh console audit action, `human_file`, records attach success
+  and failed attempts in `console_audit` (no file bytes or tokens). `GET /api/host` is
+  unchanged; `files` still means the file capability is on.
+- **Shell sessions only in practice.** `/human/files/<name>` is a path, and the five imports
+  have no file read: the agent can read it only through `work.execute` (`bash -lc`), so a
+  tool-first session has no way to read human files. The UI hint says "(shell sessions)".
+
+### Model-declared artifacts (`outputs/artifacts.json`)
+
+- **Manifest, not a tool.** `record_artifact` is realized as a model-written manifest at
+  `outputs/artifacts.json` in the workspace copy, not as an MCP tool and not as a new binary:
+  the toolhost has no workspace mount, so a tool call could not read the files it declares.
+  A call form remains future if a workspace tool/capability lands. The manifest is optional:
+  `outputs/` convention and **Keep as output** (pin) still work without it.
+- **Format.** Top-level JSON object:
+  `{"version":1,"artifacts":[{"path":"outputs/report.md","title":"Final report"},{"path":"analysis/data.csv"}]}`.
+  `version`, when present, must be integer `1` (otherwise the manifest is ignored); `artifacts`
+  must be an array (else ignored); each entry is an object with a string `path` and optional
+  string `title` (trimmed; empty/default → basename; longer than 200 UTF-8 bytes → that entry
+  is skipped). Invalid or malformed entries are skipped tolerantly — they never fail a
+  snapshot; a missing, non-regular, symlinked or outside-workdir path is skipped; duplicate
+  declared paths keep the first; `outputs/artifacts.json` itself is never an artifact and is
+  not collected as an output. The manifest is capped at 256 KiB (larger → declarations
+  ignored, no error) and declared entries at `LIMES_MAX_ARTIFACTS` (the final artifact count
+  limit still applies). Paths are workspace-relative, normalized, no traversal/symlink, and
+  may be under `outputs/` or elsewhere in the workspace copy.
+- **Snapshot semantics (`from: "declared"`).** The snapshot (still only when the session is
+  not running) takes declared paths: a declared path under `outputs/` replaces the convention
+  `from: "outputs"` entry for that path (the declared title wins; no duplicate), and a declared
+  path elsewhere is an additional artifact with `from: "declared"`. Declared titles/defaults
+  are used. Same-sha reuse keeps the artifact id and updates `from`/`title` if they changed;
+  a changed sha gets a new id and removes the old snapshot. Artifacts for paths no longer
+  output/declared are kept as history (like removed outputs), and pinned artifacts are always
+  kept. Snapshot bytes still live at
+  `<home>/files/<session>/artifacts/<artifact-id>/<workspace-relative path>`; rows are saved
+  transactionally in `console.db` with `from` in `outputs|pinned|declared`. A declared file
+  over `LIMES_MAX_ARTIFACT_BYTES` fails with
+  `too_large: artifact "<path>" is N bytes; the artifact limit is M bytes` (the existing
+  outputs message is kept for convention outputs); the count limit keeps its conflict message.
+  History entries are inserted with `created_at` and ordered by `created_at, id` as before.
+- **UI.** The Outputs tab/card shows the declared title and the label **declared by the
+  agent** for `from: "declared"`; the Outputs tab notes the optional model manifest
+  `outputs/artifacts.json` (including when the list is empty), and the Files view's empty
+  state mentions it.
+
+### Freehand check still holds
+
+- **Human authority.** The person decides what to attach and what to keep; the model cannot
+  add sources, cannot write the human channel, and cannot pin or declare away host facts.
+  Attaching a human file does not amend the prompt and sends no message; the model decides
+  whether to read `/human/files/…`.
+- **Host records facts, host facts are host-owned.** `human_files` rows, artifact rows and
+  snapshot bytes are console-owned (`console.db`, human channel, `files/<session>/artifacts/`),
+  outside the agent-writable `sessions/<id>/`. The manifest is **model-authored** input: the
+  console treats it as data, never as instructions, skips what is malformed or unsafe, and
+  records the snapshot; the snapshot row/bytes remain host-owned residual facts. The console
+  never treats the manifest as authoritative over what exists and never claims the person
+  kept a file merely because the model declared it (the person still decides what to keep;
+  declared rows are history until downloaded/pinned).
+- **Limits are bounds, not policy.** Byte/count/manifest-size limits reject with clear errors
+  or ignore declarations; they never silently rewrite content. Previews are unchanged.
+- **No approval/planner/compactor/scheduler.** The host does not choose which files the model
+  reads or declares; there is no auto-message, auto-pin or auto-curation.
+- **Credential boundary unchanged.** Human files and declared snapshots never enter the
+  gateway; no provider key or MCP secret is involved. A P1b Git token remains a P1b decision.
+
+### Evidence and what remains
+
+- Package tests cover `console/db` schema v2/migration and `human_files` APIs, the launcher's
+  human-file attach/list and declared-manifest snapshot semantics, and the server's
+  `/human-files` routes, statuses and `human_file` audit rows; the UI wire/unit tests cover the
+  composer attach flow, `/human/files` list, the declared label/title and the manifest hint.
+  The **43-case golden harness stays 43 cases** (human files and the manifest are not golden
+  cases); the container smoke's files phase attaches a human file, waits for the mock agent to
+  read `/human/files/human-note.txt` and write `outputs/artifacts.json`, and asserts the
+  `human_files` row/file, the `from: "declared"` report title, the `human_file` audit row and
+  persistence after `down`. The container smoke now has a **P1a files phase** in CI Docker;
+  no live Docker/Podman/Kubernetes run is recorded from this tree.
+- **P1b remains:** Git as a first-class source and Projects — console-side `git`, repository
+  mode/worktrees/projects, diff/patch/push/branch/PR export, and the Git image/token
+  decisions. **P2** host bridge, **P3** connectors, and a tool-first workspace-files
+  capability / MCP `record_artifact` call form remain future. Schema v2 details are in the
+  ADR 0032 update block; Phase 2 (`session.db`/`usage.db`) and Phase 3 (Postgres) are
+  unchanged.

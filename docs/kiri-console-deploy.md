@@ -257,9 +257,12 @@ Six facts make that the case:
 
 - the console reads `$LIMES_HOME/sessions/<id>/` (`console/session`, `LIMES_HOME=/state`);
 - a session Pod writes to `/state/sessions/<id>/` on **its own** volume;
-- the console writes `<home>/human/<session>/inbox.jsonl`, while a session Pod reads
-  `/human/inbox.jsonl` on a claim mounted at `/human` read-only with `subPath: <session>`; the
-  console cannot reach a Pod's local filesystem;
+- the console writes `<home>/human/<session>/inbox.jsonl` and P1a human files under
+  `<home>/human/<session>/files/`, while a session Pod reads `/human/inbox.jsonl` and
+  `/human/files/…` on a claim mounted at `/human` read-only with `subPath: <session>`; the
+  console cannot reach a Pod's local filesystem. Without the claim, messages and human-file
+  attach are unavailable (501 when the launch record's `human_claim` is missing/mismatched);
+  `human_files` rows are in `console.db` on the console PVC;
 - a file session needs the console's seed (`workspaces/<session>/sources/`), the Pod's `/work`
   (the same claim's `workspaces/<session>` subPath) and the console's view of
   `ephemeral/<session>/` on one filesystem, so the shared session-storage claim is also what
@@ -268,10 +271,13 @@ Six facts make that the case:
   are rows in `console.db` and snapshot bytes are under `files/<session>/artifacts/`; the
   console keeps both on its own `/state` PVC, so a session Pod never mounts or sees them and
   the agent cannot rewrite the console's record (P0.1, ADR 0032);
-- the console's **SQLite WAL database** `console.db` (launches, idempotency, audit, file-facts
-  metadata) is also on the console's own `/state` PVC, never on the shared claim: WAL needs a
-  local POSIX filesystem, so it cannot live on the RWX/NFS claim; K8s stays single-node for
-  the DB in Phase 1.
+- the console's **SQLite WAL database** `console.db` (schema v2: launches, idempotency, audit,
+  file-facts and `human_files` metadata) is also on the console's own `/state` PVC, never on
+  the shared claim: WAL needs a local POSIX filesystem, so it cannot live on the RWX/NFS
+  claim; K8s stays single-node for the DB in Phase 1. The `human_files` rows are in the DB on
+  the console PVC while their bytes are on the human claim — back up and restore the pair
+  together. Declared-artifact rows/snapshot bytes stay on the console PVC (`files/`), with the
+  manifest read from the workspace copy.
 
 All of these are only visible at once if they are the same directory on both sides, which needs
 ReadWriteMany — and the k3s default `local-path` provisioner is ReadWriteOnce. The single-node
@@ -298,10 +304,11 @@ claim at `/state/human`. The `/state/workspaces` and `/state/ephemeral` mounts a
 file sources on: the launcher sees `LIMES_LAUNCHER_STATE_PVC`, gives each session Pod `/work`
 from the claim's `workspaces/<session>` subPath (read-only), the console materializes the
 seed under `<home>/workspaces/<session>/sources/` before launch, and the host writes its
-working copy and diff under `<home>/ephemeral/<session>/`. `console.db` (+ `-wal`/`-shm`) and
-the snapshot blobs under `<home>/files/<session>/artifacts/` stay on the console's own
-`/state` PVC (`limes-console-state`), not on the shared session-records claim; the session Pod
-has no `console.db` or `files/` directory. On the first start after the upgrade the console
+working copy and diff under `<home>/ephemeral/<session>/`; human files live on the human claim
+at `<home>/human/<session>/files/`. `console.db` (+ `-wal`/`-shm`) and the snapshot blobs under
+`<home>/files/<session>/artifacts/` stay on the console's own `/state` PVC
+(`limes-console-state`), not on the shared session-records claim; the session Pod has no
+`console.db` or `files/` directory. On the first start after the upgrade the console
 imports any legacy `launches.jsonl`, `console-audit.jsonl` and
 `files/<session>/{sources,artifacts}.json` once into `console.db` and renames consumed files
 `<name>.imported` (inert). Because WAL needs a local POSIX filesystem, do not move the
@@ -329,18 +336,29 @@ its 501 for create).
    directory and asserts the console lists it **and** that it is a directory.
 2. **The human channel is the claim root, and the Pod gets a session subPath.** The console
    mounts `limes-human-channels` at `/state/human` with **no** subPath and writes
-   `$LIMES_HOME/human/<session>/inbox.jsonl`. The launcher mounts the same claim read-only at
-   `/human` in each session Pod with `subPath: <session>`, so the host reads
-   `/human/inbox.jsonl`. The claim must be writable by console uid 1000 and readable by
-   session Pods. The script probes the console side by creating a directory under the node's
-   `/var/lib/limes/human-channels` and asserting the console sees and can write
-   `/state/human/<session>/`.
-3. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (the provisioner creates it
+   `$LIMES_HOME/human/<session>/inbox.jsonl` and P1a `$LIMES_HOME/human/<session>/files/<relpath>`.
+   The launcher mounts the same claim read-only at `/human` in each session Pod with `subPath:
+   <session>`, so the host reads `/human/inbox.jsonl` and `/human/files/<relpath>` (the console
+   writes the files; the Pod never writes the human claim). The claim must be writable by
+   console uid 1000 and readable by session Pods. Human-file attach requires the launch
+   record's `human_claim` to match the configured claim (501 otherwise); `human_files` rows
+   are in `console.db` on the console PVC. The script probes the console side by creating a
+   directory under the node's `/var/lib/limes/human-channels` and asserting the console sees
+   and can write `/state/human/<session>/`.
+3. **`console.db` schema v2 and backups.** A v1 database migrates on first open (rows
+   preserved; `human_files` added and `artifacts.from` widened to `declared`); a fresh DB ends
+   at v2; an older console refuses a v2 DB, so keep a pre-upgrade backup if you may need to
+   run the old binary. Back up `console.db` + the snapshot blobs (console PVC) **and** the
+   human claim (`inbox.jsonl` + `files/`) together: restoring the DB without the human channel
+   leaves dangling `human_files` rows. `console.db` and snapshots are on
+   `limes-console-state`, human-file bytes on `limes-human-channels`, and seeds/work copies on
+   `limes-session-records`; the three claims are deleted separately.
+4. **`hostPath` ignores `fsGroup`.** Unlike a local-path claim (the provisioner creates it
    `2777` owned by `0:1000`), a hostPath is mounted exactly as it is on the node. Both writers
    run as uid 1000, so the three directories must be created `1000:1000 0777` up front — the
    script runs `install -d -o 1000 -g 1000 -m 0777` through `kiri exec` and asserts the mode,
    because a `mkdir -p` that already exists does not fix the owner.
-4. **File sources need `workspaces/` and `ephemeral/` mounted too, and `LIMES_LAUNCHER_STATE_PVC`.**
+5. **File sources need `workspaces/` and `ephemeral/` mounted too, and `LIMES_LAUNCHER_STATE_PVC`.**
    The session-records claim already holds them (`<claim>/workspaces/<session>/sources/…` and
    `<claim>/ephemeral/<session>/`), so the console patch mounts the same claim at
    `/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`).
@@ -354,7 +372,7 @@ its 501 for create).
    stay on the console Deployment's own `/state` PVC (`limes-console-state`), not on this
    claim; the Pod never mounts them. Keep the `/state/sessions`, `/state/workspaces` and
    `/state/ephemeral` mounts together.
-5. **`console.db` stays on the console's own PVC, separate from the shared claim.** The
+6. **`console.db` stays on the console's own PVC, separate from the shared claim.** The
    console's `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`),
    the snapshot blobs, `uploads/` and the rest of the console state; the session-records claim
    is mounted only at `/state/sessions`, `/state/workspaces` and `/state/ephemeral`. WAL needs
@@ -378,7 +396,9 @@ Longhorn RWX, or a cloud file service). Delete the three PVs/PVCs and this overl
 claims at that StorageClass instead, and keep the `subPath` mounts (`sessions`, `workspaces`,
 `ephemeral`), the human channel's claim-root/`subPath: <session>` shape and the launcher
 variables — those do not change; file sources need that RWX claim so every session Pod sees
-the console's seed and work copy. Do not put the console's `limes-console-state` (and its
+the console's seed and work copy, and human files need the human claim mounted the same way
+(the human claim's `subPath: <session>` shape is unchanged; `human_files` rows stay in
+`console.db` on the console PVC). Do not put the console's `limes-console-state` (and its
 `console.db`) on that RWX backend: WAL needs a local POSIX filesystem, so multi-node/HA of the
 control-plane store is Phase 3 of ADR 0032 (Postgres), and K8s stays single-node for the DB.
 Do not put two console replicas on a shared claim either: `console.db` is a single-writer WAL

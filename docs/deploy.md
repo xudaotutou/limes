@@ -919,12 +919,17 @@ paths and shape are shared with the validated Kiri single-node design
 |---|---|---|---|
 | `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources** work (`GET /api/host` `files: true`) — the console materializes the seed under `workspaces/<session>/sources/` and reads the work copy/diff from `ephemeral/<session>/`; `console.db` and snapshot blobs (`files/<session>/artifacts/`) stay on the console's own `limes-console-state` PVC, not on this claim |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
-| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages: console writes `<home>/human/<session>/inbox.jsonl`, host reads `/human/inbox.jsonl` |
+| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages and P1a human files: console writes `<home>/human/<session>/inbox.jsonl` and `<home>/human/<session>/files/<relpath>`, host reads `/human/inbox.jsonl` and `/human/files/<relpath>`; `human_files` rows stay in `console.db` on the console's own PVC |
 
 The human claim must be writable by console uid 1000 and readable by the session Pods.
-Messages work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and the claim is mounted on
-both sides; when it is unset or not mounted, the console's message API still refuses and the
-UI disables messaging, while the rest of the console keeps working. **File sources** need
+Messages and P1a human files work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and the
+claim is mounted on both sides; when it is unset or not mounted, the console's message API still refuses, human-file attach is refused (501 when the launch record's `human_claim` is
+missing/mismatched), and the UI disables messaging/home-file attach, while the rest of the
+console keeps working. Human-file bytes live on this claim at
+`<home>/human/<session>/files/<relpath>`; `human_files` rows are in `console.db` on the
+console's own PVC, so back up the DB and the human claim together. Declared artifacts
+(`outputs/artifacts.json`) need no new storage: the manifest is read from the workspace copy
+and snapshot bytes stay under `<home>/files/<session>/artifacts/` on the console's own PVC. **File sources** need
 `LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
 mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
 so the seed the console writes is the seed the Pod reads, and the host writes its working
@@ -939,17 +944,22 @@ rules, and [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for 
 detail.
 
 **Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`)
-holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`), upload staging, the file-store
-snapshot blobs and the console's other state. On the first start after the upgrade, the console
-imports any legacy `launches.jsonl`, `console-audit.jsonl` and
+holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v2**), upload staging, the
+file-store snapshot blobs and the console's other state. On the first start after the upgrade,
+the console imports any legacy `launches.jsonl`, `console-audit.jsonl` and
 `files/<session>/{sources,artifacts}.json` into `console.db` once and renames consumed files
-`<name>.imported` (inert; a rename failure is only a warning). Back up the DB with SQLite's
-`.backup`/`VACUUM INTO` or stop the console and copy `console.db` **with** `-wal`/`-shm`;
-copying only `console.db` while it runs can lose committed transactions. The DB lives on the
-console's PVC, which is deleted with the namespace/PVC — back it up separately from the
-hostPath session-records directories (session records and work copies survive on the node;
-`console.db`, snapshots, launch/audit history and file facts do not). WAL needs a local POSIX
-filesystem; do not move the console's `/state` to an RWX/NFS claim. See
+`<name>.imported` (inert; a rename failure is only a warning). A v1 DB migrates to v2 on first
+open with rows preserved (`human_files` added; `artifacts.from` widened to include `declared`);
+a fresh DB ends at v2; an older console refuses a v2 DB, so take a pre-upgrade backup if you
+may need to run the old binary. The legacy importer is unchanged (it imports only
+`outputs`/`pinned` rows, never `declared`). Back up the DB with SQLite's `.backup`/`VACUUM INTO`
+or stop the console and copy `console.db` **with** `-wal`/`-shm`; copying only `console.db`
+while it runs can lose committed transactions. The DB lives on the console's PVC, which is
+deleted with the namespace/PVC — back it up separately from the hostPath session-records and
+human-channels directories (session records, work copies and human-file bytes survive on the
+node; `console.db`, snapshots, launch/audit history, `human_files` rows and file facts do not,
+and `human_files` rows must be restored with the human-channel files or they dangle). WAL needs
+a local POSIX filesystem; do not move the console's `/state` to an RWX/NFS claim. See
 [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) and
 [operations](operations.md#console-state-store-sqlite-wal).
 
@@ -979,7 +989,10 @@ shapes and the human channel's claim-root/`subPath: <session>` shape unchanged �
 on multi-node need that RWX claim for the same reason. The host directories stay the same
 three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`. The console's
 own `limes-console-state` PVC (holding `console.db` + snapshots) stays node-local; multi-node
-and HA for the control-plane DB are Phase 3 (Postgres), not a shared WAL file.
+and HA for the control-plane DB are Phase 3 (Postgres), not a shared WAL file. The human claim
+(`limes-human-channels`) carries `inbox.jsonl` and P1a `files/` and keeps the claim-root/`subPath:
+<session>` shape; `human_files` rows stay in `console.db` on the console PVC. Declared
+artifacts need no new volume.
 [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
 recipe, the host-directory failure mode, and the note that a hostPath is neither a security
 boundary nor a backup.
@@ -1002,12 +1015,14 @@ namespace change also needs the `Namespace` object renamed, and
 (`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
 NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
 kustomization deletes the state PVCs (including the console's `limes-console-state`, which
-holds `console.db` with launches/idempotency/audit/file-fact metadata and the snapshot blobs
-`files/<session>/artifacts/`), the three storage PVCs and their PVs, and
+holds `console.db` with launches/idempotency/audit/file-fact/`human_files` metadata and the
+snapshot blobs `files/<session>/artifacts/`), the three storage PVCs and their PVs, and
 the namespace, but Kubernetes never deletes a `hostPath` directory — the session records
-(including file-source seeds and working copies), usage ledger and human channels survive on
-the node (copy or snapshot them if they matter). Back up `limes-console-state` separately: the
-DB, launch/audit history, file facts and snapshots do not survive the namespace deletion.
+(including file-source seeds and working copies), usage ledger and human channels (including
+human-file bytes) survive on the node (copy or snapshot them if they matter). Back up
+`limes-console-state` and the human channel together: the DB, launch/audit history, file facts,
+`human_files` rows and snapshots do not survive the namespace deletion, and a DB restored
+without the human channel leaves dangling `human_files` rows.
 
 ## podman, no cluster
 

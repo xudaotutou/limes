@@ -996,6 +996,51 @@ async fn handle_events(
 }
 
 ///|
+/// A Kubernetes session's human channel is reachable only when its launch record's
+/// `human_claim` names the same shared claim as this console's `LIMES_LAUNCHER_HUMAN_PVC`.
+/// `POST /messages` and `POST /human-files` both refuse an unreachable channel with this
+/// 501. (The text names the message action; human files reuse the same message.)
+fn check_k8s_human_channel(
+  state : ServerState,
+  id : String,
+  record : @launcher.LaunchRecord,
+) -> Result[Unit, ApiError] {
+  let configured = state.config.launcher.human_pvc
+  let claim = record.human_claim
+  let claim_ok = match (claim, configured) {
+    (Some(claim), Some(configured)) => claim == configured
+    _ => false
+  }
+  if claim_ok {
+    return Ok(())
+  }
+  let why = match (claim, configured) {
+    (None, _) =>
+      "its launch record has no human_claim: LIMES_LAUNCHER_HUMAN_PVC was not set when it launched, so the Pod's /human channel is a private emptyDir"
+    (Some(claim), None) =>
+      "its launch record has human_claim " +
+      rust_quote(claim) +
+      ", but this console has LIMES_LAUNCHER_HUMAN_PVC unset"
+    (Some(claim), Some(configured)) =>
+      "its launch record has human_claim " +
+      rust_quote(claim) +
+      ", but this console's LIMES_LAUNCHER_HUMAN_PVC is " +
+      rust_quote(configured) +
+      "; the console can only write a claim it shares with the Pod"
+  }
+  Err(
+    api_error(
+      501,
+      "session " +
+      rust_quote(id) +
+      " runs as a Kubernetes Pod and its human channel is not reachable from this console: " +
+      why +
+      ". Set LIMES_LAUNCHER_HUMAN_PVC to the same claim for both the console and the Pod at launch (and launch a new session); until then this session can be stopped, not talked to.",
+    ),
+  )
+}
+
+///|
 /// `POST /api/sessions/{id}/messages` — append one line to the human's inbox.
 async fn handle_messages(
   state : ServerState,
@@ -1055,37 +1100,9 @@ async fn handle_messages(
         ),
       )
     }
-    let configured = state.config.launcher.human_pvc
-    let claim = record.human_claim
-    let claim_ok = match (claim, configured) {
-      (Some(claim), Some(configured)) => claim == configured
-      _ => false
-    }
-    if !claim_ok {
-      let why = match (claim, configured) {
-        (None, _) =>
-          "its launch record has no human_claim: LIMES_LAUNCHER_HUMAN_PVC was not set when it launched, so the Pod's /human channel is a private emptyDir"
-        (Some(claim), None) =>
-          "its launch record has human_claim " +
-          rust_quote(claim) +
-          ", but this console has LIMES_LAUNCHER_HUMAN_PVC unset"
-        (Some(claim), Some(configured)) =>
-          "its launch record has human_claim " +
-          rust_quote(claim) +
-          ", but this console's LIMES_LAUNCHER_HUMAN_PVC is " +
-          rust_quote(configured) +
-          "; the console can only write a claim it shares with the Pod"
-      }
-      return Err(
-        api_error(
-          501,
-          "session " +
-          rust_quote(id) +
-          " runs as a Kubernetes Pod and its human channel is not reachable from this console: " +
-          why +
-          ". Set LIMES_LAUNCHER_HUMAN_PVC to the same claim for both the console and the Pod at launch (and launch a new session); until then this session can be stopped, not talked to.",
-        ),
-      )
+    match check_k8s_human_channel(state, id, record) {
+      Err(error) => return Err(error)
+      Ok(_) => ()
     }
   }
   let is_socket = state.config.launcher.backend is @core.LauncherBackend::Socket

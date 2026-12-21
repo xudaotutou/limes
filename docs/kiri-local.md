@@ -301,13 +301,19 @@ path under Kiri and is **not** suitable. Give `--state-dir` (or `LIMES_HOME`) a 
 inside the WSL distro's ext4 rootfs (for example `/home/you/.limes`, passed as a WSL path or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. If WAL is refused,
 the console fails at startup with a clear error naming the path; there is no fallback journal
-mode. `console.db` (+ `-wal`/`-shm`) is created `0600`; the agent's `/state` bind is read-only,
-so it can read but not write the DB or the `files/<session>/` snapshot blobs. The DB is one
-replica only — do not run two consoles against the same state root. Legacy
+mode. `console.db` (+ `-wal`/`-shm`) is created `0600` and is at **schema v2** (P1a adds
+`human_files` and `artifacts.from = 'declared'`; a v1 DB migrates on open, rows preserved; an
+older console refuses a v2 DB, so take a backup before upgrading if you may need the old
+binary). The agent's `/state` bind is read-only, so it can read but not write the DB, the
+`files/<session>/` snapshot blobs or the human channel; human files live under
+`<home>/human/<session>/files/` and are read-only at `/human/files/…` in the agent. The DB is
+one replica only — do not run two consoles against the same state root. Legacy
 `launches.jsonl`/`console-audit.jsonl`/`files/<s>/sources.json`/`artifacts.json` are imported
 once on first open and renamed `.imported`; back up `console.db` with SQLite `.backup`/`VACUUM
 INTO`, or stop the console and copy DB + `-wal`/`-shm` together (copying only the DB while it
-runs can lose committed transactions).
+runs can lose committed transactions), and include `files/`, `workspaces/`, `human/` (human
+files) and `sessions/` in the backup set. A `human_files` row and its human-channel bytes must
+be restored together.
 
 ## Socket discovery and overrides
 

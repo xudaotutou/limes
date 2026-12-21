@@ -67,8 +67,10 @@ spec:
       storage: 1Gi
   volumeName: limes-usage-ledger
 ---
-# Human messages: the console writes <session>/inbox.jsonl under this claim and each session
-# Pod reads its own <session> directory, mounted read-only at /human.
+# Human messages and human files: the console writes <session>/inbox.jsonl and
+# <session>/files/<relpath> under this claim and each session Pod reads its own <session>
+# directory, mounted read-only at /human (so the agent sees /human/inbox.jsonl and
+# /human/files/<relpath>).
 apiVersion: v1
 kind: PersistentVolume
 metadata:

@@ -3,8 +3,9 @@
 The console's launcher package in MoonBit: the socket launcher over the Docker-compatible
 Engine API (Kiri, Docker and Podman profiles), the legacy host-CLI local container runtimes
 (podman, Docker, Kiri profiles), Kubernetes Pods through `kubectl`, launch records in
-`<home>/console.db`, the per-session owner file, the human channel, the session file store,
-runtime probes, and failure diagnostics.
+`<home>/console.db`, the per-session owner file, the human channel (messages and P1a human
+files), the session file store (including the model-declared artifact manifest), runtime
+probes, and failure diagnostics.
 The Rust sources under `crates/console/src/launcher.rs` and `crates/console/tests/launcher.rs` are
 the behavior oracle; this package ports that behavior and adds the runtime-profile
 requirements (aliases, `--user`, SELinux, Windows path handling, image policy, probes, the
@@ -33,7 +34,9 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `k8s_manifest.mbt` | the Pod manifest JSON (agent + gateway, claims, ConfigMaps, human PVC) |
 | `pod_diagnostics.mbt` | Pod status mapping, container diagnostics, bounded event parsing |
 | `k8s.mbt` | `K8sLauncher`: kubectl create/get/delete/events, key source, human PVC |
-| `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
+| `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`, `from` ∈ `outputs`/`pinned`/`declared`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
+| `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0600` blob on the human channel, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
+| `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
@@ -159,6 +162,51 @@ their own JSON.
 `inbox.jsonl`, creating the directory. `write_owner_if_absent` creates `<session>/owner`
 once with `create_new`: the same owner is a no-op, another owner is an error, control
 characters are refused before any file exists.
+
+### Human files and declared artifacts (P1a)
+
+```moonbit
+pub(all) struct HumanFile { id, name, path, bytes, sha256, created_at }  // path = "/human/files/" + name
+pub fn HumanFile::to_json(self) -> Json
+pub async fn attach_human_file(home, session, upload_id, limits : FileLimits) -> Result[HumanFile, String]
+pub fn list_human_files(home, session) -> Result[Array[HumanFile], String]
+pub fn is_human_file_not_running(error : String) -> Bool
+pub fn human_files_dir(home, session) -> String
+pub let human_file_id_prefix : String          // "hf_"
+pub let human_file_not_running_prefix : String // "human files need a running session: "
+pub let max_artifact_manifest_bytes : Int64    // 262144 (256 KiB)
+```
+
+`attach_human_file` requires a **running** session (launch record without `stopped_at`, meta
+not terminal), loads the completed staging upload with the same validation as a source
+(`load_attach_upload`/`verified_staged_bytes`, shared error messages), normalizes the upload's
+name (nested relative names allowed), enforces the **shared source limits** (per-file
+`max_upload_bytes`, count `max_sources`, total `max_session_source_bytes`; a duplicate name is
+`conflict: a human file named "<name>" already exists in this session's human channel…`, count
+`conflict: this session's human channel already holds N files; the limit is M`, total
+`too_large: this session's human channel would hold N bytes; the limit is M`), writes the blob
+`0600` under `0700` directories at `<home>/human/<session>/files/<name>` (no overwrite or
+symlink following), inserts the `human_files` row (`hf_<24 hex>`), and consumes the staging
+upload only after success (a cleanup failure is a warning). On a DB failure it removes the
+written blob and only the directories it created; a failed attach keeps staging for retry. It
+never writes the inbox, sources, seed or workspace copy. `list_human_files` returns rows in
+insertion order; a missing DB/rows is `[]`. `HumanFile.path` is the agent-visible
+`/human/files/<name>` (the launcher already mounts `<home>/human/<session>` read-only at
+`/human` for socket/local/K8s).
+
+`snapshot_outputs` reads the optional model-written `outputs/artifacts.json` (see
+`artifact_manifest.mbt`): valid declarations become `from: "declared"` artifacts; a declared
+path under `outputs/` replaces the convention `from: "outputs"` entry (declared title wins, no
+duplicate); a declared path elsewhere is an additional artifact. Malformed entries, the
+manifest itself, missing/non-regular/symlink/outside paths and duplicate paths are skipped
+tolerantly; the manifest is capped at 256 KiB and declared entries at `max_artifacts`; the
+final artifact count limit and per-file `max_artifact_bytes` apply (`too_large: artifact
+"<path>" is N bytes; the artifact limit is M bytes` for declared, the existing outputs message
+for convention outputs). Same-sha reuse keeps the id and updates `from`/`title`, a changed sha
+gets a new id and removes the old snapshot, and paths no longer output/declared keep their
+artifact as history; pinned artifacts are always kept. Snapshot bytes remain under
+`files/<session>/artifacts/<artifact-id>/<workspace-relative path>`; there is no MCP
+`record_artifact` tool or new binary (the toolhost has no workspace mount).
 
 ### Probes (shared with setup)
 
@@ -384,7 +432,10 @@ environment, so there is one config source of truth.
 - **Human channel**: local sessions create `<home>/human/<session>` and mount it read-only
   at `/human`; K8s with `LIMES_LAUNCHER_HUMAN_PVC` creates the subPath directory before
   `kubectl create` and mounts the claim read-only at `/human` with `subPath: <session>`; the
-  record carries `human_claim` and the gateway never mounts it.
+  record carries `human_claim` and the gateway never mounts it. P1a human files are written by
+  the console under `<home>/human/<session>/files/` and read by the agent at
+  `/human/files/<relpath>` on the same read-only mount; the launcher creates the `files`
+  directory chain and rolls back only what it created.
 - **Diagnostics**: local reports only a non-zero exit code. K8s reports phase,
   `agent`/`gateway` container states, and at most 10 newest events scoped to the Pod,
   with a `--request-timeout=5s` and an outer 5 s child bound; only status fields are
@@ -429,6 +480,10 @@ Command: `moon test --target native console/launcher` (from the repository root;
 - `records_wbtest.mbt`: append-only `launches` rows in `console.db` (newest-wins, stop
   markers, `request_id` replay ordering, invalid-record rejection, legacy import), Rust serde
   order, owner file, human channel.
+- `files_wbtest.mbt`/`artifact_manifest` coverage: upload lifecycle, source materialization and
+  rollback, host-owned layout, snapshot/pin, **P1a human files** (running-session/conflict/
+  limit/staging/rollback/no-message/`0600` checks) and the **declared-manifest snapshot**
+  (tolerant parse, title/duplicate/path rules, replace/add/history/limits).
 - `launcher_wbtest.mbt`: Noop, `launcher_from_config` for Local/K8s, 501 text.
 
 ### Contract harness (black-box golden contract)
@@ -461,6 +516,12 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
 
 ## Known gaps / limits
 
+- **P1a human files and declared artifacts are P1a-only**: human files need a running session,
+  have no delete/rename/overwrite, and are reachable by the agent only through shell (the five
+  imports have no file read); `record_artifact` is a model-written manifest, not an MCP tool
+  (a call form remains future), and Git/Projects/export are P1b. Real K8s human-file attach
+  and declared snapshots rely on the shared human claim and console PVC; no live
+  Docker/Podman/K8s run is recorded from this tree.
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real

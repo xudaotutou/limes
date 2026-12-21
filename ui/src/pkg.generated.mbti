@@ -10,6 +10,10 @@ type App
 
 type ArtifactInfo
 
+type HumanFileInfo
+
+type HumanStaged
+
 type PreviewState
 
 type SessionDetail

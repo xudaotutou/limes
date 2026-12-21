@@ -30,18 +30,24 @@
 #
 # State on the console's volume
 #   $LIMES_HOME (the PVC mounted at /state) holds:
-#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store: launches (append-only
-#                            launch records; its `owner` field is the single operator
-#                            attribution, ownerless CLI sessions show null), console_audit
-#                            (who asked for what), and the file-facts metadata
-#                            (file_sessions, sources, artifacts)
+#     console.db (+ transient -wal/-shm)  the SQLite WAL control-plane store, schema v2: launches
+#                            (append-only launch records; its `owner` field is the single
+#                            operator attribution, ownerless CLI sessions show null),
+#                            console_audit (who asked for what), file_facts metadata
+#                            (file_sessions, sources, artifacts; artifacts.from is
+#                            outputs|pinned|declared), and human_files (human files attached to
+#                            a running session). A v1 database migrates on first open.
 #     sessions/<id>/         session records the host/Pod writes (meta.json, transcript,
 #                            exec.jsonl, ...); the session Pod mounts this directory
-#     files/<id>/            host-only artifact snapshot bytes
+#     files/<id>/            host-only artifact snapshot bytes for outputs, declared
+#                            (outputs/artifacts.json) and pinned artifacts
 #                            (files/<id>/artifacts/<artifact-id>/<relpath>); the metadata is
 #                            in console.db. Written only by the console on its own /state
 #                            volume and never mounted into a session Pod, so the agent cannot
 #                            rewrite them
+#     human/<id>/            from the shared human-channels claim: inbox.jsonl (messages) and
+#                            files/<relpath> (human files attached to a running session; the
+#                            agent reads them read-only at /human/files/<relpath>)
 #     workspaces/<id>/       the read-only seed (sources/<relpath>) the session Pod mounts
 #                            at /work; from the shared session-records claim
 #     ephemeral/<id>/        the working copy and workspace.diff; from that same claim
@@ -52,8 +58,11 @@
 #   can write. console.db needs a local POSIX filesystem (SQLite WAL): keep it on this RWO
 #   PVC, never on the shared RWX/NFS claim; the install is single-node only (multi-node/HA is
 #   Phase 2/Postgres). Back it up with sqlite3 ".backup" or "VACUUM INTO" (or stop the console
-#   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots;
-#   never copy only console.db while the console runs. The workspaces/ and ephemeral/ entries
+#   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots
+#   and the human-channels host directory (human messages and files); never copy only
+#   console.db while the console runs. A v1 database migrates to v2 automatically on first
+#   open (adds human_files, allows artifacts.from='declared'); an older console refuses v2, so
+#   back up before upgrading/downgrading. The workspaces/ and ephemeral/ entries
 #   need the file-source mounts and LIMES_LAUNCHER_STATE_PVC described below; files/ and
 #   console.db stay on the console's own state volume (the `state` mount below). The spend quota
 #   (LIMES_MAX_SPEND_USD_PER_OWNER) reads LIMES_AUDIT_FILE (default
@@ -67,16 +76,25 @@
 #   Retention (LIMES_RETENTION_DAYS) prunes only $LIMES_HOME/ephemeral/ workspace copies,
 #   never session records; this Deployment sets it to 0 (off).
 #
-# Human messages (optional, needs a shared claim)
+# Human messages and human files (optional, needs a shared claim)
 #   Messaging a running session uses a ReadWriteMany claim named by
 #   LIMES_LAUNCHER_HUMAN_PVC. The console mounts that claim ROOT at /state/human and writes
 #   $LIMES_HOME/human/<session>/inbox.jsonl; the launcher mounts the same claim read-only at
 #   /human with subPath: <session> in each session Pod, so the host reads /human/inbox.jsonl.
 #   The claim must be writable by console uid 1000 and readable by the session Pods. Messages
-#   work only when this claim is configured and mounted on both sides. Both the console env and
-#   its /state/human mount are commented examples below: without them (or without the claim)
-#   the console's message API still refuses and the UI disables messaging, while the rest of
-#   the console keeps working. The Kustomize overlays and the Kiri single-node patch enable both.
+#   work only when this claim is configured and mounted on both sides.
+#   Human files: a person can attach files to a running session (the composer's Attach file);
+#   the console writes <home>/human/<session>/files/<relpath> on the same claim and the agent
+#   reads them read-only at /human/files/<relpath> through the Pod's existing /human mount.
+#   Human files are not sources (nothing is copied into the seed or sources, no restart);
+#   they share the source limits, are refused when the session is not running or the name
+#   already exists (409), and are never auto-announced in the inbox. They persist with the
+#   human claim across DELETE/down and are backed up with the human-channels host directory.
+#   Both the console env and its /state/human mount are commented examples below: without them
+#   (or without the claim) the console's message API still refuses and the UI disables
+#   messaging, while the rest of the console keeps working; human-file attaches are refused
+#   the same way (on Kubernetes the launch record must carry the matching human claim). The
+#   Kustomize overlays and the Kiri single-node patch enable both.
 #
 # Files and outputs (optional, needs a shared claim)
 #   Attaching files to a session (sources) and the workspace tree/diff need the same
@@ -93,10 +111,17 @@
 #   sources are off: GET /api/host reports files:false, the UI hides attach and Files, and a
 #   session created with sources is refused. A file session must be created with
 #   allow_shell: true (sources are read with shell commands; tool-first sessions stay
-#   tool-only). Both the env and the mounts are commented examples below; the Kustomize
-#   overlays and the Kiri single-node patch enable them. Sources and artifact snapshots are
-#   not pruned by retention: the source seed is on the claim, while console.db and the
-#   artifact snapshots are on the console's state volume; budget and back up both.
+#   tool-only). Model-declared artifacts: the agent may write outputs/artifacts.json in its
+#   work copy declaring {"path","title"} entries; once the session is not running the
+#   snapshot copies valid declared files with from:"declared" and the declared title (a
+#   declared outputs/ path replaces its convention outputs entry; the manifest itself is
+#   never an artifact). Snapshot blobs stay under /state/files/<id>/artifacts/ on the
+#   console's own state volume; human pins remain from:"pinned". Both the env and the mounts
+#   are commented examples below; the Kustomize overlays and the Kiri single-node patch
+#   enable them. Sources, human files and artifact snapshots are not pruned by retention: the
+#   source seed is on the session-records claim, human files on the human-channels claim,
+#   while console.db and the artifact snapshots are on the console's state volume; budget and
+#   back up all of them.
 #
 # The provider key
 #   The console itself never needs the provider key. Session Pods get it from the Secret named
@@ -123,8 +148,9 @@
 #   kubectl uses the in-cluster ServiceAccount automatically (no kubeconfig, no KUBECONFIG).
 #
 # What is deliberately single-replica
-#   The launch record, console audit log and file-facts metadata live in $LIMES_HOME/console.db
-#   (SQLite WAL) on the console's own RWO volume. Two consoles would each believe they own
+#   The launch record, console audit log, file-facts metadata and human_files live in
+#   $LIMES_HOME/console.db (SQLite WAL, schema v2) on the console's own RWO volume. Two
+#   consoles would each believe they own
 #   different sessions, and SQLite WAL needs a local POSIX filesystem (not NFS/RWX). This
 #   Deployment therefore runs one replica with a ReadWriteOnce volume. Scaling out needs the
 #   Phase 2 store (Postgres); HA is not part of Phase 1.
@@ -172,17 +198,21 @@ roleRef:
 # No Secret object is defined in this manifest: create limes-console-token before applying it
 # (see the header). That is what keeps `kubectl apply -f deploy/console.yaml` from overwriting
 # a real token; deploy/console-secret.example.yaml is only a template, not part of this apply.
-# The console's own state: console.db (+ transient -wal/-shm) for launches (the evidence a DELETE needs,
-# and the authority for a session's owner), console audit (who asked for what) and file-facts
-# metadata; artifact snapshots under files/<session>/artifacts/; an optional audit/usage.jsonl
-# for the spend quota; and ephemeral/ workspace copies for retention. Session Pods keep their
+# The console's own state: console.db (+ transient -wal/-shm), schema v2, for launches (the
+# evidence a DELETE needs, and the authority for a session's owner), console audit (who asked
+# for what), file-facts metadata and human_files; artifact snapshots under
+# files/<session>/artifacts/ (outputs, declared, pinned); an optional audit/usage.jsonl for
+# the spend quota; and ephemeral/ workspace copies for retention. Session Pods keep their
 # records and ledgers on their own volumes unless LIMES_LAUNCHER_STATE_PVC /
 # LIMES_LAUNCHER_AUDIT_PVC name shared RWX claims; the Kustomize overlays and the Kiri
-# single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md). Legacy
-# launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are imported once
-# and renamed .imported. SQLite WAL needs a local POSIX filesystem: keep console.db on this
-# PVC, not on the shared RWX claim; back it up with .backup/VACUUM INTO (or a consistent
-# DB+WAL/SHM copy) together with the files/ snapshots.
+# single-node design wire those claims and LIMES_LAUNCHER_HUMAN_PVC (k8s/README.md). Human
+# files (and inbox messages) live on the human-channels host directory, not on this PVC.
+# Legacy launches.jsonl, console-audit.jsonl and files/<id>/{sources,artifacts}.json are
+# imported once and renamed .imported. A v1 database migrates to v2 on first open; an older
+# console refuses v2, so back up before upgrading/downgrading. SQLite WAL needs a local POSIX
+# filesystem: keep console.db on this PVC, not on the shared RWX claim; back it up with
+# .backup/VACUUM INTO (or a consistent DB+WAL/SHM copy) together with the files/ snapshots and
+# the human-channels host directory.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -340,7 +370,9 @@ spec:
             # - { name: session-records, mountPath: /state/ephemeral, subPath: ephemeral }
             # Optional human channel: mount the shared claim at the claim ROOT (no subPath)
             # and set LIMES_LAUNCHER_HUMAN_PVC above. The console writes
-            # /state/human/<session>/inbox.jsonl; each session Pod reads /human/inbox.jsonl.
+            # /state/human/<session>/inbox.jsonl and /state/human/<session>/files/... (human
+            # files attached to a running session); each session Pod reads /human/inbox.jsonl
+            # and /human/files/... from the same claim.
             # - { name: human-channels, mountPath: /state/human }
             # kubectl wants a writable /tmp on some paths; the root filesystem is read-only.
             - { name: tmp, mountPath: /tmp }

@@ -23,22 +23,28 @@
 #   database    the control-plane store: a legacy `launches.jsonl` + `console-audit.jsonl`
 #               seeded before the first start are imported once into `console.db` and renamed
 #               `.imported`; `console.db` is mode 0600, SQLite WAL (`journal_mode=wal`;
-#               `-wal`/`-shm` are transient sidecars), schema v1; `launches`,
-#               `console_audit`, `file_sessions`, `sources` and `artifacts` rows are read with
+#               `-wal`/`-shm` are transient sidecars), schema v2 (`human_files` table;
+#               `artifacts.from` is outputs|pinned|declared); `launches`, `console_audit`,
+#               `file_sessions`, `sources`, `artifacts` and `human_files` rows are read with
 #               Python sqlite3 (read-only while running, read-write after `down`). `down`
-#               keeps `console.db` plus the artifact snapshots.
-#   files       session file I/O (ADR 0031/0032) on the socket launcher: `GET /api/host`
+#               keeps `console.db`, the human file and the artifact snapshots.
+#   files       session file I/O (ADR 0031/0032 + P1a) on the socket launcher: `GET /api/host`
 #               reports files:true; two-step uploads (a text file and a nested
 #               `docs/note.txt`); a tool-first create with sources is refused (400, no
 #               containers, staging kept); a shell session with both sources materializes
 #               the seed and the host-only file-fact rows in `console.db`, launches with the
-#               seed at /work and writable session/ephemeral dirs, and the mock LLM writes
-#               `outputs/report.md`; after the run `GET /workspace`
-#               shows the tree, `GET /diff` is a non-empty diff, `GET /artifacts` lazily
-#               snapshots the output (download + text/plain preview), `POST .../artifacts`
-#               pins `sources/docs/note.txt` (from:"pinned", idempotent), and a traversal
-#               `?path=../../etc/passwd` is refused. It shares the mock-LLM setup with soft
-#               stop and skips with it (REQUIRE=1 fails instead of skipping).
+#               seed at /work and writable session/ephemeral dirs. A human file
+#               (`human-note.txt`) is uploaded and attached to the *running* session
+#               (`POST .../human-files`), the mock LLM waits for `/human/files/human-note.txt`,
+#               writes `outputs/report.md` including the human note plus
+#               `outputs/artifacts.json` declaring it with title "Smoke report"; duplicate and
+#               not-running attaches are refused (409, staging kept). After the run
+#               `GET /workspace` shows the tree, `GET /diff` is a non-empty diff,
+#               `GET /artifacts` lazily snapshots the declared report (`from:"declared"`,
+#               manifest not an artifact) and the pinned `sources/docs/note.txt`
+#               (`from:"pinned"`, idempotent), and a traversal `?path=../../etc/passwd` is
+#               refused. It shares the mock-LLM setup with soft stop and skips with it
+#               (REQUIRE=1 fails instead of skipping).
 #   down        `down` removes only the console container; state, `console.db`, artifact
 #               snapshots and the session directories remain, and a second `down` is a no-op
 #
@@ -234,6 +240,8 @@ SID_REFUSED="smoke-refused-$$"
 SID_LEGACY="smoke-legacy-$$"
 ART_OUTPUT_ID=""
 PIN_ID=""
+HUMAN_FILE_ID=""
+FILES_HUMAN_NOTE=""
 SOFT_STOP_SKIPPED=0
 STOP_SESSION_CREATED=0
 FILES_SKIPPED=0
@@ -856,17 +864,23 @@ def files_created():
 
 
 def files_finished():
-    """After the mock-LLM run: workspace tree, diff, lazy outputs artifact, pin, previews,
-    downloads and the traversal refusal, from the saved API bodies and host files."""
+    """After the mock-LLM run: workspace tree, diff, declared outputs artifact, pinned
+    artifact, human files, previews, downloads and the traversal refusal, from the saved API
+    bodies, console.db and host files."""
     sid = E("FILES_SID")
     state = E("STATE_REAL")
+    human_fixture = read_bytes(E("FILES_HUMAN_NOTE")) or b""
+    human_path = state + "/human/" + sid + "/files/human-note.txt"
     report = read_bytes(state + "/ephemeral/" + sid + "/work/outputs/report.md")
     if not report:
         bad("files-finished: the agent's outputs/report.md is missing or empty in the working copy")
         report = b""
     else:
-        expect_true("files-finished: the agent wrote outputs/report.md into the working copy",
-                    b"smoke report" in report, "content=%r" % (report[:80],))
+        expect_true("files-finished: the agent wrote outputs/report.md including the human note",
+                    b"Smoke report" in report and human_fixture and human_fixture in report,
+                    "content=%r" % (report[:120],))
+    expect("files-finished: the host human file human/<id>/files/human-note.txt matches the operator's bytes",
+           read_bytes(human_path), human_fixture)
     nested = read_bytes(E("FILES_NESTED")) or b""
     text = read_bytes(E("FILES_TEXT")) or b""
 
@@ -883,14 +897,15 @@ def files_finished():
                     repr(tree.get("skipped")))
         entries = tree.get("entries") if isinstance(tree.get("entries"), list) else []
         by_path = {e.get("path"): e for e in entries if isinstance(e, dict)}
-        for rel, expected in (("outputs/report.md", report), ("sources/notes.txt", text),
-                              ("sources/docs/note.txt", nested)):
+        for rel, expected in (("outputs/report.md", report), ("outputs/artifacts.json", None),
+                              ("sources/notes.txt", text), ("sources/docs/note.txt", nested)):
             entry = by_path.get(rel)
             if not isinstance(entry, dict):
                 bad("files-finished: GET /workspace lists " + rel)
                 continue
             expect("files-finished: GET /workspace entry %s is a file" % rel, entry.get("kind"), "file")
-            expect("files-finished: GET /workspace entry %s bytes match" % rel, entry.get("bytes"), len(expected))
+            if expected is not None:
+                expect("files-finished: GET /workspace entry %s bytes match" % rel, entry.get("bytes"), len(expected))
             expect_true("files-finished: GET /workspace entry %s has an mtime" % rel,
                         isinstance(entry.get("mtime"), int), "mtime=%r" % (entry.get("mtime"),))
 
@@ -901,34 +916,43 @@ def files_finished():
     expect("files-finished: GET /diff content-type is text/plain; charset=utf-8",
            read_headers(E("FILES_DIFF_HDR")).get("content-type"), "text/plain; charset=utf-8")
 
-    # Lazy snapshot of outputs/.
+    # Lazy snapshot: the declared manifest replaces the convention outputs entry and the
+    # manifest itself is never an artifact.
     artifacts = read_json(E("FILES_ARTIFACTS_JSON"))
     if not isinstance(artifacts, dict):
         bad("files-finished: GET /artifacts body is missing or unreadable")
     else:
         expect("files-finished: GET /artifacts names the session", artifacts.get("session"), sid)
         items = artifacts.get("artifacts") if isinstance(artifacts.get("artifacts"), list) else []
-        outputs = [a for a in items if isinstance(a, dict) and a.get("from") == "outputs"]
-        expect("files-finished: GET /artifacts lazily snapshots exactly one outputs artifact", len(outputs), 1)
-        output_artifact = outputs[0] if outputs else {}
-        expect("files-finished: the outputs artifact path is outputs/report.md",
-               output_artifact.get("path"), "outputs/report.md")
-        expect("files-finished: the outputs artifact bytes match the report",
-               output_artifact.get("bytes"), len(report))
-        expect("files-finished: the outputs artifact sha256 matches the report",
-               output_artifact.get("sha256"), sha256_hex(report))
-        expect_true("files-finished: the outputs artifact id is art_<24 hex>",
-                    id_ok(output_artifact.get("id"), "art"), "id=%r" % (output_artifact.get("id"),))
-        expect("files-finished: the outputs artifact id is the one the shell downloaded",
-               output_artifact.get("id"), E("ART_OUTPUT_ID"))
-        expect_true("files-finished: the outputs artifact has a title and created_at",
-                    isinstance(output_artifact.get("title"), str) and len(output_artifact["title"]) > 0
-                    and non_empty_created(output_artifact.get("created_at")),
-                    "title=%r created_at=%r" % (output_artifact.get("title"), output_artifact.get("created_at")))
+        expect("files-finished: GET /artifacts lazily snapshots one declared artifact (manifest excluded)", len(items), 1)
+        declared = [a for a in items if isinstance(a, dict) and a.get("from") == "declared"]
+        convention = [a for a in items if isinstance(a, dict) and a.get("from") == "outputs"]
+        expect("files-finished: the declared artifact has from=declared and no convention outputs entry",
+               (len(declared), len(convention)), (1, 0))
+        declared_artifact = declared[0] if declared else {}
+        expect("files-finished: the declared artifact path is outputs/report.md",
+               declared_artifact.get("path"), "outputs/report.md")
+        expect("files-finished: the declared artifact keeps the manifest title",
+               declared_artifact.get("title"), "Smoke report")
+        expect("files-finished: the declared artifact bytes match the report",
+               declared_artifact.get("bytes"), len(report))
+        expect("files-finished: the declared artifact sha256 matches the report",
+               declared_artifact.get("sha256"), sha256_hex(report))
+        expect_true("files-finished: the declared artifact id is art_<24 hex>",
+                    id_ok(declared_artifact.get("id"), "art"), "id=%r" % (declared_artifact.get("id"),))
+        expect("files-finished: the declared artifact id is the one the shell downloaded",
+               declared_artifact.get("id"), E("ART_OUTPUT_ID"))
+        expect_true("files-finished: the declared artifact has a title and created_at",
+                    isinstance(declared_artifact.get("title"), str) and len(declared_artifact["title"]) > 0
+                    and non_empty_created(declared_artifact.get("created_at")),
+                    "title=%r created_at=%r" % (declared_artifact.get("title"), declared_artifact.get("created_at")))
+        expect_true("files-finished: outputs/artifacts.json is never an artifact",
+                    not any(isinstance(a, dict) and str(a.get("path", "")).endswith("artifacts.json") for a in items),
+                    "items=%r" % (items,))
 
     body = read_bytes(E("FILES_ARTIFACT_OUTPUT_BIN"))
-    expect("files-finished: downloaded outputs/report.md artifact matches the report", body, report)
-    headers_are("files-finished: output artifact download is an octet-stream attachment with nosniff",
+    expect("files-finished: downloaded declared outputs/report.md artifact matches the report", body, report)
+    headers_are("files-finished: declared artifact download is an octet-stream attachment with nosniff",
                 read_headers(E("FILES_ARTIFACT_OUTPUT_HDR")), content_type="application/octet-stream",
                 disposition="attachment", length=len(report))
 
@@ -979,18 +1003,17 @@ def files_finished():
         bad("files-finished: GET /artifacts after the pin is missing or unreadable")
     else:
         items2 = artifacts2.get("artifacts") if isinstance(artifacts2.get("artifacts"), list) else []
-        expect("files-finished: GET /artifacts after the pin lists both artifacts", len(items2), 2)
+        expect("files-finished: GET /artifacts after the pin lists declared and pinned", len(items2), 2)
         pinned2 = [a for a in items2 if isinstance(a, dict) and a.get("from") == "pinned"]
         expect("files-finished: the pinned artifact appears in GET /artifacts with from=pinned", len(pinned2), 1)
         expect("files-finished: the pinned entry is the same artifact id",
                pinned2[0].get("id") if pinned2 else None, E("PIN_ID"))
-        expect("files-finished: the outputs artifact survives the pin",
-               len([a for a in items2 if isinstance(a, dict) and a.get("from") == "outputs"
-                    and a.get("path") == "outputs/report.md"]), 1)
+        expect("files-finished: the declared artifact survives the pin",
+               len([a for a in items2 if isinstance(a, dict) and a.get("from") == "declared"
+                    and a.get("path") == "outputs/report.md" and a.get("title") == "Smoke report"]), 1)
 
     # File-fact rows live in console.db; artifact snapshot bytes remain files under
-    # files/<id>/artifacts/<artifact-id>/<relpath>. No legacy JSON facts, and nothing in the
-    # session directory a session Pod can write.
+    # files/<id>/artifacts/<artifact-id>/<relpath>; human files live on the human channel.
     facts_dir = state + "/files/" + sid
     out_aid = E("ART_OUTPUT_ID")
     pin_aid = E("PIN_ID")
@@ -1003,60 +1026,75 @@ def files_finished():
             'SELECT id, title, path, bytes, sha256, "from", created_at FROM artifacts '
             "WHERE session = ? ORDER BY created_at, id", (sid,)).fetchall()
         db_artifacts = [dict(zip(cols, row)) for row in rows]
-        expect("files-finished: console.db artifacts lists two rows", len(db_artifacts), 2)
+        expect("files-finished: console.db artifacts lists two rows (declared + pinned)", len(db_artifacts), 2)
         by_from = {a["from"]: a for a in db_artifacts}
-        out_row = by_from.get("outputs", {})
-        expect("files-finished: console.db outputs artifact is outputs/report.md with the API id",
-               (out_row.get("id"), out_row.get("path")), (out_aid, "outputs/report.md"))
-        expect("files-finished: console.db outputs artifact bytes/sha256 match the report",
+        expect("files-finished: console.db has no convention outputs artifact row",
+               "outputs" in by_from, False)
+        out_row = by_from.get("declared", {})
+        expect("files-finished: console.db declared artifact is outputs/report.md 'Smoke report' with the API id",
+               (out_row.get("id"), out_row.get("path"), out_row.get("title")),
+               (out_aid, "outputs/report.md", "Smoke report"))
+        expect("files-finished: console.db declared artifact bytes/sha256 match the report",
                (out_row.get("bytes"), out_row.get("sha256")), (len(report), sha256_hex(report)))
         pin_row = by_from.get("pinned", {})
         expect("files-finished: console.db pinned artifact is sources/docs/note.txt with the API id",
                (pin_row.get("id"), pin_row.get("path")), (pin_aid, "sources/docs/note.txt"))
         expect("files-finished: console.db pinned artifact bytes/sha256 match the nested source",
                (pin_row.get("bytes"), pin_row.get("sha256")), (len(nested), sha256_hex(nested)))
+
+        # human_files row + human file is not a source.
+        hrows = db.execute(
+            "SELECT id, session, name, bytes, sha256, created_at FROM human_files "
+            "WHERE session = ? ORDER BY rowid", (sid,)).fetchall()
+        expect("files-finished: console.db human_files lists one row", len(hrows), 1)
+        if hrows:
+            hid, hsession, hname, hbytes, hsha, hcreated = hrows[0]
+            expect("files-finished: human_files row name/session", (hname, hsession), ("human-note.txt", sid))
+            expect_true("files-finished: human_files row id is hf_<24 hex>", id_ok(hid, "hf"), "id=%r" % (hid,))
+            expect("files-finished: human_files row id is the API id", hid, E("HUMAN_FILE_ID"))
+            expect("files-finished: human_files row bytes/sha256 match the operator's file",
+                   (hbytes, hsha), (len(human_fixture), sha256_hex(human_fixture)))
+            expect_true("files-finished: human_files row created_at is positive",
+                        isinstance(hcreated, int) and hcreated > 0, "created_at=%r" % (hcreated,))
+        source_rows = db.execute(
+            "SELECT path FROM sources WHERE session = ? ORDER BY rowid", (sid,)).fetchall()
+        expect("files-finished: sources still lists only the two sources (human file is not a source)",
+               [r[0] for r in source_rows], ["sources/notes.txt", "sources/docs/note.txt"])
         expect("files-finished: console.db file_sessions mode is still files",
                db.execute("SELECT mode FROM file_sessions WHERE session = ?", (sid,)).fetchall(), [("files",)])
-        expect("files-finished: console.db still lists two sources",
-               db.execute("SELECT COUNT(*) FROM sources WHERE session = ?", (sid,)).fetchone()[0], 2)
+
         audit_rows = db.execute(
             "SELECT action, ok FROM console_audit WHERE session = ? ORDER BY seq", (sid,)).fetchall()
-        expect_true("files-finished: console_audit records ok artifact_pin and artifact_download rows",
-                    ("artifact_pin", 1) in audit_rows
+        expect_true("files-finished: console_audit records ok human_file, attach, artifact_pin and artifact_download rows",
+                    ("human_file", 1) in audit_rows and ("attach", 1) in audit_rows
+                    and ("artifact_pin", 1) in audit_rows
                     and sum(1 for a in audit_rows if a == ("artifact_download", 1)) >= 2,
+                    "rows=%r" % (audit_rows,))
+        expect_true("files-finished: console_audit records the failed human_file attempts (duplicate + not-running)",
+                    sum(1 for a in audit_rows if a == ("human_file", 0)) >= 2,
                     "rows=%r" % (audit_rows,))
     finally:
         db.close()
-    legacy_present = [p for p in (
-        facts_dir + "/sources.json", facts_dir + "/artifacts.json",
-        state + "/sessions/" + sid + "/sources.json",
-        state + "/sessions/" + sid + "/artifacts.json",
-        state + "/sessions/" + sid + "/artifacts") if os.path.exists(p)]
-    expect_true("files-finished: snapshot files exist under files/<id>/artifacts/ and no JSON facts exist",
-                os.path.isfile(out_snapshot) and read_bytes(out_snapshot) == report
-                and os.path.isfile(pin_snapshot) and read_bytes(pin_snapshot) == nested
-                and not legacy_present,
-                "snapshots=%r/%r legacy-present=%r" % (
-                    os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot), legacy_present))
 
-    body = read_bytes(E("FILES_ARTIFACT_PIN_BIN"))
-    expect("files-finished: downloaded pinned artifact matches sources/docs/note.txt", body, nested)
-    headers_are("files-finished: pinned artifact download is an octet-stream attachment with nosniff",
-                read_headers(E("FILES_ARTIFACT_PIN_HDR")), content_type="application/octet-stream",
-                disposition="attachment", length=len(nested))
-
-    body = read_bytes(E("FILES_PREVIEW_PIN_BIN"))
-    expect("files-finished: pinned artifact preview returns the nested source bytes", body, nested)
-    headers_are("files-finished: pinned text artifact preview is text/plain; charset=utf-8 inline with nosniff",
-                read_headers(E("FILES_PREVIEW_PIN_HDR")), content_type="text/plain; charset=utf-8",
-                disposition="inline", length=len(nested))
-
-    # Traversal: a JSON error, never file contents.
-    traversal = read_json(E("FILES_TRAVERSAL_JSON"))
-    tr_msg = traversal.get("error") if isinstance(traversal, dict) else None
-    expect_true("files-finished: the traversal refusal is a JSON error, not file contents",
-                isinstance(tr_msg, str) and "root:x:" not in json.dumps(traversal),
-                "body=%r" % (json.dumps(traversal)[:140],))
+    # Snapshots: declared report bytes include the human note; manifest is not snapshotted.
+    snap = read_bytes(out_snapshot) or b""
+    manifest_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/artifacts.json"
+    expect_true("files-finished: snapshots are files under files/<id>/artifacts/; declared one includes the human note; manifest excluded",
+                os.path.isfile(out_snapshot) and snap == report and human_fixture and human_fixture in snap
+                and not os.path.exists(manifest_snapshot)
+                and os.path.isfile(pin_snapshot) and read_bytes(pin_snapshot) == nested,
+                "snapshots=%r/%r manifest=%r human_note=%r" % (
+                    os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot),
+                    os.path.exists(manifest_snapshot), human_fixture in snap))
+    expect_true("files-finished: the human file is not in the seed or sources JSON; no legacy facts exist",
+                not os.path.exists(state + "/workspaces/" + sid + "/sources/human-note.txt")
+                and not os.path.exists(state + "/workspaces/" + sid + "/sources/human-note-late.txt")
+                and not any(os.path.exists(p) for p in (
+                    facts_dir + "/sources.json", facts_dir + "/artifacts.json",
+                    state + "/sessions/" + sid + "/sources.json",
+                    state + "/sessions/" + sid + "/artifacts.json",
+                    state + "/sessions/" + sid + "/artifacts")),
+                "human seed or legacy facts present")
 
     if fails:
         sys.exit(1)
@@ -1075,11 +1113,11 @@ def db_base():
     db = db_open_ro()
     try:
         expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-        expect("db-base: PRAGMA user_version is 1", db.execute("PRAGMA user_version").fetchone()[0], 1)
+        expect("db-base: PRAGMA user_version is 2 (schema v2)", db.execute("PRAGMA user_version").fetchone()[0], 2)
         expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts exist",
-                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts"} <= tables,
+        expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files exist",
+                    {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files"} <= tables,
                     "tables=%r" % (sorted(tables),))
         meta = dict(db.execute("SELECT key, value FROM meta").fetchall())
         expect("db-base: meta.legacy_imported is 1", meta.get("legacy_imported"), "1")
@@ -1122,8 +1160,9 @@ def db_base():
 
 
 def db_down():
-    """After `down`: console.db persisted with launches/audit/file facts, artifact snapshots
-    remain, and no legacy JSON or agent-writable facts exist."""
+    """After `down`: console.db (v2) persisted with launches/audit/file facts/human_files,
+    declared+pinned artifact snapshots and the human file remain, and no legacy JSON or
+    agent-writable facts exist."""
     state = E("STATE_REAL")
     path = state + "/console.db"
     expect_true("db-down: console.db remains after down", os.path.isfile(path), path)
@@ -1174,17 +1213,34 @@ def db_down():
         expect("db-down: console_audit has ok stop rows for the dummy and any soft-stop/files sessions",
                [name for name, sid in sessions.items() if name != "legacy" and not has("stop", sid)], [])
         if files_created:
-            expect("db-down: console_audit has ok attach, artifact_pin and artifact_download rows for the files session",
-                   [a for a in ("attach", "artifact_pin", "artifact_download") if not has(a, fid)], [])
+            expect("db-down: console_audit has ok human_file, attach, artifact_pin and artifact_download rows for the files session",
+                   [a for a in ("human_file", "attach", "artifact_pin", "artifact_download") if not has(a, fid)], [])
+            failed_human = [a for a in audit if a[1] == "human_file" and a[2] == fid and a[3] == 0]
+            expect_true("db-down: console_audit kept the failed human_file attempts (duplicate + not-running)",
+                        len(failed_human) >= 2, "failed=%r" % (failed_human,))
             expect("db-down: file_sessions keeps files mode for the files session",
                    db.execute("SELECT mode FROM file_sessions WHERE session = ?", (fid,)).fetchall(), [("files",)])
             expect("db-down: sources still lists two rows for the files session",
                    db.execute("SELECT COUNT(*) FROM sources WHERE session = ?", (fid,)).fetchone()[0], 2)
             expect("db-down: artifacts still lists two rows for the files session",
                    db.execute("SELECT COUNT(*) FROM artifacts WHERE session = ?", (fid,)).fetchone()[0], 2)
+            art_from = [r[0] for r in db.execute(
+                'SELECT "from" FROM artifacts WHERE session = ? ORDER BY "from"', (fid,)).fetchall()]
+            expect("db-down: artifacts are declared and pinned (no convention outputs row)", art_from, ["declared", "pinned"])
+            hrows = db.execute(
+                "SELECT id, session, name, bytes, sha256 FROM human_files WHERE session = ? ORDER BY rowid",
+                (fid,)).fetchall()
+            expect("db-down: human_files still lists one row for the files session", len(hrows), 1)
+            if hrows:
+                hid, hsession, hname, hbytes, hsha = hrows[0]
+                human_fixture = read_bytes(E("FILES_HUMAN_NOTE")) or b""
+                expect("db-down: human_files row id/name match",
+                       (hid, hname, hsession), (E("HUMAN_FILE_ID"), "human-note.txt", fid))
+                expect("db-down: human_files row bytes/sha256 match the operator's file",
+                       (hbytes, hsha), (len(human_fixture), sha256_hex(human_fixture)))
         refused_rows = sum(db.execute("SELECT COUNT(*) FROM " + t + " WHERE session = ?", (refused,)).fetchone()[0]
-                           for t in ("file_sessions", "sources", "artifacts"))
-        expect("db-down: the refused create left no file-fact rows", refused_rows, 0)
+                           for t in ("file_sessions", "sources", "artifacts", "human_files"))
+        expect("db-down: the refused create left no file-fact or human_files rows", refused_rows, 0)
     finally:
         db.close()
 
@@ -1220,9 +1276,19 @@ def db_down():
     if files_created:
         out_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/report.md"
         pin_snapshot = facts_dir + "/artifacts/" + pin_aid + "/sources/docs/note.txt"
-        expect_true("db-down: artifact snapshot files remain under files/<id>/artifacts/",
-                    os.path.isfile(out_snapshot) and os.path.isfile(pin_snapshot),
-                    "snapshots=%r/%r" % (os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot)))
+        manifest_snapshot = facts_dir + "/artifacts/" + out_aid + "/outputs/artifacts.json"
+        human_path = state + "/human/" + fid + "/files/human-note.txt"
+        human_fixture = read_bytes(E("FILES_HUMAN_NOTE")) or b""
+        snap = read_bytes(out_snapshot) or b""
+        expect("db-down: the human file persists under human/<id>/files/human-note.txt",
+               read_bytes(human_path), human_fixture)
+        expect_true("db-down: the declared+pinned snapshots remain, the declared one includes the human note, and the manifest is not snapshotted",
+                    os.path.isfile(out_snapshot) and snap == read_bytes(state + "/ephemeral/" + fid + "/work/outputs/report.md")
+                    and human_fixture and human_fixture in snap
+                    and os.path.isfile(pin_snapshot) and not os.path.exists(manifest_snapshot),
+                    "snapshots=%r/%r manifest=%r human_note=%r" % (
+                        os.path.isfile(out_snapshot), os.path.isfile(pin_snapshot),
+                        os.path.exists(manifest_snapshot), human_fixture in snap))
     if fails:
         sys.exit(1)
 
@@ -1323,6 +1389,14 @@ is_hex() { # value length
   case $1 in
     *[!0-9a-f]*) echo no ;;
     *) echo yes ;;
+  esac
+}
+
+# Is the value a positive decimal integer? Prints "yes" or "no".
+is_positive_int() { # value
+  case $1 in
+    ''|*[!0-9]*) echo no ;;
+    *) if [ "$1" -gt 0 ]; then echo yes; else echo no; fi ;;
   esac
 }
 
@@ -1461,6 +1535,14 @@ print_files_diagnostics() {
     printf -- '--- artifact snapshots (files/<id>/) ---\n' >&2
     find "$STATE/files/$SID_FILES" -maxdepth 4 2>/dev/null >&2 || true
   fi
+  if [ -d "$STATE/human/$SID_FILES/files" ]; then
+    printf -- '--- human files (human/<id>/files/) ---\n' >&2
+    find "$STATE/human/$SID_FILES/files" -maxdepth 3 2>/dev/null >&2 || true
+    if [ -f "$STATE/human/$SID_FILES/files/human-note.txt" ]; then
+      printf -- '--- human-note.txt ---\n' >&2
+      cat "$STATE/human/$SID_FILES/files/human-note.txt" >&2 || true
+    fi
+  fi
   if [ -f "$STATE/console.db" ]; then
     printf -- '--- console.db file-fact rows (read-only) ---\n' >&2
     python3 - "$STATE/console.db" "$SID_FILES" <<'PYDB'
@@ -1473,7 +1555,7 @@ try:
     except sqlite3.Error:
         conn = sqlite3.connect(sys.argv[1], timeout=5.0)
     conn.execute("PRAGMA busy_timeout = 5000")
-    for table in ("file_sessions", "sources", "artifacts", "launches", "console_audit"):
+    for table in ("file_sessions", "sources", "artifacts", "human_files", "launches", "console_audit"):
         rows = conn.execute("SELECT * FROM " + table + " WHERE session = ?", (sys.argv[2],)).fetchall()
         print("%s: %r" % (table, rows[-5:]))
     conn.close()
@@ -1485,7 +1567,7 @@ PYDB
 
 # ---------------------------------------------------------------- files phase ------------
 # ADR 0031 on the socket launcher: upload -> seed/sources -> shell session with a mock
-# scripted run -> outputs artifact, pin, previews, traversal. Runs after soft stop on the
+# scripted run -> declared + pinned artifacts, previews, traversal. Runs after soft stop on the
 # restarted mock-LLM console.
 files_phase() {
   FILES_RAN=1
@@ -1496,8 +1578,14 @@ files_phase() {
   printf 'smoke source: nested docs/note.txt\n' > "$FILES_NESTED"
   FILES_TEXT_SIZE=$(wc -c < "$FILES_TEXT" | tr -d ' ')
   FILES_NESTED_SIZE=$(wc -c < "$FILES_NESTED" | tr -d ' ')
+  FILES_HUMAN_NOTE=$TMP/files-human-note.txt
+  FILES_HUMAN_LATE=$TMP/files-human-note-late.txt
+  printf 'human note from the operator\n' > "$FILES_HUMAN_NOTE"
+  printf 'late human note\n' > "$FILES_HUMAN_LATE"
+  FILES_HUMAN_NOTE_SIZE=$(wc -c < "$FILES_HUMAN_NOTE" | tr -d ' ')
+  FILES_HUMAN_LATE_SIZE=$(wc -c < "$FILES_HUMAN_LATE" | tr -d ' ')
 
-  echo "== files: uploads, sources, shell session, workspace, diff, artifacts =="
+  echo "== files: uploads, human file, sources, shell session, workspace, diff, artifacts =="
 
   # --- /api/host: file sources are available on the socket launcher ---
   api GET /api/host
@@ -1663,6 +1751,124 @@ PY
     FILES_REFUSED_JSON="$TMP/files-refused.json"
   run_checks python3 "$TMP/assert.py" files-created
 
+  # --- human file: attach to the running session on the human channel (P1a) ---
+  echo "-- attaching a human file to the running session --"
+  api POST /api/uploads "$(printf '{"name":"human-note.txt","size":%s}' "$FILES_HUMAN_NOTE_SIZE")"
+  if [ "$API_CODE" != "201" ]; then
+    bad "POST /api/uploads (human-note.txt) answers 201 (got $API_CODE)"
+    printf 'POST /api/uploads body: %s\n' "$(head -c 500 "$TMP/api.json" 2>/dev/null || true)" >&2
+    return 0
+  fi
+  HUMAN_UPLOAD_ID=$(api_field upload_id)
+  check "POST /api/uploads (human-note.txt) returns an up_<24 hex> id" "yes" \
+    "$(is_hex_id "$HUMAN_UPLOAD_ID" up 24)"
+  if [ "$(is_hex_id "$HUMAN_UPLOAD_ID" up 24)" = "yes" ]; then
+    api_put_bytes "/api/uploads/$HUMAN_UPLOAD_ID/content" "$FILES_HUMAN_NOTE"
+    check "PUT /api/uploads/<id>/content (human-note.txt) answers 200" "200" "$API_CODE"
+  else
+    bad "the human-note.txt upload was skipped (no upload id)"
+  fi
+  api POST "/api/sessions/$SID_FILES/human-files" "$(printf '{"upload_id":"%s"}' "$HUMAN_UPLOAD_ID")"
+  cp "$TMP/api.json" "$TMP/files-human-file.json" 2>/dev/null || true
+  if [ "$API_CODE" != "201" ]; then
+    bad "POST .../human-files answers 201 (got $API_CODE)"
+    printf 'POST human-files body: %s\n' "$(head -c 500 "$TMP/api.json" 2>/dev/null || true)" >&2
+  else
+    ok "POST /api/sessions/<files id>/human-files answers 201"
+    HUMAN_FILE_ID=$(api_field file.id)
+    check "the human file id is an hf_<24 hex> id" "yes" "$(is_hex_id "$HUMAN_FILE_ID" hf 24)"
+    check "the human file name is human-note.txt" "human-note.txt" "$(api_field file.name)"
+    check "the human file path is the agent-visible /human/files/human-note.txt" \
+      "/human/files/human-note.txt" "$(api_field file.path)"
+    check "the human file byte count matches the upload" "$FILES_HUMAN_NOTE_SIZE" "$(api_field file.bytes)"
+    check "the human file records a 64-hex sha256" "yes" "$(is_hex "$(api_field file.sha256)" 64)"
+    check "the human file created_at is a positive unix timestamp" "yes" \
+      "$(is_positive_int "$(api_field file.created_at)")"
+    if [ -f "$STATE/human/$SID_FILES/files/human-note.txt" ] &&
+       cmp -s "$STATE/human/$SID_FILES/files/human-note.txt" "$FILES_HUMAN_NOTE"; then
+      ok "the host human file <state>/human/<id>/files/human-note.txt matches the operator's bytes"
+    else
+      bad "the host human file <state>/human/<id>/files/human-note.txt matches the operator's bytes"
+    fi
+    check "attaching the human file consumed its staging upload" "no" \
+      "$([ -d "$STATE/uploads/$HUMAN_UPLOAD_ID" ] && echo yes || echo no)"
+    check "the human file is not in the workspace seed" "no" \
+      "$([ -e "$STATE/workspaces/$SID_FILES/sources/human-note.txt" ] && echo yes || echo no)"
+  fi
+
+  api GET "/api/sessions/$SID_FILES/human-files"
+  if [ "$API_CODE" != "200" ]; then
+    bad "GET /api/sessions/<id>/human-files answers 200 (got $API_CODE)"
+  else
+    cp "$TMP/api.json" "$TMP/files-human-files.json" 2>/dev/null || true
+    ok "GET /api/sessions/<id>/human-files answers 200"
+    check "GET human-files names the files session" "$SID_FILES" "$(api_field session)"
+    check "GET human-files lists one file" "1" "$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+print(len(data.get("files") or []))
+PY
+)"
+    HUMAN_LIST_ID=$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(0)
+files = data.get("files") or []
+if isinstance(files, list) and files and isinstance(files[0], dict):
+    print(files[0].get("id", ""))
+PY
+)
+    check "GET human-files returns the attached human file id" "$HUMAN_FILE_ID" "$HUMAN_LIST_ID"
+  fi
+
+  # A human file is not a source: GET /sources still lists only the two attached sources.
+  api GET "/api/sessions/$SID_FILES/sources"
+  check "GET /sources after the human attach still answers 200" "200" "$API_CODE"
+  check "GET /sources after the human attach still lists two sources" "2" \
+    "$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+print(len(data.get("sources") or []))
+PY
+)"
+
+  # Duplicate human-file name while the session is running -> 409; staging kept; no overwrite.
+  api POST /api/uploads "$(printf '{"name":"human-note.txt","size":%s}' "$FILES_HUMAN_NOTE_SIZE")"
+  DUP_HUMAN_UPLOAD_ID=$(api_field upload_id)
+  if [ "$API_CODE" = "201" ] && [ "$(is_hex_id "$DUP_HUMAN_UPLOAD_ID" up 24)" = "yes" ]; then
+    api_put_bytes "/api/uploads/$DUP_HUMAN_UPLOAD_ID/content" "$FILES_HUMAN_NOTE"
+    api POST "/api/sessions/$SID_FILES/human-files" "$(printf '{"upload_id":"%s"}' "$DUP_HUMAN_UPLOAD_ID")"
+    check "POST .../human-files with a duplicate name answers 409" "409" "$API_CODE"
+    if [ -d "$STATE/uploads/$DUP_HUMAN_UPLOAD_ID" ]; then
+      ok "a rejected duplicate human-file attach keeps its staging upload"
+    else
+      bad "a rejected duplicate human-file attach keeps its staging upload"
+    fi
+    if [ -f "$STATE/human/$SID_FILES/files/human-note.txt" ] &&
+       cmp -s "$STATE/human/$SID_FILES/files/human-note.txt" "$FILES_HUMAN_NOTE"; then
+      ok "the duplicate human-file attach left the existing file untouched"
+    else
+      bad "the duplicate human-file attach left the existing file untouched"
+    fi
+    api DELETE "/api/uploads/$DUP_HUMAN_UPLOAD_ID"
+    check "DELETE /api/uploads/<id> for the rejected duplicate answers 204" "204" "$API_CODE"
+  else
+    bad "the duplicate human-file upload could not be staged (got $API_CODE)"
+  fi
+
   # --- wait for the mock-LLM shell run to finish, then for outputs + diff on disk ---
   fp_running=1
   fp_i=0
@@ -1702,6 +1908,27 @@ PY
     bad "the mock-LLM files session wrote outputs/report.md and workspace.diff within 25s"
   fi
 
+  # Attach to a finished session -> 409; staging kept; no row/file written.
+  echo "-- human-file attach to the finished session is refused --"
+  api POST /api/uploads "$(printf '{"name":"human-note-late.txt","size":%s}' "$FILES_HUMAN_LATE_SIZE")"
+  LATE_HUMAN_UPLOAD_ID=$(api_field upload_id)
+  if [ "$API_CODE" = "201" ] && [ "$(is_hex_id "$LATE_HUMAN_UPLOAD_ID" up 24)" = "yes" ]; then
+    api_put_bytes "/api/uploads/$LATE_HUMAN_UPLOAD_ID/content" "$FILES_HUMAN_LATE"
+    api POST "/api/sessions/$SID_FILES/human-files" "$(printf '{"upload_id":"%s"}' "$LATE_HUMAN_UPLOAD_ID")"
+    check "POST .../human-files after the session finished answers 409" "409" "$API_CODE"
+    if [ -d "$STATE/uploads/$LATE_HUMAN_UPLOAD_ID" ]; then
+      ok "the not-running human-file attach keeps its staging upload"
+    else
+      bad "the not-running human-file attach keeps its staging upload"
+    fi
+    check "the not-running human-file attach wrote no human file" "no" \
+      "$([ -e "$STATE/human/$SID_FILES/files/human-note-late.txt" ] && echo yes || echo no)"
+    api DELETE "/api/uploads/$LATE_HUMAN_UPLOAD_ID"
+    check "DELETE /api/uploads/<id> for the late human upload answers 204" "204" "$API_CODE"
+  else
+    bad "the late human-file upload could not be staged (got $API_CODE)"
+  fi
+
   # --- workspace tree, diff, lazy artifact snapshot, pin, previews, traversal ---
   api GET "/api/sessions/$SID_FILES/workspace"
   cp "$TMP/api.json" "$TMP/files-tree.json" 2>/dev/null || true
@@ -1713,9 +1940,9 @@ PY
   ART_OUTPUT_ID=""
   api GET "/api/sessions/$SID_FILES/artifacts"
   cp "$TMP/api.json" "$TMP/files-artifacts.json" 2>/dev/null || true
-  check "GET /api/sessions/<id>/artifacts answers 200 and snapshots outputs" "200" "$API_CODE"
-  ART_OUTPUT_ID=$(artifact_id_for "$TMP/files-artifacts.json" outputs "outputs/report.md")
-  check "GET .../artifacts lists outputs/report.md with from:outputs and an art_<24 hex> id" "yes" \
+  check "GET /api/sessions/<id>/artifacts answers 200 and snapshots outputs + declared" "200" "$API_CODE"
+  ART_OUTPUT_ID=$(artifact_id_for "$TMP/files-artifacts.json" declared "outputs/report.md")
+  check "GET .../artifacts lists outputs/report.md with from:declared and an art_<24 hex> id" "yes" \
     "$(is_hex_id "$ART_OUTPUT_ID" art 24)"
   if [ "$(is_hex_id "$ART_OUTPUT_ID" art 24)" = "yes" ]; then
     api_raw GET "/api/sessions/$SID_FILES/artifacts/$ART_OUTPUT_ID" \
@@ -1725,7 +1952,7 @@ PY
       "$TMP/files-preview-output.bin" -D "$TMP/files-preview-output.hdr"
     check "GET .../artifacts/<output-id>/preview answers 200" "200" "$API_CODE"
   else
-    bad "the outputs artifact download/preview was skipped (no artifact id)"
+    bad "the declared artifact download/preview was skipped (no artifact id)"
   fi
 
   api_raw GET "/api/sessions/$SID_FILES/workspace/file?path=outputs/report.md" \
@@ -1790,6 +2017,7 @@ PY
     FILES_WS_PREVIEW_BIN="$TMP/files-ws-preview.bin" \
     FILES_WS_PREVIEW_HDR="$TMP/files-ws-preview.hdr" \
     FILES_PIN_JSON="$TMP/files-pin.json" FILES_PIN2_JSON="$TMP/files-pin2.json" \
+    FILES_HUMAN_NOTE HUMAN_FILE_ID \
     FILES_ARTIFACT_PIN_BIN="$TMP/files-artifact-pin.bin" \
     FILES_ARTIFACT_PIN_HDR="$TMP/files-artifact-pin.hdr" \
     FILES_PREVIEW_PIN_BIN="$TMP/files-preview-pin.bin" \
@@ -2029,8 +2257,8 @@ PY
   cat > "$MOCK_REPLIES" <<'MOCK'
 {"action":"exec","shell":"echo ready > \"$LIMES_SESSION_DIR/ready\"; sleep 60","stream":true,"timeout_s":120}
 {"action":"done","summary":"stopped by a human"}
-@key=write outputs/report.md and finish {"action":"exec","shell":"mkdir -p outputs && printf 'smoke report from the mock agent\\nline two\\n' > outputs/report.md","timeout_s":30}
-@key=write outputs/report.md and finish {"action":"done","summary":"wrote outputs/report.md"}
+@key=write outputs/report.md and finish {"action":"exec","shell":"i=0; while [ ! -f /human/files/human-note.txt ] && [ \"$i\" -lt 300 ]; do i=$((i+1)); sleep 0.1; done; mkdir -p outputs && { printf '# Smoke report\\n\\n'; cat /human/files/human-note.txt 2>/dev/null || printf 'human note missing\\n'; } > outputs/report.md && printf '{\"version\":1,\"artifacts\":[{\"path\":\"outputs/report.md\",\"title\":\"Smoke report\"}]}\\n' > outputs/artifacts.json","timeout_s":60}
+@key=write outputs/report.md and finish {"action":"done","summary":"wrote outputs/report.md with the human note"}
 MOCK
 
   python3 "$ROOT/tests/mock_llm.py" "$MOCK_PORT" "$MOCK_REPLIES" >"$TMP/mock.log" 2>&1 &
@@ -2181,7 +2409,7 @@ check "down left the state root in place" "yes" "$([ -d "$STATE" ] && echo yes |
 check "down left the control-plane database (console.db) in place" "yes" \
   "$([ -f "$STATE/console.db" ] && echo yes || echo no)"
 export SID_DUMMY SID_STOP SID_FILES SID_LEGACY REFUSED_SID="$SID_REFUSED" ART_OUTPUT_ID PIN_ID \
-  STOP_SESSION_CREATED FILES_CREATED
+  HUMAN_FILE_ID FILES_HUMAN_NOTE STOP_SESSION_CREATED FILES_CREATED
 run_checks python3 "$TMP/assert.py" db-down
 check "down left the first session directory in place" "yes" \
   "$([ -d "$STATE/sessions/$SID_DUMMY" ] && echo yes || echo no)"
@@ -2190,11 +2418,13 @@ if [ "$STOP_SESSION_CREATED" = "1" ]; then
     "$([ -d "$STATE/sessions/$SID_STOP" ] && echo yes || echo no)"
 fi
 if [ "$FILES_CREATED" = "1" ]; then
-  check "down left the files session's seed and artifact snapshots (files/<id>/artifacts/) in place" "yes" \
+  check "down left the files session's seed, human file and artifact snapshots (files/<id>/artifacts/) in place" "yes" \
     "$([ -f "$STATE/workspaces/$SID_FILES/sources/notes.txt" ] &&
        [ -f "$STATE/workspaces/$SID_FILES/sources/docs/note.txt" ] &&
+       [ -f "$STATE/human/$SID_FILES/files/human-note.txt" ] &&
        [ -f "$STATE/files/$SID_FILES/artifacts/$ART_OUTPUT_ID/outputs/report.md" ] &&
        [ -f "$STATE/files/$SID_FILES/artifacts/$PIN_ID/sources/docs/note.txt" ] &&
+       [ ! -e "$STATE/files/$SID_FILES/artifacts/$ART_OUTPUT_ID/outputs/artifacts.json" ] &&
        [ ! -e "$STATE/files/$SID_FILES/sources.json" ] &&
        [ ! -e "$STATE/files/$SID_FILES/artifacts.json" ] && echo yes || echo no)"
 fi

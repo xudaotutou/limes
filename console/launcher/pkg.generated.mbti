@@ -31,7 +31,11 @@ pub async fn artifact_path(String, String, String) -> Result[String?, String]
 
 pub async fn artifact_preview(String, String, String, FileLimits) -> Result[WorkspaceFile, String]
 
+pub let artifacts_manifest_file : String
+
 pub fn ascii_lower(String) -> String
+
+pub async fn attach_human_file(String, String, String, FileLimits) -> Result[HumanFile, String]
 
 pub fn audit_dir_allowed(String, String, String) -> Bool
 
@@ -187,6 +191,12 @@ pub fn host_platform() -> String
 
 pub fn human_dir(String, String) -> String
 
+pub let human_file_id_prefix : String
+
+pub let human_file_not_running_prefix : String
+
+pub fn human_files_dir(String, String) -> String
+
 pub let human_root_dir : String
 
 pub let human_root_in_container : String
@@ -206,6 +216,8 @@ pub fn is_absolute_path(String, String) -> Bool
 pub fn is_conflict_error(String) -> Bool
 
 pub fn is_control_char(Char) -> Bool
+
+pub fn is_human_file_not_running(String) -> Bool
 
 pub fn is_invalid_path_error(String) -> Bool
 
@@ -325,6 +337,8 @@ pub let ledger_owner_var : String
 
 pub fn list_artifacts(String, String) -> Result[Array[Artifact], String]
 
+pub fn list_human_files(String, String) -> Result[Array[HumanFile], String]
+
 pub fn local_agent_arguments(LauncherSettings, String, String, String, String, String, String, SessionSpec, String, String, Bool) -> Array[String]
 
 pub fn local_gateway_arguments(LauncherSettings, String, String, SessionSpec, String, String, AuditMount, Bool) -> Array[String]
@@ -341,9 +355,13 @@ pub async fn materialize_sources(String, String, Array[SourceRequest], FileLimit
 
 pub let max_artifact_bytes_var : String
 
+pub let max_artifact_manifest_bytes : Int64
+
 pub let max_artifacts_var : String
 
 pub let max_blob_download_bytes : Int64
+
+pub let max_declared_title_bytes : Int32
 
 pub let max_diff_bytes : Int64
 
@@ -627,6 +645,17 @@ pub(all) enum GatewayKeySource {
   Inline(String)
   Secret(String)
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HumanFile {
+  id : String
+  name : String
+  path : String
+  bytes : Int64
+  sha256 : String
+  created_at : Int64
+}
+pub fn HumanFile::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
 pub(all) struct InspectInfo {

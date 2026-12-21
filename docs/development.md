@@ -115,7 +115,10 @@ The console module is one of the six members of the root `moon.work`; its packag
 package). `console/server` is the only package that imports MoonBack; `console/core`,
 `console/launcher`, `console/session` and `console/db` are framework-free and testable
 without a socket. `console/db` is the only SQLite package: it carries the vendored 3.55.0
-amalgamation and its `native-stub`, schema, migrations and legacy importer.
+amalgamation and its `native-stub`, schema v1/v2 and migrations (P1a schema v2 adds
+`human_files` and `artifacts.from = 'declared'`), and the legacy importer. The P1a human-file
+and declared-manifest helpers live in `console/launcher/human_files.mbt` and
+`console/launcher/artifact_manifest.mbt`.
 
 ```bash
 just moon-check     # moon check --deny-warn across the workspace
@@ -306,18 +309,24 @@ crates/session/                    the Rust session reader (CLI + limes watch)
 console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt)
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
                                    session-file handlers (`files.mbt`: upload streaming, workspace,
-                                   sources, diff, artifacts, `/api/host`; reads from launcher/db)
+                                   sources, diff, artifacts, P1a `/human-files`, `/api/host`; reads
+                                   from launcher/db)
 console/core/                      config, ids, token authentication, console audit (via `console/db`),
                                    quota, retention, MCP registry and LLM provider registry/lease
 console/launcher/                  socket launcher (Engine API; Kiri/Docker/Podman profiles, soft stop),
                                    legacy host-CLI profiles, K8s Pods, launch records (via `console/db`),
                                    probes; session file store (`files.mbt`: uploads, sources, workspace,
-                                   snapshot blobs, artifacts, `FileLimits`)
+                                   snapshot blobs, artifacts, `FileLimits`), P1a human files
+                                   (`human_files.mbt`) and the declared-manifest reader
+                                   (`artifact_manifest.mbt`: `outputs/artifacts.json`)
 console/db/                        sixth console package: vendored SQLite 3.55.0 amalgamation +
-                                   `native.c` native-stub, schema/migrations, legacy importer,
-                                   launches/audit/file-facts APIs (only SQLite user; ADR 0032)
+                                   `native.c` native-stub, schema v1/v2 + migrations, legacy importer,
+                                   launches/audit/file-facts/human_files APIs (only SQLite user;
+                                   ADR 0032)
 console/session/                   MoonBit session reader for the console
-console/tests/                     black-box contract harness, fake runtimes, golden store
+console/tests/                     black-box contract harness, fake runtimes, golden store (P1a
+                                   human files/declared manifest are covered by package/UI/smoke
+                                   tests, not the 43 golden cases)
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills
 ui/                                 the browser UI: MoonBit + luna, one static ES module
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here

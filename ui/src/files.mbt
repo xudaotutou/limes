@@ -312,6 +312,8 @@ fn artifact_from_text(from : String) -> String {
     "kept from workspace"
   } else if from == "outputs" {
     "from outputs/"
+  } else if from == "declared" {
+    "declared by the agent"
   } else {
     from
   }
@@ -2199,6 +2201,15 @@ fn outputs_body(app : App) -> Array[DomNode] {
       ),
     ],
   )
+  // The optional model manifest: the agent can declare deliverables (with titles) in
+  // outputs/artifacts.json, including files outside outputs/.
+  parts.push(
+    p(id="outputs-declared-hint", class="hint") <| [
+      text(
+        "The agent may also declare artifacts in the optional model manifest outputs/artifacts.json.",
+      ),
+    ],
+  )
   let list = app.artifacts.get()
   if list.length() == 0 {
     parts.push(
@@ -2411,6 +2422,729 @@ fn files_view(app : App) -> DomNode {
 }
 
 // ---------------------------------------------------------------------------------------
+// P1a: human files. A person attaches files to a *running* session's human channel; the agent
+// reads them read-only at `/human/files/<name>` (inside the existing `/human` mount). The
+// composer's Attach file control uploads through the same two-step staging API as sources and
+// then calls `POST /api/sessions/{id}/human-files {upload_id}`. Nothing is auto-sent: the person
+// tells the model the path, and the list below the composer shows it. Attaching never touches
+// the sources/seed, the workspace, or the message inbox.
+// ---------------------------------------------------------------------------------------
+
+///|
+/// One file chosen in the message composer for the running session's human channel. `state` is
+/// `"ready"` (queued), `"uploading"`, `"attaching"` (POST /human-files in flight) or `"failed"`;
+/// `upload_id` survives an attach failure so Retry can attach the already-staged bytes again.
+struct HumanStaged {
+  name : String
+  size : Double
+  file : @js.Any
+  upload_id : String
+  state : String
+  error : String
+}
+
+///|
+/// One row of `GET /api/sessions/{id}/human-files`. `path` is the agent-visible path
+/// (`/human/files/<name>`), not a workspace path.
+struct HumanFileInfo {
+  id : String
+  name : String
+  path : String
+  bytes : Double
+}
+
+///|
+/// The agent-visible path for a human-channel file (used when the API row omits `path`).
+fn human_agent_path(name : String) -> String {
+  "/human/files/" + name
+}
+
+///|
+/// `POST /api/sessions/{id}/human-files` body: the staged upload id only. The server derives
+/// the name from the upload; the person never supplies a path.
+fn human_attach_body(upload_id : String) -> String {
+  let entries : Array[(String, Json)] = [("upload_id", Json::string(upload_id))]
+  Json::object(Map::Map(entries)).stringify()
+}
+
+///|
+/// Why "Attach file" is unavailable for a loaded session, or "" when it is available. Human
+/// files are read by the agent while it runs and travel on the human channel, so the session
+/// must be able to receive human input, be running, and this console must serve file sources.
+/// `send_unavailable` supplies the k8s/no-channel wording.
+fn human_attach_unavailable(meta : SessionDetail, host_files : Bool) -> String {
+  if !meta.send_message {
+    let reason = send_unavailable(meta)
+    if reason != "" {
+      reason
+    } else {
+      "This session cannot receive human input."
+    }
+  } else if !meta.running {
+    "Human files are read while the agent runs; this session is not running."
+  } else if !host_files {
+    files_unavailable_text()
+  } else {
+    ""
+  }
+}
+
+///|
+/// The short state word on a staged human file's chip.
+fn human_staged_text(state : String) -> String {
+  if state == "uploading" {
+    "uploading…"
+  } else if state == "attaching" {
+    "attaching…"
+  } else if state == "failed" {
+    "failed"
+  } else {
+    "ready"
+  }
+}
+
+///|
+/// The confirmation after one or more human files attached: `attached at /human/files/<name>`
+/// for one, `attached N files; last at /human/files/<name>` for several. The agent is never
+/// messaged automatically; the notice gives the person the path to quote.
+fn human_attached_notice(count : Int32, last_path : String) -> String {
+  if count <= 1 {
+    "attached at " + last_path
+  } else {
+    "attached " + count.to_string() + " files; last at " + last_path
+  }
+}
+
+///|
+fn parse_human_file_row(row : Json) -> HumanFileInfo {
+  let name = json_string(row, "name")
+  let path = json_string(row, "path")
+  {
+    id: json_string(row, "id"),
+    name,
+    path: if path != "" {
+      path
+    } else {
+      human_agent_path(name)
+    },
+    bytes: json_double(row, "bytes"),
+  }
+}
+
+///|
+/// `GET /api/sessions/{id}/human-files`: `{session, files: [...]}` (a bare array is tolerated).
+fn parse_human_files(body : String) -> Array[HumanFileInfo] {
+  let out : Array[HumanFileInfo] = []
+  let data = parse_json(body)
+  let rows : Array[Json] = match data {
+    Array(items) => items
+    Object(_) =>
+      match json_field(data, "files") {
+        Array(items) => items
+        _ => []
+      }
+    _ => []
+  }
+  for row in rows {
+    out.push(parse_human_file_row(row))
+  }
+  out
+}
+
+///|
+/// The agent path from a `201 {"file": {path, ...}}` attach answer, or "" when absent.
+fn parse_human_attach_path(body : String) -> String {
+  let data = parse_json(body)
+  match json_field(data, "file") {
+    Object(_) => json_string(json_field(data, "file"), "path")
+    _ => ""
+  }
+}
+
+///|
+/// Click the hidden file input behind an "Attach file" button. The input is a real `<input
+/// type=file multiple>` so selection works with the keyboard, pointer and tests alike.
+fn open_file_input(id : String) -> Unit {
+  match @doc.document().getElementById(id) {
+    Some(element) => element.as_any()._call("click", []) |> ignore
+    None => ()
+  }
+}
+
+///|
+/// Forget the composer's staged human files and the session's human-files list. Called when the
+/// selection changes (or the page disconnects) so a late response for the old session is ignored
+/// and the new session starts clean.
+fn App::reset_human_state(self : App) -> Unit {
+  self.human_staged.set([])
+  self.human_attaching.set(false)
+  self.human_progress.set("")
+  self.human_files.set([])
+  self.human_batch_attached.val = 0
+  self.human_batch_last.val = ""
+  self.human_batch_error.val = ""
+}
+
+///|
+/// Whether an in-flight human-file batch still belongs to the selected session. A session
+/// switch (or disconnect) clears `human_attaching`, so a slow response can never attach a file
+/// to the wrong session.
+fn App::human_active(self : App, id : String) -> Bool {
+  self.selected.get() == id && self.human_attaching.get()
+}
+
+///|
+/// Replace one staged human entry, keeping the browser File and the other fields.
+fn App::human_patch(
+  self : App,
+  index : Int32,
+  upload_id : String,
+  state : String,
+  error : String,
+) -> Unit {
+  let list = self.human_staged.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let next : Array[HumanStaged] = []
+  for i, item in list {
+    if i == index {
+      next.push({
+        name: item.name,
+        size: item.size,
+        file: item.file,
+        upload_id,
+        state,
+        error,
+      })
+    } else {
+      next.push(item)
+    }
+  }
+  self.human_staged.set(next)
+}
+
+///|
+fn App::human_remove_entry(self : App, index : Int32) -> Unit {
+  let list = self.human_staged.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let next : Array[HumanStaged] = []
+  for i, item in list {
+    if i != index {
+      next.push(item)
+    }
+  }
+  self.human_staged.set(next)
+}
+
+///|
+/// A 401 during upload/attach: stop the batch and go back to the token form.
+fn App::human_abort_auth(self : App) -> Unit {
+  self.human_attaching.set(false)
+  self.human_progress.set("")
+  self.reject_token()
+}
+
+///|
+/// Mark one staged human entry failed, keep it for Retry/Remove, remember the first error for
+/// the batch's final notice, and carry on with the remaining queued files.
+fn App::human_mark_failed(
+  self : App,
+  id : String,
+  index : Int32,
+  upload_id : String,
+  name : String,
+  message : String,
+) -> Unit {
+  if !self.human_active(id) {
+    return
+  }
+  self.human_patch(index, upload_id, "failed", message)
+  if self.human_batch_error.val == "" {
+    self.human_batch_error.val = "could not attach " + name + ": " + message
+  }
+  self.human_drive(id)
+}
+
+///|
+/// Settle the current batch: the attaching flag drops and the notice reports either the first
+/// failure (error colour) or the attached paths (ok colour). The list was already reloaded after
+/// each attached file.
+fn App::human_finish(self : App, id : String) -> Unit {
+  self.human_attaching.set(false)
+  self.human_progress.set("")
+  if self.selected.get() != id {
+    return
+  }
+  if self.human_batch_error.val != "" {
+    self.notice.set(self.human_batch_error.val)
+  } else if self.human_batch_attached.val > 0 {
+    let ok = human_attached_notice(
+      self.human_batch_attached.val,
+      self.human_batch_last.val,
+    )
+    self.say(ok, ok=true)
+  }
+}
+
+///|
+/// Find the first queued ("ready") human file and process it; when none are left, settle the
+/// batch. Called after each success/failure so uploads are strictly sequential and a mid-batch
+/// failure does not strand the files behind it.
+fn App::human_drive(self : App, id : String) -> Unit {
+  if self.selected.get() != id {
+    return
+  }
+  let list = self.human_staged.get()
+  let mut next_index = -1
+  for i, item in list {
+    if next_index < 0 && item.state == "ready" {
+      next_index = i
+    }
+  }
+  if next_index < 0 {
+    self.human_finish(id)
+    return
+  }
+  let item = list[next_index]
+  self.human_attaching.set(true)
+  self.human_progress.set("Attaching " + item.name + "…")
+  self.human_process(id, next_index)
+}
+
+///|
+/// Start a batch: reset the notice accumulators and drive the queue. Refuses to overlap an
+/// in-flight batch (the Attach control is disabled meanwhile).
+fn App::human_start(self : App, id : String) -> Unit {
+  if self.human_attaching.get() || self.selected.get() != id {
+    return
+  }
+  self.human_batch_attached.val = 0
+  self.human_batch_last.val = ""
+  self.human_batch_error.val = ""
+  self.human_drive(id)
+}
+
+///|
+/// Attach one already-staged upload (`POST /api/sessions/{id}/human-files {upload_id}`). On
+/// success the entry is cleared and the list reloaded; a failure keeps the entry and its
+/// upload id (staging is retained on a failed attach) so Retry can attach the same bytes again.
+fn App::human_attach_upload(
+  self : App,
+  id : String,
+  index : Int32,
+  upload_id : String,
+  name : String,
+) -> Unit {
+  let token = self.token.get()
+  if token == "" || !self.human_active(id) {
+    return
+  }
+  self.human_patch(index, upload_id, "attaching", "")
+  self.human_progress.set("Attaching " + name + "…")
+  request(
+    "POST",
+    "/api/sessions/" + encode_component(id) + "/human-files",
+    token,
+    Some(human_attach_body(upload_id)),
+    fn(status, body) {
+      if status == 401 {
+        self.human_abort_auth()
+        return
+      }
+      if !self.human_active(id) {
+        return
+      }
+      if status == 200 || status == 201 {
+        let path = parse_human_attach_path(body)
+        let agent_path = if path != "" { path } else { human_agent_path(name) }
+        self.human_remove_entry(index)
+        self.human_batch_attached.val = self.human_batch_attached.val + 1
+        self.human_batch_last.val = agent_path
+        self.load_human_files(id)
+        self.human_drive(id)
+        return
+      }
+      self.human_mark_failed(
+        id,
+        index,
+        upload_id,
+        name,
+        "(HTTP " + status.to_string() + ") " + api_error(body),
+      )
+    },
+    fn(message) {
+      if !self.human_active(id) {
+        return
+      }
+      self.human_mark_failed(id, index, upload_id, name, message)
+    },
+  )
+}
+
+///|
+/// Process one queued human file: stage it (`POST /api/uploads`, then `PUT .../content`) unless
+/// its upload id is already present, then attach it. Failures keep the entry for Retry/Remove,
+/// and a mid-flight session switch never attaches to the new selection (the captured `id` and
+/// `human_active` gate every callback; a staging upload reserved after the switch is dropped).
+fn App::human_process(self : App, id : String, index : Int32) -> Unit {
+  let list = self.human_staged.get()
+  if index < 0 || index >= list.length() {
+    self.human_drive(id)
+    return
+  }
+  let item = list[index]
+  let token = self.token.get()
+  if token == "" || !self.human_active(id) {
+    return
+  }
+  if item.upload_id != "" {
+    self.human_attach_upload(id, index, item.upload_id, item.name)
+    return
+  }
+  self.human_patch(index, "", "uploading", "")
+  self.human_progress.set("Attaching " + item.name + "…")
+  request(
+    "POST",
+    "/api/uploads",
+    token,
+    Some(new_upload_body(item.name, item.size)),
+    fn(status, body) {
+      if status == 401 {
+        self.human_abort_auth()
+        return
+      }
+      if !self.human_active(id) {
+        // The person switched sessions while the console was reserving staging: never carry
+        // this file to the new selection; drop the staging entry best-effort.
+        if status == 200 || status == 201 {
+          let staged_id = json_string(parse_json(body), "upload_id")
+            .trim()
+            .to_owned()
+          if staged_id != "" {
+            self.delete_upload(staged_id)
+          }
+        }
+        return
+      }
+      if status != 200 && status != 201 {
+        self.human_mark_failed(
+          id,
+          index,
+          "",
+          item.name,
+          "(HTTP " + status.to_string() + ") " + api_error(body),
+        )
+        return
+      }
+      let upload_id = json_string(parse_json(body), "upload_id")
+        .trim()
+        .to_owned()
+      if upload_id == "" {
+        self.human_mark_failed(
+          id,
+          index,
+          "",
+          item.name,
+          "the console did not return an upload id",
+        )
+        return
+      }
+      self.human_patch(index, upload_id, "uploading", "")
+      put_file(
+        "/api/uploads/" + encode_component(upload_id) + "/content",
+        token,
+        item.file,
+        fn(put_status, put_body) {
+          if put_status == 401 {
+            self.human_abort_auth()
+            return
+          }
+          if !self.human_active(id) {
+            self.delete_upload(upload_id)
+            return
+          }
+          if put_status != 200 && put_status != 201 {
+            // A failed PUT may have removed the partial staging, so drop the id: Retry
+            // starts a fresh POST.
+            self.human_mark_failed(
+              id,
+              index,
+              "",
+              item.name,
+              "(HTTP " + put_status.to_string() + ") " + api_error(put_body),
+            )
+            return
+          }
+          self.human_attach_upload(id, index, upload_id, item.name)
+        },
+        fn(message) {
+          if !self.human_active(id) {
+            return
+          }
+          self.human_mark_failed(id, index, "", item.name, message)
+        },
+      )
+    },
+    fn(message) {
+      if !self.human_active(id) {
+        return
+      }
+      self.human_mark_failed(id, index, "", item.name, message)
+    },
+  )
+}
+
+///|
+/// Queue files chosen in the composer. Selection starts the sequential upload + attach
+/// immediately; a person with a session that cannot take human files (not running, no human
+/// channel, files off) gets nothing queued (the control is disabled in that case).
+fn App::add_human_files(self : App, files : Array[@js.Any]) -> Unit {
+  let id = self.selected.get()
+  if id == "" || self.human_attaching.get() {
+    return
+  }
+  let allowed = match self.meta.get() {
+    Some(meta) => human_attach_unavailable(meta, self.host_files.get()) == ""
+    None => false
+  }
+  if !allowed {
+    return
+  }
+  let next : Array[HumanStaged] = []
+  for item in self.human_staged.get() {
+    next.push(item)
+  }
+  let mut added = false
+  for file in files {
+    let name = file._get("name").to_string()
+    if name != "" {
+      let size = match @js.parseFloat(file._get("size").to_string()) {
+        Some(value) => value
+        None => 0.0
+      }
+      next.push({ name, size, file, upload_id: "", state: "ready", error: "", })
+      added = true
+    }
+  }
+  if added {
+    self.human_staged.set(next)
+    self.human_start(id)
+  }
+}
+
+///|
+/// Remove one staged human entry (button disabled while a batch is in flight). If the bytes
+/// were already staged, drop the staging entry best-effort.
+fn App::remove_human_staged(self : App, index : Int32) -> Unit {
+  if self.human_attaching.get() {
+    return
+  }
+  let list = self.human_staged.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let removed = list[index]
+  self.human_remove_entry(index)
+  if removed.upload_id != "" {
+    self.delete_upload(removed.upload_id)
+  }
+}
+
+///|
+/// Retry one failed human entry. An entry whose upload already succeeded keeps its upload id
+/// and retries only the attach; one that failed while staging starts from POST /api/uploads.
+fn App::retry_human_staged(self : App, index : Int32) -> Unit {
+  if self.human_attaching.get() {
+    return
+  }
+  let id = self.selected.get()
+  if id == "" {
+    return
+  }
+  let list = self.human_staged.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let item = list[index]
+  if item.state != "failed" {
+    return
+  }
+  self.human_patch(index, item.upload_id, "ready", "")
+  self.human_start(id)
+}
+
+///|
+/// `GET /api/sessions/{id}/human-files` — the files already on this session's human channel.
+/// Loaded on select and after each attach. A 400/404 (files off on an older console, or a
+/// session without the human channel) hides the list quietly rather than showing an error over
+/// the composer; any other failure does the same. A response for a session the person has
+/// already left is ignored.
+fn App::load_human_files(self : App, id : String) -> Unit {
+  let token = self.token.get()
+  if token == "" || id == "" {
+    return
+  }
+  request(
+    "GET",
+    "/api/sessions/" + encode_component(id) + "/human-files",
+    token,
+    None,
+    fn(status, body) {
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if self.selected.get() != id {
+        return
+      }
+      if status == 200 {
+        self.human_files.set(parse_human_files(body))
+      } else {
+        self.human_files.set([])
+      }
+    },
+    fn(_message) {
+      if self.selected.get() != id {
+        return
+      }
+      self.human_files.set([])
+    },
+  )
+}
+
+///|
+/// One staged human file chip: name, size, state and Remove (plus Retry when failed).
+fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
+  let busy = app.human_attaching.get() ||
+    item.state == "uploading" ||
+    item.state == "attaching"
+  let actions : Array[DomNode] = []
+  if item.state == "failed" {
+    actions.push(
+      button(
+        id="human-staged-retry-" + index.to_string(),
+        class="human-retry",
+        disabled=busy,
+        dyn_attrs=[
+          ("aria-label", attr_static("Retry " + item.name)),
+          (
+            "title",
+            attr_static(if item.error != "" { item.error } else { "Retry" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.retry_human_staged(index) }),
+      ) <| [
+        text("Retry"),
+      ],
+    )
+  }
+  actions.push(
+    button(
+      id="human-staged-remove-" + index.to_string(),
+      class="staged-remove",
+      disabled=busy,
+      dyn_attrs=[("aria-label", attr_static("Remove " + item.name))],
+      on=events().click(fn(_) { app.remove_human_staged(index) }),
+    ) <| [
+      text("Remove"),
+    ],
+  )
+  li(
+    id="human-staged-item-" + index.to_string(),
+    class="staged-file human-staged state-" + item.state,
+    dyn_attrs=[
+      ("data-file", attr_static(item.name)),
+      ("data-state", attr_static(item.state)),
+      (
+        "title",
+        attr_static(if item.error != "" { item.error } else { item.name }),
+      ),
+    ],
+  ) <| [
+    span(class="staged-name") <| [
+      text(item.name),
+    ],
+    span(class="staged-size") <| [
+      text(size_text(item.size)),
+    ],
+    span(class="staged-state") <| [
+      text(human_staged_text(item.state)),
+    ],
+    div(class="human-staged-actions") <| actions,
+  ]
+}
+
+///|
+/// One human-file row: name, the agent-visible `/human/files/<name>` path and the byte size.
+fn human_file_row(index : Int32, file : HumanFileInfo) -> DomNode {
+  let name = if file.name != "" { file.name } else { path_basename(file.path) }
+  let path = if file.path != "" { file.path } else { human_agent_path(name) }
+  li(
+    id="human-file-" + index.to_string(),
+    class="source-row human-file",
+    dyn_attrs=[
+      ("data-file", attr_static(name)),
+      ("data-path", attr_static(path)),
+      ("data-id", attr_static(file.id)),
+    ],
+  ) <| [
+    div(class="file-main") <| [
+      span(class="file-name") <| [
+        text(name),
+      ],
+      span(class="file-meta") <| [
+        text(path + " · " + size_text(file.bytes)),
+      ],
+    ],
+  ]
+}
+
+///|
+/// The composer's human-channel area: staged chips (while uploading/attaching/failed) and the
+/// session's attached human files with the agent path hint. Empty when there is nothing to show,
+/// so the composer stays as it was on sessions without human files.
+fn human_files_view(app : App) -> DomNode {
+  let parts : Array[DomNode] = []
+  let staged = app.human_staged.get()
+  if staged.length() > 0 {
+    let rows : Array[DomNode] = []
+    for i, item in staged {
+      rows.push(human_staged_row(app, i, item))
+    }
+    parts.push(ul(id="human-staged", class="human-file-list") <| rows)
+    let progress = app.human_progress.get()
+    if progress != "" {
+      parts.push(
+        p(id="human-staged-status", class="hint") <| [
+          text(progress),
+        ],
+      )
+    }
+  }
+  let files = app.human_files.get()
+  if files.length() > 0 {
+    let rows : Array[DomNode] = []
+    for i, file in files {
+      rows.push(human_file_row(i, file))
+    }
+    parts.push(ul(id="human-files", class="human-file-list") <| rows)
+    parts.push(
+      p(id="human-files-hint", class="hint") <| [
+        text("The agent can read these at /human/files/… (shell sessions)."),
+      ],
+    )
+  }
+  if parts.length() == 0 {
+    text("")
+  } else {
+    div(id="human-zone", class="human-zone") <| parts
+  }
+}
+
+// ---------------------------------------------------------------------------------------
 // Styles: the page shell's stylesheet lives in `ui/site/index.html` (outside this package's
 // scope), so the file-I/O surface injects its own small block once at start-up.
 // ---------------------------------------------------------------------------------------
@@ -2462,6 +3196,14 @@ fn files_css() -> String {
     ".artifact-from{font-size:10.5px;color:var(--muted);border:1px solid var(--border-strong);border-radius:999px;padding:1px 7px;flex:none}",
     ".artifact-card .file-meta{flex-basis:100%}", ".artifact-actions{display:flex;gap:6px;flex:none}",
     ".diff-text{margin:8px 0;padding:10px;min-height:120px;overflow:auto;resize:vertical;background:var(--panel);border:1px solid var(--border);border-radius:8px;color:var(--text-soft);font-family:var(--mono);font-size:11.5px;line-height:1.5;white-space:pre;overflow-wrap:normal}",
+    ".human-attach{padding:9px 11px;border-radius:8px;border:1px solid var(--border-strong);background:transparent;color:var(--text-soft);font-size:12px;font-weight:600;flex:none}",
+    ".human-attach:hover:not(:disabled){background:var(--panel-2);color:var(--text)}",
+    ".human-attach:disabled{opacity:.45;cursor:default}", ".human-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}",
+    ".human-zone{display:flex;flex-direction:column;gap:6px;margin-top:2px}", ".human-file-list{display:flex;flex-direction:column;gap:4px}",
+    ".human-staged-actions{margin-left:auto;display:flex;gap:4px;flex:none;align-items:center}",
+    ".human-staged-actions .staged-remove{margin-left:0}", ".human-retry{flex:none;padding:2px 7px;border-radius:6px;border:1px solid var(--border-strong);background:var(--panel-2);color:var(--text-soft);font-size:11px;font-weight:600}",
+    ".human-retry:hover:not(:disabled){background:var(--panel-3);color:var(--text)}",
+    ".human-retry:disabled{opacity:.4}", ".human-file .file-meta{font-family:var(--mono);font-size:10.5px}",
   ].join("\n")
 }
 

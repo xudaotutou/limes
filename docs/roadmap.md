@@ -247,13 +247,13 @@ rules from that review are the **Freehand check** in
 [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md). The file-facts metadata
 was later moved into `console.db` (next section); snapshot bytes stayed files.
 
-**What remains:** P1 Git sources and projects (console-side `git` clone with a console-side
-token, repo mode, worktrees/projects, diff/patch/PR export), mid-session human files on
-`/human/files` and an optional `record_artifact`; P2 the local-only loopback host
-bridge for native folder pick and "Save to folder" (`GET /api/host` carries
-`host_bridge: null` until then); P3 connectors. No host mounts, no live folder sync and no
-mid-session source changes in P0; a tool-first file path needs a workspace-files MCP
-capability with enforced `fsRead`/`fsWrite`, not a typed import.
+**What remains:** **P1b** Git sources and projects (console-side `git` clone with a
+console-side token, repo mode, worktrees/projects, diff/patch/PR export, Git image/token
+decisions); P2 the local-only loopback host bridge for native folder pick and "Save to
+folder" (`GET /api/host` carries `host_bridge: null` until then); P3 connectors. No host
+mounts, no live folder sync and no mid-session source changes in P0/P1a; a tool-first file
+path needs a workspace-files MCP capability with enforced `fsRead`/`fsWrite`, not a typed
+import. **P1a** (human files and model-declared artifacts) shipped the same day, below.
 
 
 ## SQLite WAL control-plane store: Phase 1 `console.db` (2026-12-21)
@@ -265,7 +265,8 @@ database, `<home>/console.db` — **Phase 1** of
 - **`console.db` (SQLite WAL, `0600`)** holds `launches` (exact `record_json` + indexed
   `ts`/`session`/`request_id`; append-only triggers), `console_audit` (append-only),
   `file_sessions`/`sources`/`artifacts` (file-facts metadata, transactionally replaced) and
-  `meta`; schema version `user_version = 1`; `journal_mode=WAL` verified (no fallback),
+  `meta`; Phase 1 schema `user_version = 1` (P1a below migrates to v2: `human_files` and
+  `artifacts.from = 'declared'`); `journal_mode=WAL` verified (no fallback),
   `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`.
   `request_id` is not unique (stop copies repeat it; replay uses the newest row).
 - **New sixth console package `console/db`** (eighteen tracked interfaces): vendored, pinned
@@ -286,7 +287,8 @@ database, `<home>/console.db` — **Phase 1** of
   The console remains one replica.
 - **What stays files:** artifact snapshot blobs, upload staging, the seed, ephemeral/diff,
   session records (`sessions/<id>/`), the gateway usage ledger (`audit/usage.jsonl`),
-  transcripts, the human inbox, the MCP registry + catalog, config/keys and tool artifacts.
+  transcripts, the human channel (inbox + P1a `files/`), the MCP registry + catalog,
+  config/keys and tool artifacts.
 - **Evidence:** `console/db` tests (schema/triggers/WAL/APIs/legacy import), caller and server
   tests, candidate-recorded goldens re-recorded for the DB-backed store and `console.db` error
   text (still 43 cases), the
@@ -301,12 +303,60 @@ local-first, single-node until then. Also open: Windows/Kiri WAL beyond WSL ext4
 first-party DB inspect/backup/prune tooling; a `console.db` on NFS/RWX or one physical DB for
 all trust domains stays rejected.
 
+## Human files, declared artifacts, and schema v2: P1a (2026-12-21)
+
+The first P1 increment shipped on 2026-12-21 alongside `console.db` schema v2 (ADR 0031 P1a
+update; ADR 0032 schema v2 update). It adds two things and changes no imports, gateway,
+toolhost or sources rules:
+
+- **Human files on `/human/files`.** In a **running** session, a person can attach files from
+  the message composer (**Attach file**): two-step staging upload, then `POST
+  /api/sessions/{id}/human-files`, listed by `GET /api/sessions/{id}/human-files`. Bytes live on
+  the human channel at `<home>/human/<session>/files/<relpath>` (host-owned; read-only at
+  `/human/files/<relpath>` in the agent; K8s human claim `limes-human-channels`), metadata rows
+  in `console.db` (`human_files`, schema v2). They are **not sources**: no seed copy, no
+  `sources` row, no restart, no workspace change, and **no auto message** — the UI shows the
+  agent path and the person tells the model. Limits are shared with sources (per file
+  `LIMES_MAX_UPLOAD_BYTES`, count `LIMES_MAX_SOURCES`, total
+  `LIMES_MAX_SESSION_SOURCE_BYTES`, no new env var). Same name → 409, no overwrite; no delete in
+  P1a; they persist across `down`/`DELETE`, and retention still prunes only `ephemeral/`. Audit
+  action `human_file` is the seventh console action. Only a shell session can read the path
+  (the five imports have no file read); a tool-first session cannot.
+- **Model-declared artifacts via `outputs/artifacts.json`.** The optional `record_artifact` is
+  realized as a model-written manifest in the workspace copy, not an MCP tool or a new binary
+  (the toolhost has no workspace mount). Format:
+  `{"version":1,"artifacts":[{"path":"outputs/report.md","title":"Final report"}]}`; paths may
+  be under `outputs/` or elsewhere in the workspace. Declared paths under `outputs/` replace
+  the convention `from: "outputs"` row (declared title wins); elsewhere they are additional
+  `from: "declared"` snapshots; same-sha reuse keeps the id, a changed sha replaces it, and
+  paths no longer declared/output are kept as history. Malformed/missing/non-regular/symlink/
+  outside/duplicate entries and the manifest itself are skipped tolerantly; the manifest is
+  capped at 256 KiB and declared entries at `LIMES_MAX_ARTIFACTS`; a declared file over
+  `LIMES_MAX_ARTIFACT_BYTES` fails with the `too_large: artifact "<path>" …` message. Snapshot
+  bytes stay under `files/<session>/artifacts/`; the manifest is model-authored input and the
+  snapshot rows/bytes remain host-owned facts. `outputs/` and pin still work without it.
+- **Schema v2.** `console.db` gains `human_files` and widens `artifacts.from` to
+  `outputs|pinned|declared` via a v1→v2 migration that preserves rows; a fresh DB ends at v2; an
+  older console refuses v2; the legacy importer is unchanged. Backups now include the human
+  channel (`human/`, or the K8s human claim) alongside `console.db`, `files/`, `workspaces/`
+  and `sessions/`.
+- **Evidence.** `console/db`, launcher and server tests cover the migration, human-file
+  attach/list/limits/audit and manifest snapshot semantics; UI wire tests cover the composer
+  attach flow, `/human/files` list and declared label/title; the 43-case golden harness stays
+  43 cases; the container smoke's files phase attaches a human file and asserts the mock agent
+  reads it and declares `outputs/report.md` (`from: "declared"`), plus `human_file` audit and
+  persistence. K8s/deploy tests stay 110 (human claim/Console PVC already cover it). No live
+  Docker/Podman/Kubernetes run is recorded from this tree yet.
+- **Still pending:** **P1b** Git sources/Projects/export and Git image/token decisions; the
+  MCP `record_artifact` call form and a workspace-files capability (future); P2 host bridge; P3
+  connectors; Phase 2 `session.db`/`usage.db` and Phase 3 Postgres (below).
+
 ## What is next
 
 The **control-plane SQLite store shipped Phase 1** on 2026-12-21 (item 11 below); Phase 2
 (`session.db`, `usage.db`) and Phase 3 (Postgres for multi-node/HA) are the follow-on. The
-**session file I/O P0 shipped** on 2026-12-21 (item 10 below); its P1 Git/projects, P2
-host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
+**session file I/O P0/P0.1/P1a shipped** on 2026-12-21 (item 10 below); its P1b
+Git/projects, P2 host bridge and P3 connectors are the follow-on. The **Wasm tools closed loop shipped its M1**
 on 2026-12-20 (item 1); what remains there is operator-managed deployment work, not a missing
 join in the loop. The **local sandbox**
 (item 2) is the active runtime track. The security stack of
@@ -408,13 +458,17 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
    refusing to start without a credential). The next tags should keep paying that cost so the
    path cannot rot.
-10. **Session file I/O after P0 — Git and projects, then the host bridge, then connectors.**
+10. **Session file I/O after P0 — P1a shipped; P1b Git/projects, then the host bridge, then connectors.**
     P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
-    **P1:** Git as a first-class source and projects — the console image carries `git`, the
+    **P1a** shipped the same day: mid-session human files on `/human/files` and model-declared
+    artifacts via the optional `outputs/artifacts.json` manifest (the `record_artifact` path
+    realized as a model-written manifest, since the toolhost has no workspace mount), with
+    `console.db` schema v2 (see [the P1a section](#human-files-declared-artifacts-and-schema-v2-p1a-2026-12-21)).
+    **P1b:** Git as a first-class source and projects — the console image carries `git`, the
     clone runs on the console side with a console-side secret token, repo mode and
     worktrees/projects get their own seeds, diff/artifact export is the review unit, and a
-    person-initiated push/branch/PR is the export; mid-session human files on `/human/files`
-    and an optional `record_artifact` call for model-declared artifacts. **P2:** the local-only
+    person-initiated push/branch/PR is the export; the Git image/token decisions are P1b; an
+    MCP `record_artifact` call form remains future. **P2:** the local-only
     loopback host bridge in the Linux `limes-console` and Windows `tools/limes-launcher` for
     native folder pick/snapshot and "Save to folder". **P3:** connectors and object storage.
     Deliberately not in those phases either: host mounts as the primary UX, live bidirectional
@@ -426,7 +480,8 @@ and is listed under [Deliberately not built](#deliberately-not-built).
 11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres).** Phase 1 shipped
     2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)): `console.db` holds
     launches, `request_id` idempotency, quota/retention inputs, the console audit trail and
-    file-facts metadata. **Phase 2:** per-session `session.db` and gateway `usage.db` —
+    file-facts metadata; schema v2 adds `human_files` and `artifacts.from = 'declared'`
+    (ADR 0032 schema v2 update). **Phase 2:** per-session `session.db` and gateway `usage.db` —
     migrating the session record and the hash-chained usage ledger into their own trust-domain
     databases, with import/migration and the same WAL/local-FS constraints. **Phase 3:**
     Postgres (or another server DB) for multi-node/HA Kubernetes, shared-store backups and

@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1203 shell checks + 252 Rust tests + 542 MoonBit tests, all offline
+just check   # 1203 shell checks + 252 Rust tests + 583 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -241,9 +241,10 @@ sections below say what each suite covers, not how many lines it prints.
   remain, and a second `down` is a no-op. CI's packaging job builds `limes:dev` and
   `limes-console:dev` (and the static console) before running it, alongside the existing
   smokes. It does not run in the dev container or in `just check`, so it is not part of the
-  published offline check count. Since ADR 0031 it also has a **files phase** (below).
+  published offline check count. Since ADR 0031 it also has a **files phase**, extended by
+  P1a with human files and a model-declared artifact (below).
 
-- **The session file I/O surface (P0 + P0.1)** ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)):
+- **The session file I/O surface (P0 + P0.1 + P1a)** ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)):
   the console package tests cover the launcher's file store — relative-path normalization
   (accept/reject: `..`, `.`, absolute, backslash, colon, NUL/control, over-long and over-deep
   paths), `FileLimits` parsing and bad-env errors, upload
@@ -257,17 +258,32 @@ sections below say what each suite covers, not how many lines it prints.
   directory; rollback removes the `files/` dir it created), the bounded workspace tree (work copy vs seed, truncation,
   heavy-dir skipping, symlink refusal), previews (text allowlist, raster magic,
   unsupported-type and oversize markers), download, diff read, artifact
-  snapshot/pin/idempotency/replace/limits and the not-running rule, and the K8s manifest's
-  workspace volume with and without `state_pvc`.
+  snapshot/pin/idempotency/replace/limits and the not-running rule, the K8s manifest's
+  workspace volume with and without `state_pvc`, and the **P1a human-file and declared-manifest
+  paths**: `attach_human_file` (running-session requirement, staged-upload validation reuse,
+  normalized nested names, same-name/conflict and shared source-limit errors, `hf_<24 hex>`
+  ids, `0600` files in `0700` human dirs, DB failure rollback/pruning, staging consumed only on
+  success, no message written, no workspace/seed change) and `list_human_files`; the
+  `outputs/artifacts.json` reader/snapshot (valid/invalid/oversized manifests, title
+  default/length, duplicate first-wins, missing/non-regular/symlink/outside paths skipped,
+  manifest excluded from outputs, declared-under-`outputs/` replaces the convention entry,
+  declared-elsewhere adds a `from: "declared"` entry, same-sha keeps the id and updates
+  `from`/`title`, changed sha replaces, history kept, declared per-file/count limits,
+  transaction rollback).
   The server tests cover the new routes: auth-before-404/405, `PUT` allowed only for upload
   content, upload streaming that bypasses the 64 KiB JSON reader, hash/size/unknown-id errors,
   create-with-sources (tool-first refusal, materialized seed + DB source rows, consumed
   staging, `request_id` replay not re-materializing, launch-failure rollback with staging
   kept), sources list/download, workspace tree/file/HEAD/preview/download/415/413/404 and
-  traversal, diff 404, lazy artifact snapshot, pin 200/201, artifact download with its
+  traversal, diff 404, lazy artifact snapshot (including declared `from: "declared"` rows and
+  replacement of convention outputs), pin 200/201, artifact download with its
   `artifact_download` audit row, preview, the `/api/host` capability (socket true, K8s
-  with/without `state_pvc`, no launcher false) and the `attach`/`artifact_pin`/
-  `artifact_download` rows in `console_audit`. The 43-case golden harness stays 43 cases;
+  with/without `state_pvc`, no launcher false), the **seven audit actions**
+  (`attach`/`artifact_pin`/`artifact_download`/`human_file` plus launch/message/stop), and the
+  P1a routes: `GET`/`POST /api/sessions/{id}/human-files` (auth-before-404/405,
+  `Allow: GET,POST`, exact path, files-off 400, scope 404, not-running/conflict 409, too-large
+  413, bad upload 400, K8s human-claim 501, `201 {file}`, unaudited list, `human_file` audit
+  ok true/false on the attach rule). The 43-case golden harness stays 43 cases;
   cases whose transcripts observed the legacy JSONL store/error text are re-recorded from the
   candidate for the `console.db` representation (still 43 cases), and the tool-first
   `launcher/local_create_idempotent` case keeps `fsWrite: false`
@@ -278,37 +294,56 @@ sections below say what each suite covers, not how many lines it prints.
   tick), the
   Sources/Workspace/Outputs/Diff panels, `/api/host` gating (including no file call when
   `files: false`), safe text/image rendering, the download-only (415) and too-large (413)
-  preview states, Keep as output, and blob downloads with the token only in the
-  `Authorization` header. The CI-only container smoke adds a **files phase**: upload a file
-  and a nested name, `GET /api/host` reports `files: true`, create a shell session with
-  `sources` from a mock model that writes `outputs/report.md`, verify the seed and the
-  DB source rows (and that nothing landed under `sessions/<id>/`; legacy JSON absent or
-  `.imported`), the agent's `/state` + `/work` mounts, list sources and download their bytes,
-  check the workspace and diff, the lazy artifact (DB rows + snapshot blobs under
-  `files/<id>/artifacts/`) and its preview/download, a pinned workspace file, a traversal
-  refusal, and a tool-first session with sources refused (400, no containers); `down` leaves
-  the DB rows, seed and snapshot blobs in place. What is not covered here: a recorded live
-  file run on Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); Git
-  sources and projects, `/human/files`, `record_artifact`, the host bridge and connectors
-  (P1/P2/P3).
+  preview states, Keep as output, blob downloads with the token only in the
+  `Authorization` header, and the P1a UI: composer **Attach file** (enabled only while
+  `send_message && running && files: true`, disabled otherwise with a reason title;
+  two-step upload → `POST /human-files`; staged rows with Retry/Remove; success clears the
+  entry and refreshes the list; failure keeps the entry/error visible and shows a notice;
+  retry after an attach failure reuses the staged upload; no auto message and the draft is
+  untouched), the human-files list (name, `/human/files/<name>` path, bytes, "(shell
+  sessions)" hint; hidden when empty or on non-200; late responses for a previous session
+  ignored), the declared-artifact label/title (`from: "declared"` → "declared by the agent"),
+  and the Outputs manifest hint (`outputs/artifacts.json`, populated and empty states). The CI-only container smoke's **files phase** now uploads a
+  file and a nested name, `GET /api/host` reports `files: true`, creates a shell session with
+  `sources` from a mock model that waits (bounded) for `/human/files/human-note.txt`, includes
+  it in `outputs/report.md` and writes `outputs/artifacts.json` declaring `outputs/report.md`
+  with title "Smoke report"; it attaches a human file via two-step upload +
+  `POST human-files` (201, DB `human_files` row, host `<state>/human/<sid>/files/human-note.txt`,
+  GET list), verifies the seed and DB source rows (nothing under `sessions/<id>/`; legacy JSON
+  absent or `.imported`), the agent's `/state` + `/work` + `/human` mounts, list sources and
+  download their bytes, check the workspace and diff, the lazy artifact (DB rows + snapshot
+  blobs under `files/<id>/artifacts/`; `from: "declared"` report with the declared title and
+  the human-note content, plus the pinned note) and its preview/download, a pinned workspace
+  file, a traversal refusal, `human_file` audit, and a tool-first session with sources refused
+  (400, no containers); `down` leaves the DB rows, human-file row/file, seed and snapshot
+  blobs (including the declared artifact) in place. What is not covered here: a recorded live
+  file run on Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); **P1b**
+  Git sources/projects/export, the MCP `record_artifact` call form (P1a realizes it as the
+  `outputs/artifacts.json` manifest), a tool-first workspace-files capability, the host bridge
+  and connectors (P2/P3); no human-file delete/overwrite exists in P1a.
 
-- **The SQLite control-plane store (Phase 1: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
-  the `console/db` package tests cover schema v1/`user_version`, the `meta` flag, WAL
+- **The SQLite control-plane store (Phase 1 + P1a schema v2: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
+  the `console/db` package tests cover schema v1/v2/`user_version`, the `meta` flag, WAL
   verification (a refused WAL is a clear error, never a silent fallback), append-only triggers
   on `launches`/`console_audit`, launch append/current/all/find-by-`request_id`/log ordering
   (including repeated `request_id` from stop copies and newest-row replay), audit append/list
   order and `ok` encoding, transactional `file_sessions`/`sources`/`artifacts` save/list/
-  delete/get and ordering, and the one-time legacy import (torn/malformed lines and entries
-  skipped, `.imported` rename and warning, flag prevents re-import, a fresh DB sets the flag, a
-  failed import returns an error and leaves the DB unmarked). Caller tests cover `console/core`
+  delete/get and ordering, `human_files` insert/list/get/duplicate handling, the v1→v2
+  migration (rows preserved; `artifacts.from` accepts `declared`; `human_files` created; fresh
+  DB ends at v2; a newer schema is refused and left untouched), and the one-time legacy import
+  (torn/malformed lines and entries skipped, `.imported` rename and warning, flag prevents
+  re-import, a fresh DB sets the flag, a failed import returns an error and leaves the DB
+  unmarked). Caller tests cover `console/core`
   audit and `console/launcher` launch records/file facts through `console/db`, rollback/retry
   and decoys in the agent record; server tests cover the `console.db` error text; the golden
   harness reads `launches`/`console_audit` rows through the DB and its re-recorded cases change
   only the DB-backed store/error representation (43 cases). The container smoke asserts `$STATE/console.db`
-  exists at mode `0600` with WAL active (`-wal`/`-shm`), launches/audit/file-fact rows are in
-  the DB, no legacy `launches.jsonl`/`console-audit.jsonl`/`files/<id>/{sources,artifacts}.json`
-  is written for new sessions, snapshots remain under `files/<id>/artifacts/`, a refused
-  create leaves no rows/seed, and `down` leaves the DB and snapshots. `just moon-console-musl`
+  exists at mode `0600` with WAL active (`-wal`/`-shm`), launches/audit/file-fact rows and
+  P1a `human_files` rows are in the DB, no legacy
+  `launches.jsonl`/`console-audit.jsonl`/`files/<id>/{sources,artifacts}.json` is written for
+  new sessions, snapshots remain under `files/<id>/artifacts/` (including the declared
+  artifact), a refused create leaves no rows/seed, and `down` leaves the DB, human-file bytes
+  and snapshots. `just moon-console-musl`
   proves the static binary links the vendored SQLite, and deploy parity covers the console's own
   `limes-console-state` volume and the shared-claim mounts, with the manifests/README pinning
   `console.db` to the own PVC (not the shared claim). Not covered here: a live Docker/Podman/K8s

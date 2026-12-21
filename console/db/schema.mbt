@@ -1,20 +1,29 @@
 ///|
-/// Schema v1 of `console.db`, its connection configuration and versioned migration.
+/// Schema versions of `console.db`, its connection configuration and versioned migration.
 ///
-/// `user_version` is the schema version (0 = a pristine file, 1 = this schema). A database
-/// written by a newer console is refused instead of guessed at. Future migrations add a
-/// branch for the next version; the v1 script is idempotent so a version-0 file with tables
-/// already present (a raw test fixture) is still brought to v1.
+/// `user_version` is the schema version:
+///   - 0 = a pristine file (no schema yet);
+///   - 1 = Phase 1 schema (artifacts `from` in outputs|pinned, no `human_files`);
+///   - 2 = P1a schema (`artifacts.from` also allows `declared`; `human_files` table).
+///
+/// `migrate_schema` applies every step from the file's version up to `schema_version` in
+/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 then v2, a v1 DB runs
+/// only the v1→v2 step, and a DB written by a newer console is refused instead of guessed
+/// at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a version-0 file with
+/// tables already present (a raw test fixture) is still brought to the current version.
 
 ///|
-let schema_version : Int64 = 1
+let schema_version : Int64 = 2
 
 ///|
-/// Schema v1, exactly the contract's tables, indexes and append-only triggers.
+/// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
 ///
 /// `launches` and `console_audit` are evidence: UPDATE and DELETE are refused by triggers,
 /// and every writer appends. `sources`, `artifacts` and `file_sessions` are mutable host
 /// facts (replace on snapshot/pin/rollback), so they have no such triggers.
+///
+/// Kept verbatim as the history step: v2 rebuilds `artifacts` rather than editing this
+/// script, so a v0/v1 file always walks the same path an older console did.
 let schema_v1_sql : String =
   #|CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   #|CREATE TABLE IF NOT EXISTS launches (
@@ -80,6 +89,43 @@ let schema_v1_sql : String =
   #|END;
 
 ///|
+/// Migration v1→v2 (P1a): rebuild `artifacts` so `from` also admits `declared`, preserve
+/// every existing row, recreate its index, and add the `human_files` table + index.
+///
+/// SQLite cannot alter a CHECK constraint in place, so the table is renamed aside, the new
+/// shape is created, rows are copied, and the old table is dropped. `migrate_schema` runs
+/// this inside the migration transaction, so a failure rolls the whole step back and leaves
+/// `user_version` at 1. `sources`, `file_sessions`, `launches`, `console_audit` and snapshot
+/// blobs are untouched; the legacy importer still never imports `declared` rows.
+let schema_v2_sql : String =
+  #|DROP INDEX IF EXISTS artifacts_session;
+  #|ALTER TABLE artifacts RENAME TO artifacts_v1_old;
+  #|CREATE TABLE artifacts (
+  #|  id TEXT PRIMARY KEY,
+  #|  session TEXT NOT NULL,
+  #|  title TEXT NOT NULL,
+  #|  path TEXT NOT NULL,
+  #|  bytes INTEGER NOT NULL,
+  #|  sha256 TEXT NOT NULL,
+  #|  "from" TEXT NOT NULL CHECK ("from" IN ('outputs','pinned','declared')),
+  #|  created_at INTEGER NOT NULL
+  #|);
+  #|INSERT INTO artifacts(id, session, title, path, bytes, sha256, "from", created_at)
+  #|  SELECT id, session, title, path, bytes, sha256, "from", created_at FROM artifacts_v1_old;
+  #|DROP TABLE artifacts_v1_old;
+  #|CREATE INDEX IF NOT EXISTS artifacts_session ON artifacts(session);
+  #|CREATE TABLE IF NOT EXISTS human_files (
+  #|  id TEXT PRIMARY KEY,
+  #|  session TEXT NOT NULL,
+  #|  name TEXT NOT NULL,
+  #|  bytes INTEGER NOT NULL,
+  #|  sha256 TEXT NOT NULL,
+  #|  created_at INTEGER NOT NULL,
+  #|  UNIQUE(session, name)
+  #|);
+  #|CREATE INDEX IF NOT EXISTS human_files_session ON human_files(session);
+
+///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
 /// on a filesystem that refuses it (NFS/RWX, a Windows DrvFs bind mount) `journal_mode`
 /// stays `delete` and this fails with a clear error instead of silently running rollback.
@@ -130,7 +176,9 @@ fn read_user_version(handle : Int64) -> Result[Int64, String] {
 
 ///|
 /// Bring the database to `schema_version` inside one `BEGIN IMMEDIATE` transaction, so two
-/// processes opening a fresh home serialize and only one creates the schema.
+/// processes opening a fresh home serialize and only one runs the migration. Every step is
+/// applied in order: v0 → v1 → v2. The final version is recorded only together with the
+/// whole migration, so a crash or error leaves the previous version and schema intact.
 fn migrate_schema(handle : Int64) -> Result[Unit, String] {
   match exec_sql(handle, "BEGIN IMMEDIATE") {
     Err(error) =>
@@ -163,15 +211,27 @@ fn migrate_schema(handle : Int64) -> Result[Unit, String] {
       }
     }
   }
-  // version < schema_version: apply each migration in order. Only v1 exists today.
-  match exec_sql(handle, schema_v1_sql) {
-    Err(error) => {
-      let _ = exec_sql(handle, "ROLLBACK")
-      return Err("could not create the schema: " + error)
+  // version < schema_version: apply each migration in order.
+  if version < 1 {
+    match exec_sql(handle, schema_v1_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not create the schema: " + error)
+      }
+      Ok(_) => ()
     }
-    Ok(_) => ()
   }
-  match exec_sql(handle, "PRAGMA user_version = 1") {
+  if version < 2 {
+    match exec_sql(handle, schema_v2_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v1 to v2: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  match
+    exec_sql(handle, "PRAGMA user_version = " + schema_version.to_string()) {
     Err(error) => {
       let _ = exec_sql(handle, "ROLLBACK")
       return Err("could not record the schema version: " + error)

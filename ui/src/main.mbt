@@ -215,6 +215,16 @@ struct App {
   staged : @resource.Signal[Array[StagedFile]]
   upload_progress : @resource.Signal[String]
   new_allow_shell : @resource.Signal[Bool]
+  /// Human-channel attachments in the message composer (P1a): files chosen for the running
+  /// session, their two-step upload + `POST /human-files` state, and the session's attached
+  /// files list. `human_batch_*` are per-batch accumulators for the final notice (not signals).
+  human_staged : @resource.Signal[Array[HumanStaged]]
+  human_attaching : @resource.Signal[Bool]
+  human_progress : @resource.Signal[String]
+  human_files : @resource.Signal[Array[HumanFileInfo]]
+  human_batch_attached : Ref[Int32]
+  human_batch_last : Ref[String]
+  human_batch_error : Ref[String]
   /// The session Files view (Sources | Workspace | Outputs | Diff). `files_session` is the id
   /// whose data may be applied — a late answer for a session the person already left is
   /// dropped — and `files_tab_user` records whether the person chose a tab, so an empty
@@ -989,6 +999,7 @@ fn App::disconnect(self : App) -> Unit {
   self.tools_unsupported.set(false)
   self.close_files()
   self.clear_files_data()
+  self.reset_human_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1018,6 +1029,7 @@ fn App::reject_token(self : App) -> Unit {
   self.tools_unsupported.set(false)
   self.close_files()
   self.clear_files_data()
+  self.reset_human_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1139,9 +1151,11 @@ fn session_listed(rows : Array[SessionInfo], id : String) -> Bool {
 fn App::clear_selection(self : App) -> Unit {
   self.stop_polling()
   self.reset_delete()
-  // The Files view belongs to the session that just vanished; close it with the selection.
+  // The Files view belongs to the session that just vanished; close it with the selection,
+  // and drop any composer attachments staged for it.
   self.close_files()
   self.clear_files_data()
+  self.reset_human_state()
   self.selected.set("")
   self.events.set([])
   self.detail.set("idle")
@@ -1182,6 +1196,9 @@ fn App::select(self : App, id : String) -> Unit {
   // answer for the old id cannot appear under the new selection.
   self.close_files()
   self.clear_files_data()
+  // Human-channel files belong to the previous session too: clear the composer's staged items
+  // and its list, then load the new session's list (a late answer for the old id is ignored).
+  self.reset_human_state()
   self.selected.set(id)
   self.events.set([])
   self.detail.set("loading")
@@ -1189,6 +1206,7 @@ fn App::select(self : App, id : String) -> Unit {
   self.clear_notice()
   self.last_seq.val = -1
   self.load_facts()
+  self.load_human_files(id)
   self.load_events()
   self.start_polling()
 }
@@ -3007,6 +3025,22 @@ fn say_bar(app : App) -> DomNode {
       }
     None => loading_title
   }
+  // "Attach file": human files are read by the agent while it runs, so the session must be able
+  // to receive human input and be running (and the console serve file sources). The control is
+  // disabled with the reason in its title; while a batch is uploading/attaching it is disabled
+  // so the two-step uploads stay sequential and a batch cannot overlap.
+  let attach_reason = match meta {
+    Some(loaded) => human_attach_unavailable(loaded, app.host_files.get())
+    None => loading_title
+  }
+  let attach_disabled = attach_reason != "" || app.human_attaching.get()
+  let attach_title = if attach_reason != "" {
+    attach_reason
+  } else if app.human_attaching.get() {
+    "Attaching files…"
+  } else {
+    "Attach a file for the agent to read at /human/files/…"
+  }
   div(class="say") <| [
     input(
       id="say-input",
@@ -3021,6 +3055,39 @@ fn say_bar(app : App) -> DomNode {
       disabled=!can_send,
       on=events().input(fn(ev) {
         app.draft.val = ev.target().as_any()._get("value").to_string()
+      }),
+    ),
+    button(
+      id="human-attach",
+      class="human-attach",
+      disabled=attach_disabled,
+      dyn_attrs=[
+        ("title", attr_static(attach_title)),
+        ("aria-label", attr_static("Attach file")),
+      ],
+      on=events().click(fn(_) { open_file_input("human-file-input") }),
+    ) <| [
+      text("Attach file"),
+    ],
+    input(
+      id="human-file-input",
+      class="human-file-input",
+      type_="file",
+      disabled=attach_disabled,
+      dyn_attrs=[
+        ("multiple", attr_static("multiple")),
+        (
+          "aria-label",
+          attr_static("Attach files to this session's human channel"),
+        ),
+      ],
+      on=events().change(fn(ev) {
+        let files : Array[@js.Any] = @core.array_from(
+          ev.target().as_any()._get("files"),
+        )
+        // Clear the native value so picking the same file again fires change after a failure.
+        ev.target().as_any()._set("value", @js.any(""))
+        app.add_human_files(files)
       }),
     ),
     button(
@@ -3097,6 +3164,7 @@ fn main_view(app : App) -> DomNode {
   } else {
     right.push(detail_view(app))
     right.push(say_bar(app))
+    right.push(human_files_view(app))
     right.push(action_hints(app))
   }
   let label = tools_label(
@@ -3178,6 +3246,13 @@ fn main {
         staged: signal([]),
         upload_progress: signal(""),
         new_allow_shell: signal(false),
+        human_staged: signal([]),
+        human_attaching: signal(false),
+        human_progress: signal(""),
+        human_files: signal([]),
+        human_batch_attached: Ref(0),
+        human_batch_last: Ref(""),
+        human_batch_error: Ref(""),
         show_files: signal(false),
         files_tab: signal("sources"),
         files_session: signal(""),

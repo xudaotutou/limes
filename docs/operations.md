@@ -296,6 +296,7 @@ Two writers, one surface each — this is the point, not a detail:
 |---|---|---|
 | the model | `memory/transcript.json` | it reads the file at the top of a turn and writes it back after the reply, so a second writer would be silently overwritten |
 | a person | `human/inbox.jsonl` | append-only; the guest drains it at a turn boundary and the lines arrive as `[human] ...` |
+| a person | `human/files/<relpath>` | P1a human files attached through the console to a running session; read-only at `/human/files/<relpath>` in the agent; never written by the model |
 | a person | `<session>/host.pid` (SIGUSR1) | the running host publishes its pid there; `limes stop` and the legacy local console signal it; the socket launcher instead sends the same signal through the Engine API (`kill?signal=SIGUSR1` to the agent container, where `limes` is PID 1). The host kills the command's process group and returns exit 130 as a normal tool result, so the run continues |
 | the host | `<session>/log/live-command.txt` | a transient tail for `limes watch`: created at command start with `$ <shell>`, appended as output arrives, removed when the command ends; best-effort display state, not evidence |
 
@@ -393,18 +394,22 @@ are several processes, and that is stated plainly rather than implied.
 
 ## Session files and outputs
 
-A console session can be created with uploaded files as **sources** and can keep deliverables
-as **artifacts** (P0 of [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md); the
-operator walkthrough, limits and UI views are [local-first](local-first.md#files-and-outputs)).
-The files live in the same session state root as the record:
+A console session can be created with uploaded files as **sources**, receive **human files**
+while running, and keep deliverables as **artifacts** — including model-declared artifacts from
+the optional `outputs/artifacts.json` manifest (P0/P0.1 and **P1a** of
+[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md); the operator walkthrough,
+limits and UI views are [local-first](local-first.md#files-and-outputs)). The files live in the
+same session state root as the record:
 
 ```text
 $LIMES_HOME/
-  console.db (+ -wal, -shm)                        SQLite WAL: launches, console_audit,
-                                                   file_sessions/sources/artifacts metadata
-  uploads/<upload-id>/meta.json, blob              staging before create (TTL, default 1 h)
-  files/<session>/artifacts/<artifact-id>/<relpath>  snapshot blobs of outputs/ and pinned files
+  console.db (+ -wal, -shm)                        SQLite WAL (schema v2): launches, console_audit,
+                                                   file_sessions/sources/human_files/artifacts metadata
+  uploads/<upload-id>/meta.json, blob              staging before create or human-file attach (TTL, 1 h)
+  files/<session>/artifacts/<artifact-id>/<relpath>  snapshot blobs of outputs/, declared and pinned files
   files/<session>/*.json.imported                  legacy metadata imported once (inert)
+  human/<session>/inbox.jsonl                      the human channel (messages)
+  human/<session>/files/<relpath>                  human files (read-only at /human/files/… in the agent)
   sessions/<session>/                              the session record (meta, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>           materialized read-only seed
   ephemeral/<session>/work/                        working copy (retention-pruned)
@@ -412,19 +417,23 @@ $LIMES_HOME/
 ```
 
 **File facts: metadata in `console.db`, snapshot bytes in `files/` (ADR 0032 Phase 1).**
-`sources`/`artifacts` metadata are rows in `console.db` (`file_sessions`, `sources`,
-`artifacts`), not `files/<session>/{sources,artifacts}.json`; snapshot blobs stay under
-`<home>/files/<session>/artifacts/`. Both are host-owned: on the local socket path the agent's
-`/state` bind is read-only, so it can read them but not modify them; on Kubernetes both stay
-on the console's own `/state` PVC (`limes-console-state`) and are **not** on the shared
-session-storage claim the session Pod mounts, so the Pod does not see them. The DB file is
-`0600`; the agent cannot write it or its `-wal`/`-shm`. `<home>/sessions/<session>/` remains the
-session record and is model-writable as before (the existing `meta.json`/`exec.jsonl` caveat).
-The console resolves the session first (its `sessions/<id>` directory or a launch row in
-`console.db`) before serving file routes; the facts are not a standalone store, and
-snapshotting `outputs/` also requires the `sessions/<id>` directory. Legacy
-`launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
-imported once on first open and renamed `.imported`; new sessions do not write them.
+`sources`/`artifacts`/`human_files` metadata are rows in `console.db` (`file_sessions`,
+`sources`, `human_files`, `artifacts`), not `files/<session>/{sources,artifacts}.json`; snapshot
+blobs stay under `<home>/files/<session>/artifacts/`. File-fact rows and snapshot bytes are
+host-owned: on the local socket path the agent's `/state` bind is read-only, so it can read
+them but not modify them; on Kubernetes they stay on the console's own `/state` PVC
+(`limes-console-state`) and are **not** on the shared session-storage claim the session Pod
+mounts, so the Pod does not see them. **Human-file bytes are a different data class:** they live
+on the human channel at `<home>/human/<session>/files/<relpath>`, mounted read-only at `/human`
+in the agent and, on K8s, on the human claim (`limes-human-channels`) — the agent can read
+`/human/files/…` there, while `human_files` rows remain in `console.db` on the console's own PVC.
+The DB file is `0600`; the agent cannot write it or its `-wal`/`-shm`. `<home>/sessions/<session>/`
+remains the session record and is model-writable as before (the existing
+`meta.json`/`exec.jsonl` caveat). The console resolves the session first (its `sessions/<id>`
+directory or a launch row in `console.db`) before serving file routes; the facts are not a
+standalone store, and snapshotting `outputs/` also requires the `sessions/<id>` directory.
+Legacy `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json`
+are imported once on first open and renamed `.imported`; new sessions do not write them.
 
 - **Create with files.** Browser/API: `POST /api/uploads` (`{name, size, sha256?}`),
   `PUT /api/uploads/{id}/content` (raw `application/octet-stream`, streamed in chunks — the one
@@ -434,21 +443,40 @@ imported once on first open and renamed `.imported`; new sessions do not write t
   (`file_sessions` + `sources`) **before** the launcher creates any container/Pod,
   deletes consumed staging after success and rolls the seed and DB rows back on launch
   failure. Only
-  `kind: "upload"` is accepted in P0; `git` is P1; the P2 host bridge is not present
+  `kind: "upload"` is accepted in P0/P1a; `git` is P1b; the P2 host bridge is not present
   (`GET /api/host` returns `{"files": <bool>, "host_bridge": null}`).
+- **Human files (P1a).** For a **running** session: `POST /api/uploads` (`{name, size,
+  sha256?}`), `PUT /api/uploads/{id}/content`, then `POST /api/sessions/{id}/human-files` with
+  `{"upload_id":"…"}` (`201 {"file":{id,name,path,bytes,sha256,created_at}}`; `path` =
+  `/human/files/<name>`). `GET /api/sessions/{id}/human-files` lists them in insertion order
+  (`{session, files}`). Attaching writes `<human>/files/<relpath>` (`0600`, `0700` dirs),
+  inserts the `human_files` row (id `hf_<24 hex>`) and consumes the staging upload; on failure
+  before success the staging stays for retry. It requires a running session (`409` otherwise),
+  refuses an existing name (`409`), enforces the **shared source limits** (count/total `409`,
+  per-file/total bytes `413`), and on K8s needs a reachable human claim (same check as
+  `POST /messages`; `501` when the launch's `human_claim` is missing/mismatched). It sends **no**
+  message and does not touch the source list, seed or workspace copy; there is no delete,
+  rename or overwrite in P1a.
 - **Read and keep.** `GET /api/sessions/{id}/sources` and `…/sources/{sid}/content`; the
   bounded `GET …/workspace` tree and `GET …/workspace/file?path=…[&download=1]`; `GET …/diff`;
-  `GET …/artifacts` (reads `artifacts` rows; snapshots `outputs/` lazily into
-  `files/<id>/artifacts/` when the session is not running), `POST …/artifacts` (pin any
-  workspace file as `from: "pinned"`), `GET …/artifacts/{aid}` and `…/preview`. Previews are
-  UTF-8 text or raster images only; HTML/SVG are served as source text and PDFs/Office files
-  are download-only. All routes require the bearer token and keep auth-before-404/405.
-- **Audit actions.** The console audit trail is now the `console_audit` table in
-  `console.db` (append-only; the old `console-audit.jsonl` is imported once and renamed
-  `.imported`). It holds launch/message/stop plus `attach` (session created with sources),
-  `artifact_pin` (a file pinned) and `artifact_download` (an artifact downloaded), each with
-  the session id and success, like stop/delete; never file bytes or tokens. Source downloads
-  and previews are not audited in P0.
+  `GET …/artifacts` (reads `artifacts` rows; snapshots `outputs/` and the optional
+  `outputs/artifacts.json` manifest lazily into `files/<id>/artifacts/` when the session is not
+  running; a declared `from: "declared"` row for paths outside `outputs/`, and a declared path
+  under `outputs/` replaces the convention `from: "outputs"` row), `POST …/artifacts` (pin any
+  workspace file as `from: "pinned"`), `GET …/artifacts/{aid}` and `…/preview`. Declared files
+  are model-authored via the manifest; the snapshot rows/bytes are host-owned facts; malformed
+  entries, symlinks, missing/non-regular/outside paths and the manifest itself are skipped
+  tolerantly. Previews are UTF-8 text or raster images only; HTML/SVG are served as source text
+  and PDFs/Office files are download-only. All routes require the bearer token and keep
+  auth-before-404/405.
+- **Audit actions.** The console audit trail is the `console_audit` table in `console.db`
+  (append-only; the old `console-audit.jsonl` is imported once and renamed `.imported`). The
+  **seven** actions are `launch`, `stop`, `message`, `attach` (session created with sources),
+  `artifact_pin` (a file pinned), `artifact_download` (an artifact downloaded) and `human_file`
+  (P1a human-file attach), each with the session id and success; `human_file` records `ok: true`
+  on a successful attach and `ok: false` on a failed attach attempt that passed auth/scope and
+  reached the attach step (same rule as `artifact_pin`); never file bytes or tokens. Source
+  downloads and previews are not audited; `GET …/human-files` is not audited.
 - **Shell requirement.** File sessions require `allow_shell: true`; a tool-first session with
   `sources` is refused with 400 naming the grant. Shell consent is explicit in the UI (P0.1):
   attaching files never ticks **Run commands**; the person ticks it and Create is blocked
@@ -462,7 +490,11 @@ imported once on first open and renamed `.imported`; new sessions do not write t
   `LIMES_UPLOAD_TTL_SECONDS` (3600), `LIMES_MAX_PREVIEW_BYTES` (2 MiB),
   `LIMES_MAX_TREE_ENTRIES` (2000) and `LIMES_MAX_TREE_DEPTH` (8) from its environment;
   `limes-console start` forwards them from the host when set, and `serve`/Kubernetes read them
-  from the console container env (the Windows/Kiri launcher does not forward them yet).
+  from the console container env (the Windows/Kiri launcher does not forward them yet). Human
+  files share the source limits (per-file `LIMES_MAX_UPLOAD_BYTES`, count
+  `LIMES_MAX_SOURCES`, total `LIMES_MAX_SESSION_SOURCE_BYTES`); no new env var is added. The
+  `outputs/artifacts.json` manifest has a fixed 256 KiB cap and is bounded by
+  `LIMES_MAX_ARTIFACTS` entries; declared files use `LIMES_MAX_ARTIFACT_BYTES`.
   Workspace downloads are capped at `max(256 MiB, LIMES_MAX_UPLOAD_BYTES)`; source and
   artifact downloads at 512 MiB; diff reads at 16 MiB.
 - **Kubernetes prerequisite.** File sources need `LIMES_LAUNCHER_STATE_PVC` set to the shared
@@ -480,27 +512,39 @@ imported once on first open and renamed `.imported`; new sessions do not write t
   a clear message (the read-only `none` launcher keeps its 501 for create);
   multi-node clusters need an RWX storage class for the seed/work-copy claim (the shipped
   single-node overlays use hostPath), while multi-node/HA for the control-plane DB itself is
-  Phase 3 of ADR 0032 (Postgres). See [k8s/README.md](../k8s/README.md) for the manifest
-  detail.
+  Phase 3 of ADR 0032 (Postgres). **Human files** need the human claim
+  (`LIMES_LAUNCHER_HUMAN_PVC`, `limes-human-channels`): the console mounts it at
+  `/state/human` and the Pod at `/human` (`subPath: <session>`); the bytes stay on that claim,
+  while `human_files` rows are in `console.db` on the console's own PVC. Without the claim,
+  messages and human-file attach are unavailable (501 when the launch record's `human_claim` is
+  missing/mismatched). **Model-declared artifacts** need no new storage: the manifest is read
+  from the workspace copy, and the snapshot bytes stay under `<home>/files/<session>/artifacts/`
+  on the console's own PVC. See [k8s/README.md](../k8s/README.md) for the manifest detail.
 - **Backup and storage growth.** `console.db` (+`-wal`/`-shm`; launches, idempotency,
-  console audit, file-fact metadata), the snapshot blobs (`files/<id>/artifacts/`), the seed
-  (`workspaces/<session>/sources/`) and the session record (`sessions/<id>/`) persist and grow
-  with sessions. **Retention prunes only `ephemeral/`** — sources and artifact snapshots are
-  not pruned, and upload staging is removed by the upload TTL sweep (opportunistic, when a new
-  upload begins) or `DELETE /api/uploads/{id}`. Back up `console.db` (SQLite `.backup` /
-  `VACUUM INTO`, or stop and copy DB + `-wal`/`-shm` together), `files/`, `workspaces/` and
-  `sessions/` together (and `uploads/` only if pending staging matters); on Kubernetes that
-  means the console's own `/state` PVC (DB + snapshots) **and** the shared session-records
-  claim. Automated pruning of sources/artifacts is future work.
+  console audit, file-fact/human-file metadata), the snapshot blobs
+  (`files/<id>/artifacts/`), the seed (`workspaces/<session>/sources/`), the human channel
+  (`human/<session>/`, including `files/`) and the session record (`sessions/<id>/`) persist
+  and grow with sessions. **Retention prunes only `ephemeral/`** — sources, artifact snapshots
+  and human files are not pruned, and upload staging is removed by the upload TTL sweep
+  (opportunistic, when a new upload begins) or `DELETE /api/uploads/{id}`. Back up
+  `console.db` (SQLite `.backup` / `VACUUM INTO`, or stop and copy DB + `-wal`/`-shm` together),
+  `files/`, `workspaces/`, `human/` and `sessions/` together (and `uploads/` only if pending
+  staging matters); on Kubernetes that means the console's own `/state` PVC (DB + snapshots),
+  the **human claim** (`limes-human-channels`) and the shared session-records claim. Automated
+  pruning of sources/artifacts is future work; human files have no delete in P1a.
 - **Deletion.** `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed,
-  snapshot blobs) and the DB rows: `launches`/`console_audit` are append-only, file-fact rows
-  stay until a rollback or a future explicit pruning; `ephemeral/` goes with retention.
-  Listing `outputs/` after the session stops, or pinning a file (**Keep as output**), snapshots
-  it before retention can prune the working copy.
+  snapshot blobs, human files) and the DB rows: `launches`/`console_audit` are append-only,
+  file-fact and `human_files` rows stay until a rollback or a future explicit pruning;
+  `ephemeral/` goes with retention. Listing `outputs/` after the session stops, pinning a file
+  (**Keep as output**), or declaring it in `outputs/artifacts.json`, snapshots it before
+  retention can prune the working copy. Human files have no delete, rename or overwrite in P1a;
+  remove them only by stopping the console and deleting the file (and its row) deliberately —
+  keep the pair together.
 - **Visibility.** The console is single-operator: anyone holding the token can read every
-  launch/audit row in `console.db` and every source/artifact under the console's home; there
-  are no per-file ACLs or share links. Backups of `console.db` are as sensitive as the session
-  records and audit ledger.
+  launch/audit row in `console.db` and every source, human file and artifact under the
+  console's home; there are no per-file ACLs or share links. Human files, like uploads, are
+  untrusted input to the model. Backups of `console.db` and the human channel are as sensitive
+  as the session records and audit ledger.
 
 
 ## Console state store: SQLite WAL
@@ -512,9 +556,10 @@ console's structured control-plane facts live in `<home>/console.db` (SQLite WAL
 | table | holds | notes |
 |---|---|---|
 | `launches` | launch records, newest launch per session, `request_id` idempotency, quota/retention inputs | append-only (`seq`, `ts`, `session`, `request_id`, `record_json`); `request_id` is not unique (stop copies repeat it; replay uses the newest row); `record_json` is the exact launch-record JSON |
-| `console_audit` | console audit rows (`ts, user, action, session, ok`) | append-only; the old `console-audit.jsonl` rows plus `attach`/`artifact_pin`/`artifact_download` |
-| `file_sessions`, `sources`, `artifacts` | file-facts metadata (attached sources, artifact entries) | mutable, replaced transactionally; snapshot bytes are still files under `files/<session>/artifacts/` |
-| `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 1` |
+| `console_audit` | console audit rows (`ts, user, action, session, ok`) | append-only; the old `console-audit.jsonl` rows plus `attach`/`artifact_pin`/`artifact_download`/`human_file` |
+| `file_sessions`, `sources`, `artifacts` | file-facts metadata (attached sources, artifact entries) | mutable, replaced transactionally; `artifacts.from` is `outputs`/`pinned`/`declared`; snapshot bytes are still files under `files/<session>/artifacts/` |
+| `human_files` | human-file metadata (`id`, `session`, `name`, `bytes`, `sha256`, `created_at`; unique per session+name) | inserted per attach; bytes are on the human channel (`human/<session>/files/…`), not in the DB; no overwrite/delete in P1a |
+| `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 2` |
 
 On every open the console sets `journal_mode=WAL` (verified; if the filesystem refuses WAL the
 console fails with a clear error and does not fall back), `synchronous=FULL`,
@@ -522,11 +567,23 @@ console fails with a clear error and does not fall back), `synchronous=FULL`,
 `console_audit` reject `UPDATE`/`DELETE` through triggers. `console.db-wal` and
 `console.db-shm` live beside the DB and are part of its state.
 
+**Schema v2 and migration.** `user_version = 2` adds `human_files` and rebuilds `artifacts` so
+`"from"` accepts `declared` (drop the old index, rename/copy/drop the old table, recreate the
+index — existing rows preserved), then sets `user_version = 2`. A fresh DB runs v1 then v2 and
+ends at v2. A v1 DB migrates on first open by the v2 binary; an **older console refuses a v2
+DB** (no guessing, no downgrade), so take a backup before upgrading if you may need to run the
+old binary, and restore that backup to go back. The legacy importer is unchanged: it imports
+only `outputs`/`pinned` artifact rows; a legacy entry claiming `from: "declared"` is skipped
+as malformed legacy input, and the importer never creates `declared` rows.
+
 **What stays a file in Phase 1:** `sessions/<id>/` records, `audit/usage.jsonl` (gateway
-ledger), `memory/transcript.json`, `human/<session>/inbox.jsonl`, `workspaces/` seed,
-`ephemeral/` working copies and diff, `files/<session>/artifacts/` snapshot blobs, the MCP
-registry and catalog, `config.json`/`provider.key`/MCP secrets and tool artifacts. No provider
-key or MCP secret enters the DB.
+ledger), `memory/transcript.json`, the human channel (`human/<session>/inbox.jsonl` and
+`human/<session>/files/`), `workspaces/` seed, `ephemeral/` working copies and diff,
+`files/<session>/artifacts/` snapshot blobs, the MCP registry and catalog,
+`config.json`/`provider.key`/MCP secrets and tool artifacts. No provider key or MCP secret
+enters the DB. `human_files` rows are in the DB but the bytes are on the human channel — a
+different trust domain from the console PVC; on K8s that is the `limes-human-channels` claim,
+shared read-only with the session Pod as `/human`.
 
 **Ownership and security.** `console/db` (the sixth console package, linked statically with the
 vendored SQLite amalgamation) is the only writer; its legacy importer does the one-time file
@@ -552,17 +609,21 @@ binary; there is no automatic down-migration. See
 /path/console.db"` or `VACUUM INTO`), or stop the console and copy `console.db` together with
 `console.db-wal` and `console.db-shm` (never only `console.db` while it runs). Restore with the
 console stopped and put the backup (and its `-wal`/`-shm` if copied) back at
-`<home>/console.db`. Keep snapshot blobs, seeds and session records in the same backup set.
-On Kubernetes `console.db` + snapshots are on the console's own `limes-console-state` PVC,
-which is deleted with its namespace/PVC; back it up separately from the shared session-records
-claim.
+`<home>/console.db`. Keep snapshot blobs, seeds, the human channel (`human/`, including
+`files/`) and session records in the same backup set; `human_files` rows in the DB and the
+human-channel bytes must be restored together. On Kubernetes `console.db` + snapshots are on
+the console's own `limes-console-state` PVC (deleted with its namespace/PVC), human-file bytes
+are on the `limes-human-channels` claim, and the shared session-records claim is separate; back
+all three up separately.
 
 **Retention, quotas and deletion.** The per-operator session quota and retention inputs are
 read from `launches`; the audit view reads `console_audit`. Retention still prunes only
 `ephemeral/`. `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files and DB
-rows (launch/audit rows are append-only; file-fact rows persist); upload staging is swept by
-TTL; sources/artifacts are not pruned by retention. A future retention extension may prune old
-audit/launch rows or file facts explicitly; Phase 1 has no automated DB pruning.
+rows (launch/audit rows are append-only; file-fact and `human_files` rows persist); upload
+staging is swept by TTL; sources, artifacts and human files are not pruned by retention. A
+future retention extension may prune old audit/launch rows or file facts explicitly; Phase 1
+has no automated DB pruning, and P1a has no human-file delete. A `/human/files` entry's bytes
+and row are a pair: restoring one without the other leaves a dangling record.
 
 **Kubernetes and Windows/Kiri.** On K8s the DB (and its `-wal`/`-shm`) is on the console's own
 `/state` PVC (`limes-console-state`), not on the shared session-records claim; the shared claim

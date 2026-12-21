@@ -23,8 +23,8 @@
 # their file-source workspaces/working copies), the usage ledger and human channels to one
 # node. On a multi-node cluster replace its three PVs/PVCs with a ReadWriteMany backend,
 # keeping the same claim names and console env/mount shape; k8s/README.md has the recipe.
-# To opt out, return session Pods to emptyDir and disable the human message channel and file
-# sources, remove the `components:` block below.
+# To opt out, return session Pods to emptyDir and disable the human channel (messages and
+# human files) and file sources, remove the `components:` block below.
 #
 # This kustomization defines no Secret object and no secretGenerator, so it can never
 # overwrite a real token or key. A missing Secret leaves the console Pod in
@@ -42,9 +42,10 @@ resources:
 # Shared session storage: the three hostPath PVs/PVCs (limes-session-records,
 # limes-usage-ledger, limes-human-channels) and the console env/volume patch. Included by
 # default so the console can list a session after its Pod ends, the spend quota reads the
-# gateway's ledger, human messages cross between the console and a session Pod, and file
-# sources/workspace views work. Remove this block to opt out (session Pods fall back to
-# emptyDir, messages are unavailable and file sources are off).
+# gateway's ledger, human messages and human files cross between the console and a session
+# Pod, and file sources/workspace views/declared artifacts work. Remove this block to opt out
+# (session Pods fall back to emptyDir, messages and human files are unavailable and file
+# sources are off).
 # Single-node only — replace the PVs/PVCs with an RWX backend on a multi-node cluster
 # (k8s/README.md).
 components:

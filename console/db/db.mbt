@@ -1,11 +1,13 @@
 ///|
-/// The console's SQLite control-plane store (`<home>/console.db`, schema v1).
+/// The console's SQLite control-plane store (`<home>/console.db`, schema v2).
 ///
-/// Phase 1 moves the structured control-plane evidence out of loose JSON/JSONL files:
+/// Phase 1 moved the structured control-plane evidence out of loose JSON/JSONL files:
 /// launch records (including stop-marked copies), the console audit trail, and the host
-/// file facts (`file_sessions`, `sources`, `artifacts` metadata). Artifact snapshot bytes,
-/// session records, the gateway usage ledger, config/keys and MCP files stay where they
-/// were. See `/tmp/limes-phase1-sqlite-contract.md` and ADR 0032.
+/// file facts (`file_sessions`, `sources`, `artifacts` metadata). P1a (schema v2) adds
+/// `human_files` (files a person attaches to a running session's human channel) and widens
+/// `artifacts.from` to admit `declared` (model-declared `outputs/artifacts.json` snapshots).
+/// Artifact snapshot bytes, session records, the gateway usage ledger, config/keys and MCP
+/// files stay files. See ADR 0032 and the P1a contract.
 ///
 /// The DB file is created 0600, uses WAL (verified on every open; a filesystem that refuses
 /// WAL is a hard error, never a silent fallback to rollback), `synchronous=FULL`,
@@ -126,8 +128,9 @@ fn open_raw(path : String) -> Result[Int64, String] {
 
 ///|
 /// Open (creating if needed) the control-plane database at `<home>/console.db`: create
-/// `<home>` recursively, verify WAL is actually active, migrate the schema to v1, and run
-/// the one-time legacy import. Any failure closes the handle and returns a clear error.
+/// `<home>` recursively, verify WAL is actually active, migrate the schema to the current
+/// version (v2; a fresh DB runs v1 then v2, a v1 DB runs only the v1→v2 step), and run the
+/// one-time legacy import. Any failure closes the handle and returns a clear error.
 pub fn open_control_db(home : String) -> Result[ControlDb, String] {
   match ensure_dir_all(home) {
     Err(error) => return Err("could not create " + home + ": " + error)
@@ -273,6 +276,25 @@ fn insert_artifact_row(
       Bind::Int(row.bytes),
       Bind::Text(row.sha256),
       Bind::Text(row.from),
+      Bind::Int(row.created_at),
+    ],
+  )
+}
+
+///|
+fn insert_human_file_row(
+  handle : Int64,
+  row : HumanFileRow,
+) -> Result[Unit, String] {
+  run_write(
+    handle,
+    "INSERT INTO human_files(id, session, name, bytes, sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [
+      Bind::Text(row.id),
+      Bind::Text(row.session),
+      Bind::Text(row.name),
+      Bind::Int(row.bytes),
+      Bind::Text(row.sha256),
       Bind::Int(row.created_at),
     ],
   )
@@ -460,7 +482,8 @@ pub(all) struct SourceRow {
 
 ///|
 /// One immutable deliverable as an `artifacts` row. `path` is workspace-relative
-/// (`outputs/<rel>` or the pinned path); `from` is `"outputs"` or `"pinned"`.
+/// (`outputs/<rel>`, the pinned path, or a model-declared path); `from` is `"outputs"`,
+/// `"pinned"` or `"declared"` (schema v2; legacy rows carry only the first two).
 pub(all) struct ArtifactRow {
   id : String
   session : String
@@ -681,7 +704,7 @@ pub fn ControlDb::save_artifacts(
         session,
       )
     }
-    if row.from != "outputs" && row.from != "pinned" {
+    if row.from != "outputs" && row.from != "pinned" && row.from != "declared" {
       return Err(
         "could not save artifacts: artifact " +
         row.id +
@@ -746,6 +769,112 @@ pub fn ControlDb::get_artifact(
       }
       Ok(Some(row))
     }
+  }
+}
+
+// --- human files (P1a) -----------------------------------------------------------------
+
+///|
+/// One file a person attached to a running session's human channel. `name` is the
+/// normalized relative name under `<home>/human/<session>/files/` (the agent reads it at
+/// `/human/files/<name>`); the blob itself stays a file on the human channel, not in SQLite.
+pub(all) struct HumanFileRow {
+  id : String
+  session : String
+  name : String
+  bytes : Int64
+  sha256 : String
+  created_at : Int64
+}
+
+///|
+/// A session's human files in insertion order (`rowid ASC`).
+pub fn ControlDb::list_human_files(
+  self : ControlDb,
+  session : String,
+) -> Result[Array[HumanFileRow], String] {
+  let stmt = match
+    prepare_stmt(
+      self.handle,
+      "SELECT id, session, name, bytes, sha256, created_at FROM human_files WHERE session = ? ORDER BY rowid ASC",
+    ) {
+    Ok(value) => value
+    Err(error) => return Err("could not read human files: " + error)
+  }
+  defer finalize_stmt(stmt)
+  match bind_stmt(stmt, [Bind::Text(session)]) {
+    Err(error) => return Err("could not read human files: " + error)
+    Ok(_) => ()
+  }
+  let rows : Array[HumanFileRow] = []
+  while true {
+    match step_stmt(stmt) {
+      Ok(true) => {
+        let row : HumanFileRow = {
+          id: column_text(stmt, 0),
+          session: column_text(stmt, 1),
+          name: column_text(stmt, 2),
+          bytes: column_int64(stmt, 3),
+          sha256: column_text(stmt, 4),
+          created_at: column_int64(stmt, 5),
+        }
+        rows.push(row)
+      }
+      Ok(false) => break
+      Err(error) => return Err("could not read human files: " + error)
+    }
+  }
+  Ok(rows)
+}
+
+///|
+/// One human file of a session by id, or `None`. A file of another session is not returned.
+pub fn ControlDb::get_human_file(
+  self : ControlDb,
+  session : String,
+  id : String,
+) -> Result[HumanFileRow?, String] {
+  let stmt = match
+    prepare_stmt(
+      self.handle,
+      "SELECT id, session, name, bytes, sha256, created_at FROM human_files WHERE session = ? AND id = ? LIMIT 1",
+    ) {
+    Ok(value) => value
+    Err(error) => return Err("could not read human file: " + error)
+  }
+  defer finalize_stmt(stmt)
+  match bind_stmt(stmt, [Bind::Text(session), Bind::Text(id)]) {
+    Err(error) => return Err("could not read human file: " + error)
+    Ok(_) => ()
+  }
+  match step_stmt(stmt) {
+    Err(error) => Err("could not read human file: " + error)
+    Ok(false) => Ok(None)
+    Ok(true) => {
+      let row : HumanFileRow = {
+        id: column_text(stmt, 0),
+        session: column_text(stmt, 1),
+        name: column_text(stmt, 2),
+        bytes: column_int64(stmt, 3),
+        sha256: column_text(stmt, 4),
+        created_at: column_int64(stmt, 5),
+      }
+      Ok(Some(row))
+    }
+  }
+}
+
+///|
+/// Insert one human file row. Not a transaction on its own: a duplicate `id` or a duplicate
+/// `(session, name)` is rejected by the table's constraints and returned as an error; the
+/// caller maps that to its conflict response.
+pub fn ControlDb::insert_human_file(
+  self : ControlDb,
+  row : HumanFileRow,
+) -> Result[Unit, String] {
+  match insert_human_file_row(self.handle, row) {
+    Err(error) => Err("could not insert the human file: " + error)
+    Ok(_) => Ok(())
   }
 }
 

@@ -159,8 +159,9 @@ error messages mirror `console/launcher/config.mbt`.
 
 - `CONSOLE_AUDIT_FILE` is the **legacy** name `console-audit.jsonl` only: the one-time
   importer reads it into `console_audit` and renames it `console-audit.jsonl.imported`; the
-  console no longer writes it. `ACTION_LAUNCH`, `ACTION_STOP`, `ACTION_MESSAGE`,
-  `ACTION_ATTACH`, `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD`.
+  console no longer writes it. The seven action constants: `ACTION_LAUNCH`, `ACTION_STOP`,
+  `ACTION_MESSAGE`, `ACTION_ATTACH`, `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD` and
+  P1a `ACTION_HUMAN_FILE` (`human_file`).
 - `ConsoleAuditEntry { ts : UInt64, user : String, action : String, session : String,
   ok : Bool }` with `to_json_line()` (the pre-SQLite line shape, kept for the pure serializer
   and tests; documented field order `ts, user, action, session, ok`; JSON-escaped user/session

@@ -141,7 +141,10 @@ spec:
         # - name: LIMES_EPHEMERAL
         #   value: "1"
         # The human's side, mounted read-only below: a session may read what a person said
-        # and must not be able to write it.
+        # and must not be able to write it. Console-launched Pods mount the shared
+        # human-channels claim's <session> subPath here, so this path also carries
+        # /human/files/<relpath> (human files a person attached to the running session);
+        # this standalone Pod's emptyDir has no human files.
         - name: LIMES_HUMAN_DIR
           value: "/human"
         # External tools (MCP Phase 1): a read-only catalog mounted below. It names the
@@ -193,8 +196,11 @@ spec:
     # The two containers' handshake, not part of the workspace.
     - name: session
       emptyDir: {}
-    # The person's messages. A PVC (or an emptyDir the console writes) mounted read-only
-    # into the agent: the write owner is a human, not the session.
+    # The person's messages and human files: a PVC (or an emptyDir the console writes)
+    # mounted read-only into the agent; the write owner is a human, not the session. For
+    # console-launched Pods the console writes <home>/human/<session>/inbox.jsonl and
+    # <home>/human/<session>/files/<relpath> to the shared human-channels claim and mounts
+    # the session's subPath here read-only.
     - name: human
       emptyDir: {}
     # Replace with a ConfigMap or PVC when this cluster actually has skills to serve.

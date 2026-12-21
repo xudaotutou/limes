@@ -1,11 +1,14 @@
 ///|
-/// Session file store for the console launcher (ADR 0031, P0): upload staging, source
-/// materialization, bounded workspace reads and artifact snapshots.
+/// Session file store for the console launcher (ADR 0031, P0/P1a): upload staging,
+/// source materialization, bounded workspace reads, artifact snapshots (including
+/// model-declared artifacts from `outputs/artifacts.json`) and the shared human-file
+/// helpers (`human_files.mbt`, blob writes under `<home>/human/<session>/files/`).
 ///
-/// Everything here writes only under the console's `<home>` (`uploads/`, `files/`,
-/// `workspaces/`), reads `ephemeral/` read-only, never spawns a process and never names
-/// a provider key. Host file facts (the `file_sessions`, `sources` and `artifacts` rows
-/// in `<home>/console.db`, plus artifact snapshots under `<home>/files/<session>/`)
+/// Everything under `console/launcher` writes only under the console's `<home>`
+/// (`uploads/`, `files/`, `workspaces/`, `human/`), reads `ephemeral/` read-only, never
+/// spawns a process in the store and never names a provider key. Host file facts (the
+/// `file_sessions`, `sources`, `human_files` and `artifacts` rows in
+/// `<home>/console.db`, plus artifact snapshots under `<home>/files/<session>/`)
 /// live outside the agent-writable session record directory
 /// `<home>/sessions/<session>/` (which this module only reads for `meta.json` and launch
 /// scoping). The legacy `<home>/files/<session>/{sources,artifacts}.json` files are
@@ -20,6 +23,8 @@
 /// - `too large: ` / `preview-too-large: ` — byte limits (413)
 /// - `not found: ` — missing upload/session/source/artifact/file (404)
 /// - `unsupported-preview: ` — preview type is not allowed (415)
+/// - `human files need a running session: ` — human-file attach on a non-running session
+///   (409; `is_human_file_not_running`)
 
 // --- environment / limits -------------------------------------------------------------
 
@@ -624,8 +629,8 @@ pub(all) struct SourceFile {
 
 ///|
 /// One immutable deliverable snapshot. `path` is workspace-relative (`outputs/<rel>`
-/// for files collected under `outputs/`; the pinned path for explicit pins); `from` is
-/// `"outputs"` or `"pinned"`; `created_at` is Unix seconds.
+/// for files collected under `outputs/`; the declared or pinned workspace-relative path);
+/// `from` is `"outputs"`, `"pinned"` or `"declared"`; `created_at` is Unix seconds.
 #derive(Eq, Debug)
 pub(all) struct Artifact {
   id : String
@@ -842,7 +847,7 @@ fn artifact_from_row(row : @db.ArtifactRow) -> Result[Artifact, String] {
     Err(_) =>
       return Err("artifact row has an invalid path " + debug_quote(row.path))
   }
-  if row.from != "outputs" && row.from != "pinned" {
+  if row.from != "outputs" && row.from != "pinned" && row.from != "declared" {
     return Err(
       "artifact row has an unknown from value " + debug_quote(row.from),
     )
@@ -1777,6 +1782,107 @@ pub async fn prune_uploads(
 // --- source validation, materialization and reads -------------------------------------
 
 ///|
+/// Load one staged upload for attachment (by a source or a human file): valid id, known
+/// upload, complete and unexpired. `label` names the upload in the not-found message
+/// (`source upload` / `human file upload`) and `finish_hint` completes the not-complete
+/// message (`before creating the session` / `before attaching the human file`).
+async fn load_attach_upload(
+  home : String,
+  upload_id : String,
+  label : String,
+  finish_hint : String,
+) -> Result[UploadInfo, String] {
+  if !is_valid_upload_id(upload_id) {
+    return Err(not_found_prefix + label + " " + debug_quote(upload_id))
+  }
+  let info = match upload_get(home, upload_id) {
+    Ok(Some(value)) => value
+    Ok(None) =>
+      return Err(not_found_prefix + label + " " + debug_quote(upload_id))
+    Err(error) => return Err(error)
+  }
+  if info.state != "complete" {
+    return Err(
+      "upload " +
+      debug_quote(upload_id) +
+      " is not complete yet; finish the upload " +
+      finish_hint,
+    )
+  }
+  if info.expires_at <= now_seconds() {
+    return Err(
+      "upload " + debug_quote(upload_id) + " has expired; upload the file again",
+    )
+  }
+  Ok(info)
+}
+
+///|
+/// Read and verify the blob of a completed staging upload: it must be a regular
+/// non-symlink file of exactly `info.size` bytes whose SHA-256 matches a declared hash
+/// when there was one. Returns `(bytes, sha256)`. The upload must already have passed
+/// `load_attach_upload`.
+async fn verified_staged_bytes(
+  home : String,
+  info : UploadInfo,
+) -> Result[(Bytes, String), String] {
+  let blob = join_path(upload_dir(home, info.upload_id), "blob")
+  let blob_kind = @fs.kind(blob, follow_symlink=false) catch {
+    _ =>
+      return Err(
+        not_found_prefix + "staged upload " + debug_quote(info.upload_id),
+      )
+  }
+  match blob_kind {
+    Regular => ()
+    _ =>
+      return Err(
+        not_found_prefix + "staged upload " + debug_quote(info.upload_id),
+      )
+  }
+  let size = @fs.file_size(blob) catch {
+    error =>
+      return Err(
+        "could not inspect staged upload " +
+        debug_quote(info.upload_id) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  if size != info.size {
+    return Err(
+      conflict_prefix +
+      "staged upload " +
+      debug_quote(info.upload_id) +
+      " changed after it was finished",
+    )
+  }
+  let bytes = @fs.read_binary(blob) catch {
+    error =>
+      return Err(
+        "could not read staged upload " +
+        debug_quote(info.upload_id) +
+        ": " +
+        error.to_string(),
+      )
+  }
+  let hash = sha256_hex(bytes)
+  match info.sha256 {
+    Some(expected) =>
+      if expected != hash {
+        return Err(
+          conflict_prefix +
+          "staged upload " +
+          debug_quote(info.upload_id) +
+          " changed after it was finished",
+        )
+      }
+    None => ()
+  }
+  Ok((bytes, hash))
+}
+
+///|
 /// Validate the requested sources without touching the seed: each upload must exist,
 /// be complete and not expired; the requested count and total bytes must be within
 /// `limits`; every name must normalize and be unique (an empty requested name falls
@@ -1810,37 +1916,19 @@ async fn validate_sources_internal(
       "too many sources (\{requests.length()}); the limit is \{limits.max_sources}",
     )
   }
-  let now = now_seconds()
   let seen : Map[String, Bool] = Map([])
   let validated : Array[(String, UploadInfo)] = []
   let mut total : Int64 = 0
   for request in requests {
-    if !is_valid_upload_id(request.upload_id) {
-      return Err(
-        not_found_prefix + "source upload " + debug_quote(request.upload_id),
-      )
-    }
-    let info = match upload_get(home, request.upload_id) {
-      Ok(Some(value)) => value
-      Ok(None) =>
-        return Err(
-          not_found_prefix + "source upload " + debug_quote(request.upload_id),
-        )
+    let info = match
+      load_attach_upload(
+        home,
+        request.upload_id,
+        "source upload",
+        "before creating the session",
+      ) {
+      Ok(value) => value
       Err(error) => return Err(error)
-    }
-    if info.state != "complete" {
-      return Err(
-        "upload " +
-        debug_quote(request.upload_id) +
-        " is not complete yet; finish the upload before creating the session",
-      )
-    }
-    if info.expires_at <= now {
-      return Err(
-        "upload " +
-        debug_quote(request.upload_id) +
-        " has expired; upload the file again",
-      )
     }
     let raw_name = if request.name.length() == 0 {
       info.name
@@ -2081,58 +2169,9 @@ pub async fn materialize_sources(
     let loaded : Array[(String, Bytes, String)] = []
     for item in validated {
       let (relpath, info) = item
-      let blob = join_path(upload_dir(home, info.upload_id), "blob")
-      let blob_kind = @fs.kind(blob, follow_symlink=false) catch {
-        _ =>
-          return Err(
-            not_found_prefix + "staged upload " + debug_quote(info.upload_id),
-          )
-      }
-      match blob_kind {
-        Regular => ()
-        _ =>
-          return Err(
-            not_found_prefix + "staged upload " + debug_quote(info.upload_id),
-          )
-      }
-      let size = @fs.file_size(blob) catch {
-        error =>
-          return Err(
-            "could not inspect staged upload " +
-            debug_quote(info.upload_id) +
-            ": " +
-            error.to_string(),
-          )
-      }
-      if size != info.size {
-        return Err(
-          conflict_prefix +
-          "staged upload " +
-          debug_quote(info.upload_id) +
-          " changed after it was finished",
-        )
-      }
-      let bytes = @fs.read_binary(blob) catch {
-        error =>
-          return Err(
-            "could not read staged upload " +
-            debug_quote(info.upload_id) +
-            ": " +
-            error.to_string(),
-          )
-      }
-      let hash = sha256_hex(bytes)
-      match info.sha256 {
-        Some(expected) =>
-          if expected != hash {
-            return Err(
-              conflict_prefix +
-              "staged upload " +
-              debug_quote(info.upload_id) +
-              " changed after it was finished",
-            )
-          }
-        None => ()
+      let (bytes, hash) = match verified_staged_bytes(home, info) {
+        Ok(value) => value
+        Err(error) => return Err(error)
       }
       loaded.push((relpath, bytes, hash))
     }
@@ -3171,12 +3210,15 @@ async fn write_snapshot_if_missing(
 ///|
 /// Walk `<work>/outputs/` for regular non-symlink files, returning their paths relative
 /// to `outputs/` (sorted). Names that cannot be represented as normalized relative paths
-/// are skipped. Enforces `limits.max_artifact_bytes` per file and stops when more than
-/// `limits.max_artifacts` files are found.
+/// are skipped. The top-level manifest `outputs/artifacts.json` is excluded from the
+/// outputs collection; a declared path under `outputs/` defers its per-file size check to
+/// the declared-artifact path. Enforces `limits.max_artifact_bytes` per non-declared
+/// output file and stops when more than `limits.max_artifacts` files are found.
 async fn collect_output_files(
   dir_abs : String,
   dir_rel : String,
   limits : FileLimits,
+  declared_paths : Map[String, Bool],
   out : Array[String],
 ) -> Result[Unit, String] {
   let names = @fs.readdir(dir_abs, sort=true) catch {
@@ -3193,12 +3235,16 @@ async fn collect_output_files(
         limits.max_artifacts.to_string(),
       )
     }
+    // The model-written manifest is never an artifact and is excluded from outputs/.
+    if dir_rel.length() == 0 && name == artifacts_manifest_file {
+      continue
+    }
     let rel = if dir_rel.length() == 0 { name } else { dir_rel + "/" + name }
     let abs = join_path(dir_abs, name)
     let kind = @fs.kind(abs, follow_symlink=false) catch { _ => continue }
     match kind {
       Directory =>
-        match collect_output_files(abs, rel, limits, out) {
+        match collect_output_files(abs, rel, limits, declared_paths, out) {
           Ok(_) => ()
           Err(error) => return Err(error)
         }
@@ -3206,26 +3252,28 @@ async fn collect_output_files(
         let artifact_path = "outputs/" + rel
         match normalize_relative_path(artifact_path) {
           Ok(_) => {
-            let size = @fs.file_size(abs) catch {
-              error =>
+            if declared_paths.get(artifact_path) is None {
+              let size = @fs.file_size(abs) catch {
+                error =>
+                  return Err(
+                    "could not inspect output " +
+                    debug_quote(artifact_path) +
+                    ": " +
+                    error.to_string(),
+                  )
+              }
+              if size > limits.max_artifact_bytes {
                 return Err(
-                  "could not inspect output " +
+                  too_large_prefix +
+                  "output " +
                   debug_quote(artifact_path) +
-                  ": " +
-                  error.to_string(),
+                  " is " +
+                  size.to_string() +
+                  " bytes; the artifact limit is " +
+                  limits.max_artifact_bytes.to_string() +
+                  " bytes",
                 )
-            }
-            if size > limits.max_artifact_bytes {
-              return Err(
-                too_large_prefix +
-                "output " +
-                debug_quote(artifact_path) +
-                " is " +
-                size.to_string() +
-                " bytes; the artifact limit is " +
-                limits.max_artifact_bytes.to_string() +
-                " bytes",
-              )
+              }
             }
             out.push(rel)
           }
@@ -3244,13 +3292,24 @@ async fn collect_output_files(
 /// record directory `<home>/sessions/<session>/` is only checked for scope; metadata rows
 /// are written to the `artifacts` table in `<home>/console.db` and snapshot bytes under
 /// host-only `<home>/files/<session>/artifacts/<artifact-id>/<workspace-relative path>`.
-/// When the session is not running, every regular file under `<work>/outputs/` becomes
-/// an `from: "outputs"` artifact (same path + same sha keeps the existing entry; a
-/// changed file gets a new artifact id and replaces the entry and old snapshot; a removed
-/// output keeps its old snapshot as history). Existing pinned artifacts are preserved.
-/// The artifact rows are saved in one transaction and ordered by `created_at`, then `id`.
-/// `limits.max_artifact_bytes` and `limits.max_artifacts` are enforced (per-file byte
-/// limit and total count).
+///
+/// When the session is not running, the current deliverables are:
+/// - every regular file under `<work>/outputs/` (except the `outputs/artifacts.json`
+///   manifest itself), as `from: "outputs"` with a basename title; and
+/// - every valid declaration in the optional `<work>/outputs/artifacts.json`, as
+///   `from: "declared"` with the declared title (or the basename). A declaration for a
+///   path under `outputs/` replaces the convention `from: "outputs"` entry for that path
+///   (declared wins, no duplicate); a declaration elsewhere is an additional artifact.
+///
+/// For each current path, same bytes reuse the existing artifact id (updating `from` and
+/// `title` when they changed); changed bytes get a new artifact id and remove the old
+/// snapshot; a path no longer output or declared keeps its old artifact as history.
+/// Pinned artifacts are always kept. Manifest entries that are malformed, missing,
+/// non-regular, symlinks or outside the workspace are skipped; an unreadable or oversize
+/// declared file fails the snapshot (`could not read declared artifact ...` /
+/// `too_large: artifact "<path>" ...`). The artifact rows are saved in one transaction and
+/// ordered by `created_at`, then `id`. `limits.max_artifact_bytes` and
+/// `limits.max_artifacts` are enforced (per-file byte limit and total count).
 pub async fn snapshot_outputs(
   home : String,
   session : String,
@@ -3294,6 +3353,16 @@ pub async fn snapshot_outputs(
     Ok(value) => value
     Err(error) => return Err(error)
   }
+  // Read the optional model-declared manifest first: its valid paths shape the outputs
+  // collection (a declared `outputs/...` path defers its per-file check to the declared
+  // path) and the candidate set below.
+  let declared = read_declared_artifacts(home, session, limits)
+  let declared_map : Map[String, DeclaredArtifact] = Map([])
+  let declared_paths : Map[String, Bool] = Map([])
+  for item in declared {
+    declared_map.set(item.path, item)
+    declared_paths.set(item.path, true)
+  }
   let outputs_dir = join_path(work_dir(home, session), "outputs")
   let rels : Array[String] = []
   let outputs_are_dir = try (
@@ -3302,22 +3371,35 @@ pub async fn snapshot_outputs(
     _ => false
   }
   if outputs_are_dir {
-    match collect_output_files(outputs_dir, "", limits, rels) {
+    match collect_output_files(outputs_dir, "", limits, declared_paths, rels) {
       Ok(_) => ()
       Err(error) => return Err(error)
     }
   }
   rels.sort_by(compare_utf8)
-  let output_paths : Map[String, Bool] = Map([])
+  let output_rel : Map[String, String] = Map([])
+  let candidate_paths : Map[String, Bool] = Map([])
   for rel in rels {
-    output_paths.set("outputs/" + rel, true)
+    let path = "outputs/" + rel
+    output_rel.set(path, rel)
+    candidate_paths.set(path, true)
   }
+  for item in declared {
+    candidate_paths.set(item.path, true)
+  }
+  let paths : Array[String] = []
+  for path, _ in candidate_paths {
+    paths.push(path)
+  }
+  paths.sort_by(compare_utf8)
   let kept : Array[Artifact] = []
   let matched : Map[String, Artifact] = Map([])
   for artifact in existing {
-    let is_current_output = artifact.from == "outputs" &&
-      output_paths.get(artifact.path) is Some(_)
-    if is_current_output {
+    let replaceable = (
+        artifact.from == "outputs" || artifact.from == "declared"
+      ) &&
+      candidate_paths.get(artifact.path) is Some(_)
+    if replaceable {
       match matched.get(artifact.path) {
         Some(_) => ()
         None => matched.set(artifact.path, artifact)
@@ -3326,7 +3408,7 @@ pub async fn snapshot_outputs(
       kept.push(artifact)
     }
   }
-  let final_count = kept.length() + rels.length()
+  let final_count = kept.length() + paths.length()
   if final_count > limits.max_artifacts {
     return Err(
       conflict_prefix +
@@ -3343,16 +3425,62 @@ pub async fn snapshot_outputs(
   let taken : Map[String, Bool] = Map([])
   let old_ids_to_delete : Array[String] = []
   let mut failure : String? = None
-  for rel in rels {
-    let artifact_path = "outputs/" + rel
-    let source_abs = join_path(outputs_dir, rel)
+  for path in paths {
+    let declared_item = declared_map.get(path)
+    let from = match declared_item {
+      Some(_) => "declared"
+      None => "outputs"
+    }
+    let title = match declared_item {
+      Some(item) => item.title
+      None => basename_of(path)
+    }
+    let source_abs = match declared_item {
+      Some(item) => item.abs
+      None => join_path(outputs_dir, output_rel.get(path).unwrap())
+    }
+    // Check the declared file's size before reading it, so an oversized declaration is
+    // rejected without loading the whole file into memory.
+    if from == "declared" {
+      let declared_size = @fs.file_size(source_abs) catch {
+        error => {
+          failure = Some(
+            "could not read declared artifact " +
+            debug_quote(path) +
+            ": " +
+            error.to_string(),
+          )
+          break
+        }
+      }
+      if declared_size > limits.max_artifact_bytes {
+        failure = Some(
+          too_large_prefix +
+          "artifact " +
+          debug_quote(path) +
+          " is " +
+          declared_size.to_string() +
+          " bytes; the artifact limit is " +
+          limits.max_artifact_bytes.to_string() +
+          " bytes",
+        )
+        break
+      }
+    }
     let bytes = @fs.read_binary(source_abs) catch {
       error => {
         failure = Some(
-          "could not read output " +
-          debug_quote(artifact_path) +
-          ": " +
-          error.to_string(),
+          if from == "declared" {
+            "could not read declared artifact " +
+            debug_quote(path) +
+            ": " +
+            error.to_string()
+          } else {
+            "could not read output " +
+            debug_quote(path) +
+            ": " +
+            error.to_string()
+          },
         )
         break
       }
@@ -3361,8 +3489,8 @@ pub async fn snapshot_outputs(
     if size > limits.max_artifact_bytes {
       failure = Some(
         too_large_prefix +
-        "output " +
-        debug_quote(artifact_path) +
+        (if from == "declared" { "artifact " } else { "output " }) +
+        debug_quote(path) +
         " is " +
         size.to_string() +
         " bytes; the artifact limit is " +
@@ -3372,16 +3500,20 @@ pub async fn snapshot_outputs(
       break
     }
     let hash = sha256_hex(bytes)
-    match matched.get(artifact_path) {
+    match matched.get(path) {
       Some(old) if old.sha256 == hash =>
         match
-          write_snapshot_if_missing(
-            artifacts_root_dir,
-            old.id,
-            artifact_path,
-            bytes,
-          ) {
-          Ok(_) => new_entries.push(old)
+          write_snapshot_if_missing(artifacts_root_dir, old.id, path, bytes) {
+          Ok(_) =>
+            new_entries.push(Artifact::{
+              id: old.id,
+              title,
+              path,
+              bytes: size,
+              sha256: hash,
+              from,
+              created_at: old.created_at,
+            })
           Err(error) => {
             failure = Some(error)
             break
@@ -3399,7 +3531,7 @@ pub async fn snapshot_outputs(
         match
           write_private_file_under(
             join_path(artifacts_root_dir, id),
-            artifact_path,
+            path,
             bytes,
           ) {
           Ok(_) => ()
@@ -3413,11 +3545,11 @@ pub async fn snapshot_outputs(
         old_ids_to_delete.push(old.id)
         new_entries.push(Artifact::{
           id,
-          title: basename_of(rel),
-          path: artifact_path,
+          title,
+          path,
           bytes: size,
           sha256: hash,
-          from: "outputs",
+          from,
           created_at,
         })
       }
@@ -3433,7 +3565,7 @@ pub async fn snapshot_outputs(
         match
           write_private_file_under(
             join_path(artifacts_root_dir, id),
-            artifact_path,
+            path,
             bytes,
           ) {
           Ok(_) => ()
@@ -3446,11 +3578,11 @@ pub async fn snapshot_outputs(
         created_ids.push(id)
         new_entries.push(Artifact::{
           id,
-          title: basename_of(rel),
-          path: artifact_path,
+          title,
+          path,
           bytes: size,
           sha256: hash,
-          from: "outputs",
+          from,
           created_at,
         })
       }

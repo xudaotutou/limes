@@ -252,6 +252,7 @@ test "import: legacy file facts import valid sources/artifacts, skip bad entries
   let art_d = "art_" + "d".repeat(24)
   let art_only = "art_" + "1".repeat(24)
   let art_decoy = "art_" + "e".repeat(24)
+  let art_decl = "art_" + "9".repeat(24)
   let s1_entries = [
     source_entry_json(src_a, "sources/a.txt", 3L, 100L),
     source_entry_json("../escape", "sources/evil.txt", 1L, 1L),
@@ -268,6 +269,9 @@ test "import: legacy file facts import valid sources/artifacts, skip bad entries
   let s1_artifacts = [
     artifact_entry_json(art_b, "outputs/b.txt", "pinned", 10L),
     artifact_entry_json(art_a, "outputs/a.txt", "outputs", 20L),
+    // Schema v2 allows "declared" for new rows, but the legacy importer is frozen at the
+    // v1 readers' rules and must skip it.
+    artifact_entry_json(art_decl, "outputs/declared.txt", "declared", 15L),
     artifact_entry_json("art_short", "outputs/x.txt", "outputs", 1L),
     artifact_entry_json(art_c, "outputs/c.txt", "bogus", 1L),
     artifact_entry_json(art_d, "../escape", "outputs", 1L),
@@ -475,6 +479,10 @@ test "import: legacy file facts import valid sources/artifacts, skip bad entries
     artifact_ids.push(artifact.id)
   }
   check(!contains_value(artifact_ids, art_decoy), "decoy artifact imported")
+  check(
+    !contains_value(artifact_ids, art_decl),
+    "legacy declared artifact must be skipped by the importer",
+  )
   assert_eq(
     read_text_or_fail_import(join_path(home, "sessions/s1/sources.json")),
     decoy_sources_text,

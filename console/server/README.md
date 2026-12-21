@@ -59,8 +59,11 @@ MoonBack's router normalizes repeated and trailing slashes and has no per-route 
 app registers one app-level middleware that:
 
 1. matches the **raw** `req.path` exactly (see `routes.mbt`): `/api/health`, `/api/sessions`,
-   `/api/sessions/{id}`, `/api/sessions/{id}/{events,messages,stop}`, `/api/retention`,
-   `/api/retention/prune`; everything else is the static catch-all `/{*path}` (GET/HEAD only);
+   `/api/sessions/{id}`, `/api/sessions/{id}/{events,messages,stop}`, the session-file routes
+   (`/api/uploads`, `/api/uploads/{id}`, `/api/uploads/{id}/content`, `sessions/{id}/sources*`,
+   `sessions/{id}/human-files`, `sessions/{id}/workspace*`, `sessions/{id}/diff`,
+   `sessions/{id}/artifacts*`), `/api/host`, `/api/retention`, `/api/retention/prune`; everything
+   else is the static catch-all `/{*path}` (GET/HEAD only);
 2. authenticates `/api/*` **before** method matching and before 404, using
    `@core.authenticate_request` on the raw path (`/api/health` and every path outside `/api/`
    are public; `/api/health/`, `/api`, `/api%2fnope` follow the oracle's exact rules). A
@@ -88,10 +91,20 @@ table.
 | DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
 | POST | `/api/sessions/{id}/messages` | validate one-line text, append to the human inbox, audit |
+| GET | `/api/sessions/{id}/human-files` | list attached human files `{session, files:[{id,name,path,bytes,sha256,created_at}]}` (`path` = `/human/files/<name>`), insertion order, unaudited; no running requirement (files persist) |
+| POST | `/api/sessions/{id}/human-files` | `{upload_id}` → attach to a running session (`201 {file}`); 400 bad body/upload/path or files off, 404 scope, 409 not running or name/count conflict, 413 over-limit, 501 K8s human channel unreachable; audits `human_file` (ok true/false after the attempt; not audited for malformed body/files-off/scope/K8s-claim refusals) |
 | POST | `/api/sessions/{id}/stop` | socket launcher: Engine API `kill?signal=SIGUSR1` to the agent container (200, 409 when it is not running or the record is missing); legacy local: `@session.Session::request_stop` (`host.pid`); 501 for k8s; audited as `ACTION_STOP` |
 | GET | `/api/retention` | retention report (any token holder) |
 | POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
+
+The session-file routes (uploads, sources, workspace, diff, artifacts, `/api/host`) keep
+auth-before-404/405 and their full status contract is in
+[console/README.md](../README.md#session-files-uploads-sources-artifacts) and
+[docs/local-first.md](../../docs/local-first.md#files-and-outputs). P1a's artifact list
+snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json`
+(`from: "declared"`); human-file bytes are on the human channel and their rows in
+`console.db`; the server itself writes neither files nor DB rows.
 
 There are no stubbed routes. `POST /api/echo` exists only in the `build_app` shim.
 
@@ -140,7 +153,10 @@ rejected before the body).
   `kill?signal=SIGUSR1` request, 409 for a gone container, 409 for a missing launch record,
   audit rows) and `stop_command` capabilities (true for a running socket session with a local
   directory, false for k8s). A compatibility script for the fake runtime lives in
-  `install_fake_podman`.
+  `install_fake_podman`. P1a coverage in `files_wbtest.mbt` adds the `/human-files` GET/POST
+  contract (auth/405/exact path, body validation, files-off 400, scope 404, K8s human-claim
+  501, not-running/conflict 409, too-large 413, 201 shape/list order, `human_file` audit rule)
+  and the declared-artifact list path.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
 contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
@@ -166,3 +182,8 @@ group.
   `kill?signal=SIGUSR1` request is unit-tested with a fake exchange, and legacy local
   SIGUSR1 delivery is the session package's contract. The server tests cover the 200/409/501
   handler wiring and the audit rows.
+- **P1a scope.** Human files and the `outputs/artifacts.json` manifest are not in the 43-case
+  golden harness (they are covered by package/UI tests and the container smoke). Human-file
+  attach requires a running session and writes no auto message; there is no delete/rename/
+  overwrite route. `record_artifact` is a model-written manifest, not an MCP tool or a server
+  route; Git/Projects/export are P1b.
