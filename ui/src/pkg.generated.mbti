@@ -32,6 +32,8 @@ type TimelineEvent
 
 type ToolArtifact
 
+type ToolProposal
+
 type WorkspaceEntry
 
 type WorkspaceTree

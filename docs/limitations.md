@@ -202,10 +202,13 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     manually served artifacts; `limes_control` and `limes_tool_*` are reserved names.
   - **The model-proposed path has Phase 1 limits.** No auto-deopt, shell fallback/executor
     routing or workspace tools; no capability-grammar v2, partial narrowing or effective
-    manifests; no `value_ref`/secret broker; no UI (operator API only); no multi-node; no OCI
-    signing/marketplace; no tool version upgrade/rollback beyond one row per `(name, version)`
-    and one live name; no automatic tool use, recommendation, prompt injection or usage
-    claims. **Freehand check:** the model decides whether an implementation is worth keeping,
+    manifests; no `value_ref`/secret broker; no multi-node; no OCI signing/marketplace; no tool
+    version upgrade/rollback beyond one row per `(name, version)` and one live name; no
+    automatic tool use, recommendation, prompt injection or usage claims. The operator
+    **Proposals** view (v0.19.1) is the only UI for proposals: it shows facts and offers
+    grant/reject/revoke, with no quality judgment, ranking, auto-grant, edit form or bulk
+    approval; the API remains the path for automation and there is no UI for the operator
+    registry. **Freehand check:** the model decides whether an implementation is worth keeping,
     what to propose, which tools to call and whether to retry after a rejection; validation,
     quota/capability denials and `served:false` are facts, not hidden prompt policy; capability
     authority stays with the operator (grant/deny/revoke and auto scope); host records are
@@ -257,8 +260,9 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     registry file (`LIMES_MCP_CONFIG_FILE`) and secrets directory (`LIMES_MCP_SECRETS_DIR`) are
     mounted read-only into the console container at `/mcp/registry.json` and
     `/mcp/secrets`; `LIMES_LAUNCHER_MCP_INTERNAL_URL` is `http://limes-console:18991`
-    on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. There is no console UI for the
-    registry or proposals (Phase 1 operator API only). With the registry unset, operator/
+    on `limes-console-net` with `LIMES_MCP_INTERNAL_TOKEN`. The console UI has the
+    **Proposals** view for model-proposed tools (sidebar; separate from the read-only Tools
+    panel); there is no console UI for the operator registry. With the registry unset, operator/
     external servers are disabled; DB active tools still work if `LIMES_TOOLHOST_URL` is set,
     and `limes_control` still works if proposals are on and the self URL/token pair is set;
     with none of registry, toolhost URL and control server configured, MCP stays disabled and

@@ -260,6 +260,72 @@ ul{list-style:none;padding:0;margin:0}
   line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere;
 }
 
+/* ---------- tool proposals (ADR 0033) ---------- */
+.proposals-view{
+  flex:1; min-height:0; overflow:auto; padding-right:4px;
+  scrollbar-gutter:stable;
+}
+.proposals-view > .hint{margin:14px 0}
+.proposals-view > .notice{margin:14px 0}
+.proposal-list{display:flex; flex-direction:column; gap:10px; margin:0 0 14px}
+.proposal-card{
+  padding:12px 14px; background:var(--panel); border:1px solid var(--border);
+  border-left:3px solid var(--border-strong); border-radius:10px; min-width:0;
+}
+.proposal-card-pending{border-left-color:var(--warn)}
+.proposal-card-active{border-left-color:var(--ok)}
+.proposal-card-rejected{border-left-color:var(--danger)}
+.proposal-card-revoked{border-left-color:var(--muted)}
+.proposal-head{display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px}
+.proposal-name{font-size:13.5px; font-weight:650; color:var(--text); overflow-wrap:anywhere; min-width:0}
+.proposal-version{font-family:var(--mono); font-size:11px; color:var(--muted)}
+.proposal-status{
+  font-size:10.5px; line-height:1.5; padding:1px 7px; border-radius:999px;
+  border:1px solid var(--border-strong); color:var(--muted); background:var(--panel-2);
+  white-space:nowrap; text-transform:lowercase;
+}
+.proposal-status-pending{color:var(--warn); background:var(--panel-2); border-color:var(--border-strong)}
+.proposal-status-active{color:var(--ok); background:var(--ok-bg); border-color:#1f3d2a}
+.proposal-status-rejected{color:var(--danger); background:var(--danger-bg); border-color:var(--danger-border)}
+.proposal-status-revoked{color:var(--muted); background:var(--panel-2); border-color:var(--border-strong)}
+.proposal-description{
+  color:var(--text-soft); font-size:12.5px; line-height:1.5; margin:0 0 8px;
+  overflow-wrap:anywhere;
+}
+.proposal-facts{display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; margin:0 0 6px; min-width:0}
+.proposal-fact{font-size:11.5px; color:var(--muted); overflow-wrap:anywhere; min-width:0}
+.proposal-permissions-line{margin:0 0 6px; font-size:11.5px; color:var(--muted); overflow-wrap:anywhere}
+.proposal-permissions{
+  font-family:var(--mono); font-size:11px; line-height:1.5; color:var(--text-soft);
+  overflow-wrap:anywhere; white-space:pre-wrap;
+}
+.proposal-scope-row{display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0}
+.proposal-label{
+  font-size:10.5px; color:var(--muted); text-transform:uppercase;
+  letter-spacing:.05em; flex:none;
+}
+.proposal-scope{
+  padding:4px 8px; border-radius:7px; border:1px solid var(--border-strong);
+  background:var(--bg); color:var(--text); font-size:11.5px; max-width:100%;
+}
+.proposal-reason{
+  flex:1 1 170px; min-width:140px; max-width:320px; padding:6px 9px;
+  border-radius:8px; border:1px solid var(--border-strong); background:var(--bg);
+  color:var(--text); font-size:12px;
+}
+.proposal-reason::placeholder{color:var(--faint)}
+.proposal-scope:disabled,.proposal-reason:disabled{opacity:.5}
+.proposal-actions{display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:8px}
+.proposal-actions .create,.proposal-actions .delete{flex:none; white-space:nowrap}
+.proposal-actions .proposal-grant{padding:7px 12px}
+.proposal-actions .proposal-reject,.proposal-actions .proposal-revoke{padding:7px 11px}
+.proposal-served{
+  margin:8px 0 0; font-size:12px; line-height:1.45; font-weight:600;
+  overflow-wrap:anywhere;
+}
+.proposal-served-ok{color:var(--ok)}
+.proposal-served-warn{color:var(--warn)}
+
 /* ---------- composer ---------- */
 .say{display:flex; gap:8px; align-items:stretch; margin-top:2px}
 .say-input{
@@ -309,12 +375,17 @@ ul{list-style:none;padding:0;margin:0}
   .detail-head h2{font-size:18px}
   .ev{grid-template-columns:30px 64px minmax(0,1fr); gap:8px}
   .session .id{max-width:none}
+  .proposal-reason{flex:1 1 100%; max-width:none}
 }
 @media (max-width: 520px){
   .auth{margin:7vh 12px 0; padding:20px}
   .say{flex-wrap:wrap}
   .say-input{flex-basis:100%}
   .detail-host{padding:12px}
+  .proposal-card{padding:10px 11px}
+  .proposal-head{gap:6px}
+  .proposal-actions{gap:6px}
+  .proposal-actions .proposal-grant,.proposal-actions .proposal-reject,.proposal-actions .proposal-revoke{padding:7px 10px}
 }
 </style></head>
 <body><div id="app"></div>

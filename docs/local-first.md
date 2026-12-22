@@ -1504,9 +1504,18 @@ append a `tool_propose_denied` control event. Anything is rejected clearly, neve
   `tool_granted`, `tool_rejected`, `tool_revoked`, `tool_propose_denied`), separate from the
   eleven `console_audit` actions.
 
-**Review and grant.** The operator uses the API with the console bearer token (there is no
-UI in Phase 1); unknown ids are 404, wrong states 409, bad scope/body 400 and materialize
-failures 500 (the tool rolls back to pending with no grant/active directory):
+**Review and grant.** The operator reviews and acts in the console's **Proposals** view
+(sidebar → **Proposals**, after Tools/Projects; v0.19.1) or with the API and console bearer
+token. The view shows each proposal's facts — name/version, status, proposing session,
+requested capabilities ("none (pure compute)" when empty), validation presence, times and
+active **Served**/**Not served** — and offers **Grant capabilities** (session or shared),
+**Reject** (optional reason) and **Revoke**. It does not rank, recommend or auto-grant, and
+opening it performs no action; see [ui/README.md](../ui/README.md) and the
+[v0.19.1 release notes](releases/v0.19.1.md).
+
+The API remains available for automation; unknown ids are 404, wrong states 409, bad
+scope/body 400 and materialize failures 500 (the tool rolls back to pending with no
+grant/active directory):
 
 ```sh
 export CONSOLE=http://127.0.0.1:18991
@@ -1710,9 +1719,9 @@ builder image; the default `limes:dev` session has no forge or MoonBit toolchain
 `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` **outside `LIMES_HOME`** and never publish
 the toolhost on a public interface — it executes artifacts. Proposal quotas (200 live, 64
 pending), manifest/Wasm size limits and digest validation reject clearly and never truncate;
-invalid proposals are not stored. There is no approval/registry UI in Phase 1; the operator
-uses `/api/tool-proposals` (DB tools) or edits the registry + `register` (manual/external). No
-marketplace/OCI publication. Back up `<home>/tools/` (candidates + active) with `console.db`;
+invalid proposals are not stored. The **Proposals** view is the UI for DB tools (the API
+`/api/tool-proposals` stays available); there is no registry UI — manual/external tools are
+edited in the registry + `register`. No marketplace/OCI publication. Back up `<home>/tools/` (candidates + active) with `console.db`;
 per-session catalogs are derived. A structurally separated sandbox still cannot reach the
 gateway, so networked MCP in that mode waits for the broker in
 [limitations](limitations.md).

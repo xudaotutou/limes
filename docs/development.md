@@ -256,8 +256,10 @@ model-proposed path: `limes_control`/`tool.propose` on `POST /mcp` → validatio
 artifact under `<home>/tools/candidates/` → `console.db` schema v4 (`tools`/`tool_builds`/
 `capability_grants`/append-only `control_events`) → active materialization under
 `<home>/tools/active/<name>/` → operator-preprovisioned `limes-toolhost serve --tools-dir`
-serving `/mcp/<name>`; grants/rejections/revocations go through `/api/tool-proposals`, and
-the console merges operator-registry + active DB tools + `limes_control` into per-session
+serving `/mcp/<name>`; grants/rejections/revocations go through the console's **Proposals**
+view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; styles in `ui/site/index.html`)
+or `/api/tool-proposals`, and the console merges operator-registry + active DB tools +
+`limes_control` into per-session
 catalogs (`<home>/mcp/catalogs/<session>.json`). The toolhost has no DB, compiler or key.
 The manual `serve <manifest...>` + `register` path remains for external/manual artifacts.
 
@@ -274,6 +276,7 @@ just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add 
 ```
 
 - **The control MCP and operator API** live in `console/server` (`/mcp`, `/api/tool-proposals`,
+  consumed by the UI's Proposals view and wire-test fakes,
   the effective-control refresh and catalog writes) with rules in `console/core`/`console/db`;
   `console/launcher/tools.mbt` owns validation and the host-owned `<home>/tools/` candidate/active
   store. The gateway's only new piece is `session_header`: it adds `x-limes-session-id` from its
@@ -384,7 +387,10 @@ console/tests/                     black-box contract harness, fake runtimes, go
                                    human files/declared manifest and P1b Git/Projects/push/patch are
                                    covered by package/UI/smoke tests, not the 43 golden cases)
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills
-ui/                                 the browser UI: MoonBit + luna, one static ES module
+ui/                                 the browser UI: MoonBit + luna, one static ES module; the
+                                    operator Proposals view is `ui/src/proposals.mbt` (helpers in
+                                    `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`,
+                                    styles in `ui/site/index.html`)
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
 crates/tool-contract/               tool manifest/digest/policy contract + shared validators

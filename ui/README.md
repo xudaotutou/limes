@@ -2,16 +2,17 @@
 
 The browser front end of the console control plane: a session list (with start and stop
 session), a live timeline, a message box and a stop-command button, a read-only Tool artifacts
-panel, compiled from MoonBit with
+panel, and the operator **Proposals** view for model-proposed tools (ADR 0033 Phase 1, v0.19.1),
+compiled from MoonBit with
 [luna.mbt](https://github.com/mizchi/luna) to **one self-contained ES module**. No Node, no
 bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads)
-build/ui/app.js       one ES module, no imports, ~550 KB release
+build/ui/app.js       one ES module, no imports, 991,433 B release (~0.99 MB)
 ```
 
-The page talks to the JSON API in [`crates/console/`](../crates/console/README.md):
+The page talks to the JSON API in [`console/`](../console/README.md):
 
 | request | used for |
 |---|---|
@@ -23,6 +24,10 @@ The page talks to the JSON API in [`crates/console/`](../crates/console/README.m
 | `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into `human/inbox.jsonl`, read by the agent on its next turn) |
 | `POST /api/sessions/{id}/stop` | the **Stop command** button (soft stop of the running command) |
 | `GET /api/tools` | the read-only **Tool artifacts** view toggled from the sidebar: the console's registered tool artifact metadata (name, version, runtime, schemas, digests, visibility, MCP server, allowed sessions) |
+| `GET /api/tool-proposals` | the **Proposals** view: model-proposed DB tools, newest first (`{"tools":[view...]}`), fetched lazily on open/refresh |
+| `POST /api/tool-proposals/{id}/grant` `{"scope":"session"\|"shared"}` | **Grant capabilities** on a pending proposal (the view sends the selected scope explicitly) |
+| `POST /api/tool-proposals/{id}/reject` `{"reason":"…"}` or `{}` | **Reject** a pending proposal (a non-blank reason is trimmed and sent; otherwise `{}`) |
+| `POST /api/tool-proposals/{id}/revoke` `{}` | **Revoke** an active tool |
 
 Every request carries `Authorization: Bearer <token>`. A `401` clears the token and returns
 to the token form with *"invalid or expired token"* instead of retrying or white-screening.
@@ -85,6 +90,42 @@ second click within 3 s sends the request (a repaint, not `window.confirm`).
   same token-form rule as every other request. Selecting a session closes the view; the
   previous selection and any cached artifact list stay.
 
+- **Proposals (ADR 0033 Phase 1, v0.19.1).** The sidebar's **Proposals** button
+  (`#proposals-toggle`, after **Tools**/**Projects**) opens `#proposals-view`, titled
+  **Tool proposals** — a separate view from the read-only Tools artifacts panel. Opening it
+  closes Tools/Files/Projects (and opening any of those closes it; selecting a session closes
+  it). It is lazy: nothing is fetched until the operator opens it, and there is no proposals
+  polling or action on open. The header shows the count (`#proposals-count`), **Refresh**
+  (`#proposals-refresh`) and **Close** (`#proposals-close`); states are `#proposals-loading`,
+  `#proposals-empty` ("No tool proposals yet. A model in a builder session can propose one
+  with limes_control/tool.propose."), `#proposals-error`, and the list `#proposals`. Each card
+  is `#proposal-<i>` with `data-id`/`data-name`/`data-status` and shows name/version, status
+  badge (`#proposal-status-<i>`), description, proposing session
+  (`#proposal-session-<i>`; "no proposing session" when `session_id` is null), requested
+  capabilities (`#proposal-permissions-<i>`: compact JSON, or "none (pure compute)" when
+  effectively empty under the full manifest grammar; unknown keys are capability-bearing),
+  validation presence (`#proposal-validation-<i>`: "validation recorded" / "no validation
+  record"), created/activated/revoked times (`#proposal-times-<i>`, only what the API sent; no
+  invented rejection time), and for active tools `#proposal-served-<i>` ("Served" or "Not
+  served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)").
+  **Pending** cards offer a scope select (`#proposal-scope-<i>`: `session (this session)`
+  default when `session_id` is non-null, plus `shared (all sessions)`; forced shared without a
+  session), an optional reason (`#proposal-reason-<i>`), **Grant capabilities**
+  (`#proposal-grant-<i>`) and **Reject** (`#proposal-reject-<i>`). **Active** cards offer
+  **Revoke** (`#proposal-revoke-<i>`). Rejected/revoked cards are read-only. Every action
+  reloads the list, shows an ok notice and clears that card's draft; errors keep the card,
+  chosen scope and reason, do not reload, re-enable the controls and show the API/network
+  sentence; a 401 returns to the token form. While an action is in flight all card controls and
+  **Refresh** are disabled and the clicked button reads **Granting…** / **Rejecting…** /
+  **Revoking…**. Drafts are keyed by proposal id and survive Refresh, list reloads and
+  background polling. The view is operator-only (same bearer token), shows facts and offers
+  only grant/reject/revoke — no edit form, quality/ranking, auto-grant or bulk approval, and no
+  tool is selected or injected automatically; its `#proposals-hint` states the Freehand
+  boundary verbatim ("You grant capabilities and safety, not whether the abstraction is worth
+  keeping. No tool is selected or injected automatically."). See
+  [docs/releases/v0.19.1.md](../docs/releases/v0.19.1.md) and
+  [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1).
+
 ## Token bootstrap
 
 `/api/*` is deny-by-default, while the page shell is public. The page therefore asks for the
@@ -142,7 +183,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs its assertions against jsdom with a stubbed `fetch`: the
+`node ui/test/wire.test.mjs` runs **862** assertions against jsdom with a stubbed `fetch`: the
 token form (including Enter), focus management, `sessionStorage`, the `?since=` poll and
 scroll preservation, background list/facts refresh, capability-gated Send/Stop command/Stop
 session (including Kubernetes and CLI/foreign capabilities and explanations), the create flow
@@ -152,11 +193,19 @@ badge, and every refusal the API can return. It also drives the Tool artifacts p
 lazy first load and bearer header, the card DOM (fields, digests, permissions JSON, allowlist
 shapes, schema `<details>`), the no-URL/no-secret render, close/reopen without refetch,
 Refresh against the populated/empty/500/404/401 answers, reconnect reset, and selecting a
-session closing the view.
+session closing the view. It also drives the **Proposals** view (148 of the 862 assertions):
+opening/view switching (closing Tools/Files/Projects and vice versa), lazy fetch, header
+count/Refresh/Close, loading/empty/error/401, cards and every fact (including full-grammar
+"none (pure compute)", validation presence and times), grant in `session` and `shared` scope,
+reject with a trimmed reason and with a blank reason (`{}`), reject/revoke errors, revoke,
+served/unserved, in-flight disable and button labels, drafts across refresh/reload and
+background-poll preservation, and the Freehand copy/no auto-grant.
 
-The panel's pure helpers (`parse_tools`, `short_digest`, `allowlist_text`, `tools_label`) have
-whitebox tests in `src/tools_wbtest.mbt`; they run offline with the rest of the UI's MoonBit
-tests in `just moon-test` (and `moon test -p limes/ui/src`).
+The pure helpers have whitebox tests in `src/tools_wbtest.mbt` (`parse_tools`,
+`short_digest`, `allowlist_text`, `tools_label`) and `src/proposals_wbtest.mbt` (copy,
+status/served/validation/time text, permission display, scope choices and action bodies); they
+run offline with the rest of the UI's **62** js-target MoonBit tests in `just moon-test` (and
+`moon test -p limes/ui/src`).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -164,7 +213,7 @@ container has no `libglib`/`nss`, so it cannot run a browser locally).
 
 
 `test/wire.test.mjs` drives the compiled bundle in [jsdom](https://github.com/jsdom/jsdom)
-with a stubbed `fetch` that returns the exact JSON shapes `crates/console/src/api.rs` documents. It
+with a stubbed `fetch` that returns the exact JSON shapes the console API documents. It
 asserts the whole wiring: the no-token form, the bearer header, the rendered session list,
 selection loading `/api/sessions/{id}` and `/events`, incremental polling (`?since=`), Send
 POSTing `{"text":…}` and the queued notice, Stop command POSTing, the 401 path, token restore
@@ -207,9 +256,13 @@ dev container here lacks `libglib`/`nss`).
   the test stubs.
 - **One root effect.** Rendering is a single effect over a few signals (`token`, `phase`,
   `sessions`, `selected`, `events`, `detail`, `meta`, `notice`, `notice_ok`, `connection`,
-  `show_tools`, `tools`, `tools_loaded`, `tools_loading`, `tools_error`, `tools_unsupported`),
-  so a shape change (a new session appears, events are appended, the tools view opens) needs no
-  separate `render_to` container machinery.
+  `show_tools`, `tools`, `tools_loaded`, `tools_loading`, `tools_error`, `tools_unsupported`,
+  `show_proposals`, `proposals`, `proposals_loaded`, `proposals_loading`, `proposals_error`,
+  and the per-card draft/action state), so a shape change (a new session appears, events are
+  appended, the tools or proposals view opens) needs no separate `render_to` container
+  machinery. Proposal drafts are keyed by proposal id, not row index, so they survive Refresh
+  and reloads; an in-flight action sets a per-card acting flag that disables every control and
+  Refresh.
   The panes are small enough that a re-render is cheaper than the plumbing. The focused element
   and the draft message survive a repaint (the input's value comes from a `Ref`, and focus is
   restored by id) so a poll does not interrupt typing. A repaint replaces the subtree, so the
@@ -217,13 +270,21 @@ dev container here lacks `libglib`/`nss`).
   `scroll_slack` = 40 px of the end, or on the first render): a person reading older turns keeps
   their place while the poll appends rows below. The sidebar, the detail pane and the Tool
   artifacts view keep their own scroll positions the same way across repaints.
-- **Lazy tool metadata.** `connect()` never calls `/api/tools`; the first opening of the Tools
-  view does, and only `Refresh` asks again once the list is cached. `tools_loaded` (a 200 or a
-  404) is what stops a reopen from refetching, while a failed load leaves it as it was so the
-  next open retries. The response is read with the same hand-rolled JSON helpers as the session
+- **Lazy metadata.** `connect()` never calls `/api/tools` or `/api/tool-proposals`; the first
+  opening of the Tools or Proposals view does. The Proposals view has no polling and no action
+  on open; only `Refresh` (or a successful action) reloads it. Tool metadata caches (`tools_loaded`)
+  so a reopen does not refetch; a failed load leaves it retryable.
+- **Styles.** Shell styles, including the Proposals block, live in `ui/site/index.html` (the
+  canonical stylesheet); file/Projects styles are injected by `ui/src/files.mbt`
+  (`ensure_extra_styles`), so no extra stylesheet file is needed. The view's own
+  code/state/helpers are in `ui/src/proposals.mbt`,
+  wired into `ui/src/main.mbt`; `ui/src/pkg.generated.mbti` is updated for the new public
+  helpers. The tools response is read with the same hand-rolled JSON helpers as the session
   rows (no serialization dependency); the `inputSchema`/`permissions` objects are kept as
   `Json` and shown with `stringify()`, and the digests/allowlist are pure formatting helpers
-  (`short_digest`, `allowlist_text`, `tools_label`) covered by whitebox tests.
+  (`short_digest`, `allowlist_text`, `tools_label`) covered by whitebox tests. The Proposals
+  view reads the same hand-rolled JSON and reuses `stringify()` for permissions; its scope and
+  action-body helpers are pure and whitebox-tested (`proposals_wbtest.mbt`).
 - **Polling.** `since` is the absolute `seq` of the last event shown, so paging composes; a
   poll returns only new rows and an empty answer changes no signal, which means no repaint.
   A failed poll is retried on the next tick; a non-401 poll failure raises the separate

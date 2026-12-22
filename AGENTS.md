@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working here. This is a map, not the manual: every statement should
-point at a file you can open. Limes v0.19.0, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+point at a file you can open. Limes v0.19.1, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
 ## What this is
 
@@ -104,9 +104,11 @@ point at a file you can open. Limes v0.19.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   `usage.db`) and Phase 3 (Postgres for multi-node/HA) are pending; WAL needs a local POSIX
   filesystem (no NFS/SMB/RWX; Windows/Kiri WSL ext4/Kiri volume), so the console is one
   replica and K8s is single-node in Phase 1.
-- **Model-proposed tool sedimentation (Phase 1, 2026-12-22; shipped in v0.19.0)**
+- **Model-proposed tool sedimentation (Phase 1, 2026-12-22; shipped in v0.19.0; operator
+  Proposals view in v0.19.1)**
   ([ADR 0033](docs/adr/0033-model-proposed-tool-sedimentation.md),
-  [release notes](docs/releases/v0.19.0.md)): a model in a builder
+  [v0.19.0 release notes](docs/releases/v0.19.0.md),
+  [v0.19.1 release notes](docs/releases/v0.19.1.md)): a model in a builder
   session can explicitly propose a tool artifact it built and tested with `limes-forge`
   through `limes_control`/`tool.propose` — an MCP tool on the console at `POST /mcp`, reached
   through `limes-mcp → gateway → console`; no sixth import, no automatic capture and no
@@ -118,9 +120,14 @@ point at a file you can open. Limes v0.19.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   object; `session` scope by default; operator policy
   `LIMES_TOOL_AUTO_GLOBAL=1` allows `shared`), while any non-empty capability or unknown
   key/subkey stays pending until the operator
-  grants the requested capabilities via `GET/POST /api/tool-proposals`
-  (`grant`/`reject`/`revoke`; grant body `{scope?:"session"|"shared"}`). The operator's action
-  is a capability grant, not a judgment on whether the abstraction is worth keeping. Active
+  grants the requested capabilities via the console's **Proposals** view (v0.19.1; sidebar
+  after Tools/Projects, separate from the read-only Tools artifacts panel) or
+  `GET/POST /api/tool-proposals` (`grant`/`reject`/`revoke`; grant body
+  `{scope?:"session"|"shared"}`). The view shows facts (status, session, requested
+  capabilities, validation, times, active **Served**/**Not served**) and offers only
+  grant/reject/revoke; it does not rank, recommend, auto-grant or edit, and opening it performs
+  no action. The operator's action is a capability grant, not a judgment on whether the
+  abstraction is worth keeping. Active
   tools are materialized to `<home>/tools/active/<name>/`; the operator pre-provisions the
   toolhost **once** with `limes-toolhost serve --tools-dir <active dir>`, and it serves each
   at `/mcp/<name>` and hot-reloads, never reading `console.db`. `LIMES_TOOLHOST_URL` makes
@@ -133,7 +140,7 @@ point at a file you can open. Limes v0.19.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   served artifacts. `console.db` schema v4 holds `tools`, `tool_builds`, `capability_grants`
   and append-only `control_events` (six actions, separate from the eleven `console_audit`
   actions); the console is still the single DB writer. Phase 1 has no auto-deopt, executor
-  routing, workspace tools, partial capability narrowing, `value_ref`/secret broker, UI,
+  routing, workspace tools, partial capability narrowing, `value_ref`/secret broker,
   multi-node or marketplace; see
   [docs/mcp.md](docs/mcp.md#model-proposed-tools-adr-0033-phase-1) and the Freehand rule.
 - **The console is a MoonBit control plane on MoonBack 0.9.0** (`console/`): it serves the
@@ -169,7 +176,7 @@ point at a file you can open. Limes v0.19.0, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
 | `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `just schemas-check`) and applies it to what it writes; the Rust verifier keeps its own parser, and both sides are pinned to `tests/fixtures/schemas/tool-manifest/` (see [schemas/README.md](schemas/README.md)). |
 | `tools/limes-launcher/` | Windows host entry: starts the `limes-console:dev` container through Kiri's WSL Docker socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` (`up`/`down`/`status`); the Linux counterpart is `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). |
-| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console. |
+| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console; includes the operator **Proposals** view (`ui/src/proposals.mbt`, v0.19.1; separate from the read-only Tools artifacts panel) and its js/wire tests. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds the hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records, the usage ledger and the human channel (messages + P1a human files + P1b `project.md`) outlive the Pod; for session file/repo sources it mounts the session-records claim at `/state/workspaces` and `/state/ephemeral` in the console and sets `LIMES_LAUNCHER_STATE_PVC`, so the session Pod's `/work` is that claim's `workspaces/<session>` subPath (single-node; replace with RWX on multi-node); repo seeds (including `.git`) live there too; `console.db` (+`-wal`/`-shm`; schema v4) and the `files/<session>/artifacts/` snapshot blobs stay on the console's own `limes-console-state` PVC, not the shared claim (WAL needs a local POSIX filesystem, so not on an RWX/NFS claim), while human-file bytes and `project.md` live under `<home>/human/` (on the human claim when configured; the Pod sees them only when the human claim is shared) and `human_files`/`projects`/Git rows live in `console.db`. Secrets are created out of band; file/repo/project sources need the session-records claim — without it they are off; human-file attach and messages need the human claim — without it they are unavailable (501 when the launch record's `human_claim` is missing/mismatched); a project session is still created without the human claim, but its `project.md` never reaches the Pod (no separate refusal). `tools/candidates/` and `tools/active/` and the MCP catalogs also live on `limes-console-state`; the optional operator-provisioned toolhost example (`deploy/toolhost-k8s.example.yaml`) mounts that PVC read-only for `--tools-dir`, and the console env sets `LIMES_TOOLHOST_URL` (plus optional `LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS`). The console image carries `git`, and the Git token comes from a Secret file/env on K8s (or `/config/git.token` beside `provider.key` on the local bootstrap), never a manifest/DB/source. See `k8s/README.md`. |
 | `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (the **builder image**: Debian bookworm + MoonBit + static `limes-forge` + static `limes-toolhost`; copies the host glibc gateway artifact), `Containerfile.toolhost` (the **toolhost service image**: static `limes-toolhost` + `moonrun` on Debian slim, no compiler, no key; `limes-toolhost:dev`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl + `git` for P1b repository sources, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); `deploy/toolhost-k8s.example.yaml` is the optional Phase 1 operator-provisioned toolhost Deployment/Service that mounts `limes-console-state` read-only for `--tools-dir` (not part of the Kustomize base); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
@@ -319,7 +326,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   the materialized `<home>/tools/active` directory (`serve --tools-dir`) and never touches the
   DB. `limes_control` and `limes_tool_*` are reserved; `x-limes-session-id` is sent only for
   the `limes_control` lease. The operator pre-provisions the toolhost once; unset
-  `LIMES_TOOLHOST_URL` leaves active DB tools unserved (`served:false`). See
+  `LIMES_TOOLHOST_URL` leaves active DB tools unserved (`served:false`). The operator
+  **Proposals** view (v0.19.1) is a facts-and-capability UI over the same API (grant/reject/
+  revoke only; no ranking, recommendation, auto-grant or automatic selection/injection). See
   [ADR 0033](docs/adr/0033-model-proposed-tool-sedimentation.md).
 - **One root session per process; one human task is one agent boundary plus an optional
   sandbox.** No scheduler, no session multiplexer, no global budget shared across processes.
@@ -524,7 +533,10 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   header, disabled/unknown/error cases, JSON-RPC replies), the operator API statuses and
   control events, catalog merge, per-session catalogs, reserved names and `served`; gateway
   tests cover `session_header` (control lease only, external unchanged); toolhost tests cover
-  directory mode. The golden harness stays 43 cases.
+  directory mode; the UI's js package tests and `ui/test/wire.test.mjs` cover the **Proposals**
+  view (view switching, lazy list, facts, grant/reject/revoke, served/unserved, errors/401,
+  in-flight disable, drafts across refresh, Freehand copy/no auto-grant). The golden harness
+  stays 43 cases.
 - **A session record has two readers** (Rust `crates/session` for the terminal, MoonBit
   `console/session` for the console). `tests/fixtures/sessions/` is the shared corpus: one
   session directory per semantic case plus a golden record, and both readers assert it, so a

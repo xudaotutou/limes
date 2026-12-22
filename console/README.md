@@ -606,7 +606,11 @@ secret directories, file paths or the console token. The console records metadat
 does not execute tools or spawn `limes-toolhost` ([docs/mcp.md](../docs/mcp.md#artifact-metadata-and-get-apitools),
 [ADR 0017](../docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](../docs/adr/0018-toolhost-lifecycle.md)).
 `GET /api/tools` remains the operator-registry view; DB tools are managed via
-`/api/tool-proposals` and never appear there.
+`/api/tool-proposals` and never appear there. The browser UI's **Proposals** view
+(`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`) is the operator UI over those same
+`/api/tool-proposals` endpoints: it reads the list and posts grant/reject/revoke, shows facts
+(including active `served`), and offers no ranking, auto-grant, edit form or bulk approval.
+It is separate from the read-only **Tools artifacts** panel (`GET /api/tools`, unchanged).
 
 ### Model-proposed tools (ADR 0033, Phase 1)
 
@@ -625,9 +629,10 @@ makes them catalog servers `limes_tool_<name>` at `<base>/mcp/<name>` (unset = `
 not listed/callable); per-session catalogs are `<home>/mcp/catalogs/<session>.json` and the
 global file stays the default. The operator pre-provisions `limes-toolhost serve --tools-dir
 <active dir>` once; it never reads `console.db`. Reserved names `limes_control`/`limes_tool_*`
-are rejected in the operator registry. There is no UI in Phase 1 and no auto-capture/counter/
-implicit `reusable`, auto-deopt, executor routing, workspace tools, partial narrowing or
-`value_ref` broker; the manual `register`/registry path remains for external/manual artifacts.
+are rejected in the operator registry. The **Proposals** view (v0.19.1) is the operator UI for
+these tools; there is no registry UI and no auto-capture/counter/implicit `reusable`,
+auto-deopt, executor routing, workspace tools, partial narrowing or `value_ref` broker; the
+manual `register`/registry path remains for external/manual artifacts.
 See [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1) and
 [ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md).
 
@@ -828,8 +833,9 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, static link; tradeoffs in
   [docs/limitations.md](../docs/limitations.md)); the console image also carries `git`
   (size grows by that package), so the static console binary and image both grow. Phase 1
-  model-proposed tools have no auto-deopt/executor routing/workspace tools/UI/partial capability
-  narrowing; the optional toolhost image is built locally, not released. See
+  model-proposed tools have no auto-deopt/executor routing/workspace tools/partial capability
+  narrowing (the v0.19.1 **Proposals** view is the operator UI; there is no registry UI); the
+  optional toolhost image is built locally, not released. See
   [docs/limitations.md](../docs/limitations.md).
 - **Real-runtime coverage predates the containerized console.** The recorded real-runtime
   evidence is the earlier host-native AlmaLinux 9.9 / Kiri 0.3.3 control plane (non-root

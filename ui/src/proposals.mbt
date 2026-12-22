@@ -1,0 +1,1137 @@
+///|
+/// ADR 0033 Phase 1: the operator view for **model-proposed tools** (tool sedimentation).
+///
+/// A model in a builder session can explicitly propose a tool artifact it built and tested
+/// (`limes_control` / `tool.propose`); the console validates it. Empty-permission (pure-compute)
+/// tools auto-activate; any capability request (`fs`/`net`/`env`/`process`) waits as `pending`
+/// for the operator's **capability grant**. This view is the operator's side: it shows the facts
+/// (status, scope, requesting session, requested capabilities, validation record, created /
+/// activated / revoked times, and whether an active tool is being served by the operator's
+/// toolhost) and offers exactly three capability actions: **Grant capabilities**, **Reject**,
+/// **Revoke**. It never recommends, ranks, auto-grants or judges whether an abstraction is worth
+/// keeping — that judgment is the model's (Freehand); the operator grants capabilities and
+/// safety. Nothing here injects tools or prompts, and no tool is selected automatically.
+///
+/// The view is separate from the read-only Tool artifacts panel (`GET /api/tools`, the operator
+/// registry): that panel and its ids/tests are unchanged; this one reads `/api/tool-proposals`.
+
+///|
+/// One `tool` row from `GET /api/tool-proposals` (newest first). `permissions` is a display
+/// summary — `"none (pure compute)"` for an effectively empty capability request, otherwise the
+/// compact requested-permissions JSON — never an object coerced to `[object Object]` and never
+/// a secret. `session_id` is `""` when the API sent `null` (no proposing session).
+struct ToolProposal {
+  id : String
+  name : String
+  version : String
+  description : String
+  status : String
+  scope : String
+  session_id : String
+  permissions : String
+  has_validation : Bool
+  created_at : String
+  activated_at : String
+  revoked_at : String
+  served : Bool
+}
+
+// ---------------------------------------------------------------------------------------
+// Static copy (Freehand: facts and the capability question, never a quality verdict)
+// ---------------------------------------------------------------------------------------
+
+///|
+/// The Freehand explanation shown at the top of the view: who proposes, what auto-activates,
+/// what the operator is deciding (capabilities and safety, not whether the abstraction is worth
+/// keeping), and that nothing is selected automatically.
+fn proposals_hint_text() -> String {
+  "Model-proposed tools come from a model in a builder session (limes_control / tool.propose). Pure-compute tools with no capability requests auto-activate; any capability request (files, network, environment, process) waits here for your capability grant. You grant capabilities and safety, not whether the abstraction is worth keeping. No tool is selected or injected automatically."
+}
+
+///|
+/// The empty-list fact: where a proposal comes from.
+fn proposals_empty_text() -> String {
+  "No tool proposals yet. A model in a builder session can propose one with limes_control/tool.propose."
+}
+
+///|
+/// The served fact for an active tool: whether `LIMES_TOOLHOST_URL` makes the operator's
+/// toolhost actually serve it, with the setup hint when it does not.
+fn proposal_served_text(served : Bool) -> String {
+  if served {
+    "Served"
+  } else {
+    "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)"
+  }
+}
+
+///|
+/// The validation fact: the API sends the parsed build validation record or `null`.
+fn proposal_validation_text(has_validation : Bool) -> String {
+  if has_validation {
+    "validation recorded"
+  } else {
+    "no validation record"
+  }
+}
+
+///|
+/// The status word on a card, as the API sent it (`pending`, `active`, `rejected`, `revoked`).
+fn proposal_status_text(status : String) -> String {
+  if status == "" {
+    "unknown"
+  } else {
+    status
+  }
+}
+
+///|
+/// The card's scope fact for non-pending rows. Pending rows show the grant-scope `<select>`
+/// instead; `#proposal-session-<i>` carries the proposing session id in both cases.
+fn proposal_scope_label(scope : String, session_id : String) -> String {
+  if scope == "shared" {
+    "shared"
+  } else if scope == "session" {
+    if session_id != "" {
+      "session " + session_id
+    } else {
+      "session"
+    }
+  } else if scope == "" {
+    "unknown"
+  } else {
+    scope
+  }
+}
+
+///|
+/// The proposing-session fact: the session id when the proposal came from one, or a plain
+/// "no proposing session" (those can only be granted/kept shared).
+fn proposal_session_text(session_id : String) -> String {
+  if session_id != "" {
+    "proposing session: " + session_id
+  } else {
+    "no proposing session"
+  }
+}
+
+///|
+/// `name v<version>` (or just the name when the version is blank), used in notices/labels.
+fn proposal_label(proposal : ToolProposal) -> String {
+  if proposal.version != "" {
+    proposal.name + " v" + proposal.version
+  } else {
+    proposal.name
+  }
+}
+
+///|
+/// `created … · activated … · revoked …` — only the timestamps the API actually sent, so a
+/// rejected card does not invent a rejection time and a pending card has only `created`.
+fn proposal_times_text(proposal : ToolProposal) -> String {
+  let parts : Array[String] = []
+  if proposal.created_at != "" {
+    parts.push("created " + proposal.created_at)
+  }
+  if proposal.activated_at != "" {
+    parts.push("activated " + proposal.activated_at)
+  }
+  if proposal.revoked_at != "" {
+    parts.push("revoked " + proposal.revoked_at)
+  }
+  parts.join(" · ")
+}
+
+///|
+/// The default grant scope: `session` when the proposal names a proposing session, otherwise
+/// `shared` (there is no session to scope it to, and the API refuses a session grant then).
+fn proposal_default_scope(session_id : String) -> String {
+  if session_id != "" {
+    "session"
+  } else {
+    "shared"
+  }
+}
+
+///|
+/// Only `session` and `shared` are valid grant scopes; anything else is treated as `session`
+/// (the API's default). The select only offers valid values; this keeps the body well-formed.
+fn normalize_grant_scope(scope : String) -> String {
+  if scope == "shared" {
+    "shared"
+  } else {
+    "session"
+  }
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/grant` body: the chosen scope, always explicit.
+fn grant_body(scope : String) -> String {
+  let entries : Array[(String, Json)] = [
+    ("scope", Json::string(normalize_grant_scope(scope))),
+  ]
+  Json::object(Map::Map(entries)).stringify()
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/reject` body: `{"reason": "…"}` when a non-blank reason was
+/// typed, otherwise `{}`. The reason is trimmed; the console records it in the control event.
+fn reject_body(reason : String) -> String {
+  let trimmed = reason.trim().to_owned()
+  if trimmed == "" {
+    "{}"
+  } else {
+    let entries : Array[(String, Json)] = [("reason", Json::string(trimmed))]
+    Json::object(Map::Map(entries)).stringify()
+  }
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/revoke` body: `{}` (revoking takes no arguments).
+fn revoke_body() -> String {
+  "{}"
+}
+
+///|
+/// The action's wording in error notices: the operation is named, never a quality verdict.
+fn proposal_action_what(action : String) -> String {
+  match action {
+    "grant" => "grant capabilities"
+    "reject" => "reject the proposal"
+    "revoke" => "revoke the tool"
+    other => other
+  }
+}
+
+///|
+/// A refused action's notice: `could not <what> (HTTP <status>): <console sentence>`. The
+/// console's error JSON `error` string is shown verbatim; a non-JSON body is shown as-is.
+fn proposal_action_error(
+  action : String,
+  status : Int32,
+  body : String,
+) -> String {
+  "could not " +
+  proposal_action_what(action) +
+  " (HTTP " +
+  status.to_string() +
+  "): " +
+  api_error(body)
+}
+
+///|
+/// A transport failure's notice: `could not <what>: <message>` (no HTTP status).
+fn proposal_network_error(action : String, message : String) -> String {
+  "could not " + proposal_action_what(action) + ": " + message
+}
+
+// ---------------------------------------------------------------------------------------
+// Requested-permissions formatting
+// ---------------------------------------------------------------------------------------
+
+///|
+/// Whether a permissions object is empty under the manifest's capability grammar: empty/absent
+/// `fs.read`/`fs.write`, `net.dns`/`net.connect`/`net.bind`,
+/// `env.from_host`/`env.required_from_host` arrays, empty/absent `env.set` object and
+/// `process.spawn` absent or false, with no unknown top-level or nested keys. An unknown key
+/// counts as capability-bearing (matching the console's `permissions_empty`), so the UI never
+/// labels a capability request "pure compute".
+fn permissions_empty(json : Json) -> Bool {
+  match json {
+    Object(fields) => {
+      for key, value in fields {
+        if key == "fs" {
+          match value {
+            Object(sub) =>
+              for sub_key, sub_value in sub {
+                if sub_key != "read" && sub_key != "write" {
+                  return false
+                }
+                match sub_value {
+                  Array(items) => if items.length() > 0 { return false }
+                  _ => return false
+                }
+              }
+            _ => return false
+          }
+        } else if key == "net" {
+          match value {
+            Object(sub) =>
+              for sub_key, sub_value in sub {
+                if sub_key != "dns" && sub_key != "connect" && sub_key != "bind" {
+                  return false
+                }
+                match sub_value {
+                  Array(items) => if items.length() > 0 { return false }
+                  _ => return false
+                }
+              }
+            _ => return false
+          }
+        } else if key == "env" {
+          match value {
+            Object(sub) =>
+              for sub_key, sub_value in sub {
+                if sub_key == "from_host" || sub_key == "required_from_host" {
+                  match sub_value {
+                    Array(items) => if items.length() > 0 { return false }
+                    _ => return false
+                  }
+                } else if sub_key == "set" {
+                  match sub_value {
+                    Object(values) => if values.length() > 0 { return false }
+                    _ => return false
+                  }
+                } else {
+                  return false
+                }
+              }
+            _ => return false
+          }
+        } else if key == "process" {
+          match value {
+            Object(sub) =>
+              for sub_key, sub_value in sub {
+                if sub_key != "spawn" {
+                  return false
+                }
+                match sub_value {
+                  True => return false
+                  False | Null => ()
+                  _ => return false
+                }
+              }
+            _ => return false
+          }
+        } else {
+          // An unknown top-level capability key is capability-bearing even when its value is
+          // empty: the operator should see the request rather than a "pure compute" label.
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+/// The requested-capabilities summary: `"none (pure compute)"` when empty, otherwise the
+/// compact requested-permissions JSON (a string, never `[object Object]`). No paths or secrets
+/// beyond what the API already returned in this field.
+fn permissions_text(json : Json) -> String {
+  if permissions_empty(json) {
+    "none (pure compute)"
+  } else {
+    json.stringify()
+  }
+}
+
+// ---------------------------------------------------------------------------------------
+// Parsing
+// ---------------------------------------------------------------------------------------
+
+///|
+/// One proposal row; missing or mistyped fields default so a partial answer still renders.
+/// `requested_permissions` is formatted at parse time; `validation` counts as recorded when it
+/// is a non-null JSON value (the API sends the parsed build record or `null`).
+fn parse_tool_proposal(row : Json) -> ToolProposal {
+  let permissions = match json_field(row, "requested_permissions") {
+    Null => permissions_text(Json::object(Map::Map([])))
+    value => permissions_text(value)
+  }
+  let validation = json_field(row, "validation")
+  let has_validation = match validation {
+    Null => false
+    _ => true
+  }
+  {
+    id: json_string(row, "id"),
+    name: json_string(row, "name"),
+    version: json_string(row, "version"),
+    description: json_string(row, "description"),
+    status: json_string(row, "status"),
+    scope: json_string(row, "scope"),
+    session_id: json_string(row, "session_id"),
+    permissions,
+    has_validation,
+    created_at: time_field_text(row, "created_at"),
+    activated_at: time_field_text(row, "activated_at"),
+    revoked_at: time_field_text(row, "revoked_at"),
+    served: json_bool(row, "served"),
+  }
+}
+
+///|
+/// `GET /api/tool-proposals`: `{"tools": [...]}` (newest first; a bare array is tolerated).
+fn parse_tool_proposals(body : String) -> Array[ToolProposal] {
+  let out : Array[ToolProposal] = []
+  let data = parse_json(body)
+  let rows : Array[Json] = match data {
+    Array(items) => items
+    Object(_) =>
+      match json_field(data, "tools") {
+        Array(items) => items
+        _ => []
+      }
+    _ => []
+  }
+  for row in rows {
+    out.push(parse_tool_proposal(row))
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------------------
+// Draft helpers: per-card grant scope and reject reason, addressable by card index
+// ---------------------------------------------------------------------------------------
+
+///|
+fn replace_string_at(
+  items : Array[String],
+  index : Int32,
+  value : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  for i, item in items {
+    if i == index {
+      out.push(value)
+    } else {
+      out.push(item)
+    }
+  }
+  out
+}
+
+///|
+fn string_at(items : Array[String], index : Int32, fallback : String) -> String {
+  if index >= 0 && index < items.length() {
+    items[index]
+  } else {
+    fallback
+  }
+}
+
+///|
+/// The old card index of a proposal id, or `-1` when the id was not in the previous list.
+/// Drafts are carried by id, not by position, so a reload that changes statuses (or reorders
+/// rows) never moves one card's chosen scope/reason onto another.
+fn find_proposal_index(list : Array[ToolProposal], id : String) -> Int32 {
+  for i, proposal in list {
+    if proposal.id == id {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// Rebuild the per-card grant-scope drafts for a freshly loaded list, carrying an existing
+/// draft for the same proposal id when it is still a valid scope, and defaulting new or
+/// invalid ones (`session` when the proposal names a session, else `shared`).
+fn proposal_carry_scopes(
+  old_list : Array[ToolProposal],
+  old_scopes : Array[String],
+  new_list : Array[ToolProposal],
+) -> Array[String] {
+  let out : Array[String] = []
+  for proposal in new_list {
+    let old_index = find_proposal_index(old_list, proposal.id)
+    let existing = if old_index >= 0 && old_index < old_scopes.length() {
+      old_scopes[old_index]
+    } else {
+      ""
+    }
+    if existing == "session" || existing == "shared" {
+      out.push(existing)
+    } else {
+      out.push(proposal_default_scope(proposal.session_id))
+    }
+  }
+  out
+}
+
+///|
+/// Rebuild the per-card reject-reason drafts for a freshly loaded list, carrying the typed
+/// reason for the same proposal id and leaving new rows blank.
+fn proposal_carry_reasons(
+  old_list : Array[ToolProposal],
+  old_reasons : Array[String],
+  new_list : Array[ToolProposal],
+) -> Array[String] {
+  let out : Array[String] = []
+  for proposal in new_list {
+    let old_index = find_proposal_index(old_list, proposal.id)
+    if old_index >= 0 && old_index < old_reasons.length() {
+      out.push(old_reasons[old_index])
+    } else {
+      out.push("")
+    }
+  }
+  out
+}
+
+// ---------------------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------------------
+
+///|
+/// Forget the Proposals view, its list and every in-flight/draft state (disconnect / token
+/// rejection). The selection and other views are untouched.
+fn App::reset_proposals_state(self : App) -> Unit {
+  self.show_proposals.set(false)
+  self.proposals.set([])
+  self.proposals_loaded.set(false)
+  self.proposals_loading.set(false)
+  self.proposals_error.set("")
+  self.proposal_acting.set("")
+  self.proposal_scopes.val = []
+  self.proposal_reasons.val = []
+}
+
+///|
+/// Open the Proposals view (closing Files/Tools/Projects, which share the right pane) and load
+/// the proposal list. Opening is lazy: nothing is fetched until the operator asks for the view.
+fn App::open_proposals(self : App) -> Unit {
+  self.close_files()
+  self.show_tools.set(false)
+  self.show_projects.set(false)
+  self.show_proposals.set(true)
+  // Reopening starts from the card defaults; drafts typed during this viewing survive the
+  // reloads that Refresh and a success on another card cause (carried by proposal id).
+  self.proposal_scopes.val = []
+  self.proposal_reasons.val = []
+  self.load_proposals()
+}
+
+///|
+/// The sidebar's Proposals button: open the view, or close it when it is already open.
+fn App::toggle_proposals(self : App) -> Unit {
+  if self.show_proposals.get() {
+    self.show_proposals.set(false)
+    return
+  }
+  self.open_proposals()
+}
+
+///|
+/// `GET /api/tool-proposals` — every proposal (all statuses, newest first). On success the
+/// per-card drafts are reset to their defaults. A 401 goes back to the token form; anything
+/// else is shown in `proposals_error` (the Refresh button retries). A background poll never
+/// calls this, so typed reasons and chosen scopes survive while the view is open.
+fn App::load_proposals(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.proposals_loading.get() {
+    return
+  }
+  self.proposals_loading.set(true)
+  self.proposals_error.set("")
+  request(
+    "GET",
+    "/api/tool-proposals",
+    token,
+    None,
+    fn(status, body) {
+      if self.token.get() != token {
+        return
+      }
+      self.proposals_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let list = parse_tool_proposals(body)
+        // Carry an in-progress draft by proposal id: a successful action on one card (or a
+        // Refresh) reloads the list without wiping another pending card's chosen scope or
+        // typed reason. New rows get their defaults; a card that became non-pending ignores
+        // its old draft.
+        let old_list = self.proposals.get()
+        let new_scopes = proposal_carry_scopes(
+          old_list,
+          self.proposal_scopes.val,
+          list,
+        )
+        let new_reasons = proposal_carry_reasons(
+          old_list,
+          self.proposal_reasons.val,
+          list,
+        )
+        self.proposals.set(list)
+        self.proposals_loaded.set(true)
+        self.proposal_scopes.val = new_scopes
+        self.proposal_reasons.val = new_reasons
+        return
+      }
+      self.proposals_error.set(
+        "could not load tool proposals (HTTP " +
+        status.to_string() +
+        "): " +
+        api_error(body),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.proposals_loading.set(false)
+      self.proposals_error.set("could not load tool proposals: " + message)
+    },
+  )
+}
+
+///|
+fn App::set_proposal_scope(self : App, index : Int32, value : String) -> Unit {
+  if value != "session" && value != "shared" {
+    return
+  }
+  self.proposal_scopes.val = replace_string_at(
+    self.proposal_scopes.val,
+    index,
+    value,
+  )
+}
+
+///|
+fn App::set_proposal_reason(self : App, index : Int32, value : String) -> Unit {
+  self.proposal_reasons.val = replace_string_at(
+    self.proposal_reasons.val,
+    index,
+    value,
+  )
+}
+
+///|
+/// Record an action's success: clear the in-flight marker, announce it, and reload the list so
+/// the card reflects the new status/scope/served facts. The list's own load keeps the notice.
+fn App::proposal_action_ok(
+  self : App,
+  message : String,
+  token : String,
+) -> Unit {
+  self.proposal_acting.set("")
+  if self.token.get() != token {
+    return
+  }
+  self.say(message, ok=true)
+  self.load_proposals()
+}
+
+///|
+/// Record an action's failure: clear the in-flight marker and show the console's sentence in
+/// the notice. The list and the typed scope/reason are not reloaded, so a retry keeps them.
+fn App::proposal_action_failed(
+  self : App,
+  message : String,
+  token : String,
+) -> Unit {
+  self.proposal_acting.set("")
+  if self.token.get() != token {
+    return
+  }
+  self.notice.set(message)
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/grant {scope}` — grant the requested capabilities and
+/// activate the tool. The scope comes from the card's `<select>` (`session` by default, or
+/// `shared`); a proposal without a proposing session is always granted `shared`. Success
+/// reloads the list and announces the grant; a refusal keeps the card, the chosen scope and
+/// the reject reason, and shows the console's sentence.
+fn App::grant_proposal(self : App, index : Int32) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.proposal_acting.get() != "" {
+    return
+  }
+  let list = self.proposals.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let proposal = list[index]
+  if proposal.status != "pending" {
+    return
+  }
+  let chosen = string_at(
+    self.proposal_scopes.val,
+    index,
+    proposal_default_scope(proposal.session_id),
+  )
+  let scope = if proposal.session_id == "" {
+    "shared"
+  } else {
+    normalize_grant_scope(chosen)
+  }
+  let label = proposal_label(proposal)
+  self.proposal_acting.set(proposal_acting_key("grant", proposal.id))
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/tool-proposals/" + encode_component(proposal.id) + "/grant",
+    token,
+    Some(grant_body(scope)),
+    fn(status, body) {
+      if status == 401 {
+        self.proposal_acting.set("")
+        if self.token.get() == token {
+          self.reject_token()
+        }
+        return
+      }
+      if status == 200 {
+        self.proposal_action_ok(
+          "granted capabilities for " + label + " (" + scope + " scope)",
+          token,
+        )
+        return
+      }
+      self.proposal_action_failed(
+        proposal_action_error("grant", status, body),
+        token,
+      )
+    },
+    fn(message) {
+      self.proposal_action_failed(
+        proposal_network_error("grant", message),
+        token,
+      )
+    },
+  )
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/reject` — reject a pending proposal. A non-blank reason is
+/// sent in the body (and recorded by the console); a blank one sends `{}`. Success reloads the
+/// list and announces the rejection; a refusal keeps the typed reason and shows the error.
+fn App::reject_proposal(self : App, index : Int32) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.proposal_acting.get() != "" {
+    return
+  }
+  let list = self.proposals.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let proposal = list[index]
+  if proposal.status != "pending" {
+    return
+  }
+  let reason = string_at(self.proposal_reasons.val, index, "")
+  let label = proposal_label(proposal)
+  self.proposal_acting.set(proposal_acting_key("reject", proposal.id))
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/tool-proposals/" + encode_component(proposal.id) + "/reject",
+    token,
+    Some(reject_body(reason)),
+    fn(status, body) {
+      if status == 401 {
+        self.proposal_acting.set("")
+        if self.token.get() == token {
+          self.reject_token()
+        }
+        return
+      }
+      if status == 200 {
+        self.proposal_action_ok("rejected " + label, token)
+        return
+      }
+      self.proposal_action_failed(
+        proposal_action_error("reject", status, body),
+        token,
+      )
+    },
+    fn(message) {
+      self.proposal_action_failed(
+        proposal_network_error("reject", message),
+        token,
+      )
+    },
+  )
+}
+
+///|
+/// The in-flight key for one action: `<action>:<id>`. It both disables the controls while a
+/// request runs and lets only the clicked button say what it is doing (`Granting…` /
+/// `Rejecting…` / `Revoking…`), not its sibling.
+fn proposal_acting_key(action : String, id : String) -> String {
+  action + ":" + id
+}
+
+///|
+/// `POST /api/tool-proposals/{id}/revoke {}` — revoke an active tool (its active artifacts are
+/// removed by the console). Success reloads the list and announces the revocation; a refusal
+/// keeps the card and shows the error.
+fn App::revoke_proposal(self : App, index : Int32) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.proposal_acting.get() != "" {
+    return
+  }
+  let list = self.proposals.get()
+  if index < 0 || index >= list.length() {
+    return
+  }
+  let proposal = list[index]
+  if proposal.status != "active" {
+    return
+  }
+  let label = proposal_label(proposal)
+  self.proposal_acting.set(proposal_acting_key("revoke", proposal.id))
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/tool-proposals/" + encode_component(proposal.id) + "/revoke",
+    token,
+    Some(revoke_body()),
+    fn(status, body) {
+      if status == 401 {
+        self.proposal_acting.set("")
+        if self.token.get() == token {
+          self.reject_token()
+        }
+        return
+      }
+      if status == 200 {
+        self.proposal_action_ok("revoked " + label, token)
+        return
+      }
+      self.proposal_action_failed(
+        proposal_action_error("revoke", status, body),
+        token,
+      )
+    },
+    fn(message) {
+      self.proposal_action_failed(
+        proposal_network_error("revoke", message),
+        token,
+      )
+    },
+  )
+}
+
+// ---------------------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------------------
+
+///|
+/// The pending card's grant-scope `<select>`: `session` (the default when the proposal names a
+/// proposing session) and `shared`; a proposal with no proposing session only offers `shared`.
+/// Built through `jsx` (luna has no select factory); its `change` handler lives on the wrapping
+/// row, since change events bubble.
+fn proposal_scope_select(
+  app : App,
+  index : Int32,
+  proposal : ToolProposal,
+) -> DomNode {
+  let busy = app.proposal_acting.get() != ""
+  let chosen = string_at(
+    app.proposal_scopes.val,
+    index,
+    proposal_default_scope(proposal.session_id),
+  )
+  let options : Array[DomNode] = []
+  if proposal.session_id != "" {
+    let attrs = [("value", attr_static("session"))]
+    if chosen != "shared" {
+      attrs.push(("selected", attr_static("selected")))
+    }
+    options.push(jsx("option", attrs, [text("session (this session)")]))
+  }
+  let shared_attrs = [("value", attr_static("shared"))]
+  if chosen == "shared" || proposal.session_id == "" {
+    shared_attrs.push(("selected", attr_static("selected")))
+  }
+  options.push(jsx("option", shared_attrs, [text("shared (all sessions)")]))
+  let attrs = [
+    ("id", attr_static("proposal-scope-" + index.to_string())),
+    ("className", attr_static("proposal-scope")),
+    ("aria-label", attr_static("Grant scope")),
+  ]
+  if busy {
+    attrs.push(("disabled", attr_static("true")))
+  }
+  jsx("select", attrs, options)
+}
+
+///|
+/// One proposal card. Pending cards carry the grant-scope select, the optional reject reason
+/// and **Grant capabilities** / **Reject**; active cards carry the served fact and **Revoke**;
+/// rejected and revoked cards are read-only facts. Every field is rendered as text; the
+/// requested-permissions summary is the compact JSON string (or "none (pure compute)").
+fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
+  let acting = app.proposal_acting.get()
+  let acting_grant = acting == proposal_acting_key("grant", proposal.id)
+  let acting_reject = acting == proposal_acting_key("reject", proposal.id)
+  let acting_revoke = acting == proposal_acting_key("revoke", proposal.id)
+  // A refresh (or the post-action reload) disables the card's controls too, so an action
+  // cannot overlap a list fetch.
+  let busy = acting != "" || app.proposals_loading.get()
+  let status = proposal_status_text(proposal.status)
+  let children : Array[DomNode] = []
+  children.push(
+    div(class="proposal-head") <| [
+      span(class="proposal-name") <| [
+        text(proposal.name),
+      ],
+      span(class="proposal-version") <| [
+        text("v" + proposal.version),
+      ],
+      span(
+        id="proposal-status-" + index.to_string(),
+        class="proposal-status proposal-status-" + status,
+      ) <| [
+        text(status),
+      ],
+    ],
+  )
+  if proposal.description != "" {
+    children.push(
+      p(class="proposal-description") <| [
+        text(proposal.description),
+      ],
+    )
+  }
+  let facts : Array[DomNode] = []
+  facts.push(
+    span(id="proposal-session-" + index.to_string(), class="proposal-fact") <| [
+      text(proposal_session_text(proposal.session_id)),
+    ],
+  )
+  if proposal.status == "pending" {
+    facts.push(
+      div(
+        class="proposal-scope-row",
+        on=events().change(fn(ev) {
+          let value = ev.target().as_any()._get("value").to_string()
+          app.set_proposal_scope(index, value)
+        }),
+      ) <| [
+        label(
+          for_="proposal-scope-" + index.to_string(),
+          class="proposal-label",
+        ) <| [
+          text("Grant scope"),
+        ],
+        proposal_scope_select(app, index, proposal),
+      ],
+    )
+  } else {
+    facts.push(
+      span(
+        id="proposal-scope-label-" + index.to_string(),
+        class="proposal-fact",
+      ) <| [
+        text(
+          "scope: " + proposal_scope_label(proposal.scope, proposal.session_id),
+        ),
+      ],
+    )
+  }
+  children.push(div(class="proposal-facts") <| facts)
+  children.push(
+    p(class="proposal-fact proposal-permissions-line") <| [
+      text("requested capabilities: "),
+      span(
+        id="proposal-permissions-" + index.to_string(),
+        class="proposal-permissions",
+      ) <| [
+        text(proposal.permissions),
+      ],
+    ],
+  )
+  let meta : Array[DomNode] = [
+    span(id="proposal-validation-" + index.to_string(), class="proposal-fact") <| [
+      text(proposal_validation_text(proposal.has_validation)),
+    ],
+  ]
+  let times = proposal_times_text(proposal)
+  if times != "" {
+    meta.push(
+      span(id="proposal-times-" + index.to_string(), class="proposal-fact") <| [
+        text(times),
+      ],
+    )
+  }
+  children.push(div(class="proposal-facts") <| meta)
+  if proposal.status == "active" {
+    children.push(
+      p(
+        id="proposal-served-" + index.to_string(),
+        class=if proposal.served {
+          "proposal-served proposal-served-ok"
+        } else {
+          "proposal-served proposal-served-warn"
+        },
+      ) <| [
+        text(proposal_served_text(proposal.served)),
+      ],
+    )
+  }
+  if proposal.status == "pending" {
+    let reason = string_at(app.proposal_reasons.val, index, "")
+    children.push(
+      div(class="proposal-actions") <| [
+        input(
+          id="proposal-reason-" + index.to_string(),
+          class="proposal-reason",
+          type_="text",
+          placeholder="Optional reason for rejecting",
+          value=reason,
+          disabled=busy,
+          dyn_attrs=[
+            (
+              "aria-label",
+              attr_static("Optional reject reason for " + proposal.name),
+            ),
+          ],
+          on=events().input(fn(ev) {
+            app.set_proposal_reason(
+              index,
+              ev.target().as_any()._get("value").to_string(),
+            )
+          }),
+        ),
+        button(
+          id="proposal-grant-" + index.to_string(),
+          class="create proposal-grant",
+          disabled=busy,
+          dyn_attrs=[
+            (
+              "title",
+              attr_static(
+                "Grant the requested capabilities to this tool (no quality judgement)",
+              ),
+            ),
+          ],
+          on=events().click(fn(_) { app.grant_proposal(index) }),
+        ) <| [
+          text(if acting_grant { "Granting…" } else { "Grant capabilities" }),
+        ],
+        button(
+          id="proposal-reject-" + index.to_string(),
+          class="delete proposal-reject",
+          disabled=busy,
+          dyn_attrs=[
+            (
+              "title",
+              attr_static(
+                "Deny the capability request; the proposal is not activated",
+              ),
+            ),
+          ],
+          on=events().click(fn(_) { app.reject_proposal(index) }),
+        ) <| [
+          text(if acting_reject { "Rejecting…" } else { "Reject" }),
+        ],
+      ],
+    )
+  } else if proposal.status == "active" {
+    children.push(
+      div(class="proposal-actions") <| [
+        button(
+          id="proposal-revoke-" + index.to_string(),
+          class="delete proposal-revoke",
+          disabled=busy,
+          dyn_attrs=[
+            (
+              "title",
+              attr_static(
+                "Revoke this active tool: its active artifacts are removed and it is not served",
+              ),
+            ),
+          ],
+          on=events().click(fn(_) { app.revoke_proposal(index) }),
+        ) <| [
+          text(if acting_revoke { "Revoking…" } else { "Revoke" }),
+        ],
+      ],
+    )
+  }
+  li(
+    id="proposal-" + index.to_string(),
+    class="proposal-card proposal-card-" + status,
+    dyn_attrs=[
+      ("data-id", attr_static(proposal.id)),
+      ("data-name", attr_static(proposal.name)),
+      ("data-status", attr_static(proposal.status)),
+    ],
+  ) <| children
+}
+
+///|
+/// The right pane's Tool proposals view: header (count, Refresh, Close), the Freehand hint,
+/// loading/empty/error/list states and the proposal cards. The session list, notice and
+/// connection banner stay around it. No polling happens here; a repaint from the session
+/// polls rebuilds the cards from signals/Refs, so a chosen scope and a typed reason survive.
+fn proposals_view(app : App) -> DomNode {
+  let list = app.proposals.get()
+  let loading = app.proposals_loading.get()
+  let loaded = app.proposals_loaded.get()
+  let error = app.proposals_error.get()
+  let busy = app.proposal_acting.get() != ""
+  let children : Array[DomNode] = []
+  children.push(
+    div(class="files-head") <| [
+      h2() <| [
+        text("Tool proposals"),
+      ],
+      span(id="proposals-count", class="count") <| [
+        text(list.length().to_string()),
+      ],
+      div(class="files-actions") <| [
+        button(
+          id="proposals-refresh",
+          class="cancel",
+          disabled=loading || busy,
+          on=events().click(fn(_) { app.load_proposals() }),
+        ) <| [
+          text("Refresh"),
+        ],
+        button(
+          id="proposals-close",
+          class="cancel",
+          on=events().click(fn(_) { app.show_proposals.set(false) }),
+        ) <| [
+          text("Close"),
+        ],
+      ],
+    ],
+  )
+  children.push(
+    p(id="proposals-hint", class="hint") <| [
+      text(proposals_hint_text()),
+    ],
+  )
+  if error != "" {
+    children.push(
+      p(id="proposals-error", class="notice") <| [
+        text(error),
+      ],
+    )
+  } else if loading && list.length() == 0 {
+    children.push(
+      p(id="proposals-loading", class="hint") <| [
+        text("Loading tool proposals…"),
+      ],
+    )
+  } else if loaded && list.length() == 0 {
+    children.push(
+      p(id="proposals-empty", class="hint") <| [
+        text(proposals_empty_text()),
+      ],
+    )
+  } else if loaded {
+    let rows : Array[DomNode] = []
+    for i, proposal in list {
+      rows.push(proposal_card(app, i, proposal))
+    }
+    children.push(ul(id="proposals", class="proposal-list") <| rows)
+  } else {
+    children.push(
+      p(id="proposals-loading", class="hint") <| [
+        text("Loading tool proposals…"),
+      ],
+    )
+  }
+  section(id="proposals-view", class="files-view proposals-view") <| children
+}

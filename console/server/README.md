@@ -124,7 +124,9 @@ revoke (only the active directory is removed on revoke). A missing `LIMES_TOOLHO
 active tools `served:false`, absent from catalogs, and their lease is 403; a control lease
 with proposals off/self URL unset is 403 with the disabled/not-configured message. Proposal
 names are not reserved-checked; only the operator registry rejects `limes_control`/
-`limes_tool_*`. `/mcp` is the only
+`limes_tool_*`. The console UI's **Proposals** view (`ui/src/proposals.mbt`) calls the same
+list/detail/grant/reject/revoke routes; v0.19.1 adds no server route or response change.
+`/mcp` is the only
 non-`/api` authenticated route besides `/internal/*`: it uses the internal MCP token and
 session header, never the operator bearer token, and is authenticated before method checks.
 
@@ -238,6 +240,7 @@ group.
   live in `console/launcher/git.mbt`; the server never handles the token or runs git.
   `/api/projects` and the tool routes are the server's DB writes; it writes no files (tool
   artifacts are written by `console/launcher/tools.mbt`). The toolhost never reads the DB. No
-  SSH, PR/`gh`, force push, zip bundle or live project checkout in P1b; no tool approval UI,
-  auto-deopt/executor routing/workspace tools or partial capability narrowing in Phase 1
-  tools.
+  SSH, PR/`gh`, force push, zip bundle or live project checkout in P1b; no auto-deopt/executor
+  routing/workspace tools or partial capability narrowing in Phase 1 tools. The operator
+  **Proposals** UI (v0.19.1) is a client of the existing `/api/tool-proposals` routes; the
+  server has no UI-specific endpoint or templating.

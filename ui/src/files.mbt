@@ -1079,6 +1079,7 @@ fn App::toggle_files(self : App) -> Unit {
   self.clear_files_data()
   self.show_tools.set(false)
   self.show_projects.set(false)
+  self.show_proposals.set(false)
   self.files_session.set(id)
   self.files_tab.set("sources")
   self.files_tab_user.val = false
@@ -3597,6 +3598,7 @@ fn App::use_project(self : App, id : String) -> Unit {
 fn App::open_projects(self : App) -> Unit {
   self.close_files()
   self.show_tools.set(false)
+  self.show_proposals.set(false)
   self.show_projects.set(true)
   self.load_projects()
 }

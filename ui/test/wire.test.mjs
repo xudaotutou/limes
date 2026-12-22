@@ -255,6 +255,22 @@ const patchBySession = {};
 let pushStatus = 200;
 let pushError = { error: "push failed for branch" };
 let pushCommit = "a".repeat(40);
+// ADR 0033 Phase 1: tool proposals fake. `proposalsList` is what GET returns; the status
+// switches simulate refusals; `proposalServedOnGrant` is an active row's `served` after a grant;
+// `deferNextProposalsGet` holds the next list GET open so the loading state can be observed.
+let proposalsList = [];
+let proposalsStatus = 200;
+let proposalGrantStatus = 200;
+let proposalGrantError = { error: "could not grant the tool: store busy" };
+let proposalRejectStatus = 200;
+let proposalRejectError = { error: "could not reject the tool: store busy" };
+let proposalRevokeStatus = 200;
+let proposalRevokeError = { error: "could not remove the active tool: disk full" };
+let proposalServedOnGrant = true;
+let deferNextProposalsGet = false;
+let releaseProposalsGet = null;
+let deferNextProposalAction = false;
+let releaseProposalAction = null;
 let pinSeq = 0;
 const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const fileTexts = {
@@ -631,6 +647,102 @@ globalThis.fetch = async (url, init = {}) => {
   if (uploadDelete && method === "DELETE") {
     uploads.delete(decodeURIComponent(uploadDelete[1]));
     return respond(200, { ok: true });
+  }
+  // --- ADR 0033 Phase 1: model-proposed tools (operator API) ---
+  if (pathOnly === "/api/tool-proposals" && method === "GET") {
+    const reply = () => {
+      if (proposalsStatus !== 200) {
+        return respond(proposalsStatus, { error: "tool proposals unavailable" });
+      }
+      return respond(200, { tools: proposalsList });
+    };
+    if (deferNextProposalsGet) {
+      deferNextProposalsGet = false;
+      return await new Promise((resolve) => {
+        releaseProposalsGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const proposalAction = pathOnly.match(
+    /^\/api\/tool-proposals\/([^/]+)\/(grant|reject|revoke)$/,
+  );
+  if (proposalAction && method === "POST") {
+    const id = decodeURIComponent(proposalAction[1]);
+    const action = proposalAction[2];
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const row = proposalsList.find((proposal) => proposal.id === id);
+    if (!row) {
+      return respond(404, { error: 'no tool with id "' + id + '"' });
+    }
+    const reply = () => {
+      if (action === "grant") {
+      if (proposalGrantStatus !== 200) {
+        return respond(proposalGrantStatus, proposalGrantError);
+      }
+      if (row.status !== "pending") {
+        return respond(409, {
+          error:
+            'tool "' +
+            id +
+            '" is not pending (status "' +
+            row.status +
+            '"); only a pending tool can be granted',
+        });
+      }
+      row.status = "active";
+      row.scope = body.scope || "session";
+      row.activated_at = 1797812500;
+      row.served = proposalServedOnGrant;
+      return respond(200, { tool: row });
+    }
+    if (action === "reject") {
+      if (proposalRejectStatus !== 200) {
+        return respond(proposalRejectStatus, proposalRejectError);
+      }
+      if (row.status !== "pending") {
+        return respond(409, {
+          error:
+            'tool "' +
+            id +
+            '" is not pending (status "' +
+            row.status +
+            '"); only a pending tool can be rejected',
+        });
+      }
+      row.status = "rejected";
+      return respond(200, { tool: row });
+    }
+    if (action === "revoke") {
+      if (proposalRevokeStatus !== 200) {
+        return respond(proposalRevokeStatus, proposalRevokeError);
+      }
+      if (row.status !== "active") {
+        return respond(409, {
+          error:
+            'tool "' +
+            id +
+            '" is not active (status "' +
+            row.status +
+            '"); only an active tool can be revoked',
+        });
+      }
+      row.status = "revoked";
+      row.revoked_at = 1797812600;
+      row.served = false;
+      return respond(200, { tool: row });
+    }
+    };
+    if (deferNextProposalAction) {
+      deferNextProposalAction = false;
+      return await new Promise((resolve) => {
+        releaseProposalAction = () => resolve(reply());
+      });
+    }
+    return reply();
   }
   // --- P1b: projects, patch export and push ---
   if (pathOnly === "/api/projects" && (method === "GET" || method === "POST")) {
@@ -2010,6 +2122,19 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   pushStatus = 200;
   pushError = { error: "push failed for branch" };
   pushCommit = "a".repeat(40);
+  proposalsList = [];
+  proposalsStatus = 200;
+  proposalGrantStatus = 200;
+  proposalGrantError = { error: "could not grant the tool: store busy" };
+  proposalRejectStatus = 200;
+  proposalRejectError = { error: "could not reject the tool: store busy" };
+  proposalRevokeStatus = 200;
+  proposalRevokeError = { error: "could not remove the active tool: disk full" };
+  proposalServedOnGrant = true;
+  deferNextProposalsGet = false;
+  releaseProposalsGet = null;
+  deferNextProposalAction = false;
+  releaseProposalAction = null;
   pinSeq = 0;
   sourcesBySession = defaultSources();
   workspaceBySession = defaultWorkspace();
@@ -4621,6 +4746,554 @@ assert(q2("#projects-view") !== null && qa2("#projects .project-card").length ==
 assert(q2("#project-use-0")?.disabled === true, "files off: Use for new session is disabled");
 assert(q2("#project-use-0")?.getAttribute("title") === UNAVAILABLE_FILES, "files off: the Use button's title explains the missing file capability", q2("#project-use-0")?.getAttribute("title"));
 assert(q2("#project-delete-0")?.disabled === false, "files off: project records can still be deleted");
+
+
+// ---------------------------------------------------------------------------------------
+// ADR 0033 Phase 1: the operator Tool proposals view. The fake now serves
+// `GET /api/tool-proposals` and `POST /api/tool-proposals/{id}/{grant,reject,revoke}`; actions
+// mutate `proposalsList` so the reload reflects the new status/scope/served facts, and the
+// status switches simulate refusals. `reset2` clears the list, the switches and the deferral.
+// ---------------------------------------------------------------------------------------
+const tlId = (hex) => "tl_" + hex.repeat(24);
+const proposalFixture = (overrides = {}) => ({
+  id: tlId("a"),
+  name: "word_count",
+  version: "0.1.0",
+  description: "Counts words in a text.",
+  status: "pending",
+  scope: "session",
+  session_id: "probe",
+  requested_permissions: { fs: { read: ["/data/input.txt"], write: [] } },
+  validation: { ok: true },
+  created_at: 1797812000,
+  activated_at: null,
+  revoked_at: null,
+  served: false,
+  ...overrides,
+});
+const proposalGets = (mark = 0) =>
+  calls.slice(mark).filter((call) => call.method === "GET" && String(call.url) === "/api/tool-proposals");
+const proposalActionCalls = (mark = 0) =>
+  calls
+    .slice(mark)
+    .filter(
+      (call) =>
+        call.method === "POST" &&
+        /^\/api\/tool-proposals\/[^/]+\/(grant|reject|revoke)$/.test(String(call.url)),
+    );
+const proposalIds = () =>
+  qa2("#proposals .proposal-card").map((card) => card.getAttribute("data-id"));
+const setProposalScope = (index, value) => {
+  const select = q2("#proposal-scope-" + index);
+  select.value = value;
+  select.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+
+// 1. Opening, empty state, Freehand hint, counts, Refresh, Close. The view is separate from
+//    the read-only Tools artifacts panel (and opening it sends no /api/tools request).
+await reset2([probeBase(), benchBase()]);
+assert(q2("#proposals-toggle") !== null && q2("#proposals-toggle")?.textContent === "Proposals", "proposals: the sidebar has a Proposals toggle", q2("#proposals-toggle")?.textContent);
+assert(q2("#proposals-view") === null, "proposals: the view is closed before the toggle is clicked");
+assert(q2("#tools-toggle") !== null && q2("#projects-toggle") !== null, "proposals: Tools and Projects toggles stay present");
+const openPropMark = calls.length;
+click2(q2("#proposals-toggle"));
+await wait(240);
+assert(q2("#proposals-view") !== null, "proposals: the toggle opens #proposals-view");
+assert(q2("#proposals-toggle")?.getAttribute("aria-pressed") === "true", "proposals: the toggle is pressed while open");
+assert(q2("#proposals-count")?.textContent === "0", "proposals: the count shows zero on an empty list", q2("#proposals-count")?.textContent);
+assert(q2("#proposals-refresh") !== null && q2("#proposals-close") !== null, "proposals: the header has Refresh and Close");
+assert(
+  proposalGets(openPropMark).length === 1 &&
+    proposalGets(openPropMark)[0]?.init?.headers?.Authorization === "Bearer devtoken",
+  "proposals: opening sends one authenticated GET /api/tool-proposals",
+  "gets=" + proposalGets(openPropMark).length,
+);
+const hintText = q2("#proposals-hint")?.textContent ?? "";
+assert(
+  hintText.includes("Model-proposed tools") &&
+    hintText.includes("Pure-compute tools with no capability requests auto-activate") &&
+    hintText.includes("capability grant") &&
+    hintText.includes("not whether the abstraction is worth keeping") &&
+    hintText.includes("No tool is selected or injected automatically"),
+  "proposals hint: explains Freehand in UX terms (facts + capability grant, no quality verdict)",
+  hintText,
+);
+const hintLower = hintText.toLowerCase();
+assert(
+  !hintLower.includes("recommend") && !hintLower.includes("approve this tool") && !hintLower.includes("best tool"),
+  "proposals hint: no recommendation or quality-approval language",
+  hintText,
+);
+assert(
+  q2("#proposals-empty")?.textContent === "No tool proposals yet. A model in a builder session can propose one with limes_control/tool.propose.",
+  "proposals empty: the empty state names where proposals come from",
+  q2("#proposals-empty")?.textContent,
+);
+assert(q2("#proposals-loading") === null && q2("#proposals-error") === null && q2("#proposals") === null, "proposals empty: no loading line, error or list is shown");
+const refreshPropMark = calls.length;
+click2(q2("#proposals-refresh"));
+await wait(220);
+assert(proposalGets(refreshPropMark).length === 1, "proposals: Refresh sends GET /api/tool-proposals again");
+assert(q2("#proposals-empty") !== null, "proposals: Refresh keeps the empty state");
+
+// 2. Loading state: a pending GET shows the loading line while the header/hint/Close stay
+//    usable; the answer replaces it.
+await reset2([probeBase(), benchBase()]);
+deferNextProposalsGet = true;
+click2(q2("#proposals-toggle"));
+await wait(150);
+assert(typeof releaseProposalsGet === "function", "proposals loading: the list GET is pending for the test");
+assert(q2("#proposals-loading") !== null && q2("#proposals") === null && q2("#proposals-empty") === null, "proposals loading: a pending GET shows the loading line");
+assert(q2("#proposals-hint") !== null && q2("#proposals-close") !== null && q2("#proposals-count")?.textContent === "0", "proposals loading: the hint, Close and count stay visible");
+releaseProposalsGet();
+await wait(240);
+assert(q2("#proposals-loading") === null && q2("#proposals-empty") !== null, "proposals loading: the empty state replaces the loading line");
+
+// 3. Error state, Refresh recovery, and 401 on the list.
+await reset2([probeBase(), benchBase()]);
+proposalsStatus = 500;
+click2(q2("#proposals-toggle"));
+await wait(240);
+assert(
+  (q2("#proposals-error")?.textContent ?? "").includes("HTTP 500") &&
+    (q2("#proposals-error")?.textContent ?? "").includes("tool proposals unavailable"),
+  "proposals error: the error line names the status and the console's sentence",
+  q2("#proposals-error")?.textContent,
+);
+assert(q2("#proposals-loading") === null && q2("#proposals") === null && q2("#proposals-empty") === null, "proposals error: no loading line, list or empty state is shown");
+assert(q2("#proposals-hint") !== null, "proposals error: the Freehand hint stays visible");
+proposalsStatus = 200;
+proposalsList = [proposalFixture()];
+click2(q2("#proposals-refresh"));
+await wait(260);
+assert(q2("#proposals-error") === null && proposalIds().join(",") === tlId("a"), "proposals refresh: Refresh clears the error and loads the list", proposalIds().join(","));
+unauthorized = true;
+click2(q2("#proposals-refresh"));
+await wait(220);
+assert(q2("#token-input") !== null, "proposals 401: a 401 on the list returns to the token form");
+assert(dom2.window.sessionStorage.getItem("limesToken") === null, "proposals 401: the stale token was removed");
+unauthorized = false;
+await connect2();
+await wait(220);
+assert(q2("#proposals-view") === null && q2("#token-input") === null, "proposals 401: reconnecting starts clean with the view closed");
+
+// 4. Pending card: all facts (name/version/description, status, session, compact requested
+//    capabilities, validation, created time), a session-default scope select, optional reject
+//    reason, Grant capabilities/Reject (no Revoke/served). Granting with the default sends
+//    `{scope:"session"}`, reloads, and the active card shows Revoke + Served + activated time.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(proposalIds().join(",") === tlId("a") && q2("#proposals-count")?.textContent === "1", "proposals: the pending proposal is listed", proposalIds().join(","));
+const pendingCard = q2("#proposal-0");
+assert(
+  pendingCard?.getAttribute("data-status") === "pending" &&
+    pendingCard?.getAttribute("data-name") === "word_count",
+  "proposals: a card carries data-status and data-name",
+);
+assert(q2("#proposal-status-0")?.textContent === "pending", "pending card: status is pending", q2("#proposal-status-0")?.textContent);
+const pendingText = pendingCard?.textContent ?? "";
+assert(
+  pendingText.includes("word_count") &&
+    pendingText.includes("v0.1.0") &&
+    pendingText.includes("Counts words in a text."),
+  "pending card: shows name, version and description",
+  pendingText,
+);
+assert((q2("#proposal-session-0")?.textContent ?? "").includes("probe"), "pending card: shows the proposing session", q2("#proposal-session-0")?.textContent);
+const pendingPerms = q2("#proposal-permissions-0")?.textContent ?? "";
+assert(
+  pendingPerms.includes("fs") && pendingPerms.includes("read") && pendingPerms.includes("/data/input.txt") && !pendingPerms.includes("[object Object]"),
+  "pending card: requested capabilities are compact JSON, never [object Object]",
+  pendingPerms,
+);
+assert(q2("#proposal-validation-0")?.textContent === "validation recorded", "pending card: validation presence is a fact", q2("#proposal-validation-0")?.textContent);
+assert((pendingCard?.textContent ?? "").includes("created 2026-12-21 00:13 UTC"), "pending card: the created time is formatted", pendingCard?.textContent);
+assert(q2("#proposal-scope-0")?.tagName === "SELECT", "pending card: #proposal-scope is a select");
+assert([...(q2("#proposal-scope-0")?.options ?? [])].map((option) => option.value).join(",") === "session,shared", "pending card: session and shared grant scopes are offered when a session exists");
+assert(q2("#proposal-scope-0")?.value === "session", "pending card: the grant scope defaults to session when the proposal names a session");
+assert(q2("#proposal-reason-0") !== null && (q2("#proposal-reason-0")?.getAttribute("placeholder") ?? "").includes("reason"), "pending card: an optional reject reason input is shown");
+assert(q2("#proposal-grant-0")?.textContent === "Grant capabilities", "pending card: the grant action is labelled Grant capabilities", q2("#proposal-grant-0")?.textContent);
+assert(q2("#proposal-reject-0")?.textContent === "Reject", "pending card: the reject action is labelled Reject");
+assert(q2("#proposal-revoke-0") === null && q2("#proposal-served-0") === null && q2("#proposal-scope-label-0") === null, "pending card: no Revoke, served fact or read-only scope label");
+assert(q2("#proposal-grant-0")?.disabled === false && q2("#proposal-reject-0")?.disabled === false, "pending card: the actions are enabled");
+const grantSessionMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(380);
+const grantSessionCall = proposalActionCalls(grantSessionMark)[0];
+assert(grantSessionCall !== undefined && grantSessionCall?.url === "/api/tool-proposals/" + tlId("a") + "/grant", "grant: clicking Grant capabilities POSTs to /grant");
+assert(grantSessionCall?.init?.headers?.Authorization === "Bearer devtoken" && grantSessionCall?.init?.headers?.["Content-Type"] === "application/json", "grant: the request carries the bearer token and JSON content type");
+assert(JSON.parse(grantSessionCall?.init?.body ?? "{}").scope === "session", "grant default: the body sends the default session scope", grantSessionCall?.init?.body);
+assert(proposalGets(grantSessionMark).length >= 1, "grant: the list is reloaded after success");
+assert(
+  q2("#notice")?.textContent === "granted capabilities for word_count v0.1.0 (session scope)" &&
+    q2("#notice")?.classList.contains("ok") === true,
+  "grant: an ok notice names the tool and the granted scope",
+  q2("#notice")?.textContent,
+);
+assert(q2("#proposal-status-0")?.textContent === "active", "grant: the reloaded card is active", q2("#proposal-status-0")?.textContent);
+assert(
+  q2("#proposal-revoke-0") !== null &&
+    q2("#proposal-grant-0") === null &&
+    q2("#proposal-reject-0") === null &&
+    q2("#proposal-scope-0") === null &&
+    q2("#proposal-reason-0") === null,
+  "active card: only Revoke; the pending controls are gone",
+);
+assert(q2("#proposal-served-0")?.textContent === "Served", "active served: shows Served", q2("#proposal-served-0")?.textContent);
+assert(q2("#proposal-scope-label-0")?.textContent === "scope: session probe", "active card: shows the granted scope and session", q2("#proposal-scope-label-0")?.textContent);
+assert((q2("#proposal-times-0")?.textContent ?? "").includes("activated 2026-12-21 00:21 UTC"), "active card: shows the activated time", q2("#proposal-times-0")?.textContent);
+
+// 5. Shared scope: a no-session proposal only offers shared and defaults to it; a session
+//    proposal can be explicitly granted shared. Both send the chosen scope and reload.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [
+  proposalFixture({
+    id: tlId("b"),
+    name: "shared_tool",
+    session_id: "probe",
+    scope: "session",
+    requested_permissions: { net: { connect: ["api.example.com:443"] } },
+  }),
+  proposalFixture({
+    id: tlId("c"),
+    name: "no_session",
+    session_id: null,
+    scope: "shared",
+    requested_permissions: {},
+  }),
+];
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(proposalIds().join(",") === tlId("b") + "," + tlId("c") && q2("#proposals-count")?.textContent === "2", "proposals: both proposals are listed, in API order", proposalIds().join(","));
+assert([...(q2("#proposal-scope-0")?.options ?? [])].map((option) => option.value).join(",") === "session,shared", "shared scope: a session proposal offers session and shared");
+assert(q2("#proposal-scope-0")?.value === "session", "shared scope: a session proposal defaults to session");
+assert([...(q2("#proposal-scope-1")?.options ?? [])].map((option) => option.value).join(",") === "shared", "shared scope: a proposal without a session offers only shared");
+assert(q2("#proposal-scope-1")?.value === "shared", "shared scope: a proposal without a session defaults to shared");
+assert(q2("#proposal-session-1")?.textContent === "no proposing session", "shared scope: shows that there is no proposing session", q2("#proposal-session-1")?.textContent);
+assert(q2("#proposal-permissions-1")?.textContent === "none (pure compute)", "pure compute: empty permissions read none (pure compute)", q2("#proposal-permissions-1")?.textContent);
+const netPerms = q2("#proposal-permissions-0")?.textContent ?? "";
+assert(netPerms.includes("api.example.com:443") && netPerms.includes("net") && !netPerms.includes("[object Object]"), "permissions: a network request is shown as compact JSON", netPerms);
+setProposalScope(0, "shared");
+type2(q2("#proposal-reason-1"), "keep across reloads");
+await wait(80);
+assert(q2("#proposal-scope-0")?.value === "shared", "shared scope: choosing shared updates the select");
+// Refresh carries drafts by proposal id: card 0's chosen scope and card 1's typed reason stay
+// with their cards, and new rows would start from defaults.
+click2(q2("#proposals-refresh"));
+await wait(280);
+assert(q2("#proposal-scope-0")?.value === "shared", "proposals refresh: a chosen grant scope survives Refresh by proposal id", q2("#proposal-scope-0")?.value);
+assert(q2("#proposal-reason-1")?.value === "keep across reloads", "proposals refresh: a typed reject reason survives Refresh by proposal id", q2("#proposal-reason-1")?.value);
+const grantSharedMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(380);
+const grantSharedCall = proposalActionCalls(grantSharedMark).find((call) => call.url === "/api/tool-proposals/" + tlId("b") + "/grant");
+assert(JSON.parse(grantSharedCall?.init?.body ?? "{}").scope === "shared", "grant shared: the chosen shared scope is sent", grantSharedCall?.init?.body);
+assert(q2("#proposal-reason-1")?.value === "keep across reloads", "grant reload: another pending card's typed reason is carried by proposal id", q2("#proposal-reason-1")?.value);
+assert(q2("#proposal-status-1")?.textContent === "pending", "grant reload: the other card stays pending");
+assert(q2("#notice")?.textContent === "granted capabilities for shared_tool v0.1.0 (shared scope)", "grant shared: the notice says shared scope", q2("#notice")?.textContent);
+assert(q2("#proposal-status-0")?.textContent === "active" && q2("#proposal-scope-label-0")?.textContent === "scope: shared", "grant shared: the reloaded card is active and shared");
+const grantNoSessionMark = calls.length;
+click2(q2("#proposal-grant-1"));
+await wait(380);
+const grantNoSessionCall = proposalActionCalls(grantNoSessionMark).find((call) => call.url === "/api/tool-proposals/" + tlId("c") + "/grant");
+assert(JSON.parse(grantNoSessionCall?.init?.body ?? "{}").scope === "shared", "grant no-session: a proposal without a session is granted shared", grantNoSessionCall?.init?.body);
+assert(q2("#notice")?.textContent === "granted capabilities for no_session v0.1.0 (shared scope)", "grant no-session: the notice says shared scope", q2("#notice")?.textContent);
+assert(q2("#proposal-status-1")?.textContent === "active", "grant no-session: the reloaded card is active");
+
+// 6. Reject: a typed reason is sent; a blank reason sends {}; rejected cards are read-only
+//    (status, facts, no actions); an error keeps the typed reason and does not reload.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [
+  proposalFixture({ id: tlId("d"), name: "reject_reason" }),
+  proposalFixture({ id: tlId("e"), name: "reject_empty" }),
+];
+click2(q2("#proposals-toggle"));
+await wait(260);
+type2(q2("#proposal-reason-0"), "duplicate of an existing tool");
+await wait(80);
+const rejectReasonMark = calls.length;
+click2(q2("#proposal-reject-0"));
+await wait(380);
+const rejectReasonCall = proposalActionCalls(rejectReasonMark)[0];
+assert(rejectReasonCall !== undefined && rejectReasonCall?.url === "/api/tool-proposals/" + tlId("d") + "/reject", "reject: clicking Reject POSTs to /reject");
+assert(rejectReasonCall?.init?.headers?.Authorization === "Bearer devtoken", "reject: the request carries the bearer token");
+assert(JSON.parse(rejectReasonCall?.init?.body ?? "{}").reason === "duplicate of an existing tool", "reject: the typed reason is sent", rejectReasonCall?.init?.body);
+assert(proposalGets(rejectReasonMark).length >= 1, "reject: the list is reloaded after success");
+assert(q2("#notice")?.textContent === "rejected reject_reason v0.1.0" && q2("#notice")?.classList.contains("ok") === true, "reject: an ok notice names the rejected tool", q2("#notice")?.textContent);
+assert(q2("#proposal-status-0")?.textContent === "rejected", "reject: the reloaded card is rejected");
+assert(
+  q2("#proposal-grant-0") === null &&
+    q2("#proposal-reject-0") === null &&
+    q2("#proposal-scope-0") === null &&
+    q2("#proposal-reason-0") === null &&
+    q2("#proposal-revoke-0") === null &&
+    q2("#proposal-served-0") === null,
+  "rejected card: read-only, no actions or pending controls",
+);
+assert(q2("#proposal-scope-label-0")?.textContent === "scope: session probe", "rejected card: shows the recorded scope and session", q2("#proposal-scope-label-0")?.textContent);
+const rejectEmptyMark = calls.length;
+click2(q2("#proposal-reject-1"));
+await wait(380);
+const rejectEmptyCall = proposalActionCalls(rejectEmptyMark).find((call) => call.url === "/api/tool-proposals/" + tlId("e") + "/reject");
+assert(rejectEmptyCall?.init?.body === "{}", "reject: a blank reason sends an empty object", rejectEmptyCall?.init?.body);
+assert(q2("#notice")?.textContent === "rejected reject_empty v0.1.0", "reject blank: the notice names the rejected tool", q2("#notice")?.textContent);
+assert(q2("#proposal-status-1")?.textContent === "rejected", "reject blank: the reloaded card is rejected");
+// Reject failure: the reason and the card stay; no reload happens on error.
+proposalsList = [proposalFixture({ id: tlId("f"), name: "reject_fail" })];
+click2(q2("#proposals-refresh"));
+await wait(260);
+type2(q2("#proposal-reason-0"), "keep this reason");
+await wait(80);
+proposalRejectStatus = 409;
+proposalRejectError = {
+  error:
+    'tool "' +
+    tlId("f") +
+    '" is not pending (status "active"); only a pending tool can be rejected',
+};
+const rejectFailMark = calls.length;
+click2(q2("#proposal-reject-0"));
+await wait(340);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not reject the proposal (HTTP 409)") &&
+    (q2("#notice")?.textContent ?? "").includes("only a pending tool can be rejected"),
+  "reject error: the notice shows the status and the API error",
+  q2("#notice")?.textContent,
+);
+assert(proposalGets(rejectFailMark).length === 0, "reject error: the list is not reloaded, so the typed reason stays");
+assert(q2("#proposal-status-0")?.textContent === "pending", "reject error: the card stays pending");
+assert(q2("#proposal-reason-0")?.value === "keep this reason", "reject error: the typed reason is kept", q2("#proposal-reason-0")?.value);
+assert(q2("#proposal-reject-0")?.disabled === false && q2("#proposal-grant-0")?.disabled === false, "reject error: the actions are usable again");
+proposalRejectStatus = 200;
+
+// 7. Active cards: Served vs Not served + setup hint; Revoke sends {} and reloads; a grant
+//    error keeps the chosen scope and typed reason and does not reload; a revoke error keeps
+//    the active card usable; a successful retry works.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [
+  proposalFixture({
+    id: tlId("a"),
+    name: "grant_fail",
+    requested_permissions: { fs: { read: ["/data/a"] } },
+  }),
+  proposalFixture({
+    id: tlId("b"),
+    name: "active_served",
+    status: "active",
+    scope: "session",
+    session_id: "probe",
+    requested_permissions: {},
+    activated_at: 1797812500,
+    served: true,
+  }),
+  proposalFixture({
+    id: tlId("c"),
+    name: "active_unserved",
+    status: "active",
+    scope: "shared",
+    session_id: "probe",
+    requested_permissions: { net: { connect: ["h:1"] } },
+    activated_at: 1797812500,
+    served: false,
+  }),
+];
+click2(q2("#proposals-toggle"));
+await wait(280);
+assert(qa2("#proposals .proposal-card").length === 3 && q2("#proposals-count")?.textContent === "3", "active cards: all three rows are listed", q2("#proposals-count")?.textContent);
+assert(q2("#proposal-status-1")?.textContent === "active", "active card: status is active");
+assert(q2("#proposal-served-1")?.textContent === "Served", "active served: shows Served", q2("#proposal-served-1")?.textContent);
+assert(
+  q2("#proposal-revoke-1") !== null &&
+    q2("#proposal-grant-1") === null &&
+    q2("#proposal-reject-1") === null &&
+    q2("#proposal-scope-1") === null &&
+    q2("#proposal-reason-1") === null,
+  "active served: Revoke only, no pending controls",
+);
+assert(q2("#proposal-scope-label-1")?.textContent === "scope: session probe", "active served: shows the granted scope and session", q2("#proposal-scope-label-1")?.textContent);
+assert(q2("#proposal-status-2")?.textContent === "active", "active unserved: status is active");
+assert(
+  q2("#proposal-served-2")?.textContent === "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)",
+  "active not served: shows the not-served fact and the setup hint",
+  q2("#proposal-served-2")?.textContent,
+);
+assert(q2("#proposal-revoke-2") !== null, "active not served: Revoke is still offered");
+assert(q2("#proposal-permissions-2")?.textContent.includes("h:1"), "active unserved: requested capabilities stay visible", q2("#proposal-permissions-2")?.textContent);
+// Grant error: chosen scope + typed reason stay; no reload; retry reuses them.
+setProposalScope(0, "shared");
+type2(q2("#proposal-reason-0"), "hold on");
+await wait(80);
+proposalGrantStatus = 500;
+proposalGrantError = { error: "could not grant the tool: SQLite is busy" };
+const grantErrMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(340);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not grant capabilities (HTTP 500)") &&
+    (q2("#notice")?.textContent ?? "").includes("SQLite is busy"),
+  "grant error: the notice shows the status and the API error",
+  q2("#notice")?.textContent,
+);
+assert(proposalGets(grantErrMark).length === 0, "grant error: the list is not reloaded, so the drafts stay");
+assert(q2("#proposal-status-0")?.textContent === "pending", "grant error: the card stays pending");
+assert(q2("#proposal-scope-0")?.value === "shared", "grant error: the chosen scope is kept", q2("#proposal-scope-0")?.value);
+assert(q2("#proposal-reason-0")?.value === "hold on", "grant error: the typed reason is kept", q2("#proposal-reason-0")?.value);
+assert(q2("#proposal-grant-0")?.disabled === false && q2("#proposal-reject-0")?.disabled === false, "grant error: the actions are usable again");
+proposalGrantStatus = 200;
+const grantRetryMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(380);
+const grantRetryCall = proposalActionCalls(grantRetryMark).find((call) => call.url === "/api/tool-proposals/" + tlId("a") + "/grant");
+assert(JSON.parse(grantRetryCall?.init?.body ?? "{}").scope === "shared", "grant retry: reuses the kept shared scope", grantRetryCall?.init?.body);
+assert(q2("#proposal-status-0")?.textContent === "active" && q2("#proposal-scope-label-0")?.textContent === "scope: shared", "grant retry: the card activates with the shared scope");
+// Revoke error keeps the active card; retry sends {} and reloads to revoked.
+proposalRevokeStatus = 500;
+proposalRevokeError = { error: "could not remove the active tool: disk full" };
+const revokeErrMark = calls.length;
+click2(q2("#proposal-revoke-1"));
+await wait(340);
+assert(
+  (q2("#notice")?.textContent ?? "").includes("could not revoke the tool (HTTP 500)") &&
+    (q2("#notice")?.textContent ?? "").includes("disk full"),
+  "revoke error: the notice shows the status and the API error",
+  q2("#notice")?.textContent,
+);
+assert(proposalGets(revokeErrMark).length === 0, "revoke error: the list is not reloaded");
+assert(q2("#proposal-status-1")?.textContent === "active", "revoke error: the card stays active");
+assert(q2("#proposal-revoke-1")?.disabled === false, "revoke error: the button is usable again");
+assert(q2("#proposal-served-1")?.textContent === "Served", "revoke error: the served fact stays");
+proposalRevokeStatus = 200;
+const revokeMark = calls.length;
+click2(q2("#proposal-revoke-1"));
+await wait(380);
+const revokeCall = proposalActionCalls(revokeMark).find((call) => call.url === "/api/tool-proposals/" + tlId("b") + "/revoke");
+assert(revokeCall !== undefined && revokeCall?.init?.body === "{}", "revoke: sends an empty object body", revokeCall?.init?.body);
+assert(revokeCall?.init?.headers?.Authorization === "Bearer devtoken", "revoke: the request carries the bearer token");
+assert(proposalGets(revokeMark).length >= 1, "revoke: the list is reloaded after success");
+assert(q2("#notice")?.textContent === "revoked active_served v0.1.0" && q2("#notice")?.classList.contains("ok") === true, "revoke: an ok notice names the revoked tool", q2("#notice")?.textContent);
+assert(q2("#proposal-status-1")?.textContent === "revoked", "revoke: the reloaded card is revoked");
+assert(
+  q2("#proposal-revoke-1") === null &&
+    q2("#proposal-grant-1") === null &&
+    q2("#proposal-reject-1") === null &&
+    q2("#proposal-served-1") === null &&
+    q2("#proposal-scope-1") === null,
+  "revoked card: read-only, no actions or served fact",
+);
+assert(q2("#proposal-scope-label-1")?.textContent === "scope: session probe", "revoked card: shows the recorded scope and session", q2("#proposal-scope-label-1")?.textContent);
+const revokedTimes = q2("#proposal-times-1")?.textContent ?? "";
+assert(
+  revokedTimes.includes("activated 2026-12-21 00:21 UTC") && revokedTimes.includes("revoked 2026-12-21 00:23 UTC"),
+  "revoked card: shows the activated and revoked times",
+  revokedTimes,
+);
+
+// 7b. While an action is in flight the acting card's controls (and Refresh) are disabled and
+//     the button says what it is doing; the result applies when the request completes.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+deferNextProposalAction = true;
+click2(q2("#proposals-toggle"));
+await wait(260);
+const inflightMark = calls.length;
+click2(q2("#proposal-grant-0"));
+await wait(160);
+assert(typeof releaseProposalAction === "function", "proposal in-flight: the action request is pending for the test");
+assert(proposalActionCalls(inflightMark).length === 1, "proposal in-flight: the action was sent once");
+assert(q2("#proposal-grant-0")?.disabled === true && q2("#proposal-reject-0")?.disabled === true, "proposal in-flight: the action buttons are disabled");
+assert(q2("#proposal-scope-0")?.disabled === true && q2("#proposal-reason-0")?.disabled === true, "proposal in-flight: the scope select and reject reason input are disabled");
+assert(q2("#proposal-grant-0")?.textContent === "Granting…", "proposal in-flight: the acting button says Granting…", q2("#proposal-grant-0")?.textContent);
+assert(q2("#proposal-reject-0")?.textContent === "Reject", "proposal in-flight: the other action keeps its label", q2("#proposal-reject-0")?.textContent);
+assert(q2("#proposals-refresh")?.disabled === true, "proposal in-flight: Refresh is disabled while the action runs");
+releaseProposalAction();
+await wait(400);
+assert(q2("#proposal-status-0")?.textContent === "active", "proposal in-flight: the card activates when the action completes");
+assert(q2("#proposal-grant-0") === null && q2("#proposal-revoke-0")?.disabled === false, "proposal in-flight: the controls return to their active-card state");
+
+// 8. A 401 during an action returns to the token form; reconnecting starts with the view
+//    closed and no stale list/in-flight state.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+click2(q2("#proposals-toggle"));
+await wait(260);
+unauthorized = true;
+click2(q2("#proposal-grant-0"));
+await wait(280);
+assert(q2("#token-input") !== null, "proposals 401 on action: returns to the token form");
+assert(dom2.window.sessionStorage.getItem("limesToken") === null, "proposals 401 on action: the stale token was removed");
+unauthorized = false;
+await connect2();
+await wait(220);
+assert(q2("#proposals-view") === null, "proposals 401 on action: reconnecting starts with the view closed");
+
+// 9. View switching: Proposals shares the right pane with Tools, Projects and Files; opening
+//    it closes the others and vice versa, selecting a session closes it, and Close unpresses
+//    the toggle. The read-only Tools artifacts view is untouched.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+click2(q2("#tools-toggle"));
+await wait(200);
+assert(q2("#tools-view") !== null, "proposals switch: the Tools artifacts view opens");
+const toolsViewMark = calls.length;
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(q2("#proposals-view") !== null && q2("#tools-view") === null, "proposals switch: opening Proposals closes the Tools artifacts view");
+assert(q2("#tools-toggle")?.getAttribute("aria-pressed") !== "true", "proposals switch: the Tools toggle is unpressed");
+assert(calls.slice(toolsViewMark).filter((call) => call.url === "/api/tools").length === 0, "proposals switch: opening Proposals does not touch the Tools artifacts endpoint");
+click2(q2("#projects-toggle"));
+await wait(260);
+assert(q2("#projects-view") !== null && q2("#proposals-view") === null, "proposals switch: opening Projects closes Proposals");
+click2(q2("#projects-close"));
+await wait(100);
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(q2("#proposals-view") !== null, "proposals switch: Proposals opens from the sidebar");
+click2(row2("probe"));
+await wait(180);
+assert(q2("#proposals-view") === null && q2(".pane h2") !== null, "proposals switch: selecting a session closes Proposals and shows its detail");
+click2(q2("#files-toggle"));
+await wait(260);
+assert(q2("#files-view") !== null, "proposals switch: the Files view opens for the selected session");
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(q2("#proposals-view") !== null && q2("#files-view") === null, "proposals switch: opening Proposals closes the Files view");
+click2(q2("#tools-toggle"));
+await wait(220);
+assert(q2("#tools-view") !== null && q2("#proposals-view") === null, "proposals switch: opening Tools closes Proposals");
+click2(q2("#tools-toggle"));
+await wait(100);
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(q2("#proposals-view") !== null, "proposals switch: Proposals reopens");
+click2(q2("#proposals-close"));
+await wait(120);
+assert(q2("#proposals-view") === null && q2("#proposals-toggle")?.getAttribute("aria-pressed") === "false", "proposals switch: Close closes the view and unpresses the toggle");
+assert(q2("#sessions") !== null && q2("#proposals-toggle") !== null, "proposals switch: the session list and Proposals toggle stay in the sidebar");
+
+// 10. Background polling never resets the view or the drafts: with a running session selected
+//     the events poll repaints the page; the chosen grant scope, the typed reject reason and
+//     the view survive, and the proposal list is not refetched by polling.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+click2(row2("probe"));
+await wait(180);
+click2(q2("#proposals-toggle"));
+await wait(260);
+assert(q2("#proposals-view") !== null && proposalIds().join(",") === tlId("a"), "proposals poll: the view is open with the pending card");
+setProposalScope(0, "shared");
+type2(q2("#proposal-reason-0"), "hold on while polling");
+await wait(80);
+const pollGetsBefore = proposalGets().length;
+const pollMark = calls.length;
+await wait(2300);
+assert(q2("#proposals-view") !== null, "proposals poll: the view stays open through background polling");
+assert(q2("#proposal-scope-0")?.value === "shared", "proposals poll: the chosen grant scope survives the repaint", q2("#proposal-scope-0")?.value);
+assert(q2("#proposal-reason-0")?.value === "hold on while polling", "proposals poll: the typed reject reason survives the repaint", q2("#proposal-reason-0")?.value);
+assert(proposalGets(pollMark).length === 0 && proposalGets().length === pollGetsBefore, "proposals poll: polling never refetches the proposal list", "before=" + pollGetsBefore + " now=" + proposalGets().length);
+assert(calls.slice(pollMark).some((call) => /\/events\?since=/.test(String(call.url))), "proposals poll: the session events poll ran during the wait");
+assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action stays usable after the repaint");
 
 
 out("");

@@ -1149,11 +1149,13 @@ auto-deopt, executor routing or workspace tools; see
    default; `LIMES_TOOL_AUTO_GLOBAL=1` allows shared); anything requesting
    `fs`/`net`/`env`/`process` stays pending. Invalid attempts append `tool_propose_denied` and
    return a clear error, never truncating.
-3. **Review and grant** with the operator token (no UI in Phase 1):
-   `GET /api/tool-proposals` (newest first), `GET /api/tool-proposals/{id}`,
-   `POST /api/tool-proposals/{id}/grant` (`{scope?: "session"|"shared"}`, default session),
-   `/reject` (pending only), `/revoke` (active only). The operator's action is a
-   capability/safety grant, not a judgment on whether the abstraction is worth keeping.
+3. **Review and grant** in the console's **Proposals** view (sidebar → **Proposals**, v0.19.1;
+   facts plus **Grant capabilities** / **Reject** / **Revoke**, no auto-grant or ranking) or
+   with the operator token and API: `GET /api/tool-proposals` (newest first),
+   `GET /api/tool-proposals/{id}`, `POST /api/tool-proposals/{id}/grant` (`{scope?:
+   "session"|"shared"}`, default session), `/reject` (pending only), `/revoke` (active only).
+   The operator's action is a capability/safety grant, not a judgment on whether the
+   abstraction is worth keeping.
    Unknown ids 404, wrong states 409, bad body/scope 400, materialize failure 500 (rolls back
    to pending with no grant/active dir). All transitions append to the append-only
    `control_events` log (`tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`,

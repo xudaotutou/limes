@@ -287,10 +287,12 @@ also pins the forge refusal and registry hot-add.
 - **Local-first MCP needs operator configuration.** A reachable console listen address
   matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`, the operator
   registry/secrets for external/manual servers, and `LIMES_TOOLHOST_URL` for DB tools; the
-  toolhost must be reachable as the gateway sees it. There is no console UI for proposals or
-  the registry in Phase 1. With `LIMES_TOOLHOST_URL` unset, DB tools are not served; with the
-  operator registry unset, external/manual servers are absent while env-governed DB tools and
-  `limes_control` still follow their own settings.
+  toolhost must be reachable as the gateway sees it. The console UI has a **Proposals** view
+  for model-proposed tools (sidebar; separate from the read-only Tools artifacts panel); there
+  is no UI for the operator registry (external/manual servers stay file-based). With
+  `LIMES_TOOLHOST_URL` unset, DB tools are not served; with the operator registry unset,
+  external/manual servers are absent while env-governed DB tools and `limes_control` still
+  follow their own settings.
 - **A separated sandbox still breaks networked MCP.** The bridge needs the gateway reachable
   from where the command runs; the current local/Compose/Kiri deployments share the agent's
   network namespace, and a structurally separated sandbox still needs the broker deferred in
@@ -309,7 +311,8 @@ Phase 1 tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentatio
 model explicitly propose a tool it built and tested; the environment validates it and the
 operator grants or denies capabilities. It adds no typed import: `tool.propose` is an MCP
 tool on the console-synthesized `limes_control` server, reached through the normal
-`limes-mcp → gateway → console` path. The operator uses the API in Phase 1; the UI is Phase 2.
+`limes-mcp → gateway → console` path. The operator can review and act in the console's
+**Proposals** view (v0.19.1) or through `/api/tool-proposals`; both call the same endpoints.
 
 ### `limes_control` and `tool.propose`
 
@@ -460,7 +463,46 @@ append-only and **separate from the eleven `console_audit` actions** (tool actio
 evidence stays in the gateway ledger and the toolhost; no claim that the model "used" or
 "liked" a tool is stored.
 
-There is no approval UI in Phase 1; the operator uses the API.
+### Operator Proposals view (v0.19.1)
+
+The console UI's **Proposals** view (`#proposals-toggle` in the sidebar, after
+Tools/Projects → `#proposals-view`, "Tool proposals") is the operator's UI over the same
+`/api/tool-proposals` endpoints. It is separate from the read-only **Tools artifacts** panel
+(`#tools-view` / `GET /api/tools`, unchanged) and loads lazily when opened; there is no
+proposals polling and no action on open.
+
+- **Facts per card** (`#proposal-<i>`, `data-id`/`data-name`/`data-status`): name/version,
+  status badge, description, proposing session (`#proposal-session-<i>`, or "no proposing
+  session"), requested capabilities (`#proposal-permissions-<i>`: compact JSON, or
+  `none (pure compute)` when effectively empty under the full grammar; unknown keys are shown
+  as capability-bearing), validation presence (`#proposal-validation-<i>`; "validation
+  recorded" / "no validation record"), and created/activated/revoked times
+  (`#proposal-times-<i>`, only what the API sent; no invented rejection time).
+- **Pending:** grant-scope select (`#proposal-scope-<i>`: `session (this session)` by default
+  when `session_id` is non-null, plus `shared (all sessions)`; forced shared when there is no
+  session), optional reject reason (`#proposal-reason-<i>`), **Grant capabilities**
+  (`#proposal-grant-<i>`, `POST .../grant` with `{"scope":...}`) and **Reject**
+  (`#proposal-reject-<i>`, `{"reason": <trimmed>}` if non-blank, else `{}`).
+- **Active:** **Revoke** (`#proposal-revoke-<i>`, `POST .../revoke` `{}`) and the served fact
+  (`#proposal-served-<i>`: "Served" or "Not served: set LIMES_TOOLHOST_URL and run the
+  toolhost's --tools-dir (see docs)"). Active-but-unserved is a fact, not an error.
+- **Rejected/revoked** cards are read-only. There is no edit form, no quality/ranking control,
+  no auto-grant and no bulk approval.
+- Success reloads the list and shows an ok notice; errors keep the card, chosen scope and
+  reason, do not reload, and show the API/network error; a 401 returns to the token form.
+  In-flight actions disable every card control and **Refresh**, and the button reads
+  **Granting…** / **Rejecting…** / **Revoking…**. Drafts are keyed by proposal id and survive
+  refresh/reloads and background polling. Opening Proposals closes Tools/Files/Projects, and
+  selecting a session closes it.
+- **Freehand copy:** the view states that model-proposed tools come from a builder session via
+  `limes_control`/`tool.propose`, pure-compute tools auto-activate, capability requests wait
+  for the operator's capability grant, and "You grant capabilities and safety, not whether
+  the abstraction is worth keeping. No tool is selected or injected automatically." It does
+  not rank, recommend, auto-grant or judge the abstraction.
+
+See [ui/README.md](../ui/README.md) for the view's DOM ids, test coverage and CSS injection,
+and the [v0.19.1 release notes](releases/v0.19.1.md). The API remains available for
+automation; the view and the API share the exact status/error rules above.
 
 ### Serving, catalogs, environment and gateway
 
@@ -512,8 +554,9 @@ registry/secrets/internal-URL wiring); it does not forward unrelated variables.
 1. **Build and test** the tool in a `limes:code-moonbit` session with `shell` and `forge`.
 2. **Let the model propose** it (`tool.propose`): pure-compute tools auto-activate; anything
    requesting capabilities stays pending.
-3. **Grant, reject or revoke** through `/api/tool-proposals` (capability authority, not an
-   abstraction judgment).
+3. **Grant, reject or revoke** in the console's **Proposals** view or through
+   `/api/tool-proposals` (capability authority, not an abstraction judgment). Rejected/revoked
+   tools stay as facts; active tools show **Served** or **Not served**.
 4. **Serve once**: run `limes-toolhost serve --tools-dir <home>/tools/active --listen
    0.0.0.0:19876` on the private network (local) or as the toolhost Deployment/Service
    (K8s), mounting the active directory read-only, and set `LIMES_TOOLHOST_URL` for the
@@ -551,7 +594,7 @@ writer of `console.db`; the toolhost reads only the materialized active director
 
 **Phase 1 explicitly does not do:** auto-deopt, shell fallback, executor routing; session-
 workspace/filesystem tools; capability-grammar v2, partial narrowing or effective manifests;
-`value_ref`/secret broker; UI for proposals; multi-node; OCI signing/marketplace; tool
+`value_ref`/secret broker; multi-node; OCI signing/marketplace; tool
 version upgrade/rollback beyond one row per `(name, version)` and one live name; automatic
 tool use, recommendation, prompt injection or usage claims.
 

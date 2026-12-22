@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1441 shell checks + 252 Rust tests + 641 MoonBit tests, all offline
+just check   # 1441 shell checks + 252 Rust tests + 651 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -191,7 +191,8 @@ sections below say what each suite covers, not how many lines it prints.
   capability-bearing tool stays pending, the operator grants it via
   `/api/tool-proposals/{id}/grant`, and it becomes callable; reject/revoke, session versus
   shared scope, and the no-`LIMES_TOOLHOST_URL` (`served:false` / not listed) fact are
-  asserted. The suite also asserts the forge refusal (a direct `limes-forge` command with the
+  asserted. The operator's **Proposals** view consumes those same `/api/tool-proposals`
+  endpoints; its js package tests and wire-test coverage are described below. The suite also asserts the forge refusal (a direct `limes-forge` command with the
   grant off is refused with the forge message; a legacy unset grant still allows it; a
   tool-first session with forge on still refuses arbitrary commands) and the **hot add** (a
   second artifact and session registered while the console is still the same running process
@@ -502,8 +503,10 @@ sections below say what each suite covers, not how many lines it prints.
   target covers typed action compilation and clamping (including the `stop_on`, `hang_s` and
   `stream` fields, their canonical shape and their typed errors), the prompt the model sees, and
   the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
-  the console page (needs node); the standalone `gateway/src/main.mbt` runs its tests on the
-  native target: request/response shapes, routes, the ledger line and config; the console
+  the console page and the Proposals view's pure helpers (status/served/validation/time text,
+  permission display, scope choices and action bodies; needs node); the standalone
+  `gateway/src/main.mbt` runs its tests on the native target: request/response shapes, routes,
+  the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
   `db`) cover the API, token authentication, session reader, launcher, the SQLite store and
   the containerized bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
@@ -584,6 +587,19 @@ sections below say what each suite covers, not how many lines it prints.
   visibility, digests, requested permissions, allowlist, input schema), refresh, the empty,
   `500`, `404` and `401` states, no URL/credential text in the rendered panel, no refetch when
   the view is reopened, and selecting a session closing it.
+- **The UI Proposals view** (`ui/src/proposals.mbt`, js package tests + `ui/test/wire.test.mjs`):
+  the sidebar toggle and view switching (opening Proposals closes Tools/Files/Projects and
+  vice versa; selecting a session closes it), lazy `GET /api/tool-proposals` on open/refresh
+  (no proposals polling, no action on open), header count/Refresh/Close, loading/empty/error
+  states and a 401 returning to the token form, cards (name/version, status, description,
+  proposing session, requested permissions with the full-grammar empty display, validation
+  presence, created/activated/revoked times), grant in `session` and `shared` scope, reject
+  with a trimmed reason and with a blank reason (`{}`), reject/revoke errors, revoke, served
+  vs unserved facts, in-flight disabling of all card controls/Refresh with the button labels
+  (`Granting…`/`Rejecting…`/`Revoking…`), drafts surviving Refresh/list reloads and
+  background-poll preservation, and the Freehand copy (no recommendation/ranking/auto-grant;
+  no tool selected or injected). The test count is 62 js package tests and 862 wire
+  assertions; the existing 714 wire assertions remain green.
 - Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session

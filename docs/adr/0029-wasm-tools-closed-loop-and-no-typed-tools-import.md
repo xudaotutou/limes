@@ -220,6 +220,8 @@ reads or writes it. `limes-toolhost register` and the operator registry file rem
 external MCP servers and manual operator toolhost artifacts; the reserved names
 `limes_control` and `limes_tool_*` are rejected there. Phase 1 has no auto-capture or
 capability-gap counter, no implicit `reusable` flag, no auto-deopt or executor routing, no
-workspace tools, no per-capability narrowing, no UI and no per-session toolhost sidecar. The
-operator API, env, catalogs, limits and the Freehand check are in
+workspace tools, no per-capability narrowing and no per-session toolhost sidecar. There is no
+operator-registry UI; the v0.19.1 **Proposals** view covers model-proposed DB tools over the
+same operator API (facts and grant/reject/revoke only). The operator API, env, catalogs,
+limits and the Freehand check are in
 [ADR 0033](0033-model-proposed-tool-sedimentation.md) and [mcp.md](../mcp.md).

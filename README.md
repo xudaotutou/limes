@@ -9,8 +9,8 @@ Linux host bootstrap for it, and single-host sessions are created through the Do
 
 | | |
 |---|---|
-| version | `0.19.0`: the model-proposed tool-sedimentation release — model proposals through `limes_control`/`tool.propose`, capability grants, `console.db` schema v4, and a directory-serving toolhost |
-| checks | **1441** offline shell checks, **252** Rust tests and **641** MoonBit tests — no key, no network, no container (`just check`, ~1 min) |
+| version | `0.19.1`: the Phase 1 tool-approvals UI release — the operator **Proposals** view over the v0.19.0 model-proposed tool endpoints (`limes_control`/`tool.propose`, capability grants, `console.db` schema v4, directory-serving toolhost) |
+| checks | **1441** offline shell checks, **252** Rust tests and **651** MoonBit tests (including **62** UI js tests and **862** wire assertions) — no key, no network, no container (`just check`, ~1 min) |
 | CI | `.github/workflows/ci.yml` runs the MoonBit workspace check and tests (`just moon-check`, `just moon-test`), the console loopback smoke and golden contract suite (`just moon-console-smoke`, `just moon-console-golden`), the offline suite, the import audit, the browser UI build plus its wire test, the Node launcher suite, both console images (the full one keeps kubectl; the Kiri-slim one is checked not to carry it), and a parallel packaging job that builds and smokes `limes-toolhost:dev`, `limes:code-moonbit`, and the containerized console + socket launcher (`just console-container-test`); `release.yml` publishes `edge`/`sha-*` on every `main` push and version tags on `v*` |
 | images | `ghcr.io/xudaotutou/limes` — Alpine + `libssl3` + static `limes`, `limes-mcp`, `limes-audit` and the dynamic-musl `limes-llm-gateway` (it dlopens `libssl.so.3` for HTTPS) + six harness components (minimal, plan, code, verify, research, code-moonbit; ~200 KB each); `ghcr.io/xudaotutou/limes-console` — the MoonBit control plane + browser UI + `git` (the Consolefiles copy `build/console/limes-console` + `build/ui`; P1b repository sources use the console image's git; the agent image stays git-free). `release.yml` publishes both on every `main` push (`edge`, `sha-*`) and on `v*` tags (version/latest). Built locally (or in CI's packaging job, not released to GHCR): `limes:code-moonbit` (`just image-code-moonbit`; Debian + MoonBit + `limes-forge` + `limes-toolhost`, ~490 MB) is the **builder image** for the Wasm tool loop, and `limes-toolhost:dev` (`just image-toolhost`; static `limes-toolhost` + `moonrun`, no compiler, no key) is the **toolhost service image** |
 | licence | Apache-2.0 |
@@ -36,7 +36,8 @@ Limes turns that into an architecture:
   a sixth import or an automatic capture); the console validates it, empty-permission
   pure-compute tools auto-activate (session scope by default; `LIMES_TOOL_AUTO_GLOBAL=1`
   allows shared), and anything requesting `fs`/`net`/`env`/`process` stays pending until the
-  operator grants it through `/api/tool-proposals`. The operator pre-provisions
+  operator grants it through the **Proposals** view in the console UI or
+  `/api/tool-proposals`. The operator pre-provisions
   `limes-toolhost serve --tools-dir <home>/tools/active` once; it serves each active tool at
   `/mcp/<name>` and never reads `console.db`. A tool-first session calls it through the
   constrained `limes-mcp` bridge. The manual `limes-toolhost register`/registry path remains
@@ -461,7 +462,7 @@ host: `podman play kube deploy/kubernetes.yaml` (see [deploy](docs/deploy.md)).
 For development and for the offline suite:
 
 ```bash
-just check                                   # 1441 shell checks, 252 Rust tests and 641 MoonBit tests, no key, no network, no container (~1 min)
+just check                                   # 1441 shell checks, 252 Rust tests and 651 MoonBit tests, no key, no network, no container (~1 min)
 just host-agent "write a hello world in Go and run it"
 ```
 
@@ -518,7 +519,8 @@ A short list; each line names the document that argues it.
   ([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): a session in
   the `limes:code-moonbit` builder image builds and tests a tool with `limes-forge`; the
   the model may propose it explicitly through `limes_control`/`tool.propose` (Phase 1,
-  ADR 0033), with pure-compute auto-activation and operator capability grants; the operator
+  ADR 0033), with pure-compute auto-activation and operator capability grants (the console's
+  **Proposals** view or the API); the operator
   pre-provisions the directory-serving toolhost once and serves active tools at
   `/mcp/<name>`, while the manual `limes-toolhost register` path stays for external/manual
   artifacts; a tool-first session calls tools through the constrained `limes-mcp` bridge. A typed `tools`
@@ -609,7 +611,7 @@ A short list; each line names the document that argues it.
   executes artifacts), both built by `just` and CI's packaging job. The local containerized
   console + socket launcher is checked by `just console-container-test` in CI (Docker
   only; not in `just check`).
-- **Measured, not asserted** — 1441 offline shell checks, 252 Rust tests and 641 MoonBit tests in `just check`, a
+- **Measured, not asserted** — 1441 offline shell checks, 252 Rust tests and 651 MoonBit tests in `just check`, plus 62 UI js tests and 862 wire assertions, a
   benchmark suite that measures the harness rather than the model, and a three-arm runner for
   the model-chosen harness ([verification](docs/verification.md), [benchmarks](docs/benchmarks.md)).
 
@@ -619,18 +621,19 @@ A short list; each line names the document that argues it.
 
 | doc | what it covers |
 |---|---|
-| [Release notes v0.19.0](docs/releases/v0.19.0.md) | what shipped in this release: model-proposed tool sedimentation Phase 1 — `limes_control`/`tool.propose`, validation and capability grants, operator `/api/tool-proposals`, `console.db` schema v4, toolhost `--tools-dir`, per-session catalogs, deployment, upgrade notes and verification |
+| [Release notes v0.19.1](docs/releases/v0.19.1.md) | what shipped in this release: the Phase 1 tool-approvals UI — the operator **Proposals** view (facts, grant/reject/revoke, Freehand copy), UI bundle and 62 js tests / 862 wire assertions; no backend/DB/API change; verification and upgrade notes |
+| [Release notes v0.19.0](docs/releases/v0.19.0.md) | what shipped in that release: model-proposed tool sedimentation Phase 1 — `limes_control`/`tool.propose`, validation and capability grants, operator `/api/tool-proposals`, `console.db` schema v4, toolhost `--tools-dir`, per-session catalogs, deployment, upgrade notes and verification |
 | [Release notes v0.18.0](docs/releases/v0.18.0.md) | what shipped in that release: session file I/O (sources, human files, declared artifacts, Git, Projects, patch export/push), the SQLite WAL control plane `console.db` (schema v3), deployment, fixes, upgrade notes and verification |
-| [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, **Files and outputs** (attach flow, **Git repository sources**, **Projects**/`project.md`, **human files on `/human/files`**, **declared artifacts via `outputs/artifacts.json`**, **patch export** and **push**, `sources/`/`outputs/`/Keep, Sources/Workspace/Outputs/Diff, safe previews, shell requirement, limits, storage/retention, K8s shared + human claims, `/api/host`), **Console state store `console.db`** (SQLite WAL, schema v4/migration, legacy import, backups, WAL filesystem/replica limits), the Tools operator recipe (model-proposed tools, one-time directory-serving toolhost, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
+| [Local-first console](docs/local-first.md) | the containerized local console: build images, `limes-console setup`/`start`/`down`, `--detach`, the socket launcher, config/key, mounts/user/ownership, `limes-console-net`, **Files and outputs** (attach flow, **Git repository sources**, **Projects**/`project.md`, **human files on `/human/files`**, **declared artifacts via `outputs/artifacts.json`**, **patch export** and **push**, `sources/`/`outputs/`/Keep, Sources/Workspace/Outputs/Diff, safe previews, shell requirement, limits, storage/retention, K8s shared + human claims, `/api/host`), **Console state store `console.db`** (SQLite WAL, schema v4/migration, legacy import, backups, WAL filesystem/replica limits), the Tools operator recipe (model-proposed tools, **Proposals** view or `/api/tool-proposals` grants, one-time directory-serving toolhost, register, MCP mounts, hot add), soft stop, troubleshooting, limits, legacy host-CLI notes |
 | [Console on Windows and Kiri](docs/kiri-local.md) | the same containerized shape on Windows/Kiri: the `tools/limes-launcher` host entry, path mapping, socket/`GroupAdd`, default `limes-console:dev` image, soft stop, MCP network, limits |
 | [Deploying](docs/deploy.md) | the unified shape (socket launcher vs Kubernetes), Compose, Kubernetes and podman; the OpenSandbox provider profiles; the toolbox; the `limes:code-moonbit` builder image, `limes-toolhost` service image and `limes-console:dev` console image; toolhost on `limes-console-net` |
-| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, **session files and outputs** (state-root layout, create-with-files, Git repo sources/`repo` mode, Projects/`project.md`, human files/`human_files`, declared manifest, patch export, person-initiated push, **eleven audit actions** `attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, token setup, limits, K8s storage prerequisites, backup/growth, deletion), **console state store `console.db`** (tables, WAL/pragmas, **schema v4/migration**, ownership, legacy import, backup/restore, retention/quota from the DB, K8s/Windows), the credential gateway, the Wasm tool loop (model-proposed `tool.propose`, `/api/tool-proposals` grants, one-time `--tools-dir` toolhost, `limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
+| [Operations](docs/operations.md) | running, the terminal door, sessions and moving them, **session files and outputs** (state-root layout, create-with-files, Git repo sources/`repo` mode, Projects/`project.md`, human files/`human_files`, declared manifest, patch export, person-initiated push, **eleven audit actions** `attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, token setup, limits, K8s storage prerequisites, backup/growth, deletion), **console state store `console.db`** (tables, WAL/pragmas, **schema v4/migration**, ownership, legacy import, backup/restore, retention/quota from the DB, K8s/Windows), the credential gateway, the Wasm tool loop (model-proposed `tool.propose`, **Proposals** view / `/api/tool-proposals` grants, one-time `--tools-dir` toolhost, `limes-toolhost register`, `LIMES_ALLOW_FORGE`, MCP env), every command |
 | [The console](console/README.md) | the MoonBit control plane: six packages including `console/db`, API (including the session-file routes: uploads, sources, human files, workspace, diff, artifacts, `/api/host`, `/api/projects`, `/export/patch`, `/push`), `console.db` tables/WAL/schema v4/legacy import, human files, Git sources/Projects/`project.md`/token boundary, the declared-artifact manifest, the `/mcp` control endpoint and `/api/tool-proposals`, per-session catalogs, launcher backends, file-store and DB write ownership, the streaming-upload exception, single-operator token authentication, what it refuses |
 | [The gateway](gateway/README.md) | the credential sidecar: the two build artifacts (dynamic glibc for host/tests, dynamic musl for the image), why TLS needs a matching libc/OpenSSL, and the offline HTTPS smoke |
 | [The optional edge](edge/README.md) | MoonBit protocol adapters: OpenAI/Anthropic, ACP, A2A and Agent Skills over the console's existing session API; no loop policy moves outward |
-| [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter |
+| [The browser UI](ui/README.md) | the static page: token bootstrap, build, the luna notes that matter, and the Phase 1 **Proposals** view (facts, grant/reject/revoke, Freehand copy, DOM ids, 62 js tests / 862 wire assertions) |
 | [Skills](skills/README.md) | a read-only catalog the model opens only when a task matches |
-| [MCP](docs/mcp.md) | external and Wasm tool artifacts through the gateway: the console owns the registry and credentials, each session gateway leases them, the client holds no credential; the tool loop is closed (builder image, model-proposed `limes_control`/`tool.propose`, grants, one-time `--tools-dir` toolhost and per-tool URLs, manual `register`, hot reload, containerized local env on `limes-console-net`, `limes-toolhost` image), no typed `tools` import, OAuth refresh and a stateful SSE client still pending |
+| [MCP](docs/mcp.md) | external and Wasm tool artifacts through the gateway: the console owns the registry and credentials, each session gateway leases them, the client holds no credential; the tool loop is closed (builder image, model-proposed `limes_control`/`tool.propose`, grants in the console's **Proposals** view or `/api/tool-proposals`, one-time `--tools-dir` toolhost and per-tool URLs, manual `register`, hot reload, containerized local env on `limes-console-net`, `limes-toolhost` image), no typed `tools` import, OAuth refresh and a stateful SSE client still pending |
 | [The human side](human/README.md) | the one file a person writes, and why the model cannot |
 
 **How it works**

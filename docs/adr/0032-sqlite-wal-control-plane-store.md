@@ -669,7 +669,8 @@ procedure is manual.
 
 **Phase 1 only.** Schema v4 carries tools, builds, grants and control events only — no
 auto-deopt/executor routing/workspace tools, no capability-grammar v2 or partial narrowing, no
-`value_ref`/secret broker, no UI, no multi-node; Phase 2 (`session.db`, `usage.db`) and Phase 3
+`value_ref`/secret broker, no multi-node; the v0.19.1 operator Proposals UI is a UI over the
+same tool API and needs no additional DB surface. Phase 2 (`session.db`, `usage.db`) and Phase 3
 (Postgres) remain trigger-based. The SQLite client, WAL/pragmas/0600/single-writer
 rules/backup procedure and the rest of ADR 0032 are unchanged. The v3→v4 migration, the new
 tables/constraints/triggers/APIs and the control-event actions are covered by `console/db`

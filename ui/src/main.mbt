@@ -247,6 +247,21 @@ struct App {
   project_ref : Ref[String]
   project_instructions : Ref[String]
   project_saving : @resource.Signal[Bool]
+  /// ADR 0033 Phase 1: model-proposed tools. `show_proposals` swaps the right pane for the
+  /// operator Proposals view (separate from the read-only Tools artifacts panel); the list is
+  /// loaded lazily on open/refresh and after each grant/reject/revoke. `proposal_scopes` and
+  /// `proposal_reasons` hold per-card drafts (Refs: typing does not repaint, and a repaint from
+  /// the session polls rebuilds the inputs from them); `proposal_acting` is the
+  /// `<action>:<id>` key of the action in flight, so the controls disable and only the clicked
+  /// button says what it is doing.
+  show_proposals : @resource.Signal[Bool]
+  proposals : @resource.Signal[Array[ToolProposal]]
+  proposals_loaded : @resource.Signal[Bool]
+  proposals_loading : @resource.Signal[Bool]
+  proposals_error : @resource.Signal[String]
+  proposal_scopes : Ref[Array[String]]
+  proposal_reasons : Ref[Array[String]]
+  proposal_acting : @resource.Signal[String]
   /// P1b repo actions in the Files view: the optional push branch draft and in-flight flags.
   push_branch : Ref[String]
   pushing : @resource.Signal[Bool]
@@ -1049,6 +1064,7 @@ fn App::disconnect(self : App) -> Unit {
   self.clear_files_data()
   self.reset_human_state()
   self.reset_projects_state()
+  self.reset_proposals_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1080,6 +1096,7 @@ fn App::reject_token(self : App) -> Unit {
   self.clear_files_data()
   self.reset_human_state()
   self.reset_projects_state()
+  self.reset_proposals_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.set_connection(false)
@@ -1245,6 +1262,7 @@ fn App::select(self : App, id : String) -> Unit {
   // refetch.
   self.show_tools.set(false)
   self.show_projects.set(false)
+  self.show_proposals.set(false)
   // The Files view belongs to the previous session: close it and forget its data, so a late
   // answer for the old id cannot appear under the new selection.
   self.close_files()
@@ -1931,9 +1949,10 @@ fn App::toggle_tools(self : App) -> Unit {
     self.show_tools.set(false)
     return
   }
-  // Tools, Files and Projects share the right pane; opening one closes the others.
+  // Tools, Files, Projects and Proposals share the right pane; opening one closes the others.
   self.close_files()
   self.show_projects.set(false)
+  self.show_proposals.set(false)
   self.show_tools.set(true)
   if !self.tools_loaded.get() {
     self.load_tools()
@@ -3282,6 +3301,9 @@ fn main_view(app : App) -> DomNode {
   } else if app.show_projects.get() {
     // Projects replaces the detail/composer too; the sidebar stays selectable beside it.
     right.push(projects_view(app))
+  } else if app.show_proposals.get() {
+    // The operator view for model-proposed tools (ADR 0033); separate from Tools artifacts.
+    right.push(proposals_view(app))
   } else {
     right.push(detail_view(app))
     right.push(say_bar(app))
@@ -3335,6 +3357,21 @@ fn main_view(app : App) -> DomNode {
         on=events().click(fn(_) { app.toggle_projects() }),
       ) <| [
         text("Projects"),
+      ],
+      // Model-proposed tools (ADR 0033): the operator's capability-grant view, beside
+      // Tools/Projects in the sidebar.
+      button(
+        id="proposals-toggle",
+        class="tools-toggle proposals-toggle",
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_proposals.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_proposals() }),
+      ) <| [
+        text("Proposals"),
       ],
       button(
         id="disconnect",
@@ -3402,6 +3439,14 @@ fn main {
         project_ref: Ref(""),
         project_instructions: Ref(""),
         project_saving: signal(false),
+        show_proposals: signal(false),
+        proposals: signal([]),
+        proposals_loaded: signal(false),
+        proposals_loading: signal(false),
+        proposals_error: signal(""),
+        proposal_scopes: Ref([]),
+        proposal_reasons: Ref([]),
+        proposal_acting: signal(""),
         push_branch: Ref(""),
         pushing: signal(false),
         patch_exporting: signal(false),

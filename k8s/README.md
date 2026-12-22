@@ -525,7 +525,7 @@ Everything an operator edits is in the overlay's `kustomization.yaml` (plus the 
 component for a multi-node RWX swap):
 
 - **Images.** The `images:` block pins `ghcr.io/xudaotutou/limes:edge` (runtime) and
-  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.19.0` or
+  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.19.1` or
   `digest: sha256:...`, or use a mirror with `newName`. Keep two values in step: the applied
   console image, and `LIMES_LAUNCHER_IMAGE` in the console patch, which is the string the
   console copies into each session Pod (kustomize's `images:` transformer does not rewrite an

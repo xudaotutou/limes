@@ -512,13 +512,48 @@ capabilities. Full notes, upgrade steps and verification are in the
   [release notes](releases/v0.19.0.md#verification); README and
   [verification](verification.md) publish the aggregate counts.
 
+## v0.19.1 — tool approvals UI
+
+The 2026-12-22 follow-up adds the operator **Proposals** view to the console UI for the Phase 1
+model-proposed tool path shipped in v0.19.0. It is UI-only: no schema, API, backend, env or
+toolhost change, and `console.db` stays at schema v4. Full notes, upgrade steps and verification
+are in the [release notes](releases/v0.19.1.md); the operator detail is in
+[mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1),
+[local-first](local-first.md#tools-wasm-tool-artifacts) and [ui/README.md](../ui/README.md);
+the ADR update is in [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md).
+
+- **Separate operation view.** Sidebar **Proposals** (`#proposals-toggle`, after
+  Tools/Projects) opens `#proposals-view` ("Tool proposals"), separate from the read-only
+  **Tools artifacts** panel (`#tools-view` / `GET /api/tools`, unchanged). It fetches
+  `/api/tool-proposals` lazily on open/refresh, closes Tools/Files/Projects when opened (and is
+  closed by them or by selecting a session), and does nothing on open; no proposals polling, no
+  auto-grant.
+- **Facts, then capability actions.** Cards show name/version, status, proposing session,
+  requested capabilities (`none (pure compute)` under the full grammar), validation presence,
+  created/activated/revoked times, and active **Served** / **Not served** facts. Pending cards
+  offer a scoped **Grant capabilities** (`session` default; `shared` allowed) or **Reject**
+  (optional reason); active cards offer **Revoke**; rejected/revoked cards are read-only. Errors
+  keep the card/scope/reason and show the API sentence, a 401 returns to the token form,
+  in-flight actions disable controls, and drafts survive refresh/reloads.
+- **Freehand unchanged.** The view is operator-only, shows facts, and offers only
+  grant/reject/revoke; the hint states the operator grants capabilities and safety, not whether
+  the abstraction is worth keeping. No ranking, recommendation, quality score, auto-grant,
+  edit form, bulk approval or auto-selected/injected tool.
+- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, 651 MoonBit tests
+  (including **62** UI js tests and **862** wire assertions), golden 43, ADRs 33; the existing
+  714 UI assertions remain green and `build/ui/app.js` builds at 993,925 B. The console 411
+  breakdown and tool-loop/deploy evidence are in the
+  [release notes](releases/v0.19.1.md#verification).
+
 ## What is next
 
 The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0, item 1;
-see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)); the **session file I/O
-P0/P0.1/P1a/P1b** and the **control-plane SQLite store Phase 1** shipped on 2026-12-21
-(v0.18.0, items 10 and 11); and the **Wasm tools closed loop shipped its M1** on 2026-12-20
-(item 1). The **confirmed re-prioritization after v0.19.0** is:
+see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)), with the operator
+**Proposals** UI following in v0.19.1 (see
+[v0.19.1](#v0191--tool-approvals-ui)); the **session file I/O P0/P0.1/P1a/P1b** and the
+**control-plane SQLite store Phase 1** shipped on 2026-12-21 (v0.18.0, items 10 and 11); and the
+**Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed
+re-prioritization after v0.19.0/v0.19.1** is:
 
 - **Next main track — P2 host bridge.** The local-only loopback host bridge for native folder
   pick/snapshot and "Save to folder" follows tool sedimentation Phase 1 (`GET /api/host`
@@ -529,12 +564,12 @@ P0/P0.1/P1a/P1b** and the **control-plane SQLite store Phase 1** shipped on 2026
   credentials (item 4) are the precondition for letting capabilities — including proposed
   tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
   inspect/backup/prune CLI are smaller items tracked beside them.
-- **Tool plane Phase 2 — future, not the next track.** Possible follow-ons after Phase 1:
-  approval UI / Tools view, capability grammar v2 with partial grants/effective manifests,
-  workspace tools or a session executor, `value_ref`/secret broker, version upgrade/rollback
-  beyond one row per `(name, version)` and one live name, and multi-node/HA. Phase 1
-  deliberately excludes all of these; see the
-  [release notes](releases/v0.19.0.md#not-in-this-release). The manual
+- **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1;
+  remaining follow-ons after Phase 1: capability grammar v2 with partial grants/effective
+  manifests, workspace tools or a session executor, `value_ref`/secret broker, version
+  upgrade/rollback beyond one row per `(name, version)` and one live name, bulk approval and
+  multi-node/HA. Phase 1 deliberately excludes these; see the
+  [v0.19.1 release notes](releases/v0.19.1.md#not-in-this-release). The manual
   `register`/manifest path and external MCP servers stay unchanged.
 - **SQLite Phase 2/3 are trigger-based, not scheduled.** They start only when a concrete
   trigger appears: a cross-session evidence/audit query that single-writer `console.db` should
@@ -585,10 +620,11 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    **proposal → validation → capability grant**. `tool.propose` is an MCP tool on
    `limes_control`, not a sixth import; pure-compute tools auto-activate in `session` scope by
    default (`LIMES_TOOL_AUTO_GLOBAL=1` allows shared), everything with capabilities is
-   operator-approved via `/api/tool-proposals`; the operator pre-provisions the `--tools-dir`
+   operator-approved via the console's **Proposals** view or `/api/tool-proposals`; the operator pre-provisions the `--tools-dir`
    toolhost once and it never reads `console.db`; the console stays the single writer of
    `console.db` schema v4. Phase 1 has no auto-capture/counter/implicit `reusable`, no automatic
-   deactivation, executor routing, workspace tools, partial capability narrowing or UI. The
+   deactivation, executor routing, workspace tools or partial capability narrowing; the
+   operator **Proposals** view is the UI (v0.19.1). The
    builder is `limes:code-moonbit` only; the toolhost is operator-managed and a bad registry
    edit keeps the last good state; local MCP needs the operator env and a reachable console; a
    structurally separated sandbox still needs the MCP broker; OAuth refresh and a stateful SSE

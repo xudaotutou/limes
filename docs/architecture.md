@@ -571,7 +571,7 @@ a way to talk back. There are three such doors, and they differ only in what the
 | door | what it is | needs a service | can start a session |
 |---|---|---|---|
 | terminal | `limes run` and `watch` / `say` / `stop` | no — the files are enough | yes, `limes run` |
-| browser | `ui/`: one static ES module (MoonBit + luna) served by the console | yes: a console process and a token | yes, `POST /api/sessions` |
+| browser | `ui/`: one static ES module (MoonBit + luna) served by the console, including the operator **Proposals** view over `/api/tool-proposals` | yes: a console process and a token | yes, `POST /api/sessions` |
 | API | the console (`limes-console`), JSON over HTTP | yes: a console process and a token | yes, through a `Launcher` |
 
 The browser never touches the disk: it is bytes served from the console plus `fetch` calls to
@@ -968,7 +968,8 @@ validates the manifest/Wasm from the session work copy and writes candidate arti
 and the append-only control-event log. Empty-permission pure-compute tools auto-activate
 (session scope by default; operator policy `LIMES_TOOL_AUTO_GLOBAL=1` allows shared); tools
 requesting `fs`/`net`/`env`/`process` stay pending until the operator grants the requested
-capabilities via `/api/tool-proposals` (grant/reject/revoke). The operator pre-provisions the
+capabilities via the console's **Proposals** view or `/api/tool-proposals`
+(grant/reject/revoke; the view shows facts and offers only those three actions). The operator pre-provisions the
 toolhost once with `serve --tools-dir <home>/tools/active`; the console materializes/removes
 active directories and rewrites catalogs, and the toolhost serves `/mcp/<name>` and hot-reloads
 without reading the DB. `LIMES_TOOLHOST_URL` turns active DB tools into catalog servers
@@ -987,7 +988,7 @@ capability-gap counter, no `reusable` flag on ordinary calls, no host-side auto-
 per-command/per-file approval, and no host rewriting of the model's source or artifact. Host
 records are host-owned; the model sees its per-session catalog and tool results. Phase 1
 explicitly excludes auto-deopt, shell fallback/executor routing, workspace tools, partial
-capability narrowing/effective manifests, `value_ref`/secret broker, UI, multi-node, OCI
+capability narrowing/effective manifests, `value_ref`/secret broker, multi-node, OCI
 signing/marketplace, automatic tool use/recommendation/prompt injection and usage claims. See
 [mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1) and
 [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md#freehand-check).

@@ -255,3 +255,38 @@ injection, usage claim or host-side sedimentation trigger.
   gateway/toolhost; pending → grant → call; reject/revoke; session vs shared; no URL fact).
 - Existing gates: 43-case golden unchanged, loopback smoke, console/UI/deploy/security/docs/
   container smoke; counts re-measured by root.
+
+
+## Update (2026-12-22): operator Proposals UI in v0.19.1
+
+v0.19.0 shipped Phase 1 with the operator API only; **v0.19.1 adds the operator Proposals
+view** in the console's browser UI, superseding the "No UI in Phase 1" statements in §6 and §7
+for model-proposed tools. It is a UI over the same `GET,HEAD /api/tool-proposals` and
+`POST /api/tool-proposals/{id}/grant|reject|revoke` endpoints with the same operator bearer
+token, status/error rules and control events — **no schema, API, backend, env or toolhost
+change** and `console.db` remains schema v4.
+
+- **Sidebar and scope:** `#proposals-toggle` ("Proposals", after Tools/Projects) opens
+  `#proposals-view` ("Tool proposals"), separate from the read-only Tools artifacts panel
+  (`#tools-view` / `GET /api/tools`, unchanged). Opening it loads lazily, closes
+  Tools/Files/Projects, and performs no action on open; there is no proposals polling.
+- **Facts, not policy:** each card shows name/version, status, description, proposing session,
+  requested capabilities (compact JSON, or "none (pure compute)" when effectively empty under
+  the full grammar), validation presence, created/activated/revoked times (only what the API
+  sent), and for active tools **Served** or **Not served: set LIMES_TOOLHOST_URL and run the
+  toolhost's --tools-dir (see docs)**. Active-but-unserved is a fact, not an error; rejected
+  and revoked cards are read-only.
+- **Actions:** pending cards offer a scope select (`session (this session)` default when
+  `session_id` is non-null; `shared (all sessions)`; forced shared when there is no session),
+  an optional reject reason, **Grant capabilities** (`{"scope":...}`) and **Reject**
+  (`{"reason": <trimmed>}` when non-blank, else `{}`); active cards offer **Revoke** (`{}`).
+  There is no edit form, quality/ranking control, auto-grant, bulk approval or update-in-place.
+- **Freehand unchanged:** the view's hint says the operator grants capabilities and safety,
+  not whether the abstraction is worth keeping, and that no tool is selected or injected
+  automatically. No recommendation, ranking, quality judgment or auto-selection; all
+  transitions still go through the same audited API.
+- **Verification:** UI js package tests cover the pure helpers and `ui/test/wire.test.mjs`
+  covers loading/empty/error/refresh/401, grant (session/shared), reject (reason/blank/error),
+  revoke, served/unserved, in-flight disable, drafts across refresh/reload, view switching and
+  background-poll preservation. `just ui-check`/`ui-fmt-check` and `just ui` pass.
+- Details: [v0.19.1 release notes](../releases/v0.19.1.md), [ui/README.md](../../ui/README.md).
