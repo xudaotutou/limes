@@ -4,7 +4,7 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1441 shell checks + 252 Rust tests + 651 MoonBit tests, all offline
+just check   # 1441 shell checks + 252 Rust tests + 656 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -503,8 +503,9 @@ sections below say what each suite covers, not how many lines it prints.
   target covers typed action compilation and clamping (including the `stop_on`, `hang_s` and
   `stream` fields, their canonical shape and their typed errors), the prompt the model sees, and
   the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
-  the console page and the Proposals view's pure helpers (status/served/validation/time text,
-  permission display, scope choices and action bodies; needs node); the standalone
+  the console page, the Proposals view's pure helpers (status/served/validation/time text,
+  permission display, scope choices and action bodies) and the v0.19.2 Luna CSS Style API /
+  static-stylesheet assertions (`styles_wbtest.mbt`; needs node); the standalone
   `gateway/src/main.mbt` runs its tests on the native target: request/response shapes, routes,
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
@@ -598,8 +599,19 @@ sections below say what each suite covers, not how many lines it prints.
   vs unserved facts, in-flight disabling of all card controls/Refresh with the button labels
   (`Granting…`/`Rejecting…`/`Revoking…`), drafts surviving Refresh/list reloads and
   background-poll preservation, and the Freehand copy (no recommendation/ranking/auto-grant;
-  no tool selected or injected). The test count is 62 js package tests and 862 wire
-  assertions; the existing 714 wire assertions remain green.
+  no tool selected or injected). The test count is 67 js package tests and 910 wire
+  assertions; the existing 862 wire assertions remain green.
+- **The UI styling (v0.19.2)** (`ui/src/styles.mbt`, `ui/src/styles_wbtest.mbt`,
+  `ui/test/wire.test.mjs`): the 5 new js package tests cover the deterministic generated sheet
+  (`@css.stylesheet(luna_styles())`), layout/border/status-colour/hover/focus-visible/disabled/
+  placeholder/`@media` declarations, marker-first-plus-atoms, variant selection and class
+  stability (no empty tokens or `[object Object]`). The 48 new wire assertions cover exactly
+  one `#luna-css` as the last `<head>` style with generated rules, marker-plus-atom classes on
+  cards/badges/Grant/Reject/Revoke/reason/scope/facts/permissions/served, Refresh not
+  duplicating or rewriting `#luna-css`, file/Projects markup keeping markers with no
+  `files-styles`, and the served `index.html` statically containing the moved selectors and
+  `.create:hover`/`.delete:hover` with no proposal CSS or injection markers; the existing 862
+  pass. Full detail is in the [v0.19.2 release notes](releases/v0.19.2.md#verification).
 - Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
   process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
   (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session

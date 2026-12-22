@@ -539,21 +539,61 @@ the ADR update is in [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md).
   grant/reject/revoke; the hint states the operator grants capabilities and safety, not whether
   the abstraction is worth keeping. No ranking, recommendation, quality score, auto-grant,
   edit form, bulk approval or auto-selected/injected tool.
-- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, 651 MoonBit tests
-  (including **62** UI js tests and **862** wire assertions), golden 43, ADRs 33; the existing
-  714 UI assertions remain green and `build/ui/app.js` builds at 993,925 B. The console 411
-  breakdown and tool-loop/deploy evidence are in the
+- **Verification.** 1441 shell checks (unchanged), 252 Rust tests and a MoonBit test total of
+  651 (including **62** UI js tests and **862** wire assertions), golden 43, ADRs 33; the
+  existing 714 UI assertions remain green and `build/ui/app.js` builds at 991,433 B. The
+  console 411 breakdown and tool-loop/deploy evidence are in the
   [release notes](releases/v0.19.1.md#verification).
+
+## v0.19.2 — frontend: Luna CSS Style API pilot and static styles
+
+The 2026-12-22 follow-up is a **UI-only styling refactor** with no behaviour, API, backend, DB,
+env, DOM id, marker class, copy or policy change (`console.db` stays schema v4). Full notes,
+upgrade steps and verification are in the [release notes](releases/v0.19.2.md); the UI
+implementation is in [ui/README.md](../ui/README.md) and the CSS architecture in
+[development](development.md#ui-and-css-development).
+
+- **Luna CSS Style API pilot for Proposals.** `ui/src/styles.mbt` declares 33 top-level
+  immutable `@css.Style` values; `ui/src/proposals.mbt` keeps every existing marker class and
+  appends generated atomic classes, with dynamic variants via `.when`. One deterministic
+  sheet (`luna_css()` = `@css.stylesheet(luna_styles())`) is injected once at startup as
+  `<style id="luna-css">`; `ui/src/moon.pkg` imports `mizchi/luna/x/css`.
+- **Static legacy CSS.** The hand-written Proposals block and responsive rules were removed
+  from `ui/site/index.html`; the 106 file/Projects/human/git rules formerly returned by
+  `files_css()` moved verbatim into the page shell as one static block; `files_css()`,
+  `install_files_styles()` and `<style id="files-styles">` were deleted. All legacy CSS is
+  static from first paint; no runtime-injected legacy styles remain.
+- **Tradeoffs, measured.** `build/ui/app.js` 991,433 → **1,109,975 B** (+118,542 B);
+  `build/ui/index.html` 17,456 → **23,201 B** (+5,745 B: −3,700 proposal block, +9,315 moved
+  CSS); generated `#luna-css` **2,665 B** (90 atomic rules + 5 media blocks). A local
+  `luna css compile` experiment (Node 24 CLI + static `luna.css`) reached ~1,065,262 B,
+  recovering only ~45 KB, and was deliberately not adopted.
+- **Freehand unchanged.** Style-only: facts, actions, copy, operator-only scope and the
+  no-ranking/no-auto-grant/no-auto-selection boundary are untouched; no new data, capability,
+  policy or model-visible change.
+- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, **656** MoonBit tests
+  (including **67** UI js tests and **910** wire assertions; +5 styles tests / +48 CSS
+  assertions, existing 862 green), golden 43, ADRs 33, tool-loop suite 289, deploy suite 120;
+  backend/DB/API unchanged. Full detail is in the
+  [release notes](releases/v0.19.2.md#verification).
+
+**Future, non-blocking frontend follow-ups:** migrate the remaining views (Tools/Files/
+Projects/page shell) to the Luna Style API; optionally static-compile/precompile the sheet
+when Node 24 is available in the build/CI; JS minification/code-splitting; and a real-browser
+(Playwright) visual pass. None gates the current release.
 
 ## What is next
 
 The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0, item 1;
 see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)), with the operator
 **Proposals** UI following in v0.19.1 (see
-[v0.19.1](#v0191--tool-approvals-ui)); the **session file I/O P0/P0.1/P1a/P1b** and the
+[v0.19.1](#v0191--tool-approvals-ui)) and the frontend styling refactor (Luna CSS Style API
+pilot, static page CSS) in v0.19.2 (see
+[v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles)); the **session file
+I/O P0/P0.1/P1a/P1b** and the
 **control-plane SQLite store Phase 1** shipped on 2026-12-21 (v0.18.0, items 10 and 11); and the
 **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed
-re-prioritization after v0.19.0/v0.19.1** is:
+re-prioritization after v0.19.0/v0.19.1/v0.19.2** is:
 
 - **Next main track — P2 host bridge.** The local-only loopback host bridge for native folder
   pick/snapshot and "Save to folder" follows tool sedimentation Phase 1 (`GET /api/host`
@@ -564,6 +604,11 @@ re-prioritization after v0.19.0/v0.19.1** is:
   credentials (item 4) are the precondition for letting capabilities — including proposed
   tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
   inspect/backup/prune CLI are smaller items tracked beside them.
+- **Frontend follow-ups — future, non-blocking.** The v0.19.2 pilot leaves the other views
+  (Tools/Files/Projects/page shell) on hand-written static CSS; migrating them to the Luna
+  Style API, optional static compile/precompile (Node 24), JS minification/code-splitting
+  and the Playwright visual pass (item 8) are follow-ups, not prerequisites for P2 or the
+  security/evidence track.
 - **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1;
   remaining follow-ons after Phase 1: capability grammar v2 with partial grants/effective
   manifests, workspace tools or a session executor, `value_ref`/secret broker, version

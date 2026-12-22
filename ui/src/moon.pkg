@@ -1,6 +1,7 @@
 import {
   "mizchi/luna/js/resource",
   "mizchi/luna/dom" @element,
+  "mizchi/luna/x/css",
   "mizchi/js",
   "mizchi/js_core" @core,
   "mizchi/js_browser/dom" @doc,

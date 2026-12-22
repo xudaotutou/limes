@@ -5295,6 +5295,193 @@ assert(proposalGets(pollMark).length === 0 && proposalGets().length === pollGets
 assert(calls.slice(pollMark).some((call) => /\/events\?since=/.test(String(call.url))), "proposals poll: the session events poll ran during the wait");
 assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action stays usable after the repaint");
 
+// ---------------------------------------------------------------------------------------
+// Luna CSS Style API + static file/Projects styles. The Proposals view is rendered with
+// generated atomic classes beside its marker classes; one #luna-css stylesheet holds every
+// generated rule and is never re-injected on repaint; the legacy files/Projects/human/git CSS
+// is served statically from index.html instead of being injected by the bundle.
+// ---------------------------------------------------------------------------------------
+{
+  const lunaStyleEls = qa2("style#luna-css");
+  const lunaCss = lunaStyleEls[0]?.textContent ?? "";
+  const servedHtml = fs.readFileSync(htmlPath, "utf8");
+  const classTokens = (el) => (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const inLunaSheet = (cls) =>
+    lunaCss.includes("." + cls + "{") || lunaCss.includes("." + cls + ":");
+  const assertMarkerAtomic = (el, markers, label) => {
+    const tokens = classTokens(el);
+    const missing = markers.filter((marker) => !tokens.includes(marker));
+    const atoms = tokens.filter((token) => !markers.includes(token));
+    const unwired = atoms.filter((token) => !inLunaSheet(token));
+    assert(
+      el !== null && missing.length === 0 && atoms.length > 0 && unwired.length === 0,
+      label,
+      el === null
+        ? "element missing"
+        : "class=" + (el.getAttribute("class") ?? "") + " missing=" + missing.join(",") + " unwired=" + unwired.join(","),
+    );
+  };
+  const hasAtomRule = (el, markers, rule) =>
+    classTokens(el).some((token) => !markers.includes(token) && lunaCss.includes("." + token + rule));
+
+  // One generated stylesheet, injected into <head> after the static page CSS.
+  assert(lunaStyleEls.length === 1, "luna css: #luna-css is injected exactly once", "count=" + lunaStyleEls.length);
+  assert(lunaCss.length > 0, "luna css: the generated stylesheet is non-empty", "len=" + lunaCss.length);
+  assert(
+    /\._[0-9a-z]+\{display:flex\}/.test(lunaCss) && /\._[0-9a-z]+\{border-radius:10px\}/.test(lunaCss),
+    "luna css: generated rules cover layout and rounded cards",
+  );
+  assert(
+    /\._[0-9a-z]+:hover\{/.test(lunaCss) && /\._[0-9a-z]+:focus-visible\{/.test(lunaCss) && /\._[0-9a-z]+:disabled\{/.test(lunaCss) && /\._[0-9a-z]+::placeholder\{/.test(lunaCss),
+    "luna css: hover, focus-visible, disabled and placeholder rules are generated",
+  );
+  assert(
+    lunaCss.includes("@media(max-width:900px){") && lunaCss.includes("@media(max-width:520px){") && lunaCss.includes("flex:1 1 100%") && lunaCss.includes("padding:10px 11px") && lunaCss.includes("padding:7px 10px"),
+    "luna css: 900px and 520px responsive rules are generated",
+  );
+  assert(
+    ["var(--warn)", "var(--ok)", "var(--danger)", "var(--muted)"].every((color) => lunaCss.includes("border-left-color:" + color)) && lunaCss.includes("background:var(--ok-bg)") && lunaCss.includes("background:var(--danger-bg)"),
+    "luna css: card left-border and status-badge variants are generated",
+  );
+  assert(
+    !/\.proposal-[a-z0-9-]*\{/.test(lunaCss) && !/\.files-[a-z0-9-]*\{/.test(lunaCss) && !/\.project-[a-z0-9-]*\{/.test(lunaCss) && !lunaCss.includes("[object") && !lunaCss.includes("undefined"),
+    "luna css: the generated sheet is atomic only (no marker, file, project or object artefacts)",
+  );
+  assert(
+    doc2.head.lastElementChild?.id === "luna-css" && doc2.head.lastElementChild?.tagName === "STYLE",
+    "luna css: the generated sheet is appended after the page CSS so its atoms win ties",
+    doc2.head.lastElementChild?.id,
+  );
+  assert(
+    qa2("style").length === 2 && doc2.querySelector("style#files-styles") === null,
+    "static css: only the page stylesheet and #luna-css are in the document (no files-styles)",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+
+  // Pending card: marker classes first, then generated atomic classes carried by the sheet.
+  assertMarkerAtomic(q2("#proposals-view"), ["files-view", "proposals-view"], "proposal css: the view keeps files-view/proposals-view markers plus atomic classes");
+  assertMarkerAtomic(q2("#proposals-hint"), ["hint"], "proposal css: the hint keeps the hint marker plus its atomic margin");
+  assertMarkerAtomic(q2("#proposals"), ["proposal-list"], "proposal css: the list keeps its marker plus atomic layout");
+  assertMarkerAtomic(q2("#proposal-0"), ["proposal-card", "proposal-card-pending"], "proposal css: pending card keeps its marker classes plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-status-0"), ["proposal-status", "proposal-status-pending"], "proposal css: pending status badge keeps its marker classes plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-grant-0"), ["create", "proposal-grant"], "proposal css: Grant keeps create/proposal-grant markers plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-reject-0"), ["delete", "proposal-reject"], "proposal css: Reject keeps delete/proposal-reject markers plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-reason-0"), ["proposal-reason"], "proposal css: the reject reason input keeps its marker plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-scope-0"), ["proposal-scope"], "proposal css: the grant scope select keeps its marker plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-session-0"), ["proposal-fact"], "proposal css: fact spans keep the proposal-fact marker plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-permissions-0"), ["proposal-permissions"], "proposal css: the permissions span keeps its marker plus atomic classes");
+  assert(hasAtomRule(q2("#proposal-0"), ["proposal-card", "proposal-card-pending"], "{border-left-color:var(--warn)}"), "proposal css: the pending card carries the warn left-border atom");
+  assert(hasAtomRule(q2("#proposal-grant-0"), ["create", "proposal-grant"], ":hover{background:#21446f}"), "proposal css: Grant carries the generated create hover atom");
+  assert(hasAtomRule(q2("#proposal-reject-0"), ["delete", "proposal-reject"], ":hover{background:var(--danger-bg)}"), "proposal css: Reject carries the generated danger hover atom");
+  assert(hasAtomRule(q2("#proposal-reason-0"), ["proposal-reason"], "::placeholder{color:var(--faint)}"), "proposal css: the reject reason input carries the generated placeholder atom");
+  const createHover = servedHtml.match(/\.create:hover,[^{]*\{([^}]*)\}/)?.[1] ?? "";
+  const deleteHover = servedHtml.match(/\.delete:hover\{([^}]*)\}/)?.[1] ?? "";
+  const hasHoverDecls = (el, markers, hoverCss) =>
+    hoverCss
+      .split(";")
+      .map((decl) => decl.trim())
+      .filter(Boolean)
+      .every((decl) => classTokens(el).some((token) => !markers.includes(token) && lunaCss.includes("." + token + ":hover{" + decl + "}")));
+  assert(
+    createHover !== "" && deleteHover !== "" &&
+      hasHoverDecls(q2("#proposal-grant-0"), ["create", "proposal-grant"], createHover) &&
+      hasHoverDecls(q2("#proposal-reject-0"), ["delete", "proposal-reject"], deleteHover),
+    "static css: .create:hover/.delete:hover still apply logically (Grant/Reject carry the same hover declarations as atoms)",
+    "createHover=" + createHover + " deleteHover=" + deleteHover,
+  );
+
+  // A repaint rebuilds #app only: the head stylesheet stays exactly one, unchanged.
+  click2(q2("#proposals-refresh"));
+  await wait(280);
+  assert(
+    doc2.querySelectorAll("style#luna-css").length === 1 && doc2.querySelector("style#luna-css")?.textContent === lunaCss,
+    "luna css: a repaint does not duplicate or rewrite #luna-css",
+    "count=" + doc2.querySelectorAll("style#luna-css").length,
+  );
+
+  // Active + rejected cards: variant markers/atoms, Revoke and the served fact; read-only rows
+  // carry no actions.
+  proposalsList = [
+    proposalFixture({ id: tlId("a"), status: "active", scope: "shared", activated_at: 1797812100, served: true }),
+    proposalFixture({ id: tlId("b"), name: "net_tool", status: "rejected", session_id: null, scope: "shared" }),
+  ];
+  click2(q2("#proposals-refresh"));
+  await wait(280);
+  assertMarkerAtomic(q2("#proposal-0"), ["proposal-card", "proposal-card-active"], "proposal css: active card keeps its marker classes plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-status-0"), ["proposal-status", "proposal-status-active"], "proposal css: active status badge keeps its marker classes plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-revoke-0"), ["delete", "proposal-revoke"], "proposal css: Revoke keeps delete/proposal-revoke markers plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-served-0"), ["proposal-served", "proposal-served-ok"], "proposal css: Served keeps its marker classes plus its ok colour atom");
+  assertMarkerAtomic(q2("#proposal-1"), ["proposal-card", "proposal-card-rejected"], "proposal css: rejected card keeps its marker classes plus atomic classes");
+  assertMarkerAtomic(q2("#proposal-status-1"), ["proposal-status", "proposal-status-rejected"], "proposal css: rejected status badge keeps its marker classes plus atomic classes");
+  assert(hasAtomRule(q2("#proposal-0"), ["proposal-card", "proposal-card-active"], "{border-left-color:var(--ok)}"), "proposal css: the active card carries the ok left-border atom");
+  assert(hasAtomRule(q2("#proposal-1"), ["proposal-card", "proposal-card-rejected"], "{border-left-color:var(--danger)}"), "proposal css: the rejected card carries the danger left-border atom");
+  assert(hasAtomRule(q2("#proposal-status-0"), ["proposal-status", "proposal-status-active"], "{background:var(--ok-bg)}"), "proposal css: the active badge carries the ok-bg atom");
+  assert(q2("#proposal-grant-1") === null && q2("#proposal-reject-1") === null && q2("#proposal-revoke-1") === null, "proposal css: a rejected card has no action buttons");
+
+  // Files view: its markup keeps its marker classes and relies on the static sheet; opening it
+  // injects nothing and no #files-styles ever appears.
+  click2(row2("probe"));
+  await wait(180);
+  click2(q2("#files-toggle"));
+  await wait(320);
+  assert(
+    q2("#files-view")?.classList.contains("files-view") === true && q2("#files-view .files-head") !== null && q2("#files-view .files-tabs") !== null && qa2("#files-view .files-tab").length === 4 && q2("#files-body") !== null,
+    "static css: the Files view keeps its files-view/files-head/files-tabs/files-body markers",
+  );
+  assert(qa2("#files-view .tree-entry").length >= 1, "static css: the workspace tree renders tree-entry marker rows", String(qa2("#files-view .tree-entry").length));
+  assert(
+    doc2.querySelector("style#files-styles") === null && qa2("style").length === 2,
+    "static css: opening Files injects no <style id=\"files-styles\">",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+
+  // Projects view: marker classes stay in the DOM; the project card and form are styled by the
+  // static sheet only.
+  projectsList = [projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Do alpha")];
+  click2(q2("#projects-toggle"));
+  await wait(320);
+  assert(
+    q2("#projects-view")?.classList.contains("files-view") === true && q2("#projects-view")?.classList.contains("projects-view") === true,
+    "static css: the Projects view keeps its files-view/projects-view markers",
+  );
+  assert(
+    q2("#projects")?.classList.contains("project-list") === true && q2("#project-0")?.classList.contains("project-card") === true && q2("#projects-view .project-head") !== null && q2("#projects-view .project-name") !== null && q2("#projects-view .project-actions") !== null,
+    "static css: project list/card/head/name/actions keep their marker classes",
+  );
+  assert(
+    q2("#project-form")?.classList.contains("project-form") === true && q2("#project-name")?.classList.contains("project-field") === true,
+    "static css: the project create form keeps project-form/project-field markers",
+  );
+  assert(
+    doc2.querySelector("style#files-styles") === null && qa2("style#luna-css").length === 1,
+    "static css: opening Projects injects no legacy stylesheet and keeps the single #luna-css",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+
+  // The served page shell carries the moved file/Projects/human/git rules statically, once, and
+  // no Proposals visual CSS at all.
+  const staticSelectors = [".attach-row{", ".staged-file{", ".files-view{", ".files-head{", ".files-tab{", ".project-card{", ".project-form{", ".human-attach{", ".new-repo-url{", ".push-input{"];
+  const missingStatic = staticSelectors.filter((selector) => !servedHtml.includes(selector));
+  assert(missingStatic.length === 0, "static css: file/Projects/human/git rules are in index.html from first paint", "missing=" + missingStatic.join(","));
+  assert(
+    servedHtml.includes(".delete:hover{") && servedHtml.includes(".create:hover"),
+    "static css: the shared create/delete hover rules stay in index.html",
+  );
+  assert(
+    servedHtml.split(".files-view{").length - 1 === 1,
+    "static css: .files-view is declared once (no duplicated file rules)",
+    "count=" + (servedHtml.split(".files-view{").length - 1),
+  );
+  assert(
+    !/\.proposal-[a-z0-9-]*/.test(servedHtml) && !servedHtml.includes("proposals-view"),
+    "static css: index.html carries no proposal visual rules or proposal marker selectors",
+  );
+  assert(
+    !servedHtml.includes("files-styles") && !servedHtml.includes("ensure_extra_styles"),
+    "static css: index.html has no runtime-injection marker or legacy helper reference",
+  );
+}
+
 
 out("");
 if (failures === 0) {

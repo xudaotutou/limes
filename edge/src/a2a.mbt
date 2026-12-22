@@ -42,7 +42,7 @@ pub fn a2a_server(runner : TaskRunner, public_url : String) -> @moona2a.Server {
   let card = @moona2a.AgentCard::new(
     "limes",
     "A limes task boundary exposed over the Agent2Agent protocol",
-    "0.19.1",
+    "0.19.2",
     public_url + "/a2a",
     [
       @moona2a.AgentSkill::new(

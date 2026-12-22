@@ -3480,8 +3480,9 @@ fn main {
         shown_selected: Ref(""),
         focus_after: Ref(if restored == "" { "token-input" } else { "" }),
       }
-      // The file-I/O styles live in the page head, outside `#app` (which every repaint replaces).
-      install_files_styles()
+      // The generated Luna CSS styles live in the page head, outside `#app` (which every repaint
+      // replaces), injected once as `<style id="luna-css">`.
+      install_luna_styles()
       let _ = effect(fn() { app.render() })
       // A token kept by this tab was restored above: load without asking again.
       if restored != "" {

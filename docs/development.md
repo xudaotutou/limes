@@ -257,8 +257,9 @@ artifact under `<home>/tools/candidates/` → `console.db` schema v4 (`tools`/`t
 `capability_grants`/append-only `control_events`) → active materialization under
 `<home>/tools/active/<name>/` → operator-preprovisioned `limes-toolhost serve --tools-dir`
 serving `/mcp/<name>`; grants/rejections/revocations go through the console's **Proposals**
-view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; styles in `ui/site/index.html`)
-or `/api/tool-proposals`, and the console merges operator-registry + active DB tools +
+view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; styles via the Luna CSS Style API in
+`ui/src/styles.mbt`, static page CSS in `ui/site/index.html`) or `/api/tool-proposals`, and
+the console merges operator-registry + active DB tools +
 `limes_control` into per-session
 catalogs (`<home>/mcp/catalogs/<session>.json`). The toolhost has no DB, compiler or key.
 The manual `serve <manifest...>` + `register` path remains for external/manual artifacts.
@@ -322,6 +323,33 @@ just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add 
   `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit` runs
   `limes-forge build` + `limes-forge test` inside the image. The dev container has no
   container runtime, so the images themselves are validated in CI.
+
+## UI and CSS development
+
+The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to
+one ES module plus the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns the app
+state and view wiring, `ui/src/proposals.mbt` is the operator **Proposals** view and
+`ui/src/files.mbt` the file/Projects views. `just ui` builds `build/ui/app.js` and copies
+`ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks the module and
+`just ui-test` runs the jsdom wire test (`node ui/test/wire.test.mjs`) after the build.
+
+**CSS architecture (v0.19.2).** All legacy CSS is static in `ui/site/index.html` from first
+paint: the page shell plus one commented block of 106 file/Projects/human/git rules moved
+verbatim from the former `files_css()` in `ui/src/files.mbt`. The Proposals view is the
+**Luna CSS Style API** pilot: `ui/src/styles.mbt` declares 33 top-level immutable `@css.Style`
+values; `ui/src/proposals.mbt` helpers keep the existing marker classes and append generated
+atomic classes (dynamic variants via `.when`); `luna_css()` resolves
+`@css.stylesheet(luna_styles())` over all styles and `install_luna_styles()` injects
+`<style id="luna-css">` once at startup, after the page stylesheet. There is no legacy
+registry, `with_vars`, inline style, `files_css()` or `files-styles` runtime injection.
+`ui/src/moon.pkg` imports `mizchi/luna/x/css`; the pinned `mizchi/luna@0.26.2` supports the
+typed Style API while the linked upstream CSS page documents the older string API. Tests:
+`styles_wbtest.mbt` covers the sheet, declarations, markers+atoms and variants;
+`ui/test/wire.test.mjs` asserts the one `#luna-css` and static `index.html` selectors; see
+[ui/README.md](../ui/README.md#css-architecture-v0192). New views stay on static page CSS
+until migrated; the Style API is the intended direction. The bundle tradeoff (app.js
++118,542 B) and the optional static-compile future are in the
+[v0.19.2 release notes](releases/v0.19.2.md#tradeoffs-and-measurements).
 
 ## Layout
 
@@ -389,8 +417,10 @@ console/tests/                     black-box contract harness, fake runtimes, go
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills
 ui/                                 the browser UI: MoonBit + luna, one static ES module; the
                                     operator Proposals view is `ui/src/proposals.mbt` (helpers in
-                                    `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`,
-                                    styles in `ui/site/index.html`)
+                                    `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`);
+                                    CSS: static page CSS in `ui/site/index.html` plus the Luna CSS
+                                    Style API pilot in `ui/src/styles.mbt` (`styles_wbtest.mbt`), with
+                                    `mizchi/luna/x/css` imported in `ui/src/moon.pkg`
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
 crates/tool-contract/               tool manifest/digest/policy contract + shared validators

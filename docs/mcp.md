@@ -500,8 +500,10 @@ proposals polling and no action on open.
   the abstraction is worth keeping. No tool is selected or injected automatically." It does
   not rank, recommend, auto-grant or judge the abstraction.
 
-See [ui/README.md](../ui/README.md) for the view's DOM ids, test coverage and CSS injection,
-and the [v0.19.1 release notes](releases/v0.19.1.md). The API remains available for
+See [ui/README.md](../ui/README.md) for the view's DOM ids, test coverage and CSS
+architecture (the Proposals styling moved to the Luna CSS Style API in v0.19.2; see the
+[v0.19.2 release notes](releases/v0.19.2.md)), and the
+[v0.19.1 release notes](releases/v0.19.1.md). The API remains available for
 automation; the view and the API share the exact status/error rules above.
 
 ### Serving, catalogs, environment and gateway

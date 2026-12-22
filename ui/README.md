@@ -8,9 +8,12 @@ compiled from MoonBit with
 bundler, no npm in production; the console service serves two static files:
 
 ```
-build/ui/index.html   the page shell (public: a browser cannot send a header before it loads)
-build/ui/app.js       one ES module, no imports, 991,433 B release (~0.99 MB)
+build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 23,201 B
+build/ui/app.js       one ES module, no imports, 1,109,975 B release (~1.11 MB)
 ```
+
+Styles are static page CSS plus the v0.19.2 **Luna CSS Style API** pilot for the Proposals
+view; see [CSS architecture](#css-architecture-v0192).
 
 The page talks to the JSON API in [`console/`](../console/README.md):
 
@@ -144,7 +147,8 @@ clears it.
 
 The MoonBit toolchain is pinned by `moon.mod` (`luna@0.26.2`, `mizchi/js*@0.13.1`,
 `mizchi/js_web@0.13.2`); this dependency chain is pre-1.0 and sensitive to the `moonc`
-version, so upgrade it deliberately rather than with `moon upgrade`.
+version, so upgrade it deliberately rather than with `moon upgrade`. `ui/src/moon.pkg`
+imports `mizchi/luna/x/css` (`@css`) for the Proposals Style API.
 
 The root `moon.work` names this module, so one workspace build covers the kernel, the
 gateway and the UI:
@@ -159,6 +163,70 @@ cp ui/site/index.html build/ui/index.html
 
 Or, from the repository root, `just ui` (the same steps). `build/ui/` is generated and
 git-ignored, and it is what the console image COPYs and what the wire test reads.
+
+## CSS architecture (v0.19.2)
+
+The page's styling has two layers, both delivered without a CSS build step:
+
+- **Static page CSS in `ui/site/index.html`.** The page shell (layout, sidebar, timeline,
+  token form, Tools panel, notices, shared `.create`/`.delete` buttons, ...) plus one
+  commented block of **106 rules** for files/Projects/human/git moved verbatim from the
+  former `files_css()` in `ui/src/files.mbt`. It is in the HTML from first paint, before
+  `app.js` runs. There are no `.proposal-*`/`proposals-view` selectors in the page shell and
+  no runtime-injected legacy stylesheet.
+- **Proposals: Luna CSS Style API.** The
+  [Luna CSS docs](https://luna.mizchi.workers.dev/luna/css/) document the legacy string API;
+  the pinned `mizchi/luna@0.26.2` supports the newer typed Style API used here.
+  `ui/src/styles.mbt` declares **33 top-level immutable
+  `@css.Style` values** (outside every render callback) for the whole Proposals view: layout,
+  list/hint/notice, card and left-border status variants, head/name/version/status badge
+  (+4 status variants)/description, facts/fact/permissions line+mono, scope row/label/
+  select/reason, actions plus grant/reject/revoke extras, served ok/warn, the
+  `max-width:900px` and `max-width:520px` media rules, and hover/focus-visible/disabled/
+  placeholder states. `ui/src/moon.pkg` imports `mizchi/luna/x/css` (`@css`).
+  - `ui/src/proposals.mbt` builds `class` through helpers that keep every marker class the
+    DOM, tests and shared static rules depend on (`proposal-card proposal-card-<status>`,
+    `proposal-status`, `proposal-head`, `create proposal-grant`, `delete proposal-reject`,
+    ...) and append generated atomic classes. Dynamic variants (status colours, served
+    ok/warn) use `.when(...)`; an unknown status keeps its markers plus the base rules.
+  - `luna_css()` is `@css.stylesheet(luna_styles())` over **all** styles, including inactive
+    variants. The sheet is deterministic, independent of the legacy global CSS registries,
+    never needs re-injection on a status change, and uses neither `with_vars` nor inline
+    `style` attributes.
+  - `install_luna_styles()` (called once at startup from `ui/src/main.mbt`) injects
+    `<style id="luna-css">` into `<head>` after the page stylesheet, and is a no-op on a
+    second call. `render_to` owns `#app` only, so the style survives every repaint.
+  - `files_css()`, `install_files_styles()` and `<style id="files-styles">` no longer exist;
+    all legacy CSS is static from first paint.
+
+### Migration guidance for new/future views
+
+- Start with static page CSS in `ui/site/index.html` unless the view is the next migration
+  target. Do not reintroduce a runtime-injected legacy `<style>` or a second stylesheet
+  mechanism.
+- To migrate a view to the Style API: declare its `@css.Style` values top-level in a
+  `styles*.mbt` module (outside render callbacks); keep existing marker classes and DOM ids
+  and append `@css.attrs(styles).class_name`; express dynamic variants with `.when(...)`;
+  resolve the sheet once with `@css.stylesheet([...])` and inject it once into `<head>` (a
+  new style id, or extend `#luna-css`); add whitebox tests for the generated rules and wire
+  assertions for markers+atoms; remove the matching rules from `ui/site/index.html`.
+- The current `luna_css()` intentionally includes inactive variants so one sheet covers the
+  whole view; keep that property if you extend the Proposals styles.
+
+### Tradeoff and test coverage
+
+- **Bundle cost.** `build/ui/app.js` grew 991,433 → **1,109,975 B** (+118,542 B for the Style
+  API runtime and styles code); `build/ui/index.html` grew 17,456 → **23,201 B** (+5,745 B:
+  −3,700 proposal block, +9,315 moved file CSS); the generated `#luna-css` is **2,665 B** (90
+  atomic rules + 5 media blocks). Static compilation (`luna css compile`, Node 24) is a
+  future option, not adopted: a local experiment recovered only ~45 KB.
+- **Tests.** `ui/src/styles_wbtest.mbt` (5 js tests) covers the deterministic sheet,
+  layout/border/status-colour/hover/focus-visible/disabled/placeholder/`@media` declarations,
+  marker-first + atoms, variant selection and class stability. `ui/test/wire.test.mjs`
+  (+48 assertions) checks the single `#luna-css` (last head style, generated rules),
+  marker+atoms on the Proposals DOM, Refresh not duplicating it, no `files-styles`, and the
+  served `index.html` statically containing the moved selectors and `.create:hover`/
+  `.delete:hover` with no proposal CSS. Totals: **67** js tests and **910** wire assertions.
 
 ## Run it against a real console
 
@@ -183,7 +251,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **862** assertions against jsdom with a stubbed `fetch`: the
+`node ui/test/wire.test.mjs` runs **910** assertions against jsdom with a stubbed `fetch`: the
 token form (including Enter), focus management, `sessionStorage`, the `?since=` poll and
 scroll preservation, background list/facts refresh, capability-gated Send/Stop command/Stop
 session (including Kubernetes and CLI/foreign capabilities and explanations), the create flow
@@ -193,19 +261,25 @@ badge, and every refusal the API can return. It also drives the Tool artifacts p
 lazy first load and bearer header, the card DOM (fields, digests, permissions JSON, allowlist
 shapes, schema `<details>`), the no-URL/no-secret render, close/reopen without refetch,
 Refresh against the populated/empty/500/404/401 answers, reconnect reset, and selecting a
-session closing the view. It also drives the **Proposals** view (148 of the 862 assertions):
+session closing the view. It also drives the **Proposals** view (148 of the 862 prior assertions):
 opening/view switching (closing Tools/Files/Projects and vice versa), lazy fetch, header
 count/Refresh/Close, loading/empty/error/401, cards and every fact (including full-grammar
 "none (pure compute)", validation presence and times), grant in `session` and `shared` scope,
 reject with a trimmed reason and with a blank reason (`{}`), reject/revoke errors, revoke,
 served/unserved, in-flight disable and button labels, drafts across refresh/reload and
-background-poll preservation, and the Freehand copy/no auto-grant.
+background-poll preservation, and the Freehand copy/no auto-grant. It also covers the v0.19.2
+styling work (48 of the 910 assertions): exactly one `#luna-css` as the last `<head>` style
+with generated atomic rules, marker-plus-atom classes on the Proposals DOM, Refresh not
+duplicating or rewriting it, no `files-styles`, and the served `index.html` statically
+containing the moved file/Projects selectors and `.create:hover`/`.delete:hover` with no
+proposal CSS or injection markers.
 
 The pure helpers have whitebox tests in `src/tools_wbtest.mbt` (`parse_tools`,
-`short_digest`, `allowlist_text`, `tools_label`) and `src/proposals_wbtest.mbt` (copy,
-status/served/validation/time text, permission display, scope choices and action bodies); they
-run offline with the rest of the UI's **62** js-target MoonBit tests in `just moon-test` (and
-`moon test -p limes/ui/src`).
+`short_digest`, `allowlist_text`, `tools_label`), `src/proposals_wbtest.mbt` (copy,
+status/served/validation/time text, permission display, scope choices and action bodies) and
+`src/styles_wbtest.mbt` (the deterministic Luna sheet, generated declarations, marker-first +
+atoms, variants and class stability); they run offline with the rest of the UI's **67**
+js-target MoonBit tests in `just moon-test` (and `moon test -p limes/ui/src`).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -274,17 +348,19 @@ dev container here lacks `libglib`/`nss`).
   opening of the Tools or Proposals view does. The Proposals view has no polling and no action
   on open; only `Refresh` (or a successful action) reloads it. Tool metadata caches (`tools_loaded`)
   so a reopen does not refetch; a failed load leaves it retryable.
-- **Styles.** Shell styles, including the Proposals block, live in `ui/site/index.html` (the
-  canonical stylesheet); file/Projects styles are injected by `ui/src/files.mbt`
-  (`ensure_extra_styles`), so no extra stylesheet file is needed. The view's own
-  code/state/helpers are in `ui/src/proposals.mbt`,
-  wired into `ui/src/main.mbt`; `ui/src/pkg.generated.mbti` is updated for the new public
-  helpers. The tools response is read with the same hand-rolled JSON helpers as the session
-  rows (no serialization dependency); the `inputSchema`/`permissions` objects are kept as
-  `Json` and shown with `stringify()`, and the digests/allowlist are pure formatting helpers
-  (`short_digest`, `allowlist_text`, `tools_label`) covered by whitebox tests. The Proposals
-  view reads the same hand-rolled JSON and reuses `stringify()` for permissions; its scope and
-  action-body helpers are pure and whitebox-tested (`proposals_wbtest.mbt`).
+- **Styles.** Static page CSS (the shell and the 106 moved file/Projects/human/git rules) is
+  in `ui/site/index.html`; the Proposals view is the Luna CSS Style API pilot in
+  `ui/src/styles.mbt`, with one generated `<style id="luna-css">` injected into `<head>` at
+  startup. There is no `files_css()`/`files-styles` runtime injection. See
+  [CSS architecture](#css-architecture-v0192). The view's own code/state/helpers are in
+  `ui/src/proposals.mbt`, wired into `ui/src/main.mbt`. The tools response is read with the
+  same hand-rolled JSON helpers as the session rows (no serialization dependency); the
+  `inputSchema`/`permissions` objects are kept as `Json` and shown with `stringify()`, and the
+  digests/allowlist are pure formatting helpers (`short_digest`, `allowlist_text`,
+  `tools_label`) covered by whitebox tests. The Proposals view reads the same hand-rolled JSON
+  and reuses `stringify()` for permissions; its scope and action-body helpers are pure and
+  whitebox-tested (`proposals_wbtest.mbt`), as are the generated styles
+  (`styles_wbtest.mbt`).
 - **Polling.** `since` is the absolute `seq` of the last event shown, so paging composes; a
   poll returns only new rows and an empty answer changes no signal, which means no repaint.
   A failed poll is retried on the next tick; a non-401 poll failure raises the separate

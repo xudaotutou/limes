@@ -844,7 +844,7 @@ fn proposal_scope_select(
   options.push(jsx("option", shared_attrs, [text("shared (all sessions)")]))
   let attrs = [
     ("id", attr_static("proposal-scope-" + index.to_string())),
-    ("className", attr_static("proposal-scope")),
+    ("className", attr_static(proposal_scope_class())),
     ("aria-label", attr_static("Grant scope")),
   ]
   if busy {
@@ -869,16 +869,16 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
   let status = proposal_status_text(proposal.status)
   let children : Array[DomNode] = []
   children.push(
-    div(class="proposal-head") <| [
-      span(class="proposal-name") <| [
+    div(class=proposal_head_class()) <| [
+      span(class=proposal_name_class()) <| [
         text(proposal.name),
       ],
-      span(class="proposal-version") <| [
+      span(class=proposal_version_class()) <| [
         text("v" + proposal.version),
       ],
       span(
         id="proposal-status-" + index.to_string(),
-        class="proposal-status proposal-status-" + status,
+        class=proposal_status_class(status),
       ) <| [
         text(status),
       ],
@@ -886,21 +886,24 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
   )
   if proposal.description != "" {
     children.push(
-      p(class="proposal-description") <| [
+      p(class=proposal_description_class()) <| [
         text(proposal.description),
       ],
     )
   }
   let facts : Array[DomNode] = []
   facts.push(
-    span(id="proposal-session-" + index.to_string(), class="proposal-fact") <| [
+    span(
+      id="proposal-session-" + index.to_string(),
+      class=proposal_fact_class(),
+    ) <| [
       text(proposal_session_text(proposal.session_id)),
     ],
   )
   if proposal.status == "pending" {
     facts.push(
       div(
-        class="proposal-scope-row",
+        class=proposal_scope_row_class(),
         on=events().change(fn(ev) {
           let value = ev.target().as_any()._get("value").to_string()
           app.set_proposal_scope(index, value)
@@ -908,7 +911,7 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
       ) <| [
         label(
           for_="proposal-scope-" + index.to_string(),
-          class="proposal-label",
+          class=proposal_label_class(),
         ) <| [
           text("Grant scope"),
         ],
@@ -919,7 +922,7 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
     facts.push(
       span(
         id="proposal-scope-label-" + index.to_string(),
-        class="proposal-fact",
+        class=proposal_fact_class(),
       ) <| [
         text(
           "scope: " + proposal_scope_label(proposal.scope, proposal.session_id),
@@ -927,41 +930,43 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
       ],
     )
   }
-  children.push(div(class="proposal-facts") <| facts)
+  children.push(div(class=proposal_facts_class()) <| facts)
   children.push(
-    p(class="proposal-fact proposal-permissions-line") <| [
+    p(class=proposal_permissions_line_class()) <| [
       text("requested capabilities: "),
       span(
         id="proposal-permissions-" + index.to_string(),
-        class="proposal-permissions",
+        class=proposal_permissions_class(),
       ) <| [
         text(proposal.permissions),
       ],
     ],
   )
   let meta : Array[DomNode] = [
-    span(id="proposal-validation-" + index.to_string(), class="proposal-fact") <| [
+    span(
+      id="proposal-validation-" + index.to_string(),
+      class=proposal_fact_class(),
+    ) <| [
       text(proposal_validation_text(proposal.has_validation)),
     ],
   ]
   let times = proposal_times_text(proposal)
   if times != "" {
     meta.push(
-      span(id="proposal-times-" + index.to_string(), class="proposal-fact") <| [
+      span(
+        id="proposal-times-" + index.to_string(),
+        class=proposal_fact_class(),
+      ) <| [
         text(times),
       ],
     )
   }
-  children.push(div(class="proposal-facts") <| meta)
+  children.push(div(class=proposal_facts_class()) <| meta)
   if proposal.status == "active" {
     children.push(
       p(
         id="proposal-served-" + index.to_string(),
-        class=if proposal.served {
-          "proposal-served proposal-served-ok"
-        } else {
-          "proposal-served proposal-served-warn"
-        },
+        class=proposal_served_class(proposal.served),
       ) <| [
         text(proposal_served_text(proposal.served)),
       ],
@@ -970,10 +975,10 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
   if proposal.status == "pending" {
     let reason = string_at(app.proposal_reasons.val, index, "")
     children.push(
-      div(class="proposal-actions") <| [
+      div(class=proposal_actions_class()) <| [
         input(
           id="proposal-reason-" + index.to_string(),
-          class="proposal-reason",
+          class=proposal_reason_class(),
           type_="text",
           placeholder="Optional reason for rejecting",
           value=reason,
@@ -993,7 +998,7 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
         ),
         button(
           id="proposal-grant-" + index.to_string(),
-          class="create proposal-grant",
+          class=proposal_grant_class(),
           disabled=busy,
           dyn_attrs=[
             (
@@ -1009,7 +1014,7 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
         ],
         button(
           id="proposal-reject-" + index.to_string(),
-          class="delete proposal-reject",
+          class=proposal_reject_class(),
           disabled=busy,
           dyn_attrs=[
             (
@@ -1027,10 +1032,10 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
     )
   } else if proposal.status == "active" {
     children.push(
-      div(class="proposal-actions") <| [
+      div(class=proposal_actions_class()) <| [
         button(
           id="proposal-revoke-" + index.to_string(),
-          class="delete proposal-revoke",
+          class=proposal_revoke_class(),
           disabled=busy,
           dyn_attrs=[
             (
@@ -1049,7 +1054,7 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
   }
   li(
     id="proposal-" + index.to_string(),
-    class="proposal-card proposal-card-" + status,
+    class=proposal_card_class(status),
     dyn_attrs=[
       ("data-id", attr_static(proposal.id)),
       ("data-name", attr_static(proposal.name)),
@@ -1098,25 +1103,25 @@ fn proposals_view(app : App) -> DomNode {
     ],
   )
   children.push(
-    p(id="proposals-hint", class="hint") <| [
+    p(id="proposals-hint", class=proposal_hint_class()) <| [
       text(proposals_hint_text()),
     ],
   )
   if error != "" {
     children.push(
-      p(id="proposals-error", class="notice") <| [
+      p(id="proposals-error", class=proposal_notice_class()) <| [
         text(error),
       ],
     )
   } else if loading && list.length() == 0 {
     children.push(
-      p(id="proposals-loading", class="hint") <| [
+      p(id="proposals-loading", class=proposal_hint_class()) <| [
         text("Loading tool proposals…"),
       ],
     )
   } else if loaded && list.length() == 0 {
     children.push(
-      p(id="proposals-empty", class="hint") <| [
+      p(id="proposals-empty", class=proposal_hint_class()) <| [
         text(proposals_empty_text()),
       ],
     )
@@ -1125,13 +1130,13 @@ fn proposals_view(app : App) -> DomNode {
     for i, proposal in list {
       rows.push(proposal_card(app, i, proposal))
     }
-    children.push(ul(id="proposals", class="proposal-list") <| rows)
+    children.push(ul(id="proposals", class=proposal_list_class()) <| rows)
   } else {
     children.push(
-      p(id="proposals-loading", class="hint") <| [
+      p(id="proposals-loading", class=proposal_hint_class()) <| [
         text("Loading tool proposals…"),
       ],
     )
   }
-  section(id="proposals-view", class="files-view proposals-view") <| children
+  section(id="proposals-view", class="files-view " + proposal_view_class()) <| children
 }

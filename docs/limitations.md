@@ -428,6 +428,15 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s channel, a desktop browser
   opener, Windows, and installers/signed binaries. A fake runtime proves the command shape,
   not that a new engine version accepts it.
+- **Frontend styling is a pilot, and rendering is still unproven.** In v0.19.2 only the
+  **Proposals** view uses the Luna CSS Style API (`ui/src/styles.mbt`); Tools, Files, Projects
+  and the page shell still use hand-written static CSS in `ui/site/index.html`. The generated
+  `#luna-css` sheet is produced at runtime once at startup rather than statically compiled,
+  and the `luna css compile` route (~45 KB saved) is measured only and deferred; there is no
+  JS minification/code-splitting. The jsdom wire test proves the DOM, classes and generated
+  rules, not real-browser rendering, layout, focus or a live network stack; a Playwright
+  visual pass remains the missing half (item 8 in [roadmap](roadmap.md)). No behaviour,
+  policy or data rule depends on the styling refactor.
 - **The containerized console + socket launcher is the deployment shape, and these are its
   limits.** The console container mounts the runtime socket and can create or remove
   containers with host-level authority; the console token is a root-equivalent bearer
