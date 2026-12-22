@@ -85,6 +85,9 @@ files, so the new tools/grants rows in `console.db` were only part of the pictur
 - Tool artifact bytes stay under `<home>/tools/`; skill bytes under `<home>/skills/`;
   catalogs remain derived files `<home>/mcp/catalog.json` and
   `<home>/mcp/catalogs/<session>.json`.
+- The v4→v5 migration also rebuilds `capability_grants` so `grant_kind` is
+  `auto|person`; legacy `operator` values are rewritten to `person` (the
+  v4-only constraint is not kept).
 
 ### 3. Provider and MCP control
 
