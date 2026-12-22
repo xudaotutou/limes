@@ -45,11 +45,28 @@ bad() { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
 TMP=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 
+# Markdown assertions are about the documented facts, not where the source wraps: normalize
+# whitespace in the docs once and use those copies for phrase checks (line-order checks below
+# keep reading the original files). `has` does the same for its .md arguments.
+flat() { tr '\n' ' ' < "$1" | tr -s '[:space:]' ' '; }
+DEPLOY_FLAT=$TMP/deploy.flat
+K8S_FLAT=$TMP/k8s.flat
+KIRI_FLAT=$TMP/kiri.flat
+flat "$DEPLOY_DOC" > "$DEPLOY_FLAT"
+flat "$K8S_README" > "$K8S_FLAT"
+flat "$KIRI_DOC" > "$KIRI_FLAT"
+
 has() { # file label pattern
-  if grep -qE -- "$3" "$1"; then ok "$2"; else bad "$2 (no match for: $3 in $(basename "$1"))"; fi
+  case "$1" in
+    *.md) if flat "$1" | grep -qE -- "$3"; then ok "$2"; else bad "$2 (no match for: $3 in $(basename "$1"))"; fi ;;
+    *) if grep -qE -- "$3" "$1"; then ok "$2"; else bad "$2 (no match for: $3 in $(basename "$1"))"; fi ;;
+  esac
 }
 hasnt() {
-  if grep -qE -- "$3" "$1"; then bad "$2 (found: $3)"; else ok "$2"; fi
+  case "$1" in
+    *.md) if flat "$1" | grep -qE -- "$3"; then bad "$2 (found: $3)"; else ok "$2"; fi ;;
+    *) if grep -qE -- "$3" "$1"; then bad "$2 (found: $3)"; else ok "$2"; fi ;;
+  esac
 }
 block() { # file start end  -> the text between two section headings
   awk -v start="$2" -v end="$3" '$0 ~ start {f=1} $0 ~ end {f=0} f' "$1"
@@ -274,30 +291,30 @@ if grep -qE '^[[:space:]]*key: provider-key[[:space:]]*$' "$K8S"; then
 else
   bad "kubernetes: secretKeyRef.key is not provider-key"
 fi
-if grep -qE 'provider-key' "$DEPLOY_DOC"; then
+if grep -qE 'provider-key' "$DEPLOY_FLAT"; then
   ok "docs: the deployment doc uses provider-key"
 else
   bad "docs: the deployment doc does not use provider-key"
 fi
-if grep -qE 'api-key' "$SECRET" "$K8S" "$CONSOLE" "$DEPLOY_DOC"; then
+if grep -qE 'api-key' "$SECRET" "$K8S" "$CONSOLE" "$DEPLOY_FLAT"; then
   bad "provider key: a scoped manifest or doc still says api-key"
 else
   ok "provider key: only provider-key is used in the manifests and deploy doc"
 fi
 
 # ---- Kubernetes docs: context, ordering, Magpie and Pod loopback ---------------------
-if grep -qE 'kubectl --context' "$DEPLOY_DOC"; then
+if grep -qE 'kubectl --context' "$DEPLOY_FLAT"; then
   ok "docs: kubectl --context is documented"
 else
   bad "docs: kubectl --context is not documented"
 fi
-if grep -qE '127\.0\.0\.1`? inside a (session )?Pod is' "$DEPLOY_DOC"; then
+if grep -qE '127\.0\.0\.1`? inside a (session )?Pod is' "$DEPLOY_FLAT"; then
   ok "docs: 127.0.0.1 inside a Pod is explained as the Pod itself"
 else
   bad "docs: 127.0.0.1 inside a Pod is not explained as the Pod itself"
 fi
-if grep -qE 'magpie\.<namespace>\.svc\.cluster\.local' "$DEPLOY_DOC" &&
-   grep -qE 'outside URL|outside the cluster' "$DEPLOY_DOC"; then
+if grep -qE 'magpie\.<namespace>\.svc\.cluster\.local' "$DEPLOY_FLAT" &&
+   grep -qE 'outside URL|outside the cluster' "$DEPLOY_FLAT"; then
   ok "docs: Magpie in-cluster Service DNS vs outside URL is documented"
 else
   bad "docs: Magpie in-cluster Service DNS vs outside URL is not documented"
@@ -487,15 +504,15 @@ if grep -qF '"/var/lib/limes/human-channels"' "$KIRI_STORAGE_SCRIPT" &&
 else
   bad "kiri storage script: the human-channel host dir, claim check/wait/bind or console mount check is missing"
 fi
-if grep -qF 'limes-human-channels' "$KIRI_DOC" &&
-   grep -qF '/var/lib/limes/human-channels' "$KIRI_DOC" &&
-   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_DOC" &&
-   grep -qF '/state/human' "$KIRI_DOC" &&
-   grep -qF 'subPath: <session>' "$KIRI_DOC" &&
-   grep -qF '/human/inbox.jsonl' "$KIRI_DOC" &&
-   grep -qF 'message API still refuses' "$KIRI_DOC" &&
-   grep -qF 'UI disables messaging' "$KIRI_DOC" &&
-   grep -qF 'scripts/kiri-session-storage.ps1' "$KIRI_DOC"; then
+if grep -qF 'limes-human-channels' "$KIRI_FLAT" &&
+   grep -qF '/var/lib/limes/human-channels' "$KIRI_FLAT" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$KIRI_FLAT" &&
+   grep -qF '/state/human' "$KIRI_FLAT" &&
+   grep -qF 'subPath: <session>' "$KIRI_FLAT" &&
+   grep -qF '/human/inbox.jsonl' "$KIRI_FLAT" &&
+   grep -qF 'message API still refuses' "$KIRI_FLAT" &&
+   grep -qF 'UI disables messaging' "$KIRI_FLAT" &&
+   grep -qF 'scripts/kiri-session-storage.ps1' "$KIRI_FLAT"; then
   ok "kiri doc: documents the three claims, human mount shapes, host dir and fail-closed messaging"
 else
   bad "kiri doc: the human-channel claim, mount shape, host dir or fail-closed messaging is not documented"
@@ -509,37 +526,37 @@ has "$K8S_README" "k8s README: outside URL placeholder" 'magpie\.example\.com/v1
 has "$K8S_README" "k8s README: external egress is documented" '[Ee]gress'
 has "$K8S_README" "k8s README: image override is documented" 'newTag'
 has "$K8S_README" "k8s README: namespace override is documented" 'Namespace`? object'
-if grep -qF 'Single-node only' "$K8S_README" &&
-   grep -qE 'multi-node' "$K8S_README" &&
-   grep -qF 'ReadWriteMany' "$K8S_README" &&
-   grep -qF 'scripts/kiri-session-storage.ps1' "$K8S_README"; then
+if grep -qF 'Single-node only' "$K8S_FLAT" &&
+   grep -qE 'multi-node' "$K8S_FLAT" &&
+   grep -qF 'ReadWriteMany' "$K8S_FLAT" &&
+   grep -qF 'scripts/kiri-session-storage.ps1' "$K8S_FLAT"; then
   ok "k8s README: documents the single-node hostPath boundary, the multi-node RWX replacement and the Kiri path"
 else
   bad "k8s README: the single-node boundary, multi-node RWX replacement or Kiri path is not documented"
 fi
-if grep -qE 'install -d -o 1000 -g 1000 -m 0777' "$K8S_README" &&
-   grep -qF 'fsGroup' "$K8S_README" &&
-   grep -qE 'fail to write' "$K8S_README"; then
+if grep -qE 'install -d -o 1000 -g 1000 -m 0777' "$K8S_FLAT" &&
+   grep -qF 'fsGroup' "$K8S_FLAT" &&
+   grep -qE 'fail to write' "$K8S_FLAT"; then
   ok "k8s README: the one-time host-directory step and the fsGroup/session-write failure are documented"
 else
   bad "k8s README: the host-directory step or its failure mode is not documented"
 fi
-if grep -qF '/var/lib/limes/human-channels' "$K8S_README" &&
-   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$K8S_README" &&
-   grep -qF '/state/human' "$K8S_README" &&
-   grep -qF 'subPath: <session>' "$K8S_README" &&
-   grep -qF '/human/inbox.jsonl' "$K8S_README" &&
-   grep -qF 'writable by the console' "$K8S_README" &&
-   grep -qF 'message API still refuses' "$K8S_README" &&
-   grep -qF 'UI disables messaging' "$K8S_README"; then
+if grep -qF '/var/lib/limes/human-channels' "$K8S_FLAT" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$K8S_FLAT" &&
+   grep -qF '/state/human' "$K8S_FLAT" &&
+   grep -qF 'subPath: <session>' "$K8S_FLAT" &&
+   grep -qF '/human/inbox.jsonl' "$K8S_FLAT" &&
+   grep -qF 'writable by the console' "$K8S_FLAT" &&
+   grep -qF 'message API still refuses' "$K8S_FLAT" &&
+   grep -qF 'UI disables messaging' "$K8S_FLAT"; then
   ok "k8s README: documents the human-channel claim, uid 1000/readable-by-Pod requirement, mount shapes and fail-closed messaging"
 else
   bad "k8s README: the human-channel claim, uid 1000/readable-by-Pod requirement, mount shapes or fail-closed messaging is not documented"
 fi
-if grep -qF 'Retain' "$K8S_README" &&
-   grep -qF 'survive on the node' "$K8S_README" &&
-   grep -qF 'not a security boundary' "$K8S_README" &&
-   grep -qF 'not a backup' "$K8S_README"; then
+if grep -qF 'Retain' "$K8S_FLAT" &&
+   grep -qF 'survive on the node' "$K8S_FLAT" &&
+   grep -qF 'not a security boundary' "$K8S_FLAT" &&
+   grep -qF 'not a backup' "$K8S_FLAT"; then
   ok "k8s README: Retain, hostPath data surviving removal, and the security/backup limits are documented"
 else
   bad "k8s README: Retain, surviving hostPath data or the security/backup limits are not documented"
@@ -562,22 +579,22 @@ has "$DEPLOY_DOC" "docs: the external overlay command is documented" 'apply -k k
 has "$DEPLOY_DOC" "docs: the Kustomize README is linked" 'k8s/README\.md'
 has "$DEPLOY_DOC" "docs: in-cluster Magpie DNS for the install" 'magpie\.limes\.svc\.cluster\.local:3425/v1'
 has "$DEPLOY_DOC" "docs: external Magpie placeholder for the install" 'magpie\.example\.com/v1'
-if grep -qF 'k8s/components/session-storage-single-node' "$DEPLOY_DOC" &&
-   grep -qF 'Single-node only' "$DEPLOY_DOC" &&
-   grep -qF 'ReadWriteMany' "$DEPLOY_DOC" &&
-   grep -qF 'hostPath' "$DEPLOY_DOC"; then
+if grep -qF 'k8s/components/session-storage-single-node' "$DEPLOY_FLAT" &&
+   grep -qF 'Single-node only' "$DEPLOY_FLAT" &&
+   grep -qF 'ReadWriteMany' "$DEPLOY_FLAT" &&
+   grep -qF 'hostPath' "$DEPLOY_FLAT"; then
   ok "docs: the Kustomize section documents the session-storage component and its single-node hostPath boundary"
 else
   bad "docs: the Kustomize section does not document the session-storage component or its single-node hostPath boundary"
 fi
-if grep -qF 'limes-human-channels' "$DEPLOY_DOC" &&
-   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$DEPLOY_DOC" &&
-   grep -qF '/state/human' "$DEPLOY_DOC" &&
-   grep -qF 'subPath: <session>' "$DEPLOY_DOC" &&
-   grep -qF '/human/inbox.jsonl' "$DEPLOY_DOC" &&
-   grep -qF 'writable by console uid 1000' "$DEPLOY_DOC" &&
-   grep -qF 'message API still refuses' "$DEPLOY_DOC" &&
-   grep -qF 'UI disables messaging' "$DEPLOY_DOC"; then
+if grep -qF 'limes-human-channels' "$DEPLOY_FLAT" &&
+   grep -qF 'LIMES_LAUNCHER_HUMAN_PVC' "$DEPLOY_FLAT" &&
+   grep -qF '/state/human' "$DEPLOY_FLAT" &&
+   grep -qF 'subPath: <session>' "$DEPLOY_FLAT" &&
+   grep -qF '/human/inbox.jsonl' "$DEPLOY_FLAT" &&
+   grep -qF 'writable by console uid 1000' "$DEPLOY_FLAT" &&
+   grep -qF 'message API still refuses' "$DEPLOY_FLAT" &&
+   grep -qF 'UI disables messaging' "$DEPLOY_FLAT"; then
   ok "docs: the Kustomize section documents the human claim, its mount shapes and fail-closed messaging"
 else
   bad "docs: the Kustomize section does not document the human claim, its mount shapes and fail-closed messaging"
@@ -950,21 +967,21 @@ if grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$CONSOLE" &&
 else
   bad "console: does not document the limes_control internal URL/token pair, tools/ artifacts or the operator toolhost"
 fi
-if grep -qF 'deploy/toolhost-k8s.example.yaml' "$K8S_README" &&
-   grep -qF 'serve --tools-dir /tools/active --listen 0.0.0.0:19876' "$K8S_README" &&
-   grep -qF 'LIMES_TOOLHOST_URL' "$K8S_README" &&
-   grep -qF 'LIMES_TOOL_AUTO_GLOBAL' "$K8S_README" &&
-   grep -qF 'LIMES_TOOL_PROPOSALS' "$K8S_README"; then
+if grep -qF 'deploy/toolhost-k8s.example.yaml' "$K8S_FLAT" &&
+   grep -qF 'serve --tools-dir /tools/active --listen 0.0.0.0:19876' "$K8S_FLAT" &&
+   grep -qF 'LIMES_TOOLHOST_URL' "$K8S_FLAT" &&
+   grep -qF 'LIMES_TOOL_AUTO_GLOBAL' "$K8S_FLAT" &&
+   grep -qF 'LIMES_TOOL_PROPOSALS' "$K8S_FLAT"; then
   ok "k8s README: documents the toolhost example/mount, LIMES_TOOLHOST_URL, LIMES_TOOL_AUTO_GLOBAL and LIMES_TOOL_PROPOSALS"
 else
   bad "k8s README: does not document the toolhost example/mount and the tool-sedimentation env"
 fi
-if grep -qF 'limes-toolhost:dev' "$K8S_README" &&
-   grep -qF 'limes_con' "$K8S_README" &&
-   grep -qF 'read-only' "$K8S_README" &&
-   grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$K8S_README" &&
-   grep -qF 'reserved' "$K8S_README" &&
-   grep -qF 'schema v4' "$K8S_README"; then
+if grep -qF 'limes-toolhost:dev' "$K8S_FLAT" &&
+   grep -qF 'limes_con' "$K8S_FLAT" &&
+   grep -qF 'read-only' "$K8S_FLAT" &&
+   grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$K8S_FLAT" &&
+   grep -qF 'reserved' "$K8S_FLAT" &&
+   grep -qF 'schema v4' "$K8S_FLAT"; then
   ok "k8s README: documents the operator-built toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v4"
 else
   bad "k8s README: missing the operator-built toolhost image, read-only mount, internal URL/token pair, reserved names or schema v4"

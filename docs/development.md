@@ -1,19 +1,20 @@
 # Development
 
+**On this page:** [Development loop](#development-loop) · [Language policy](#language-policy) ·
+[MoonBit modules and tests](#moonbit-modules-and-tests) · [Console development](#console-development) ·
+[Tool-loop development](#tool-loop-development) · [UI and CSS development](#ui-and-css-development) ·
+[CI and release workflows](#ci-and-release-workflows) · [Layout](#layout) · [Licence](#licence)
+
 ## Development loop
 
-Keep the loop local and cheap; CI is a gate, not a build farm. The console is a MoonBit module
-(`console/`) built on MoonBack 0.9.0 under `just`, so its inner loop is the MoonBit toolchain
-(`just moon-check`, `moon test console/server`, `just console-check`, `just moon-console`), not
-a Cargo LTO relink. The earlier Rust console served as the behaviour oracle during the port;
-it has been removed and is no longer part of the tree or the build.
+Keep the loop local and cheap; CI is a gate, not a build farm. The console is a MoonBit module (`console/`) on
+MoonBack 0.9.0: its inner loop is the MoonBit toolchain (`just moon-check`, `moon test console/server`,
+`just console-check`, `just moon-console`), not a Cargo LTO relink.
 
-Every entry point here is a `just` recipe
-([ADR 0022](adr/0022-moonbit-first-language-policy.md) §4): run `just <recipe>`, never
-`sh path/to/script.sh`. The justfile owns the shell, the PATH and the quoting; `scripts/` and
-`tests/` are what a recipe calls, and `just --list` is the surface. The one remaining
-requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate that runs
-*inside* an image has no `just` and calls its script directly, which the doc for that gate says.
+Every entry point is a `just` recipe ([ADR 0022](adr/0022-moonbit-first-language-policy.md) §4): run
+`just <recipe>`, never `sh path/to/script.sh`; `scripts/` and `tests/` are what a recipe calls, and `just --list`
+is the surface. The one requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a gate
+*inside* an image has no `just` and calls its script directly.
 
 ```bash
 just check        # build the components + every offline check (no key, no network; several minutes)
@@ -50,51 +51,33 @@ just image-code-moonbit # limes:code-moonbit: the builder image (MoonBit + forge
 just smoke-model  # one task against a real endpoint; skips unless LIMES_API_KEY is set
 ```
 
-Each Rust crate also has its own test target — `just session-test`, `just mcp-test`,
-`just audit-test` — and the suites that need a server start one on ports the operating system
-picks (`tests/ports.sh`), so they can run in parallel with a build. The console's package
-tests run in `just moon-test` (or `just console-test` for the console packages only); its
-outer contract is the black-box harness in `console/tests/`, run in golden mode by
-`just moon-console-golden` (`console/tests/run.sh --golden`). CI and release run the golden
-harness and the loopback smoke (`just moon-console-smoke`) as separate gates; neither is
-inside `just check`. `scripts/check-console-security.sh` is the console source gate in
-`just check`, and `just console-image` builds the image from `build/console/limes-console`.
+Rust crates have test targets (`just session-test`, `just mcp-test`, `just audit-test`); suites use OS-picked
+ports (`tests/ports.sh`). Console package tests run in `just moon-test`/`just console-test`; the outer
+43-case harness is `console/tests/` (`just moon-console-golden`, i.e. `console/tests/run.sh --golden`). CI and
+release run the golden harness and `just moon-console-smoke` outside `just check`; `just console-image` builds from
+`build/console/limes-console`, and `scripts/check-console-security.sh` is in `just check`.
 
-`just host-agent "..."` builds the host and runs one session against a real model; the
-optional positional arguments after the task are the session id and the working directory:
-`just host-agent "task" "session" "/path/to/workdir"`. `just run-hardened "..."` does the same
-inside the two hardened containers.
-
-Everything the justfile builds lands under `build/`: `build/components/` holds the harness
-components (and the core wasm they are made from), `build/fixtures/` holds the pure kernel
-component, `build/gateway/` holds both native gateway artifacts (host glibc and musl), `build/ui/` holds the console's
-static UI bundle and `build/console/limes-console` is the MoonBit console binary. That is
-separate from Cargo's root `target/` and from moon's `_build/`, which are toolchain output.
+`just host-agent "..."` runs one session against a real model (optional id and workdir:
+`just host-agent "task" "session" "/path/to/workdir"`); `just run-hardened "..."` uses the two hardened containers.
+Build output is under `build/` (see [Layout](#layout)), separate from `target/` and `_build/`.
 
 ## Language policy
 
-**MoonBit is the default for a new process, library, adapter or component.** Rust needs one of
-the four exceptions in [ADR 0022](adr/0022-moonbit-first-language-policy.md) — the agent host
-(wasmtime plus the OS layer), a deliberately independent second implementation
-(`limes-audit`), an existing sandbox CLI (`limes-mcp`), or the digest-verifying tool runner
-(`limes-toolhost`) — and the commit says which one. Existing Rust is not ported for its own
-sake: a crate moves when it is being reworked for another reason.
+**MoonBit is the default for a new process, library, adapter or component.** Rust needs one of the four exceptions
+in [ADR 0022](adr/0022-moonbit-first-language-policy.md): the agent host (wasmtime + OS layer), a deliberately
+independent second implementation (`limes-audit`), an existing sandbox CLI (`limes-mcp`), or the digest-verifying
+tool runner (`limes-toolhost`); the commit says which, and existing Rust is not ported for its own sake.
 
-The reason is the feedback loop and the disk, not a claim that Rust is slow in general. Measured
-on one Linux AMD64 machine on 2026-12-18: a one-file `crates/host` change costs a **5m12s**
-release relink (LTO over wasmtime) and the root `target/` stands at **11 GB**; a one-file
-MoonBit change costs **2m41s** for the native console or **1m42s** for the seven kernel
-components, and `_build/` stands at **816 MB**. Since `just check` needs `target/release/limes`
-before any suite runs, the host relink is the common path. New work in MoonBit keeps that
-number from growing; it does not shrink the host.
-
-`just host` and the Rust test targets stay in the loop unchanged — the policy is about what a
-new component is written in, not about removing the host.
+The reason is the feedback loop and disk: on one Linux AMD64 machine on 2026-12-18, a one-file `crates/host` change
+cost a **5m12s** release relink (LTO over wasmtime) with **11 GB** of `target/`; a one-file MoonBit change cost
+**2m41s** for the native console or **1m42s** for the seven kernel components, with `_build/` at **816 MB**.
+`just check` needs `target/release/limes` first, so the host relink is the common path; new MoonBit work keeps that
+number from growing, and `just host`/Rust test targets stay unchanged.
 
 ## MoonBit modules and tests
 
-The MoonBit side is six modules, each a `moon.mod` that picks its own backend with
-`preferred_target`, so a per-module `moon` command takes no `--target` flag:
+The MoonBit side is six modules, each a `moon.mod` that picks its own backend with `preferred_target`, so a
+per-module `moon` command takes no `--target` flag:
 
 | module | `preferred_target` | what it is |
 |---|---|---|
@@ -105,30 +88,16 @@ The MoonBit side is six modules, each a `moon.mod` that picks its own backend wi
 | `edge/` | `native` | optional external-protocol adapter: OpenAI/Anthropic via `moonmuse`, ACP via `moonacp`, A2A via `moona2a`, Agent Skills via `moonskill`; not part of the gateway TCB |
 | `forge/` | `native` | the tool artifact builder: `moon build` a `.mbtx`, digest it, write `tool.manifest.json`; in the `limes:code-moonbit` builder image, never in the runtime image, never holds a credential (ADR 0022 §3, ADR 0029) |
 
-The root `moon.work` names all six, so one command from the repository root covers the
-workspace: `moon check`, `moon build`, `moon test` each pick every module's own backend
-(`moon test` prints one `Total tests` line per backend) and write to the single `_build/`.
+The root `moon.work` names all six, so root `moon check`/`moon build`/`moon test` cover every module on its own
+backend (`moon test` prints one `Total tests` line per backend) and write to single `_build/`.
 
-The console module is one of the six members of the root `moon.work`; its packages are
-`console/src`, `console/server`, `console/core`, `console/launcher`, `console/session` and
-`console/db` (with `console/tests/` holding the Python black-box harness, not a MoonBit
-package). `console/server` is the only package that imports MoonBack; `console/core`,
-`console/launcher`, `console/session` and `console/db` are framework-free and testable
-without a socket. `console/db` is the only package that calls SQLite: it uses
-`moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive
-`moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 and migrations
-(P1a schema v2 adds `human_files` and `artifacts.from = 'declared'`; P1b schema v3 adds Git
-source columns, `file_sessions.mode='repo'` and `projects`; tool sedimentation v4 adds `tools`,
-`tool_builds`, `capability_grants` and append-only `control_events`), and the legacy importer. It has no C files or
-hand-written SQLite bindings: `ffi.mbt` is a thin helper over `@sqlite3` with only two libc
-`extern "C"` calls (`chmod` for the `0600` DB file, a no-op on Windows, and `rename` for
-`.imported`); nested SQL uses `prepare_next`, nullable columns use `Value`, `changes()` uses
-`SELECT changes()`, `Statement::finalize` errors are swallowed, and SQLite error text is
-preserved. The P1a human-file and
-declared-manifest helpers live in `console/launcher/human_files.mbt` and
-`console/launcher/artifact_manifest.mbt`; P1b Git clone/push/token lives in
-`console/launcher/git.mbt` and is a console control-plane dependency (the console image
-carries `git`; the agent images do not).
+The console packages are `console/src`, `console/server`, `console/core`, `console/launcher`, `console/session` and
+`console/db` (`console/tests/` is the Python harness); only `console/server` imports MoonBack, and `console/db`
+alone calls SQLite via `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1; transitive `moonbitlang/async`, declared
+0.22.7 and resolved 0.22.11), schema v1–v4 with migrations and legacy import. P1a/P1b helpers are in
+`console/launcher/` (`human_files.mbt`, `artifact_manifest.mbt`, `git.mbt`). Schema/DB detail:
+[operations](operations.md#console-state-store-sqlite-wal),
+[architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files).
 
 ```bash
 just moon-check     # moon check --deny-warn across the workspace
@@ -147,51 +116,31 @@ just moon-console   # build/console/limes-console for local work
 just edge           # build/edge/limes-edge (debug; optional)
 ```
 
-MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
-`*_wbtest.mbt` (whitebox: its private members). The console's packages follow the same split:
-`core` and `session` have blackbox tests; `launcher`, `server` and `src` have whitebox
-tests; the code under test is compiled only for native. The gateway's tests live in
-`gateway/src/*_wbtest.mbt` (config, auth/tags, route, ledger, MCP, provider lease), split out
-of `main.mbt`.
-`just check` runs `just moon-check` and `just moon-test` before the shell suites, so a
-workspace or toolchain failure is the first thing the loop reports. The type check runs with
-`--deny-warn` for all six modules. Two warning classes are silenced where they come from code
-we do not own: `kernel/async-core` silences `deprecated` in its own `moon.pkg` (core 1.0
-renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases still compile, and
-`kernel/async-core/README.md` says not to hand-edit the vendored sources), and the generated FFI packages silence
-`unused_async` through `scripts/gen-abi-shim.sh`. No first-party package warns.
+MoonBit tests live in `*_test.mbt` (blackbox: public API) and `*_wbtest.mbt` (whitebox: private members): console
+`core`/`session` blackbox, `launcher`/`server`/`src` whitebox (native only); gateway tests are
+`gateway/src/*_wbtest.mbt`, split out of `main.mbt`. `just check` runs `just moon-check` and `just moon-test` first
+with `--deny-warn` for all six modules. Two warning classes are silenced only in non-first-party code:
+`kernel/async-core` silences `deprecated` in its `moon.pkg` (core 1.0 renames; its README forbids hand-edits), and
+generated FFI packages silence `unused_async` via `scripts/gen-abi-shim.sh`.
 
-A fresh checkout needs network once for the registry dependencies: the UI's pre-1.0 mooncakes
-packages, the console's `moonbitlang/moonback@0.9.0` + `moonbitlang/x@0.5.9`, and the optional
-edge's `moonbitstack` protocol packages (`moonmuse`, `moonacp`, `moona2a`, `moonskill`,
-`mooncat`). `moon test`
-fetches them on first use, and CI warms the registry with `moon update` before
-`just moon-test`. The kernel module has no third-party dependency and the gateway imports only
-core, so those two stay offline. Building the Alpine image's gateway (`just gateway-musl`)
-needs a musl C toolchain (for example `musl-tools` on Debian/Ubuntu); CI installs it. The
-host gateway (`just gateway`) is dynamically linked against the host glibc, and its TLS
-client dlopens `libssl.so.3`; [gateway/README.md](../gateway/README.md) explains the two
-artifacts and why a static build broke.
+A fresh checkout needs network once: UI pre-1.0 mooncakes packages, the console's `moonbitlang/moonback@0.9.0` +
+`moonbitlang/x@0.5.9`, and the optional edge's `moonbitstack` packages; `moon test` fetches them, and CI runs
+`moon update` before `just moon-test`. Kernel and gateway stay offline (no third-party dep / core only).
+`just gateway-musl` needs a musl C toolchain (e.g. `musl-tools` on Debian/Ubuntu; installed in CI); `just gateway`
+links host glibc and dlopens `libssl.so.3` ([gateway/README.md](../gateway/README.md) explains both artifacts).
 
-Public interfaces are gated: the eighteen first-party `pkg.generated.mbti` files are tracked
-(eight kernel packages, `gateway/src`, `ui/src`, and `console/src`, `console/server`,
-`console/core`, `console/launcher`, `console/session`, `console/db`; the list is `INTERFACES`
-in the justfile), `just moon-info-check` runs in `just check` after the tests, and a drift fails the
-loop with the changed files; run `just moon-info-update` after an intentional API change and
-commit the result. Formatting is gated: `just moon-fmt-check` runs in `just check` (and CI),
-after the tests. The canonical form was applied in one migration commit (mostly `Int`/`UInt`
--> `Int32`/`UInt32` annotations, which are the same type by alias, and the redundant explicit
-aliases in `moon.pkg` imports), so the check is whitespace-only from here on. Its scope is
-first-party source only: generated `kernel/gen*`, vendored `kernel/async-core` and the
-`kernel/interface` / `kernel/world` bindings are excluded.
+Public interfaces are gated: the eighteen first-party `pkg.generated.mbti` files are tracked (eight kernel
+packages, `gateway/src`, `ui/src`, `console/src`, `console/server`, `console/core`, `console/launcher`,
+`console/session`, `console/db`; list `INTERFACES` in the justfile); `just moon-info-check` runs in `just check`
+after the tests and fails on drift; `just moon-info-update` refreshes after an intentional API change. Formatting
+is gated by `just moon-fmt-check` in `just check` and CI after the tests; the canonical form was applied in one
+migration commit (mostly `Int`/`UInt` -> `Int32`/`UInt32` annotations and redundant `moon.pkg` aliases), so the
+check is whitespace-only and scoped to first-party source only (excluding `kernel/gen*`, `kernel/async-core`,
+`kernel/interface` and `kernel/world`).
 
-`moon` writes build output to a `_build/` directory, so two runs on the same workspace in one
-checkout can collide: pass `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`)
-to keep a scratch run out of it. Because the root `moon.work` names all six modules, every
-artifact lands in the workspace `_build/` at the repository root, under the module's own
-name: `_build/<target>/release/build/limes/{kernel,gateway,ui,console,edge}/...` — those are
-the paths the `just kernel`, `just gateway`, `just ui`, `just moon-console` and `just edge`
-recipes copy from.
+`moon` writes to `_build/`; use `--target-dir <dir>` (e.g. `moon test --target-dir /tmp/limes-moon`) for a scratch
+run. Artifacts land in `_build/<target>/release/build/limes/{kernel,gateway,ui,console,edge}/...`, the paths the
+`just kernel`, `just gateway`, `just ui`, `just moon-console` and `just edge` recipes copy from.
 
 ## Console development
 
@@ -206,60 +155,39 @@ just moon-console-golden             # contract harness against console/tests/go
 just bridge-test                     # P2: built Linux bridge binary E2E with a scripted picker
 ```
 
-- **The CLI contract is the help text.** `console/src/cli.mbt` defines the commands and flags
-  (`serve`, `setup`, `start`, `down`, `bridge`, `version`, `help`); its `--help` output is what
-  the deployment scripts and docs rely on. The operator guide is
-  [docs/local-first.md](local-first.md).
-- **One MoonBack contact point.** Only `console/server` imports
-  `moonbitlang/moonback`; `console/src`, `core`, `launcher`, `session` and `db` stay
-  framework-free. `scripts/check-console-security.sh` fails if MoonBack leaks out, if a
-  module outside `launcher`/`src` names a provider key or spawns a process, or if a file write
-  appears outside the allow-listed modules (`console/db` is allow-listed for the legacy
-  `.imported` renames; with the community SQLite client there is no vendored `sqlite3.c` to
-  exclude from the source scan).
-- **Two session readers.** Rust `crates/session` serves the CLI and `limes watch`; MoonBit
-  `console/session` serves the console. Keep their observable semantics in step: the shared
-  parity corpus (`tests/fixtures/sessions/`) pins both readers to the same golden records in
-  `just check`, and the golden black-box harness covers the console end to end
+- **CLI contract.** `console/src/cli.mbt` defines the commands and flags (`serve`, `setup`, `start`, `down`,
+  `bridge`, `version`, `help`); `--help` is what scripts/docs rely on; operator guide:
+  [local-first](local-first.md).
+- **One MoonBack contact point.** Only `console/server` imports `moonbitlang/moonback`; `console/src`, `core`,
+  `launcher`, `session` and `db` stay framework-free. `scripts/check-console-security.sh` gates MoonBack
+  confinement, provider-key/process names outside `launcher`/`src`, and the file-write allow-list (`console/db` for
+  `.imported` renames; no vendored `sqlite3.c`).
+- **Two session readers.** Rust `crates/session` (CLI + `limes watch`) and MoonBit `console/session` share the
+  `tests/fixtures/sessions/` parity corpus pinned in `just check`; the golden harness covers the console end to end
   ([ADR 0023](../docs/adr/0023-two-readers-one-contract.md)).
-- **Tests and the harness.** Package tests live beside each console package and run under
-  `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 43
-  black-box cases over real loopback with fake runtimes and isolated homes, compared in
-  golden mode with `console/tests/golden/` — 18 normalised transcripts captured from the Rust
-  oracle before it was removed and 25 recorded from the candidate: 3 earlier candidate
-  snapshots plus 22 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error
-  text (17 of those previously oracle-captured and 5 earlier candidate snapshots re-recorded
-  again). The manifest records each case's `recordedFrom` provenance; the per-case lineage is
-  in `console/tests/README.md`. `just moon-console-golden` wraps
-  that run; `run.sh` defaults to golden mode when no oracle binary is present. CI and release
-  run it and `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol
-  differences are advisory unless `--strict-runtime-protocol` is given. New or intentionally
-  changed cases are recorded from the candidate with `run.sh --record-golden --case/--group`
-  ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)); the oracle modes
-  (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for an externally supplied Rust
-  console binary.
-  [console/tests/README.md](../console/tests/README.md) has the options.
-- **The goldens are regenerated only deliberately.** `console/tests/run.sh --write-golden`
-  needs an externally supplied Rust oracle binary (`--oracle-bin`) and rewrites
-  `console/tests/golden/`; review the diff like a contract change.
+- **Tests and harness.** Package tests run in `just moon-test`/`just console-test`; the outer contract is
+  `console/tests/`: 43 black-box loopback cases, golden-compared with `console/tests/golden/` — 18 oracle
+  transcripts captured before the Rust console was removed and 25 candidate-recorded (3 earlier candidate
+  snapshots + 22 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text: 17 previously
+  oracle-captured, 5 earlier snapshots re-recorded again; `recordedFrom` provenance and per-case lineage:
+  [console/tests/README.md](../console/tests/README.md)). `just moon-console-golden` wraps it (`run.sh` defaults to
+  golden without an oracle binary); CI and release run it and `just moon-console-smoke` outside `just check`.
+  Runtime-protocol differences are advisory unless `--strict-runtime-protocol`; new cases use
+  `run.sh --record-golden --case/--group` ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)); oracle
+  modes (`--oracle-bin`, `--oracle-only`, `--write-golden`) remain for an externally supplied Rust binary, and
+  `console/tests/run.sh --write-golden` rewrites `console/tests/golden/`.
 
 ### Local host bridge development (P2)
 
-The P2 host bridge ([ADR 0034](../docs/adr/0034-local-host-bridge.md)) is a loopback HTTP
-service the **browser** calls directly; the console server never calls it and stays
-read-only/no-spawn. Its Linux implementation lives in `console/src/bridge.mbt` (protocol,
-walker/hash, grants, picker, `bridge` CLI) and is started/stopped by the `start`/`down`
-bootstrap in `console/src/start.mbt`/`bootstrap.mbt`; the Node counterpart is
-`tools/limes-launcher/lib/bridge.mjs` (protocol/walker/picker) plus
-`lib/bridge-main.mjs` (`bridge` child, token env, state file, detached spawn, health probe,
-`up`/`down` start/stop) wired through `lib/entry.mjs`/`lib/cli.mjs`/`lib/args.mjs` (state file
-`<state-dir>/host-bridge.json`, `0600`, `{pid,url,origins,started_at}`, no token). The UI's
-bridge client and Open a folder / Save to folder views live in `ui/src/` (host capabilities
-from `GET /api/host`, bridge fetch with the bridge token, summary/skipped/confirm,
-candidates/plan/warning); the token never goes to the console and the console token never
-goes to the bridge.
-
-How to run the bridge tests and picker without a desktop:
+The P2 bridge ([ADR 0034](../docs/adr/0034-local-host-bridge.md)) is a loopback HTTP service the **browser** calls
+directly; the console server never calls it and stays read-only/no-spawn. Linux: `console/src/bridge.mbt`
+(protocol, walker/hash, grants, picker, `bridge` CLI) + `console/src/start.mbt`/`bootstrap.mbt` (`start`/`down`);
+Node: `tools/limes-launcher/lib/bridge.mjs` + `lib/bridge-main.mjs` (`bridge` child, state file, `up`/`down`),
+wired through `lib/entry.mjs`/`lib/cli.mjs`/`lib/args.mjs`; state file `<state-dir>/host-bridge.json`, `0600`,
+`{pid,url,origins,started_at}`, no token. The UI client and Open a folder / Save to folder views are in `ui/src/`;
+neither token reaches the other side. Flow and limits:
+[local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder),
+[operations](operations.md#local-host-bridge).
 
 ```bash
 just bridge-test                 # built Linux bridge binary + scripted LIMES_HOST_BRIDGE_PICKER
@@ -268,51 +196,39 @@ node --test tools/limes-launcher/test/*.test.mjs   # Node bridge + launcher life
 just ui-test                     # jsdom wire test with a fake bridge server
 ```
 
-- **Headless picker.** Set `LIMES_HOST_BRIDGE_PICKER` (or `--picker CMD`) to a host-owned
-  command whose stdout's first line is the chosen directory; the bridge passes
-  `LIMES_HOST_BRIDGE_PURPOSE` (`snapshot`/`save`). The test suites use a scripted picker so no
-  GUI or `zenity`/`kdialog` is needed. On a real Linux desktop, install `zenity` or `kdialog`
-  (auto-detected) or set the override; Windows uses PowerShell `FolderBrowserDialog` (injectable
-  in tests, not exercised on a Windows runner).
-- **Where the rules live.** Skip/secret lists, limit defaults (`LIMES_HOST_BRIDGE_MAX_FILES`
-  200, `LIMES_HOST_BRIDGE_MAX_BYTES` 128 MiB, `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` 32 MiB),
-  changed-since-snapshot and the path/symlink checks are specified in
-  [ADR 0034 §2](../docs/adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1) and
-  tested at four layers: `console/src` package + loopback tests, Node `bridge.test.mjs`, the
-  built-binary `tests/host_bridge_tests.sh` (in `just check`), and the UI js/wire tests. The
-  container smoke (`tests/console_container_tests.sh`) adds `host_bridge` lifecycle checks;
-  it is Docker/CI-only (not in `just check`; CI `packaging` + release `publish`). Keep the
-  Linux and Node walker/protocol rules in step — they are two
-  implementations of one protocol.
-- **No DB/audit work.** The bridge holds no DB and no console audit rows; Open a folder reuses
-  the existing upload/create path (`attach` audit on create) and Save to folder reuses the
-  existing artifact download (`artifact_download`). Do not add a table, migration or audit
-  action for P2; grants are in memory and no folder path is persisted.
-- **Console env.** `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` are validated in
-  `console/core/config.mbt` (both or neither, loopback URL, 64-hex token, redacted Debug);
-  `GET /api/host` reports `host_bridge` only there. `start`/`up` forward them only when the
-  bridge is healthy; a bridge failure warns and continues (`host_bridge: null`).
+- **Headless picker.** `LIMES_HOST_BRIDGE_PICKER` or `--picker CMD` names a host-owned command printing the chosen
+  directory on stdout's first line; it receives `LIMES_HOST_BRIDGE_PURPOSE` (`snapshot`/`save`). Suites script the
+  picker; install `zenity` or `kdialog` on Linux (auto-detected) or use the override; Windows uses PowerShell
+  `FolderBrowserDialog` (injectable in tests, not run on a Windows runner).
+- **Where the rules live.** Skip/secret lists, defaults (`LIMES_HOST_BRIDGE_MAX_FILES` 200,
+  `LIMES_HOST_BRIDGE_MAX_BYTES` 128 MiB, `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` 32 MiB), changed-since-snapshot and
+  path/symlink checks are in [ADR 0034 §2](../docs/adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1) and
+  tested at four layers: `console/src` package + loopback, Node `bridge.test.mjs`, built-binary
+  `tests/host_bridge_tests.sh` (in `just check`), UI js/wire; the Docker/CI-only container smoke
+  (`tests/console_container_tests.sh`, not in `just check`; CI `packaging` + release `publish`) adds `host_bridge`
+  lifecycle checks.
+- **No DB/audit work.** The bridge holds no DB and no console audit rows; Open a folder reuses upload/create
+  (`attach` audit on create), Save to folder reuses artifact download (`artifact_download`); no table, migration or
+  audit action for P2, grants in memory, no folder path persisted.
+- **Console env.** `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` are validated in `console/core/config.mbt`
+  (both or neither, loopback URL, 64-hex token, redacted Debug); `GET /api/host` reports `host_bridge` only there.
+  `start`/`up` forward them only when the bridge is healthy; a bridge failure warns and continues
+  (`host_bridge: null`).
 
 ## Tool-loop development
 
-The Wasm tools closed loop (`limes-forge` → `limes-toolhost` → console registry/DB → gateway →
-`limes-mcp`) has its own recipes and suites; the operator guide is
-[mcp.md](mcp.md#the-tool-loop-closed) and [local-first](local-first.md#tools-wasm-tool-artifacts),
-and the decisions are [ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)
-and [ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md). Phase 1 adds the
-model-proposed path: `limes_control`/`tool.propose` on `POST /mcp` → validation against
-`schemas/tool-manifest.v1.json` + digest/size caps (`console/launcher/tools.mbt`) → candidate
-artifact under `<home>/tools/candidates/` → `console.db` schema v4 (`tools`/`tool_builds`/
-`capability_grants`/append-only `control_events`) → active materialization under
-`<home>/tools/active/<name>/` → operator-preprovisioned `limes-toolhost serve --tools-dir`
-serving `/mcp/<name>`; grants/rejections/revocations go through the console's **Proposals**
-view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; its styles are in `ui/src/styles.mbt`
-with the other views' Luna CSS Style API modules — the page shell is only the base/token
-layer) or `/api/tool-proposals`, and
-the console merges operator-registry + active DB tools +
-`limes_control` into per-session
-catalogs (`<home>/mcp/catalogs/<session>.json`). The toolhost has no DB, compiler or key.
-The manual `serve <manifest...>` + `register` path remains for external/manual artifacts.
+The Wasm tools closed loop (`limes-forge` → `limes-toolhost` → console registry/DB → gateway → `limes-mcp`) has
+recipes and suites; operator guide: [mcp](mcp.md#the-tool-loop-closed) and
+[local-first](local-first.md#tools-wasm-tool-artifacts); decisions:
+[ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md) and
+[ADR 0033](../docs/adr/0033-model-proposed-tool-sedimentation.md). Phase 1's model-proposed path is canonical in
+[mcp](mcp.md#model-proposed-tools-adr-0033-phase-1) and
+[operations](operations.md#the-wasm-tool-loop-build-serve-register-call): `limes_control`/`tool.propose` on
+`POST /mcp` → `schemas/tool-manifest.v1.json` validation + digest/size caps (`console/launcher/tools.mbt`) →
+candidate under `<home>/tools/candidates/` → `console.db` schema v4 → active under `<home>/tools/active/<name>/` →
+`limes-toolhost serve --tools-dir` at `/mcp/<name>`, via **Proposals** (`ui/src/proposals.mbt`) or
+`/api/tool-proposals`, with catalogs at `<home>/mcp/catalogs/<session>.json`. The toolhost has no DB, compiler or
+key; `serve <manifest...>` + `register` remain for manual/external artifacts.
 
 ```bash
 just forge           # build/forge/limes-forge (native, for local work)
@@ -326,130 +242,91 @@ just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add 
                      # model-proposed auto/pending -> grant/reject/revoke -> call -> session/shared/no-URL
 ```
 
-- **The control MCP and operator API** live in `console/server` (`/mcp`, `/api/tool-proposals`,
-  consumed by the UI's Proposals view and wire-test fakes,
-  the effective-control refresh and catalog writes) with rules in `console/core`/`console/db`;
-  `console/launcher/tools.mbt` owns validation and the host-owned `<home>/tools/` candidate/active
-  store. The gateway's only new piece is `session_header`: it adds `x-limes-session-id` from its
-  own session config when the console's `limes_control` lease says true, never for external
-  servers. The toolhost's directory mode is `crates/toolhost` (`serve --tools-dir`; tests in
-  `crates/toolhost/tests/serve_dir.rs`).
-- **`limes-toolhost register`** (`crates/toolhost/src/register.rs`) is the manual operator
-  helper: manifest → registry `servers` entry + `sessions` allowlist, verifying the manifest and
-  entry digest, idempotent and atomic; `--print` previews the server entry. Its unit tests run
-  with `cargo test -p limes-toolhost`; the shared contract tests run in `just tool-test`. The
-  console remains the registry's validator and catalog generator (reserved names
-  `limes_control`/`limes_tool_*` are rejected there).
-- **The builder image is `limes:code-moonbit`.** `just image-code-moonbit` depends on
-  `forge-static` and `toolhost-musl` and copies both binaries; there is no separate builder
-  image. The `forge` grant (`LIMES_ALLOW_FORGE`) is enforced best-effort for direct
-  `limes-forge` commands in `crates/host/src/agent_host.rs`; the image is the real gate.
-- **The toolhost service image is `limes-toolhost:dev`** (`Containerfile.toolhost`): static
-  toolhost + `moonrun`, no compiler, no key. Its network rule — loopback for a host process,
-  `0.0.0.0` inside a private Compose/session network reachable only from the gateway — is in
-  [deploying](deploy.md#tools-and-the-toolhost-image). For Phase 1 it is pre-provisioned once
-  with `--tools-dir`; see `deploy/toolhost-k8s.example.yaml` and
-  [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
-- **The registry hot-reloads** in `console/server`: an MCP-touching request notices a changed
-  `LIMES_MCP_CONFIG_FILE`, re-validates and replaces the operator state, then layers active DB
-  tools and `limes_control` on top and rewrites the global and per-session catalogs; a bad edit
-  (including a reserved name) keeps the last good state. Tool grants/revokes rewrite the
-  catalogs and the `--tools-dir` toolhost rescans on the next request. No polling thread.
-- **Env for the tool plane:** `LIMES_TOOLHOST_URL` (base URL for active DB tools; empty =
-  `served:false`), `LIMES_TOOL_AUTO_GLOBAL` (empty-permission auto scope shared instead of
-  session), `LIMES_TOOL_PROPOSALS` (default on; off disables `/mcp` proposals/`limes_control`),
-  `LIMES_LAUNCHER_MCP_INTERNAL_URL` (console self URL for `limes_control`) and
-  `LIMES_MCP_INTERNAL_TOKEN`; `limes-console start` forwards the three `LIMES_TOOL_*` names.
-  The operator registry is optional for DB tools/control; with no registry, no toolhost URL
-  and no control URL, MCP stays disabled and no catalogs are written.
-- **No typed `tools` import.** The five-import contract is final; the constrained `limes-mcp`
-  bridge is the call path ([ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
-- **The E2E suite is `tests/tool_loop_tests.sh`** (wired into `just check`): the manual path
-  (build/test, register/serve, tool-first call, forge refusal, hot-add, ledger line) plus the
-  model-proposed path (pure-compute auto → catalog/call, pending → grant → call,
-  reject/revoke, session versus shared, no-toolhost-URL fact). It is offline (scripted model,
-  loopback services) like the other shell suites.
-- **CI packaging job.** `.github/workflows/ci.yml`'s `packaging` job builds both dev images
-  and smokes them: `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit`
-  runs `limes-forge build` + `limes-forge test` inside the image. The dev container has no
-  container runtime, so the images themselves are validated in CI. These dev-only images are
-  not built by `release.yml`; a tag relies on main CI at the same commit for them (see
+- **Control/operator API.** `console/server` owns `/mcp` and `/api/tool-proposals` with rules in
+  `console/core`/`console/db`; `console/launcher/tools.mbt` owns validation and the host-owned `<home>/tools/`
+  store. The gateway's only addition is `session_header`: `x-limes-session-id` from its session config when the
+  console's `limes_control` lease says true, never for external servers. Directory mode: `crates/toolhost`
+  (`serve --tools-dir`; tests in `crates/toolhost/tests/serve_dir.rs`).
+- **`limes-toolhost register`** (`crates/toolhost/src/register.rs`): manifest → registry `servers` + `sessions`
+  allowlist, digest-verifying, idempotent/atomic; `--print` previews. Tests: `cargo test -p limes-toolhost`,
+  `just tool-test`. The console remains validator/catalog generator (reserved `limes_control`/`limes_tool_*`
+  rejected).
+- **Images.** `limes:code-moonbit` (`just image-code-moonbit`) copies `forge-static` + `toolhost-musl`;
+  `limes-toolhost:dev` (`Containerfile.toolhost`) is static toolhost + `moonrun`, no compiler/key, pre-provisioned
+  with `--tools-dir`; its network rule (loopback host, `0.0.0.0` on the private network) is in
+  [deploying](deploy.md#tools-and-the-toolhost-image); `LIMES_ALLOW_FORGE` backs the `forge` grant best-effort for
+  direct `limes-forge` commands (`crates/host/src/agent_host.rs`); the image is the real gate. K8s:
+  `deploy/toolhost-k8s.example.yaml`, [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
+- **Hot reload.** In `console/server`, an MCP request notices a changed `LIMES_MCP_CONFIG_FILE`, re-validates,
+  replaces operator state, layers active DB tools and `limes_control`, and rewrites global and per-session
+  catalogs; a bad edit keeps the last good state. Grants/revokes rewrite catalogs; `--tools-dir` rescans next
+  request. No polling thread.
+- **Env for the tool plane:** `LIMES_TOOLHOST_URL` (base URL for active DB tools; empty = `served:false`),
+  `LIMES_TOOL_AUTO_GLOBAL` (empty-permission auto scope shared instead of session), `LIMES_TOOL_PROPOSALS` (default
+  on; off disables `/mcp` proposals/`limes_control`), `LIMES_LAUNCHER_MCP_INTERNAL_URL` (console self URL for
+  `limes_control`), `LIMES_MCP_INTERNAL_TOKEN`; `limes-console start` forwards the three `LIMES_TOOL_*` names.
+  Registry is optional; with no registry, toolhost URL or control URL, MCP stays disabled and no catalogs are
+  written.
+- **No typed `tools` import.** The five-import contract is final; the constrained `limes-mcp` bridge is the call
+  path ([ADR 0029](../docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+- **E2E:** `tests/tool_loop_tests.sh` (in `just check`) covers the manual and model-proposed paths (auto →
+  catalog/call, pending → grant → call, reject/revoke, session vs shared, no-toolhost-URL), offline with a scripted
+  model and loopback services.
+- **CI packaging.** `.github/workflows/ci.yml`'s `packaging` job builds and smokes both dev images
+  (`limes-toolhost:dev` runs a fixture through `run`; `limes:code-moonbit` runs `limes-forge build` +
+  `limes-forge test`); the dev container has no runtime, so CI validates them. `release.yml` does not build these
+  dev-only images; a tag relies on main CI at the same commit (see
   [CI and release workflows](#ci-and-release-workflows)).
 
 ## UI and CSS development
 
-The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to
-one ES module plus the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns the app
-state and view wiring, `ui/src/proposals.mbt` is the operator **Proposals** view and
-`ui/src/files.mbt` the file/Projects views; P2 adds the **Open a folder…** (New session) and
-**Save to folder…** (Files view) panels: `ui/src/bridge.mbt` holds the bridge client (host
-capability from `GET /api/host`, bearer bridge fetch, summaries/candidates/plan/warnings) and
-the panels, wired in `main.mbt`/`files.mbt`; its styles are the Luna CSS Style API module
-`ui/src/bridge_styles.mbt` (included in `luna_styles()`/`luna_css()`), so `ui/site/index.html`
-stays the base/token layer only. The other CSS modules are `ui/src/styles.mbt` (shared +
-Proposals + sheet), `ui/src/shell_styles.mbt` and `ui/src/files_styles.mbt`. js helpers are
-whitebox-tested in `ui/src/bridge_wbtest.mbt`, and the wire coverage is in
-`ui/test/wire.test.mjs` (a fake bridge HTTP server; no-bridge shows the fact instead of the
-controls). `just ui` builds `build/ui/app.js` and copies `ui/site/index.html` to
-`build/ui/index.html`; `just ui-check` type-checks the module and `just ui-test` runs the
-jsdom wire test (`node ui/test/wire.test.mjs`) after the build.
+The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to one ES module plus
+the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns app state and view wiring,
+`ui/src/proposals.mbt` is the operator **Proposals** view and `ui/src/files.mbt` the file/Projects views; P2 adds
+**Open a folder…** (New session) and **Save to folder…** (Files view) panels: `ui/src/bridge.mbt` holds the bridge
+client and panels, wired in `main.mbt`/`files.mbt`, with styles in `ui/src/bridge_styles.mbt` (included in
+`luna_styles()`/`luna_css()`), so `ui/site/index.html` stays the base/token layer. js helpers are whitebox-tested
+in `ui/src/bridge_wbtest.mbt`; wire coverage is `ui/test/wire.test.mjs`. `just ui` builds `build/ui/app.js` and
+copies `ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks and `just ui-test` runs the jsdom
+wire test (`node ui/test/wire.test.mjs`) after the build.
 
-**CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (completing the
-v0.19.2 Proposals pilot). `ui/site/index.html` is a **1,831 B** base/token layer only: `:root`
-design tokens + `color-scheme`, the element reset (`*`, `html`/`body`, form controls, `ul`),
-`#app` viewport height and generic `:focus-visible`/`::selection` — 11 selectors / 39
-declarations, no view selector, `@media` or keyframe. The views' **249 top-level immutable
-`@css.Style` values** and **226 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in
-`bridge_styles.mbt`) live in `styles.mbt` (914 lines: shared
-primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
-`shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline,
-failure/subtasks, composer/say, Tools), `files_styles.mbt` (1,389 lines: attachments,
-Files, human files, git, Projects/project form) and — since v0.20.0 — `bridge_styles.mbt`
-(447 lines; the P2 **Open a folder…** summary and **Save to folder…** panels, 24 styles /
-27 class helpers, included in `bridge_styles()`/`luna_styles()` so the base-only `index.html`
-is byte-identical to v0.19.3's). Helpers keep the existing marker classes
-first and append generated atomic classes; state/attribute variants use `.when`; hover,
-focus-visible, disabled, placeholder and media queries stay in the Style API; descendant and
-compound rules become per-element atoms. `luna_css()` resolves
-`@css.stylesheet(luna_styles())` over all styles and `install_luna_styles()` injects
-`<style id="luna-css">` once before first render, after the base block. There is no legacy
-registry, `with_vars`, inline style, `files_css()` or `files-styles` runtime injection.
-`ui/src/moon.pkg` imports `mizchi/luna/x/css`; the pinned `mizchi/luna@0.26.2` supports the
-typed Style API while the linked upstream CSS page documents the older string API.
-**Mapping:** 271 unique old declarations / 252 old rule blocks → 239 in the generated sheet
-+ 39 in the base layer (7 overlap, 0 unaccounted); 245 old selectors mapped (v0.19.3). At
-v0.19.3 the generated `#luna-css` was **8,219 B** (276 atomic selector rules; 19 media
-blocks: 11 at 900px, 8 at 520px); v0.20.0 adds the P2 panel rules in `bridge_styles.mbt` and
-measures **8,625 B** (+406 B), **290 atomic selector rules** (+14, counting `._hash` incl.
-`:hover`/`:focus-visible`/`:disabled` and media atoms; 258 plain base `{` rules) and **22
-media blocks** (+3: P2 520px action-fill flex, save-panel-actions width+margin, save-actions
-width). The P2 DOM keeps its marker classes (`.snapshot-panel`, `.save-folder-panel`,
-`.save-candidate`, ...; `#open-folder` = `attach-button open-folder`, `#files-save-folder` =
-`cancel files-save-folder`) and the helpers append atoms exactly like the other views.
-**Tests:** `styles_wbtest.mbt` covers the sheet/declarations/markers+atoms/variants;
-`styles_migration_wbtest.mbt` (still 6 tests, extended in place) asserts the full
-old-declaration manifest, helper→atom wiring for shared/shell/Files/Proposals and the P2
-`bridge_styles.mbt` helpers (P2 declarations added to the migrated manifest, P2 marker
-selectors in the atomic-only negative list, 28 P2 helper cases, P2 state/media atoms, P2
-helpers in the purity list), state variants and purity;
-`bridge_wbtest.mbt` (+11 tests) covers the P2 helpers; `ui/test/wire.test.mjs` (**1,297**
-assertions) asserts the base layer, wired atoms per view (including the P2 panels), the
-fake-bridge flows and one unchanged `#luna-css`; totals are **84** js tests / **1,297** wire
-assertions (v0.19.3: 73 / 1,131). See
-[ui/README.md](../ui/README.md#css-architecture-v0193) for the architecture and migration
-guidance. **Bundle tradeoff:** `build/ui/app.js` is 1,423,796 B at v0.20.0 (+175,059 B over
-v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
-while `index.html` stays the 1,831 B base layer. The optional
-static-compile/minify/Playwright follow-ups and the measurements are in the
-[v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements) and
-[v0.20.0](releases/v0.20.0.md#verification) release notes.
+**CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (v0.19.2 Proposals pilot).
+`ui/site/index.html` is a **1,831 B** base/token layer only: `:root` design tokens + `color-scheme`, the element
+reset (`*`, `html`/`body`, form controls, `ul`), `#app` viewport height and generic `:focus-visible`/`::selection`
+— 11 selectors / 39 declarations, no view selector, `@media` or keyframe. The views' **249 top-level immutable
+`@css.Style` values** and **226 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in `bridge_styles.mbt`) live
+in `styles.mbt` (914 lines: shared primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
+`shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline, failure/subtasks, composer/say,
+Tools), `files_styles.mbt` (1,389 lines: attachments, Files, human files, git, Projects/project form) and — since
+v0.20.0 — `bridge_styles.mbt` (447 lines; the P2 **Open a folder…** summary and **Save to folder…** panels, 24
+styles / 27 class helpers, included in `bridge_styles()`/`luna_styles()` so the base-only `index.html` is
+byte-identical to v0.19.3's). Helpers keep marker classes first and append generated atomic classes;
+state/attribute variants use `.when`; hover, focus-visible, disabled, placeholder and media queries stay in the
+Style API; descendant and compound rules become per-element atoms. `luna_css()` resolves
+`@css.stylesheet(luna_styles())` over all styles and `install_luna_styles()` injects `<style id="luna-css">` once
+before first render, after the base block. There is no legacy registry, `with_vars`, inline style, `files_css()` or
+`files-styles` runtime injection. `ui/src/moon.pkg` imports `mizchi/luna/x/css`; the pinned `mizchi/luna@0.26.2`
+supports the typed Style API. **Mapping:** 271 unique old declarations / 252 old rule blocks → 239 in the generated
+sheet + 39 in the base layer (7 overlap, 0 unaccounted); 245 old selectors mapped (v0.19.3). At v0.19.3 the
+generated `#luna-css` was **8,219 B** (276 atomic selector rules; 19 media blocks: 11 at 900px, 8 at 520px);
+v0.20.0 adds the P2 panel rules in `bridge_styles.mbt` and measures **8,625 B** (+406 B), **290 atomic selector
+rules** (+14, counting `._hash` incl. `:hover`/`:focus-visible`/`:disabled` and media atoms; 258 plain base `{`
+rules) and **22 media blocks** (+3: P2 520px action-fill flex, save-panel-actions width+margin, save-actions
+width). **Tests:** `styles_wbtest.mbt`, `styles_migration_wbtest.mbt` (still 6 tests; old-declaration manifest,
+helper→atom wiring, 28 P2 helper cases, purity), and `bridge_wbtest.mbt` (+11 tests) cover the CSS; `ui/test/wire.test.mjs`
+(**1,297** assertions) asserts the base layer, wired atoms per view, fake-bridge flows and one unchanged
+`#luna-css`; totals **84** js tests / **1,297** wire assertions (v0.19.3: 73 / 1,131). Architecture/migration:
+[ui/README.md](../ui/README.md#css-architecture-v0193). **Bundle tradeoff:** `build/ui/app.js` is 1,423,796 B at
+v0.20.0 (+175,059 B over v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
+while `index.html` stays the 1,831 B base layer; follow-ups/measurements:
+[v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements), [v0.20.0](releases/v0.20.0.md#verification) release
+notes.
 
 ## CI and release workflows
 
-**Tags run only `release.yml`.** `ci.yml` triggers on `main` pushes, pull requests and manual
-dispatches; `release.yml` triggers on `main`, `v*` tags and dispatch (with a `push` input,
-default true). Nothing publishes until release `verify`, `artifacts` and `integration` have
-all passed.
+**Tags run only `release.yml`.** `ci.yml` triggers on `main` pushes, pull requests and manual dispatches;
+`release.yml` triggers on `main`, `v*` tags and dispatch (with a `push` input, default true). Nothing publishes
+until release `verify`, `artifacts` and `integration` have all passed.
 
 **CI jobs (parallel).**
 
@@ -469,46 +346,33 @@ all passed.
 | `integration` | Rust `concurrency` + `provider_conformance`, `just edge-test`, Node launcher suite |
 | `publish` | `needs: [artifacts, verify, integration]`; installs `just`, downloads artifacts and restores exec bits, rebuilds both `:release` images from the GHA cache, runs the baseline image smokes plus `just console-container-test` against `:release`, then logs in, pushes, attests and writes the summary |
 
-**Coverage map.** Full offline suite/MoonBit/shell/bwrap/security/docs/tool-loop: CI `test` +
-release `verify`. Console smoke/golden: `test` + `verify`. UI bundle + jsdom wire test: CI
-`ui` + release `artifacts` (the UI js package tests run in `just moon-test` inside `test` /
-`verify`). Rust integration/edge/launcher: CI `integration`/`test` + release `integration`.
-Images + container smoke: CI `packaging` (dev images) + release `publish` (`:release`
-images). **P2 additions:** `bridge-test` is part of `just check`, so it runs in CI `test` +
-release `verify`; the Node bridge/launcher suite runs in CI `test` + release `integration`;
-the container smoke's `host_bridge` lifecycle assertions run in CI `packaging` + release
-`publish`. **Main/PR CI only:** the dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`
-builder), the Kiri-slim console variant and `just bindings`. A tag relies on main CI at the
-same commit for those; release does not build or publish the builder/toolhost images.
-`just console-container-test` honours `CONSOLE_BIN`, `CONSOLE_IMAGE` and `SESSION_IMAGE`
-overrides (defaults unchanged); release points it at `:release`.
+**Coverage map.** Per-suite coverage is in [verification](verification.md#ci-and-release-jobs). **P2 additions:**
+`bridge-test` is in `just check` (CI `test` + release `verify`); the Node bridge/launcher suite runs in CI `test` +
+release `integration`; container smoke `host_bridge` assertions run in CI `packaging` + release `publish`.
+**Main/PR CI only:** dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`), Kiri-slim and `just bindings`; a
+tag relies on main CI at the same commit, and release does not build/publish builder/toolhost images.
+`just console-container-test` honours `CONSOLE_BIN`, `CONSOLE_IMAGE` and `SESSION_IMAGE` (defaults unchanged);
+release points it at `:release`.
 
-**Local dispatch guidance.** Before a tag, use branch dispatches: `gh workflow run ci.yml
---ref <branch>` and `gh workflow run release.yml --ref <branch> -f push=false` (build/test
-only; `push=false` does not publish). `gh run list`/`gh run watch` follow them. The release
-`publish` job only runs after the other three; `push` defaults to true on a dispatch and is
-ignored by `verify`/`artifacts`/`integration`. Timings measured on the final v0.19.3 branch
-dispatch and release runs (CI 50988068014 / release 50988072082; full table in
-[verification](verification.md)): CI `test` **~10m54** (654 s; was 19m07) on the branch and
-14m10 on the slower main runner, `ui` ~1m53, `integration` ~3m24, `packaging` ~7m17 (was
-428 s); release `verify` ~9m32 (572 s), `artifacts` ~5m27 (327 s), `integration` ~3m53
-(233 s), `publish` 62 s without a push and ~1m47 on a tag (was part of the 1088 s single
-job); release wall ~10m34–10m58 (was 18m08). P2 adds `bridge-test` and the Node bridge tests;
-expect a little more. The final main/tag run gates a release; dispatch numbers are
-measurements, not a claimed tag result.
+**Local dispatch guidance.** Before a tag, use branch dispatches: `gh workflow run ci.yml --ref <branch>` and
+`gh workflow run release.yml --ref <branch> -f push=false` (build/test only; `push=false` does not publish);
+`gh run list`/`gh run watch` follow. `push` defaults to true on dispatch and is ignored by
+`verify`/`artifacts`/`integration`; `publish` runs only after the other three. Timings measured on the final
+v0.19.3 branch dispatch and release runs (CI 50988068014 / release 50988072082; full table in
+[verification](verification.md)): CI `test` **~10m54** (654 s; was 19m07) on the branch and 14m10 on the slower
+main runner, `ui` ~1m53, `integration` ~3m24, `packaging` ~7m17 (was 428 s); release `verify` ~9m32 (572 s),
+`artifacts` ~5m27 (327 s), `integration` ~3m53 (233 s), `publish` 62 s without a push and ~1m47 on a tag (was part
+of the 1088 s single job); release wall ~10m34–10m58 (was 18m08). The final main/tag run gates a release; dispatch
+numbers are measurements, not a claimed tag result.
 
-**Branch/tag protection.** Required-check contexts change: `ci` no longer runs on tags, and
-the release job names are now `verify`, `artifacts`, `integration`, `publish` (CI: `test`,
-`ui`, `integration`, `packaging`). Update branch/tag protection or ruleset required checks
-before tagging.
+**Branch/tag protection.** Required-check contexts change: `ci` no longer runs on tags, and the release job names
+are now `verify`, `artifacts`, `integration`, `publish` (CI: `test`, `ui`, `integration`, `packaging`). Update
+branch/tag protection or ruleset required checks before tagging.
 
-**Validation findings (v0.19.3).** (1) The new `publish` job lacked `just` (only it runs
-`just console-container-test`); commit `38ef57e` adds the install step. (2) The Rust
-`two_sessions_overlap_instead_of_queueing` test flaked once on a loaded runner at 3.26 s
-against its old 2.6 s ceiling while the sessions did overlap; commit `1dffbb3` uses 2.5 s
-commands and a 4.5 s ceiling (queued >5 s, overlapping ~3.1–3.3 s locally; property
-unchanged). See [verification](verification.md) for what each job covers and the
-[v0.19.3 release notes](releases/v0.19.3.md) for the full tables and validation notes.
+**Validation findings (v0.19.3).** `publish` lacked `just` (only it runs `just console-container-test`); commit
+`38ef57e` adds it. The Rust `two_sessions_overlap_instead_of_queueing` test flaked once at 3.26 s against its old
+2.6 s ceiling; commit `1dffbb3` uses 2.5 s commands and a 4.5 s ceiling (queued >5 s, overlapping ~3.1–3.3 s
+locally). Full tables: [v0.19.3 release notes](releases/v0.19.3.md).
 
 ## Layout
 
@@ -645,7 +509,6 @@ bench/                            deterministic tasks, two timeout arms, a four-
 
 ## Licence
 
-The project is Apache-2.0, not MIT: `LICENSE` at the root is the licence text, and `NOTICE`
-carries the attribution and the bundled third-party licences. The vendored
-`kernel/async-core` async runtime keeps its own Apache-2.0 copy and its per-file headers, and
-the wasmtime embedded in `limes` is Apache-2.0 with the LLVM exception; `NOTICE` names both.
+The project is Apache-2.0, not MIT: `LICENSE` is the licence text and `NOTICE` carries attribution and bundled
+third-party licences. Vendored `kernel/async-core` keeps its own Apache-2.0 copy and per-file headers; wasmtime
+embedded in `limes` is Apache-2.0 with the LLVM exception; `NOTICE` names both.
