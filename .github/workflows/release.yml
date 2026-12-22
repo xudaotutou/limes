@@ -341,6 +341,12 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install just
+        # The containerized console smoke below is a just recipe.
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
       - name: Download the image artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
