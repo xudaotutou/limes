@@ -1,9 +1,15 @@
 name: ci
 
+# CI runs on main pushes, pull requests and manual dispatches. It deliberately does NOT run
+# on v* tags: a tag runs only release.yml, which builds the release artifacts, runs the full
+# offline suite, the console smoke/golden suites and the image smokes before publishing.
+# Running CI on tags duplicated that gate (and the tag test/packaging jobs had transient
+# timeout flakes) without adding anything release did not already verify; main CI at the
+# same commit remains the gate for the dev-image and containerized-console checks that
+# packaging owns and release does not publish.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -27,7 +33,11 @@ env:
 jobs:
   test:
     # One runtime means one job: the offline suite needs the host binary, so building it
-    # once here covers the protocol, loop, CLI and HTTP checks together.
+    # once here covers the protocol, loop, CLI and HTTP checks together. The independent
+    # work that used to lengthen this job runs in parallel jobs instead: the browser UI
+    # bundle and its jsdom wire test (`ui`), the Rust host integration tests
+    # (`integration`), and both console image variants (built and checked by `packaging`,
+    # which already builds the console image and runs the container smoke).
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -122,10 +132,50 @@ jobs:
       - name: Run the optional edge protocol suite
         run: just edge-test
 
-      # The browser UI is not in `just check` (it needs the MoonBit toolchain and Network to
-      # resolve its pre-1.0 dependencies), but a broken bundle is still a broken product.
-      # `moon update` refreshes the registry index: a fresh runner knows the official modules
-      # and not the third-party ones, and says so only as a warning.
+      # The Windows/Kiri host entry is Node standard library only; its suite is outside
+      # `just check` (Node), so CI runs it here (fast, no daemon).
+      - name: Launcher tests (Windows/Kiri host entry)
+        run: node --test tools/limes-launcher/test/*.test.mjs
+
+      - name: Audit the components' imports
+        run: just check-imports
+
+  ui:
+    # The browser UI bundle and its jsdom wire test. It is not in `just check` (it needs the
+    # MoonBit JS toolchain and network-resolved pre-1.0 dependencies), so it gets its own
+    # parallel failure domain instead of lengthening the runtime `test` job.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
+      - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
+      # The UI's pre-1.0 registry deps must resolve before the build/check: a fresh runner
+      # knows the official modules and not the third-party ones.
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
       - name: The console UI compiles
         run: |
           just ui-check
@@ -138,35 +188,60 @@ jobs:
           # jsdom wire test against it; there is no second staging copy.
           just ui-test
 
-      # The Windows/Kiri host entry is Node standard library only; its suite is outside
-      # `just check` (Node), so CI runs it here (fast, no daemon).
-      - name: Launcher tests (Windows/Kiri host entry)
-        run: node --test tools/limes-launcher/test/*.test.mjs
+  integration:
+    # The Rust host integration tests: concurrency/session ownership and the provider
+    # conformance contract. They need the kernel component fixture and the compiled `limes`
+    # test binaries, not the host binary or the offline shell suite, so they run parallel to
+    # `test` instead of extending its wall time.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      # The console image has two variants from one Containerfile: the full image keeps
-      # kubectl for the k8s backend; the Kiri-slim one (`WITH_KUBECTL=0`, the local
-      # Kiri/Docker default) must not carry it. Prove both build, the slim one has no
-      # kubectl, and the static console runs on Alpine (`--help`).
-      - name: Build both console images and check the Kiri-slim variant
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
+      - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
         run: |
-          just PODMAN=docker console-images
-          docker run --rm --entrypoint sh limes-console-kiri:dev -c '
-            test -x /usr/local/bin/limes-console &&
-            test -f /ui/index.html && test -f /ui/app.js &&
-            command -v curl >/dev/null &&
-            ! command -v kubectl >/dev/null &&
-            echo "kiri-slim: console + UI + curl, no kubectl"
-          '
-          docker run --rm --entrypoint sh limes-console:dev -c '
-            test -x /usr/local/bin/limes-console &&
-            command -v kubectl >/dev/null &&
-            echo "full: console + kubectl"
-          '
-          docker run --rm limes-console-kiri:dev --help >/dev/null
-          docker run --rm limes-console:dev --help >/dev/null
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
 
-      - name: Audit the components' imports
-        run: just check-imports
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
+
+      # Share the `test` job's cargo cache: the same workspace/toolchain key, so this job
+      # restores the release dependencies (and the two integration test binaries) `test`
+      # already compiled instead of building a cold cache of its own.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+          shared-key: test
+
+      # The workspace names every module; warm the registry index before `just kernel`
+      # resolves it (the concurrency test needs the agent component from `build/components/`).
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
+      - name: Build the kernel component fixture
+        run: just kernel
 
       - name: Rust integration tests (concurrency, session ownership, providers)
         run: |
@@ -177,8 +252,12 @@ jobs:
     # The container images, parallel to `test`. The dev container has no container runtime, so
     # these are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
     # static toolhost + moonrun), the code-moonbit builder image (MoonBit + forge + toolhost),
-    # the runtime image (`limes:dev`), the unified console image (`limes-console:dev`) and the
-    # containerized console + socket launcher smoke (`tests/console_container_tests.sh`).
+    # the runtime image (`limes:dev`), both console image variants (the unified
+    # `limes-console:dev` that keeps kubectl and the no-kubectl Kiri-slim
+    # `limes-console-kiri:dev`), and the containerized console + socket launcher smoke
+    # (`tests/console_container_tests.sh`). The console image variants are built here (from
+    # one static console build) because this job already builds the console image and runs
+    # the container smoke; the `test` job no longer duplicates that image build.
     # Every Containerfile COPYs compiled artifacts, so this job compiles what they need first;
     # the runtime and console builds below reuse the kernel/musl artifacts the builder image
     # already produced.
@@ -330,12 +409,36 @@ jobs:
       # The unified single-host shape: `limes:dev` for sessions and `limes-console:dev` for the
       # console container to drive them through the socket launcher. `image` reuses the
       # kernel/host-musl/mcp-musl/audit-musl artifacts built for the images above and adds the
-      # dynamic-musl gateway; `console-image` builds the static console binary and the UI
-      # bundle, which also gives the smoke its host-side `build/console/limes-console`.
-      - name: Build the runtime and console images
+      # dynamic-musl gateway; `console-images` builds the static console binary and the UI
+      # bundle once and both console variants from them, which also gives the smoke below its
+      # host-side `build/console/limes-console`.
+      - name: Build the runtime and both console images
         run: |
           just PODMAN=docker gateway-musl image
-          just PODMAN=docker console-image
+          just PODMAN=docker console-images
+
+      # The console image has two variants from one Containerfile: the full image keeps
+      # kubectl for the k8s backend; the Kiri-slim one (`WITH_KUBECTL=0`, the local
+      # Kiri/Docker default) must not carry it. Prove both build, the slim one has no
+      # kubectl, and the static console runs on Alpine (`--help`). These assertions moved
+      # here from the `test` job so the images are built once, in the job that already has
+      # the console image and the container smoke.
+      - name: Check the console image variants (full keeps kubectl, Kiri-slim does not)
+        run: |
+          docker run --rm --entrypoint sh limes-console-kiri:dev -c '
+            test -x /usr/local/bin/limes-console &&
+            test -f /ui/index.html && test -f /ui/app.js &&
+            command -v curl >/dev/null &&
+            ! command -v kubectl >/dev/null &&
+            echo "kiri-slim: console + UI + curl, no kubectl"
+          '
+          docker run --rm --entrypoint sh limes-console:dev -c '
+            test -x /usr/local/bin/limes-console &&
+            command -v kubectl >/dev/null &&
+            echo "full: console + kubectl"
+          '
+          docker run --rm limes-console-kiri:dev --help >/dev/null
+          docker run --rm limes-console:dev --help >/dev/null
 
       # End-to-end on a real Docker daemon: `limes-console setup` + `start --detach --no-open`
       # as root (the script re-execs itself through sudo), the console container's labels,
@@ -354,7 +457,8 @@ jobs:
         run: just console-container-test
 
 
-# Publishing lives in release.yml: it compiles the three artifacts, runs this suite, builds
-# the image, smoke-tests it, and only then publishes to ghcr.io. Keeping it in one workflow
-# means a tag cannot publish something the tests never saw. This workflow's packaging job only
-# proves the images build and run; they are not released.
+# Publishing lives in release.yml: it compiles the release artifacts, runs the offline suite,
+# the console smoke/golden suites and the image smokes, and only then publishes to ghcr.io.
+# Tags run only release.yml (see the `on:` comment above); this workflow's `test`, `ui`,
+# `integration` and `packaging` jobs run on main pushes, pull requests and manual dispatches.
+# The packaging job only proves the dev images build and run; they are not released.

@@ -3,11 +3,23 @@ name: release
 # Builds the image once, proves it runs, and only then publishes it to GitHub Container
 # Registry. The image is not built by a Dockerfile alone: it needs three artifacts that
 # only exist after compilation (the static Rust host, the MoonBit gateway, and the
-# MoonBit component), so the job compiles first, tests, builds, smoke-tests, and pushes.
+# MoonBit component), so the workflow compiles first, tests, builds, smoke-tests, and pushes.
 #
 #   main branch     -> ghcr.io/<repo>:edge, :sha-<short>
 #   tags v*         -> ghcr.io/<repo>:<version>, :<major.minor>, :latest, :sha-<short>
 #   manual run      -> ghcr.io/<repo>:edge, :sha-<short>  (unless push is disabled)
+#
+# Tags run ONLY this workflow (ci.yml no longer triggers on v*): nothing is published until
+# `verify` (the full offline suite plus the console smoke/golden suites), `artifacts` (both
+# published images' inputs, including the static console, plus the browser UI bundle and
+# wire test) and `integration` (the Rust host integration tests, edge and launcher suites)
+# have all passed, and `publish` has built and smoked both images and the containerized
+# console/socket-launcher path.
+#
+# The dev-image checks CI's `packaging` job owns and this workflow does not publish (the
+# toolhost and code-moonbit builder images, and the Kiri-slim console variant) stay on
+# main/PR CI; the release gate above covers the artifacts and images that are actually
+# released.
 #
 # amd64 only: the host is a musl cross-build and the gateway is a MoonBit native build
 # through the system C compiler. An arm64 image needs an aarch64 toolchain for both, which
@@ -24,11 +36,10 @@ on:
         type: boolean
         default: true
 
+# Least privilege at the workflow level: only the publishing job needs packages/id-token/
+# attestation writes; the build, verify and integration jobs only read the repository.
 permissions:
   contents: read
-  packages: write
-  id-token: write # provenance attestation
-  attestations: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -36,11 +47,20 @@ concurrency:
 
 env:
   WASM_TOOLS_VERSION: 1.264.0
+  # Keep in step with ci.yml: the installer argument is the moonc release + hash, and the
+  # cache key uses it. (The release job used to restore an unpinned `moonbit-Linux-` cache and
+  # pass an empty version to the installer.)
+  MOONBIT_VERSION: 1.0.0-rc2+ca74ebe6d
   IMAGE: ghcr.io/${{ github.repository }}
   IMAGE_CONSOLE: ghcr.io/${{ github.repository }}-console
 
 jobs:
-  publish:
+  verify:
+    # The release gate's core: the complete offline suite (`just check`, including the
+    # MoonBit checks, Rust crate tests, shell suites, local-sandbox bwrap checks, tool loop
+    # and console security gate), the console loopback smoke and 43-case golden harness.
+    # It builds only what it needs; the image inputs and the UI wire test are covered in
+    # parallel by `artifacts`, and the Rust integration/edge/launcher suites by `integration`.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -73,33 +93,48 @@ jobs:
           curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
             | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
 
-      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
-        with:
-          targets: x86_64-unknown-linux-musl
+      # `just kernel`/`just check` assemble the Wasm components; bubblewrap is what makes the
+      # local-sandbox suite actually exercise its 48 bwrap checks instead of skipping them
+      # (ci.yml's test job installs it for the same reason).
+      - name: Install bubblewrap and a static C link (local sandbox tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap gcc libc6-dev
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --version
 
-      # One Cargo workspace at the repository root (see ci.yml).
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
+
+      # Share the cargo cache with the other release jobs and with the previous `publish`
+      # job's cache (the old job id was `publish`; `shared-key` keeps that cache key stable
+      # across the split, so the first run on this shape is not a cold wasmtime build).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
-
-      - name: Install the musl linker
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+          shared-key: publish
 
       # The UI's pre-1.0 registry deps must resolve before `just check` runs `moon-check`;
-      # the workspace (`moon.work`) warms the index for all three modules at once.
+      # the workspace (`moon.work`) warms the index for all modules at once.
       - name: Refresh the MoonBit registry index
         run: moon update
 
-      - name: Build the component, the host and the gateways
-        # Every binary the image COPYs, not just the two that existed first: `just image`
-        # depends on all of them, and a missing musl artifact is a build failure at COPY time.
-        # The runtime image copies the musl-linked gateway (its TLS client dlopens Alpine's
-        # musl libssl); the glibc-linked one is for host runs and the offline suite.
-        run: just kernel && just host && just host-musl && just gateway && just gateway-musl && just mcp-musl && just audit-musl && just ui
+      # Build the host (for the shell/CLI tests profile) concurrently with the MoonBit
+      # kernel/gateway chain. `--no-deps` keeps the cargo recipe from starting a second
+      # `moon build` for the kernel while the MoonBit half is building it. `just check`
+      # builds audit/mcp itself and `just ui`/the UI wire test run in `artifacts`.
+      - name: Build the host and the gateways
+        run: |
+          set -eu
+          ( just --no-deps host ) &
+          host_pid=$!
+          trap 'kill "$host_pid" 2>/dev/null || true' EXIT
+          just kernel
+          just gateway
+          wait "$host_pid"
+          trap - EXIT
 
       # Publishing an image that fails the offline suite would be worse than a slow
-      # release: the suite is a minute with a warm cargo cache, so it runs here too
-      # instead of trusting that the ci workflow happened to pass.
+      # release, so the full suite runs here rather than trusting that CI passed.
       - name: Run the offline suite
         run: just check
 
@@ -108,6 +143,239 @@ jobs:
 
       - name: Run the console contract suite (golden)
         run: just moon-console-golden
+
+  artifacts:
+    # Everything the two published images COPY, built once and handed to `publish` as a
+    # small artifact, plus the UI bundle and its jsdom wire test. This job is independent of
+    # the offline suite, so the cold static-console build, the musl builds and the wire
+    # test overlap with `verify` instead of sitting on its critical path (~2 minutes for the
+    # static console alone).
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
+      - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      - name: Install the musl linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+          shared-key: publish
+
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
+      # The Rust musl binaries and the MoonBit chain (kernel components, gateway-musl, UI
+      # bundle, static console) are independent; run them concurrently. `--no-deps` keeps
+      # the cargo recipes from starting a second `moon build` for the kernel.
+      - name: Build the image artifacts
+        run: |
+          set -eu
+          ( just --no-deps host-musl && just --no-deps mcp-musl && \
+            just --no-deps audit-musl ) &
+          rust_pid=$!
+          trap 'kill "$rust_pid" 2>/dev/null || true' EXIT
+          just kernel
+          just gateway-musl
+          just ui
+          just console-musl
+          wait "$rust_pid"
+          trap - EXIT
+          for f in \
+            build/components/limes-agent.component.wasm \
+            build/components/limes-harness-plan.component.wasm \
+            build/components/limes-harness-code.component.wasm \
+            build/components/limes-harness-verify.component.wasm \
+            build/components/limes-harness-research.component.wasm \
+            build/components/limes-harness-code-moonbit.component.wasm \
+            build/gateway/limes-llm-gateway-musl \
+            build/console/limes-console \
+            build/ui/index.html build/ui/app.js \
+            target/x86_64-unknown-linux-musl/release/limes \
+            target/x86_64-unknown-linux-musl/release/limes-mcp \
+            target/x86_64-unknown-linux-musl/release/limes-audit; do
+            test -s "$f" || { echo "missing image artifact: $f" >&2; exit 1; }
+          done
+          if command -v file >/dev/null 2>&1; then
+            file build/console/limes-console
+            file build/console/limes-console | grep -Eq 'statically linked|static-pie linked'
+          fi
+
+      # The UI bundle is already built; run its jsdom wire test here (outside `just check`)
+      # so tags keep the coverage CI's `ui` job has without adding to the critical path.
+      - name: The console UI's logic holds
+        run: |
+          npm install --prefix /tmp/domtest jsdom
+          # `just ui-test` rebuilds build/ui if needed (already built above) and runs the
+          # jsdom wire test against that same bundle; there is no second staging copy.
+          just ui-test
+
+      # Artifact uploads do not preserve file modes (everything comes back 0644/0755 at
+      # best); `publish` restores the executable bits before the Docker builds.
+      - name: Upload the image artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-artifacts
+          path: |
+            build
+            target/x86_64-unknown-linux-musl/release/limes
+            target/x86_64-unknown-linux-musl/release/limes-mcp
+            target/x86_64-unknown-linux-musl/release/limes-audit
+          if-no-files-found: error
+          retention-days: 1
+
+  integration:
+    # The Rust host integration tests (concurrency/session ownership and provider
+    # conformance) plus the edge/launcher suites that are outside `just check`. Parallel
+    # and cheaper than `verify`, so it keeps tag coverage equal to CI's `integration` and
+    # `test` jobs without extending the release critical path.
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the MoonBit toolchain
+        id: moonbit-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.moon
+          key: moonbit-${{ runner.os }}-${{ env.MOONBIT_VERSION }}
+
+      - name: Install MoonBit
+        if: steps.moonbit-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash -s -- "$MOONBIT_VERSION"
+
+      - name: Put MoonBit on PATH
+        run: echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install just
+        run: |
+          curl -sSfL "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz" \
+            | tar -xz -C /usr/local/bin just
+
+      - name: Install wasm-tools
+        run: |
+          curl -sSfL "https://github.com/bytecodealliance/wasm-tools/releases/download/v$WASM_TOOLS_VERSION/wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=1 "wasm-tools-$WASM_TOOLS_VERSION-x86_64-linux/wasm-tools"
+
+      - uses: dtolnay/rust-toolchain@stable # the ref selects the toolchain; it cannot be SHA-pinned
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+          shared-key: publish
+
+      - name: Refresh the MoonBit registry index
+        run: moon update
+
+      # The concurrency test loads the agent component, so the fixture must exist.
+      - name: Build the kernel component fixture
+        run: just kernel
+
+      - name: Rust integration tests (concurrency, session ownership, providers)
+        run: |
+          cargo test --release -p limes --test concurrency
+          cargo test --release -p limes --test provider_conformance
+
+      # Outside `just check` too; cheap next to the cargo tests, and keeps the tag gate as
+      # broad as CI's `test` job.
+      - name: Run the optional edge protocol suite and the launcher tests
+        run: |
+          just edge-test
+          node --test tools/limes-launcher/test/*.test.mjs
+
+  publish:
+    # Everything is verified before this job starts: `needs` makes both published images
+    # unreachable until `verify`, `artifacts` and `integration` have all passed. The image
+    # build itself is mostly cache hits, so this job is short; it still builds the exact
+    # images, smoke-tests both, runs the containerized console/socket-launcher contract, and
+    # only then logs in, pushes and attests.
+    needs: [artifacts, verify, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write # provenance attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the image artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-artifacts
+          path: .
+
+      # Artifact downloads do not preserve file modes. Restore the executable bits the
+      # images need (Containerfile.console COPYs the console without a chmod) and check that
+      # every input the Containerfiles COPY is present before building anything.
+      - name: Prepare the image artifacts
+        run: |
+          set -eu
+          chmod 755 build/console/limes-console build/gateway/limes-llm-gateway-musl \
+            target/x86_64-unknown-linux-musl/release/limes \
+            target/x86_64-unknown-linux-musl/release/limes-mcp \
+            target/x86_64-unknown-linux-musl/release/limes-audit
+          for f in \
+            build/components/limes-agent.component.wasm \
+            build/components/limes-harness-plan.component.wasm \
+            build/components/limes-harness-code.component.wasm \
+            build/components/limes-harness-verify.component.wasm \
+            build/components/limes-harness-research.component.wasm \
+            build/components/limes-harness-code-moonbit.component.wasm \
+            build/gateway/limes-llm-gateway-musl \
+            build/console/limes-console \
+            build/ui/index.html build/ui/app.js \
+            target/x86_64-unknown-linux-musl/release/limes \
+            target/x86_64-unknown-linux-musl/release/limes-mcp \
+            target/x86_64-unknown-linux-musl/release/limes-audit; do
+            test -s "$f" || { echo "missing image artifact after download: $f" >&2; exit 1; }
+          done
+          if command -v file >/dev/null 2>&1; then
+            file build/console/limes-console
+            file build/console/limes-console | grep -Eq 'statically linked|static-pie linked'
+          fi
 
       # The official path, and the reason it is the official path: a package pushed from the
       # command line is not linked to a repository, and GITHUB_TOKEN may only write a linked
@@ -186,13 +454,9 @@ jobs:
                exit 1 ;;
           esac
 
-      # The console image is the MoonBit control plane + static UI + kubectl, no key. Build the
-      # static console binary last (the smoke/golden steps above link a native binary; the
-      # image needs the static one), then build the exact runtime-only Containerfile.console
-      # the release will publish. The smoke test checks token refusal and /api/health.
-      - name: Build the static console binary for the image
-        run: just console-musl
-
+      # The console image is the MoonBit control plane + static UI + kubectl, no key. The
+      # static console binary comes from the `artifacts` job. The smoke test checks token
+      # refusal and /api/health.
       - name: Build the console image for the smoke test
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -227,6 +491,18 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18991/api/sessions)
           test "$code" = 401 || { echo "unauthenticated /api/sessions returned $code, expected 401" >&2; exit 1; }
           echo "console image smoke ok: token refusal, /api/health, auth-before-401"
+
+      # The published images are already loaded locally, so the socket-launcher/console
+      # container contract from CI's packaging job runs against exactly what will ship
+      # (~13 s), keeping the tag gate at the same end-to-end depth as the CI packaging job
+      # without building the dev-only images.
+      - name: Smoke-test the containerized console and socket launcher
+        env:
+          CONSOLE_BIN: build/console/limes-console
+          CONSOLE_IMAGE: limes-console:release
+          SESSION_IMAGE: limes:release
+          CONSOLE_CONTAINER_TESTS_REQUIRE: "1"
+        run: just console-container-test
 
       - name: Log in to GitHub Container Registry
         if: github.event_name == 'push' || inputs.push
