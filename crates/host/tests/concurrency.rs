@@ -27,7 +27,9 @@ fn component() -> PathBuf {
         .unwrap_or_else(|| repo_root().join("build/components/limes-agent.component.wasm"))
 }
 
-/// Two sessions, each waiting 1.5 s on a command. Serial would take >3 s.
+/// Two sessions, each waiting 2.5 s on a command. Serial would take >5 s; overlapping takes
+/// a little over 2.5 s. The slack (4.5 s) keeps a loaded CI runner from failing on startup
+/// and scheduling overhead while still rejecting a queued run (which is >5 s).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_sessions_overlap_instead_of_queueing() {
     let _env = lock_env();
@@ -38,7 +40,7 @@ async fn two_sessions_overlap_instead_of_queueing() {
     let mock = work.join("mock.txt");
     std::fs::write(
         &mock,
-        "{\"action\":\"exec\",\"shell\":\"sleep 1.5; echo done\",\"timeout_s\":30}\n\
+        "{\"action\":\"exec\",\"shell\":\"sleep 2.5; echo done\",\"timeout_s\":30}\n\
          {\"action\":\"done\",\"summary\":\"session finished\"}\n",
     )
     .unwrap();
@@ -60,8 +62,8 @@ async fn two_sessions_overlap_instead_of_queueing() {
     assert!(a.is_ok(), "session A failed: {a:?}");
     assert!(b.is_ok(), "session B failed: {b:?}");
     assert!(
-        wall.as_millis() < 2600,
-        "the sessions queued instead of overlapping: {wall:?} for two 1.5 s sessions"
+        wall.as_millis() < 4500,
+        "the sessions queued instead of overlapping: {wall:?} for two 2.5 s sessions"
     );
 
     // Both sessions really ran and left their own transcript.
