@@ -68,6 +68,10 @@ pub let launcher_provider_lease_var : String = "LIMES_LAUNCHER_PROVIDER_LEASE"
 pub let launcher_network_var : String = "LIMES_LAUNCHER_NETWORK"
 
 ///|
+/// The read-only skills directory mounted into every local/socket agent container.
+pub let skills_root_in_container : String = "/skills"
+
+///|
 pub let launcher_namespace_var : String = "LIMES_LAUNCHER_NAMESPACE"
 
 ///|

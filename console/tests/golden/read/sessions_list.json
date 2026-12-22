@@ -93,6 +93,56 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/bad-json.json": {
+        "session_id": "bad-json",
+        "servers": []
+      },
+      "mcp/catalogs/bench.json": {
+        "session_id": "bench",
+        "servers": []
+      },
+      "mcp/catalogs/nameless.json": {
+        "session_id": "nameless",
+        "servers": []
+      },
+      "mcp/catalogs/not-yet.json": {
+        "session_id": "not-yet",
+        "servers": []
+      },
+      "mcp/catalogs/partial.json": {
+        "session_id": "partial",
+        "servers": []
+      },
+      "mcp/catalogs/probe.json": {
+        "session_id": "probe",
+        "servers": []
+      },
+      "mcp/catalogs/weird.json": {
+        "session_id": "weird",
+        "servers": []
+      },
       "sessions/bad-json/meta.json": "this is not json",
       "sessions/bench/meta.json": {
         "session": "bench",
@@ -182,6 +232,17 @@
       }
     },
     "tree": [
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/bad-json.json",
+      "mcp/catalogs/bench.json",
+      "mcp/catalogs/nameless.json",
+      "mcp/catalogs/not-yet.json",
+      "mcp/catalogs/partial.json",
+      "mcp/catalogs/probe.json",
+      "mcp/catalogs/weird.json",
       "sessions/",
       "sessions/bad-json/",
       "sessions/bad-json/meta.json",

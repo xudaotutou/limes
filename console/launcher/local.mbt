@@ -507,6 +507,12 @@ pub async fn LocalLauncher::start(
     Ok(value) => value
     Err(error) => return Err(error)
   }
+  // Skills live host-owned under <home>/skills and are mounted read-only at /skills.
+  let skills = join_path(home, "skills")
+  match ensure_dir(skills) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
   let sessions_root = join_path(home, "sessions")
   match ensure_dir(sessions_root) {
     Ok(value) => value
@@ -699,8 +705,13 @@ pub async fn LocalLauncher::start(
     audit,
     selinux,
   )
+  let gateway_env = if self.settings.provider_lease {
+    filtered_env()
+  } else {
+    env_with_key(key)
+  }
   let gateway_output = match
-    local_run(self.settings.command, gateway_args, env_with_key(key), None) {
+    local_run(self.settings.command, gateway_args, gateway_env, None) {
     Ok(value) => value
     Err(error) => return Err(error)
   }

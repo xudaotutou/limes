@@ -233,7 +233,7 @@ pub fn LauncherSettings::from_env(
     provider_key_file is None &&
     !provider_lease {
     return Err(
-      "\{launcher_var}=local or \{launcher_var}=socket needs \{provider_key_file_var} or console provider leasing (\{launcher_provider_lease_var}=1 with the console internal URL/token).\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{provider_key_file_var}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
+      "\{launcher_var}=local or \{launcher_var}=socket needs \{provider_key_file_var} or console provider leasing (\{launcher_provider_lease_var}=1 with the console internal URL/token).\n\nThe file holds the provider key for the session's gateway sidecar. Only the gateway container receives it; the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the person) can read:\n\n    export \{provider_key_file_var}=/run/secrets/limes-provider-key\n\nIt is read at launch time and never printed, logged or written by the console.",
     )
   }
   if backend is LauncherBackend::K8s &&

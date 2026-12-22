@@ -4,12 +4,12 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1825 shell checks + 252 Rust tests + 698 MoonBit tests, all offline
+just check   # 1884 shell checks + 252 Rust tests + 745 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
-just provider-test  # console provider registry + keyless gateway lease
+just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
-just tool-loop-test  # closed loop: build -> register -> serve -> hot add -> tool-first call
+just tool-loop-test  # closed loop: build -> person MCP server/secret -> serve -> hot add -> tool-first call
 just bridge-test  # P2: built Linux host bridge E2E with a scripted picker (in just check)
 just ui-test   # build the browser bundle and run its jsdom wire test (CI ui + release artifacts; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
@@ -27,14 +27,17 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**v0.20.0 totals:** **1825** shell checks (`just check`; v0.19.3's 1441 + 382 `bridge-test` +
-2 deploy = 1825, deploy 122, tool-loop 289), **252** Rust tests (unchanged), **698** MoonBit
-tests (wasm 116, js **84**, native **498**; v0.19.3 was 662 = 116/73/473, so +11 UI bridge
-tests and native +25: console/src 72→89, core 60→67, server 66→67), **84** UI js tests,
-**1297** wire assertions, **114** Node bridge/launcher tests (`node --test
-tools/limes-launcher/test/*.test.mjs`, 114 pass), golden **43/43**, and **34** ADRs. The
-container smoke is Docker/CI-only (not in `just check`; CI `packaging` + release `publish`);
-it was updated for the P2 `host_bridge` lifecycle and was not run in the local loop.
+**v0.21.0 totals:** **1884** shell checks (`just check`; ADR 0035 adds provider/secret/MCP/
+skill/registry/toolhost assertions across `provider_lease_tests.sh` 19, `mcp_console_tests.sh`
+55, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
+**252** Rust tests, **745** MoonBit tests (wasm 116, js **99**, native **530**; console **468**
+= src 88, server 73, core 71, launcher 149, session 41, db 46), **99** UI js tests, **1469**
+wire assertions, **125** Node bridge/launcher tests (`node --test
+tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **35** ADRs. The managed toolhost
+image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
+release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, the
+`/config/secrets` mount, the managed `limes-toolhost` container, Git-imported skills and schema
+v5) and were not run in the local loop.
 
 **On this page:** [Offline suites](#offline-suites) · [CI and release jobs](#ci-and-release-jobs) ·
 [The local host bridge (P2)](#the-local-host-bridge-p2) ·
@@ -172,12 +175,12 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   a file read is blocked, a runaway tool is killed, output over 1 MiB fails closed, and a
   caller's `LIMES_API_KEY` never reaches the child environment. A bridge check runs
   `limes-mcp -> gateway -> toolhost` with the gateway's environment fallback and proves a
-  wrong session token is rejected. The console registers the built artifact's metadata on its
-  MCP registry entry and checks `GET /api/tools` returns it (name, version, both digests,
-  owning server, session allowlist) behind the operator token, with no
-  URL/credential/secret path in the body, 401 without the token and 405 `Allow: GET,HEAD` for
-  POST; unit tests cover the registry validation matrix and `visibility: "session"`, which
-  flows through lease and policy. The manifest format is checked on both sides: `limes-forge`
+  wrong session token is rejected. The console stores the built artifact's metadata on a
+  person-created MCP server row (created with a write-only secret through the API) and checks
+  `GET /api/tools` returns it (name, version, both digests, owning server, session allowlist)
+  behind the person token, with no URL/credential/secret path or secret id in the body, 401
+  without the token and 405 `Allow: GET,HEAD` for POST; unit tests cover the registry
+  validation matrix and `visibility: "session"`, which flows through lease and policy. The manifest format is checked on both sides: `limes-forge`
   validates every manifest against the schema compiled into it (`just schemas-check`;
   [schemas/README.md](../schemas/README.md)), the Rust verifier applies its own parser, and
   `tests/fixtures/schemas/tool-manifest/` is the shared verdict corpus both sides assert — a
@@ -185,18 +188,17 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
 - **The tool-loop closed loop**: `tests/tool_loop_tests.sh` (in `just check` and
   `just tool-loop-test`) walks the user's scenario offline with real binaries. Manual path:
   session A (`LIMES_ALLOW_FORGE=1`, shell on) writes a tool, builds it with
-  `limes-forge build` and tests it with `limes-forge test`; the operator runs
-  `limes-toolhost register` twice (idempotency) and `limes-toolhost serve`; the console serves
-  the registry, writes catalogs and accepts a lease; session B (`LIMES_ALLOW_SHELL=0`,
+  `limes-forge build` and tests it with `limes-forge test`; the person creates the MCP server
+  through `POST /api/mcp-servers` + a write-only secret and `limes-toolhost` serves it; the
+  console writes catalogs and accepts a lease; session B (`LIMES_ALLOW_SHELL=0`,
   `LIMES_ALLOW_FORGE=0`) lists the tool, calls it through `limes-mcp` and gets the result in
   its transcript and `mcp:<server>/<tool>` in the gateway ledger, while an arbitrary command is
   refused. Phase 1 model-proposed path (ADR 0033): a pure-compute tool proposed through
   `limes_control`/`tool.propose` auto-activates (session scope by default), appears in the
   per-session catalog as `limes_tool_<name>` and is called through the gateway at the
-  toolhost's `/mcp/<name>`; a capability-bearing tool stays pending, the operator grants it
+  toolhost's `/mcp/<name>`; a capability-bearing tool stays pending, the person grants it
   via `/api/tool-proposals/{id}/grant`, and it becomes callable; reject/revoke, session vs
-  shared scope, and the no-`LIMES_TOOLHOST_URL` (`served:false` / not listed) fact are
-  asserted. The **Proposals** view consumes the same endpoints (js/wire coverage below). Also
+  shared scope, and the no-toolhost (`served:false` / not listed) fact are asserted. The **Proposals** view consumes the same endpoints (js/wire coverage below). Also
   asserted: the forge refusal (direct `limes-forge` command refused with the grant off; legacy
   unset grant still allows; tool-first + forge on still refuses arbitrary commands) and **hot
   add** (second artifact/session registered while the console process lives appears on the
@@ -204,29 +206,30 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   `limes-toolhost register` unit tests (`cargo test -p limes-toolhost`; contract tests via
   `just tool-test`) cover entry creation, idempotent updates, allowlist merge/dedupe,
   visibility, collision/duplicate errors, tampered-Wasm refusal, preserved unknown keys and
-  `--print`; console package tests cover registry hot-reload (A → A+B without restart, catalog
-  rewrite, last-good state, byte-identical catalog on a bad edit, recovery, lease after
-  reload) and MCP wiring (MCP variables reach the catalog, gateway lease env with no provider
-  key, agent per-session catalog/token/grants).
+  `--print`; the registry *file* is no longer a console input (ADR 0035). Console package tests
+  cover the DB registry (server create/update/delete, allowlist rows, reserved names, write-only
+  secrets and rotations, skill import/delete, toolhost status) and MCP wiring (DB server rows
+  reach the catalog, gateway lease env with no provider key, agent per-session
+  catalog/token/grants).
 - **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
   v4 (tables, columns, indexes, CHECKs, foreign keys, append-only `control_events` triggers),
-  fresh-v4 creation, v1/v2/v3→v4 migrations preserving rows and refusing newer versions, the
+  fresh-v5 creation, v1/v2/v3/v4→v5 migrations preserving rows and refusing newer versions, the
   tool/build/grant/event APIs, one-live-name / one-row-per-`(name, version)` / one-live-grant
   constraints, status transitions (`pending`→`active`/`rejected`, `active`→`revoked`), counts,
-  grant revoke and failure atomicity. `console/launcher/tools` tests cover manifest/path/
+  grant revoke and failure atomicity; the ADR 0035 `console/db/registry` tests cover the seven
+  new tables and their CRUD/foreign-key/default-provider/allowlist invariants. `console/launcher/tools` tests cover manifest/path/
   digest/size validation, `permissions_empty`, the 200-live/64-pending quotas, candidate
   storage, atomic active replacement, removal on revoke, file modes and rollback.
   `console/server` tests cover `POST /mcp` (internal bearer + `x-limes-session-id`,
   missing/wrong auth 401, missing/bad session 400/403, wrong method 405 `Allow: POST`,
-  `tool.propose` replies, `-32000`/`-32601`/`-32602` errors, proposals disabled), the operator
+  `tool.propose` replies, `-32000`/`-32601`/`-32602` errors, proposals disabled), the person
   API (`GET,HEAD` list/detail and `POST` grant/reject/revoke statuses, `control_events`, no
   `console_audit` rows), catalog merge, per-session catalog writes, reserved names and
   `served`. Gateway tests cover `session_header` (only when the lease says true; external/
   legacy unchanged; caller-supplied header never forwarded). `limes-toolhost` tests
   (`crates/toolhost/tests/serve_dir.rs`) cover directory mode: usage errors, per-tool
   `/mcp/<name>` routing, wrong/missing tool name, hot add/remove/replace, invalid/duplicate
-  skip with warnings, idempotency, legacy manifest mode. Golden stays 43 cases (12 advisory
-  runtime-protocol diffs are not golden changes; no golden edits).
+  skip with warnings, idempotency, legacy manifest mode. Golden stays 43 cases; ADR 0035 re-recorded all 43 from the candidate (0 advisory runtime-protocol diffs; `--strict-runtime-protocol` passes 43/43).
 - **Builder and toolhost images**: the dev container has no container runtime, so the image
   checks run in CI's packaging job (`packaging`, one of the four parallel CI jobs). It builds
   `just image-toolhost` and smokes `limes-toolhost:dev`: `--help`; `/opt/moon/bin/moonrun`
@@ -238,11 +241,14 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   inside the container passes `limes-forge build` + `limes-forge test`, and the glibc gateway
   artifact loads on bookworm (it refuses for want of a credential, not for a missing libc
   symbol). The job uses the CI-pinned `MOONBIT_VERSION` so builder and toolhost images share
-  one `moonrun`. It is part of CI, not `just check` and not the release workflow — neither
-  image is published to GHCR, and because tags run only the release workflow, release relies
-  on main CI at the same commit for these dev-image checks. Locally, the binary-level half is
-  covered by `just forge-static` + a static forge build of a fixture, and `just toolhost-musl`
-  + a musl toolhost run of one with a copied `moonrun`.
+  one `moonrun`. CI `packaging` still builds the dev images; **release now publishes the
+  toolhost image** as `ghcr.io/xudaotutou/limes-toolhost` (`verify` builds the image and runs a
+  `tool-hello` fixture through it, `artifacts` carries `limes-toolhost-musl`, `publish` rebuilds,
+  smokes, pushes and attests it). The `limes:code-moonbit` builder image stays CI-only (not
+  published), and because tags run only the release workflow, its dev check relies on main CI
+  at the same commit. Locally, the binary-level half is covered by `just forge-static` + a
+  static forge build of a fixture, and `just toolhost-musl` + a musl toolhost run of one with a
+  copied `moonrun`.
 
 - **The containerized console and socket launcher** (`just console-container-test`, i.e.
   `tests/console_container_tests.sh`): a Docker-host smoke (CI `packaging` and release
@@ -250,16 +256,22 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   when `docker`, passwordless `sudo` or the images are missing, and CI sets
   `CONSOLE_CONTAINER_TESTS_REQUIRE=1` (and `REQUIRE=1` for the mock phase) so a missing
   precondition fails. It re-execs under `sudo` when a non-root runner can, exercising the root
-  bootstrap. With a temp `LIMES_HOME`, temp config dir and dummy `provider.key` from
-  `limes-console setup`, it runs `setup --runtime docker --image ... --console-image ...
-  --no-pull` then `start --detach --no-open`, and asserts the console container has the three
-  ownership labels, is on `limes-console-net` with alias `limes-console`, carries the expected
-  env (`LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=docker`, `LIMES_LAUNCHER_HOST_HOME`,
-  internal URL/token, provider-key path, `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_CONSOLE_TOKEN`),
-  mounts state/config/socket, and answers `GET /api/health` and `GET /api/tools` with the
-  printed token. A session created through the API gets agent + gateway containers on
-  `limes-console-net` sharing a network namespace with session labels, gateway console-lease
-  env, agent `LIMES_MCP_CATALOG=...` and `LIMES_MCP_SESSION_TOKEN` (never the provider key);
+  bootstrap. With a temp `LIMES_HOME` and a temp config dir + `0700` secrets store (no
+  `provider.key`), it runs `setup --runtime docker --image ... --console-image ... --no-pull`
+  then `start --detach --no-open`, and asserts the console container has the three ownership
+  labels, is on `limes-console-net` with alias `limes-console`, carries the expected env
+  (`LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=docker`, `LIMES_LAUNCHER_HOST_HOME`,
+  internal URL/token, `LIMES_LAUNCHER_PROVIDER_LEASE=1`, `LIMES_CONSOLE_SECRETS_DIR=/config/secrets`,
+  `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_CONSOLE_TOKEN`, `LIMES_PERSON_LABEL` when set),
+  mounts state, config (ro), secrets (rw) and socket, and answers `GET /api/health`,
+  `GET /api/tools`, `GET /api/toolhost` (managed status; a missing image is a soft failed
+  status and the console stays healthy) and the empty person registries with the printed
+  token. The console starts the managed `limes-toolhost` container when `LIMES_TOOLHOST_IMAGE`
+  is present (labels, network, `/tools` read-only, no host port, fixed command) and records
+  the managed toolhost row; schema v5 registry tables exist. A session created through the
+  API gets agent + gateway containers on `limes-console-net` sharing a network namespace with
+  session labels, gateway console-lease env, agent `LIMES_MCP_CATALOG=...`,
+  `LIMES_MCP_SESSION_TOKEN` and the `/skills` mount (never the provider key or secret store);
   `DELETE` removes both. Soft stop uses a mock LLM on the host: `POST .../stop` returns 200
   and the in-flight `exec.jsonl` row shows exit 130 and `stopped_early`; `down` removes only
   the console container while state, launch records and session dirs remain, and a second
@@ -300,9 +312,10 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   (tool-first refusal, seed + DB rows, staging consumed, `request_id` replay, launch-failure
   rollback), sources list/download, workspace tree/file/HEAD/preview/download/415/413/404 and
   traversal, diff 404, lazy snapshots, pins, audited artifact downloads, `/api/host` (socket
-  true, K8s with/without `state_pvc`, no launcher false), the **eleven audit actions**
+  true, K8s with/without `state_pvc`, no launcher false), the audit actions
   (`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/
-  `project_update`/`project_delete` + launch/message/stop), P1b create extensions (one source
+  `project_update`/`project_delete` + launch/message/stop; ADR 0035 adds the thirteen registry
+  actions in `console/server` tests), P1b create extensions (one source
   mode, 400s, repo/project require `allow_shell: true` + files capability, rollback,
   `request_id`), `/api/projects` CRUD, `GET/HEAD …/export/patch` (headers/filename, empty 200
   on a finished no-change session, 404 only pre-diff, 413, `HEAD`, unaudited), `POST …/push`
@@ -335,7 +348,7 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
 - **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
   `console/db` tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1;
   native+wasm; transitive `moonbitlang/async`, declared 0.22.7, resolved 0.22.11) and cover
-  schema v1/v2/v3/v4/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
+  schema v1–v5/`user_version`, the `meta` flag, WAL verification (a refused WAL is a
   clear error, never a silent fallback), append-only triggers on `launches`/`console_audit`,
   launch append/current/all/find-by-`request_id`/log ordering (repeated `request_id` from stop
   copies, newest-row replay), audit order and `ok` encoding, transactional
@@ -343,10 +356,12 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   insert/list/get/duplicate handling, `projects` CRUD/order/update timestamps, Git source rows
   (`url`/`ref`/`commit`, `mode='repo'`, bad/mixed rejection), v1→v2 (rows preserved;
   `artifacts.from` accepts `declared`; `human_files`), v2→v3 (nullable Git columns,
-  `mode='repo'`, `projects`; fresh DB ends at v4; newer schema refused and untouched), v3→v4
-  (`tools`/`tool_builds`/`capability_grants`/`control_events` added empty; newer refused),
-  tool/build/grant/event APIs and status/constraints (append-only `control_events`,
-  one-live-name/grant), and the legacy import (torn/malformed skipped, `.imported` rename +
+  `mode='repo'`, `projects`; v3→v4 adds `tools`/`tool_builds`/`capability_grants`/`control_events`
+  empty; v4→v5 adds the seven ADR 0035 registry tables empty, fresh DB ends at v5, newer schema
+  refused and untouched), tool/build/grant/event APIs and status/constraints (append-only
+  `control_events`, one-live-name/grant), the registry APIs (providers/default/overrides,
+  MCP servers/tools/allowlists, skills, secret metadata/refs, toolhost singleton, foreign-key
+  and delete-refusal rules), and the legacy import (torn/malformed skipped, `.imported` rename +
   warning, flag prevents re-import, fresh DB sets it, failed import leaves DB unmarked).
   Caller tests cover `console/core` audit and `console/launcher` launch records/file facts,
   rollback/retry and decoys in the agent record; server tests cover DB error text; the golden
@@ -417,16 +432,21 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
   `db`) cover the API, token authentication, session reader, launcher, the SQLite store,
-  the P2 host bridge (console/src 89, core 67, server 67; **436** console package tests in
-  all) and the containerized bootstrap CLI logic (below). They run before the shell suites,
-  so a broken workspace fails first. Offline and key-free like everything else here.
-  **v0.20.0 MoonBit totals: 698** = wasm 116 + js **84** (v0.19.3: 73, +11 P2 bridge tests) +
-  native **498** (v0.19.3: 473; console 411→436, including the gateway's 54).
-- **LLM provider management**: `tests/provider_lease_tests.sh` starts a real console with
-  a provider registry and secret file, a real gateway with no provider key and a mock
-  upstream. It checks that the gateway leases the provider, injects the console-owned key,
-  prints neither key, and fails closed with 503 when the console disappears instead of
-  falling back to an environment key.
+  the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
+  bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
+  first. Offline and key-free like everything else here.
+  **v0.21.0 MoonBit totals: 745** = wasm 116 + js **99** + native **530** (console **468** =
+  src 88, server 73, core 71, launcher 149, session 41, db 46; gateway 54; forge 8). ADR 0035
+  adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
+  console packages +32 net).
+- **LLM provider/MCP management (ADR 0035)**: `tests/provider_lease_tests.sh` starts a real
+  console with a DB provider and a console-store secret (created through the write-only API), a
+  real gateway with no provider key and a mock upstream. It checks that the gateway leases the
+  provider, injects the console-owned key, prints neither key, and fails closed with 503 when
+  the console disappears instead of falling back to an environment key; it also covers the
+  provider/MCP APIs (default provider, per-session override, credential rotation, referenced
+  secret delete refusal) and `tests/mcp_console_tests.sh` covers DB MCP servers, allowlists,
+  write-only secrets, Git skill import and toolhost status.
 - **MCP**: `limes-mcp list` and `call`, the JSON-RPC body the upstream really
   receives, a bearer key injected by the gateway and never visible to the client, an
   unconfigured server refused before any upstream call, and every MCP call appearing in the
@@ -442,9 +462,11 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
 - **The console suite** (MoonBit package tests, black-box contract harness and source gate):
   the API's auth split (data needs the shared bearer token, the page shell does not, 401 before
   404), id/static-path traversal refusal, allow-listed writes, no provider key in
-  `console/server`/`core`/`session` or agent env/argv, single-operator token/label, owner
-  attribution with every session visible to the token holder, quotas on the operator,
-  retention report/prune and the audit trail; with fake runtimes/Engine exchange, the
+  `console/server`/`core`/`session` or agent env/argv, single-person token/label
+  (`LIMES_PERSON_LABEL`), owner attribution with every session visible to the token holder,
+  quotas on the person, retention report/prune and the 24-action audit trail; the ADR 0035
+  registry APIs (providers, MCP servers, write-only secrets, skills, toolhost) and DB v5
+  tests; with fake runtimes/Engine exchange, the
   launcher's argv, labels, rollback and stop, the gateway-only local audit mount and refusal
   rules, the root-console ownership spec (root-only assertions skip when not root), the
   **socket launcher** (`LIMES_LAUNCHER=socket`, `kiri-socket` alias, profiles
@@ -461,11 +483,11 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   key or spawn; only allow-listed modules write files; `console/db` allow-listed for
   `.imported`; MoonBack imported only by `console/server`). The **43-case** black-box contract
   harness (`console/tests/`, real binary over loopback, fake runtimes/isolated homes,
-  candidate-only golden against `console/tests/golden/`) has 18 oracle-captured and 25
-  candidate-recorded transcripts: 3 earlier candidate snapshots plus 22 re-recorded on
-  2026-12-21 for the DB-backed store and `console.db` error text (17 previously
-  oracle-captured, 5 re-recorded again); each manifest entry's `recordedFrom` and per-case
-  lineage are in [console/tests/README.md](../console/tests/README.md). That launcher case pins
+  candidate-only golden against `console/tests/golden/`) holds 43 candidate-recorded
+  transcripts as of ADR 0035 (the 18 originally oracle-captured and 25 candidate-recorded
+  cases were all re-recorded from the MoonBit candidate; the store has 0 oracle captures);
+  each manifest entry's `recordedFrom` and per-case lineage are in
+  [console/tests/README.md](../console/tests/README.md). That launcher case pins
   `POST /api/sessions` idempotency (duplicate `request_id` returns original with `replayed:
   true`, different key for existing id is conflict); the harness normalises per-launch
   `LIMES_MCP_SESSION_TOKEN` to `<TOKEN>`; `run.sh --record-golden --case/--group` is the
@@ -490,13 +512,16 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   trimmed or blank reason (`{}`), reject/revoke errors, revoke, served vs unserved facts,
   in-flight disabling of controls/Refresh with button labels (`Granting…`/`Rejecting…`/
   `Revoking…`), drafts surviving Refresh/list reloads and background-poll preservation, and the
-  Freehand copy (no recommendation/ranking/auto-grant; no tool selected or injected). Counts:
-  **84** js package tests and **1,297** wire assertions (v0.19.3: 73 / 1,131; v0.20.0 adds 11
-  P2 bridge-helper tests and 166 bridge wire assertions); prior checks stay green (904 labels
-  unchanged, 6 retargeted to the base/generated split at v0.19.3).
+  Freehand copy (no recommendation/ranking/auto-grant; no tool selected or injected). The
+  v0.21.0 **Providers / MCP / Skills / Toolhost** views are covered by `registries_wbtest.mbt`
+  (parsers, request bodies, toolhost button rules) and `wire.test.mjs` (write-only credential
+  forms, optional mcp tools list, skill import/delete, toolhost status/actions, 401 handling,
+  view switching). Counts: **99** js package tests (84 + 15 `registries_wbtest.mbt`), **1,469**
+  wire assertions (1,297 + 172 registry assertions; existing 1,297 green).
 - **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
   (`ui/src/styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`,
-  `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`): the 5
+  `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`; v0.21.0 adds a
+  fifth module `registries_styles.mbt` to the same sheet): the 5
   `styles_wbtest.mbt` tests cover the deterministic generated sheet
   (`@css.stylesheet(luna_styles())`), declarations, marker-first + atoms, variant selection and
   class stability. The 6 `styles_migration_wbtest.mbt` tests assert the old-declaration
@@ -511,7 +536,10 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   `#luna-css` across switching/repaints, and no runtime-injected legacy style. P2 panels use
   the same API (`bridge_styles.mbt`, 447 lines / 24 styles / 27 helpers, in
   `bridge_styles()`/`luna_styles()`; sheet **8,625 B** / **290 atomic selector rules** / **22
-  media blocks**, +406 B / +14 / +3 over v0.19.3) with 166 wire assertions (total 1,297).
+  media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
+  `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
+  the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
+  wire assertions total **1,469** (1,297 + 172 registry assertions).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
   [v0.20.0](releases/v0.20.0.md#verification) notes; v0.19.2 pilot in
   [its notes](releases/v0.19.2.md#verification).
@@ -538,31 +566,34 @@ inside `just check`. Outside it by design: `just moon-console-smoke` and
 `just ui-test` (needs node/jsdom; CI `ui` runs `ui-check`/`ui`/`ui-test`, release `artifacts`
 builds + `ui-test`); MoonBit UI tests are in `just moon-test` (inside `just check`).
 ## CI and release jobs
-**v0.19.3 map. Tags run only `release.yml`.** `ci.yml` triggers on `main` pushes, pull requests
-and manual dispatches, with four parallel jobs: `test` — build (`just kernel && just host &&
-just gateway && just gateway-musl`), `just bindings`, `just moon-check`, `just moon-test`,
-console smoke + golden, full `just check`, `just edge-test`, Node launcher suite (`node --test
-tools/limes-launcher/test/*.test.mjs`) and `just check-imports`; `ui` — `just ui-check`, `just
-ui`, jsdom setup and `just ui-test`; `integration` — `just kernel`, `cargo test --release -p
-limes --test concurrency` and `--test provider_conformance` (rust-cache `shared-key: test`);
-`packaging` — `limes-toolhost:dev` and `limes:code-moonbit` builds + smokes; `limes:dev`; both
-console image variants via `just PODMAN=docker console-images` (Kiri-slim has no `kubectl`,
-full keeps it, both `--help` on Alpine); `just console-container-test` with
-`CONSOLE_CONTAINER_TESTS_REQUIRE=1`.
+**v0.21.0 map (the v0.19.3 CI/release split carries forward). Tags run only `release.yml`.**
+`ci.yml` triggers on `main` pushes, pull requests and manual dispatches, with four parallel
+jobs: `test` — build (`just kernel && just host && just gateway && just gateway-musl`), `just
+bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`,
+`just edge-test`, Node launcher suite (`node --test tools/limes-launcher/test/*.test.mjs`) and
+`just check-imports`; `ui` — `just ui-check`, `just ui`, jsdom setup and `just ui-test`;
+`integration` — `just kernel`, `cargo test --release -p limes --test concurrency` and
+`--test provider_conformance` (rust-cache `shared-key: test`); `packaging` —
+`limes-toolhost:dev` and `limes:code-moonbit` builds + smokes; `limes:dev`; both console
+image variants via `just PODMAN=docker console-images` (Kiri-slim has no `kubectl`, full keeps
+it, both `--help` on Alpine); `just console-container-test` with
+`CONSOLE_CONTAINER_TESTS_REQUIRE=1` and `LIMES_TOOLHOST_IMAGE=limes-toolhost:dev`.
 
 `release.yml` (main, `v*` tags, dispatch) has four jobs: `verify` (full `just check` with
-bubblewrap installed, console smoke + golden), `artifacts` (Rust musl chain in parallel with
-the MoonBit chain incl. static console + UI; `just ui-test`; uploads `image-artifacts`),
-`integration` (Rust integration + edge + launcher), and `publish` (`needs` all three; rebuilds
-both `:release` images, runs baseline image smokes plus `just console-container-test` against
-`:release`, then logs in, pushes, attests and writes the summary). **Coverage:** offline
-suite/MoonBit/shell/bwrap/security/docs/tool-loop in CI `test` + release `verify`; console
-smoke/golden in `test` + `verify`; UI bundle + wire in CI `ui` + release `artifacts`; Rust
-integration/edge/launcher in CI `integration`/`test` + release `integration`; images +
-container smoke in CI `packaging` (dev images) + release `publish` (`:release`).
-**Main/PR CI only:** dev-only images (`limes-toolhost:dev`, `limes:code-moonbit` builder),
-Kiri-slim and `just bindings`; a tag relies on main CI at the same commit, and release does
-not publish builder/toolhost images. Branch/tag-protection contexts change (`ci` no longer
+bubblewrap installed, console smoke + golden, toolhost image build + `tool-hello` fixture
+smoke), `artifacts` (Rust musl chain incl. `limes-toolhost-musl` in parallel with the MoonBit
+chain incl. static console + UI; `just ui-test`; uploads `image-artifacts`), `integration`
+(Rust integration + edge + launcher), and `publish` (`needs` all three; rebuilds the
+`:release` runtime, console and toolhost images, runs baseline image smokes plus
+`just console-container-test` against `:release`, then logs in, pushes, attests and writes the
+summary). **Coverage:** offline suite/MoonBit/shell/bwrap/security/docs/tool-loop in CI
+`test` + release `verify`; console smoke/golden and the toolhost image smoke in `test`/`verify`;
+UI bundle + wire in CI `ui` + release `artifacts`; Rust integration/edge/launcher in CI
+`integration`/`test` + release `integration`; images + container smoke in CI `packaging` (dev
+images) + release `publish` (`:release`), with the toolhost image also published there.
+**Main/PR CI only:** the `limes:code-moonbit` builder image, Kiri-slim and `just bindings`;
+a tag relies on main CI at the same commit. The toolhost image is published by `release.yml`
+(and built/smoked in `verify`, carried in `artifacts`, rebuilt/pushed in `publish`). Branch/tag-protection contexts change (`ci` no longer
 runs on tags; release jobs are `verify`/`artifacts`/`integration`/`publish`).
 `just console-container-test` honours `CONSOLE_BIN`/`CONSOLE_IMAGE`/`SESSION_IMAGE`; release
 points it at `:release`.
@@ -610,22 +641,24 @@ offline and without a GUI:
   env, loopback URL validation, 64-hex token validation, variable-naming errors and token
   redaction; server tests cover `GET /api/host` with `host_bridge: null` (unset/K8s) and the
   `{"url","token"}` object when configured, auth-before-404, and that `/api/health` never
-  carries it. Counts: `console/core` **67** tests and `console/server` **67** tests (134
-  combined; +7 config and +1 `/api/host` tests).
+  carries it. Counts at v0.21.0: `console/core` **71** tests and `console/server` **73** tests (144 combined;
+  ADR 0035 adds registry/config/secret/API tests; `console/src` 88, `console/launcher` 149,
+  `console/session` 41, `console/db` 46).
 - **Node bridge + launcher (`tools/limes-launcher`).** `bridge.test.mjs` covers the same
   protocol rules (CORS/auth/Host/picker/invalid path/grant/walk/read/plan/write/
   changed-since-snapshot/limits/traversal) with a fake picker, plus a detached `bridge` child
   smoke on loopback with a scripted picker; `entry.test.mjs`/`args` cover `up`
   spawning/awaiting/rolling back the bridge, env passed only when healthy, `down` stopping it
   without a container, state-file handling and PowerShell picker construction/injection.
-  Counts: **114** tests, **114** pass (`node --test tools/limes-launcher/test/*.test.mjs`;
-  seven existing files plus `bridge.test.mjs`).
+  Counts: **125** tests, **125** pass (`node --test tools/limes-launcher/test/*.test.mjs`;
+  ADR 0035 adds 11 tests for person/lease env, secrets mount and managed-toolhost
+  ownership/cleanup).
 - **Built Linux binary E2E (`tests/host_bridge_tests.sh`, `just bridge-test`, in `just
   check`).** Drives the real `limes-console bridge` with a scripted
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1825** shell checks in `just check`).
+  assertions (part of the **1884** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
@@ -634,9 +667,9 @@ offline and without a GUI:
   **Save to folder** (candidates, destination, plan warning, overwrite confirmation,
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
-  assertions. Counts: **84** js tests (73 + 11 bridge helper tests), **1,297** wire assertions
-  (1,131 + 166 new; existing 1,131 green); `build/ui/app.js` **1,423,796 B**,
-  `build/ui/index.html` stays the 1,831 B base layer.
+  assertions. Counts at v0.21.0: **99** js tests (84 + 15 registry helper tests), **1,469** wire
+  assertions (1,297 + 172 registry assertions; existing 1,297 green); `build/ui/app.js`
+  **1,601,481 B** (+177,685 over v0.20.0), `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**
   `tests/console_container_tests.sh` asserts `host_bridge` is non-null after local `start`, the
   bridge answers `/health`, the state file is `0600` with a live pid and no token, a second
@@ -682,8 +715,10 @@ the current source was exercised through the real console and gateway:
 ## What is not run locally
 - **Docker/CI-only, not run in the local loop:** `just console-container-test`
   (`tests/console_container_tests.sh`; CI sets `CONSOLE_CONTAINER_TESTS_REQUIRE=1`; covers
-  ADR 0031 files and P2 `host_bridge`), the
-  builder/toolhost image checks and `limes:dev`/console-image smokes (CI `packaging`).
+  ADR 0031 files, P2 `host_bridge` and ADR 0035's no-`provider.key`/secrets/registries/managed
+  toolhost/skills checks), the builder/toolhost image checks and `limes:dev`/console-image
+  smokes (CI `packaging`; release `verify`/`publish` also build and smoke the published
+  toolhost image).
   Outside `just check` but run in CI/release: `just moon-console-smoke`/`-golden`,
   `just ui-test`, `just edge-test` and the Node launcher tests.
 - **No live recorded run from this tree:** Docker/Podman/Kubernetes console plus

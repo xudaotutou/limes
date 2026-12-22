@@ -118,10 +118,8 @@ test "cli: setup defaults and every flag" {
       @debug.assert_eq(options.socket, None)
       @debug.assert_eq(options.listen, "127.0.0.1:18991")
       @debug.assert_eq(options.ui_dist, None)
-      @debug.assert_eq(options.key_file, None)
       @debug.assert_eq(options.config_dir, None)
       @debug.assert_eq(options.no_pull, false)
-      @debug.assert_eq(options.force, false)
     }
     _ => fail("setup must parse")
   }
@@ -129,8 +127,7 @@ test "cli: setup defaults and every flag" {
     parse_cli([
       "limes-console", "setup", "--runtime", "docker", "--image", "limes:custom",
       "--console-image", "limes-console:custom", "--socket", "/tmp/rt.sock", "--ui-dist",
-      "/srv/ui", "--listen", "[::1]:0", "--key-file", "/tmp/key", "--config-dir",
-      "/tmp/config", "--no-pull", "--force",
+      "/srv/ui", "--listen", "[::1]:0", "--config-dir", "/tmp/config", "--no-pull",
     ]) {
     CliAction::Setup(options) => {
       @debug.assert_eq(options.runtime, Some(@launcher.RuntimeProfile::Docker))
@@ -139,24 +136,21 @@ test "cli: setup defaults and every flag" {
       @debug.assert_eq(options.socket, Some("/tmp/rt.sock"))
       @debug.assert_eq(options.ui_dist, Some("/srv/ui"))
       @debug.assert_eq(options.listen, "[::1]:0")
-      @debug.assert_eq(options.key_file, Some("/tmp/key"))
       @debug.assert_eq(options.config_dir, Some("/tmp/config"))
       @debug.assert_eq(options.no_pull, true)
-      @debug.assert_eq(options.force, true)
     }
     _ => fail("setup flags must parse")
   }
   match
     parse_cli([
-      "limes-console", "setup", "--runtime=kiri", "--listen=127.0.0.1:18992", "--key-file=/k",
-      "--config-dir=/c", "--ui-dist=/u", "--console-image=limes-console:x", "--socket=/s.sock",
+      "limes-console", "setup", "--runtime=kiri", "--listen=127.0.0.1:18992", "--config-dir=/c",
+      "--ui-dist=/u", "--console-image=limes-console:x", "--socket=/s.sock",
     ]) {
     CliAction::Setup(options) => {
       @debug.assert_eq(options.runtime, Some(@launcher.RuntimeProfile::Kiri))
       @debug.assert_eq(options.console_image, "limes-console:x")
       @debug.assert_eq(options.socket, Some("/s.sock"))
       @debug.assert_eq(options.listen, "127.0.0.1:18992")
-      @debug.assert_eq(options.key_file, Some("/k"))
       @debug.assert_eq(options.config_dir, Some("/c"))
       @debug.assert_eq(options.ui_dist, Some("/u"))
     }
@@ -187,6 +181,7 @@ test "cli: setup rejects bad options with a usage error" {
     ["limes-console", "setup", "--listen", "127.0.0.1"],
     ["limes-console", "setup", "--no-pull=1"],
     ["limes-console", "setup", "--force", "yes"],
+    ["limes-console", "setup", "--key-file", "/tmp/key"],
     ["limes-console", "setup", "--bogus"],
     ["limes-console", "setup", "extra"],
     ["limes-console", "setup", "--config-dir"],
@@ -291,7 +286,8 @@ test "cli: general help names the serve environment and lists every command" {
   )
   for
     name in [
-      "LIMES_CONSOLE_TOKEN", "LIMES_CONSOLE_LISTEN", "LIMES_UI_DIST", "LIMES_HOME",
+      "LIMES_CONSOLE_TOKEN", "LIMES_PERSON_LABEL", "LIMES_CONSOLE_LISTEN", "LIMES_UI_DIST",
+      "LIMES_HOME", "LIMES_CONSOLE_SECRETS_DIR", "LIMES_TOOLHOST_IMAGE", "LIMES_TOOLHOST_URL",
       "LIMES_GIT_TOKEN", "LIMES_GIT_TOKEN_FILE", "LIMES_GIT_USERNAME",
     ] {
     check(help.contains(name), "general help names \{name}")
@@ -322,10 +318,14 @@ test "cli: general help names the serve environment and lists every command" {
 ///|
 test "cli: per-command help documents the flags" {
   let setup_help = usage_text(HelpTopic::Setup)
+  check(
+    !setup_help.contains("--key-file") && !setup_help.contains("--force"),
+    "setup help no longer documents provider-key flags",
+  )
   for
     flag in [
       "--runtime", "--image", "--console-image", "--socket", "--ui-dist", "--listen",
-      "--key-file", "--config-dir", "--no-pull", "--force",
+      "--config-dir", "--no-pull",
     ] {
     check(setup_help.contains(flag), "setup help names \{flag}")
   }
@@ -343,11 +343,19 @@ test "cli: per-command help documents the flags" {
   }
   for
     name in [
-      "LIMES_MCP_CONFIG_FILE", "LIMES_MCP_SECRETS_DIR", "LIMES_LAUNCHER_USER", "LIMES_LAUNCHER_SELINUX",
-      "limes-console-net", "/run/runtime.sock", "git.token",
+      "LIMES_PERSON_LABEL", "LIMES_CONSOLE_SECRETS_DIR", "LIMES_TOOLHOST_IMAGE",
+      "LIMES_TOOLHOST_URL", "LIMES_LAUNCHER_USER", "LIMES_LAUNCHER_SELINUX", "limes-console-net",
+      "/run/runtime.sock", "git.token", "limes-toolhost",
     ] {
     check(start_help.contains(name), "start help names \{name}")
   }
+  check(
+    !start_help.contains("LIMES_MCP_CONFIG_FILE") &&
+    !start_help.contains("LIMES_MCP_SECRETS_DIR") &&
+    !start_help.contains("require the provider key") &&
+    !start_help.contains("--key-file"),
+    "start help drops the removed operator MCP/key files",
+  )
   let down_help = usage_text(HelpTopic::Down)
   check(down_help.contains("--config-dir"), "down help names --config-dir")
   check(

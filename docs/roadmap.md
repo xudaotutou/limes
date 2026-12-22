@@ -5,8 +5,10 @@ shape of the project and linking the document that argues it. The prototypes bef
 in here; [ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-host.md) record what
 they settled. Current track and next come first, then release history, then refused/deferred work.
 ## On this page
-- **Current position:** [What is next](#what-is-next) — P2 shipped in v0.20.0; next track:
-  security and evidence. [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
+- **Current position:** [What is next](#what-is-next) — v0.21.0 (person, not operator:
+  console-managed registries, secrets, skills and local toolhost) shipped 2026-12-23; next
+  track: security and evidence, with K8s toolhost/skills as the explicit follow-up.
+  [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
 - **Release history (oldest first):**
   [v0.6.0](#v060--one-runtime-and-async-imports) → [v0.16.0](#v0160--the-harness-is-a-choice-and-the-budget-is-the-trees) →
   pre-v0.18: [five imports](#the-contract-regrouped-five-imports-wit-020) ·
@@ -18,49 +20,65 @@ they settled. Current track and next come first, then release history, then refu
   [P1b](#git-sources-projects-patch-export-and-push-p1b-2026-12-21) → [v0.18.0](#v0180--session-file-io-the-sqlite-control-plane-and-gitprojects) ·
   [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1) · [v0.19.1](#v0191--tool-approvals-ui) ·
   [v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles) ·
-  [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2).
+  [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2) ·
+  [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost).
 - **Other tracks:** [Loops: implemented and next](#loops-implemented-and-next) ·
   [Deliberately not built](#deliberately-not-built).
 ## What is next
-**Current position (v0.20.0, 2026-12-22).** The **P2 local host bridge shipped**
-([v0.20.0](#v0200--local-host-bridge-p2)), completing ADR 0031's file story for local folders;
-session file I/O P0/P0.1/P1a/P1b/P2 and SQLite Phase 1 shipped 2026-12-21/22 (v0.18.0,
-v0.20.0; items 10–11), and the tool plane M1 (2026-12-20), model-proposed Phase 1 (v0.19.0,
-item 1), Proposals UI (v0.19.1), Luna pilot/static CSS (v0.19.2) and migration/CI (v0.19.3)
-followed. The **confirmed re-prioritization after v0.19.0–v0.20.0** is:
+**Current position (v0.21.0, 2026-12-23).** The **person/console-managed registries release
+shipped** ([v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost);
+[ADR 0035](adr/0035-person-console-registries-and-toolhost.md)): one principal
+(`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v5** with
+providers, MCP servers, skills, secret metadata and the toolhost singleton, a console-owned
+secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
+mounted at `/skills`, and a console-managed local `limes-toolhost` from the dedicated
+`ghcr.io/xudaotutou/limes-toolhost` image. The old operator-role files/envs
+(`LIMES_PROVIDER_CONFIG_FILE`/`LIMES_PROVIDER_SECRETS_DIR`, `LIMES_MCP_CONFIG_FILE`/
+`LIMES_MCP_SECRETS_DIR`, `provider.key` setup, local skills ConfigMap path,
+`LIMES_CONSOLE_TOKEN_USER`) are deleted without migration. **K8s toolhost lifecycle, K8s
+skill delivery and K8s secret-store/Secret wiring for the new registries were explicitly left
+out of this iteration** and are the platform follow-up.
 
-- **Next main track — security and evidence.** With the local file story complete through P2,
-  the next main track is the security/evidence stack: egress control (item 6), tamper-evident
-  evidence (item 5), a gateway spend ceiling (item 3) and short-lived credentials (item 4) —
-  the precondition for letting capabilities, including proposed tools, grow. Playwright
-  (item 8), Windows/Kiri parity and a first-party DB inspect/backup/prune CLI are smaller
-  items tracked beside them.
+- **Next main track — security and evidence.** With the local file story complete through P2
+  and the console registries person-managed in v0.21.0, the next main track is the
+  security/evidence stack: egress control (item 6), tamper-evident evidence (item 5), a
+  gateway spend ceiling (item 3) and short-lived credentials (item 4) — the precondition for
+  letting capabilities, including proposed tools, grow. Playwright (item 8), a first-party DB
+  inspect/backup/prune CLI and the remaining Windows/Kiri parity gaps are smaller items
+  tracked beside them.
+- **K8s follow-up from v0.21.0 — a later ADR, not part of the security track.** Move the
+  console-managed `limes-toolhost` lifecycle and skill delivery onto Kubernetes, and decide
+  the K8s secret-store/Secret wiring for providers/MCP credentials (the registries already
+  live in `console.db` on the console PVC); until then K8s keeps its pre-v0.21 provider-key
+  Secret, separately applied toolhost example and skills ConfigMap shape.
 - **Then — P3 connectors and object storage**; the workspace-files/executor contract comes
   later still.
-- **Frontend follow-ups — future, non-blocking.** All views are on the Luna CSS Style API
-  (pilot v0.19.2, remaining views + P2 panels v0.19.3/v0.20.0); optional: static
-  compile/precompile (Node 24), JS minification/code-splitting, Playwright (item 8) and
-  further style-runtime trimming.
+- **Frontend follow-ups — future, non-blocking.** All views — including the v0.21.0
+  **Providers / MCP / Skills / Toolhost** views — are on the Luna CSS Style API; optional:
+  static compile/precompile (Node 24), JS minification/code-splitting, Playwright (item 8)
+  and further style-runtime trimming.
 - **CI/release follow-ups — future, non-blocking.** Update branch/tag protection or ruleset
-  required checks for the v0.19.3 job names (`ci` no longer runs on tags); cache/wall-time
-  tuning is optional. Dev-only images (toolhost, code-moonbit builder), Kiri-slim and `just
-  bindings` remain main/PR CI checks, so a tag relies on main CI at the same commit.
-- **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1;
-  follow-ons after Phase 1: capability grammar v2 with partial grants/effective manifests,
-  workspace tools or a session executor, `value_ref`/secret broker, version upgrade/rollback
-  beyond one row per `(name, version)` and one live name, bulk approval and multi-node/HA.
-  Phase 1 deliberately excludes these (see the
-  [v0.19.1 release notes](releases/v0.19.1.md#not-in-this-release)); the manual
-  `register`/manifest path and external MCP servers stay unchanged.
+  required checks for the current job names (`ci` no longer runs on tags); cache/wall-time
+  tuning is optional. The toolhost image now publishes with the runtime/console images; the
+  `limes:code-moonbit` builder, Kiri-slim and `just bindings` remain main/PR CI checks, so a
+  tag relies on main CI at the same commit.
+- **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1 and
+  the person MCP registry in v0.21.0; follow-ons after Phase 1: capability grammar v2 with
+  partial grants/effective manifests, workspace tools or a session executor, `value_ref`/
+  secret broker, version upgrade/rollback beyond one row per `(name, version)` and one live
+  name, bulk approval, MCP server-side discovery (`tools/list`), OAuth refresh and
+  multi-node/HA. Phase 1 deliberately excludes these (see the
+  [v0.19.1 release notes](releases/v0.19.1.md#not-in-this-release)); person-configured MCP
+  servers cover external/manual artifacts.
 - **SQLite Phase 2/3 are trigger-based, not scheduled** — only for a cross-session
   evidence/audit query single-writer `console.db` should not carry, a multi-writer/
   multi-replica need, a tamper-evidence requirement files cannot meet, or an HA requirement.
-  Until then `console.db` stays the single-node local WAL store; there is no DB service in the
-  local-first path.
+  Until then `console.db` stays the single-node local WAL store (now schema v5); there is no
+  DB service in the local-first path.
 - **Deferred, not in the next track:** PR creation/`gh`, SSH remotes, force push, a zip bundle,
   live project checkouts, multi-repository sessions, P3 connectors/object storage, automatic
-  tool deactivation, tools baked into the image, OCI signing/marketplace and per-session
-  toolhost sidecars.
+  tool deactivation, tools baked into the image, OCI signing/marketplace, per-session
+  toolhost sidecars and per-user RBAC.
 
 **P2 is no longer pending.** The host bridge, local folder snapshot/save flows and lifecycle
 shipped in v0.20.0; the remaining non-goals (no live sync/mounts, no arbitrary path, no
@@ -68,6 +86,12 @@ bridge in K8s/remote, no Git via bridge, no secret include override, no zip, no 
 access, no Windows CI picker test, no folder-path persistence) are deliberate limits, not
 deferred work. Session file I/O is complete through P2; P3 connectors/object storage are the
 next file-related work after security/evidence.
+
+**v0.21.0 is no longer pending.** Person-managed providers/MCP/skills/secrets and the
+console-managed local toolhost shipped; the remaining gaps are explicit rather than deferred
+silently: K8s toolhost lifecycle/skill delivery/secret wiring (above), MCP server discovery,
+OAuth refresh-token custody, and Windows/Kiri forwarding of quotas/retention/file limits
+([limitations](limitations.md)).
 
 The **local sandbox** (item 2) remains the active runtime track, the security stack of
 [ADR 0005](adr/0005-security-posture.md) (items 3–6) is the next main track, and in-house Wasm
@@ -78,33 +102,32 @@ deferred — rejected
 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) — and is under
 [Deliberately not built](#deliberately-not-built).
 
-1. **The Wasm tools closed loop — build, serve, register, reuse (M1 shipped 2026-12-20; model-proposed path Phase 1 shipped 2026-12-22 in v0.19.0).**
+1. **The Wasm tools closed loop — build, serve, call, and person-managed MCP (M1 2026-12-20; model-proposed Phase 1 v0.19.0; person registries and managed toolhost v0.21.0).**
    M1 shipped the loop `limes-forge` → `limes-toolhost` → gateway → console registry →
    `limes-mcp` ([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md),
    [ADR 0018](adr/0018-toolhost-lifecycle.md),
    [ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md),
    [mcp.md](mcp.md#the-tool-loop-closed)): the `limes:code-moonbit` builder
-   (`LIMES_ALLOW_FORGE`/`allow_forge` best-effort, image the real gate), `limes-toolhost:dev`
-   (no compiler or key), digest-checked/idempotent/atomic registration with hot-reload and
-   `<home>/mcp/catalog.json`, local wiring
-   (`LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`), and
-   `tests/tool_loop_tests.sh` in `just check` (build → register → serve → call). **What
-   remains**: the manual `register` + registry path for external MCP servers and manually
-   served artifacts. Phase 1 (ADR 0033, v0.19.0) adds **proposal → validation → capability
-   grant**: `tool.propose` on `limes_control`, not a sixth import; pure-compute tools
-   auto-activate (`session` default, `LIMES_TOOL_AUTO_GLOBAL=1` allows `shared`), capabilities
-   are operator-approved via **Proposals** or `/api/tool-proposals`; the operator pre-provisions
-   the `--tools-dir` toolhost once and it never reads `console.db`; the console is the single
-   writer of schema v4. Phase 1 has no auto-capture/counter/implicit `reusable`, no automatic
-   deactivation, executor routing, workspace tools or partial capability narrowing. Toolhost is
-   operator-managed (a bad registry edit keeps the last good state); local MCP needs the
-   operator env and a reachable console; a structurally separated sandbox still needs the MCP
-   broker; OAuth refresh and a stateful SSE client remain
-   [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); no marketplace or OCI signing.
-   **M2 — native calls — is withdrawn:** the typed `tools` sixth import was rejected; the five
-   imports stay final and `limes-mcp` stays the call path, its one-shell-round-trip and
-   gateway-reachability limits accepted
-   ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
+   (`LIMES_ALLOW_FORGE`/`allow_forge` best-effort, image the real gate), `limes-toolhost`
+   (no compiler or key) and `tests/tool_loop_tests.sh` in `just check`. Phase 1 (ADR 0033,
+   v0.19.0) added **proposal → validation → capability grant**: `tool.propose` on
+   `limes_control`, not a sixth import; pure-compute tools auto-activate (`session` default,
+   `LIMES_TOOL_AUTO_GLOBAL=1` allows `shared`); capabilities are person-approved via
+   **Proposals** or `/api/tool-proposals`; the console is the single writer of `console.db`.
+   **v0.21.0 (ADR 0035)** moved the MCP server registry and credentials into `console.db` +
+   the console secret store, added the **MCP / Skills / Toolhost** views (write-only secrets,
+   optional MCP tool lists, Git skill import) and made the local toolhost a console-managed
+   container from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image (`LIMES_TOOLHOST_URL`
+   is an external override only); the old file registry and `register`-as-console-input path
+   are gone. Phase 1 still has no auto-capture/counter/implicit `reusable`, no automatic
+   deactivation, executor routing, workspace tools or partial capability narrowing. A
+   structurally separated sandbox still needs the MCP broker; server-side tool discovery,
+   OAuth refresh and a stateful SSE client remain
+   [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); K8s toolhost lifecycle is
+   out of scope in v0.21.0; no marketplace or OCI signing. **M2 — native calls — is
+   withdrawn:** the typed `tools` sixth import was rejected; the five imports stay final and
+   `limes-mcp` stays the call path, its one-shell-round-trip and gateway-reachability limits
+   accepted ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)).
 2. **Local sandbox as the default isolation story.** `LIMES_LOCAL_SANDBOX=auto` picks
    bubblewrap when the host probes it usable and otherwise degrades; commands already run in
    their own user/PID namespace where the host allows, and `tests/local_sandbox_tests.sh`
@@ -174,7 +197,7 @@ deferred — rejected
     [P2 section](#v0200--local-host-bridge-p2),
     [release notes](releases/v0.20.0.md)). **P3:** connectors and object storage are next
     after security/evidence; the workspace-files/executor contract (a later,
-    operator-installed capability with enforced `fsRead`/`fsWrite`) comes later still.
+    person-configured capability with enforced `fsRead`/`fsWrite`) comes later still.
     Deliberately not in those phases: host mounts as the primary UX, live bidirectional sync,
     a sixth guest import — file sessions stay shell sessions until that capability lands
     ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
@@ -182,9 +205,11 @@ deferred — rejected
     as the sixth console package (ADR 0032).
 11. **Control-plane store — Phase 2 and 3 (SQLite per domain, then Postgres), trigger-based.**
     Phase 1 shipped 2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
-    `console.db` schema v4 holds launches, `request_id` idempotency, quota/retention inputs,
-    audit, file facts and tool tables (v2/v3 added `human_files`/declared artifacts, Git
-    rows/`projects`). **Phase 2:** per-session `session.db` and gateway `usage.db`, migrating
+    `console.db` holds launches, `request_id` idempotency, quota/retention inputs, audit,
+    file facts, tool tables and — since **v0.21.0** (schema **v5**, ADR 0035) — the person
+    registries `providers`/`provider_sessions`, `mcp_servers`/`mcp_server_sessions`, `skills`,
+    `secrets` (metadata + fingerprint only) and `toolhost` (v2/v3 added
+    `human_files`/declared artifacts, Git rows/`projects`; v4 the tool tables). **Phase 2:** per-session `session.db` and gateway `usage.db`, migrating
     the session record and hash-chained usage ledger into their own trust-domain databases
     with import/migration and the same WAL/local-FS constraints. **Phase 3:** Postgres (or
     another server DB) for multi-node/HA Kubernetes, shared-store backups and failover; K8s
@@ -407,8 +432,15 @@ the DB store/error text (43); container smoke (0600, WAL, rows, no legacy JSON, 
 files); static `just moon-console-musl` link; deploy parity; no live Docker/K8s DB run
 recorded.
 
-**What remains:** **Phase 2** — per-session `session.db` and gateway `usage.db`, with
-import/migration; **Phase 3** — Postgres (or another server DB) for multi-node/HA,
+**v0.21.0 update (schema v5, ADR 0035):** the person-managed registries move into
+`console.db` — `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`,
+`skills`, `secrets` (metadata + fingerprint only) and the singleton `toolhost`; secret values
+stay in the console secret store (`LIMES_CONSOLE_SECRETS_DIR`, local `/config/secrets`) and
+the DB stores only `credential_ref` ids. A v4 DB migrates to v5 with the seven tables created
+empty; there is no import from the removed file registries. The old "what stays files" list
+is now: secret values, imported skill bytes under `<home>/skills/`, tool artifact bytes, MCP
+catalogs, config/keys, snapshots and session records. **What remains:** **Phase 2** —
+per-session `session.db` and gateway `usage.db`, with import/migration; **Phase 3** — Postgres (or another server DB) for multi-node/HA,
 backups/failover and the shared-store seam. Both are trigger-based, not scheduled
 ([What is next](#what-is-next)); K8s stays local-first, single-node until then. Also open:
 Windows/Kiri WAL beyond WSL ext4, first-party DB inspect/backup/prune tooling; a DB on
@@ -682,7 +714,7 @@ built on **v0.19.3** (its tags-run-only-`release.yml` CI/release map and all-Lun
 architecture carry forward): the **local-only host bridge** for **Open a folder…** and
 **Save to folder…**, with the contract in
 [ADR 0034](adr/0034-local-host-bridge.md). Full notes and verification: [release notes](releases/v0.20.0.md);
-operator guide [local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder),
+person guide [local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder),
 service view [operations](operations.md#local-host-bridge), UI
 [ui/README.md](../ui/README.md). It is local to the host entries and **does not change the
 session contract**: `console.db` stays v4, the eleven audit actions stay, golden stays 43
@@ -731,13 +763,84 @@ cases, K8s/remote keep `host_bridge: null`.
   launcher (**114** tests, 114 pass); `tests/host_bridge_tests.sh` (`just bridge-test`, **382**
   assertions, in `just check` → CI `test` + release `verify`); the container smoke's
   `host_bridge` lifecycle (CI `packaging` + release `publish`); and UI js/wire Open a folder /
-  Save to folder flows. **1825** shell checks (v0.19.3's 1441 + 382 bridge-test + 2 deploy;
-  deploy 122, tool-loop 289), **252** Rust tests, **698** MoonBit tests (wasm 116 / js **84** /
-  native **498**; v0.19.3: 662 = 116/73/473; console total **436**), UI **84** js tests /
-  **1,297** wire assertions (was **73** / **1,131**; +11 / +166, existing 1,131 green),
-  `build/ui/app.js` **1,423,796 B** (+175,059 B; `index.html` stays 1,831 B), golden **43/43**,
-  **34** ADRs. Detail: [release notes](releases/v0.20.0.md#verification) and
+  Save to folder flows. **Verification (v0.20.0):** shell suites totalled **1825** (v0.19.3's
+  1441 + 382 bridge-test + 2 deploy; deploy 122, tool-loop 289), 252 Rust tests, MoonBit suites
+  **698** (wasm 116 / js **84** / native **498**; v0.19.3: 662 = 116/73/473; console total
+  **436**), UI **84** js tests / **1,297** wire assertions (was **73** / **1,131**; +11 / +166,
+  existing 1,131 green), `build/ui/app.js` **1,423,796 B** (+175,059 B; `index.html` stays
+  1,831 B), golden **43/43**, **34** ADRs. Detail: [release notes](releases/v0.20.0.md#verification) and
   [verification](verification.md#the-local-host-bridge-p2).
+## v0.21.0 — person, not operator: console-managed registries, secrets, skills and toolhost
+The 2026-12-23 release ships [ADR 0035](adr/0035-person-console-registries-and-toolhost.md),
+built on **v0.20.0**: the console becomes the single person's control plane for providers,
+MCP servers, skills, secrets and the local toolhost, and the separate "operator" role
+disappears. Full notes and verification: [release notes](releases/v0.21.0.md);
+person guide [local-first](local-first.md), [operations](operations.md), [mcp](mcp.md);
+[console/README.md](../console/README.md). Earlier entries in this history use "operator",
+the word current at the time; ADR 0035 renames the one principal to **person** and changes
+current docs/UI/audit labels, while historical ADRs and release notes keep their wording.
+
+- **One principal: person.** `LIMES_PERSON_LABEL` (default `person`) labels the person on
+  owner, audit and gateway-ledger fields; `LIMES_CONSOLE_TOKEN_USER`/`operator` are removed.
+  No RBAC; one shared bearer token, owner fields are attribution.
+- **`console.db` schema v5.** Seven new tables: `providers`, `provider_sessions`,
+  `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets` (metadata + fingerprint only) and
+  singleton `toolhost`. v4→v5 creates them empty; fresh DB ends at v5; no import from the
+  removed operator registry files.
+- **Console-owned secret store.** Write-only values live in `<secrets_dir>/<sec_<24hex>>`
+  (`0600`, dir `0700`; local `/config/secrets`), outside `$LIMES_HOME`; DB/audit/catalogs
+  carry only `credential_ref` ids. Provider/MCP create/update takes inline
+  `credential:{label?,value}` or an existing `credential_ref`; `DELETE /api/secrets/{id}`
+  refuses while referenced. `setup`/`start` no longer require or write `provider.key`; the
+  local gateway always leases; `serve` starts without a provider and lease requests fail
+  clearly until one is configured. Legacy gateway env keys stay only for console-less
+  Compose/manual gateway deployments.
+- **Person APIs and views.** **Providers**, **MCP**, **Skills** and **Toolhost** views beside
+  **Proposals** (person capability consent; no ranking/auto-grant); APIs `/api/providers`,
+  `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost` with CRUD/default/
+  per-session override/allowlists. MCP servers may be stored with `tools: []` (the person
+  supplies the list; no console-side discovery probe); credentials are write-only in forms.
+  Effective MCP control is DB servers + active DB tools + `limes_control`; catalogs remain
+  derived files; `/api/tools` stays the read-only artifact view; `/api/tool-proposals` keeps
+  DB tools.
+- **Skills from Git.** `POST /api/skills/import {url, ref?, name?}` clones one repo, validates
+  `SKILL.md` packages, copies them under `<home>/skills/<name>/` and records metadata +
+  commit + manifest SHA-256; delete removes row and directory. Local/socket sessions mount
+  `<home>/skills` read-only at `/skills`; the host still indexes once per run and only points
+  at the index. No prompt injection or model write path.
+- **Toolhost from a dedicated image, managed locally.** Release publishes
+  `ghcr.io/xudaotutou/limes-toolhost` (local dev tag `limes-toolhost:dev`; same
+  `Containerfile.toolhost`: `limes-toolhost` + `moonrun`, no DB/compiler/key). The console's
+  socket launcher starts/stops/restarts the `limes-toolhost` container on `limes-console-net`
+  (`<host_home>/tools/active:/tools:ro`, `serve --tools-dir /tools --listen
+  0.0.0.0:19876`, no host port, console-owned labels), reports status at `GET /api/toolhost`
+  and in the **Toolhost** view, and `down` stops it. `LIMES_TOOLHOST_URL` is only an external
+  override (mode `external`); a missing image is a soft `failed` with a build hint and active
+  tools stay `served:false`. **K8s toolhost lifecycle and skill delivery are out of scope**
+  this iteration; the K8s example and its pre-v0.21 shape stay.
+- **24 audit actions.** The eleven session/file actions stay; `provider_create`/`update`/
+  `delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/
+  `delete`, `toolhost_start`/`stop`/`restart` are appended to `console_audit`; rows record the
+  action/person, never a secret value.
+- **Cross-platform parity.** Linux `start` and Windows/Kiri `up` no longer mount
+  registry/secrets or check `provider.key`; both mount `<config>/secrets` rw into the console
+  only and forward `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE` (Windows still does not forward
+  quotas/retention/file limits — [kiri-local](kiri-local.md)). The managed toolhost and skills
+  are console-side on both.
+- **Limits this iteration.** No v4 file-registry migration, no multi-user/RBAC, no secret
+  reveal/history, no MCP server discovery, no OAuth refresh-token custody, no K8s toolhost/
+  skills management, no prompt injection or auto-selection of skills. See
+  [limitations](limitations.md#tools-toolhost-and-wasm).
+- **Verification.** ADR 0035 adds registry/secret/skill/toolhost tests across `console/db`,
+  `console/launcher`, `console/core`, `console/server`, `ui/` and the shell suites
+  (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
+  `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
+  `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
+  mount and the person registries. Totals: **1884** shell checks, 252 Rust tests, MoonBit test
+  total **745** (116 wasm / 99 js / 530 native; console 468), UI 99 js tests / 1,469 wire
+  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
+  see [verification](verification.md) and the [release notes](releases/v0.21.0.md#verification).
+
 ## Loops: implemented and next
 Loops, not a new runtime. Whole-task delegation and four opt-in profile harnesses are
 implemented; the selector and consensus are the next designs.

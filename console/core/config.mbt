@@ -6,10 +6,11 @@
 // failure with instructions rather than a warning or a generated default.
 //
 // Nothing here reads a provider credential. This module parses only the *path* of the file
-// a configured launcher hands to a session's gateway container (PROVIDER_KEY_FILE_VAR) and
-// the *name* of a Secret (LAUNCHER_KEY_SECRET_VAR); the contents are read at launch time by
-// the launcher, are never logged or written, and never reach the agent container (ADR 0006:
-// the gateway is the only holder).
+// a configured K8s or legacy local launcher hands to a session's gateway container
+// (PROVIDER_KEY_FILE_VAR) and the *name* of a Secret (LAUNCHER_KEY_SECRET_VAR); the contents
+// are read at launch time by the launcher, are never logged or written, and never reach the
+// agent container (ADR 0006: the gateway is the only holder). The local socket/lease path
+// needs no provider key file at all: the console leases one provider per gateway.
 
 ///|
 /// The default listener: loopback only, on a port in the project's console range.
@@ -198,13 +199,13 @@ pub const DEFAULT_MEMORY_LIMIT : String = "2Gi"
 // --- authentication ----------------------------------------------------------------------
 
 ///|
-/// Token authentication: the single operator label the shared token stands for ("operator"
+/// Token authentication: the single person label the shared token stands for ("person"
 /// by default).
-pub const TOKEN_USER_VAR : String = "LIMES_CONSOLE_TOKEN_USER"
+pub const PERSON_LABEL_VAR : String = "LIMES_PERSON_LABEL"
 
 ///|
-/// The default operator label for the single shared token.
-pub const DEFAULT_TOKEN_USER : String = "operator"
+/// The default person label for the single shared token.
+pub const DEFAULT_PERSON_LABEL : String = "person"
 
 // --- quotas and retention -----------------------------------------------------------------
 
@@ -232,18 +233,18 @@ pub const AUDIT_FILE_VAR : String = "LIMES_AUDIT_FILE"
 pub const RETENTION_INTERVAL_SECS : UInt64 = 6 * 60 * 60
 
 ///|
-/// The shared bearer token and the single operator label it authenticates as. Show redacts
+/// The shared bearer token and the single person label it authenticates as. Show redacts
 /// the token.
 pub(all) struct AuthSettings {
   /// The shared bearer token; never logged.
   mut token : String
-  /// The operator label every authenticated request carries.
+  /// The person label every authenticated request carries.
   mut token_user : String
 }
 
 ///|
 pub fn AuthSettings::default() -> AuthSettings {
-  { token: "", token_user: DEFAULT_TOKEN_USER, }
+  { token: "", token_user: DEFAULT_PERSON_LABEL, }
 }
 
 ///|
@@ -252,7 +253,7 @@ pub impl Default for AuthSettings with fn default() -> AuthSettings {
 }
 
 ///|
-/// One token and the default operator label.
+/// One token and the default person label.
 pub fn AuthSettings::token_mode(token : String) -> AuthSettings {
   let settings = AuthSettings::default()
   settings.token = token
@@ -260,7 +261,7 @@ pub fn AuthSettings::token_mode(token : String) -> AuthSettings {
 }
 
 ///|
-/// One token and a named operator label.
+/// One token and a named person label.
 pub fn AuthSettings::token_mode_for(
   token : String,
   user : String,
@@ -626,22 +627,32 @@ pub impl Show for ListenAddr with fn to_string(self : ListenAddr) -> String {
 /// configuration and adjust one knob without re-parsing an environment map.
 
 ///|
-/// The operator-only MCP server registry. Empty means MCP is off.
-pub const MCP_CONFIG_FILE_VAR : String = "LIMES_MCP_CONFIG_FILE"
-
-///|
-/// Directory containing one credential file per MCP server, readable by the console only.
-pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
-
-///|
 /// Service token the per-session gateway uses on the console-internal MCP API.
 pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
 
 ///|
-/// Base URL of the operator-provisioned Wasm toolhost (for example
-/// `http://limes-toolhost:19876`). Empty disables serving of DB tools: they can still be
-/// active, but are not listed in any catalog and their `served` flag is false.
+/// Directory holding the console-owned secret files (`<secrets_dir>/<sec_id>`, 0600).
+/// The local containerized path is `/config/secrets`, outside `$LIMES_HOME`.
+pub const CONSOLE_SECRETS_DIR_VAR : String = "LIMES_CONSOLE_SECRETS_DIR"
+
+///|
+/// Base URL of an external Wasm toolhost (for example `http://limes-toolhost:19876`).
+/// Empty means the console uses the managed local toolhost at `MANAGED_TOOLHOST_URL`;
+/// an override sets external mode and is never replaced by the managed lifecycle.
 pub const TOOLHOST_URL_VAR : String = "LIMES_TOOLHOST_URL"
+
+///|
+/// The image the console-managed local toolhost container runs (`limes-toolhost:dev` by
+/// default).
+pub const TOOLHOST_IMAGE_VAR : String = "LIMES_TOOLHOST_IMAGE"
+
+///|
+/// The default managed toolhost image for local development.
+pub const DEFAULT_TOOLHOST_IMAGE : String = "limes-toolhost:dev"
+
+///|
+/// The address the managed `limes-toolhost` container answers on the console network.
+pub const MANAGED_TOOLHOST_URL : String = "http://limes-toolhost:19876"
 
 ///|
 /// Operator policy: when `1|true|yes|on`, empty-permission (pure-compute) proposed tools
@@ -653,15 +664,6 @@ pub const TOOL_AUTO_GLOBAL_VAR : String = "LIMES_TOOL_AUTO_GLOBAL"
 /// catalog server are offered. Default on; `0|false|no|off` disables proposals only
 /// (already active DB tools and operator servers keep serving).
 pub const TOOL_PROPOSALS_VAR : String = "LIMES_TOOL_PROPOSALS"
-
-///|
-/// Operator-managed LLM provider registry. Empty = promote the existing single-provider
-/// configuration into one provider named `default`.
-pub const PROVIDER_CONFIG_FILE_VAR : String = "LIMES_PROVIDER_CONFIG_FILE"
-
-///|
-/// Directory of per-provider LLM credential files, readable by the console only.
-pub const PROVIDER_SECRETS_DIR_VAR : String = "LIMES_PROVIDER_SECRETS_DIR"
 
 ///|
 /// Local-only host bridge base URL (`http://127.0.0.1:<port>`). Set together with
@@ -678,7 +680,7 @@ pub const HOST_BRIDGE_TOKEN_VAR : String = "LIMES_HOST_BRIDGE_TOKEN"
 pub(all) struct Config {
   /// $LIMES_HOME: sessions live at <home>/sessions/<id>.
   mut home : String
-  /// The shared bearer token and the single operator identity it authenticates as.
+  /// The shared bearer token and the single person identity it authenticates as.
   mut auth : AuthSettings
   /// The address to bind.
   mut listen : ListenAddr
@@ -695,14 +697,13 @@ pub(all) struct Config {
   /// The gateway's usage ledger the spend quota reads (LIMES_AUDIT_FILE, or
   /// <home>/audit/usage.jsonl).
   mut audit_file : String
-  /// The operator-only MCP registry file; empty = MCP disabled.
-  mut mcp_config_file : String
-  /// Directory of per-server credential files; never mounted into an agent.
-  mut mcp_secrets_dir : String
   /// Service token for the gateway -> console internal MCP/provider API; empty = disabled.
   mut mcp_internal_token : String
-  /// Toolhost base URL for active DB tools (`LIMES_TOOLHOST_URL`); empty = not served.
+  /// External toolhost base URL override (`LIMES_TOOLHOST_URL`); empty = managed local
+  /// toolhost at `MANAGED_TOOLHOST_URL`.
   mut toolhost_url : String
+  /// Image the console-managed local toolhost container runs.
+  mut toolhost_image : String
   /// Allow empty-permission auto-activation as shared (`LIMES_TOOL_AUTO_GLOBAL`).
   mut tool_auto_global : Bool
   /// Offer the model-facing `tool.propose` control server (`LIMES_TOOL_PROPOSALS`, on by default).
@@ -710,10 +711,9 @@ pub(all) struct Config {
   /// The console's own base URL for the control MCP server (from
   /// `LIMES_LAUNCHER_MCP_INTERNAL_URL`); empty = control server not offered.
   mut console_self_url : String
-  /// Operator-managed LLM provider registry; empty = single-provider fallback.
-  mut provider_config_file : String
-  /// Directory of per-provider LLM credential files; never mounted into an agent.
-  mut provider_secrets_dir : String
+  /// Console-owned secret file directory (`LIMES_CONSOLE_SECRETS_DIR`, or a fallback
+  /// outside/under the home); values never enter the DB, audit, logs or argv.
+  mut secrets_dir : String
   /// Local host bridge origin (`LIMES_HOST_BRIDGE_URL`); empty = bridge disabled.
   mut host_bridge_url : String
   /// Local host bridge bearer token (`LIMES_HOST_BRIDGE_TOKEN`); never logged or printed.
@@ -723,7 +723,7 @@ pub(all) struct Config {
 ///|
 /// Redacted display: every secret is replaced before printing.
 pub impl Show for Config with fn to_string(self : Config) -> String {
-  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, toolhost_url: \{debug_quote(self.toolhost_url)}, tool_auto_global: \{self.tool_auto_global}, tool_proposals: \{self.tool_proposals}, console_self_url: \{debug_quote(self.console_self_url)}, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)}, host_bridge_url: \{debug_quote(self.host_bridge_url)}, host_bridge_token: <redacted> }"
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_internal_token: <redacted>, toolhost_url: \{debug_quote(self.toolhost_url)}, toolhost_image: \{debug_quote(self.toolhost_image)}, tool_auto_global: \{self.tool_auto_global}, tool_proposals: \{self.tool_proposals}, console_self_url: \{debug_quote(self.console_self_url)}, secrets_dir: \{debug_quote(self.secrets_dir)}, host_bridge_url: \{debug_quote(self.host_bridge_url)}, host_bridge_token: <redacted> }"
 }
 
 ///|
@@ -818,11 +818,12 @@ pub fn Config::from_source(
     Some(path) => path
     None => join_path(join_path(resolved_home, "audit"), "usage.jsonl")
   }
-  let mcp_config_file = non_empty(get(MCP_CONFIG_FILE_VAR)).unwrap_or("")
-  let mcp_secrets_dir = non_empty(get(MCP_SECRETS_DIR_VAR)).unwrap_or("")
   let mcp_internal_token = non_empty(get(MCP_INTERNAL_TOKEN_VAR)).unwrap_or("")
   let toolhost_url = strip_trailing_slashes(
     non_empty(get(TOOLHOST_URL_VAR)).unwrap_or(""),
+  )
+  let toolhost_image = non_empty(get(TOOLHOST_IMAGE_VAR)).unwrap_or(
+    DEFAULT_TOOLHOST_IMAGE,
   )
   let tool_auto_global = read_bool_flag(get, TOOL_AUTO_GLOBAL_VAR)
   let tool_proposals = match non_empty(get(TOOL_PROPOSALS_VAR)) {
@@ -836,12 +837,14 @@ pub fn Config::from_source(
   let console_self_url = strip_trailing_slashes(
     non_empty(get(LAUNCHER_MCP_INTERNAL_URL_VAR)).unwrap_or(""),
   )
-  let provider_config_file = non_empty(get(PROVIDER_CONFIG_FILE_VAR)).unwrap_or(
-    "",
-  )
-  let provider_secrets_dir = non_empty(get(PROVIDER_SECRETS_DIR_VAR)).unwrap_or(
-    "",
-  )
+  let secrets_dir = match non_empty(get(CONSOLE_SECRETS_DIR_VAR)) {
+    Some(dir) => dir
+    None =>
+      match non_empty(get(PROVIDER_KEY_FILE_VAR)) {
+        Some(key_file) => join_path(dirname(key_file), "secrets")
+        None => join_path(resolved_home, "secrets")
+      }
+  }
   let (host_bridge_url, host_bridge_token) = match read_host_bridge(get) {
     Ok(pair) => pair
     Err(error) => return Err(error)
@@ -856,18 +859,27 @@ pub fn Config::from_source(
     max_spend_usd_per_owner,
     retention_days,
     audit_file,
-    mcp_config_file,
-    mcp_secrets_dir,
     mcp_internal_token,
     toolhost_url,
+    toolhost_image,
     tool_auto_global,
     tool_proposals,
     console_self_url,
-    provider_config_file,
-    provider_secrets_dir,
+    secrets_dir,
     host_bridge_url,
     host_bridge_token,
   })
+}
+
+///|
+/// The effective toolhost base URL: the external override when set, else the managed
+/// local toolhost address on the console network.
+pub fn Config::toolhost_effective_url(self : Config) -> String {
+  if self.toolhost_url.length() > 0 {
+    self.toolhost_url
+  } else {
+    MANAGED_TOOLHOST_URL
+  }
 }
 
 ///|
@@ -1000,7 +1012,7 @@ fn host_bridge_token_valid(token : String) -> Bool {
 }
 
 ///|
-/// The shared bearer token and the single operator label, or a refusal that says how to
+/// The shared bearer token and the single person label, or a refusal that says how to
 /// fix it. Environment variables from the removed header/JWT modes are ignored.
 fn read_auth(get : (String) -> String?) -> Result[AuthSettings, String] {
   let settings = AuthSettings::default()
@@ -1009,7 +1021,7 @@ fn read_auth(get : (String) -> String?) -> Result[AuthSettings, String] {
     Err(error) => return Err(error)
   }
   settings.token_user = match
-    read_user_name(get, TOKEN_USER_VAR, DEFAULT_TOKEN_USER) {
+    read_user_name(get, PERSON_LABEL_VAR, DEFAULT_PERSON_LABEL) {
     Ok(user) => user
     Err(error) => return Err(error)
   }
@@ -1149,9 +1161,10 @@ fn read_api_style(get : (String) -> String?) -> Result[String?, String] {
 /// Parse the launcher settings, defaulting to none.
 ///
 /// Starting sessions is opt-in, so an unset or empty LIMES_LAUNCHER means no launcher rather
-/// than the local one. Both real backends need a provider key for the gateway sidecar, and a
-/// launcher without one would start a gateway that cannot talk to a provider; that is
-/// refused at startup instead of failing at the first request.
+/// than the local one. A local/socket launcher without console provider leasing needs a
+/// provider key for the gateway sidecar; a launcher with neither would start a gateway that
+/// cannot talk to a provider, so that is refused at startup instead of failing at the first
+/// request.
 fn read_bool_flag(get : (String) -> String?, name : String) -> Bool {
   match non_empty(get(name)) {
     Some(value) =>
@@ -1191,7 +1204,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     "socket" | "kiri-socket" => (Socket, None)
     other =>
       return Err(
-        "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `socket`, `kiri-socket`, `kiri`, `docker` or `podman`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR}.\n`socket` (alias `kiri-socket`) is the single-host launcher: it calls the Docker Engine API on \{LAUNCHER_SOCKET_VAR} and creates the session containers itself. It needs \{LAUNCHER_HOST_HOME_VAR} pointing at the host-visible state directory and, unless \{LAUNCHER_PROVIDER_LEASE_VAR}=1, \{PROVIDER_KEY_FILE_VAR}.\n`kiri`, `docker` and `podman` are legacy aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
+        "\{LAUNCHER_VAR} must be `none`, `local`, `k8s`, `socket`, `kiri-socket`, `kiri`, `docker` or `podman`, got \{debug_quote(other)}.\n\n`none` (the default) keeps a read-only deployment: the console shows and messages sessions but answers 501 to POST /api/sessions.\n`local` starts one container pair per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_LAUNCHER_CMD}) and needs \{PROVIDER_KEY_FILE_VAR} unless console provider leasing is configured.\n`socket` (alias `kiri-socket`) is the single-host launcher: it calls the Docker Engine API on \{LAUNCHER_SOCKET_VAR} and creates the session containers itself. It needs \{LAUNCHER_HOST_HOME_VAR} pointing at the host-visible state directory and, unless \{LAUNCHER_PROVIDER_LEASE_VAR}=1, \{PROVIDER_KEY_FILE_VAR}.\n`kiri`, `docker` and `podman` are legacy aliases for `local` with that runtime's argv profile and default command.\n`k8s` creates one Pod per session through \{LAUNCHER_CMD_VAR} (default \{DEFAULT_KUBECTL_CMD}) and needs either \{PROVIDER_KEY_FILE_VAR} or \{LAUNCHER_KEY_SECRET_VAR}.",
       )
   }
   let (backend, alias_profile) = parsed_backend
@@ -1331,7 +1344,7 @@ fn read_launcher(get : (String) -> String?) -> Result[LauncherSettings, String] 
     provider_key_file is None &&
     !provider_lease {
     return Err(
-      "\{LAUNCHER_VAR}=local or \{LAUNCHER_VAR}=socket needs \{PROVIDER_KEY_FILE_VAR} or console provider leasing (\{LAUNCHER_PROVIDER_LEASE_VAR}=1 with the console internal URL/token).\n\nThe file can be the console-owned provider key for the session's gateway sidecar. Only the gateway container receives it (or a lease from the console); the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the operator) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is never printed, logged or written into a session record.",
+      "\{LAUNCHER_VAR}=local or \{LAUNCHER_VAR}=socket needs \{PROVIDER_KEY_FILE_VAR} or console provider leasing (\{LAUNCHER_PROVIDER_LEASE_VAR}=1 with the console internal URL/token).\n\nThe file can be the console-owned provider key for the session's gateway sidecar. Only the gateway container receives it (or a lease from the console); the agent container never does, so the model's commands cannot read it. Point the variable at a file only the console (and the person) can read:\n\n    export \{PROVIDER_KEY_FILE_VAR}=/run/secrets/limes-provider-key\n\nIt is never printed, logged or written into a session record.",
     )
   }
   if backend is Socket && host_home is None {

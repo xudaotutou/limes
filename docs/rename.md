@@ -72,7 +72,7 @@ list is under [Commands](operations.md#commands).
 
 A component's world carries its WIT package namespace, so a component built against
 `freeorbit:agent` **does not load** in 0.17.0's host: it is a different type. Rebuild the
-components (`just kernel`) and any harness files the operator names in `LIMES_HARNESSES`.
+components (`just kernel`) and any harness files the person names in `LIMES_HARNESSES`.
 The environment variable a run loads a component from is `LIMES_AGENT_COMPONENT`, and the
 image ships the new files at `/opt/limes/`.
 

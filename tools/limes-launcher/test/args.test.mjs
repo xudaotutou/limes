@@ -17,6 +17,8 @@ test("parseCli: up defaults on Windows", () => {
     restart: "unless-stopped",
     image: "limes-console:dev",
     sessionImage: "limes:dev",
+    personLabel: null,
+    toolhostImage: "limes-toolhost:dev",
     apiBase: null,
     apiStyle: null,
     stateDir: "C:\\Users\\tester\\.limes",
@@ -40,6 +42,8 @@ test("parseCli: flags override environment; environment overrides defaults", () 
     LIMES_CONSOLE_SOCKET: "/run/kiri.sock",
     LIMES_LAUNCHER_API_BASE: "http://host.docker.internal:3425/v1",
     LIMES_LAUNCHER_API_STYLE: "openai",
+    LIMES_PERSON_LABEL: "alice",
+    LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.0",
     APPDATA: "D:\\Roaming",
   };
   const fromEnv = parseCli(["up"], { env, homedir: "C:\\Users\\tester", platform: "win32" });
@@ -47,6 +51,8 @@ test("parseCli: flags override environment; environment overrides defaults", () 
   assert.equal(fromEnv.options.configDir, "E:\\limes-config");
   assert.equal(fromEnv.options.image, "limes-console:env");
   assert.equal(fromEnv.options.sessionImage, "limes:env");
+  assert.equal(fromEnv.options.personLabel, "alice");
+  assert.equal(fromEnv.options.toolhostImage, "ghcr.io/xudaotutou/limes-toolhost:0.21.0");
   assert.equal(fromEnv.options.apiBase, "http://host.docker.internal:3425/v1");
   assert.equal(fromEnv.options.apiStyle, "openai");
   assert.equal(fromEnv.options.port, 19001);
@@ -96,6 +102,23 @@ test("parseCli: APPDATA is used for the default config dir", () => {
     platform: "win32",
   });
   assert.equal(result.options.configDir, "D:\\Roaming\\limes");
+});
+
+test("parseCli: a blank person label is omitted and the toolhost image falls back to the dev tag", () => {
+  const result = parseCli(["up"], {
+    env: { LIMES_PERSON_LABEL: "   ", LIMES_TOOLHOST_IMAGE: "  " },
+    homedir: "C:\\Users\\tester",
+    platform: "win32",
+  });
+  assert.equal(result.options.personLabel, null);
+  assert.equal(result.options.toolhostImage, "limes-toolhost:dev");
+  // The help text names the new person/lease/secrets contract, not the old key file.
+  assert.match(USAGE, /LIMES_PERSON_LABEL/);
+  assert.match(USAGE, /LIMES_LAUNCHER_PROVIDER_LEASE=1/);
+  assert.match(USAGE, /LIMES_CONSOLE_SECRETS_DIR=\/config\/secrets/);
+  assert.match(USAGE, /LIMES_TOOLHOST_IMAGE/);
+  assert.doesNotMatch(USAGE, /LIMES_PROVIDER_KEY_FILE/);
+  assert.doesNotMatch(USAGE, /LIMES_CONSOLE_TOKEN_USER/);
 });
 
 test("parseCli: commands, help and usage errors", () => {

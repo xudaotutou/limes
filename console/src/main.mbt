@@ -49,7 +49,7 @@ async fn print_banner(config : @core.Config, actual : String) -> Unit {
     print_line("  ui:       \{config.ui_dist} (not built; / says how)")
   }
   print_line(
-    "  auth:     bearer token required for everything except /api/health (operator \{@core.debug_quote(config.auth.token_user)})",
+    "  auth:     bearer token required for everything except /api/health (person \{@core.debug_quote(config.auth.token_user)})",
   )
   if config.max_sessions_per_owner > 0 {
     print_line(

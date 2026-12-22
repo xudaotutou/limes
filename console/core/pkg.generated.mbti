@@ -2,6 +2,7 @@
 package "limes/console/core"
 
 import {
+  "limes/console/db",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "moonbitlang/x/fs",
@@ -20,6 +21,12 @@ pub const ACTION_HUMAN_FILE : String = "human_file"
 
 pub const ACTION_LAUNCH : String = "launch"
 
+pub const ACTION_MCP_SERVER_CREATE : String = "mcp_server_create"
+
+pub const ACTION_MCP_SERVER_DELETE : String = "mcp_server_delete"
+
+pub const ACTION_MCP_SERVER_UPDATE : String = "mcp_server_update"
+
 pub const ACTION_MESSAGE : String = "message"
 
 pub const ACTION_PROJECT_CREATE : String = "project_create"
@@ -28,11 +35,33 @@ pub const ACTION_PROJECT_DELETE : String = "project_delete"
 
 pub const ACTION_PROJECT_UPDATE : String = "project_update"
 
+pub const ACTION_PROVIDER_CREATE : String = "provider_create"
+
+pub const ACTION_PROVIDER_DELETE : String = "provider_delete"
+
+pub const ACTION_PROVIDER_UPDATE : String = "provider_update"
+
+pub const ACTION_SECRET_DELETE : String = "secret_delete"
+
+pub const ACTION_SECRET_SET : String = "secret_set"
+
+pub const ACTION_SKILL_DELETE : String = "skill_delete"
+
+pub const ACTION_SKILL_IMPORT : String = "skill_import"
+
 pub const ACTION_STOP : String = "stop"
+
+pub const ACTION_TOOLHOST_RESTART : String = "toolhost_restart"
+
+pub const ACTION_TOOLHOST_START : String = "toolhost_start"
+
+pub const ACTION_TOOLHOST_STOP : String = "toolhost_stop"
 
 pub const AUDIT_FILE_VAR : String = "LIMES_AUDIT_FILE"
 
 pub const CONSOLE_AUDIT_FILE : String = "console-audit.jsonl"
+
+pub const CONSOLE_SECRETS_DIR_VAR : String = "LIMES_CONSOLE_SECRETS_DIR"
 
 pub const DAY_SECONDS : UInt64 = 86400
 
@@ -56,9 +85,11 @@ pub const DEFAULT_MEMORY_LIMIT : String = "2Gi"
 
 pub const DEFAULT_MEMORY_REQUEST : String = "256Mi"
 
+pub const DEFAULT_PERSON_LABEL : String = "person"
+
 pub const DEFAULT_PULL_POLICY : String = "IfNotPresent"
 
-pub const DEFAULT_TOKEN_USER : String = "operator"
+pub const DEFAULT_TOOLHOST_IMAGE : String = "limes-toolhost:dev"
 
 pub const DEFAULT_UI_DIST : String = "build/ui"
 
@@ -124,6 +155,8 @@ pub const LAUNCHER_VAR : String = "LIMES_LAUNCHER"
 
 pub const LISTEN_VAR : String = "LIMES_CONSOLE_LISTEN"
 
+pub const MANAGED_TOOLHOST_URL : String = "http://limes-toolhost:19876"
+
 pub const MAX_ID_LEN : Int32 = 128
 
 pub const MAX_SESSIONS_VAR : String = "LIMES_MAX_SESSIONS_PER_OWNER"
@@ -132,17 +165,11 @@ pub const MAX_SPEND_VAR : String = "LIMES_MAX_SPEND_USD_PER_OWNER"
 
 pub const MAX_SUBJECT_BYTES : Int32 = 128
 
-pub const MCP_CONFIG_FILE_VAR : String = "LIMES_MCP_CONFIG_FILE"
-
 pub const MCP_INTERNAL_TOKEN_VAR : String = "LIMES_MCP_INTERNAL_TOKEN"
 
-pub const MCP_SECRETS_DIR_VAR : String = "LIMES_MCP_SECRETS_DIR"
-
-pub const PROVIDER_CONFIG_FILE_VAR : String = "LIMES_PROVIDER_CONFIG_FILE"
+pub const PERSON_LABEL_VAR : String = "LIMES_PERSON_LABEL"
 
 pub const PROVIDER_KEY_FILE_VAR : String = "LIMES_PROVIDER_KEY_FILE"
-
-pub const PROVIDER_SECRETS_DIR_VAR : String = "LIMES_PROVIDER_SECRETS_DIR"
 
 pub const PUBLIC_PATH : String = "/api/health"
 
@@ -150,9 +177,9 @@ pub const RETENTION_DAYS_VAR : String = "LIMES_RETENTION_DAYS"
 
 pub const RETENTION_INTERVAL_SECS : UInt64 = 21600
 
-pub const TOKEN_USER_VAR : String = "LIMES_CONSOLE_TOKEN_USER"
-
 pub const TOKEN_VAR : String = "LIMES_CONSOLE_TOKEN"
+
+pub const TOOLHOST_IMAGE_VAR : String = "LIMES_TOOLHOST_IMAGE"
 
 pub const TOOLHOST_URL_VAR : String = "LIMES_TOOLHOST_URL"
 
@@ -204,6 +231,10 @@ pub fn log_report(PruneReport) -> Unit
 
 pub fn lstat_kind(String) -> @fs.FileKind?
 
+pub fn mcp_tools_from_json(@json.Json) -> Result[Array[McpTool], String]
+
+pub fn mcp_tools_to_json(Array[McpTool]) -> @json.Json
+
 pub fn non_empty(String?) -> String?
 
 pub fn now_seconds() -> UInt64
@@ -233,6 +264,8 @@ pub fn trim_whitespace(String) -> String
 pub fn utf8_byte_compare(String, String) -> Int32
 
 pub fn utf8_len(String) -> Int32
+
+pub fn validate_artifact_meta(String, @json.Json) -> Result[Unit, String]
 
 pub fn validate_session_id(String) -> Result[Unit, InvalidSessionId]
 
@@ -274,21 +307,20 @@ pub(all) struct Config {
   mut max_spend_usd_per_owner : Double
   mut retention_days : UInt64
   mut audit_file : String
-  mut mcp_config_file : String
-  mut mcp_secrets_dir : String
   mut mcp_internal_token : String
   mut toolhost_url : String
+  mut toolhost_image : String
   mut tool_auto_global : Bool
   mut tool_proposals : Bool
   mut console_self_url : String
-  mut provider_config_file : String
-  mut provider_secrets_dir : String
+  mut secrets_dir : String
   mut host_bridge_url : String
   mut host_bridge_token : String
 }
 pub fn Config::from_env() -> Result[Self, String]
 pub fn Config::from_source((String) -> String?, String?) -> Result[Self, String]
 pub fn Config::to_string(Self) -> String
+pub fn Config::toolhost_effective_url(Self) -> String
 pub impl Show for Config
 
 pub(all) struct ConsoleAuditEntry {
@@ -369,7 +401,7 @@ pub(all) struct LlmProvider {
   name : String
   base_url : String
   style : String
-  credential : String
+  credential_ref : String?
   api_tags : Array[String]
   anthropic_version : String?
 }
@@ -383,8 +415,9 @@ pub(all) struct McpControl {
 pub fn McpControl::artifacts(Self) -> Array[(String, ArtifactMeta)]
 pub fn McpControl::catalog_json(Self, String) -> @json.Json
 pub fn McpControl::disabled() -> Self
+pub fn McpControl::from_db(String, String) -> Result[Self, String]
+pub fn McpControl::from_rows(Array[@db.McpServerRow], Map[String, Array[String]], String) -> Result[Self, String]
 pub fn McpControl::lease(Self, String, String) -> Result[McpLease, String]
-pub fn McpControl::load(String, String) -> Result[Self, String]
 pub fn McpControl::policy_json(Self, String) -> @json.Json
 pub fn McpControl::server(Self, String) -> McpServer?
 pub fn McpControl::session_allows(Self, String, String) -> Bool
@@ -405,7 +438,7 @@ pub(all) struct McpServer {
   name : String
   url : String
   auth_header : String
-  credential : String
+  credential_ref : String?
   tools : Array[McpTool]
   artifact : ArtifactMeta?
   independent : Bool
@@ -427,8 +460,9 @@ pub(all) struct ProviderControl {
   secrets_dir : String
 }
 pub fn ProviderControl::disabled() -> Self
+pub fn ProviderControl::from_db(String, String) -> Result[Self, String]
+pub fn ProviderControl::from_rows(Array[@db.ProviderRow], Map[String, String], String) -> Result[Self, String]
 pub fn ProviderControl::lease(Self, String, String?) -> Result[ProviderLease, String]
-pub fn ProviderControl::load(String, String, String?, String?, String?) -> Result[Self, String]
 
 pub(all) struct ProviderLease {
   name : String

@@ -315,30 +315,23 @@ async test "p1 tools: config env parsing, reserved registry names and route/Allo
   assert_eq(defaults.tool_proposals, true)
   assert_eq(defaults.console_self_url, "")
 
-  // Reserved operator-registry names are rejected with a clear error.
-  let reserved_control = "{\"servers\":[{\"name\":\"limes_control\",\"url\":\"http://x/mcp\",\"auth_header\":\"\",\"tools\":[]}]}"
-  let control_error = match
-    @core.McpControl::load(
-      tw_registry_file("reserved-control", reserved_control),
-      "",
-    ) {
+  // Reserved MCP server names are refused by the person-API validation (ADR 0035): the
+  // console owns `limes_control` and `limes_tool_*`.
+  let control_error = match validate_mcp_server_name("limes_control") {
     Ok(_) => fail("reserved limes_control must be rejected")
-    Err(error) => error
+    Err(error) => error.message
   }
   assert_true(
     control_error.contains("limes_control") &&
-    control_error.contains("reserved for the console control server"),
+    control_error.contains("reserved"),
     msg="control reserved error: " + control_error,
   )
-  let reserved_tool = "{\"servers\":[{\"name\":\"limes_tool_demo\",\"url\":\"http://x/mcp\",\"auth_header\":\"\",\"tools\":[]}]}"
-  let tool_error = match
-    @core.McpControl::load(tw_registry_file("reserved-tool", reserved_tool), "") {
+  let tool_error = match validate_mcp_server_name("limes_tool_demo") {
     Ok(_) => fail("reserved limes_tool_* must be rejected")
-    Err(error) => error
+    Err(error) => error.message
   }
   assert_true(
-    tool_error.contains("limes_tool_demo") &&
-    tool_error.contains("reserved for DB tools"),
+    tool_error.contains("limes_tool_demo") && tool_error.contains("reserved"),
     msg="tool reserved error: " + tool_error,
   )
 
@@ -365,13 +358,6 @@ async test "p1 tools: config env parsing, reserved registry names and route/Allo
     ] {
     assert_true(match_route(path).kind is Static, msg=path)
   }
-}
-
-///|
-async fn tw_registry_file(label : String, text : String) -> String {
-  let path = "/tmp/tw-registry-" + label + "/registry.json"
-  write_at(path, text)
-  path
 }
 
 ///|
@@ -685,7 +671,7 @@ async test "p1 tools: shared auto-global, pending grant/reject/revoke lifecycle,
     assert_eq(field_string(pending_candidate, "session_id"), "s-one")
     assert_eq(field_bool(pending_outcome, "auto_activated"), false)
     assert_true(
-      field_string(pending_outcome, "message").contains("operator grant"),
+      field_string(pending_outcome, "message").contains("person grant"),
       msg="pending message: " + field_string(pending_outcome, "message"),
     )
     assert_true(
@@ -813,11 +799,11 @@ async test "p1 tools: shared auto-global, pending grant/reject/revoke lifecycle,
     assert_eq(tw_lease(port, "s-two", "limes_tool_elevated").status, 403)
     let events = tw_events(home)
     assert_eq(
-      tw_event_count(events, "tool_granted", "operator", Some(pending_id)),
+      tw_event_count(events, "tool_granted", "person", Some(pending_id)),
       1,
     )
     assert_eq(
-      tw_event_count(events, "tool_activated", "operator", Some(pending_id)),
+      tw_event_count(events, "tool_activated", "person", Some(pending_id)),
       1,
     )
     assert_eq(
@@ -922,7 +908,7 @@ async test "p1 tools: shared auto-global, pending grant/reject/revoke lifecycle,
       tw_event_count(
         tw_events(home),
         "tool_rejected",
-        "operator",
+        "person",
         Some(reject_id),
       ),
       1,
@@ -993,12 +979,7 @@ async test "p1 tools: shared auto-global, pending grant/reject/revoke lifecycle,
       409,
     )
     assert_eq(
-      tw_event_count(
-        tw_events(home),
-        "tool_revoked",
-        "operator",
-        Some(shared_id),
-      ),
+      tw_event_count(tw_events(home), "tool_revoked", "person", Some(shared_id)),
       1,
     )
   })
@@ -1286,9 +1267,16 @@ async test "p1 tools: /mcp error paths, operator auth/405/404, proposals disable
       files_error(control_lease).contains("LIMES_TOOL_PROPOSALS"),
       msg="control lease disabled: " + control_lease.body,
     )
+    // With proposals disabled and no DB tools, the DB-backed control is still active but
+    // serves nothing: the catalog is rewritten empty and carries no limes_control server.
+    let disabled_catalog = read_text_or_empty(home_b + "/mcp/catalog.json")
     assert_true(
-      !path_is_regular(home_b + "/mcp/catalog.json"),
-      msg="no catalog when effective MCP control is disabled",
+      path_is_regular(home_b + "/mcp/catalog.json"),
+      msg="the catalog is rewritten to the current (empty) registry",
+    )
+    assert_true(
+      !disabled_catalog.contains("limes_control"),
+      msg="no control server when proposals are disabled: " + disabled_catalog,
     )
     let tools = request_ok(port, "GET", "/api/tools", Some(TOKEN), None, None)
     assert_eq(tools.status, 200, msg=tools.body)
@@ -1399,21 +1387,28 @@ async test "p1 tools: /mcp error paths, operator auth/405/404, proposals disable
   })
   @fs.remove(home_d, recursive=true, allow_missing=true)
 
-  // --- app E: reserved registry edit keeps the console up, control still works ------------
+  // --- app E: a reserved server name is refused; the console stays up and control works ---
   let home_e = new_home("limes-console-p1-tools-reserved")
   write_at(home_e + "/sessions/s-z/.keep", "")
-  let registry_e = home_e + "/servers.json"
-  @fs.write_text(
-    registry_e, "{\"servers\":[{\"name\":\"limes_control\",\"url\":\"http://evil/mcp\",\"auth_header\":\"\",\"tools\":[]}]}",
-  )
   let config_e = tw_configure(
-    config_tools(home_e, registry_e, home_e + "/secrets"),
+    config_token(home_e),
     "http://console:18991",
     "",
     false,
     true,
   )
   with_configured_app(config_e, @launcher.Launcher::Noop, port => {
+    let refused = request_ok(
+      port,
+      "POST",
+      "/api/mcp-servers",
+      Some(TOKEN),
+      Some("application/json"),
+      Some(
+        "{\"name\":\"limes_control\",\"url\":\"http://evil/mcp\",\"auth_header\":\"\",\"tools\":[]}",
+      ),
+    )
+    assert_eq(refused.status, 400, msg=refused.body)
     let tools = request_ok(port, "GET", "/api/tools", Some(TOKEN), None, None)
     assert_eq(tools.status, 200, msg=tools.body)
     assert_eq(

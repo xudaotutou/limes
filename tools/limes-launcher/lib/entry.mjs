@@ -7,7 +7,9 @@ import { LauncherError } from "./errors.mjs";
 import {
   buildCreateBody,
   ownedConsoleLabelsProblem,
+  ownedToolhostLabelsProblem,
   CONSOLE_RESTART_DEFAULT,
+  TOOLHOST_CONTAINER_NAME_DEFAULT,
   publishedHostPort,
   redactSecret,
   shortId,
@@ -118,6 +120,51 @@ async function safeRemove(docker, id, err) {
   }
 }
 
+// Best-effort stop and removal of the console-managed `limes-toolhost` container (ADR
+// 0035). Only a container carrying the console's three toolhost ownership labels is
+// touched; a same-named foreign container is left alone with a warning. An absent
+// container or any inspect/stop/remove failure is reported as a warning and swallowed, so
+// `up`/`down` never turn a toolhost problem into their own failure.
+export async function cleanupOwnedToolhost(
+  docker,
+  { name = TOOLHOST_CONTAINER_NAME_DEFAULT, err = () => {} } = {},
+) {
+  let info;
+  try {
+    info = await docker.inspectContainer(name);
+  } catch (error) {
+    err(
+      warningLine(`could not inspect toolhost container "${name}"`, error),
+    );
+    return { removed: false, reason: "inspect-failed" };
+  }
+  if (!info) return { removed: false, reason: "absent" };
+  const labelProblem = ownedToolhostLabelsProblem(info.Config?.Labels ?? {});
+  if (labelProblem) {
+    err(
+      `limes-launcher: warning: leaving container "${name}" untouched: ${labelProblem}. Only a console-managed toolhost container is removed; foreign containers are never touched.`,
+    );
+    return { removed: false, reason: "foreign" };
+  }
+  const id = info.Id ?? name;
+  try {
+    if (info.State?.Running === true) {
+      try {
+        await docker.stopContainer(id, 10);
+      } catch {
+        // Continue to a forced remove: a stuck toolhost must not keep the stale container.
+      }
+    }
+    await docker.removeContainer(id, { force: true });
+    return { removed: true, id };
+  } catch (error) {
+    err(
+      warningLine(`could not remove toolhost container ${shortId(id)}`, error),
+    );
+    return { removed: false, reason: "remove-failed" };
+  }
+}
+
 // Stop and remove a container, checking the ownership labels again first.
 export async function removeOwnedConsole(docker, info, nameForMessage) {
   const labelProblem = ownedConsoleLabelsProblem(info.Config?.Labels ?? {});
@@ -145,6 +192,8 @@ export async function upCommand(opts) {
     image,
     port,
     sessionImage,
+    personLabel = null,
+    toolhostImage,
     apiBase,
     apiStyle,
     timeoutMs,
@@ -257,6 +306,17 @@ export async function upCommand(opts) {
       await removeOwnedConsole(docker, existing, name);
     }
 
+    // A stale console-managed toolhost from a previous run would be reused by the new
+    // console (holding its old state bind/image), so remove an owned one best-effort
+    // before the console is created; the new console starts a fresh one. A same-named
+    // foreign container is never touched and is reported by the console.
+    const staleToolhost = await cleanupOwnedToolhost(docker, { err });
+    if (staleToolhost.removed) {
+      err(
+        `limes-launcher: removed stale console-managed toolhost container (${shortId(staleToolhost.id)})`,
+      );
+    }
+
     const body = buildCreateBody({
       image,
       token,
@@ -265,6 +325,8 @@ export async function upCommand(opts) {
       socketPath,
       socketGid,
       sessionImage,
+      personLabel,
+      toolhostImage,
       apiBase,
       apiStyle,
       hostPort: port,
@@ -365,20 +427,33 @@ export async function downCommand({
     }
   }
 
-  const existing = await docker.inspectContainer(name);
-  if (!existing) {
-    out(`${name}: not running (no such container)`);
-    return 0;
+  let consoleOutcome;
+  try {
+    const existing = await docker.inspectContainer(name);
+    if (!existing) {
+      out(`${name}: not running (no such container)`);
+      consoleOutcome = "absent";
+    } else {
+      const labelProblem = ownedConsoleLabelsProblem(existing.Config?.Labels ?? {});
+      if (labelProblem) {
+        throw new LauncherError(
+          `refusing to remove container "${name}": ${labelProblem}. Only a console container created by this launcher is removed; session containers and foreign containers are never touched.`,
+        );
+      }
+      await removeOwnedConsole(docker, existing, name);
+      out(`${name}: removed`);
+      consoleOutcome = "removed";
+    }
+  } finally {
+    // The console's managed toolhost is cleaned up best-effort even when the console
+    // container was absent (or its removal failed, as on Linux). A foreign same-named
+    // container is never touched and a toolhost/daemon error never changes down's result.
+    const toolhost = await cleanupOwnedToolhost(docker, { err });
+    if (toolhost.removed) out(`${TOOLHOST_CONTAINER_NAME_DEFAULT}: removed`);
   }
-  const labelProblem = ownedConsoleLabelsProblem(existing.Config?.Labels ?? {});
-  if (labelProblem) {
-    throw new LauncherError(
-      `refusing to remove container "${name}": ${labelProblem}. Only a console container created by this launcher is removed; session containers and foreign containers are never touched.`,
-    );
+  if (consoleOutcome === "removed") {
+    out("Session containers and state files were left untouched.");
   }
-  await removeOwnedConsole(docker, existing, name);
-  out(`${name}: removed`);
-  out("Session containers and state files were left untouched.");
   return 0;
 }
 

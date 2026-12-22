@@ -59,7 +59,7 @@ test "auth: constant-time comparison is correct" {
 }
 
 ///|
-test "auth: the shared token yields the configured operator" {
+test "auth: the shared token yields the configured person" {
   let settings = @core.AuthSettings::token_mode_for("t0ken", "alice")
   let identity = expect_identity(
     @core.token_identity(settings, bearer_header("t0ken")),
@@ -67,13 +67,13 @@ test "auth: the shared token yields the configured operator" {
   assert_eq(identity.user, "alice")
   assert_eq(@core.Identity::new("alice").user, "alice")
 
-  // token_mode keeps the default operator label.
+  // token_mode keeps the default person label.
   let default_settings = @core.AuthSettings::token_mode("t0ken")
   let identity = expect_identity(
     @core.token_identity(default_settings, bearer_header("t0ken")),
   )
-  assert_eq(identity.user, @core.DEFAULT_TOKEN_USER)
-  assert_eq(identity.user, "operator")
+  assert_eq(identity.user, @core.DEFAULT_PERSON_LABEL)
+  assert_eq(identity.user, "person")
 
   let failure = expect_unauthorized(
     @core.token_identity(settings, bearer_header("wrong")),
@@ -127,33 +127,33 @@ test "auth: 401 constructors carry the challenge flag" {
 test "auth: user names are non-blank, bounded at 128 bytes and control-free" {
   assert_eq(@core.MAX_SUBJECT_BYTES, 128)
 
-  match @core.validate_user_name("   ", "LIMES_CONSOLE_TOKEN_USER") {
+  match @core.validate_user_name("   ", "LIMES_PERSON_LABEL") {
     Ok(_) => fail("a blank user name must be refused")
     Err(message) => {
-      assert_eq(message.contains("LIMES_CONSOLE_TOKEN_USER"), true)
+      assert_eq(message.contains("LIMES_PERSON_LABEL"), true)
       assert_eq(message.contains("must not be blank"), true)
     }
   }
-  match @core.validate_user_name("bad\nuser", "LIMES_CONSOLE_TOKEN_USER") {
+  match @core.validate_user_name("bad\nuser", "LIMES_PERSON_LABEL") {
     Ok(_) => fail("a control character in a user name must be refused")
     Err(message) => {
-      assert_eq(message.contains("LIMES_CONSOLE_TOKEN_USER"), true)
+      assert_eq(message.contains("LIMES_PERSON_LABEL"), true)
       assert_eq(message.contains("control characters"), true)
     }
   }
-  match @core.validate_user_name("bad\ruser", "LIMES_CONSOLE_TOKEN_USER") {
+  match @core.validate_user_name("bad\ruser", "LIMES_PERSON_LABEL") {
     Ok(_) => fail("a carriage return in a user name must be refused")
     Err(message) => assert_eq(message.contains("control characters"), true)
   }
   // 64 two-byte characters are exactly 128 bytes; 65 are 130 and over the limit.
-  match @core.validate_user_name("ü".repeat(64), "LIMES_CONSOLE_TOKEN_USER") {
+  match @core.validate_user_name("ü".repeat(64), "LIMES_PERSON_LABEL") {
     Ok(_) => ()
     Err(message) => fail("128 bytes must be accepted, got: " + message)
   }
-  match @core.validate_user_name("ü".repeat(65), "LIMES_CONSOLE_TOKEN_USER") {
+  match @core.validate_user_name("ü".repeat(65), "LIMES_PERSON_LABEL") {
     Ok(_) => fail("a user name over 128 bytes must be refused")
     Err(message) => {
-      assert_eq(message.contains("LIMES_CONSOLE_TOKEN_USER"), true)
+      assert_eq(message.contains("LIMES_PERSON_LABEL"), true)
       assert_eq(message.contains("at most 128 bytes"), true)
     }
   }

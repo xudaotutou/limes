@@ -39,9 +39,35 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
       "ephemeral/stray.txt": "not a workspace copy",
       "ephemeral/old-run/work/seed.txt": "copy",
       "ephemeral/young-run/work/seed.txt": "copy",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/old-run.json": {
+        "session_id": "old-run",
+        "servers": []
+      },
       "sessions/old-run/meta.json": {
         "session": "old-run",
         "task": "tidy the build",
@@ -108,6 +134,7 @@
       ]
     },
     "tree": [
+      "console.db",
       "ephemeral/",
       "ephemeral/old-run/",
       "ephemeral/old-run/work/",
@@ -116,6 +143,10 @@
       "ephemeral/young-run/",
       "ephemeral/young-run/work/",
       "ephemeral/young-run/work/seed.txt",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/old-run.json",
       "sessions/",
       "sessions/old-run/",
       "sessions/old-run/log/",

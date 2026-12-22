@@ -57,7 +57,34 @@
       "local": {},
       "kubectl": []
     },
-    "files": {},
-    "tree": []
+    "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      }
+    },
+    "tree": [
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json"
+    ]
   }
 }

@@ -4,11 +4,14 @@ import {
   CONSOLE_LABELS,
   CONSOLE_RESTART_DEFAULT,
   DockerClient,
+  TOOLHOST_CONTAINER_NAME_DEFAULT,
+  TOOLHOST_LABELS,
   buildConsoleEnv,
   buildCreateBody,
   demuxDockerLogs,
   parseRestartPolicy,
   ownedConsoleLabelsProblem,
+  ownedToolhostLabelsProblem,
   publishedHostPort,
   redactSecret,
   shortId,
@@ -36,6 +39,7 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   assert.deepEqual(body.HostConfig.Binds, [
     "/mnt/c/Users/tester/.limes:/state:rw",
     "/mnt/c/Users/tester/AppData/Roaming/limes:/config:ro",
+    "/mnt/c/Users/tester/AppData/Roaming/limes/secrets:/config/secrets:rw",
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
@@ -51,7 +55,7 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   assert.deepEqual(body.ExposedPorts, { "18991/tcp": {} });
 
   const env = body.Env;
-  assert.equal(env.length, 12);
+  assert.equal(env.length, 15);
   for (const expected of [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
@@ -61,20 +65,38 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
     "LIMES_LAUNCHER_PROFILE=kiri",
     "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
     "LIMES_LAUNCHER_HOST_HOME=/mnt/c/Users/tester/.limes",
-    "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
+    "LIMES_LAUNCHER_PROVIDER_LEASE=1",
+    "LIMES_CONSOLE_CONFIG_DIR=/config",
+    "LIMES_CONSOLE_SECRETS_DIR=/config/secrets",
+    "LIMES_TOOLHOST_IMAGE=limes-toolhost:dev",
     "LIMES_LAUNCHER_IMAGE=limes:dev",
     "LIMES_LAUNCHER_NETWORK=limes-console-net",
     "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991",
   ]) {
     assert.ok(env.includes(expected), "missing env " + expected);
   }
+  // No provider.key path is handed to the console: providers are leased from the console
+  // registry and the gateway; the person configures them in the console.
+  assert.equal(env.some((line) => line.startsWith("LIMES_PROVIDER_KEY_FILE=")), false);
+  // The person label is optional; absent leaves the console's own `person` default.
+  assert.equal(env.some((line) => line.startsWith("LIMES_PERSON_LABEL=")), false);
   assert.equal(env.filter((x) => x.includes(token)).length, 1, "token appears in exactly one env var");
-  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 12);
+  assert.equal(buildConsoleEnv({ token, hostHome: base.hostState, sessionImage: base.sessionImage }).length, 15);
   const withApi = buildCreateBody({ ...base, apiBase: "http://host.docker.internal:3425/v1", apiStyle: "openai" });
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_BASE=http://host.docker.internal:3425/v1"));
   assert.ok(withApi.Env.includes("LIMES_LAUNCHER_API_STYLE=openai"));
-  assert.equal(withApi.Env.length, 14);
+  assert.equal(withApi.Env.length, 17);
+  const personalised = buildCreateBody({
+    ...base,
+    personLabel: "alice",
+    toolhostImage: "ghcr.io/xudaotutou/limes-toolhost:0.21.0",
+  });
+  assert.ok(personalised.Env.includes("LIMES_PERSON_LABEL=alice"));
+  assert.ok(personalised.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.0"));
+  assert.equal(personalised.Env.length, 16);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
+  assert.throws(() => buildCreateBody({ ...base, personLabel: "   " }), /person label/);
+  assert.throws(() => buildCreateBody({ ...base, toolhostImage: "" }), /toolhost image/);
 });
 
 test("buildCreateBody: restart policy is explicit, validated and defaults to unless-stopped", () => {
@@ -110,6 +132,36 @@ test("labels: ownership needs all three exact labels", () => {
     }),
     null,
   );
+});
+
+test("toolhost ownership: exact console-managed labels, never a console/session/foreign container", () => {
+  assert.equal(TOOLHOST_CONTAINER_NAME_DEFAULT, "limes-toolhost");
+  assert.deepEqual(TOOLHOST_LABELS, {
+    "app.kubernetes.io/name": "limes",
+    "limes/console-managed-by": "limes-console",
+    "limes/console-role": "toolhost",
+  });
+  assert.equal(ownedToolhostLabelsProblem({ ...TOOLHOST_LABELS }), null);
+  // The console container itself carries different ownership labels.
+  assert.match(ownedToolhostLabelsProblem({ ...CONSOLE_LABELS }), /console-managed-by=limes-console/);
+  assert.match(ownedToolhostLabelsProblem({ ...CONSOLE_LABELS }), /console-role=toolhost/);
+  // A session container is not a toolhost.
+  assert.match(
+    ownedToolhostLabelsProblem({
+      "app.kubernetes.io/name": "limes",
+      "limes/managed-by": "console",
+      "limes/session": "abc",
+    }),
+    /console-managed-by=limes-console/,
+  );
+  // One wrong label is enough to make it foreign.
+  assert.match(
+    ownedToolhostLabelsProblem({ ...TOOLHOST_LABELS, "limes/console-role": "console" }),
+    /console-role=toolhost/,
+  );
+  assert.match(ownedToolhostLabelsProblem(undefined), /no labels/);
+  assert.match(ownedToolhostLabelsProblem({}), /does not carry/);
+  assert.match(ownedToolhostLabelsProblem([]), /no labels/);
 });
 
 test("publishedHostPort reads NetworkSettings, then HostConfig, loopback first", () => {

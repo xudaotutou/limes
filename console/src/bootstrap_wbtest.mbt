@@ -66,8 +66,7 @@ fn run_spec(
   user : String,
   group_add : String?,
   selinux : Bool,
-  mcp_registry : String?,
-  mcp_secrets : String?,
+  secrets_dir : String?,
 ) -> ConsoleRunSpec {
   let env = console_container_env(ConsoleEnvInput::{
     token: "console-token-abc",
@@ -77,8 +76,8 @@ fn run_spec(
     launcher_user: "1000:1000",
     selinux,
     host_home: "/host/state",
-    mcp_registry_mounted: mcp_registry is Some(_),
-    mcp_secrets_mounted: mcp_secrets is Some(_),
+    toolhost_image: "limes-toolhost:dev",
+    person_label: Some("alice"),
     api_base: None,
     api_style: None,
     host_bridge_url: None,
@@ -97,9 +96,8 @@ fn run_spec(
     selinux,
     home: "/host/state",
     config_dir: "/host/config",
+    secrets_dir,
     socket: "/run/docker.sock",
-    mcp_registry_source: mcp_registry,
-    mcp_secrets_source: mcp_secrets,
     env,
   }
 }
@@ -114,8 +112,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
     launcher_user: "1000:1000",
     selinux: false,
     host_home: "/host/state",
-    mcp_registry_mounted: true,
-    mcp_secrets_mounted: true,
+    toolhost_image: "ghcr.io/xudaotutou/limes-toolhost:test",
+    person_label: Some("alice"),
     api_base: Some("http://host.docker.internal:3425/v1"),
     api_style: Some("openai"),
     host_bridge_url: None,
@@ -137,10 +135,18 @@ test "bootstrap: container env is the contract list with socket launcher and lea
     Some("http://limes-console:18991"),
   )
   @debug.assert_eq(map.get("LIMES_MCP_INTERNAL_TOKEN"), Some("mcp-1"))
+  @debug.assert_eq(map.get("LIMES_LAUNCHER_PROVIDER_LEASE"), Some("1"))
   @debug.assert_eq(
-    map.get("LIMES_PROVIDER_KEY_FILE"),
-    Some("/config/provider.key"),
+    map.get("LIMES_CONSOLE_SECRETS_DIR"),
+    Some("/config/secrets"),
   )
+  @debug.assert_eq(map.get("LIMES_CONSOLE_CONFIG_DIR"), Some("/config"))
+  @debug.assert_eq(
+    map.get("LIMES_TOOLHOST_IMAGE"),
+    Some("ghcr.io/xudaotutou/limes-toolhost:test"),
+  )
+  @debug.assert_eq(map.get("LIMES_PERSON_LABEL"), Some("alice"))
+  @debug.assert_eq(map.get("LIMES_PROVIDER_KEY_FILE"), None)
   @debug.assert_eq(
     map.get("LIMES_AUDIT_FILE"),
     Some("/state/audit/usage.jsonl"),
@@ -152,8 +158,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
     Some("http://host.docker.internal:3425/v1"),
   )
   @debug.assert_eq(map.get("LIMES_LAUNCHER_API_STYLE"), Some("openai"))
-  @debug.assert_eq(map.get("LIMES_MCP_CONFIG_FILE"), Some("/mcp/registry.json"))
-  @debug.assert_eq(map.get("LIMES_MCP_SECRETS_DIR"), Some("/mcp/secrets"))
+  @debug.assert_eq(map.get("LIMES_MCP_CONFIG_FILE"), None)
+  @debug.assert_eq(map.get("LIMES_MCP_SECRETS_DIR"), None)
   // Optional keys are absent when not configured.
   let minimal = env_map_of(
     console_container_env(ConsoleEnvInput::{
@@ -164,8 +170,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
       launcher_user: "0:0",
       selinux: true,
       host_home: "/s",
-      mcp_registry_mounted: false,
-      mcp_secrets_mounted: false,
+      toolhost_image: "limes-toolhost:dev",
+      person_label: None,
       api_base: None,
       api_style: None,
       host_bridge_url: None,
@@ -178,6 +184,12 @@ test "bootstrap: container env is the contract list with socket launcher and lea
   @debug.assert_eq(minimal.get("LIMES_LAUNCHER_API_STYLE"), None)
   @debug.assert_eq(minimal.get("LIMES_MCP_CONFIG_FILE"), None)
   @debug.assert_eq(minimal.get("LIMES_MCP_SECRETS_DIR"), None)
+  @debug.assert_eq(minimal.get("LIMES_PERSON_LABEL"), None)
+  @debug.assert_eq(
+    minimal.get("LIMES_TOOLHOST_IMAGE"),
+    Some("limes-toolhost:dev"),
+  )
+  @debug.assert_eq(minimal.get("LIMES_PROVIDER_KEY_FILE"), None)
 }
 
 ///|
@@ -187,8 +199,7 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
     "0:0",
     None,
     false,
-    Some("/host/mcp/registry.json"),
-    Some("/host/mcp/secrets"),
+    Some("/host/config/secrets"),
   )
   let args = console_run_argv(spec)
   @debug.assert_eq(args[0], "run")
@@ -215,18 +226,21 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
   check(!has_arg(args, "--group-add"), "root must not get --group-add")
   check(!has_arg(args, "--userns=keep-id"), "docker must not get keep-id")
   let mounts = mount_args(args)
-  @debug.assert_eq(mounts.length(), 5)
+  @debug.assert_eq(mounts.length(), 4)
   check(mounts.contains("/host/state:/state"), mounts.join(" "))
   check(mounts.contains("/host/config:/config:ro"), mounts.join(" "))
+  check(
+    mounts.contains("/host/config/secrets:/config/secrets"),
+    mounts.join(" "),
+  )
   check(
     mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
     mounts.join(" "),
   )
-  check(
-    mounts.contains("/host/mcp/registry.json:/mcp/registry.json:ro"),
-    mounts.join(" "),
-  )
-  check(mounts.contains("/host/mcp/secrets:/mcp/secrets:ro"), mounts.join(" "))
+  // The rw secrets mount comes after the ro /config mount so it is not shadowed.
+  let config_index = arg_index(args, "/host/config:/config:ro")
+  let secrets_index = arg_index(args, "/host/config/secrets:/config/secrets")
+  check(secrets_index > config_index, "secrets mount after config mount")
   // Environment in argv: non-secret values inline; the two tokens by name only.
   let env_args = env_pairs_in_argv(args)
   check(
@@ -235,8 +249,17 @@ test "bootstrap: run argv carries labels, network/alias, port, user, mounts and 
   )
   check(env_args.contains("LIMES_LAUNCHER_PROFILE=docker"), env_args.join(" "))
   check(
-    env_args.contains("LIMES_PROVIDER_KEY_FILE=/config/provider.key"),
+    env_args.contains("LIMES_CONSOLE_SECRETS_DIR=/config/secrets"),
     env_args.join(" "),
+  )
+  check(env_args.contains("LIMES_PERSON_LABEL=alice"), env_args.join(" "))
+  check(
+    env_args.contains("LIMES_LAUNCHER_PROVIDER_LEASE=1"),
+    env_args.join(" "),
+  )
+  check(
+    !env_args.contains("LIMES_PROVIDER_KEY_FILE"),
+    "no provider key file in argv: " + env_args.join(" "),
   )
   check(env_args.contains("LIMES_CONSOLE_TOKEN"), "token forwarded by name")
   check(
@@ -276,7 +299,6 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
     Some("998"),
     false,
     None,
-    None,
   )
   let docker_args = console_run_argv(docker_spec)
   @debug.assert_eq(arg_after(docker_args, "--user"), Some("1001:1002"))
@@ -290,7 +312,6 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
     None,
     true,
     None,
-    None,
   )
   let podman_args = console_run_argv(podman_spec)
   check(has_arg(podman_args, "--userns=keep-id"), "podman keep-id")
@@ -303,23 +324,22 @@ test "bootstrap: non-root docker gets --group-add; podman gets keep-id and no gr
     mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
     mounts.join(" "),
   )
-  // :z also applies to the MCP config mounts.
-  let mcp_spec = run_spec(
+  // :z also applies to the secrets mount (rw), never to the socket.
+  let secrets_spec = run_spec(
     @launcher.RuntimeProfile::Podman,
     "1001:1002",
     None,
     true,
-    Some("/host/registry.json"),
-    Some("/host/secrets"),
+    Some("/host/config/secrets"),
   )
-  let mcp_mounts = mount_args(console_run_argv(mcp_spec))
+  let secrets_mounts = mount_args(console_run_argv(secrets_spec))
   check(
-    mcp_mounts.contains("/host/registry.json:/mcp/registry.json:ro,z"),
-    mcp_mounts.join(" "),
+    secrets_mounts.contains("/host/config/secrets:/config/secrets:z"),
+    secrets_mounts.join(" "),
   )
   check(
-    mcp_mounts.contains("/host/secrets:/mcp/secrets:ro,z"),
-    mcp_mounts.join(" "),
+    secrets_mounts.contains("/run/docker.sock:/run/runtime.sock:ro"),
+    secrets_mounts.join(" "),
   )
 }
 
@@ -813,10 +833,18 @@ async test "start preflight: old config derives the socket, preflights images, m
     env_map.get("LIMES_LAUNCHER_MCP_INTERNAL_URL"),
     Some("http://limes-console:18991"),
   )
+  @debug.assert_eq(env_map.get("LIMES_PROVIDER_KEY_FILE"), None)
+  @debug.assert_eq(env_map.get("LIMES_LAUNCHER_PROVIDER_LEASE"), Some("1"))
   @debug.assert_eq(
-    env_map.get("LIMES_PROVIDER_KEY_FILE"),
-    Some("/config/provider.key"),
+    env_map.get("LIMES_CONSOLE_SECRETS_DIR"),
+    Some("/config/secrets"),
   )
+  @debug.assert_eq(env_map.get("LIMES_CONSOLE_CONFIG_DIR"), Some("/config"))
+  @debug.assert_eq(
+    env_map.get("LIMES_TOOLHOST_IMAGE"),
+    Some("limes-toolhost:dev"),
+  )
+  @debug.assert_eq(env_map.get("LIMES_PERSON_LABEL"), None)
   @debug.assert_eq(env_map.get("LIMES_LAUNCHER_USER"), Some("1000:1000"))
   @debug.assert_eq(env_map.get("LIMES_LAUNCHER_SELINUX"), Some("off"))
   // Fresh tokens per start; no token or key value is written into the config dir.
@@ -1274,10 +1302,10 @@ async test "start preflight: podman adds keep-id, defaults the rootless socket a
 
 ///|
 #cfg(not(platform="windows"))
-async test "start preflight: operator label, quotas, retention and file limits are forwarded; audit stays under /state" {
-  let root = @fs.tmpdir(prefix="limes-cli-start-operator-")
+async test "start preflight: person label, quotas, retention and file limits are forwarded; audit stays under /state" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-person-")
   let prepared = prepared_docker(root, ConsoleIdentity::root(), [
-    ("LIMES_CONSOLE_TOKEN_USER", "alice"),
+    ("LIMES_PERSON_LABEL", "alice"),
     ("LIMES_MAX_SESSIONS_PER_OWNER", "4"),
     ("LIMES_MAX_SPEND_USD_PER_OWNER", "10.5"),
     ("LIMES_RETENTION_DAYS", "7"),
@@ -1297,7 +1325,8 @@ async test "start preflight: operator label, quotas, retention and file limits a
     ("LIMES_AUDIT_FILE", "/var/tmp/elsewhere.jsonl"),
   ])
   let env_map = env_map_of(prepared.env)
-  @debug.assert_eq(env_map.get("LIMES_CONSOLE_TOKEN_USER"), Some("alice"))
+  @debug.assert_eq(env_map.get("LIMES_PERSON_LABEL"), Some("alice"))
+  @debug.assert_eq(env_map.get("LIMES_CONSOLE_TOKEN_USER"), None)
   @debug.assert_eq(env_map.get("LIMES_MAX_SESSIONS_PER_OWNER"), Some("4"))
   @debug.assert_eq(env_map.get("LIMES_MAX_SPEND_USD_PER_OWNER"), Some("10.5"))
   @debug.assert_eq(env_map.get("LIMES_RETENTION_DAYS"), Some("7"))
@@ -1324,7 +1353,11 @@ async test "start preflight: operator label, quotas, retention and file limits a
   )
   let args = console_run_argv(prepared.run_spec)
   let env_args = env_pairs_in_argv(args)
-  check(env_args.contains("LIMES_CONSOLE_TOKEN_USER=alice"), env_args.join(" "))
+  check(env_args.contains("LIMES_PERSON_LABEL=alice"), env_args.join(" "))
+  check(
+    !env_args.contains("LIMES_CONSOLE_TOKEN_USER=alice"),
+    "the removed operator label env is never forwarded",
+  )
   check(env_args.contains("LIMES_RETENTION_DAYS=7"), env_args.join(" "))
   check(
     !env_args.contains("LIMES_AUDIT_FILE=/var/tmp/elsewhere.jsonl"),
@@ -1353,7 +1386,8 @@ async test "start preflight: SELinux is resolved on the host and passed on/off" 
   let mounts = mount_args(args)
   check(mounts[0].has_suffix(":/state:z"), mounts.join(" "))
   check(mounts[1].has_suffix(":/config:ro,z"), mounts.join(" "))
-  check(mounts[2].has_suffix(":/run/runtime.sock:ro"), mounts.join(" "))
+  check(mounts[2].has_suffix(":/config/secrets:z"), mounts.join(" "))
+  check(mounts[3].has_suffix(":/run/runtime.sock:ro"), mounts.join(" "))
   @fs.remove(root, recursive=true, allow_missing=true)
 
   // Operator off overrides host SELinux.
@@ -1431,30 +1465,36 @@ async test "start preflight: SELinux is resolved on the host and passed on/off" 
 
 ///|
 #cfg(not(platform="windows"))
-async test "start preflight: MCP registry/secrets mounts and API base/style pass through" {
-  let root = @fs.tmpdir(prefix="limes-cli-start-mcp-")
-  let mcp_dir = @launcher.join_path(root, "mcp")
-  @fs.mkdir(mcp_dir, recursive=true, allow_existing=true)
-  let registry = @launcher.join_path(mcp_dir, "registry.json")
-  let secrets = @launcher.join_path(mcp_dir, "secrets")
-  @fs.mkdir(secrets, recursive=true, allow_existing=true)
-  @fs.write_text(registry, "{\"servers\":[],\"sessions\":{}}")
+async test "start preflight: secrets mount, toolhost image, person label and API base/style pass through; removed MCP env is ignored" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-secrets-")
   let prepared = prepared_docker(root, ConsoleIdentity::root(), [
-    ("LIMES_MCP_CONFIG_FILE", registry),
-    ("LIMES_MCP_SECRETS_DIR", secrets),
+    ("LIMES_MCP_CONFIG_FILE", "/host/mcp/registry.json"),
+    ("LIMES_MCP_SECRETS_DIR", "/host/mcp/secrets"),
+    ("LIMES_TOOLHOST_IMAGE", "ghcr.io/xudaotutou/limes-toolhost:test"),
+    ("LIMES_PERSON_LABEL", "bob"),
     ("LIMES_LAUNCHER_API_BASE", "http://host.docker.internal:3425/v1"),
     ("LIMES_LAUNCHER_API_STYLE", "anthropic"),
   ])
-  let real_registry = @fs.realpath(registry) catch { _ => registry }
-  let real_secrets = @fs.realpath(secrets) catch { _ => secrets }
-  @debug.assert_eq(prepared.run_spec.mcp_registry_source, Some(real_registry))
-  @debug.assert_eq(prepared.run_spec.mcp_secrets_source, Some(real_secrets))
+  let real_config = @fs.realpath(@launcher.join_path(root, "config")) catch {
+    _ => @launcher.join_path(root, "config")
+  }
+  let real_secrets = @fs.realpath(@launcher.join_path(root, "config/secrets")) catch {
+    _ => @launcher.join_path(root, "config/secrets")
+  }
+  @debug.assert_eq(prepared.run_spec.secrets_dir, Some(real_secrets))
+  @debug.assert_eq(prepared.secrets_dir, real_secrets)
   let env_map = env_map_of(prepared.env)
+  @debug.assert_eq(env_map.get("LIMES_MCP_CONFIG_FILE"), None)
+  @debug.assert_eq(env_map.get("LIMES_MCP_SECRETS_DIR"), None)
   @debug.assert_eq(
-    env_map.get("LIMES_MCP_CONFIG_FILE"),
-    Some("/mcp/registry.json"),
+    env_map.get("LIMES_CONSOLE_SECRETS_DIR"),
+    Some("/config/secrets"),
   )
-  @debug.assert_eq(env_map.get("LIMES_MCP_SECRETS_DIR"), Some("/mcp/secrets"))
+  @debug.assert_eq(
+    env_map.get("LIMES_TOOLHOST_IMAGE"),
+    Some("ghcr.io/xudaotutou/limes-toolhost:test"),
+  )
+  @debug.assert_eq(env_map.get("LIMES_PERSON_LABEL"), Some("bob"))
   @debug.assert_eq(
     env_map.get("LIMES_LAUNCHER_API_BASE"),
     Some("http://host.docker.internal:3425/v1"),
@@ -1462,83 +1502,50 @@ async test "start preflight: MCP registry/secrets mounts and API base/style pass
   @debug.assert_eq(env_map.get("LIMES_LAUNCHER_API_STYLE"), Some("anthropic"))
   let args = console_run_argv(prepared.run_spec)
   let mounts = mount_args(args)
-  @debug.assert_eq(mounts.length(), 5)
-  check(
-    mounts.contains(real_registry + ":/mcp/registry.json:ro"),
-    mounts.join(" "),
-  )
-  check(mounts.contains(real_secrets + ":/mcp/secrets:ro"), mounts.join(" "))
+  @debug.assert_eq(mounts.length(), 4)
+  check(mounts.contains(real_config + ":/config:ro"), mounts.join(" "))
+  check(mounts.contains(real_secrets + ":/config/secrets"), mounts.join(" "))
   @fs.remove(root, recursive=true, allow_missing=true)
+}
 
-  // Relative or missing MCP paths are refused clearly.
-  let root2 = @fs.tmpdir(prefix="limes-cli-start-mcpbad-")
-  install_fake(root2, "docker")
-  fake_mark(root2, "docker", "has-image")
-  let _ = create_socket_placeholder(root2)
-  let env2 = write_start_fixture(
-    root2,
+///|
+#cfg(not(platform="windows"))
+async test "start preflight: a bad API style is refused and removed MCP paths are ignored" {
+  let root = @fs.tmpdir(prefix="limes-cli-start-badstyle-")
+  install_fake(root, "docker")
+  fake_mark(root, "docker", "has-image")
+  let _ = create_socket_placeholder(root)
+  let env = write_start_fixture(
+    root,
     @launcher.RuntimeProfile::Docker,
-    Some(resolved_console_socket(root2)),
+    Some(resolved_console_socket(root)),
   )
-  env2.set("LIMES_MCP_CONFIG_FILE", "relative/registry.json")
-  match
+  env.set("LIMES_MCP_CONFIG_FILE", "relative/registry.json")
+  env.set("LIMES_MCP_SECRETS_DIR", "relative/secrets")
+  // Removed MCP paths are ignored (no refusal, no mount) when the rest is valid.
+  let prepared = match
     prepare_start_with(
-      start_options(root2),
-      env_get(env2),
-      root2,
+      start_options(root),
+      env_get(env),
+      root,
       "linux",
       unexpected_runner,
       identity=ConsoleIdentity::root(),
     ) {
-    Ok(_) => fail("a relative MCP registry path must be refused")
+    Ok(value) => value
     Err(error) => {
-      check(error.contains("LIMES_MCP_CONFIG_FILE"), error)
-      check(error.contains("absolute"), error)
+      fail(error)
+      empty_start_prepared()
     }
   }
-  env2.set("LIMES_MCP_CONFIG_FILE", @launcher.join_path(root2, "missing.json"))
+  @debug.assert_eq(env_map_of(prepared.env).get("LIMES_MCP_CONFIG_FILE"), None)
+  @debug.assert_eq(env_map_of(prepared.env).get("LIMES_MCP_SECRETS_DIR"), None)
+  env.set("LIMES_LAUNCHER_API_STYLE", "grpc")
   match
     prepare_start_with(
-      start_options(root2),
-      env_get(env2),
-      root2,
-      "linux",
-      unexpected_runner,
-      identity=ConsoleIdentity::root(),
-    ) {
-    Ok(_) => fail("a missing MCP registry file must be refused")
-    Err(error) => {
-      check(error.contains("LIMES_MCP_CONFIG_FILE"), error)
-      check(error.contains("does not exist"), error)
-    }
-  }
-  let env2 = env_without(env2, ["LIMES_MCP_CONFIG_FILE"])
-  let file_as_secrets = @launcher.join_path(root2, "not-a-dir")
-  @fs.write_text(file_as_secrets, "x")
-  env2.set("LIMES_MCP_SECRETS_DIR", file_as_secrets)
-  match
-    prepare_start_with(
-      start_options(root2),
-      env_get(env2),
-      root2,
-      "linux",
-      unexpected_runner,
-      identity=ConsoleIdentity::root(),
-    ) {
-    Ok(_) => fail("a file as LIMES_MCP_SECRETS_DIR must be refused")
-    Err(error) => {
-      check(error.contains("LIMES_MCP_SECRETS_DIR"), error)
-      check(error.contains("not a directory"), error)
-    }
-  }
-  // A bad API style is refused before any container runs.
-  let env3 = env_without(env2, ["LIMES_MCP_SECRETS_DIR"])
-  env3.set("LIMES_LAUNCHER_API_STYLE", "grpc")
-  match
-    prepare_start_with(
-      start_options(root2),
-      env_get(env3),
-      root2,
+      start_options(root),
+      env_get(env),
+      root,
       "linux",
       unexpected_runner,
       identity=ConsoleIdentity::root(),
@@ -1549,7 +1556,7 @@ async test "start preflight: MCP registry/secrets mounts and API base/style pass
       check(error.contains("openai"), error)
     }
   }
-  @fs.remove(root2, recursive=true, allow_missing=true)
+  @fs.remove(root, recursive=true, allow_missing=true)
 }
 
 ///|
@@ -1843,8 +1850,10 @@ async test "down: absent is ok; owned is stopped and removed; foreign is refused
     }
   }
   @debug.assert_eq(outcome, DownOutcome::Absent)
-  @debug.assert_eq(calls.length(), 1)
+  // The console and then the managed toolhost are inspected; neither exists.
+  @debug.assert_eq(calls.length(), 2)
   check(calls[0].has_suffix("inspect limes-console"), calls[0])
+  check(calls[1].has_suffix("inspect limes-toolhost"), calls[1])
   @fs.remove(root, recursive=true, allow_missing=true)
 
   // Owned and running: stop, rm.
@@ -1869,12 +1878,16 @@ async test "down: absent is ok; owned is stopped and removed; foreign is refused
   @debug.assert_eq(outcome2, DownOutcome::Removed)
   check(call_index_of(calls2, " stop limes-console") >= 0, calls2.join("\n"))
   check(call_index_of(calls2, " rm -f limes-console") >= 0, calls2.join("\n"))
-  // Nothing but the console container is touched: no other names in rm/stop.
+  // Only the console container is stopped/removed: the toolhost is inspected (and its
+  // labels do not match here), never removed.
+  check(call_index_of(calls2, "inspect limes-toolhost") >= 0, calls2.join("\n"))
   for call in calls2 {
-    check(
-      !call.contains("limes-") || call.contains("limes-console"),
-      "down touches only limes-console: " + call,
-    )
+    if call.contains(" stop ") || call.contains(" rm ") {
+      check(
+        call.contains("limes-console"),
+        "down stops/removes only the console here: " + call,
+      )
+    }
   }
   @fs.remove(root2, recursive=true, allow_missing=true)
 
@@ -1907,8 +1920,9 @@ async test "down: absent is ok; owned is stopped and removed; foreign is refused
       check(error.contains("foreign containers are never touched"), error)
     }
   }
-  @debug.assert_eq(calls3.length(), 1)
+  @debug.assert_eq(calls3.length(), 2)
   check(calls3[0].has_suffix("inspect limes-console"), calls3[0])
+  check(calls3[1].has_suffix("inspect limes-toolhost"), calls3[1])
   @fs.remove(root3, recursive=true, allow_missing=true)
 
   // No config.json: clear error before touching the runtime.
@@ -1928,6 +1942,109 @@ async test "down: absent is ok; owned is stopped and removed; foreign is refused
   }
   @debug.assert_eq(calls4.length(), 0)
   @fs.remove(root4, recursive=true, allow_missing=true)
+}
+
+///|
+#cfg(not(platform="windows"))
+async test "down: an owned managed toolhost is removed; a foreign one is never touched" {
+  let root = @fs.tmpdir(prefix="limes-cli-down-toolhost-")
+  install_fake(root, "docker")
+  let env = write_start_fixture(root, @launcher.RuntimeProfile::Docker, None)
+  let options = DownOptions::default()
+  options.config_dir = Some(config_dir(root))
+  let toolhost_labels : Array[(String, String)] = @launcher.toolhost_labels()
+  // Owned toolhost: no console container, an owned limes-toolhost that is running.
+  let calls : Array[String] = []
+  let owned_runner : ProgramRunner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls.push(program + " " + args.join(" "))
+    let name = if args.length() > 1 { args[1] } else { "" }
+    if args.length() > 0 && args[0] == "inspect" {
+      if name == "limes-toolhost" {
+        Ok(@launcher.CommandOutput::{
+          exit_code: 0,
+          stdout: inspect_json_body(toolhost_labels, true, 0),
+          stderr: "",
+        })
+      } else {
+        Ok(@launcher.CommandOutput::{
+          exit_code: 1,
+          stdout: "",
+          stderr: "Error: No such container: " + name + "\n",
+        })
+      }
+    } else {
+      Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "", stderr: "", })
+    }
+  }
+  let outcome = match
+    down_with(options, env_get(env), root, "linux", owned_runner) {
+    Ok(value) => value
+    Err(error) => {
+      fail(error)
+      DownOutcome::Absent
+    }
+  }
+  @debug.assert_eq(outcome, DownOutcome::Absent)
+  check(call_index_of(calls, "inspect limes-toolhost") >= 0, calls.join("\n"))
+  check(call_index_of(calls, " stop limes-toolhost") >= 0, calls.join("\n"))
+  check(call_index_of(calls, " rm -f limes-toolhost") >= 0, calls.join("\n"))
+  @fs.remove(root, recursive=true, allow_missing=true)
+
+  // Foreign toolhost: labels are not this console's, so it is never stopped or removed.
+  let root2 = @fs.tmpdir(prefix="limes-cli-down-toolhost-foreign-")
+  install_fake(root2, "docker")
+  let env2 = write_start_fixture(root2, @launcher.RuntimeProfile::Docker, None)
+  let calls2 : Array[String] = []
+  let foreign_runner : ProgramRunner = async fn(
+    program : String,
+    args : Array[String],
+    _env : Map[String, String],
+    _timeout : Int32?,
+  ) -> Result[@launcher.CommandOutput, String] {
+    let _ = @async.sleep(0)
+    calls2.push(program + " " + args.join(" "))
+    let name = if args.length() > 1 { args[1] } else { "" }
+    if args.length() > 0 && args[0] == "inspect" {
+      if name == "limes-toolhost" {
+        Ok(@launcher.CommandOutput::{
+          exit_code: 0,
+          stdout: inspect_json_body(
+            [
+              ("app.kubernetes.io/name", "limes"),
+              ("limes/console-role", "toolhost"),
+            ],
+            true,
+            0,
+          ),
+          stderr: "",
+        })
+      } else {
+        Ok(@launcher.CommandOutput::{
+          exit_code: 1,
+          stdout: "",
+          stderr: "Error: No such container: " + name + "\n",
+        })
+      }
+    } else {
+      Ok(@launcher.CommandOutput::{ exit_code: 0, stdout: "", stderr: "", })
+    }
+  }
+  let options2 = DownOptions::default()
+  options2.config_dir = Some(config_dir(root2))
+  match down_with(options2, env_get(env2), root2, "linux", foreign_runner) {
+    Ok(outcome2) => @debug.assert_eq(outcome2, DownOutcome::Absent)
+    Err(error) => fail(error)
+  }
+  check(call_index_of(calls2, "inspect limes-toolhost") >= 0, calls2.join("\n"))
+  check(call_index_of(calls2, " rm -f limes-toolhost") < 0, calls2.join("\n"))
+  check(call_index_of(calls2, " stop limes-toolhost") < 0, calls2.join("\n"))
+  @fs.remove(root2, recursive=true, allow_missing=true)
 }
 
 ///|

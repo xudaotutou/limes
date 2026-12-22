@@ -4,16 +4,16 @@ A cloud-native, minimal agent runtime: **Freehand's philosophy** — the model d
 the environment supplies facts and bounds — with one loop in a MoonBit WebAssembly component, a
 harness the model picks per subtask, and a boundary stack that starts before the container.
 
-The optional control plane is a single-operator MoonBit console on MoonBack 0.9.0 that **always
+The optional control plane is a single-person MoonBit console on MoonBack 0.9.0 that **always
 runs in a container**. `limes-console setup` / `start` is the Linux host entry (Windows uses
 `tools/limes-launcher`); sessions start through the Docker-compatible **socket launcher** or a
 Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md).
 
 | | |
 |---|---|
-| version | `0.20.0`: **local-only host bridge (P2)** — **Open a folder…** and **Save to folder…** through a loopback bridge started by the local host entry, with a host-owned native picker, snapshot skip/secret rules, SHA-256 verification and overwrite/changed-since-snapshot confirmation; `host_bridge: null` on K8s/remote; no DB migration (schema v4), no new audit action; carries forward the v0.19.3 CI/release map and all-Luna CSS UI. [Release notes](docs/releases/v0.20.0.md) |
-| checks | **1825** offline shell checks, **252** Rust tests, **698** MoonBit tests (offline and key-free); plus **84** UI js tests / **1,297** wire assertions, **114** Node bridge/launcher tests, golden **43/43** and **34** ADRs — see [Verification](docs/verification.md) |
-| images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components) and `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`); dev-only `limes:code-moonbit` builder and `limes-toolhost:dev` are built locally/CI, not published. [Deploying](docs/deploy.md) |
+| version | `0.21.0`: **person, not operator (ADR 0035)** — the console owns the person-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image; one principal (`LIMES_PERSON_LABEL`, default `person`); the operator role and the old registry/provider-key file paths are gone; K8s toolhost lifecycle and skill delivery are explicitly out of scope this iteration. [Release notes](docs/releases/v0.21.0.md) |
+| checks | **1884** offline shell checks, **252** Rust tests, **745** MoonBit tests (offline and key-free); plus **99** UI js tests / **1,469** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
+| images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
 ## What it is
@@ -24,7 +24,7 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
   `research` and `code-moonbit` are experimental, opt-in profiles. Every harness has the same
   **five typed imports** (`work`, `control`, `memory`, `llm`, `state`) and **zero WASI**, so
   choosing a harness cannot buy a capability. The model names a harness when it delegates; a
-  task's root loop is still the operator's launch choice ([ADR 0008](docs/adr/0008-harness-selection.md)).
+  task's root loop is still the person's launch choice ([ADR 0008](docs/adr/0008-harness-selection.md)).
 - **The host supplies capabilities, not decisions.** The Rust `limes` host runs commands,
   persists the transcript, calls the model through the gateway and meters spend. It does not
   parse model text, choose strategy, hold the provider key or approve commands.
@@ -39,10 +39,13 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
   makes no task decision ([ADR 0003](docs/adr/0003-isolation-gateway.md)).
 - **A console, not a second runtime.** The MoonBit console serves the browser UI, reads session
   files through `console/session`, starts sessions through a launcher, and owns control-plane
-  facts in one SQLite WAL database, `<home>/console.db` (schema v4) via the sixth console
-  package `console/db`. Session records, transcripts, the usage ledger, human-channel files,
-  repo seeds, snapshots and tool artifact bytes stay files/secrets; the console is the only DB
-  writer ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md)).
+  facts in one SQLite WAL database, `<home>/console.db` (schema v5) via the sixth console
+  package `console/db`. Since v0.21.0 the console also owns the person-managed provider, MCP,
+  skill and toolhost registries and a console-owned secret store (secret values are files
+  outside the DB; `console.db` stores references only), while session records, transcripts,
+  the usage ledger, human-channel files, repo seeds, snapshot/tool/skill bytes and catalogs
+  stay files ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md),
+  [ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md)).
 - **Files in and out.** Uploaded files become read-only sources; a session works in an ephemeral
   copy and keeps outputs, pinned files, declared artifacts, or **human files** attached from the
   composer; **Git repository** and **Project** sources, patch export and person-initiated push
@@ -55,12 +58,22 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
   model builds a tool with `limes-forge` and explicitly proposes it via `limes_control` /
   `tool.propose` (an MCP tool on the console, reached through `limes-mcp → gateway → console`).
   The console validates it; pure-compute tools auto-activate, while capability requests wait
-  for an operator grant in the console's **Proposals** view (or `/api/tool-proposals`). An
-  operator-provisioned, DB-free `limes-toolhost serve --tools-dir <home>/tools/active` serves
-  active tools at `/mcp/<name>`. There is no typed `tools` import, no automatic capture, and
-  the manual `limes-toolhost register` path stays for external MCP servers
+  for the person's grant in the console's **Proposals** view (or `/api/tool-proposals`). A
+  DB-free `limes-toolhost serve --tools-dir <home>/tools/active` serves active tools at
+  `/mcp/<name>`; locally the console runs it as the managed `limes-toolhost` container from the
+  dedicated image. There is no typed `tools` import, no automatic capture, and the manual
+  `limes-toolhost register` path stays for external MCP servers
   ([ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md),
   [ADR 0033](docs/adr/0033-model-proposed-tool-sedimentation.md), [MCP](docs/mcp.md)).
+- **Person-managed registries and skills.** The console's **Providers**, **MCP**, **Skills** and
+  **Toolhost** views (APIs `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`,
+  `/api/toolhost`) manage the person's configuration from the browser. Provider and MCP
+  credentials are write-only: values live in the console's secret store, the DB holds only
+  `credential_ref` ids, and an MCP server may be stored with an empty tool list for later
+  discovery. Skills are imported from a Git repository by the person and mounted read-only at
+  `/skills`; the host indexes them per run and never injects them into the prompt
+  ([ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md),
+  [Skills](skills/README.md)).
 - **Evidence, not logs.** Every model call is a hash-chained line in the gateway's
   `usage.jsonl`; every command is a chained line in `<session>/exec.jsonl`; `limes-audit verify`
   recomputes both. `meta.json` is a display convenience and the transcript is the model's
@@ -82,20 +95,26 @@ launcher; Windows/Kiri uses `tools/limes-launcher` for the same shape. The conso
 
 ```sh
 just moon-console              # build the console bootstrap
-just image && just console-image   # limes:dev and limes-console:dev
-./build/console/limes-console setup   # probe runtime/socket, check images, write config + key
+just image && just console-image && just image-toolhost   # limes:dev, limes-console:dev, limes-toolhost:dev
+./build/console/limes-console setup   # probe runtime/socket, check images, write config, create the secret dir
 ./build/console/limes-console start   # start the console, print URL + one-time token, open browser
-./build/console/limes-console down    # stop and remove the owned console container
+./build/console/limes-console down    # stop and remove the owned console and toolhost containers
 ```
 
+`setup` no longer asks for or writes a provider key: the person adds providers, MCP servers,
+skills and secrets in the console's **Providers**, **MCP**, **Skills** and **Toolhost** views.
 `start` blocks by default (`--detach` leaves it running for `down`); the bridge for **Open a
 folder…** / **Save to folder…** starts automatically on a local host (`limes-console bridge` is
 the host-owned subcommand). `setup` probes **kiri, docker, podman** in order; an explicit
-`--runtime` never falls back. State defaults to `$LIMES_HOME` or `~/.limes`; config/keys live
-separately under `~/.config/limes` (`provider.key`, optional `git.token`, `0600`). The console
-is **single-operator** and root-equivalent through the mounted runtime socket, with no TLS in
-the process — expose it only behind a proxy you trust. Full guide:
-[Local-first console](docs/local-first.md), [Operations](docs/operations.md), and for Windows
+`--runtime` never falls back. State defaults to `$LIMES_HOME` or `~/.limes`; config lives
+separately under `~/.config/limes` (`config.json`, optional `git.token`, `secrets/`), and the
+secret store is mounted read-write at `/config/secrets` into the console only. The console
+manages the local `limes-toolhost` container from `limes-toolhost:dev` (released as
+`ghcr.io/xudaotutou/limes-toolhost`) and reports its real status in the **Toolhost** view. The
+console is **single-person** (`LIMES_PERSON_LABEL`, default `person`) and root-equivalent
+through the mounted runtime socket, with no TLS in the process — expose it only behind a proxy
+you trust. Full guide: [Local-first console](docs/local-first.md),
+[Operations](docs/operations.md), and for Windows/Kiri
 [Console on Windows and Kiri](docs/kiri-local.md).
 
 ### One session with Compose
@@ -108,9 +127,10 @@ docker compose -f deploy/compose.yaml up     # one session; it ends by itself
 
 The session summary and exit code are printed; the workspace is in `workspace/`, while the
 session record lives in the separate `limes_state` volume. Two containers share one network
-namespace: the agent runs commands with no credential, the gateway holds the key. A toolbox
-image with Jujutsu (`just image-toolbox`) is available for local version control without git or
-a remote. See [Deploying](docs/deploy.md).
+namespace: the agent runs commands with no credential, the gateway holds the key. This is the
+console-less path: `LIMES_API_KEY` remains only for Compose/manual gateway deployments. A
+toolbox image with Jujutsu (`just image-toolbox`) is available for local version control
+without git or a remote. See [Deploying](docs/deploy.md).
 
 ### Kubernetes
 
@@ -123,7 +143,9 @@ kubectl logs -f limes-session -c agent
 For a long-lived console deployment, use the Kustomize overlays in `k8s/` and
 `deploy/console.yaml`; state, WAL and the host-bridge boundary follow [Deploying](docs/deploy.md)
 and [k8s/README.md](k8s/README.md). The host bridge is local-only: K8s/remote consoles report
-`host_bridge: null`.
+`host_bridge: null`. **K8s toolhost management and skill delivery are out of scope this
+iteration** (ADR 0035): the K8s overlays keep their prior provider/key, toolhost-example and
+skills shape, while the console's DB registries apply wherever the console runs.
 
 ### Offline development and tests
 
@@ -170,9 +192,10 @@ in [Architecture and contract](docs/architecture.md); the boundary rationale is
 [ADR 0009](docs/adr/0009-execution-sandbox-split.md).
 
 The browser and HTTP API share one door: the console's single bearer token
-(`LIMES_CONSOLE_TOKEN`; `LIMES_CONSOLE_TOKEN_USER` labels the operator) authenticates `/api/*`
-and the static UI. The terminal door needs no service: a session is a directory and one process
-owns it. See [the control plane](docs/architecture.md#the-control-plane-three-doors-one-data-model).
+(`LIMES_CONSOLE_TOKEN`; `LIMES_PERSON_LABEL`, default `person`, labels the person) authenticates
+`/api/*` and the static UI. The terminal door needs no service: a session is a directory and
+one process owns it. See
+[the control plane](docs/architecture.md#the-control-plane-three-doors-one-data-model).
 
 ## Security posture
 
@@ -185,12 +208,14 @@ The boundary stack is ordered by leverage; each layer fails differently.
 | 3 | **container** | rootless, uid 1000, no capabilities, read-only root filesystem | shared kernel: stops namespace-level damage, not everything |
 | 4 | **availability limits** | `--memory`, `--cpus`, `--pids-limit` | none of these is a leak control; they keep the host up |
 
-`LIMES_AGENT_SHA256` pins the run's own component. The console is single-operator and
+`LIMES_AGENT_SHA256` pins the run's own component. The console is single-person and
 root-equivalent through the mounted runtime socket; Kiri is root-equivalent too (`--user` selects
 the in-container uid, it does not make Kiri a strong boundary). The P2 host bridge is started
 only by the local host entry, binds loopback, refuses browser-supplied paths, and keeps grants in
-memory; no folder path, grant or token enters `console.db`, audit or logs. The console server
-stays read-only and never learns a folder path. See
+memory; no folder path, grant or token enters `console.db`, audit or logs. The console secret store lives in the config directory outside `$LIMES_HOME`
+(`/config/secrets` in the container) and is never mounted into a session, so provider/MCP
+secrets share the config/DB backup and protection rules. The console server stays read-only
+and never learns a folder path. See
 [ADR 0005](docs/adr/0005-security-posture.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md),
 [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md),
 [ADR 0034](docs/adr/0034-local-host-bridge.md), and [Limitations](docs/limitations.md).
@@ -200,26 +225,29 @@ stays read-only and never learns a folder path. See
 | area | state |
 |---|---|
 | runtime | loop + `minimal`/`plan` harnesses; model-picked harness at delegation; whole-task delegation; streaming commands and early stops; tree-wide spend ceiling; background tasks/sub-agents; durable journal and resume; async WIT; local bwrap sandbox; provider SPI with mock-tested OpenSandbox client; provider layer (OpenAI/Anthropic shapes, retries, typed errors). Experimental `code`/`verify`/`research`/`code-moonbit` harnesses are opt-in and not bench-gated. |
-| control plane | containerized MoonBit console (six packages incl. `console/db`); socket/K8s/legacy launchers; SQLite WAL `console.db` schema v4 with one-time legacy import; single-operator auth; session list/timeline/composer; model/loop and subtask display; MCP registry and per-session catalogs; read-only `GET /api/tools`, `/api/tool-proposals` and `/mcp` |
+| control plane | containerized MoonBit console (six packages incl. `console/db`); socket/K8s/legacy launchers; SQLite WAL `console.db` schema v5 (v1–v4 tables plus person-managed providers, MCP servers, skills, secret metadata and toolhost singleton) with one-time legacy import; single-person auth (`LIMES_PERSON_LABEL`); session list/timeline/composer; model/loop and subtask display; **Providers**, **MCP**, **Skills**, **Toolhost** views over `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`; write-only secrets in the console secret store; per-session catalogs; read-only `GET /api/tools`, `/api/tool-proposals` and `/mcp` |
 | files & host bridge | P0/P0.1/P1a/P1b/P2 of ADR 0031: uploaded sources, `outputs/` and pinned artifacts, declared `outputs/artifacts.json`, human files on `/human/files`, Git repository sources, Projects/`project.md`, patch export, person-initiated push, explicit **Run commands** consent, and the local-only host bridge (**Open a folder…**, **Save to folder…**); no PR/`gh`, SSH, force push, zip bundle, live checkout, host mounts or live sync; P3 connectors pending |
 | tools | Wasm tool loop closed: `limes-forge` builder, manifest/digest verification, model-proposed `tool.propose` + capability grants, **Proposals** UI, directory-serving toolhost, `limes-mcp` bridge, manual `register`/external MCP path; no typed `tools` import, no auto-capture/deopt/executor routing/workspace tools; Phase 2 capability v2/partial grants/secret broker/versioning pending |
-| UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; Proposals and P2 folder panels included |
+| UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; Proposals, P2 folder panels and the v0.21.0 Providers / MCP / Skills / Toolhost views included |
 | evidence | hash-chained gateway `usage.jsonl` and per-session `exec.jsonl`; independent `limes-audit`; `meta.json` and transcripts are convenience/memory, not evidence |
-| deploy | Alpine runtime + console images, Compose/K8s/OpenSandbox profiles, builder and toolhost images, Kiri/Windows host entry; CI/release in four parallel jobs each, with tags running only `release.yml` |
+| deploy | Alpine runtime + console images, dedicated toolhost image (`ghcr.io/xudaotutou/limes-toolhost`; local `limes-toolhost:dev`), Compose/K8s/OpenSandbox profiles, builder image, Kiri/Windows host entry; CI/release in four parallel jobs each, with tags running only `release.yml`; K8s toolhost lifecycle/skills out of scope this iteration |
 
 ## What's next
 
-The **next main track is security and evidence** (egress control, tamper-evident evidence, a
-gateway spend ceiling, short-lived credentials), with the local sandbox as the active runtime
-track; **P3 connectors/object storage** follow the security track, and the workspace-files/
-executor contract comes later. Tool-plane Phase 2 items (capability grammar v2/partial grants,
-workspace tools, `value_ref`/secret broker, version upgrade) and SQLite Phase 2/3 are
-trigger-based/future; PR/`gh`, SSH, force push, zip bundles and marketplace/OCI signing are
+v0.21.0 ("person, not operator") moved providers, MCP servers, skills and secrets into the
+console and made the local toolhost console-managed; **K8s toolhost lifecycle and skill
+delivery are the explicit follow-up** (a later ADR). The **next main track remains security
+and evidence** (egress control, tamper-evident evidence, a gateway spend ceiling, short-lived
+credentials), with the local sandbox as the active runtime track; **P3 connectors/object
+storage** follow the security track, and the workspace-files/executor contract comes later.
+Tool-plane Phase 2 items (capability grammar v2/partial grants, workspace tools,
+`value_ref`/secret broker, version upgrade), MCP discovery, OAuth refresh and SQLite Phase 2/3
+are trigger-based/future; PR/`gh`, SSH, force push, zip bundles and marketplace/OCI signing are
 deferred. Frontend/CI follow-ups (static CSS precompile, JS minify/split, Playwright visual
 pass, cache/branch-protection tuning) are non-blocking. **Refused by design:** a scheduler,
-per-command approval/policy, hidden prompt policy, automatic capture of model behaviour and a
-loop marketplace. The order and revisit triggers are in [Roadmap](docs/roadmap.md); what is not
-solved is in [Limitations](docs/limitations.md).
+per-command approval/policy, hidden prompt policy, automatic capture of model behaviour,
+per-user RBAC and a loop marketplace. The order and revisit triggers are in
+[Roadmap](docs/roadmap.md); what is not solved is in [Limitations](docs/limitations.md).
 
 ## Documentation
 
@@ -227,13 +255,13 @@ solved is in [Limitations](docs/limitations.md).
 
 | doc | what it covers |
 |---|---|
-| [Local-first console](docs/local-first.md) | build/run the containerized console, socket launcher, config/keys, state layout, files/outputs, the P2 host bridge, tools and troubleshooting |
+| [Local-first console](docs/local-first.md) | build/run the containerized console, socket launcher, config/secrets, person-managed Providers/MCP/Skills/Toolhost, state layout, files/outputs, the P2 host bridge, tools and troubleshooting |
 | [Deploying](docs/deploy.md) | Compose, Kubernetes, OpenSandbox profiles, toolbox, builder/toolhost/console images |
 | [Operations](docs/operations.md) | day-2 operation: sessions, moving them, files/outputs, host bridge, `console.db`, gateway, tool loop, commands |
-| [MCP](docs/mcp.md) | external and Wasm tool artifacts, registry/catalogs, model-proposed tools, toolhost, `limes-mcp` |
-| [The console](console/README.md) | MoonBit control plane, API, DB, file store and write ownership, auth, launcher backends |
-| [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, Proposals view, P2 folder flows, tests |
-| [The gateway](gateway/README.md) | the credential sidecar, its two build artifacts, TLS/libc notes, HTTPS smoke |
+| [MCP](docs/mcp.md) | external and Wasm tool artifacts, DB-managed MCP servers/catalogs, write-only credentials, model-proposed tools, console-managed toolhost, `limes-mcp` |
+| [The console](console/README.md) | MoonBit control plane, API, schema v5 registries/secret store, file store and write ownership, auth, launcher backends |
+| [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, Proposals view, P2 folder flows, Providers/MCP/Skills/Toolhost views, tests |
+| [The gateway](gateway/README.md) | the credential sidecar, provider/MCP leases, its two build artifacts, TLS/libc notes, HTTPS smoke |
 | [Console on Windows and Kiri](docs/kiri-local.md) | `tools/limes-launcher`, Kiri socket/paths, limits |
 | [Console on kiri (k3s)](docs/kiri-console-deploy.md) | building/importing the console image into a local k3s and the single-node storage caveat |
 | [The optional edge](edge/README.md) | OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console API |
@@ -246,7 +274,7 @@ solved is in [Limitations](docs/limitations.md).
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1825** shell checks, **252** Rust tests and **698** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1884** shell checks, **252** Rust tests and **745** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |
@@ -260,8 +288,8 @@ solved is in [Limitations](docs/limitations.md).
 |---|---|
 | [Development](docs/development.md) | build loop, toolchains, repository layout, UI/CSS and CI/release workflows |
 | [AGENTS.md](AGENTS.md) | the map an AI agent reads first: layout, build commands, invariants, tests, docs rules |
-| [Release notes v0.20.0](docs/releases/v0.20.0.md) | current release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.19.3) |
-| [ADRs](docs/adr/) | decisions 0001–0034: boundaries, console, tool plane, session files, SQLite store, local host bridge |
+| [Release notes v0.21.0](docs/releases/v0.21.0.md) | current release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.20.0) |
+| [ADRs](docs/adr/) | decisions 0001–0035: boundaries, console, tool plane, session files, SQLite store, local host bridge, person-managed registries and toolhost |
 
 ## Licence
 

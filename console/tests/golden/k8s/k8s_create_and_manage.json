@@ -30,7 +30,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "talk to me",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -52,7 +52,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": true,
@@ -111,7 +111,7 @@
           "finished": null,
           "summary": null,
           "running": true,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": true,
@@ -159,7 +159,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -272,7 +272,7 @@
                         },
                         {
                           "name": "LIMES_MCP_CATALOG",
-                          "value": "/mcp/catalog.json"
+                          "value": "/state/mcp/catalogs/pod-1.json"
                         },
                         {
                           "name": "LIMES_DONE_FILE",
@@ -397,7 +397,7 @@
                         },
                         {
                           "name": "LIMES_LEDGER_OWNER",
-                          "value": "operator"
+                          "value": "person"
                         },
                         {
                           "name": "LIMES_MCP_SESSION_TOKEN",
@@ -570,7 +570,7 @@
                         },
                         {
                           "name": "LIMES_MCP_CATALOG",
-                          "value": "/mcp/catalog.json"
+                          "value": "/state/mcp/catalogs/pod-1.json"
                         },
                         {
                           "name": "LIMES_DONE_FILE",
@@ -695,7 +695,7 @@
                         },
                         {
                           "name": "LIMES_LEDGER_OWNER",
-                          "value": "operator"
+                          "value": "person"
                         },
                         {
                           "name": "LIMES_MCP_SESSION_TOKEN",
@@ -972,7 +972,7 @@
                     },
                     {
                       "name": "LIMES_MCP_CATALOG",
-                      "value": "/mcp/catalog.json"
+                      "value": "/state/mcp/catalogs/pod-1.json"
                     },
                     {
                       "name": "LIMES_DONE_FILE",
@@ -1097,7 +1097,7 @@
                     },
                     {
                       "name": "LIMES_LEDGER_OWNER",
-                      "value": "operator"
+                      "value": "person"
                     },
                     {
                       "name": "LIMES_MCP_SESSION_TOKEN",
@@ -1337,7 +1337,7 @@
             "containers": [
               "limes-pod-1"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
               "api_style": "auto"
@@ -1352,7 +1352,7 @@
             "containers": [
               "limes-pod-1"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
               "api_style": "auto"
@@ -1368,7 +1368,7 @@
             "containers": [
               "limes-pod-1"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": "http://magpie.limes.svc.cluster.local:8080/v1",
               "api_style": "auto"
@@ -1380,28 +1380,28 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "pod-1",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "pod-1",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "stop",
             "session": "pod-1",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "stop",
             "session": "pod-1",
             "ok": true
@@ -1409,16 +1409,39 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "managed toolhost lifecycle is not available with LIMES_LAUNCHER=k8s",
+            "updated_at": "<TS>"
+          }
+        ]
       },
       "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
-      "human/pod-1/inbox.jsonl": "hello Pod\n"
+      "human/pod-1/inbox.jsonl": "hello Pod\n",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/pod-1.json": {
+        "session_id": "pod-1",
+        "servers": []
+      }
     },
     "tree": [
       "console.db",
       "human/",
       "human/pod-1/",
       "human/pod-1/inbox.jsonl",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/pod-1.json",
       "provider.key",
       "sessions/"
     ]

@@ -4,6 +4,7 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/console_registry_helper.sh"
 TOOLHOST=${TOOLHOST:-$ROOT/target/debug/limes-toolhost}
 FORGE=${FORGE:-$ROOT/build/forge/limes-forge}
 GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
@@ -276,22 +277,52 @@ else
 fi
 
 # 10. Console lease path: limes-mcp -> gateway -> console lease -> toolhost.
+# The console owns the MCP server and its secret in console.db / the console secret store
+# (ADR 0035); the person creates both through the API, so no operator registry file exists.
 # This is the control-plane path, not the gateway's environment fallback.
 if [ -x "$CONSOLE" ] && [ -x "$GATEWAY" ] && [ -x "$MCP" ]; then
   C_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   C_GW=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
   C_TH=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
-  mkdir -p "$TMP/console-home" "$TMP/console-secrets"
-  printf 'sentinel-mcp-credential\n' > "$TMP/console-secrets/limes_tools_token"
+  mkdir -p "$TMP/console-home"
   "$TOOLHOST" serve "$TMP/tool-hello/dist/tool.manifest.json" --listen "127.0.0.1:$C_TH" >"$TMP/console-th.out" 2>"$TMP/console-th.err" &
   CONSOLE_TH_PID=$!
-  # The registry's artifact metadata comes from the built manifest, so the API is
-  # checked against the same digest the toolhost verifies (ADR 0017 §4).
-  python3 - "$TMP/tool-hello/dist/tool.manifest.json" "$C_TH" > "$TMP/console-mcp.json" <<'PY'
+  LIMES_HOME="$TMP/console-home" \
+  LIMES_CONSOLE_TOKEN=person-token \
+  LIMES_CONSOLE_LISTEN="127.0.0.1:$C_PORT" \
+  LIMES_LAUNCHER=none \
+  LIMES_MCP_INTERNAL_TOKEN=service-token \
+  LIMES_LAUNCHER_MCP_INTERNAL_URL="http://127.0.0.1:$C_PORT" \
+    "$CONSOLE" serve >"$TMP/console.out" 2>"$TMP/console.err" &
+  CONSOLE_PID=$!
+  LIMES_API_KEY=dummy \
+  LIMES_GATEWAY_LISTEN="127.0.0.1:$C_GW" \
+  LIMES_MCP_SESSION_TOKEN=bridge-token \
+  LIMES_CONSOLE_INTERNAL_URL="http://127.0.0.1:$C_PORT" \
+  LIMES_CONSOLE_INTERNAL_TOKEN=service-token \
+  LIMES_SESSION_ID=session-a \
+  LIMES_AUDIT_FILE="$TMP/console-audit.jsonl" \
+    "$GATEWAY" >"$TMP/console-gw.out" 2>"$TMP/console-gw.err" &
+  CONSOLE_GW_PID=$!
+  trap 'kill ${CONSOLE_TH_PID:-0} ${CONSOLE_PID:-0} ${CONSOLE_GW_PID:-0} ${BRIDGE_TH_PID:-0} ${BRIDGE_GW_PID:-0} ${HTTP_PID:-0} 2>/dev/null || true; rm -rf "$TMP"' EXIT
+  CONSOLE_API="http://127.0.0.1:$C_PORT"
+  console_wait_http "$CONSOLE_API/api/health" || true
+  i=0
+  while [ $i -lt 50 ]; do
+    if curl -fsS "http://127.0.0.1:$C_GW/" >/dev/null 2>&1; then break; fi
+    i=$((i + 1)); sleep 0.1
+  done
+  # The credential lives in the console secret store, created through the write-only API;
+  # the MCP server references it by id. The artifact metadata comes from the built manifest
+  # so the API is checked against the same digest the toolhost verifies (ADR 0017 §4).
+  CONSOLE_SECRET_ID=$(console_secret_id "$CONSOLE_API" person-token mcp limes_tools_token sentinel-mcp-credential "$TMP/console-secret.json") || CONSOLE_SECRET_ID=""
+  check "POST /api/secrets creates the MCP credential" "201" \
+    "$([ -n "$CONSOLE_SECRET_ID" ] && echo 201 || echo 000)"
+  python3 - "$TMP/tool-hello/dist/tool.manifest.json" "$C_TH" "$CONSOLE_SECRET_ID" > "$TMP/console-mcp.json" <<'PY'
 import json
 import sys
 
-manifest_path, toolhost_port = sys.argv[1], sys.argv[2]
+manifest_path, toolhost_port, secret_id = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(manifest_path, encoding="utf-8") as handle:
     manifest = json.load(handle)
 artifact = {
@@ -305,62 +336,37 @@ artifact = {
     "wasmSha256": manifest["wasmSha256"],
     "visibility": "shared",
 }
-registry = {
-    "servers": [
+server = {
+    "name": "limes_tools",
+    "url": "http://127.0.0.1:%s/mcp" % toolhost_port,
+    "auth_header": "authorization",
+    "tools": [
         {
-            "name": "limes_tools",
-            "url": "http://127.0.0.1:%s/mcp" % toolhost_port,
-            "auth_header": "",
-            "credential": "limes_tools_token",
-            "tools": [
-                {
-                    "name": manifest["name"],
-                    "description": manifest["description"],
-                    "inputSchema": manifest.get("inputSchema", {}),
-                }
-            ],
-            "artifact": artifact,
+            "name": manifest["name"],
+            "description": manifest["description"],
+            "inputSchema": manifest.get("inputSchema", {}),
         }
     ],
-    "sessions": {"session-a": ["limes_tools"]},
+    "artifact": artifact,
+    "sessions": ["session-a"],
+    "credential_ref": secret_id,
 }
-json.dump(registry, sys.stdout, indent=2)
+json.dump(server, sys.stdout, indent=2)
 sys.stdout.write("\n")
 PY
-  LIMES_HOME="$TMP/console-home" \
-  LIMES_CONSOLE_TOKEN=operator-token \
-  LIMES_CONSOLE_LISTEN="127.0.0.1:$C_PORT" \
-  LIMES_LAUNCHER=none \
-  LIMES_MCP_CONFIG_FILE="$TMP/console-mcp.json" \
-  LIMES_MCP_SECRETS_DIR="$TMP/console-secrets" \
-  LIMES_MCP_INTERNAL_TOKEN=service-token \
-  "$CONSOLE" serve >"$TMP/console.out" 2>"$TMP/console.err" &
-  CONSOLE_PID=$!
-  LIMES_API_KEY=dummy \
-  LIMES_GATEWAY_LISTEN="127.0.0.1:$C_GW" \
-  LIMES_MCP_SESSION_TOKEN=bridge-token \
-  LIMES_CONSOLE_INTERNAL_URL="http://127.0.0.1:$C_PORT" \
-  LIMES_CONSOLE_INTERNAL_TOKEN=service-token \
-  LIMES_SESSION_ID=session-a \
-  LIMES_AUDIT_FILE="$TMP/console-audit.jsonl" \
-  "$GATEWAY" >"$TMP/console-gw.out" 2>"$TMP/console-gw.err" &
-  CONSOLE_GW_PID=$!
-  trap 'kill ${CONSOLE_TH_PID:-0} ${CONSOLE_PID:-0} ${CONSOLE_GW_PID:-0} ${BRIDGE_TH_PID:-0} ${BRIDGE_GW_PID:-0} ${HTTP_PID:-0} 2>/dev/null || true; rm -rf "$TMP"' EXIT
-  i=0
-  while [ $i -lt 50 ]; do
-    if curl -fsS "http://127.0.0.1:$C_GW/" >/dev/null 2>&1; then break; fi
-    i=$((i + 1)); sleep 0.1
-  done
-  CONSOLE_API="http://127.0.0.1:$C_PORT"
-  i=0
-  while [ $i -lt 50 ]; do
-    if curl -fsS "$CONSOLE_API/api/health" >/dev/null 2>&1; then break; fi
-    i=$((i + 1)); sleep 0.1
-  done
-  cat > "$TMP/console-catalog.json" <<JSON
-{"servers":[{"name":"limes_tools","url":"http://127.0.0.1:$C_GW/mcp/limes_tools","tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}]}]}
-JSON
-  leased=$(LIMES_MCP_CATALOG="$TMP/console-catalog.json" \
+  check "POST /api/mcp-servers stores the artifact server and allowlist" "201" \
+    "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token "$(cat "$TMP/console-mcp.json")" "$TMP/console-mcp-out.json")"
+  check "POST /internal/mcp/policy generates the session-a catalog" "200" \
+    "$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer service-token' \
+       -H 'content-type: application/json' --data '{"session_id":"session-a"}' \
+       "$CONSOLE_API/internal/mcp/policy" || true)"
+  CAT="$TMP/console-home/mcp/catalogs/session-a.json"
+  if [ -f "$CAT" ] && grep -qE '"name"[[:space:]]*:[[:space:]]*"limes_tools"' "$CAT" 2>/dev/null; then
+    ok "the console wrote the session catalog with the DB MCP server"
+  else
+    bad "the console did not write a catalog for limes_tools: $CAT"
+  fi
+  leased=$(LIMES_MCP_CATALOG="$CAT" \
     LIMES_GATEWAY_PORT="$C_GW" \
     LIMES_MCP_SESSION_TOKEN=bridge-token \
     "$MCP" call limes_tools hello_tool '{}' 2>"$TMP/console-call.err")
@@ -372,8 +378,8 @@ JSON
   # (ADR 0017 §4), read-only and secret-free.
   TOOLS_BODY="$TMP/tools.json"
   TOOLS_CODE=$(curl -sS -o "$TOOLS_BODY" -D "$TMP/tools.headers" -w '%{http_code}' \
-    -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools" || true)
-  check "GET /api/tools returns 200 with the operator token" "200" "$TOOLS_CODE"
+    -H 'Authorization: Bearer person-token' "$CONSOLE_API/api/tools" || true)
+  check "GET /api/tools returns 200 with the person token" "200" "$TOOLS_CODE"
   tools_name=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(t[0].get("name",""))' "$TOOLS_BODY" 2>/dev/null || true)
   check "GET /api/tools lists hello_tool" "hello_tool" "$tools_name"
   manifest_wasm=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["wasmSha256"])' "$TMP/tool-hello/dist/tool.manifest.json")
@@ -384,7 +390,7 @@ JSON
   tools_sessions=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(json.dumps(t[0].get("allowedSessions")))' "$TOOLS_BODY" 2>/dev/null || true)
   check "GET /api/tools reports the session allowlist" '["session-a"]' "$tools_sessions"
   case "$(cat "$TOOLS_BODY")" in
-    *auth_header*|*credential*|*secrets_dir*|*"$TMP/console-secrets"*|*limes_tools_token*|*sentinel-mcp-credential*)
+    *auth_header*|*credential*|*secrets_dir*|*"$TMP/console-home/secrets"*|*limes_tools_token*|*sentinel-mcp-credential*|*"$CONSOLE_SECRET_ID"*)
       bad "GET /api/tools leaked registry credentials or a secret path" ;;
     *) ok "GET /api/tools omits auth_header, credential and secret paths" ;;
   esac
@@ -396,10 +402,10 @@ JSON
   tools_unauth=$(curl -sS -o /dev/null -w '%{http_code}' "$CONSOLE_API/api/tools" || true)
   check "GET /api/tools without a token is 401" "401" "$tools_unauth"
   tools_missing=$(curl -sS -o /dev/null -w '%{http_code}' \
-    -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools/nope" || true)
+    -H 'Authorization: Bearer person-token' "$CONSOLE_API/api/tools/nope" || true)
   check "GET /api/tools/nope is 404" "404" "$tools_missing"
   tools_post=$(curl -sS -o /dev/null -D "$TMP/tools-post.headers" -w '%{http_code}' \
-    -X POST -H 'Authorization: Bearer operator-token' \
+    -X POST -H 'Authorization: Bearer person-token' \
     -H 'content-type: application/json' --data '{}' "$CONSOLE_API/api/tools" || true)
   check "POST /api/tools is 405" "405" "$tools_post"
   tools_allow=$(tr -d '\r' < "$TMP/tools-post.headers" | awk -F': ' 'tolower($1) == "allow" { print $2; exit }')

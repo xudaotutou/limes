@@ -595,18 +595,18 @@ def sessions_launch_only_list(ctx):
     # alone (stopped marker wins; otherwise the noop backend cannot answer -> unknown).
     ctx.append_launch(launch_record("launch-other", ts=700, owner="alice", task="alice launch"))
     ctx.append_launch(launch_record("launch-anon", ts=600, task="anonymous launch"))
-    ctx.append_launch(launch_record("launch-old", ts=500, owner="operator", task="old launch"))
+    ctx.append_launch(launch_record("launch-old", ts=500, owner="person", task="old launch"))
     ctx.append_launch(
         launch_record(
             "launch-stopped",
             ts=450,
             backend="k8s",
-            owner="operator",
+            owner="person",
             task="stopped pod",
             stopped_at=480,
         )
     )
-    ctx.append_launch(launch_record("../bad", ts=800, owner="operator"))
+    ctx.append_launch(launch_record("../bad", ts=800, owner="person"))
     ctx.write_session("meta-a", meta=standard_meta("meta-a", status="done", started="epoch:550"))
     ctx.write_session("meta-b", meta=standard_meta("meta-b", status="running", started="epoch:650"))
     ctx.write("launches.jsonl", ctx.read("launches.jsonl") + "torn-line\n")
@@ -1297,73 +1297,113 @@ def retention_enabled(ctx):
 @case(
     "tools_artifacts",
     "read",
-    "GET /api/tools lists registry artifact metadata, omits legacy servers, and keeps auth/405/404 rules",
-    env=token_env(
-        LIMES_MCP_CONFIG_FILE="{HOME}/mcp-registry.json",
-        LIMES_MCP_SECRETS_DIR="{HOME}/mcp-secrets",
-    ),
+    "GET /api/tools lists DB registry artifact metadata, omits non-artifact servers, and keeps auth/405/404 rules",
+    env=token_env(),
 )
 def tools_artifacts(ctx):
-    ctx.write("mcp-secrets/limes_tools_token", "sentinel-mcp-credential\n")
-    registry = {
-        "servers": [
-            {
-                "name": "limes_tools",
-                "url": "http://127.0.0.1:19999/mcp",
-                "auth_header": "Authorization",
-                "credential": "limes_tools_token",
-                "tools": [
-                    {
-                        "name": "hello_tool",
-                        "description": "hello",
-                        "inputSchema": {"type": "object", "properties": {}},
-                    }
-                ],
-                "artifact": {
+    # The person creates a write-only secret and the MCP servers through the API; no
+    # operator registry/secret file is read (ADR 0035). The console stores the secret
+    # under its secret dir (outside the state home in this harness), never in console.db.
+    secret = ctx.post_json(
+        "create MCP secret",
+        "/api/secrets",
+        {"kind": "mcp", "label": "limes_tools_token", "value": "sentinel-mcp-credential"},
+        token=TOKEN,
+        expect_status=201,
+    )
+    secret_id = (secret.json_or({}) or {}).get("secret", {}).get("id", "")
+    ctx.check(
+        lambda: isinstance(secret_id, str) and secret_id.startswith("sec_") and len(secret_id) == 28,
+        f"the created secret id has the sec_<24hex> shape: {secret_id!r}",
+    )
+    ctx.post_json(
+        "create artifact server limes_tools",
+        "/api/mcp-servers",
+        {
+            "name": "limes_tools",
+            "url": "http://127.0.0.1:19999/mcp",
+            "auth_header": "Authorization",
+            "credential_ref": secret_id,
+            "tools": [
+                {
                     "name": "hello_tool",
-                    "version": "0.1.0",
-                    "description": "A tiny tool artifact used by the offline tests",
-                    "runtime": "moonrun-v1",
+                    "description": "hello",
                     "inputSchema": {"type": "object", "properties": {}},
-                    "permissions": {
-                        "fs": {"read": [], "write": []},
-                        "net": {"dns": [], "connect": [], "bind": []},
-                        "env": {"from_host": [], "required_from_host": [], "set": {}},
-                        "process": {"spawn": False},
-                    },
-                    "sourceSha256": "a" * 64,
-                    "wasmSha256": "b" * 64,
-                    "visibility": "shared",
+                }
+            ],
+            "sessions": ["session-a"],
+            "artifact": {
+                "name": "hello_tool",
+                "version": "0.1.0",
+                "description": "A tiny tool artifact used by the offline tests",
+                "runtime": "moonrun-v1",
+                "inputSchema": {"type": "object", "properties": {}},
+                "permissions": {
+                    "fs": {"read": [], "write": []},
+                    "net": {"dns": [], "connect": [], "bind": []},
+                    "env": {"from_host": [], "required_from_host": [], "set": {}},
+                    "process": {"spawn": False},
                 },
+                "sourceSha256": "a" * 64,
+                "wasmSha256": "b" * 64,
+                "visibility": "shared",
             },
-            {
-                "name": "chat_srv",
-                "url": "http://127.0.0.1:19998/mcp",
-                "auth_header": "",
-                "tools": [{"name": "chat", "description": "chat", "inputSchema": {}}],
-                "artifact": {
-                    "name": "chat_tool",
-                    "version": "0.2.0",
-                    "description": "",
-                    "runtime": "moonrun-v1",
-                    "sourceSha256": "c" * 64,
-                    "wasmSha256": "d" * 64,
-                    "visibility": "session",
-                },
+        },
+        token=TOKEN,
+        expect_status=201,
+    )
+    ctx.post_json(
+        "create artifact server chat_srv",
+        "/api/mcp-servers",
+        {
+            "name": "chat_srv",
+            "url": "http://127.0.0.1:19998/mcp",
+            "auth_header": "",
+            "tools": [{"name": "chat", "description": "chat", "inputSchema": {}}],
+            "sessions": ["session-b"],
+            "artifact": {
+                "name": "chat_tool",
+                "version": "0.2.0",
+                "description": "",
+                "runtime": "moonrun-v1",
+                "sourceSha256": "c" * 64,
+                "wasmSha256": "d" * 64,
+                "visibility": "session",
             },
-            {
-                "name": "legacy",
-                "url": "http://127.0.0.1:19997/mcp",
-                "auth_header": "",
-                "tools": [{"name": "legacy_tool", "description": "legacy", "inputSchema": {}}],
-            },
-        ],
-        "sessions": {"session-a": ["limes_tools"]},
-    }
-    ctx.write("mcp-registry.json", json.dumps(registry, indent=2, sort_keys=True) + "\n")
+        },
+        token=TOKEN,
+        expect_status=201,
+    )
+    # A server without artifact metadata is a plain MCP server: it is not listed by the
+    # artifact view (GET /api/tools), which only covers entries carrying an artifact.
+    ctx.post_json(
+        "create non-artifact server legacy",
+        "/api/mcp-servers",
+        {
+            "name": "legacy",
+            "url": "http://127.0.0.1:19997/mcp",
+            "auth_header": "",
+            "tools": [{"name": "legacy_tool", "description": "legacy", "inputSchema": {}}],
+        },
+        token=TOKEN,
+        expect_status=201,
+    )
 
     expected = {
         "tools": [
+            {
+                "name": "chat_tool",
+                "version": "0.2.0",
+                "description": "",
+                "runtime": "moonrun-v1",
+                "inputSchema": {},
+                "permissions": {},
+                "sourceSha256": "c" * 64,
+                "wasmSha256": "d" * 64,
+                "visibility": "session",
+                "server": "chat_srv",
+                "allowedSessions": ["session-b"],
+            },
             {
                 "name": "hello_tool",
                 "version": "0.1.0",
@@ -1381,19 +1421,6 @@ def tools_artifacts(ctx):
                 "visibility": "shared",
                 "server": "limes_tools",
                 "allowedSessions": ["session-a"],
-            },
-            {
-                "name": "chat_tool",
-                "version": "0.2.0",
-                "description": "",
-                "runtime": "moonrun-v1",
-                "inputSchema": {},
-                "permissions": {},
-                "sourceSha256": "c" * 64,
-                "wasmSha256": "d" * 64,
-                "visibility": "session",
-                "server": "chat_srv",
-                "allowedSessions": [],
             },
         ]
     }

@@ -8,10 +8,13 @@ are written by `console/launcher`/`console/core` through `console/db`; it reads 
 audit state back through the launcher (and uses `@db.control_db_path` to name
 `<home>/console.db` in the stop-404 error). Its DB writes are P1b project CRUD:
 `projects.mbt` inserts/updates/deletes project rows through `console/db` for `/api/projects`
-(audited through `console/core`), and Phase 1 tool sedimentation: tool/build/grant/control-event
-rows for `/mcp` and `/api/tool-proposals` through `console/db`, with artifact files written by
-`console/launcher/tools.mbt` (the server writes no files). The toolhost never reads or writes
-`console.db`; the server never runs tools.
+(audited through `console/core`), Phase 1 tool sedimentation: tool/build/grant/control-event
+rows for `/mcp` and `/api/tool-proposals` through `console/db`, and ADR 0035 person registry
+rows through `console/db` for `/api/providers`, `/api/mcp-servers`, `/api/secrets`,
+`/api/skills`, `/api/toolhost` (`registries.mbt`), with artifact files written by
+`console/launcher/tools.mbt`, secret/skill bytes by `console/launcher/{secrets,skills}.mbt`
+and the managed toolhost container by `console/launcher/toolhost.mbt` (the server writes no
+files). The toolhost never reads or writes `console.db`; the server never runs tools.
 
 The HTTP contract is the Rust console's (`crates/console/src/lib.rs`, `api.rs`, `assets.rs`,
 `auth.rs`). The rules below were checked against a real `target/debug/limes-console` over
@@ -43,9 +46,11 @@ field by field: `NoLauncher` → `Disabled`, `profile`, `command`, `image`,
 
 ## Authentication and owner attribution
 
-The console is single-operator. Every `/api/*` request except the public `/api/health` probe
-must carry the one shared bearer token (`LIMES_CONSOLE_TOKEN`); `LIMES_CONSOLE_TOKEN_USER`
-(default `operator`) labels the holder on owner fields and audit rows. There are no other
+The console is single-person. Every `/api/*` request except the public `/api/health` probe
+must carry the one shared bearer token (`LIMES_CONSOLE_TOKEN`); `LIMES_PERSON_LABEL` (default
+`person`; `LIMES_CONSOLE_TOKEN_USER` removed) labels the holder on owner fields and audit
+rows. Registries and secrets are person-managed through the authenticated routes; the model
+has no write path to them. There are no other
 authentication modes, no administrator role, and no administrator-only endpoints:
 `GET /api/retention` and `POST /api/retention/prune` are available to the token holder.
 
@@ -111,25 +116,39 @@ table.
 | POST | `/api/tool-proposals/{id}/reject` | optional `{reason?}`; pending only → 200 `{"tool":view}`; 404/409; appends `tool_rejected` |
 | POST | `/api/tool-proposals/{id}/revoke` | `{}`/empty; active only → 200 `{"tool":view}`; 404/409; removes the active dir and appends `tool_revoked` |
 | POST | `/mcp` | model-facing control MCP (ADR 0033), exact path, not `/api/*`: internal bearer `LIMES_MCP_INTERNAL_TOKEN` + `x-limes-session-id`; JSON-RPC `tools/call` `tool.propose`; success JSON-RPC result text JSON `{candidate,auto_activated,message}`; `-32600` invalid request shape, `-32601` unknown method (`initialize`/`tools/list` included), `-32602` unknown tool/missing or bad params/`manifest_path`, `-32000` validation/policy/quota/path/digest (with `tool_propose_denied`, no rows); proposals disabled → 200 JSON-RPC `-32000`; missing/wrong auth 401 `WWW-Authenticate: Bearer`; missing/invalid session header 400 JSON, nonexistent session 403 JSON; non-POST 405 `Allow: POST` |
+| GET, POST | `/api/providers` | person provider registry: list `{providers, default}`; create (201 `{provider}`, duplicate 409); inline `credential:{label?,value}` or `credential_ref` (both 400, unknown ref 400); `is_default`/`enabled`/`make_default`; first enabled provider auto-defaults; audits `provider_create` |
+| PUT, DELETE | `/api/providers/{name}` | update (omitted fields keep; credential omitted keeps, null clears, value rotates); delete 204 (default reassigned; overrides cascade); unknown 404; audits `provider_update`/`delete` |
+| POST | `/api/providers/{name}/default` | set the default provider → 200 `{default}`; unknown 404, disabled 409 |
+| PUT | `/api/sessions/{id}/provider` | per-session provider override `{provider: name\|null}` → 200; unknown provider 404; audit `provider_update` with the session id |
+| GET, POST | `/api/mcp-servers` | list `{servers}`; create (201 `{server}`; duplicate 409; reserved `limes_control`/`limes_tool_*` and invalid URL/tools/artifact 400); `tools` may be `[]`; optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; no network probe; audits `mcp_server_create` |
+| PUT, DELETE | `/api/mcp-servers/{name}` | update (omitted keeps; `artifact`/credential null clears; `sessions` null or `[]` = all; `tools: []` clears); delete 204; unknown 404; audits `mcp_server_update`/`delete` |
+| GET, POST | `/api/secrets` | list metadata + fingerprint only `{secrets}`; create `{kind,label,value}` → 201 `{secret}` (value never returned); audits `secret_set` |
+| DELETE | `/api/secrets/{id}` | delete 204; unknown 404; referenced by a provider/MCP server 409; audits `secret_delete` |
+| GET | `/api/skills` | list `{skills}` (name, description, source, source_url, source_ref, commit, manifest_sha256, enabled, timestamps) |
+| POST | `/api/skills/import` | `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; Git clone/validation/limit errors 400/409/500 as sentences; audits `skill_import` |
+| DELETE | `/api/skills/{name}` | delete row + `<home>/skills/<name>/` → 204; unknown 404; audits `skill_delete` |
+| GET | `/api/toolhost` | managed local toolhost or external override `{mode,url,image,status,detail,updated_at}`; refreshes/persists live state |
+| POST | `/api/toolhost/start\|stop\|restart` | same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 | GET | `/api/retention` | retention report (any token holder) |
 | POST | `/api/retention/prune` | sweep of `ephemeral/` only (any token holder) |
 | GET, HEAD | `/`, `/{*path}` | static UI from `config.ui_dist` with `assets.rs` semantics |
 
-`GET /api/tools` remains the operator-registry artifact view; DB tools are only through
-`/api/tool-proposals`, and all three operator POSTs return 200 `{"tool": view}` (no 201/204);
-`control_events` are separate from the eleven `console_audit` actions; actors are
-`session:<sid>` for denied/proposed, `auto` for auto activation/rejection, and the operator
-label for operator actions; a grant appends `tool_granted` + `tool_activated`, reject records
-the optional reason in `tool_rejected`, and candidate artifacts are kept on pending/reject/
-revoke (only the active directory is removed on revoke). A missing `LIMES_TOOLHOST_URL` leaves
-active tools `served:false`, absent from catalogs, and their lease is 403; a control lease
-with proposals off/self URL unset is 403 with the disabled/not-configured message. Proposal
-names are not reserved-checked; only the operator registry rejects `limes_control`/
-`limes_tool_*`. The console UI's **Proposals** view (`ui/src/proposals.mbt`) calls the same
-list/detail/grant/reject/revoke routes; v0.19.1 adds no server route or response change.
-`/mcp` is the only
-non-`/api` authenticated route besides `/internal/*`: it uses the internal MCP token and
-session header, never the operator bearer token, and is authenticated before method checks.
+`GET /api/tools` is the artifact view over DB `mcp_servers` rows carrying `artifact` metadata;
+DB tools are only through `/api/tool-proposals`, and all three proposal POSTs return 200
+`{"tool": view}` (no 201/204); `control_events` are separate from the 24 `console_audit`
+actions; actors are `session:<sid>` for denied/proposed, `auto` for auto activation/rejection,
+and the person label (`LIMES_PERSON_LABEL`) for proposal actions; a grant appends
+`tool_granted` + `tool_activated`, reject records the optional reason in `tool_rejected`, and
+candidate artifacts are kept on pending/reject/revoke (only the active directory is removed on
+revoke). `served` is true only for an active tool when the managed local toolhost is running
+or an external `LIMES_TOOLHOST_URL` is set; otherwise active tools are `served:false`,
+absent from catalogs, and their lease is 403. A control lease with proposals off/self URL
+unset is 403 with the disabled/not-configured message. Proposal names are not reserved-checked;
+person-created `mcp_servers` rows reject `limes_control`/`limes_tool_*` at the API. The console
+UI's **Proposals** view calls the same list/detail/grant/reject/revoke routes; the ADR 0035
+**MCP / Skills / Providers / Toolhost** views call the registry routes above. `/mcp` is the
+only non-`/api` authenticated route besides `/internal/*`: it uses the internal MCP token and
+session header, never the person bearer token, and is authenticated before method checks.
 
 The session-file routes (uploads, sources, human files, workspace, diff, artifacts,
 `/export/patch`, `/push`, `/api/host`) keep auth-before-404/405 and their full status contract
@@ -143,8 +162,9 @@ authenticated route (never in `/api/health`, errors, logs, audit or another rout
 snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json`
 (`from: "declared"`); human-file bytes are on the human channel (`0755` dirs/`0644` files so
 a different-uid agent can read them; the mount is read-only; not secret) and their rows in
-`console.db`; the server itself writes neither files nor launch/file-fact rows (its only DB
-write is project rows for `/api/projects` through `console/db`, audited). P1b's
+`console.db`; the server itself writes neither files nor launch/file-fact rows (its DB writes
+are project rows for `/api/projects`, tool rows for `/mcp`/`/api/tool-proposals` and person
+registry rows, all through `console/db` and audited). P1b's
 `/api/projects`, `/export/patch` and `/push` routes are in the table above; a Git source
 appears in `GET /sources` with `url`/`ref?`/`commit` and `…/content` is 400 (`… is a git
 repository, not a downloadable file`).
@@ -205,11 +225,15 @@ rejected before the body).
   launch record), `GET/HEAD /export/patch` (404 pre-write vs 200 empty for a finished
   no-change session; `/diff` empty there too), `/push` (400/409/success/audit; no-change
   creates no remote branch), the Git source
-  entry/content-400 and the eleven audit actions. Phase 1 tool sedimentation coverage
+  entry/content-400 and the audit actions. Phase 1 tool sedimentation coverage
   (`tools_wbtest.mbt` and additions) covers `/mcp` (auth/405, session header, `tool.propose`
-  replies and errors, proposals disabled), the operator API (GET/HEAD list/detail, POST
+  replies and errors, proposals disabled), the proposal API (GET/HEAD list/detail, POST
   grant/reject/revoke statuses and `control_events`, no `console_audit` rows), catalog merge,
-  per-session catalogs, reserved names and `served`.
+  per-session catalogs, reserved names and `served`. ADR 0035 coverage (`registries` tests)
+  covers the provider/MCP server/secret/skill/toolhost routes: validation and reserved names,
+  inline credential vs `credential_ref` (and mutual exclusion/unknown ref), write-only secret
+  responses and 409-on-referenced delete, allowlists, skill import errors, toolhost soft
+  statuses, and the new audit rows.
 
 Cross-checks: the in-repo black-box harness (`console/tests/run.sh --golden`, maintained by
 contract-tests) is the authoritative parity run; its cases compare exact statuses, JSON (with
@@ -244,9 +268,13 @@ group.
   writes no auto message; there is no delete/rename/overwrite route. `record_artifact` is a
   model-written manifest, not an MCP tool or a server route. Git token resolution/clone/push
   live in `console/launcher/git.mbt`; the server never handles the token or runs git.
-  `/api/projects` and the tool routes are the server's DB writes; it writes no files (tool
-  artifacts are written by `console/launcher/tools.mbt`). The toolhost never reads the DB. No
-  SSH, PR/`gh`, force push, zip bundle or live project checkout in P1b; no auto-deopt/executor
-  routing/workspace tools or partial capability narrowing in Phase 1 tools. The operator
+  `/api/projects`, the tool routes and the ADR 0035 registry routes are the server's DB
+  writes; it writes no files (tool artifacts, secrets and skill bytes are written by
+  `console/launcher/{tools,secrets,skills}.mbt`). The toolhost never reads the DB. No SSH,
+  PR/`gh`, force push, zip bundle or live project checkout in P1b; no auto-deopt/executor
+  routing/workspace tools or partial capability narrowing in Phase 1 tools. The person
   **Proposals** UI (v0.19.1) is a client of the existing `/api/tool-proposals` routes; the
-  server has no UI-specific endpoint or templating.
+  server has no UI-specific endpoint or templating. ADR 0035 person registries **are** covered
+  by package tests, but registry mutations are not in the 43-case golden harness; K8s
+  toolhost/skill delivery is out of scope this iteration, and the server never starts a
+  container directly (the launcher owns the managed toolhost).

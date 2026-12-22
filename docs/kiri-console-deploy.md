@@ -97,8 +97,8 @@ Containerfile.
 - The console image carries **`git`** (P1b: clone/push run in the console, never the agent);
   the image grows by the package and agent images still carry no git. Clone/push need egress
   from the console Pod to the Git remote (HTTPS/HTTP; `file://` only for local tests) and a
-  token from a Secret file/env on K8s (or `/config/git.token` beside `provider.key` on the
-  local bootstrap); the token is never in a manifest, DB, source or session Pod env.
+  token from a Secret file/env on K8s (or `<config>/git.token` on the local bootstrap); the
+  token is never in a manifest, DB, source or session Pod env.
 - `deploy/container/Containerfile.console` is **runtime-only** (`just console-image` on
   Linux): it copies host-built `build/console/limes-console` and `build/ui` into
   `alpine:3.20` with `kubectl`; the caller needs MoonBit and a static C link, as for
@@ -109,9 +109,10 @@ Containerfile.
   the same `alpine:3.20` + `kubectl` image. The builder needs a C toolchain and registry access
   for MoonBack/`moonbitlang/x`; the host needs neither Rust nor a cross linker.
 - Runtime stage in both: `alpine:3.20` + kubectl, static console at
-  `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, no provider key baked in. The
-  deployment mounts `provider.key` or configures the provider registry/secrets; the console
-  then leases a provider to each session gateway.
+  `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, no provider key baked in. On
+  K8s the provider/key Secret wiring and toolhost/skills delivery keep their pre-v0.21 shape
+  (ADR 0035 leaves K8s management out of scope this iteration); the DB registries work wherever
+  the console runs, and the console leases a provider to each session gateway.
 - The builder compiles for its own architecture; the console image is amd64-only. An arm64
   target needs its own builder/target setup.
 - The self-check still proves the binary is the console rather than a stub: it checks
@@ -258,18 +259,22 @@ mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-i
   (ADR 0031); `project.md` is written under `<home>/human/<session>/` and reaches the Pod only
   when the human claim is shared (otherwise the project session still runs, no refusal).
 - **Host-only facts** (`sources`/`artifacts` rows in `console.db`, snapshots under
-  `files/<session>/artifacts/`) and **`console.db`** (SQLite WAL, schema v4: launches,
-  idempotency, audit, file-facts/`human_files`, `projects`, Git rows, tool tables) stay on the
-  console's own `/state` PVC (`limes-console-state`), never the shared claim: the Pod never
-  sees them, and WAL needs a local POSIX filesystem, so K8s stays single-node for the DB in
-  Phase 1. `tools/` candidates/active and MCP catalogs are
-  there too; the optional toolhost (`deploy/toolhost-k8s.example.yaml`) mounts it read-only.
+  `files/<session>/artifacts/`) and **`console.db`** (SQLite WAL, schema v5: launches,
+  idempotency, 24-action audit, file-facts/`human_files`, `projects`, Git rows, tool tables and
+  the ADR 0035 person registries) stay on the console's own `/state` PVC (`limes-console-state`),
+  never the shared claim: the Pod never sees them, and WAL needs a local POSIX filesystem, so
+  K8s stays single-node for the DB in Phase 1. `tools/` candidates/active, imported `skills/`
+  and MCP catalogs are there too; the optional K8s toolhost
+  (`deploy/toolhost-k8s.example.yaml`, unchanged this iteration) mounts it read-only.
+  If the console uses DB-managed provider/MCP credentials on K8s, the secret store
+  (`LIMES_CONSOLE_SECRETS_DIR`) must be a separate protected volume/directory on the console
+  side and is not covered by the pre-v0.21 Secret wiring.
   `human_files` rows are in the DB while bytes are on the human claim — back up and restore the
   pair together; declared-artifact rows/blobs stay on the console PVC.
 - P1b: the console image carries `git`; repo/project seeds (incl. `.git`) live on the
   session-records claim; `projects`/Git rows are in `console.db`; clone/push run in the console
   and need egress (HTTPS/HTTP; `file://` local tests only) and a token from a Secret file/env
-  on K8s (or `/config/git.token` beside `provider.key` locally).
+  on K8s (or `<config>/git.token` locally).
 
 All are visible at once only when the same directory is on both sides, needing
 ReadWriteMany; k3s's default `local-path` is ReadWriteOnce. The single-node fix is an overlay
@@ -330,15 +335,17 @@ human claim messages/files fail; without all three mounts and `LIMES_LAUNCHER_ST
    configured claim (501 otherwise); `human_files` rows are in `console.db` on the console
    PVC. The script creates a directory under `/var/lib/limes/human-channels` and asserts the
    console sees and can write `/state/human/<session>/`.
-3. **`console.db` stays on the console's own PVC — schema v4, WAL and backups.** The console's
-   `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`), snapshots and
-   `uploads/`; the claim is mounted only at the three `/state` subPaths.
-   v1/v2/v3 migrates on first open with rows preserved; a fresh DB ends at v4; an older console
-   refuses a newer DB, so keep a pre-upgrade backup to run the old binary. WAL needs local
-   POSIX storage: `limes-console-state` stays node-local (not NFS/RWX), one console replica,
-   multi-node/HA DB is Phase 3 Postgres. Back up `console.db` + snapshots + `tools/` **and** the
-   human claim (`inbox.jsonl`, `files/`, `project.md`) together: restoring the DB without the
-   human channel leaves dangling `human_files` rows and missing instructions. Human bytes are on
+3. **`console.db` stays on the console's own PVC — schema v5, WAL and backups.** The console's
+   `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`), snapshots,
+   `tools/`, `skills/` and `uploads/`; the claim is mounted only at the three `/state` subPaths.
+   v1–v4 migrate on first open with rows preserved; a fresh DB ends at v5; v4→v5 adds the seven
+   ADR 0035 registry tables empty (no file-registry import); an older console refuses a newer
+   DB, so keep a pre-upgrade backup to run the old binary. WAL needs local POSIX storage:
+   `limes-console-state` stays node-local (not NFS/RWX), one console replica, multi-node/HA DB
+   is Phase 3 Postgres. Back up `console.db` (+ the console secret store if it is used on K8s)
+   + snapshots + `tools/` + `skills/` **and** the human claim (`inbox.jsonl`, `files/`,
+   `project.md`) together: restoring the DB without the human channel leaves dangling
+   `human_files` rows and missing instructions. Human bytes are on
    `limes-human-channels`, seeds/work copies on `limes-session-records`; claims delete
    separately. Use `.backup`/`VACUUM INTO` or stop and copy `console.db` with `-wal`/`-shm`; a
    kustomize/namespace delete removes `limes-console-state`, the DB and snapshots. A pushed

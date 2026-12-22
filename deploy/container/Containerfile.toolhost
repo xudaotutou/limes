@@ -4,7 +4,15 @@
 # digests and translating the manifest permissions into a moonrun policy. This image carries
 # the runtime (`moonrun`) and the static `limes-toolhost`, no compiler and no provider/MCP
 # key: `serve` only runs the artifacts it was given. `limes:code-moonbit` is the builder
-# image (`limes-forge` + the MoonBit toolchain); this one is the operator-run service.
+# image (`limes-forge` + the MoonBit toolchain); this one is the dedicated service image
+# (ADR 0035). Locally the console's socket launcher runs it as the `limes-toolhost`
+# container on `limes-console-net` (`serve --tools-dir /tools --listen 0.0.0.0:19876`, with
+# `<console home>/tools/active` mounted read-only at `/tools`). K8s keeps its own
+# operator-provisioned shape for now.
+#
+# Image names: `just image-toolhost` builds the local dev tag `limes-toolhost:dev`; release
+# publishes it as `ghcr.io/xudaotutou/limes-toolhost` (override locally with
+# LIMES_TOOLHOST_IMAGE or `-t`).
 #
 # Network rule: a host process binds `127.0.0.1:<port>` (the default listen). A container on
 # a private compose/session network must bind `0.0.0.0:<port>` inside so the gateway can
@@ -19,7 +27,7 @@
 #
 # Pin MOONBIT_VERSION for a reproducible image; `latest` is for local experiments. It must
 # match the MoonBit release `limes:code-moonbit` builds with, because a tool artifact built
-# there is executed here by `moonrun`.
+# there is executed here by `moonrun`. Release passes the pinned version as a build arg.
 FROM debian:bookworm-slim AS moonbit
 ARG MOONBIT_VERSION=latest
 ENV DEBIAN_FRONTEND=noninteractive

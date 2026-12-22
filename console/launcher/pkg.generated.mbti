@@ -114,6 +114,8 @@ pub let default_pull_policy : String
 
 pub let default_socket_path : String
 
+pub let default_toolhost_image : String
+
 pub let default_upload_ttl_seconds : Int64
 
 pub let default_user : String
@@ -222,6 +224,8 @@ pub fn image_inspect_arguments(String) -> Array[String]
 
 pub fn image_pull_arguments(String) -> Array[String]
 
+pub async fn import_skill_repo(String, String, String?, String?) -> Result[Array[SkillImportResult], String]
+
 pub fn inspect_arguments(String) -> Array[String]
 
 pub fn inspect_exit_code_arguments(String) -> Array[String]
@@ -263,6 +267,8 @@ pub fn is_preview_too_large(String) -> Bool
 pub fn is_preview_unsupported(String) -> Bool
 
 pub fn is_root_path(String, String) -> Bool
+
+pub fn is_secret_id(String) -> Bool
 
 pub fn is_too_large_error(String) -> Bool
 
@@ -383,6 +389,8 @@ pub fn local_session_label_value(String) -> Result[String, String]
 pub let managed_by : String
 
 pub let managed_by_label : String
+
+pub let managed_toolhost_url : String
 
 pub async fn materialize_active_tool(String, String, ToolProposalArtifact) -> Result[Unit, String]
 
@@ -550,6 +558,16 @@ pub async fn run_program(String, Array[String], Map[String, String], String?, In
 
 pub fn rust_io_detail(String) -> String
 
+pub async fn secret_delete(String, String) -> Result[Unit, String]
+
+pub let secret_id_length : Int32
+
+pub let secret_id_prefix : String
+
+pub async fn secret_read(String, String) -> Result[String, String]
+
+pub async fn secret_write(String, String, String) -> Result[Unit, String]
+
 pub fn selinux_mount_suffix(Bool) -> String
 
 pub let selinux_var : String
@@ -563,6 +581,32 @@ pub async fn session_running(String, String) -> Bool
 pub fn session_sources(String, String) -> Result[Array[Source], String]
 
 pub fn sha256_hex(Bytes) -> String
+
+pub async fn skill_delete(String, String) -> Result[Unit, String]
+
+pub fn skill_dir(String, String) -> Result[String, String]
+
+pub let skill_manifest_file : String
+
+pub fn skill_manifest_sha256(String, Array[String], Array[String]) -> String
+
+pub let skill_max_description_bytes : Int32
+
+pub let skill_max_file_bytes : Int64
+
+pub let skill_max_files : Int32
+
+pub let skill_max_name_bytes : Int32
+
+pub let skill_max_total_bytes : Int64
+
+pub let skill_source_git : String
+
+pub fn skills_dir(String) -> String
+
+pub let skills_dir_name : String
+
+pub let skills_root_in_container : String
 
 pub async fn snapshot_outputs(String, String, FileLimits) -> Result[Array[Artifact], String]
 
@@ -602,6 +646,48 @@ pub let tool_id_prefix : String
 
 pub let tool_manifest_filename : String
 
+pub let toolhost_app_label : String
+
+pub let toolhost_app_value : String
+
+pub let toolhost_command_args : Array[String]
+
+pub let toolhost_container_name : String
+
+pub fn toolhost_create_body(String, String, String, Bool) -> @json.Json
+
+pub let toolhost_image_var : String
+
+pub fn toolhost_labels() -> Array[(String, String)]
+
+pub fn toolhost_labels_owned(Map[String, String]) -> Bool
+
+pub let toolhost_listen_address : String
+
+pub fn toolhost_local_run_arguments(LauncherSettings, String, String, String, Bool) -> Array[String]
+
+pub let toolhost_managed_by_label : String
+
+pub let toolhost_managed_by_value : String
+
+pub let toolhost_network_name : String
+
+pub async fn toolhost_restart(LauncherSettings, String, String, String?) -> Result[ToolhostStatus, String]
+
+pub let toolhost_role_label : String
+
+pub let toolhost_role_value : String
+
+pub async fn toolhost_start(LauncherSettings, String, String, String?) -> Result[ToolhostStatus, String]
+
+pub async fn toolhost_status(LauncherSettings) -> Result[ToolhostStatus, String]
+
+pub async fn toolhost_stop(LauncherSettings) -> Result[ToolhostStatus, String]
+
+pub let toolhost_tools_target : String
+
+pub let toolhost_url_var : String
+
 pub fn truncate_text(String, Int32) -> String
 
 pub async fn upload_append(String, String, Bytes, FileLimits) -> Result[Int64, String]
@@ -635,6 +721,8 @@ pub fn validate_git_url(String) -> Result[String, String]
 pub fn validate_k8s_settings(LauncherSettings) -> Result[Unit, String]
 
 pub fn validate_session_id(String) -> Result[Unit, String]
+
+pub fn validate_skill_name(String) -> Result[Unit, String]
 
 pub async fn validate_sources(String, Array[SourceRequest], FileLimits) -> Result[Array[UploadInfo], String]
 
@@ -865,6 +953,9 @@ pub fn ModelEndpoint::to_json(Self) -> @json.Json
 pub fn ModelEndpoint::to_json_string(Self) -> String
 
 #derive(Eq, @debug.Debug)
+type ParsedSkill
+
+#derive(Eq, @debug.Debug)
 pub(all) struct PodEventDiagnostic {
   event_type : String
   reason : String
@@ -970,6 +1061,19 @@ pub(all) enum SessionStatus {
   Unknown
 }
 
+#derive(Eq, @debug.Debug)
+type SkillFile
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SkillImportResult {
+  name : String
+  description : String
+  source_url : String
+  source_ref : String
+  commit : String
+  manifest_sha256 : String
+}
+
 pub(all) struct SocketLauncher {
   settings : LauncherSettings
   home : String
@@ -1057,6 +1161,17 @@ pub(all) struct ToolProposalArtifact {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ToolhostStatus {
+  mode : String
+  url : String
+  image : String
+  status : String
+  detail : String
+}
+pub fn ToolhostStatus::to_string(Self) -> String
+pub impl Show for ToolhostStatus
+
+#derive(Eq, @debug.Debug)
 pub(all) struct TreeEntry {
   path : String
   kind : String
@@ -1109,5 +1224,6 @@ pub(all) struct WorkspaceTree {
 pub fn WorkspaceTree::to_json(Self) -> @json.Json
 
 // Type aliases
+pub type ToolhostExchange = async (LauncherSettings, SocketRequest) -> Result[SocketResponse, String]
 
 // Traits

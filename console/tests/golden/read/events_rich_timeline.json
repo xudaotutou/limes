@@ -147,6 +147,32 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/rich.json": {
+        "session_id": "rich",
+        "servers": []
+      },
       "sessions/legacy/meta.json": {
         "session": "legacy",
         "task": "tidy the build",
@@ -249,6 +275,11 @@
       ]
     },
     "tree": [
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/rich.json",
       "sessions/",
       "sessions/legacy/",
       "sessions/legacy/log/",

@@ -6,6 +6,13 @@ and `limes-mcp list` can answer. The URL and the credential for each server live
 gateway's environment (`LIMES_MCP_<SERVER>_URL`, `LIMES_MCP_<SERVER>_KEY` or
 `LIMES_MCP_<SERVER>_KEY_FILE`), keyed by the same server name.
 
+**This directory is for the console-less Compose/manual path.** In a console-managed
+deployment (local `limes-console start`/`up` or K8s console) the console owns the MCP registry
+in `console.db` (`mcp_servers` rows, managed in the **MCP** view or `/api/mcp-servers`) and
+the credentials in its secret store; it writes the per-session catalogs (`<home>/mcp/catalogs/
+<session>.json`) itself, so this file is not consulted. See
+[docs/mcp.md](../../docs/mcp.md#console-owned-registries-and-credentials-adr-0035).
+
 Shape:
 
 ```json

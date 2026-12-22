@@ -3,6 +3,11 @@
 #   gateway  holds the provider key; the agent's commands cannot read it
 #   agent    runs the model loop and the model's `bash -lc` commands
 #
+# This is the console-less single-session path: the gateway gets its key through the legacy
+# LIMES_API_KEY env below. Console-managed deployments (deploy/console.yaml, local
+# `limes-console start` / tools/limes-launcher) instead lease provider credentials from the
+# console registry and secret store (ADR 0035).
+#
 # The agent joins the gateway's network namespace, so it reaches the gateway on
 # 127.0.0.1 and has no address of its own. Everything else is a boundary: no
 # capabilities, no new privileges, a read-only root filesystem, and explicit
@@ -57,13 +62,16 @@ services:
       # LIMES_MCP_GITHUB_KEY_FILE: /mcp-secrets/github
       # LIMES_MCP_GITHUB_AUTH_HEADER: authorization   # the default; x-api-key also works
       #
-      # Model-proposed DB tools (Phase 1 tool sedimentation, ADR 0033) are a console-managed
-      # path, not configured on this raw two-container file: run sessions through the console
-      # (deploy/console.yaml), start the operator toolhost on the console network with
-      # `limes-toolhost serve --tools-dir <console host home>/tools/active --listen
-      # 0.0.0.0:19876`, and set LIMES_TOOLHOST_URL for the console; the gateway then leases
-      # `limes_tool_<name>` URLs from the console like any other MCP server. The toolhost
-      # needs no key and no extra env here. See k8s/README.md and docs/local-first.md.
+      # Model-proposed DB tools (Phase 1 tool sedimentation, ADR 0033/0035) are a
+      # console-managed path, not configured on this raw two-container file: run sessions
+      # through the console (`limes-console start` locally, or deploy/console.yaml on K8s).
+      # Locally the console manages the toolhost container from the dedicated
+      # `limes-toolhost` image on the console network (`serve --tools-dir /tools --listen
+      # 0.0.0.0:19876`, with the console's tools/active mounted read-only). For an
+      # external/hand-run toolhost, point LIMES_TOOLHOST_URL at it instead; the gateway then
+      # leases `limes_tool_<name>` URLs from the console like any other MCP server. The
+      # toolhost needs no key and no extra env here. K8s toolhost management is unchanged in
+      # this iteration. See k8s/README.md and docs/local-first.md.
       # The agent's end is visible here, so the stack can finish instead of hanging on a
       # sidecar that serves forever.
       LIMES_GATEWAY_EXIT_FILE: /session/agent.done

@@ -66,6 +66,11 @@ async test "local start: runs agent then gateway, key only in gateway env, mount
     "ephemeral z",
   )
   check(has_arg(agent, "\{real_human}:/human:ro,z"), "human ro,z")
+  check(
+    has_arg(agent, "\{real_home}/skills:/skills:ro,z"),
+    "home/skills mounted read-only at /skills",
+  )
+  check(has_arg(agent, "LIMES_SKILLS=/skills"), "agent LIMES_SKILLS")
   check(has_arg(agent, "LIMES_HOME=/state"), "agent LIMES_HOME")
   check(has_arg(agent, "LIMES_WORKDIR=/work"), "agent LIMES_WORKDIR")
   check(has_arg(agent, "LIMES_EPHEMERAL=1"), "agent ephemeral")

@@ -70,38 +70,34 @@ pub fn launcher_settings_from(
 }
 
 ///|
+/// Build the server state for one configuration and launcher. Registries are read from
+/// `console.db` (ADR 0035); startup starts the managed toolhost idempotently on the socket
+/// backend when no external override is set, then derives the provider control and the
+/// first MCP catalogs. Registry failures are warnings, never a failed startup.
+async fn build_state(
+  config : @core.Config,
+  launcher : @launcher.Launcher,
+  legacy_echo : Bool,
+) -> ServerState {
+  let state : ServerState = {
+    config,
+    launcher,
+    mcp: @core.McpControl::disabled(),
+    mcp_signature: None,
+    provider: @core.ProviderControl::disabled(),
+    legacy_echo,
+  }
+  initialize_registries(state)
+  state
+}
+
+///|
 /// The production application: configuration and a constructed launcher, no Phase 0 echo.
 pub async fn build_app_with_config(
   config : @core.Config,
   launcher : @launcher.Launcher,
 ) -> @moonback.App {
-  let provider = match
-    @core.ProviderControl::load(
-      config.provider_config_file,
-      config.provider_secrets_dir,
-      config.launcher.provider_key_file,
-      config.launcher.api_base,
-      config.launcher.api_style,
-    ) {
-    Ok(provider) => provider
-    Err(error) => {
-      eprintln(
-        "limes-console: warning: LLM provider control plane disabled: " + error,
-      )
-      @core.ProviderControl::disabled()
-    }
-  }
-  let state : ServerState = {
-    config,
-    launcher,
-    mcp: @core.McpControl::disabled(),
-    mcp_registry: @core.McpControl::disabled(),
-    mcp_seen_text: None,
-    mcp_signature: None,
-    provider,
-    legacy_echo: false,
-  }
-  refresh_mcp_registry(state)
+  let state = build_state(config, launcher, false)
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 
@@ -155,33 +151,7 @@ pub async fn build_app(token : String, ui_dist : String) -> @moonback.App {
       @launcher.Launcher::Noop
     }
   }
-  let provider = match
-    @core.ProviderControl::load(
-      config.provider_config_file,
-      config.provider_secrets_dir,
-      config.launcher.provider_key_file,
-      config.launcher.api_base,
-      config.launcher.api_style,
-    ) {
-    Ok(provider) => provider
-    Err(error) => {
-      eprintln(
-        "limes-console: warning: LLM provider control plane disabled: " + error,
-      )
-      @core.ProviderControl::disabled()
-    }
-  }
-  let state : ServerState = {
-    config,
-    launcher,
-    mcp: @core.McpControl::disabled(),
-    mcp_registry: @core.McpControl::disabled(),
-    mcp_seen_text: None,
-    mcp_signature: None,
-    provider,
-    legacy_echo: true,
-  }
-  refresh_mcp_registry(state)
+  let state = build_state(config, launcher, true)
   @moonback.App(ctx => ctx.add_middleware(dispatch_middleware(state)))
 }
 

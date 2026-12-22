@@ -199,6 +199,14 @@ async test "socket: start creates two labelled containers with key only in gatew
           "workspace is a read-only seed",
         )
         check(
+          request_body.contains("/host/state/skills:/skills:ro"),
+          "home/skills is mounted read-only at /skills",
+        )
+        check(
+          request_body.contains("LIMES_SKILLS=/skills"),
+          "agent gets LIMES_SKILLS=/skills",
+        )
+        check(
           request_body.contains("app.kubernetes.io/name"),
           "agent has ownership labels",
         )

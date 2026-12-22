@@ -1,10 +1,10 @@
-// Authentication: one shared bearer token for a single-operator console.
+// Authentication: one shared bearer token for a single-person console.
 //
 // The console is a control plane, so the default for **data** is deny: a request to
 // /api/* is allowed only when it carries the bearer token configured in
 // LIMES_CONSOLE_TOKEN. The token is compared in constant time, and every authenticated
-// request has the same single operator identity (LIMES_CONSOLE_TOKEN_USER, "operator" by
-// default). There are no other authentication modes and no administrator role.
+// request has the same single person identity (LIMES_PERSON_LABEL, "person" by default).
+// There are no other authentication modes and no administrator role.
 //
 // Two things are exempt, both because they carry no session data:
 //
@@ -27,7 +27,7 @@ pub const PUBLIC_PATH : String = "/api/health"
 const SCHEME : String = "Bearer"
 
 ///|
-/// The maximum UTF-8 byte length of a user name: the single operator label and any user
+/// The maximum UTF-8 byte length of a user name: the single person label and any user
 /// name validated with validate_user_name.
 pub const MAX_SUBJECT_BYTES : Int32 = 128
 
@@ -35,7 +35,7 @@ pub const MAX_SUBJECT_BYTES : Int32 = 128
 /// Who the caller is, after authentication. Handlers read this from the request context;
 /// they never look at the raw headers themselves.
 pub(all) struct Identity {
-  /// The single operator label every authenticated request carries.
+  /// The single person label every authenticated request carries.
   user : String
 }
 
@@ -166,7 +166,7 @@ pub fn bearer_token(authorization : String?) -> String? {
 }
 
 ///|
-/// The shared bearer token, which is the single operator's identity.
+/// The shared bearer token, which is the single person's identity.
 pub fn token_identity(
   settings : AuthSettings,
   get_header : (String) -> String?,

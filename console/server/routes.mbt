@@ -8,8 +8,10 @@
 ///
 /// - `/api/health`, `/api/sessions`, `/api/sessions/{id}`, `/api/tools`, `/api/host`,
 ///   `/api/projects`, `/api/projects/{id}`, `/api/tool-proposals` and its
-///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the
-///   `/sessions/{id}/{events,messages,stop}` routes and the session file/P1b routes
+///   `{id}[/grant|/reject|/revoke]` routes, `/api/uploads`, the registry routes
+///   (`/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`
+///   and their `{name}`/`{id}`/`import`/`default`/`start|stop|restart` suffixes), the
+///   `/sessions/{id}/{events,messages,stop,provider}` routes and the session file/P1b routes
 ///   (`sources`, `workspace`, `diff`, `artifacts`, `human-files`, `export/patch`, `push`)
 ///   match exactly;
 /// - everything else is the catch-all route `/{*path}`, which is GET/HEAD only;
@@ -32,6 +34,7 @@ priv enum RouteKind {
   SessionArtifactDetail
   SessionArtifactPreview
   SessionHumanFiles
+  SessionProvider
   SessionExportPatch
   SessionPush
   Projects
@@ -48,6 +51,20 @@ priv enum RouteKind {
   Retention
   RetentionPrune
   Tools
+  Providers
+  ProviderDetail
+  ProviderDefault
+  McpServers
+  McpServerDetail
+  Secrets
+  SecretDetail
+  Skills
+  SkillImport
+  SkillDetail
+  Toolhost
+  ToolhostStart
+  ToolhostStop
+  ToolhostRestart
   Echo
   Static
 }
@@ -194,6 +211,16 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
       raw_aid: "",
       raw_tail: "",
       allow: "POST",
+    })
+  }
+  if suffix == "/provider" {
+    return Some({
+      kind: SessionProvider,
+      raw_id,
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "PUT",
     })
   }
   // /sources/{sid}/content — the id is one segment, still percent-encoded here.
@@ -367,6 +394,102 @@ fn match_route(raw_path : String) -> RouteMatch {
         allow: "GET,PUT,DELETE",
       }
     }
+  }
+  if raw_path == "/api/providers" {
+    return route_match(Providers, "GET,HEAD,POST")
+  }
+  if raw_path.has_prefix("/api/providers/") {
+    let rest = raw_path[15:].to_owned()
+    match rest.find("/") {
+      None =>
+        if rest.length() > 0 {
+          return {
+            kind: ProviderDetail,
+            raw_id: rest,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "PUT,DELETE",
+          }
+        }
+      Some(index) => {
+        let raw_id = rest[:index].to_owned()
+        let suffix = rest[index:].to_owned()
+        if raw_id.length() > 0 && suffix == "/default" {
+          return {
+            kind: ProviderDefault,
+            raw_id,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "POST",
+          }
+        }
+      }
+    }
+  }
+  if raw_path == "/api/mcp-servers" {
+    return route_match(McpServers, "GET,HEAD,POST")
+  }
+  if raw_path.has_prefix("/api/mcp-servers/") {
+    let rest = raw_path[17:].to_owned()
+    if rest.length() > 0 && !rest.contains("/") {
+      return {
+        kind: McpServerDetail,
+        raw_id: rest,
+        raw_sid: "",
+        raw_aid: "",
+        raw_tail: "",
+        allow: "PUT,DELETE",
+      }
+    }
+  }
+  if raw_path == "/api/secrets" {
+    return route_match(Secrets, "GET,HEAD,POST")
+  }
+  if raw_path.has_prefix("/api/secrets/") {
+    let rest = raw_path[13:].to_owned()
+    if rest.length() > 0 && !rest.contains("/") {
+      return {
+        kind: SecretDetail,
+        raw_id: rest,
+        raw_sid: "",
+        raw_aid: "",
+        raw_tail: "",
+        allow: "DELETE",
+      }
+    }
+  }
+  if raw_path == "/api/skills" {
+    return route_match(Skills, "GET,HEAD")
+  }
+  if raw_path == "/api/skills/import" {
+    return route_match(SkillImport, "POST")
+  }
+  if raw_path.has_prefix("/api/skills/") {
+    let rest = raw_path[12:].to_owned()
+    if rest.length() > 0 && !rest.contains("/") {
+      return {
+        kind: SkillDetail,
+        raw_id: rest,
+        raw_sid: "",
+        raw_aid: "",
+        raw_tail: "",
+        allow: "DELETE",
+      }
+    }
+  }
+  if raw_path == "/api/toolhost" {
+    return route_match(Toolhost, "GET,HEAD")
+  }
+  if raw_path == "/api/toolhost/start" {
+    return route_match(ToolhostStart, "POST")
+  }
+  if raw_path == "/api/toolhost/stop" {
+    return route_match(ToolhostStop, "POST")
+  }
+  if raw_path == "/api/toolhost/restart" {
+    return route_match(ToolhostRestart, "POST")
   }
   if raw_path.has_prefix("/api/sessions/") {
     let rest = raw_path[14:].to_owned()

@@ -17,7 +17,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "state task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "stopped-check",
@@ -25,7 +25,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped task",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -47,7 +47,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -77,7 +77,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "state task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "stopped-check",
@@ -85,7 +85,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped task",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -107,7 +107,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -137,7 +137,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -161,7 +161,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "state task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "stopped-check",
@@ -169,7 +169,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped task",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -191,7 +191,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -215,7 +215,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "state task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "stopped-check",
@@ -223,7 +223,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped task",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -245,7 +245,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -275,7 +275,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -328,7 +328,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "local",
           "capabilities": {
             "send_message": true,
@@ -369,7 +369,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "state task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "stopped-check",
@@ -377,7 +377,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped task",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "local-meta",
@@ -385,7 +385,7 @@
             "turns": 3,
             "cost_usd": 0.25,
             "task": "meta task",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       }
@@ -562,6 +562,13 @@
               "limes-stopped-check"
             ],
             "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-toolhost"
+            ],
+            "key_in_env": false
           }
         ]
       },
@@ -579,7 +586,7 @@
               "limes-state-check",
               "limes-state-check-gateway"
             ],
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "ts": "<TS>",
@@ -590,7 +597,7 @@
               "limes-stopped-check",
               "limes-stopped-check-gateway"
             ],
-            "owner": "operator",
+            "owner": "person",
             "stopped_at": "<TS>"
           },
           {
@@ -602,15 +609,51 @@
               "limes-local-meta",
               "limes-local-meta-gateway"
             ],
-            "owner": "operator"
+            "owner": "person"
           }
         ],
         "console_audit": [],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "stopped",
+            "detail": "the managed toolhost container is not present; start it with POST /api/toolhost/start",
+            "updated_at": "<TS>"
+          }
+        ]
       },
-      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": [
+          {
+            "name": "limes_control",
+            "url": "http://limes-console:18991/mcp",
+            "tools": [
+              {
+                "name": "tool.propose",
+                "description": "Propose a validated Wasm tool artifact as a candidate tool; the person grants requested capabilities when needed.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "manifest_path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "manifest_path"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
       "sessions/local-meta/meta.json": {
         "session": "local-meta",
         "task": "meta task",
@@ -678,7 +721,8 @@
     },
     "tree": [
       "console.db",
-      "provider.key",
+      "mcp/",
+      "mcp/catalog.json",
       "sessions/",
       "sessions/local-meta/",
       "sessions/local-meta/log/",

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Wasm tools closed loop, end to end:
 #   session A (shell on, forge granted) builds and tests a tool;
-#   the operator registers it and serves it with toolhost + console + gateway;
+#   the person registers it and serves it with toolhost + console + gateway;
 #   session B (tool-first) discovers and calls it through the console lease;
 #   registering another tool/session while the console runs is picked up without a restart;
 #   and a direct `limes-forge` command is refused when the forge grant is off.
@@ -12,16 +12,21 @@
 #     <home>/tools/active/<name>/, appears in that session's catalog as `limes_tool_<name>`
 #     and is callable through `limes-mcp → gateway → toolhost serve --tools-dir`;
 #   * a capability-requesting tool stays pending (a fact, not in catalog/lease) until the
-#     operator grants capabilities; grant → active/callable, reject/revoke paths;
-#   * session scope stays hidden from another session's catalog/lease; the operator policy
+#     person grants capabilities; grant → active/callable, reject/revoke paths;
+#   * session scope stays hidden from another session's catalog/lease; the person policy
 #     LIMES_TOOL_AUTO_GLOBAL=1 makes pure-compute tools shared;
 #   * LIMES_TOOLHOST_URL unset leaves active DB tools recorded but unserved (`served:false`);
-#     a reserved or unusable operator registry keeps the last good state; DB v4 rows/events,
-#     artifact modes and the gateway ledger are checked. No DB in the toolhost, no secrets.
+#     reserved MCP server names are refused by the person API; DB v5 rows/events, artifact
+#     modes and the gateway ledger are checked. No DB in the toolhost, no secrets.
+#
+# ADR 0035: the console owns the MCP server entries and their artifact metadata in
+# console.db; the person seeds them through the authenticated /api/mcp-servers API (no
+# operator registry file). The toolhost remains an external process (LIMES_TOOLHOST_URL).
 # No network, no provider/MCP keys, no container.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+. "$ROOT/tests/console_registry_helper.sh"
 LIMES_BIN=${LIMES_BIN:-$ROOT/target/release/limes}
 AGENT=${LIMES_AGENT_COMPONENT:-$ROOT/build/components/limes-agent.component.wasm}
 TOOLHOST=${TOOLHOST:-$ROOT/target/debug/limes-toolhost}
@@ -196,11 +201,11 @@ require_ready() { # url label logfile
 }
 
 # Binaries the model invokes by name (`limes-forge`, `limes-mcp`) come from PATH, the way
-# an operator's builder image or a tool-first sandbox would expose them.
+# an person's builder image or a tool-first sandbox would expose them.
 #
 # The host runs model commands through `bash -lc`, and a login profile may reset PATH (this
 # container's /etc/profile does), which would drop the temporary bin directory. A tiny
-# `bash` shim keeps the PATH this suite exported, without reading the operator's profile;
+# `bash` shim keeps the PATH this suite exported, without reading the person's profile;
 # the real image installs limes-forge/limes-mcp in /usr/local/bin instead.
 BIN="$TMP/bin"
 mkdir -p "$BIN"
@@ -229,21 +234,14 @@ FORGE_LEGACY_WORK="$TMP/forge-legacy-work"
 TOOL_FIRST_HOME="$TMP/tool-first-home"
 TOOL_FIRST_WORK="$TMP/tool-first-work"
 CONSOLE_HOME="$TMP/console-home"
-REGISTRY="$TMP/mcp-registry.json"
 LEDGER="$TMP/ledger.jsonl"
 GLOBAL_HOME="$TMP/global-console-home"
-GLOBAL_REGISTRY="$TMP/global-registry.json"
 GLOBAL_LEDGER="$TMP/global-ledger.jsonl"
 EDGE_HOME="$TMP/edge-console-home"
-EDGE_REGISTRY="$TMP/edge-registry.json"
 RESERVED_HOME="$TMP/reserved-console-home"
-RESERVED_REGISTRY="$TMP/reserved-registry.json"
 mkdir -p "$SESSION_A_HOME" "$SESSION_A_WORK" "$SESSION_B_HOME" "$SESSION_B_WORK" \
   "$FORGE_DENIED_HOME" "$FORGE_DENIED_WORK" "$FORGE_LEGACY_HOME" "$FORGE_LEGACY_WORK" \
   "$TOOL_FIRST_HOME" "$TOOL_FIRST_WORK" "$CONSOLE_HOME" "$GLOBAL_HOME" "$EDGE_HOME" "$RESERVED_HOME"
-printf '{"servers":[],"sessions":{}}\n' > "$GLOBAL_REGISTRY"
-printf '{"servers":[],"sessions":{}}\n' > "$EDGE_REGISTRY"
-printf '{"servers":[{"name":"limes_control","url":"http://127.0.0.1:1/mcp","auth_header":"","tools":[{"name":"x","description":"x","inputSchema":{"type":"object"}}]}],"sessions":{}}\n' > "$RESERVED_REGISTRY"
 
 # ---------------------------------------------------------------------------
 # 1. Session A — a shell-enabled, forge-granted session writes and builds a tool.
@@ -536,9 +534,9 @@ GRANT = {"fs": {"read": ["/etc/hosts"], "write": []}}
 write_variant(work, "proposed", "proposed_tool", "A pure-compute tool proposed from session-b", PURE)
 # Main console: capability-bearing tools.
 write_variant(work, "needs-grant", "needs_grant_tool",
-              "A tool requesting fs read that needs an operator capability grant", GRANT)
+              "A tool requesting fs read that needs an person capability grant", GRANT)
 write_variant(work, "rejected", "rejected_tool",
-              "A capability-bearing tool the operator rejects", GRANT)
+              "A capability-bearing tool the person rejects", GRANT)
 # Main console: invalid digest -> JSON-RPC error + tool_propose_denied, no rows.
 write_variant(work, "invalid", "invalid_tool", "A tool whose wasm digest does not match", PURE, corrupt_sha=True)
 # Main console: path traversal manifest_path must be refused (manifest lives outside work).
@@ -555,46 +553,6 @@ mkdir -p "$CONSOLE_HOME/ephemeral/session-b/escape-outside"
 cp "$CONSOLE_HOME/ephemeral/session-b/work/invalid/tool.manifest.json" "$CONSOLE_HOME/ephemeral/session-b/escape-outside/tool.manifest.json"
 cp "$CONSOLE_HOME/ephemeral/session-b/work/invalid/tool.wasm" "$CONSOLE_HOME/ephemeral/session-b/escape-outside/tool.wasm"
 
-# Register before the console starts, then repeat to prove idempotency.
-if "$TOOLHOST" register "$MANIFEST" --registry "$REGISTRY" --url "$TOOLHOST_URL" \
-  --session session-b >"$TMP/register1.out" 2>"$TMP/register1.err"; then
-  ok "limes-toolhost register creates the registry entry"
-else
-  note_fail "limes-toolhost register failed" "$TMP/register1.err"
-fi
-REGISTRY_ONCE=$(cat "$REGISTRY" 2>/dev/null || true)
-if "$TOOLHOST" register "$MANIFEST" --registry "$REGISTRY" --url "$TOOLHOST_URL" \
-  --session session-b >"$TMP/register2.out" 2>"$TMP/register2.err"; then
-  ok "limes-toolhost register can be re-run"
-else
-  note_fail "the second limes-toolhost register failed" "$TMP/register2.err"
-fi
-REGISTRY_TWICE=$(cat "$REGISTRY" 2>/dev/null || true)
-if [ -n "$REGISTRY_ONCE" ] && [ "$REGISTRY_ONCE" = "$REGISTRY_TWICE" ]; then
-  ok "register is idempotent (byte-identical registry)"
-else
-  bad "register changed the registry on a re-run"
-fi
-check "the registry entry names the artifact's server" "loop_tool" \
-  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["servers"][0]["name"])' "$REGISTRY" 2>/dev/null || true)"
-check "the registry entry carries the toolhost URL" "$TOOLHOST_URL" \
-  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["servers"][0]["url"])' "$REGISTRY" 2>/dev/null || true)"
-check "the registry entry is public (auth_header empty)" "" \
-  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["servers"][0]["auth_header"])' "$REGISTRY" 2>/dev/null || true)"
-check "the registry allowlists session-b" '["loop_tool"]' \
-  "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["sessions"]["session-b"]))' "$REGISTRY" 2>/dev/null || true)"
-PRINTED=$("$TOOLHOST" register "$MANIFEST" --print --url "$TOOLHOST_URL" 2>"$TMP/print.err" || true)
-case "$PRINTED" in
-  *'"name": "loop_tool"'*'"visibility": "shared"'*'"url": "'"$TOOLHOST_URL"'"'*)
-    ok "register --print prints the resulting server entry" ;;
-  *) bad "register --print output did not carry the entry: $(cat "$TMP/print.err" 2>/dev/null)" ;;
-esac
-if [ "$(cat "$REGISTRY" 2>/dev/null || true)" = "$REGISTRY_TWICE" ]; then
-  ok "register --print writes nothing"
-else
-  bad "register --print modified the registry file"
-fi
-
 LIMES_TOOLHOST_STATE="$TMP/toolhost-state.json" "$TOOLHOST" serve "$MANIFEST" "$HOT_MANIFEST" \
   --listen "127.0.0.1:$TH_PORT" >"$TMP/toolhost.out" 2>"$TMP/toolhost.err" &
 TH_PID=$!
@@ -605,11 +563,9 @@ LIMES_TOOLHOST_STATE="$TMP/toolhost-dir-state.json" "$TOOLHOST" serve --tools-di
 DIR_TH_PID=$!
 
 LIMES_HOME="$CONSOLE_HOME" \
-LIMES_CONSOLE_TOKEN=operator-token \
+LIMES_CONSOLE_TOKEN=person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$C_PORT" \
 LIMES_LAUNCHER=none \
-LIMES_MCP_CONFIG_FILE="$REGISTRY" \
-LIMES_MCP_SECRETS_DIR="" \
 LIMES_MCP_INTERNAL_TOKEN=service-token \
 LIMES_LAUNCHER_MCP_INTERNAL_URL="$CONSOLE_API" \
 LIMES_TOOLHOST_URL="$CONSOLE_TOOLHOST_URL" \
@@ -618,7 +574,48 @@ CONSOLE_PID=$!
 
 require_ready "http://127.0.0.1:$TH_PORT/health" "toolhost serves the artifacts" "$TMP/toolhost.err" || exit 1
 require_ready "http://127.0.0.1:$DIR_TH_PORT/health" "toolhost serves the active tools directory" "$TMP/toolhost-dir.err" || exit 1
-require_ready "$CONSOLE_API/api/health" "console starts with the operator registry" "$TMP/console.err" || exit 1
+require_ready "$CONSOLE_API/api/health" "console starts with an empty MCP registry" "$TMP/console.err" || exit 1
+
+# The person registers the built artifact as a DB MCP server through the API (no operator
+# registry file); the toolhost URL is the artifact's MCP endpoint, the allowlist is
+# session-b. `world_tool` is added later while the console runs (hot-add).
+artifact_mcp_body() { # manifest url sessions_json -> compact JSON body
+  python3 - "$1" "$2" "$3" <<'PY'
+import json
+import sys
+
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+artifact = {
+    "name": manifest["name"],
+    "version": manifest["version"],
+    "description": manifest["description"],
+    "runtime": manifest["runtime"],
+    "inputSchema": manifest.get("inputSchema", {}),
+    "permissions": manifest.get("permissions", {}),
+    "sourceSha256": manifest["sourceSha256"],
+    "wasmSha256": manifest["wasmSha256"],
+    "visibility": "shared",
+}
+body = {
+    "name": manifest["name"],
+    "url": sys.argv[2],
+    "auth_header": "",
+    "tools": [{
+        "name": manifest["name"],
+        "description": manifest["description"],
+        "inputSchema": manifest.get("inputSchema", {}),
+    }],
+    "artifact": artifact,
+    "sessions": json.loads(sys.argv[3]),
+}
+print(json.dumps(body, separators=(",", ":")))
+PY
+}
+check "POST /api/mcp-servers registers the built artifact (loop_tool)" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(artifact_mcp_body "$MANIFEST" "$TOOLHOST_URL" '["session-b"]')" "$TMP/loop-server.json")"
+check "the DB MCP server carries the artifact's server name, URL and allowlist" "loop_tool|$TOOLHOST_URL|[\"session-b\"]|false" \
+  "$(json_field "$TMP/loop-server.json" server.name)|$(json_field "$TMP/loop-server.json" server.url)|$(json_field "$TMP/loop-server.json" server.sessions)|$(json_field "$TMP/loop-server.json" server.has_credential)"
 
 LIMES_API_KEY=dummy \
 LIMES_GATEWAY_LISTEN="127.0.0.1:$GW_PORT" \
@@ -633,8 +630,8 @@ require_ready "http://127.0.0.1:$GW_PORT/health" "gateway starts for session-b" 
 
 TOOLS_BODY="$TMP/tools-before.json"
 TOOLS_CODE=$(curl -sS -o "$TOOLS_BODY" -w '%{http_code}' \
-  -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools" || true)
-check "GET /api/tools returns 200 with the operator token" "200" "$TOOLS_CODE"
+  -H 'Authorization: Bearer person-token' "$CONSOLE_API/api/tools" || true)
+check "GET /api/tools returns 200 with the person token" "200" "$TOOLS_CODE"
 check "GET /api/tools lists the artifact built in session A" "loop_tool" \
   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(t[0].get("name",""))' "$TOOLS_BODY" 2>/dev/null || true)"
 MANIFEST_WASM=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["wasmSha256"])' "$MANIFEST")
@@ -645,11 +642,13 @@ check "GET /api/tools reports the owning server" "loop_tool" \
 check "GET /api/tools reports the session allowlist" '["session-b"]' \
   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=d.get("tools") or [{}]; print(json.dumps(t[0].get("allowedSessions")))' "$TOOLS_BODY" 2>/dev/null || true)"
 
-CATALOG="$CONSOLE_HOME/mcp/catalog.json"
+# The allowlist makes loop_tool a session-b server: the global catalog stays free of it,
+# while the per-session catalog (and the one the gateway's limes-mcp reads) lists it.
+CATALOG="$CONSOLE_HOME/mcp/catalogs/session-b.json"
 if [ -f "$CATALOG" ] && catalog_has "$CATALOG" loop_tool; then
-  ok "the console wrote <home>/mcp/catalog.json with the tool"
+  ok "the console wrote the session-b catalog with the tool"
 else
-  bad "the console did not write a catalog containing loop_tool: $CATALOG"
+  bad "the console did not write a session catalog containing loop_tool: $CATALOG"
 fi
 
 # ---------------------------------------------------------------------------
@@ -673,37 +672,33 @@ check "before hot-add, the console refuses a lease for the unregistered artifact
 check "before hot-add, the console lists exactly one tool" "1" \
   "$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("tools",[])))' "$TOOLS_BODY" 2>/dev/null || true)"
 
-if "$TOOLHOST" register "$MANIFEST" "$HOT_MANIFEST" --registry "$REGISTRY" \
-  --url "$TOOLHOST_URL" --session session-b --session session-c \
-  >"$TMP/hot-add.out" 2>"$TMP/hot-add.err"; then
-  ok "operator registers a second artifact and session while the console runs"
-else
-  note_fail "the hot-add register command failed" "$TMP/hot-add.err"
-fi
+hot_code=$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+  "$(artifact_mcp_body "$HOT_MANIFEST" "$TOOLHOST_URL" '["session-b","session-c"]')" "$TMP/world-server.json")
+check "POST /api/mcp-servers adds a second artifact and session while the console runs" "201" "$hot_code"
 if kill -0 "$CONSOLE_PID" 2>/dev/null; then
   ok "the console is still the same running process"
 else
   bad "the console process exited during hot-add"
 fi
-if [ -f "$REGISTRY" ]; then
-  check "the registry now holds both artifacts" "loop_tool,world_tool" \
-    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(s.get("name","") for s in d.get("servers",[])))' "$REGISTRY" 2>/dev/null || true)"
-  check "hot-add adds both servers to the new session's allowlist" '["loop_tool","world_tool"]' \
-    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["sessions"]["session-c"], separators=(",", ":")))' "$REGISTRY" 2>/dev/null || true)"
-fi
+check "PUT /api/mcp-servers/loop_tool widens the allowlist while the console runs" "200|[\"session-b\",\"session-c\"]" \
+  "$(console_http "$CONSOLE_API" PUT /api/mcp-servers/loop_tool person-token '{"sessions":["session-b","session-c"]}' "$TMP/loop-server-put.json")|$(json_field "$TMP/loop-server-put.json" server.sessions)"
+check "GET /api/mcp-servers lists both DB servers" "loop_tool,world_tool" \
+  "$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/servers-after.json" >/dev/null; \
+     python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(sorted(s.get("name","") for s in d.get("servers",[]))))' "$TMP/servers-after.json" 2>/dev/null || true)"
 
 TOOLS_AFTER="$TMP/tools-after.json"
 TOOLS_AFTER_CODE=$(curl -sS -o "$TOOLS_AFTER" -w '%{http_code}' \
-  -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools" || true)
+  -H 'Authorization: Bearer person-token' "$CONSOLE_API/api/tools" || true)
 check "GET /api/tools still returns 200 after hot-add" "200" "$TOOLS_AFTER_CODE"
 check "the second artifact is visible without a console restart" "loop_tool,world_tool" \
   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(",".join(t.get("name","") for t in d.get("tools",[])))' "$TOOLS_AFTER" 2>/dev/null || true)"
 check "hot-add updates the existing artifact's allowedSessions" '["session-b","session-c"]' \
   "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); t=next((t for t in d.get("tools",[]) if t.get("name")=="loop_tool"), {}); print(json.dumps(t.get("allowedSessions"), separators=(",", ":")))' "$TOOLS_AFTER" 2>/dev/null || true)"
-if [ -f "$CATALOG" ] && catalog_has "$CATALOG" world_tool; then
-  ok "the catalog is rewritten with the hot-added tool"
+refresh_policy session-b >/dev/null
+if [ -f "$(catalog_for session-b)" ] && catalog_has "$(catalog_for session-b)" world_tool; then
+  ok "the session-b catalog is regenerated with the hot-added tool"
 else
-  bad "the catalog was not rewritten with world_tool"
+  bad "the session-b catalog was not regenerated with world_tool"
 fi
 check "after hot-add, the console leases the new artifact for session-b" "200" \
   "$(lease_code session-b world_tool)"
@@ -797,12 +792,12 @@ case "$hot_call" in
 esac
 
 # ===========================================================================
-# 6. Phase 1 tool sedimentation (ADR 0033): model proposes, operator grants
-#    capabilities, the operator-provisioned toolhost serves the materialized
+# 6. Phase 1 tool sedimentation (ADR 0033): model proposes, person grants
+#    capabilities, the person-provisioned toolhost serves the materialized
 #    active directory. The console never starts the toolhost; the toolhost
 #    never reads console.db.
 # ===========================================================================
-echo "== Phase 1: model-proposed tools, capability grants, operator toolhost =="
+echo "== Phase 1: model-proposed tools, capability grants, person toolhost =="
 cat > "$TMP/tools_assert.py" <<'PYEOF'
 import hashlib
 import json
@@ -938,7 +933,7 @@ def mode_auto(home, db, tool_id, wasm_src):
     """Pure-compute proposal auto-activated at session scope: DB rows, events, files."""
     conn = db_open(db)
     try:
-        check("auto: schema user_version is 4", conn.execute("PRAGMA user_version").fetchone()[0], 4)
+        check("auto: schema user_version is 5", conn.execute("PRAGMA user_version").fetchone()[0], 5)
         row = tool_row(conn, tool_id)
         check_true("auto: tools row exists", row is not None, "missing " + tool_id)
         if row:
@@ -1011,7 +1006,7 @@ def mode_pending(home, db, tool_id):
 
 
 def mode_granted(home, db, tool_id):
-    """Operator grant: active/session scope, operator grant, events, active files."""
+    """Operator grant: active/session scope, person grant, events, active files."""
     conn = db_open(db)
     try:
         row = tool_row(conn, tool_id)
@@ -1021,8 +1016,8 @@ def mode_granted(home, db, tool_id):
             check_true("granted: activated_at set, revoked_at null", isinstance(row["activated_at"], int) and row["revoked_at"] is None,
                         (row["activated_at"], row["revoked_at"]))
         grant = grant_row(conn, tool_id)
-        check_true("granted: operator grant row (granted_by operator, grant_kind operator, session, not revoked)",
-                    grant is not None and grant["grant_kind"] == "operator" and grant["granted_by"] == "operator"
+        check_true("granted: person grant row (granted_by person, grant_kind person, session, not revoked)",
+                    grant is not None and grant["grant_kind"] == "person" and grant["granted_by"] == "person"
                     and grant["scope"] == "session" and grant["revoked_at"] is None,
                     grant)
         if grant and row:
@@ -1033,9 +1028,9 @@ def mode_granted(home, db, tool_id):
             check_true("granted: grant capabilities = requested permissions", same,
                        (grant["capabilities_json"], row["requested_permissions"]))
         events = events_for(conn, tool_id)
-        check_true("granted: control_events has tool_granted + tool_activated (operator)",
-                    any(e[1] == "tool_granted" and e[0] == "operator" for e in events)
-                    and any(e[1] == "tool_activated" and e[0] == "operator" for e in events),
+        check_true("granted: control_events has tool_granted + tool_activated (person)",
+                    any(e[1] == "tool_granted" and e[0] == "person" for e in events)
+                    and any(e[1] == "tool_activated" and e[0] == "person" for e in events),
                     events)
     finally:
         conn.close()
@@ -1053,8 +1048,8 @@ def mode_rejected(home, db, tool_id):
                         (row["activated_at"], row["revoked_at"]))
         check("rejected: no capability grant", grant_row(conn, tool_id), None)
         events = events_for(conn, tool_id)
-        check_true("rejected: control_events has tool_rejected (operator)",
-                    any(e[1] == "tool_rejected" and e[0] == "operator" for e in events), events)
+        check_true("rejected: control_events has tool_rejected (person)",
+                    any(e[1] == "tool_rejected" and e[0] == "person" for e in events), events)
     finally:
         conn.close()
     check_true("rejected: candidate dir kept as proposal history", os.path.isdir(candidate_dir(home, tool_id)))
@@ -1072,8 +1067,8 @@ def mode_revoked(home, db, tool_id):
         grant = grant_row(conn, tool_id)
         check_true("revoked: grant row revoked", grant is not None and isinstance(grant["revoked_at"], int), grant)
         events = events_for(conn, tool_id)
-        check_true("revoked: control_events has tool_revoked (operator)",
-                    any(e[1] == "tool_revoked" and e[0] == "operator" for e in events), events)
+        check_true("revoked: control_events has tool_revoked (person)",
+                    any(e[1] == "tool_revoked" and e[0] == "person" for e in events), events)
     finally:
         conn.close()
     check("revoked: active directory removed", os.path.exists(active_dir(home, "needs_grant_tool")), False)
@@ -1084,7 +1079,7 @@ def mode_final(home, db):
     """Whole main-console tool record: three stored tools, transitions, denied attempts."""
     conn = db_open(db)
     try:
-        check("final: schema user_version is 4", conn.execute("PRAGMA user_version").fetchone()[0], 4)
+        check("final: schema user_version is 5", conn.execute("PRAGMA user_version").fetchone()[0], 5)
         rows = conn.execute("SELECT name, status, scope, session_id FROM tools ORDER BY name").fetchall()
         check("final: tools are proposed_tool(active/session), needs_grant_tool(revoked/session), rejected_tool(rejected/session)",
               rows, [("needs_grant_tool", "revoked", "session", "session-b"),
@@ -1093,7 +1088,7 @@ def mode_final(home, db):
         check_true("final: invalid_tool was never stored", conn.execute("SELECT COUNT(*) FROM tools WHERE name = 'invalid_tool'").fetchone()[0] == 0)
         check("final: three builds (invalid proposal left no build row)",
               conn.execute("SELECT COUNT(*) FROM tool_builds").fetchone()[0], 3)
-        check("final: two grants (auto + operator)",
+        check("final: two grants (auto + person)",
               conn.execute("SELECT COUNT(*) FROM capability_grants").fetchone()[0], 2)
         events = conn.execute("SELECT actor, action, tool_id, session_id FROM control_events ORDER BY seq").fetchall()
         counts = {}
@@ -1308,7 +1303,7 @@ case "$LC_B" in
   *) LC_TOOL_OK=0 ;;
 esac
 check "session-b's catalog offers limes_control at the console's own /mcp URL with tool.propose" "1|1" "$LC_URL_OK|$LC_TOOL_OK"
-check "session-b's catalog keeps the operator-registry artifacts (loop_tool/world_tool)" "yes" \
+check "session-b's catalog keeps the person-registry artifacts (loop_tool/world_tool)" "yes" \
   "$(catalog_has "$(catalog_for session-b)" loop_tool && catalog_has "$(catalog_for session-b)" world_tool && echo yes || echo no)"
 check "session-other's catalog offers limes_control to every session" "yes" \
   "$(catalog_has "$(catalog_for session-other)" tool.propose && echo yes || echo no)"
@@ -1331,7 +1326,7 @@ check "the directory-mode toolhost returns 404 for POST /mcp/<unknown>" "404" \
 
 # --- 6.2 pure-compute proposal through limes-mcp -> gateway -> limes_control -
 # The model (session-b) calls tool.propose explicitly. Empty permissions are
-# auto-activated by operator policy at the default scope: session.
+# auto-activated by person policy at the default scope: session.
 if propose_gw "$(catalog_for session-b)" "proposed/tool.manifest.json" "$TMP/propose-auto.json"; then
   ok "limes-mcp call limes_control tool.propose (pure compute) exits 0"
 else
@@ -1397,7 +1392,7 @@ check "toolhost /mcp/proposed_tool rejects tools/call for a different tool name 
      --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"needs_grant_tool","arguments":{}}}' \
      "$CONSOLE_TOOLHOST_URL/mcp/proposed_tool" | grep -qx 200 && grep -qF '"code":-32602' "$TMP/toolhost-wrong-name.json" && echo yes || echo no)"
 
-# --- 6.3 a capability-bearing tool stays pending until the operator grants ---
+# --- 6.3 a capability-bearing tool stays pending until the person grants ---
 if propose_gw "$(catalog_for session-b)" "needs-grant/tool.manifest.json" "$TMP/propose-grant.json"; then
   ok "limes-mcp call limes_control tool.propose (capability-bearing) exits 0"
 else
@@ -1415,8 +1410,8 @@ if [ -s "$TMP/propose-grant.json" ] && extract_mcp_text "$TMP/propose-grant.json
   check "pending proposal: requested_permissions is non-empty (needs a grant)" "no" \
     "$(perm_empty "$TMP/propose-grant-inner.json" candidate.requested_permissions)"
   case "$(pyfield "$TMP/propose-grant-inner.json" message)" in
-    *[Gg]rant*) ok "pending proposal: message tells the model capabilities need an operator grant" ;;
-    *) bad "pending proposal: message does not mention the operator grant: $(pyfield "$TMP/propose-grant-inner.json" message)" ;;
+    *[Gg]rant*) ok "pending proposal: message tells the model capabilities need an person grant" ;;
+    *) bad "pending proposal: message does not mention the person grant: $(pyfield "$TMP/propose-grant-inner.json" message)" ;;
   esac
 else
   bad "pending proposal: response is not a JSON-RPC result with content text"
@@ -1428,17 +1423,17 @@ check "a pending tool is not in the proposing session's catalog" "no" \
 check "a pending tool is not leasable/callable" "403" \
   "$(lease_at "$CONSOLE_API" service-token session-b limes_tool_needs_grant_tool)"
 check "GET /api/tool-proposals/<pending id> answers 200" "200" \
-  "$(op_api_at "$CONSOLE_API" operator-token GET "/api/tool-proposals/$GRANT_TOOL_ID" "" "$TMP/op-grant-pending.json")"
-check "the operator view shows pending, session scope, served:false and the requested fs.read" \
+  "$(op_api_at "$CONSOLE_API" person-token GET "/api/tool-proposals/$GRANT_TOOL_ID" "" "$TMP/op-grant-pending.json")"
+check "the person view shows pending, session scope, served:false and the requested fs.read" \
   "$(printf '%s|%s|%s|%s' "$(pyfield "$TMP/op-grant-pending.json" tool.status)" "$(pyfield "$TMP/op-grant-pending.json" tool.scope)" "$(pyfield "$TMP/op-grant-pending.json" tool.served)" "$(pyfield "$TMP/op-grant-pending.json" tool.requested_permissions | grep -qF '/etc/hosts' && echo fs-read || echo missing)")" \
   "pending|session|false|fs-read"
 check "GET /api/tool-proposals lists the two proposals" "2" \
-  "$(op_api_at "$CONSOLE_API" operator-token GET "/api/tool-proposals" "" "$TMP/op-list-2.json" >/dev/null; pyfield "$TMP/op-list-2.json" tools | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
+  "$(op_api_at "$CONSOLE_API" person-token GET "/api/tool-proposals" "" "$TMP/op-list-2.json" >/dev/null; pyfield "$TMP/op-list-2.json" tools | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
 check "an invalid grant scope is a 400 and leaves the proposal pending" "400" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" '{"scope":"global"}' "$TMP/op-grant-bad.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" '{"scope":"global"}' "$TMP/op-grant-bad.json")"
 # Operator grants the requested capabilities (default scope session).
 check "POST /api/tool-proposals/<id>/grant (empty body, default session) answers 200" "200" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" "" "$TMP/op-granted.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" "" "$TMP/op-granted.json")"
 check "the granted view is active, session scope, served:true" \
   "$(printf '%s|%s|%s|%s' "$(pyfield "$TMP/op-granted.json" tool.status)" "$(pyfield "$TMP/op-granted.json" tool.scope)" "$(pyfield "$TMP/op-granted.json" tool.session_id)" "$(pyfield "$TMP/op-granted.json" tool.served)")" \
   "active|session|session-b|true"
@@ -1463,11 +1458,11 @@ check "the granted session-scoped tool stays hidden from session-other's catalog
 check "session-other may not lease the granted tool" "403" \
   "$(lease_at "$CONSOLE_API" service-token session-other limes_tool_needs_grant_tool)"
 check "granting an already-active tool answers 409" "409" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" '{}' "$TMP/op-grant-again.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/grant" '{}' "$TMP/op-grant-again.json")"
 check "rejecting an active tool answers 409" "409" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/reject" '{}' "$TMP/op-reject-active.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/reject" '{}' "$TMP/op-reject-active.json")"
 
-# --- 6.4 reject: a pending proposal the operator declines is a fact, not hidden ---
+# --- 6.4 reject: a pending proposal the person declines is a fact, not hidden ---
 if propose_gw "$(catalog_for session-b)" "rejected/tool.manifest.json" "$TMP/propose-reject.json"; then
   ok "limes-mcp call limes_control tool.propose (to be rejected) exits 0"
 else
@@ -1480,9 +1475,9 @@ if [ -s "$TMP/propose-reject.json" ] && extract_mcp_text "$TMP/propose-reject.js
     "$(printf '%s|%s' "$(pyfield "$TMP/propose-reject-inner.json" candidate.status)" "$(pyfield "$TMP/propose-reject-inner.json" candidate.scope)")" "pending|session"
 fi
 check "a pending proposal with a bad grant scope stays pending (400)" "400" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$REJECT_TOOL_ID/grant" '{"scope":"global"}' "$TMP/op-reject-bad.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$REJECT_TOOL_ID/grant" '{"scope":"global"}' "$TMP/op-reject-bad.json")"
 check "POST /api/tool-proposals/<id>/reject answers 200" "200" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$REJECT_TOOL_ID/reject" '{"reason":"not needed"}' "$TMP/op-rejected.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$REJECT_TOOL_ID/reject" '{"reason":"not needed"}' "$TMP/op-rejected.json")"
 check "the rejected view is rejected and not served" \
   "$(printf '%s|%s' "$(pyfield "$TMP/op-rejected.json" tool.status)" "$(pyfield "$TMP/op-rejected.json" tool.served)")" "rejected|false"
 tools_check rejected "$CONSOLE_HOME" "$CONSOLE_HOME/console.db" "$REJECT_TOOL_ID"
@@ -1492,13 +1487,13 @@ check "the rejected tool is not in the catalog" "no" \
 check "the rejected tool is not leasable" "403" \
   "$(lease_at "$CONSOLE_API" service-token session-b limes_tool_rejected_tool)"
 check "rejecting again answers 409" "409" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$REJECT_TOOL_ID/reject" '{}' "$TMP/op-reject-again.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$REJECT_TOOL_ID/reject" '{}' "$TMP/op-reject-again.json")"
 check "granting a rejected tool answers 409" "409" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$REJECT_TOOL_ID/grant" '{}' "$TMP/op-grant-rejected.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$REJECT_TOOL_ID/grant" '{}' "$TMP/op-grant-rejected.json")"
 
 # --- 6.5 revoke: the active directory disappears; the record stays as history ---
 check "POST /api/tool-proposals/<id>/revoke answers 200" "200" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/revoke" '{}' "$TMP/op-revoked.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/revoke" '{}' "$TMP/op-revoked.json")"
 check "the revoked view is revoked, has revoked_at and served:false" \
   "$(printf '%s|%s|%s' "$(pyfield "$TMP/op-revoked.json" tool.status)" "$(pyfield "$TMP/op-revoked.json" tool.served)" "$([ -n "$(pyfield "$TMP/op-revoked.json" tool.revoked_at)" ] && echo set || echo empty)")" \
   "revoked|false|set"
@@ -1515,9 +1510,9 @@ else
   ok "calling a revoked tool through the gateway fails after the catalog drops it"
 fi
 check "revoking a revoked tool answers 409" "409" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/$GRANT_TOOL_ID/revoke" '{}' "$TMP/op-revoke-again.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/$GRANT_TOOL_ID/revoke" '{}' "$TMP/op-revoke-again.json")"
 check "revoking an unknown tool answers 404" "404" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals/tl_000000000000000000000000/revoke" '{}' "$TMP/op-revoke-missing.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals/tl_000000000000000000000000/revoke" '{}' "$TMP/op-revoke-missing.json")"
 
 # --- 6.6 negatives: auth/header/session/tool errors and denied proposals ------
 check "POST /mcp without auth answers 401" "401" \
@@ -1542,22 +1537,22 @@ propose_gw "$(catalog_for session-b)" "invalid/tool.manifest.json" "$TMP/propose
 check "the invalid-digest proposal is reported to the model as a JSON-RPC error naming the digest" "yes" \
   "$(grep -qF 'JSON-RPC code -32000' "$TMP/propose-invalid.json.err" 2>/dev/null && grep -qiE 'sha|digest|wasm' "$TMP/propose-invalid.json.err" && echo yes || echo no)"
 check "the invalid-digest proposal leaves no tool row" "no" \
-  "$(op_api_at "$CONSOLE_API" operator-token GET "/api/tool-proposals" "" "$TMP/op-after-invalid.json" >/dev/null; grep -qF 'invalid_tool' "$TMP/op-after-invalid.json" && echo yes || echo no)"
+  "$(op_api_at "$CONSOLE_API" person-token GET "/api/tool-proposals" "" "$TMP/op-after-invalid.json" >/dev/null; grep -qF 'invalid_tool' "$TMP/op-after-invalid.json" && echo yes || echo no)"
 # Traversal: manifest_path escaping the work copy is refused; no row; denied event.
 propose_gw "$(catalog_for session-b)" "../escape-outside/tool.manifest.json" "$TMP/propose-escape.json" || true
 check "the escaping manifest_path is reported to the model as a JSON-RPC error" "yes" \
   "$(grep -qF 'JSON-RPC code -32000' "$TMP/propose-escape.json.err" 2>/dev/null && grep -qiE 'path|invalid|escape|outside|range|segment' "$TMP/propose-escape.json.err" && echo yes || echo no)"
 check "the escaping manifest_path leaves no tool row" "no" \
-  "$(op_api_at "$CONSOLE_API" operator-token GET "/api/tool-proposals" "" "$TMP/op-after-escape.json" >/dev/null; grep -qF 'escape' "$TMP/op-after-escape.json" && echo yes || echo no)"
+  "$(op_api_at "$CONSOLE_API" person-token GET "/api/tool-proposals" "" "$TMP/op-after-escape.json" >/dev/null; grep -qF 'escape' "$TMP/op-after-escape.json" && echo yes || echo no)"
 # Operator API auth/method/not-found negatives.
-check "GET /api/tool-proposals without the operator token answers 401" "401" \
+check "GET /api/tool-proposals without the person token answers 401" "401" \
   "$(curl -sS -o "$TMP/op-noauth.json" -w '%{http_code}' "$CONSOLE_API/api/tool-proposals" || true)"
 check "POST /api/tool-proposals (collection) answers 405" "405" \
-  "$(op_api_at "$CONSOLE_API" operator-token POST "/api/tool-proposals" '{}' "$TMP/op-method.json")"
+  "$(op_api_at "$CONSOLE_API" person-token POST "/api/tool-proposals" '{}' "$TMP/op-method.json")"
 check "GET /api/tool-proposals/<unknown> answers 404" "404" \
-  "$(op_api_at "$CONSOLE_API" operator-token GET "/api/tool-proposals/tl_000000000000000000000000" "" "$TMP/op-missing.json")"
-check "GET /api/tools stays the operator-registry view (no DB tools listed)" "2" \
-  "$(curl -sS -o "$TMP/tools-final.json" -H 'Authorization: Bearer operator-token' "$CONSOLE_API/api/tools" || true; python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("tools",[])))' "$TMP/tools-final.json" 2>/dev/null || echo "")"
+  "$(op_api_at "$CONSOLE_API" person-token GET "/api/tool-proposals/tl_000000000000000000000000" "" "$TMP/op-missing.json")"
+check "GET /api/tools stays the person-registry view (no DB tools listed)" "2" \
+  "$(curl -sS -o "$TMP/tools-final.json" -H 'Authorization: Bearer person-token' "$CONSOLE_API/api/tools" || true; python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("tools",[])))' "$TMP/tools-final.json" 2>/dev/null || echo "")"
 tools_check final "$CONSOLE_HOME" "$CONSOLE_HOME/console.db"
 
 # --- 6.7 LIMES_TOOLHOST_URL unset: active in the DB, not served (a fact) -----
@@ -1565,11 +1560,9 @@ echo "== Phase 1: no LIMES_TOOLHOST_URL -> active but unserved =="
 EDGE_PORT=$(free_port)
 EDGE_URL="http://127.0.0.1:$EDGE_PORT"
 LIMES_HOME="$EDGE_HOME" \
-LIMES_CONSOLE_TOKEN=edge-operator-token \
+LIMES_CONSOLE_TOKEN=edge-person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$EDGE_PORT" \
 LIMES_LAUNCHER=none \
-LIMES_MCP_CONFIG_FILE="$EDGE_REGISTRY" \
-LIMES_MCP_SECRETS_DIR="" \
 LIMES_MCP_INTERNAL_TOKEN=edge-service-token \
 LIMES_LAUNCHER_MCP_INTERNAL_URL="$EDGE_URL" \
   "$CONSOLE" serve >"$TMP/edge-console.out" 2>"$TMP/edge-console.err" &
@@ -1593,8 +1586,8 @@ if extract_mcp_text "$TMP/edge-propose.json" "$TMP/edge-propose-inner.json"; the
 else
   bad "edge: propose response is not a JSON-RPC result with content text"
 fi
-check "edge: operator view reports served:false for the active tool" "false" \
-  "$(op_api_at "$EDGE_URL" edge-operator-token GET "/api/tool-proposals/$UNSERVED_TOOL_ID" "" "$TMP/edge-view.json" >/dev/null; pyfield "$TMP/edge-view.json" tool.served)"
+check "edge: person view reports served:false for the active tool" "false" \
+  "$(op_api_at "$EDGE_URL" edge-person-token GET "/api/tool-proposals/$UNSERVED_TOOL_ID" "" "$TMP/edge-view.json" >/dev/null; pyfield "$TMP/edge-view.json" tool.served)"
 tools_check edge "$EDGE_HOME" "$EDGE_HOME/console.db" "$UNSERVED_TOOL_ID"
 check "edge: refresh policy after the proposal answers 200" "200" "$(refresh_policy_at "$EDGE_URL" edge-service-token session-edge)"
 check "edge: the active tool is not in the catalog while LIMES_TOOLHOST_URL is unset" "no" \
@@ -1608,13 +1601,10 @@ OFF_HOME="$TMP/off-console-home"
 OFF_PORT=$(free_port)
 OFF_URL="http://127.0.0.1:$OFF_PORT"
 mkdir -p "$OFF_HOME/sessions/session-off"
-printf '{"servers":[],"sessions":{}}\n' > "$TMP/off-registry.json"
 LIMES_HOME="$OFF_HOME" \
-LIMES_CONSOLE_TOKEN=off-operator-token \
+LIMES_CONSOLE_TOKEN=off-person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$OFF_PORT" \
 LIMES_LAUNCHER=none \
-LIMES_MCP_CONFIG_FILE="$TMP/off-registry.json" \
-LIMES_MCP_SECRETS_DIR="" \
 LIMES_MCP_INTERNAL_TOKEN=off-service-token \
 LIMES_LAUNCHER_MCP_INTERNAL_URL="$OFF_URL" \
 LIMES_TOOL_PROPOSALS=0 \
@@ -1629,36 +1619,32 @@ check "off: POST /mcp answers 200 with a JSON-RPC error naming the disabled capa
 check "off: the limes_control lease is refused (403)" "403" \
   "$(lease_at "$OFF_URL" off-service-token session-off limes_control)"
 check "off: GET /api/tool-proposals answers 200 with an empty list" "0" \
-  "$(op_api_at "$OFF_URL" off-operator-token GET "/api/tool-proposals" "" "$TMP/off-list.json" >/dev/null; pyfield "$TMP/off-list.json" tools | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))' 2>/dev/null || echo "")"
+  "$(op_api_at "$OFF_URL" off-person-token GET "/api/tool-proposals" "" "$TMP/off-list.json" >/dev/null; pyfield "$TMP/off-list.json" tools | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))' 2>/dev/null || echo "")"
 
-# --- 6.9 reserved registry names are rejected; the console keeps last good state ---
-echo "== Phase 1: reserved operator-registry names =="
+# --- 6.9 reserved names are refused by the person API; the console keeps last good state ---
+echo "== Phase 1: reserved MCP server names =="
 RESERVED_PORT=$(free_port)
 RESERVED_URL="http://127.0.0.1:$RESERVED_PORT"
 LIMES_HOME="$RESERVED_HOME" \
-LIMES_CONSOLE_TOKEN=reserved-operator-token \
+LIMES_CONSOLE_TOKEN=reserved-person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$RESERVED_PORT" \
 LIMES_LAUNCHER=none \
-LIMES_MCP_CONFIG_FILE="$RESERVED_REGISTRY" \
-LIMES_MCP_SECRETS_DIR="" \
 LIMES_MCP_INTERNAL_TOKEN=reserved-service-token \
 LIMES_LAUNCHER_MCP_INTERNAL_URL="$RESERVED_URL" \
   "$CONSOLE" serve >"$TMP/reserved-console.out" 2>"$TMP/reserved-console.err" &
 RESERVED_CONSOLE_PID=$!
-require_ready "$RESERVED_URL/api/health" "the console starts with a reserved-name registry (warning, not a crash)" "$TMP/reserved-console.err" || exit 1
-reserved_warn=0
-reserved_i=0
-while [ "$reserved_i" -lt 50 ]; do
-  if grep -qF 'reserved for the console control server' "$TMP/reserved-console.err" 2>/dev/null; then
-    reserved_warn=1
-    break
-  fi
-  reserved_i=$((reserved_i + 1))
-  sleep 0.1
-done
-check "reserved: the console warns that limes_control is reserved for the control server" "1" "$reserved_warn"
-check "reserved: the unusable registry leaves /api/tools empty (disabled, not a crash)" "0" \
-  "$(op_api_at "$RESERVED_URL" reserved-operator-token GET "/api/tools" "" "$TMP/reserved-tools.json" >/dev/null; python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("tools",[])))' "$TMP/reserved-tools.json" 2>/dev/null || echo "")"
+require_ready "$RESERVED_URL/api/health" "the console starts without any seeded MCP server" "$TMP/reserved-console.err" || exit 1
+check "reserved: POST /api/mcp-servers refuses limes_control (400, names the reservation)" "400|yes" \
+  "$(console_http "$RESERVED_URL" POST /api/mcp-servers reserved-person-token \
+     "$(console_mcp_body limes_control http://127.0.0.1:1/mcp '[]' '' 'null')" "$TMP/reserved-create.json")|$(grep -qF 'reserved' "$TMP/reserved-create.json" && echo yes || echo no)"
+check "reserved: POST /api/mcp-servers refuses the limes_tool_ prefix (400)" "400" \
+  "$(console_http "$RESERVED_URL" POST /api/mcp-servers reserved-person-token \
+     "$(console_mcp_body limes_tool_echo http://127.0.0.1:1/mcp '[]' '' 'null')" "$TMP/reserved-create2.json")"
+check "reserved: GET /api/mcp-servers is empty after the refused creates" "0" \
+  "$(console_http "$RESERVED_URL" GET /api/mcp-servers reserved-person-token - "$TMP/reserved-servers.json" >/dev/null; \
+     python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("servers",[])))' "$TMP/reserved-servers.json" 2>/dev/null || echo "")"
+check "reserved: GET /api/tools stays empty after the refused creates" "0" \
+  "$(op_api_at "$RESERVED_URL" reserved-person-token GET "/api/tools" "" "$TMP/reserved-tools.json" >/dev/null; python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1])).get("tools",[])))' "$TMP/reserved-tools.json" 2>/dev/null || echo "")"
 check "reserved: the console is still healthy" "200" \
   "$(curl -sS -o /dev/null -w '%{http_code}' "$RESERVED_URL/api/health" || true)"
 
@@ -1675,11 +1661,9 @@ LIMES_TOOLHOST_STATE="$TMP/toolhost-dir-global-state.json" "$TOOLHOST" serve \
   >"$TMP/toolhost-dir-global.out" 2>"$TMP/toolhost-dir-global.err" &
 DIR_TH_PID2=$!
 LIMES_HOME="$GLOBAL_HOME" \
-LIMES_CONSOLE_TOKEN=global-operator-token \
+LIMES_CONSOLE_TOKEN=global-person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$GLOBAL_C_PORT" \
 LIMES_LAUNCHER=none \
-LIMES_MCP_CONFIG_FILE="$GLOBAL_REGISTRY" \
-LIMES_MCP_SECRETS_DIR="" \
 LIMES_MCP_INTERNAL_TOKEN=global-service-token \
 LIMES_LAUNCHER_MCP_INTERNAL_URL="$GLOBAL_URL" \
 LIMES_TOOLHOST_URL="$GLOBAL_TOOLHOST_URL" \

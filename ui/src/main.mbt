@@ -280,7 +280,7 @@ struct App {
   project_instructions : Ref[String]
   project_saving : @resource.Signal[Bool]
   /// ADR 0033 Phase 1: model-proposed tools. `show_proposals` swaps the right pane for the
-  /// operator Proposals view (separate from the read-only Tools artifacts panel); the list is
+  /// person Proposals view (separate from the read-only Tools artifacts panel); the list is
   /// loaded lazily on open/refresh and after each grant/reject/revoke. `proposal_scopes` and
   /// `proposal_reasons` hold per-card drafts (Refs: typing does not repaint, and a repaint from
   /// the session polls rebuilds the inputs from them); `proposal_acting` is the
@@ -294,6 +294,56 @@ struct App {
   proposal_scopes : Ref[Array[String]]
   proposal_reasons : Ref[Array[String]]
   proposal_acting : @resource.Signal[String]
+  /// ADR 0035 (v0.21.0): person-managed registries. Four right-pane views (Providers, MCP
+  /// servers, Skills, Toolhost) share the pane with Tools/Files/Projects/Proposals and are
+  /// loaded lazily on open (and on Refresh/after an action). `*_acting` is the in-flight
+  /// action key (`"save"`, `"delete:<name>"`, `"default:<name>"`, `"import"`,
+  /// `"start"|"stop"|"restart"`) so the controls disable and the clicked button says what it
+  /// is doing; `*_form_open`/`*_editing` drive the add/edit forms; the form drafts are Refs
+  /// (typing does not repaint) and never hold a secret after the form closes.
+  show_providers : @resource.Signal[Bool]
+  providers : @resource.Signal[Array[ProviderInfo]]
+  providers_loaded : @resource.Signal[Bool]
+  providers_loading : @resource.Signal[Bool]
+  providers_error : @resource.Signal[String]
+  provider_acting : @resource.Signal[String]
+  provider_form_open : @resource.Signal[Bool]
+  provider_editing : @resource.Signal[String]
+  provider_name : Ref[String]
+  provider_base : Ref[String]
+  provider_style : Ref[String]
+  provider_key : Ref[String]
+  provider_make_default : @resource.Signal[Bool]
+  show_mcp : @resource.Signal[Bool]
+  mcp_servers : @resource.Signal[Array[McpServerInfo]]
+  mcp_loaded : @resource.Signal[Bool]
+  mcp_loading : @resource.Signal[Bool]
+  mcp_error : @resource.Signal[String]
+  mcp_acting : @resource.Signal[String]
+  mcp_form_open : @resource.Signal[Bool]
+  mcp_editing : @resource.Signal[String]
+  mcp_name : Ref[String]
+  mcp_url : Ref[String]
+  mcp_auth_header : Ref[String]
+  mcp_key : Ref[String]
+  mcp_tools : Ref[String]
+  mcp_sessions_text : Ref[String]
+  mcp_enabled : @resource.Signal[Bool]
+  show_skills : @resource.Signal[Bool]
+  skills : @resource.Signal[Array[SkillInfo]]
+  skills_loaded : @resource.Signal[Bool]
+  skills_loading : @resource.Signal[Bool]
+  skills_error : @resource.Signal[String]
+  skills_acting : @resource.Signal[String]
+  skill_url : Ref[String]
+  skill_ref : Ref[String]
+  skill_name : Ref[String]
+  show_toolhost : @resource.Signal[Bool]
+  toolhost : @resource.Signal[ToolhostInfo?]
+  toolhost_loaded : @resource.Signal[Bool]
+  toolhost_loading : @resource.Signal[Bool]
+  toolhost_error : @resource.Signal[String]
+  toolhost_acting : @resource.Signal[String]
   /// P1b repo actions in the Files view: the optional push branch draft and in-flight flags.
   push_branch : Ref[String]
   pushing : @resource.Signal[Bool]
@@ -1097,6 +1147,7 @@ fn App::disconnect(self : App) -> Unit {
   self.reset_human_state()
   self.reset_projects_state()
   self.reset_proposals_state()
+  self.reset_registries_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.host_bridge.set(None)
@@ -1133,6 +1184,7 @@ fn App::reject_token(self : App) -> Unit {
   self.reset_human_state()
   self.reset_projects_state()
   self.reset_proposals_state()
+  self.reset_registries_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
   self.host_bridge.set(None)
@@ -1303,6 +1355,7 @@ fn App::select(self : App, id : String) -> Unit {
   self.show_tools.set(false)
   self.show_projects.set(false)
   self.show_proposals.set(false)
+  self.close_registry_views()
   // The Files view belongs to the previous session: close it and forget its data, so a late
   // answer for the old id cannot appear under the new selection.
   self.close_files()
@@ -1998,6 +2051,7 @@ fn App::toggle_tools(self : App) -> Unit {
   self.close_files()
   self.show_projects.set(false)
   self.show_proposals.set(false)
+  self.close_registry_views()
   self.show_tools.set(true)
   if !self.tools_loaded.get() {
     self.load_tools()
@@ -3155,7 +3209,7 @@ fn connection_banner(app : App) -> DomNode {
 }
 
 ///|
-/// The message composer and the two operator actions. Every button is disabled until the
+/// The message composer and the two person actions. Every button is disabled until the
 /// selected session's detail (and therefore its capabilities) has loaded; Send follows
 /// `send_message`, Stop command follows `stop_command` and a running session.
 fn say_bar(app : App) -> DomNode {
@@ -3322,8 +3376,18 @@ fn main_view(app : App) -> DomNode {
     // Projects replaces the detail/composer too; the sidebar stays selectable beside it.
     right.push(projects_view(app))
   } else if app.show_proposals.get() {
-    // The operator view for model-proposed tools (ADR 0033); separate from Tools artifacts.
+    // The person's view for model-proposed tools (ADR 0033); separate from Tools artifacts.
     right.push(proposals_view(app))
+  } else if app.show_providers.get() {
+    // ADR 0035: person-managed registries. Providers, MCP, Skills and Toolhost share the
+    // right pane with the views above; the session list stays selectable beside them.
+    right.push(providers_view(app))
+  } else if app.show_mcp.get() {
+    right.push(mcp_view(app))
+  } else if app.show_skills.get() {
+    right.push(skills_view(app))
+  } else if app.show_toolhost.get() {
+    right.push(toolhost_view(app))
   } else {
     right.push(detail_view(app))
     right.push(say_bar(app))
@@ -3380,7 +3444,7 @@ fn main_view(app : App) -> DomNode {
       ) <| [
         text("Projects"),
       ],
-      // Model-proposed tools (ADR 0033): the operator's capability-grant view, beside
+      // Model-proposed tools (ADR 0033): the person's capability-grant view, beside
       // Tools/Projects in the sidebar.
       button(
         id="proposals-toggle",
@@ -3394,6 +3458,63 @@ fn main_view(app : App) -> DomNode {
         on=events().click(fn(_) { app.toggle_proposals() }),
       ) <| [
         text("Proposals"),
+      ],
+      // ADR 0035 (v0.21.0): person-managed registries. Providers, MCP, Skills and Toolhost
+      // sit beside each other in the sidebar; opening one closes the other views.
+      button(
+        id="providers-toggle",
+        class=registry_toggle_class(
+          "providers-toggle",
+          app.show_providers.get(),
+        ),
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_providers.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_providers() }),
+      ) <| [
+        text("Providers"),
+      ],
+      button(
+        id="mcp-toggle",
+        class=registry_toggle_class("mcp-toggle", app.show_mcp.get()),
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_mcp.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_mcp() }),
+      ) <| [
+        text("MCP"),
+      ],
+      button(
+        id="skills-toggle",
+        class=registry_toggle_class("skills-toggle", app.show_skills.get()),
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_skills.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_skills() }),
+      ) <| [
+        text("Skills"),
+      ],
+      button(
+        id="toolhost-toggle",
+        class=registry_toggle_class("toolhost-toggle", app.show_toolhost.get()),
+        dyn_attrs=[
+          (
+            "aria-pressed",
+            attr_static(if app.show_toolhost.get() { "true" } else { "false" }),
+          ),
+        ],
+        on=events().click(fn(_) { app.toggle_toolhost() }),
+      ) <| [
+        text("Toolhost"),
       ],
       button(
         id="disconnect",
@@ -3493,6 +3614,49 @@ fn main {
         proposal_scopes: Ref([]),
         proposal_reasons: Ref([]),
         proposal_acting: signal(""),
+        show_providers: signal(false),
+        providers: signal([]),
+        providers_loaded: signal(false),
+        providers_loading: signal(false),
+        providers_error: signal(""),
+        provider_acting: signal(""),
+        provider_form_open: signal(false),
+        provider_editing: signal(""),
+        provider_name: Ref(""),
+        provider_base: Ref(""),
+        provider_style: Ref("auto"),
+        provider_key: Ref(""),
+        provider_make_default: signal(false),
+        show_mcp: signal(false),
+        mcp_servers: signal([]),
+        mcp_loaded: signal(false),
+        mcp_loading: signal(false),
+        mcp_error: signal(""),
+        mcp_acting: signal(""),
+        mcp_form_open: signal(false),
+        mcp_editing: signal(""),
+        mcp_name: Ref(""),
+        mcp_url: Ref(""),
+        mcp_auth_header: Ref("authorization"),
+        mcp_key: Ref(""),
+        mcp_tools: Ref(""),
+        mcp_sessions_text: Ref(""),
+        mcp_enabled: signal(true),
+        show_skills: signal(false),
+        skills: signal([]),
+        skills_loaded: signal(false),
+        skills_loading: signal(false),
+        skills_error: signal(""),
+        skills_acting: signal(""),
+        skill_url: Ref(""),
+        skill_ref: Ref(""),
+        skill_name: Ref(""),
+        show_toolhost: signal(false),
+        toolhost: signal(None),
+        toolhost_loaded: signal(false),
+        toolhost_loading: signal(false),
+        toolhost_error: signal(""),
+        toolhost_acting: signal(""),
         push_branch: Ref(""),
         pushing: signal(false),
         patch_exporting: signal(false),

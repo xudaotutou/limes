@@ -1,6 +1,6 @@
 [package]
 name = "limes"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2021"
 description = "Limes host: embeds the MoonBit agent component and serves its imports"
 license = "Apache-2.0"

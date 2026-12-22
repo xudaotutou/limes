@@ -159,6 +159,44 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/bare.json": {
+        "session_id": "bare",
+        "servers": []
+      },
+      "mcp/catalogs/demo.json": {
+        "session_id": "demo",
+        "servers": []
+      },
+      "mcp/catalogs/done.json": {
+        "session_id": "done",
+        "servers": []
+      },
+      "mcp/catalogs/stale.json": {
+        "session_id": "stale",
+        "servers": []
+      },
       "sessions/bare/transcript.json": [
         {
           "role": "system",
@@ -300,6 +338,14 @@
       ]
     },
     "tree": [
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/bare.json",
+      "mcp/catalogs/demo.json",
+      "mcp/catalogs/done.json",
+      "mcp/catalogs/stale.json",
       "sessions/",
       "sessions/bare/",
       "sessions/bare/transcript.json",

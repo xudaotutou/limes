@@ -876,7 +876,7 @@ async test "create, quota, message and delete work through a local launcher" {
     let launches = files_launch_rows(home).join("\n")
     assert_true(launches.contains("\"session\":\"alpha\""))
     assert_true(launches.contains("\"stopped_at\":"))
-    assert_true(launches.contains("\"owner\":\"operator\""))
+    assert_true(launches.contains("\"owner\":\"person\""))
   })
   // Existing ids are conflicts without an existence oracle: a launch row (whatever its
   // owner), a session directory with meta.json, and an owner file each answer 409.
@@ -1201,10 +1201,10 @@ async test "spend quota refuses with 403 and failed starts are audited" {
   let key_file = home + "/provider.key"
   @fs.write_text(key_file, "test-key\n")
   let command = install_fake_podman(home)
-  // Attributed spend of $2.50 for operator; unattributed and other owners' lines are skipped.
+  // Attributed spend of $2.50 for the person; unattributed and other owners' lines are skipped.
   write_at(
     @core.join_path(@core.join_path(home, "audit"), "usage.jsonl"),
-    "{\"cost_usd\":2.5,\"owner\":\"operator\"}\n" +
+    "{\"cost_usd\":2.5,\"owner\":\"person\"}\n" +
     "{\"cost_usd\":9.0}\n" +
     "{\"cost_usd\":9.0,\"owner\":\"someone-else\"}\n",
   )
@@ -1526,8 +1526,6 @@ fn test_server_state(config : @core.Config) -> ServerState {
     config,
     launcher: @launcher.Launcher::Noop,
     mcp: @core.McpControl::disabled(),
-    mcp_registry: @core.McpControl::disabled(),
-    mcp_seen_text: None,
     mcp_signature: None,
     provider: @core.ProviderControl::disabled(),
     legacy_echo: false,
@@ -1546,7 +1544,7 @@ fn test_launch_record(
     backend,
     task: "a socket task",
     containers,
-    owner: Some("operator"),
+    owner: Some("person"),
     model_endpoint: None,
     human_claim: None,
     stopped_at: None,

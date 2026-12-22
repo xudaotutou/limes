@@ -53,7 +53,8 @@ CANDIDATE_DEBUG = (
 )
 
 # The shared bearer token the harness starts the console with.  The console is
-# single-operator: this one token authenticates every /api request.
+# single-person: this one token authenticates every /api request and the default
+# person label (LIMES_PERSON_LABEL) is "person".
 TOKEN = "test-token-2f8c1d7a"
 
 # Fixed fixture timestamps, so both sides report identical numbers.
@@ -73,6 +74,18 @@ FAKE_PROVIDER_KEY = "sk-contract-test-do-not-leak-4f2b"
 # the physical SQLite file and its transient WAL/SHM sidecars are not compared.
 CONTROL_DB_FILE = "console.db"
 CONTROL_DB_TABLES = ("launches", "console_audit", "file_sessions", "sources", "artifacts")
+# ADR 0035 schema v5 registry tables: console-managed providers/MCP servers/secrets/skills
+# and the toolhost singleton. They enter the transcript only when they hold rows, so cases
+# that never touch a registry keep their existing files snapshot unchanged.
+REGISTRY_DB_TABLES = (
+    "providers",
+    "provider_sessions",
+    "mcp_servers",
+    "mcp_server_sessions",
+    "skills",
+    "secrets",
+    "toolhost",
+)
 CONTROL_DB_SIDECAR_BASENAMES = frozenset(
     {CONTROL_DB_FILE + suffix for suffix in ("-wal", "-shm", "-journal")}
 )
@@ -160,9 +173,10 @@ def compact_json(value) -> str:
 # --- console.db readers -------------------------------------------------------------------
 
 def _checked_control_table(table: str) -> str:
-    if table not in CONTROL_DB_TABLES:
+    if table not in CONTROL_DB_TABLES and table not in REGISTRY_DB_TABLES:
         raise ValueError(
-            f"unknown console.db table {table!r}; expected one of {', '.join(CONTROL_DB_TABLES)}"
+            f"unknown console.db table {table!r}; expected one of "
+            f"{', '.join(CONTROL_DB_TABLES + REGISTRY_DB_TABLES)}"
         )
     return table
 
@@ -239,6 +253,21 @@ def _control_db_rows(conn: sqlite3.Connection, table: str):
             "FROM artifacts ORDER BY created_at ASC, id ASC"
         ).fetchall()
         columns = ("id", "session", "title", "path", "bytes", "sha256", "from", "created_at")
+        return [dict(zip(columns, row)) for row in rows]
+    if table in REGISTRY_DB_TABLES:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+        if not columns:
+            return []
+        if "name" in columns:
+            order = "name ASC"
+        elif "session" in columns:
+            order = "session ASC"
+        else:
+            order = "rowid ASC"
+        quoted = ", ".join('"' + column.replace('"', '""') + '"' for column in columns)
+        rows = conn.execute(
+            f"SELECT {quoted} FROM {table} ORDER BY {order}"
+        ).fetchall()
         return [dict(zip(columns, row)) for row in rows]
     raise ValueError(f"unknown console.db table {table!r}")
 
@@ -340,6 +369,16 @@ def snapshot_control_db(home) -> dict:
                     out[table] = []
                 else:
                     raise
+        for table in REGISTRY_DB_TABLES:
+            try:
+                rows = _control_db_rows(conn, table)
+            except sqlite3.OperationalError as error:
+                if "no such table" in str(error).lower():
+                    rows = []
+                else:
+                    raise
+            if rows:
+                out[table] = rows
         return out
     finally:
         conn.close()
@@ -1105,6 +1144,9 @@ def console_env(**overrides) -> dict:
         "LIMES_HOME": "{HOME}",
         "LIMES_CONSOLE_LISTEN": "127.0.0.1:{PORT}",
         "LIMES_UI_DIST": "{HOME}/ui-dist",
+        # The console secret store is outside the state home (as in a deployment); tests
+        # keep it beside the home so secret bytes never enter the golden transcript.
+        "LIMES_CONSOLE_SECRETS_DIR": "{HOME}/../secrets",
     }
     env.update(overrides)
     return env
@@ -1120,11 +1162,16 @@ FAKE_BIN = "{HOME}/.fake-runtime/bin"
 
 
 def local_env(runtime: str = "podman", **overrides) -> dict:
+    # The local launcher uses console provider leasing (ADR 0035): the gateway gets the
+    # console's internal URL/token and no provider key file; the console-managed provider
+    # lives in console.db and is seeded through the API when a case calls a model.
     env = console_env(
         LIMES_LAUNCHER="local",
         LIMES_LAUNCHER_CMD=f"{FAKE_BIN}/{runtime}",
         LIMES_LAUNCHER_IMAGE="limes:test",
-        LIMES_PROVIDER_KEY_FILE="{HOME}/provider.key",
+        LIMES_LAUNCHER_PROVIDER_LEASE="1",
+        LIMES_LAUNCHER_MCP_INTERNAL_URL="http://limes-console:18991",
+        LIMES_MCP_INTERNAL_TOKEN="test-internal-token",
         LIMES_CONSOLE_TOKEN=TOKEN,
     )
     env.update(overrides)
@@ -1217,6 +1264,7 @@ class ServerStartError(Exception):
 # --- normalisation ------------------------------------------------------------------------
 
 GENERATED_ID_RE = re.compile(r"\b\d{9,12}-[0-9a-f]{6}\b")
+SECRET_ID_RE = re.compile(r"\bsec_[0-9a-f]{24}\b")
 EPOCH_TS_RE = re.compile(r"\bepoch:(\d{10,})\b")
 # Stop errors name the pid published in host.pid, which is a different process per side.
 PID_RE = re.compile(r"\bpid \d+\b")
@@ -1229,7 +1277,7 @@ MCP_SESSION_TOKEN_RE = re.compile(r"(LIMES_MCP_SESSION_TOKEN=)[0-9a-f]{64}")
 # rather than `NAME=value` argv, so the regex above cannot see it.
 MCP_SESSION_TOKEN_ENV_NAME = "LIMES_MCP_SESSION_TOKEN"
 MCP_SESSION_TOKEN_HEX_RE = re.compile(r"[0-9a-f]{64}")
-TIMESTAMP_KEYS = {"ts", "stopped_at", "created_at"}
+TIMESTAMP_KEYS = {"ts", "stopped_at", "created_at", "updated_at"}
 VOLATILE_KEYS = {"cutoff": "<CUTOFF>", "age_days": "<AGE_DAYS>"}
 
 
@@ -1262,6 +1310,7 @@ def normalize_string(value: str, home: Path) -> str:
     value = _replace_home(value, home)
     value = ADDR_RE.sub(lambda m: f"{m.group(1)}:<PORT>", value)
     value = GENERATED_ID_RE.sub("<SESSION_ID>", value)
+    value = SECRET_ID_RE.sub("<SECRET_ID>", value)
     value = EPOCH_TS_RE.sub("epoch:<TS>", value)
     value = PID_RE.sub("pid <PID>", value)
     value = MCP_SESSION_TOKEN_RE.sub(r"\1<TOKEN>", value)
@@ -2084,7 +2133,9 @@ class Side:
         # its logical tables (only when it has rows) instead of SQLite bytes,
         # and its transient WAL/SHM sidecars are not part of the transcript.
         db_dump = snapshot_control_db(self.home)
-        db_has_rows = any(db_dump.get(table) for table in CONTROL_DB_TABLES)
+        db_has_rows = any(
+            db_dump.get(table) for table in CONTROL_DB_TABLES + REGISTRY_DB_TABLES
+        )
         for dirpath, dirnames, filenames in os.walk(self.home, followlinks=False):
             dirnames.sort()
             filenames.sort()

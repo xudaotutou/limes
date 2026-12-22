@@ -36,7 +36,7 @@ layers can plug into.
   running one.
 - **Does not trust third-party brains.** The runtime supplies capabilities; the component is
   the brain, and it is a small artifact the host loads rather than code the model can install
-  into a live loop. Which loops a run may use is the operator's choice: the host loads the
+  into a live loop. Which loops a run may use is the person's choice: the host loads the
   components made available to the run, and the model may pick among them at a delegation
   boundary — it never mutates the loop it is currently running.
 - **Not competing with Codex, Claude Code or OpenCode as an end-user coding CLI.** Those are
@@ -45,7 +45,7 @@ layers can plug into.
   that question: which process, which capabilities, whose credential, which record.
 - **Not a scheduler and not a shared service.** One runtime, one root session per process,
   one human task is one agent boundary (optionally plus a sandbox). The optional console — a
-  single-operator, single-replica MoonBit control plane you run yourself, protected by one
+  single-person, single-replica MoonBit control plane you run yourself, protected by one
   shared bearer token — starts sessions but does not supervise or multiplex them; it has no
   per-user identity or role model.
 

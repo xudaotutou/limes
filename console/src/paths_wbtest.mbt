@@ -165,16 +165,12 @@ test "paths: containment and the .config/limes vs .limes layout" {
   // The default layout on Unix: ~/.config/limes is NOT inside ~/.limes.
   let home = "/home/alice/.limes"
   let config_dir = "/home/alice/.config/limes"
-  let key = "/home/alice/.config/limes/provider.key"
   @debug.assert_eq(
-    validate_config_layout(home, config_dir, key, "linux") is Ok(_),
+    validate_config_layout(home, config_dir, "linux") is Ok(_),
     true,
   )
   // Same directory is rejected.
-  match
-    validate_config_layout(
-      home, home, "/home/alice/.limes/provider.key", "linux",
-    ) {
+  match validate_config_layout(home, home, "linux") {
     Ok(_) => fail("config dir == home must be rejected")
     Err(error) => {
       check(error.contains("same directory"), error)
@@ -182,48 +178,31 @@ test "paths: containment and the .config/limes vs .limes layout" {
     }
   }
   // Config dir inside home is rejected.
-  match
-    validate_config_layout(
-      home, "/home/alice/.limes/config", "/home/alice/.limes/config/provider.key",
-      "linux",
-    ) {
+  match validate_config_layout(home, "/home/alice/.limes/config", "linux") {
     Ok(_) => fail("config dir inside home must be rejected")
     Err(error) => {
       check(error.contains("inside the console home"), error)
       check(error.contains("/home/alice/.limes/config"), error)
+      check(error.contains("console secret store"), error)
     }
-  }
-  // provider.key inside home is rejected even when the config dir is outside.
-  match
-    validate_config_layout(
-      home, config_dir, "/home/alice/.limes/provider.key", "linux",
-    ) {
-    Ok(_) => fail("key inside home must be rejected")
-    Err(error) => check(error.contains("provider key file"), error)
   }
   // Home inside the config dir is rejected too.
   match
     validate_config_layout(
-      "/home/alice/.config/limes/home", config_dir, key, "linux",
+      "/home/alice/.config/limes/home", config_dir, "linux",
     ) {
     Ok(_) => fail("home inside config dir must be rejected")
     Err(error) => check(error.contains("inside the config directory"), error)
   }
   // Lexical normalization applies before the check: .. cannot escape the rule.
   match
-    validate_config_layout(
-      home, "/home/alice/.limes/../.limes/config", "/home/alice/.limes/config/provider.key",
-      "linux",
-    ) {
+    validate_config_layout(home, "/home/alice/.limes/../.limes/config", "linux") {
     Ok(_) => fail("normalized config dir inside home must be rejected")
     Err(error) => check(error.contains("inside the console home"), error)
   }
   // Prefix boundaries: /home/alice/.limes2 is not inside /home/alice/.limes.
   @debug.assert_eq(
-    validate_config_layout(
-      "/a/.limes", "/a/.limes2", "/a/.limes2/provider.key", "linux",
-    )
-    is Ok(_),
+    validate_config_layout("/a/.limes", "/a/.limes2", "linux") is Ok(_),
     true,
   )
   @debug.assert_eq(path_within("/a/bc", "/a/b", "linux"), false)
@@ -237,30 +216,21 @@ test "paths: containment and the .config/limes vs .limes layout" {
 test "paths: Windows containment is case-insensitive" {
   let home = "C:\\Users\\bob\\.limes"
   let config_dir = "C:\\Users\\Bob\\.config\\limes"
-  let key = "C:\\Users\\Bob\\.config\\limes\\provider.key"
   @debug.assert_eq(
-    validate_config_layout(home, config_dir, key, "windows") is Ok(_),
+    validate_config_layout(home, config_dir, "windows") is Ok(_),
     true,
   )
-  match
-    validate_config_layout(
-      home, "c:\\users\\bob\\.limes\\cfg", "c:\\users\\bob\\.limes\\cfg\\provider.key",
-      "windows",
-    ) {
+  match validate_config_layout(home, "c:\\users\\bob\\.limes\\cfg", "windows") {
     Ok(_) => fail("case-insensitive config dir inside home must be rejected")
     Err(error) => check(error.contains("inside the console home"), error)
   }
-  match
-    validate_config_layout(
-      "C:\\Users\\Bob\\.limes", home, "C:\\Users\\Bob\\.limes\\provider.key", "windows",
-    ) {
+  match validate_config_layout("C:\\Users\\Bob\\.limes", home, "windows") {
     Ok(_) => fail("case-insensitive same directory must be rejected")
     Err(error) => check(error.contains("same directory"), error)
   }
   @debug.assert_eq(
     validate_config_layout(
-      "C:\\Users\\bob\\.limes", "D:\\limes\\config", "D:\\limes\\config\\provider.key",
-      "windows",
+      "C:\\Users\\bob\\.limes", "D:\\limes\\config", "windows",
     )
     is Ok(_),
     true,
@@ -414,9 +384,9 @@ async test "paths: resolve_path_for uses realpath for existing parts and lexical
   let through_link = resolve_path_for(root, "link/config", "linux")
   @debug.assert_eq(through_link, @launcher.join_path(real, "config"))
   // An existing file resolves through the symlink.
-  @fs.write_text(@launcher.join_path(real, "provider.key"), "x")
-  let key_through_link = resolve_path_for(root, "link/provider.key", "linux")
-  @debug.assert_eq(key_through_link, @launcher.join_path(real, "provider.key"))
+  @fs.write_text(@launcher.join_path(real, "config.json"), "x")
+  let file_through_link = resolve_path_for(root, "link/config.json", "linux")
+  @debug.assert_eq(file_through_link, @launcher.join_path(real, "config.json"))
   @fs.remove(root, recursive=true, allow_missing=true)
 }
 

@@ -12,7 +12,7 @@ Windows path mapping described below. The console server always runs in the cont
 ([ADR 0030](../../docs/adr/0030-containerized-console-and-socket-launcher.md)).
 
 It is **Node.js standard library only** (tested with Node 26.13.1; no npm dependencies).
-It does not modify the console, the runtime or the host. The operator guide, with the
+It does not modify the console, the runtime or the host. The person guide, with the
 Kiri/WSL layout and current verification status, is
 [docs/kiri-local.md](../../docs/kiri-local.md); the launcher contract is in
 [the console README](../../console/README.md).
@@ -42,7 +42,7 @@ node tools/limes-launcher/limes-launcher.mjs --help
 | command | does | exit code |
 |---|---|---|
 | `up` | stops a stale bridge, starts a fresh detached host bridge (P2), replaces our console container with a fresh one, waits for `GET /api/health`, prints `URL:` and `Token:` once | 0 healthy; 2 error (a half-started container is removed and the bridge it started is rolled back) |
-| `down` | stops the host bridge recorded in `<state-dir>/host-bridge.json` (even when the console container is already absent), then stops and removes only the console container this launcher owns; session containers and other state files stay | 0 removed or already absent; 2 error |
+| `down` | stops the host bridge recorded in `<state-dir>/host-bridge.json` (even when the console container is already absent), then stops and removes only the console container this launcher owns, then best-effort stops/removes the owned `limes-toolhost` container when it carries the console's exact labels (`app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console`; a foreign same-name container is left untouched with a warning, and toolhost inspect/stop/remove failures only warn and never change the exit code); session containers and other state files stay | 0 removed or already absent; 2 error |
 | `status` | prints whether our console container is running, its container id and URL, and probes health (output unchanged; no bridge line) | 0 running; 1 not running or absent; 2 error or a same-named foreign container |
 | `bridge` | **internal / host-owned:** run the loopback host bridge that `up` starts detached (P2, [ADR 0034](../../docs/adr/0034-local-host-bridge.md)); token from `LIMES_HOST_BRIDGE_TOKEN`, never argv/logs/state | 0 clean stop; 2 bad token/options or bind error |
 | `--help`, `-h` | prints the flag reference | 0 |
@@ -87,7 +87,11 @@ image `limes-console-kiri:dev` remains available with `--image limes-console-kir
 (`just console-image-kiri`, or `kiri build -t limes-console-kiri:dev --build-arg
 WITH_KUBECTL=0 -f deploy/container/Containerfile.console-image .`); `kubectl` is only used by
 the Kubernetes launcher backend (51.8 MiB installed in Alpine 3.20), so the slim image is an
-optional way to shrink a local-only install. `up` never pulls images.
+optional way to shrink a local-only install. `up` never pulls images. Two further environment-only settings are passed through:
+`LIMES_PERSON_LABEL` (forwarded only when non-empty; the console defaults to `person`) and
+`LIMES_TOOLHOST_IMAGE` (the image for the console-managed local `limes-toolhost` container;
+default `limes-toolhost:dev`; a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.0`
+works).
 
 A flag wins over its environment fallback. Paths may be absolute Windows paths
 (`C:\...`, `E:\...`, or `\wsl.localhost\<distro>\...`) or absolute paths in the
@@ -108,13 +112,16 @@ to a Windows DrvFs mount under Kiri, which cannot host the console's SQLite WAL 
 2. Maps the state and config directories to daemon-visible paths and refuses unsafe
    layouts: state and config may not be the same or nested either way; a filesystem root,
    drive root, distro rootfs root or shared home (`%USERPROFILE%` itself, `/home/<user>`)
-   cannot be the state/config directory. It requires a non-empty `provider.key` in the
-   config directory, and only after the preflight passes does it create the state
-   directory (inside WSL). Nothing is created before these checks.
+   cannot be the state/config directory. There is **no `provider.key`** (ADR 0035): after
+   the preflight passes it creates the state directory, the config directory and its `0700`
+   `secrets/` store (inside WSL). Nothing is created before these checks.
 3. Checks that the console image is present (`GET /images/<image>/json`). **It never
    pulls**: a missing image is an error naming `--image`.
 4. If a container named `<name>` exists, verifies all three ownership labels. A foreign
-   container is refused and not touched. An owned console is stopped and removed first.
+   container is refused and not touched. An owned console is stopped and removed first; a
+   stale owned `limes-toolhost` (running or stopped) is also removed best-effort so the new
+   console starts a fresh one with the right state bind/image (a foreign same-name toolhost
+   is never touched; the console reports the toolhost failure itself).
    **Host bridge (P2, before the container):** `up` stops any stale bridge recorded in
    `<state-dir>/host-bridge.json`, mints a fresh 64-hex bridge token (never printed), spawns
    this launcher's own `bridge` command as a **detached child** (state file
@@ -169,7 +176,11 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_LAUNCHER_PROFILE` | `kiri` |
 | `LIMES_LAUNCHER_SOCKET` | `/var/run/docker.sock` |
 | `LIMES_LAUNCHER_HOST_HOME` | daemon-visible path of the state bind source |
-| `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` (sibling `/config/git.token`, if present, is the P1b Git token) |
+| `LIMES_LAUNCHER_PROVIDER_LEASE` | `1` — the local gateway leases from the console (no `provider.key`) |
+| `LIMES_CONSOLE_CONFIG_DIR` | `/config` (config-dir `git.token` fallback) |
+| `LIMES_CONSOLE_SECRETS_DIR` | `/config/secrets` (the console-owned secret store) |
+| `LIMES_TOOLHOST_IMAGE` | image for the console-managed local `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE` on the host; default `limes-toolhost:dev`) |
+| `LIMES_PERSON_LABEL` | the person label when `LIMES_PERSON_LABEL` is set on the host (otherwise the console's `person` default) |
 | `LIMES_LAUNCHER_IMAGE` | the session image (`--session-image`, default `limes:dev`) |
 | `LIMES_LAUNCHER_API_BASE` | optional provider base for launched sessions (`--api-base`, e.g. `http://host.docker.internal:3425/v1`) |
 | `LIMES_LAUNCHER_API_STYLE` | optional wire style (`--api-style`: `openai`, `anthropic`, `auto`) |
@@ -186,7 +197,8 @@ receives the host-side `LIMES_HOST_BRIDGE_PICKER` and `LIMES_HOST_BRIDGE_MAX_*` 
 | daemon-visible bind source | in the container | mode |
 |---|---|---|
 | state directory | `/state` | `rw` |
-| config directory | `/config` | `ro` |
+| config directory (`git.token`) | `/config` | `ro` |
+| `<config>/secrets` (console secret store) | `/config/secrets` | `rw` |
 | Kiri's Docker socket | `/var/run/docker.sock` | `ro` |
 
 The image runs as uid 1000. The socket is `root:<gid>` mode `0660` on the WSL side and
@@ -234,14 +246,18 @@ origins,started_at}`, never the token, no folder path or grant), written by `up`
 and removed by `down`/clean SIGTERM. A WSL-path `--state-dir` is mapped to its
 `\\wsl.localhost\<distro>\...` form for the Windows Node bridge process; the state file is
 host-side process state, not part of the console's backup set.
-The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
-state bind. For P1b HTTPS Git remotes, **`git.token`** (`0600`) goes beside `provider.key` in
-the config directory: the directory is mounted read-only at `/config`, and the console
-launcher reads `/config/git.token` as the sibling of `LIMES_PROVIDER_KEY_FILE`. The token is
-then used only for `git` clone/push children (never argv/logs/DB/sources/session env). `up`
-passes a fixed environment and does not forward `LIMES_GIT_TOKEN`/`LIMES_GIT_TOKEN_FILE` (or
-`LIMES_GIT_USERNAME`); use the config-dir file on this path, or a hand-run console/K8s
-environment for the env/file forms. Put `git.token` in the config dir, never the state dir.
+The config directory must stay outside it (enforced), so `git.token` and the secret store
+cannot appear in a state bind. `up` creates `<config>/secrets` (`0700`) and mounts it
+read-write at `/config/secrets` into the console container only; that is the console-owned
+secret store for provider/MCP credentials (values are files, DB holds only `credential_ref`
+ids). For P1b HTTPS Git remotes and skill import, **`git.token`** (`0600`) goes in the config
+directory: the directory is mounted read-only at `/config`, and the console launcher reads
+`/config/git.token` via `LIMES_CONSOLE_SECRETS_DIR`'s parent / `LIMES_CONSOLE_CONFIG_DIR`. The
+token is then used only for `git` clone/push children (never argv/logs/DB/sources/session
+env). `up` passes a fixed environment and does not forward `LIMES_GIT_TOKEN`/
+`LIMES_GIT_TOKEN_FILE` (or `LIMES_GIT_USERNAME`); use the config-dir file on this path, or a
+hand-run console/K8s environment for the env/file forms. Put `git.token` in the config dir,
+never the state dir.
 Since ADR 0031 the state directory also holds the session file store — upload staging
 (`uploads/`), snapshot blobs under `files/<session>/artifacts/`, upload seeds
 (`workspaces/<session>/sources/`), P1b repository seeds (`workspaces/<session>/` including
@@ -249,7 +265,9 @@ Since ADR 0031 the state directory also holds the session file store — upload 
 socket launcher reports `files: true` at `GET /api/host` and file sources work without extra
 mounts. Since ADR 0032 Phase 1 it also holds the console's SQLite WAL control-plane store,
 `console.db` (+ `-wal`/`-shm`), which carries launches, `request_id` idempotency, console
-audit and the file-facts metadata (`file_sessions`, `sources`, `artifacts`); the legacy
+audit (24 actions), the file-facts metadata (`file_sessions`, `sources`, `artifacts`) and
+the ADR 0035 person registries (`providers`, `mcp_servers`, `skills`, `secrets` metadata,
+`toolhost`); the legacy
 `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` are
 imported once on first open and renamed `.imported`. The agent's `/state` bind is read-only,
 so it can read `console.db`/`files/` but cannot write them; the DB and file facts are
@@ -267,13 +285,16 @@ journal mode. Keep one console container per state root (single writer), and bac
 `-wal`/`-shm` together — copying only the DB while it runs can lose committed transactions.
 The DB lives on the state directory, which is not backed up by this launcher; the state/DB
 rules are in [docs/local-first.md](../../docs/local-first.md#console-state-store-sqlite-wal).
-The console's P0.1 file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`), the
-operator label/quota/retention settings and the Phase 1 tool env
-(`LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`) are not forwarded
-by `up` yet: they are read from the console container's environment, and `up` passes a fixed
-set (see *Environment passed to the console container*). Model-proposed tools/DB serving on
-Windows/Kiri therefore need a hand-run console or K8s `serve` until the launcher forwards
-them; `limes-console start` on Linux does forward the three tool variables. The P2 bridge is
+ADR 0035 closes the old registry/provider-key/toolhost gap: providers, MCP servers, skills,
+secrets and the managed `limes-toolhost` container are console-side, and `up` forwards
+`LIMES_PERSON_LABEL` and `LIMES_TOOLHOST_IMAGE` (plus the `0700` secret-store mount). The
+console's file-I/O limits (`LIMES_MAX_*`, `LIMES_UPLOAD_TTL_SECONDS`), quota/retention
+settings (`LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`,
+`LIMES_RETENTION_DAYS`) and the external-toolhost override `LIMES_TOOLHOST_URL` /
+`LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS` are still not forwarded by `up`: they are
+read from the console container's environment, and `up` passes a fixed set (see *Environment
+passed to the console container*). Configure those through a hand-run console or K8s
+`serve`; `limes-console start` on Linux forwards them. The P2 bridge is
 separate: its child receives the host-side `LIMES_HOST_BRIDGE_PICKER` and
 `LIMES_HOST_BRIDGE_MAX_*` values, and `up` passes `LIMES_HOST_BRIDGE_URL`/`_TOKEN` into the
 console only when the bridge started (and never into a session).
@@ -337,15 +358,21 @@ Layout:
   the URL or in any argv.
 - The console has no TLS. `up` binds the published port to `127.0.0.1` only; put a TLS
   proxy in front if you change that.
-- The provider key is only bind-mounted read-only at `/config` in the console container.
+- No provider key is required or mounted. Credentials live in the console secret store
+  (`<config>/secrets`, mounted read-write at `/config/secrets` in the console container only)
+  and are leased to a session's gateway in memory; the config dir and secret store never enter
+  a session container.
 - P1b: the console image carries `git` and clone/push run in the console container with the
   config-dir `git.token`; the Git token never reaches a session container. `git` is not in the
   agent image.
   Agent/gateway session containers never receive that mount; the state directory is the
   only directory whose subdirectories become session bind sources.
 - `up` never pulls images, never touches containers without the three labels, and removes
-  only the console container it created during a failed start. It does not remove session
-  containers or state. It is not a health supervisor: the container's restart policy
+  only the console container it created during a failed start. It also replaces a stale
+  console-owned `limes-toolhost` (exact labels, mirrored from
+  `console/launcher/toolhost.mbt`), and `down` best-effort stops/removes the owned toolhost
+  after the console; a foreign same-name container is left untouched. It does not remove
+  session containers or state. It is not a health supervisor: the container's restart policy
   (default `unless-stopped`, from `--restart`) is the only auto-restart, an
   unhealthy-but-running console is not restarted, and after a reboot or `kiri engine
   restart` run `status` / `up`.
@@ -360,9 +387,10 @@ Layout:
   (`409` changed since snapshot), and save `plan` + atomic writes with explicit overwrite/
   changed-since-snapshot confirmation and symlink/traversal refusal. Grants live in bridge
   memory (max 64, oldest evicted; a bridge restart drops them); no folder path, grant or token
-  enters `console.db`, audit or logs; `console.db` stays schema v4 and there is no new audit
-  action (bridge export writes are not console audit rows; snapshot uploads use the existing
-  `attach` audit on create and artifact downloads use `artifact_download`). The bridge is not
+  enters `console.db`, audit or logs; the bridge adds no migration and no audit action
+  (`console.db` is schema v5 since ADR 0035; bridge export writes are not console audit rows;
+  snapshot uploads use the existing `attach` audit on create and artifact downloads use
+  `artifact_download`). The bridge is not
   a host mount or live sync, does not work in K8s/remote consoles (`host_bridge: null` there),
   and does not give the model folder access. See
   [ADR 0034](../../docs/adr/0034-local-host-bridge.md),

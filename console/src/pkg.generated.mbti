@@ -40,8 +40,6 @@ pub let bridge_stop_wait_ms : Int32
 
 pub fn browser_command(String, String) -> (String, Array[String])
 
-pub fn choose_provider_key(String?, String?, String?, Bool) -> Result[SelectedKey, String]
-
 pub let cli_version : String
 
 pub let config_dir_var : String
@@ -55,6 +53,8 @@ pub let console_app_value : String
 pub let console_audit_target : String
 
 pub fn console_bind(String, String, Bool, Bool) -> String
+
+pub let console_config_dir_var : String
 
 pub let console_config_target : String
 
@@ -76,19 +76,11 @@ pub let console_managed_by_label : String
 
 pub let console_managed_by_value : String
 
-pub let console_mcp_config_file_var : String
-
-pub let console_mcp_registry_target : String
-
-pub let console_mcp_secrets_dir_var : String
-
-pub let console_mcp_secrets_target : String
-
 pub let console_network_alias : String
 
 pub let console_network_name : String
 
-pub let console_provider_key_target : String
+pub let console_person_label_var : String
 
 pub let console_role_label : String
 
@@ -100,11 +92,17 @@ pub fn console_run_process_env(ConsoleRunSpec) -> Map[String, String]
 
 pub fn console_secret_env_names() -> Array[String]
 
+pub let console_secrets_dir_var : String
+
+pub let console_secrets_target : String
+
 pub let console_socket_target : String
 
 pub let console_socket_var : String
 
 pub let console_state_target : String
+
+pub let console_toolhost_image_var : String
 
 pub let console_ui_target : String
 
@@ -135,6 +133,8 @@ pub async fn down_all_with(DownOptions, (String) -> String?, String, String, asy
 pub async fn ensure_config_dir(String) -> Result[Unit, String]
 
 pub async fn ensure_console_network(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String) -> Result[Unit, String]
+
+pub async fn ensure_secrets_dir(String) -> Result[Unit, String]
 
 pub async fn executable_dir(String, String, (String) -> String?, String) -> String
 
@@ -202,8 +202,6 @@ pub async fn probe_bridge_health(String) -> Bool
 
 pub async fn probe_health_curl(Int32) -> Bool
 
-pub fn provider_key_path(String, String) -> String
-
 pub async fn read_bridge_state(String) -> Result[BridgeState?, String]
 
 pub async fn read_socket_gid(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Result[String, String]
@@ -252,7 +250,7 @@ pub async fn stop_bridge_for_start(BridgeRunning?, async (String, Array[String],
 
 pub fn usage_text(HelpTopic) -> String
 
-pub fn validate_config_layout(String, String, String, String) -> Result[Unit, String]
+pub fn validate_config_layout(String, String, String) -> Result[Unit, String]
 
 pub fn version_text() -> String
 
@@ -335,8 +333,8 @@ pub(all) struct ConsoleEnvInput {
   launcher_user : String
   selinux : Bool
   host_home : String
-  mcp_registry_mounted : Bool
-  mcp_secrets_mounted : Bool
+  toolhost_image : String
+  person_label : String?
   api_base : String?
   api_style : String?
   host_bridge_url : String?
@@ -369,9 +367,8 @@ pub(all) struct ConsoleRunSpec {
   selinux : Bool
   home : String
   config_dir : String
+  secrets_dir : String?
   socket : String
-  mcp_registry_source : String?
-  mcp_secrets_source : String?
   env : Array[(String, String)]
 }
 
@@ -397,14 +394,6 @@ pub(all) enum HelpTopic {
   Bridge
 }
 
-#derive(Eq, @debug.Debug)
-pub(all) enum KeySource {
-  KeyFile
-  Env
-  Existing
-}
-pub fn KeySource::as_str(Self) -> String
-
 type PickerOutcome
 
 type ProbeError
@@ -423,12 +412,6 @@ type RuntimeChoice
 type SaveGrantData
 
 #derive(Eq, @debug.Debug)
-pub(all) struct SelectedKey {
-  key : String
-  source : KeySource
-}
-
-#derive(Eq, @debug.Debug)
 pub(all) struct SetupOptions {
   mut runtime : @launcher.RuntimeProfile?
   mut image : String
@@ -436,10 +419,8 @@ pub(all) struct SetupOptions {
   mut socket : String?
   mut ui_dist : String?
   mut listen : String
-  mut key_file : String?
   mut config_dir : String?
   mut no_pull : Bool
-  mut force : Bool
 }
 pub fn SetupOptions::default() -> Self
 
@@ -449,15 +430,14 @@ pub(all) struct SetupSummary {
   version : String
   image : String
   console_image : String
+  toolhost_image : String
+  toolhost_present : Bool
   socket : String
   command : String
   ui_dist : String
   home : String
   config_dir : String
   config_path : String
-  key_path : String
-  key_source : KeySource
-  force : Bool
   pulled : Bool
   console_pulled : Bool
 }
@@ -493,7 +473,7 @@ pub(all) struct StartPrepared {
   config : ConsoleConfig
   home : String
   config_dir : String
-  key_path : String
+  secrets_dir : String
   socket : String
   identity : ConsoleIdentity
   selinux : Bool

@@ -1,8 +1,8 @@
 ///|
-/// Local-first MCP wiring through the containerized `start` path: the operator's MCP
-/// files are mounted into the console container at the paths `serve` reads, the
-/// container environment produces a socket-launcher Config with the console lease URL
-/// and token, and those reach the gateway and agent environments the launcher builds.
+/// Local-first registry/lease wiring through the containerized `start` path: the
+/// console-owned secret store is mounted at `/config/secrets`, the container environment
+/// produces a socket-launcher Config with provider leasing enabled (no provider key),
+/// the internal lease URL/token reach the gateway, and sessions get the skills mount env.
 /// Unix only: the preflight uses the fake runtime scripts.
 
 ///|
@@ -34,7 +34,7 @@ fn agent_value(entries : Array[(String, String)], name : String) -> String? {
 
 ///|
 #cfg(not(platform="windows"))
-async test "start env: MCP files are mounted at container paths and reach the lease env" {
+async test "start env: secrets mount, provider lease and skills reach the gateway and agent envs" {
   let root = @fs.tmpdir(prefix="limes-cli-start-mcp-")
   install_fake(root, "kiri")
   fake_mark(root, "kiri", "has-image")
@@ -57,20 +57,8 @@ async test "start env: MCP files are mounted at container paths and reach the le
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  let mcp_dir = @launcher.join_path(root, "mcp")
-  let secrets = @launcher.join_path(mcp_dir, "secrets")
-  @fs.mkdir(secrets, recursive=true, allow_existing=true)
-  @fs.write_text(
-    @launcher.join_path(secrets, "limes_tools"),
-    "tool-credential\n",
-  )
-  let registry = @launcher.join_path(mcp_dir, "registry.json")
-  @fs.write_text(
-    registry, "{\"servers\":[{\"name\":\"limes_tools\",\"url\":\"http://limes-toolhost:19876/mcp\",\"auth_header\":\"Authorization\",\"credential\":\"limes_tools\",\"tools\":[{\"name\":\"hello_tool\",\"description\":\"hello\",\"inputSchema\":{\"type\":\"object\"}}]}],\"sessions\":{}}",
-  )
   let env = runtime_env(root, [
-    ("LIMES_MCP_CONFIG_FILE", registry),
-    ("LIMES_MCP_SECRETS_DIR", secrets),
+    ("LIMES_PERSON_LABEL", "alice"),
     // A stray ambient internal token must not win over the one start mints.
     ("LIMES_MCP_INTERNAL_TOKEN", "ambient-token"),
   ])
@@ -90,16 +78,23 @@ async test "start env: MCP files are mounted at container paths and reach the le
     }
   }
   let container_env = env_map_of(prepared.env)
-  let real_registry = @fs.realpath(registry) catch { _ => registry }
-  let real_secrets = @fs.realpath(secrets) catch { _ => secrets }
-  // The host files are mounted at the container paths, and serve reads those paths.
+  let real_secrets = @fs.realpath(
+    @launcher.join_path(config_dir(root), "secrets"),
+  ) catch {
+    _ => @launcher.join_path(config_dir(root), "secrets")
+  }
+  // The console secret store is mounted rw at /config/secrets; the config dir is ro at
+  // /config. The removed MCP file-registry env/mounts are absent.
+  @debug.assert_eq(container_env.get("LIMES_MCP_CONFIG_FILE"), None)
+  @debug.assert_eq(container_env.get("LIMES_MCP_SECRETS_DIR"), None)
   @debug.assert_eq(
-    container_env.get("LIMES_MCP_CONFIG_FILE"),
-    Some("/mcp/registry.json"),
+    container_env.get("LIMES_CONSOLE_SECRETS_DIR"),
+    Some("/config/secrets"),
   )
+  @debug.assert_eq(container_env.get("LIMES_PERSON_LABEL"), Some("alice"))
   @debug.assert_eq(
-    container_env.get("LIMES_MCP_SECRETS_DIR"),
-    Some("/mcp/secrets"),
+    container_env.get("LIMES_TOOLHOST_IMAGE"),
+    Some("limes-toolhost:dev"),
   )
   @debug.assert_eq(
     container_env.get("LIMES_MCP_INTERNAL_TOKEN"),
@@ -110,11 +105,12 @@ async test "start env: MCP files are mounted at container paths and reach the le
     "start mints a fresh service token",
   )
   let mounts = mount_args(console_run_argv(prepared.run_spec))
+  check(mounts.contains(real_secrets + ":/config/secrets"), mounts.join(" "))
   check(
-    mounts.contains(real_registry + ":/mcp/registry.json:ro"),
-    mounts.join(" "),
+    !mounts.join(" ").contains("/mcp/registry.json") &&
+    !mounts.join(" ").contains("/mcp/secrets"),
+    "the removed MCP file mounts are gone",
   )
-  check(mounts.contains(real_secrets + ":/mcp/secrets:ro"), mounts.join(" "))
   check(
     container_env.get("LIMES_LAUNCHER_MCP_INTERNAL_URL") ==
     Some("http://limes-console:18991"),
@@ -128,8 +124,10 @@ async test "start env: MCP files are mounted at container paths and reach the le
   }
   @debug.assert_eq(config.home, "/state")
   @debug.assert_eq(config.listen.to_string(), "0.0.0.0:18991")
-  @debug.assert_eq(config.mcp_config_file, "/mcp/registry.json")
-  @debug.assert_eq(config.mcp_secrets_dir, "/mcp/secrets")
+  @debug.assert_eq(config.secrets_dir, "/config/secrets")
+  @debug.assert_eq(config.toolhost_image, "limes-toolhost:dev")
+  @debug.assert_eq(config.toolhost_url, "")
+  @debug.assert_eq(config.auth.token_user, "alice")
   @debug.assert_eq(config.mcp_internal_token, prepared.mcp_token)
   @debug.assert_eq(
     config.launcher.mcp_internal_url,
@@ -189,6 +187,7 @@ async test "start env: MCP files are mounted at container paths and reach the le
   )
   @debug.assert_eq(agent_value(agent, "LIMES_ALLOW_SHELL"), Some("1"))
   @debug.assert_eq(agent_value(agent, "LIMES_ALLOW_FORGE"), Some("1"))
+  @debug.assert_eq(agent_value(agent, "LIMES_SKILLS"), Some("/skills"))
   let grants = agent_value(agent, "LIMES_TOOL_GRANTS").unwrap_or("")
   check(grants.contains("\"shell\":true"), "tool grants carry shell: " + grants)
   check(grants.contains("\"forge\":true"), "tool grants carry forge: " + grants)

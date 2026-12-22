@@ -1,18 +1,18 @@
 ///|
-/// ADR 0033 Phase 1: the operator view for **model-proposed tools** (tool sedimentation).
+/// ADR 0033 Phase 1: the person view for **model-proposed tools** (tool sedimentation).
 ///
 /// A model in a builder session can explicitly propose a tool artifact it built and tested
 /// (`limes_control` / `tool.propose`); the console validates it. Empty-permission (pure-compute)
 /// tools auto-activate; any capability request (`fs`/`net`/`env`/`process`) waits as `pending`
-/// for the operator's **capability grant**. This view is the operator's side: it shows the facts
+/// for the person's **capability grant**. This view is the person's side: it shows the facts
 /// (status, scope, requesting session, requested capabilities, validation record, created /
-/// activated / revoked times, and whether an active tool is being served by the operator's
+/// activated / revoked times, and whether an active tool is being served by the console-managed
 /// toolhost) and offers exactly three capability actions: **Grant capabilities**, **Reject**,
 /// **Revoke**. It never recommends, ranks, auto-grants or judges whether an abstraction is worth
-/// keeping — that judgment is the model's (Freehand); the operator grants capabilities and
+/// keeping — that judgment is the model's (Freehand); the person grants capabilities and
 /// safety. Nothing here injects tools or prompts, and no tool is selected automatically.
 ///
-/// The view is separate from the read-only Tool artifacts panel (`GET /api/tools`, the operator
+/// The view is separate from the read-only Tool artifacts panel (`GET /api/tools`, the person
 /// registry): that panel and its ids/tests are unchanged; this one reads `/api/tool-proposals`.
 
 ///|
@@ -42,7 +42,7 @@ struct ToolProposal {
 
 ///|
 /// The Freehand explanation shown at the top of the view: who proposes, what auto-activates,
-/// what the operator is deciding (capabilities and safety, not whether the abstraction is worth
+/// what the person is deciding (capabilities and safety, not whether the abstraction is worth
 /// keeping), and that nothing is selected automatically.
 fn proposals_hint_text() -> String {
   "Model-proposed tools come from a model in a builder session (limes_control / tool.propose). Pure-compute tools with no capability requests auto-activate; any capability request (files, network, environment, process) waits here for your capability grant. You grant capabilities and safety, not whether the abstraction is worth keeping. No tool is selected or injected automatically."
@@ -55,13 +55,13 @@ fn proposals_empty_text() -> String {
 }
 
 ///|
-/// The served fact for an active tool: whether `LIMES_TOOLHOST_URL` makes the operator's
-/// toolhost actually serve it, with the setup hint when it does not.
+/// The served fact for an active tool: whether the console-managed toolhost (or the
+/// `LIMES_TOOLHOST_URL` external override) is actually serving it, with the hint when it is not.
 fn proposal_served_text(served : Bool) -> String {
   if served {
     "Served"
   } else {
-    "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)"
+    "Not served: start the toolhost from the Toolhost view"
   }
 }
 
@@ -305,7 +305,7 @@ fn permissions_empty(json : Json) -> Bool {
           }
         } else {
           // An unknown top-level capability key is capability-bearing even when its value is
-          // empty: the operator should see the request rather than a "pure compute" label.
+          // empty: the person should see the request rather than a "pure compute" label.
           return false
         }
       }
@@ -491,11 +491,12 @@ fn App::reset_proposals_state(self : App) -> Unit {
 
 ///|
 /// Open the Proposals view (closing Files/Tools/Projects, which share the right pane) and load
-/// the proposal list. Opening is lazy: nothing is fetched until the operator asks for the view.
+/// the proposal list. Opening is lazy: nothing is fetched until the person asks for the view.
 fn App::open_proposals(self : App) -> Unit {
   self.close_files()
   self.show_tools.set(false)
   self.show_projects.set(false)
+  self.close_registry_views()
   self.show_proposals.set(true)
   // Reopening starts from the card defaults; drafts typed during this viewing survive the
   // reloads that Refresh and a success on another card cause (carried by proposal id).

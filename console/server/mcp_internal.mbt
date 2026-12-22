@@ -209,6 +209,20 @@ async fn handle_provider_lease(
   }
   let session_id = mcp_json_string_field(obj, "session_id").unwrap_or("")
   let requested = mcp_json_string_field(obj, "provider")
+  // Providers live in console.db; rebuild the lease control on every request so a person's
+  // provider change (or a session override) takes effect without a restart.
+  match reload_provider_control(state) {
+    Ok(_) => ()
+    Err(error) => {
+      send_error_json(
+        req,
+        res,
+        500,
+        "could not read the provider registry from console.db: " + error,
+      )
+      return
+    }
+  }
   match state.provider.lease(session_id, requested) {
     Ok(lease) => {
       let tags : Array[@json.Json] = []

@@ -8,17 +8,20 @@
 ///   - 3 = P1b schema (`sources` git columns `url`/`ref`/`commit`; `file_sessions.mode`
 ///         also admits `repo`; `projects` table);
 ///   - 4 = Phase 1 tool sedimentation (`tools`, `tool_builds`, `capability_grants`,
-///         `control_events`; append-only control events, unique live tool/grant indexes).
+///         `control_events`; append-only control events, unique live tool/grant indexes);
+///   - 5 = ADR 0035 person-managed registries (`providers`, `provider_sessions`,
+///         `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets`, `toolhost`).
 ///
 /// `migrate_schema` applies every step from the file's version up to `schema_version` in
-/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3 → v4, a v1
-/// DB runs v2 then v3 then v4, a v2 DB runs v3 then v4, a v3 DB runs only v3→v4, and a DB
-/// written by a newer console is refused instead of guessed at. The v1 script is
-/// idempotent (`CREATE ... IF NOT EXISTS`), so a version-0 file with tables already
-/// present (a raw test fixture) is still brought to the current version.
+/// order inside one `BEGIN IMMEDIATE` transaction: a fresh DB runs v1 → v2 → v3 → v4 → v5,
+/// a v1 DB runs v2 then v3 then v4 then v5, a v2 DB runs v3 then v4 then v5, a v3 DB runs
+/// v3→v4 then v5, a v4 DB runs only v4→v5, and a DB written by a newer console is refused
+/// instead of guessed at. The v1 script is idempotent (`CREATE ... IF NOT EXISTS`), so a
+/// version-0 file with tables already present (a raw test fixture) is still brought to the
+/// current version.
 
 ///|
-let schema_version : Int64 = 4
+let schema_version : Int64 = 5
 
 ///|
 /// Schema v1, exactly the Phase 1 contract's tables, indexes and append-only triggers.
@@ -212,7 +215,7 @@ let schema_v4_sql : String =
   #|  tool_id TEXT NOT NULL REFERENCES tools(id),
   #|  capabilities_json TEXT NOT NULL,
   #|  granted_by TEXT NOT NULL,
-  #|  grant_kind TEXT NOT NULL CHECK (grant_kind IN ('auto','operator')),
+  #|  grant_kind TEXT NOT NULL CHECK (grant_kind IN ('auto','person')),
   #|  scope TEXT NOT NULL CHECK (scope IN ('session','shared')),
   #|  granted_at INTEGER NOT NULL,
   #|  revoked_at INTEGER
@@ -235,6 +238,103 @@ let schema_v4_sql : String =
   #|BEGIN
   #|  SELECT RAISE(ABORT, 'control_events is append-only');
   #|END;
+
+///|
+/// Migration v4→v5 (ADR 0035, person-managed registries): add `providers`,
+/// `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`, `secrets` and
+/// `toolhost`. Every table starts empty (there is no import from the removed operator
+/// registry files) and existing tables, triggers and rows are untouched.
+///
+/// Invariants enforced by the schema:
+///   - secret ids are primary keys; providers/MCP servers reference them through
+///     `credential_ref` with `ON DELETE RESTRICT` so a referenced secret cannot vanish;
+///   - at most one provider is the default (`providers_one_default`, partial unique index);
+///   - per-session provider overrides and per-server allowlist rows are removed with their
+///     provider/server (`ON DELETE CASCADE`); no allowlist row means every session;
+///   - `mcp_server_sessions(server, session)` is unique, so an allowlist lists a session
+///     at most once;
+///   - `toolhost` is a singleton row (`id = 1`).
+let schema_v5_sql : String =
+  #|CREATE TABLE capability_grants_v5 (
+  #|  id TEXT PRIMARY KEY,
+  #|  tool_id TEXT NOT NULL REFERENCES tools(id),
+  #|  capabilities_json TEXT NOT NULL,
+  #|  granted_by TEXT NOT NULL,
+  #|  grant_kind TEXT NOT NULL CHECK (grant_kind IN ('auto','person')),
+  #|  scope TEXT NOT NULL CHECK (scope IN ('session','shared')),
+  #|  granted_at INTEGER NOT NULL,
+  #|  revoked_at INTEGER
+  #|);
+  #|INSERT INTO capability_grants_v5(id, tool_id, capabilities_json, granted_by, grant_kind, scope, granted_at, revoked_at)
+  #|  SELECT id, tool_id, capabilities_json, granted_by,
+  #|         CASE grant_kind WHEN 'operator' THEN 'person' ELSE grant_kind END,
+  #|         scope, granted_at, revoked_at FROM capability_grants;
+  #|DROP TABLE capability_grants;
+  #|ALTER TABLE capability_grants_v5 RENAME TO capability_grants;
+  #|CREATE UNIQUE INDEX IF NOT EXISTS capability_grants_one_live ON capability_grants(tool_id) WHERE revoked_at IS NULL;
+  #|CREATE TABLE IF NOT EXISTS secrets (
+  #|  id TEXT PRIMARY KEY,
+  #|  kind TEXT NOT NULL,
+  #|  label TEXT NOT NULL,
+  #|  fingerprint TEXT NOT NULL,
+  #|  created_at INTEGER NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
+  #|CREATE TABLE IF NOT EXISTS providers (
+  #|  name TEXT PRIMARY KEY,
+  #|  base_url TEXT NOT NULL,
+  #|  style TEXT NOT NULL,
+  #|  api_tags_json TEXT NOT NULL,
+  #|  anthropic_version TEXT,
+  #|  credential_ref TEXT REFERENCES secrets(id) ON DELETE RESTRICT,
+  #|  is_default INTEGER NOT NULL CHECK (is_default IN (0,1)),
+  #|  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  #|  created_at INTEGER NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
+  #|CREATE UNIQUE INDEX IF NOT EXISTS providers_one_default ON providers(is_default) WHERE is_default = 1;
+  #|CREATE TABLE IF NOT EXISTS provider_sessions (
+  #|  session TEXT PRIMARY KEY,
+  #|  provider TEXT NOT NULL REFERENCES providers(name) ON DELETE CASCADE
+  #|);
+  #|CREATE TABLE IF NOT EXISTS mcp_servers (
+  #|  name TEXT PRIMARY KEY,
+  #|  url TEXT NOT NULL,
+  #|  auth_header TEXT NOT NULL,
+  #|  credential_ref TEXT REFERENCES secrets(id) ON DELETE RESTRICT,
+  #|  tools_json TEXT NOT NULL,
+  #|  artifact_json TEXT,
+  #|  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  #|  created_at INTEGER NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
+  #|CREATE TABLE IF NOT EXISTS mcp_server_sessions (
+  #|  server TEXT NOT NULL REFERENCES mcp_servers(name) ON DELETE CASCADE,
+  #|  session TEXT NOT NULL,
+  #|  PRIMARY KEY (server, session)
+  #|);
+  #|CREATE INDEX IF NOT EXISTS mcp_server_sessions_session ON mcp_server_sessions(session);
+  #|CREATE TABLE IF NOT EXISTS skills (
+  #|  name TEXT PRIMARY KEY,
+  #|  description TEXT NOT NULL,
+  #|  source TEXT NOT NULL CHECK (source IN ('git')),
+  #|  source_url TEXT NOT NULL,
+  #|  source_ref TEXT,
+  #|  "commit" TEXT NOT NULL,
+  #|  manifest_sha256 TEXT NOT NULL,
+  #|  enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+  #|  created_at INTEGER NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
+  #|CREATE TABLE IF NOT EXISTS toolhost (
+  #|  id INTEGER PRIMARY KEY CHECK (id = 1),
+  #|  mode TEXT NOT NULL CHECK (mode IN ('managed','external')),
+  #|  url TEXT NOT NULL,
+  #|  image TEXT NOT NULL,
+  #|  status TEXT NOT NULL,
+  #|  detail TEXT NOT NULL,
+  #|  updated_at INTEGER NOT NULL
+  #|);
 
 ///|
 /// The connection settings every `open_control_db` applies. WAL is verified, never assumed:
@@ -356,6 +456,15 @@ fn migrate_schema(handle : @sqlite3.Connection) -> Result[Unit, String] {
       Err(error) => {
         let _ = exec_sql(handle, "ROLLBACK")
         return Err("could not migrate the schema from v3 to v4: " + error)
+      }
+      Ok(_) => ()
+    }
+  }
+  if version < 5 {
+    match exec_sql(handle, schema_v5_sql) {
+      Err(error) => {
+        let _ = exec_sql(handle, "ROLLBACK")
+        return Err("could not migrate the schema from v4 to v5: " + error)
       }
       Ok(_) => ()
     }

@@ -17,7 +17,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped pod",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-legacy",
@@ -25,7 +25,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "legacy record",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-mismatch",
@@ -33,7 +33,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "mismatched claim",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-match",
@@ -41,7 +41,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "matching claim",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -63,7 +63,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": true,
@@ -93,7 +93,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -150,7 +150,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -362,7 +362,7 @@
             "containers": [
               "limes-pod-match"
             ],
-            "owner": "operator",
+            "owner": "person",
             "human_claim": "claim-b"
           },
           {
@@ -373,7 +373,7 @@
             "containers": [
               "limes-pod-mismatch"
             ],
-            "owner": "operator",
+            "owner": "person",
             "human_claim": "claim-a"
           },
           {
@@ -384,7 +384,7 @@
             "containers": [
               "limes-pod-legacy"
             ],
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "ts": "<TS>",
@@ -394,7 +394,7 @@
             "containers": [
               "limes-pod-stopped"
             ],
-            "owner": "operator",
+            "owner": "person",
             "human_claim": "claim-b",
             "stopped_at": "<TS>"
           }
@@ -402,7 +402,7 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "pod-match",
             "ok": true
@@ -410,15 +410,32 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "managed toolhost lifecycle is not available with LIMES_LAUNCHER=k8s",
+            "updated_at": "<TS>"
+          }
+        ]
       },
-      "human/pod-match/inbox.jsonl": "seeded hello\n"
+      "human/pod-match/inbox.jsonl": "seeded hello\n",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      }
     },
     "tree": [
       "console.db",
       "human/",
       "human/pod-match/",
-      "human/pod-match/inbox.jsonl"
+      "human/pod-match/inbox.jsonl",
+      "mcp/",
+      "mcp/catalog.json"
     ]
   }
 }

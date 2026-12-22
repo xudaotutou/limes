@@ -34,7 +34,7 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "pod-human-fail",
             "ok": false
@@ -42,13 +42,36 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "managed toolhost lifecycle is not available with LIMES_LAUNCHER=k8s",
+            "updated_at": "<TS>"
+          }
+        ]
       },
-      "human": "not a directory"
+      "human": "not a directory",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/pod-human-fail.json": {
+        "session_id": "pod-human-fail",
+        "servers": []
+      }
     },
     "tree": [
       "console.db",
-      "human"
+      "human",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/pod-human-fail.json"
     ]
   }
 }

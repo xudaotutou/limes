@@ -26,9 +26,13 @@ type HumanFileInfo
 
 type HumanStaged
 
+type McpServerInfo
+
 type PreviewState
 
 type ProjectInfo
+
+type ProviderInfo
 
 type SaveCandidate
 
@@ -39,6 +43,8 @@ type SavePlan
 type SessionDetail
 
 type SessionInfo
+
+type SkillInfo
 
 type SourceInfo
 
@@ -51,6 +57,8 @@ type TimelineEvent
 type ToolArtifact
 
 type ToolProposal
+
+type ToolhostInfo
 
 type WorkspaceEntry
 

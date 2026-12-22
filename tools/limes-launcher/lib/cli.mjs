@@ -19,7 +19,6 @@ import {
   isWindowsDrivePath,
   normalizePosixPath,
   parseWslUnc,
-  providerKeyHostPath,
   windowsDriveToWslFallback,
 } from "./paths.mjs";
 
@@ -97,24 +96,15 @@ export async function resolveUpDirectories({ options, kiri, wslHost }) {
     configDaemon: config.daemonPath,
   });
 
-  const keyDistroPath = path.posix.join(config.distroPath, "provider.key");
-  const keyHostPath = providerKeyHostPath(config.hostPath);
-  const status = await wslHost.providerKeyStatus(kiri.distro, keyDistroPath);
-  if (status !== "ok") {
-    const what = status === "missing" ? "is missing" : status === "empty" ? "is empty" : "is not a regular file";
-    throw new LauncherError(
-      `provider.key ${what}: ${keyHostPath}\n\n` +
-        "The console image runs `limes-console serve` and needs the provider key mounted read-only at /config/provider.key. " +
-        "Put your provider key, and only the key, in that file (the same layout `limes-console setup` writes), or pass --config-dir pointing at an existing config directory. " +
-        "The config directory is mounted only into the console container (/config, read-only); it never enters session containers.\n\n" +
-        "PowerShell example:\n" +
-        '  New-Item -ItemType Directory -Force "$env:APPDATA\\limes" | Out-Null\n' +
-        '  Set-Content -NoNewline -Encoding ascii "$env:APPDATA\\limes\\provider.key" "YOUR_PROVIDER_KEY"',
-    );
-  }
-  // Only after the preflight has passed: the state directory must exist before
-  // Docker creates the bind mount.
+  // The console no longer requires a provider.key (ADR 0035): the person configures
+  // providers and secrets in the console, and the console owns `<config>/secrets`
+  // (`LIMES_CONSOLE_SECRETS_DIR`, mounted read-write at /config/secrets). Create the
+  // state directory, the config directory and its secrets directory before Docker binds
+  // them; the console ensures the secrets directory is 0700 on start.
+  const secretsDistroPath = path.posix.join(config.distroPath, "secrets");
   await wslHost.mkdir(kiri.distro, state.distroPath);
+  await wslHost.mkdir(kiri.distro, config.distroPath);
+  await wslHost.mkdir(kiri.distro, secretsDistroPath);
   return { state, config };
 }
 
@@ -241,6 +231,8 @@ export async function runCli(argv, deps = {}) {
       image: options.image,
       port: options.port,
       sessionImage: options.sessionImage,
+      personLabel: options.personLabel,
+      toolhostImage: options.toolhostImage,
       apiBase: options.apiBase,
       apiStyle: options.apiStyle,
       timeoutMs: options.timeoutMs,

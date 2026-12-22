@@ -49,14 +49,14 @@ def startup_fail_closed(ctx):
             ["LIMES_CONSOLE_LISTEN", "socket address"],
         ),
         (
-            "invalid token user",
+            "invalid person label",
             {
                 **base,
                 "LIMES_CONSOLE_TOKEN": TOKEN,
                 "LIMES_CONSOLE_LISTEN": "127.0.0.1:0",
-                "LIMES_CONSOLE_TOKEN_USER": "bad\nname",
+                "LIMES_PERSON_LABEL": "bad\nname",
             },
-            ["LIMES_CONSOLE_TOKEN_USER", "control characters"],
+            ["LIMES_PERSON_LABEL", "control characters"],
         ),
         (
             "invalid launcher backend",

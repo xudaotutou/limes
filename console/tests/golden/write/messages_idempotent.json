@@ -91,28 +91,28 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "demo",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "demo",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "demo",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "message",
             "session": "bare",
             "ok": true
@@ -120,7 +120,30 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/bare.json": {
+        "session_id": "bare",
+        "servers": []
+      },
+      "mcp/catalogs/demo.json": {
+        "session_id": "demo",
+        "servers": []
       },
       "sessions/bare/transcript.json": [
         {
@@ -230,6 +253,11 @@
     },
     "tree": [
       "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/bare.json",
+      "mcp/catalogs/demo.json",
       "sessions/",
       "sessions/bare/",
       "sessions/bare/human/",

@@ -356,7 +356,7 @@ async fn handle_tool_proposal_grant(
     grant_id,
     scope,
     identity.user,
-    "operator",
+    "person",
     tool.requested_permissions,
     now,
   )
@@ -370,7 +370,7 @@ async fn handle_tool_proposal_grant(
   let detail = tool_event_detail({
     "scope": @json.Json::string(scope),
     "granted_by": @json.Json::string(identity.user),
-    "grant_kind": @json.Json::string("operator"),
+    "grant_kind": @json.Json::string("person"),
     "auto_activated": @json.Json::boolean(false),
   })
   match
@@ -975,7 +975,7 @@ async fn propose_and_activate(
     scope: "session",
     session_id: Some(session),
     auto_activated: false,
-    message: "the tool was proposed; its requested capabilities need an operator grant before it can be used",
+    message: "the tool was proposed; its requested capabilities need a person grant before it can be used",
   })
 }
 

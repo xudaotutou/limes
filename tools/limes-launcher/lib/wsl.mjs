@@ -308,26 +308,6 @@ export class WslHost {
     }
   }
 
-  // "ok" | "missing" | "empty" | "notfile"
-  async providerKeyStatus(distro, keyWslPath) {
-    const script =
-      'if [ ! -e "$1" ]; then echo missing; ' +
-      'elif [ ! -f "$1" ]; then echo notfile; ' +
-      'elif [ ! -s "$1" ]; then echo empty; ' +
-      "else echo ok; fi";
-    const result = await this.run(distro, ["sh", "-c", script, "sh", keyWslPath]);
-    if (result.code !== 0) {
-      throw new LauncherError(
-        `could not check provider.key at ${keyWslPath} in WSL distro "${distro}" (${describeWslFailure(result)}).`,
-      );
-    }
-    const status = result.stdout.toString("utf8").trim();
-    if (!["ok", "missing", "empty", "notfile"].includes(status)) {
-      throw new LauncherError(`unexpected reply while checking provider.key at ${keyWslPath} in WSL: "${status}".`);
-    }
-    return status;
-  }
-
   async createDockerTransport(distro, socketPath) {
     const curl = await this.run(distro, ["curl", "--version"]);
     let mode = null;

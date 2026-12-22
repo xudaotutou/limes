@@ -6,7 +6,15 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../lib/cli.mjs";
-import { FakeBridge, FakeDocker, TOKEN, bridgeDeps, collector, makeContainer } from "./helpers.mjs";
+import {
+  FakeBridge,
+  FakeDocker,
+  TOKEN,
+  bridgeDeps,
+  collector,
+  makeContainer,
+  makeToolhost,
+} from "./helpers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENTRY = path.resolve(HERE, "..", "limes-launcher.mjs");
@@ -18,8 +26,8 @@ function makeFakeBridge(t, options = {}) {
 }
 
 class FakeWslHost {
-  constructor({ keyStatus = "ok" } = {}) {
-    this.keyStatus = keyStatus;
+  constructor({ mkdirError = null } = {}) {
+    this.mkdirError = mkdirError;
     this.calls = [];
   }
 
@@ -45,11 +53,7 @@ class FakeWslHost {
 
   async mkdir(_distro, wslPath) {
     this.calls.push(["mkdir", wslPath]);
-  }
-
-  async providerKeyStatus(_distro, keyPath) {
-    this.calls.push(["providerKeyStatus", keyPath]);
-    return this.keyStatus;
+    if (this.mkdirError) throw this.mkdirError;
   }
 }
 
@@ -75,17 +79,22 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
     },
   );
   assert.equal(code, 0);
+  // State, config and the console-owned secret store are created on the host side before
+  // Docker binds them; no provider.key is checked or required (ADR 0035).
   assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-state"));
-  assert.ok(
-    wsl.calls.some(
-      (call) => call[0] === "providerKeyStatus" && call[1] === "/mnt/e/limes-config/provider.key",
-    ),
-  );
+  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-config"));
+  assert.ok(wsl.calls.some((call) => call[0] === "mkdir" && call[1] === "/mnt/e/limes-config/secrets"));
+  assert.equal(wsl.calls.some((call) => call[0] === "providerKeyStatus"), false);
   const body = fake.calls.find((call) => call.name === "createContainer").args[1];
   assert.ok(body.Env.includes("LIMES_LAUNCHER_HOST_HOME=/mnt/e/limes-state"));
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_PROVIDER_LEASE=1"));
+  assert.ok(body.Env.includes("LIMES_CONSOLE_CONFIG_DIR=/config"));
+  assert.ok(body.Env.includes("LIMES_CONSOLE_SECRETS_DIR=/config/secrets"));
+  assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=limes-toolhost:dev"));
   assert.deepEqual(body.HostConfig.Binds, [
     "/mnt/e/limes-state:/state:rw",
     "/mnt/e/limes-config:/config:ro",
+    "/mnt/e/limes-config/secrets:/config/secrets:rw",
     "/mnt/wsl/kiri/sockets/Ubuntu-20.04/docker.sock:/var/run/docker.sock:ro",
   ]);
   assert.deepEqual(body.HostConfig.PortBindings["18991/tcp"], [
@@ -114,8 +123,8 @@ test("runCli up: maps paths, passes the Host HOME, and prints URL + token", asyn
   assert.ok(bridge.names().indexOf("spawn") < fake.names().indexOf("createContainer"));
 });
 
-test("runCli up: missing provider.key is an actionable error and no container is created", async (t) => {
-  const wsl = new FakeWslHost({ keyStatus: "missing" });
+test("runCli up: creates state, config and config/secrets without requiring provider.key", async (t) => {
+  const wsl = new FakeWslHost();
   const fake = new FakeDocker();
   const bridge = makeFakeBridge(t);
   const out = collector();
@@ -129,20 +138,56 @@ test("runCli up: missing provider.key is an actionable error and no container is
       wslHost: wsl,
       docker: fake,
       bridge: bridgeDeps(bridge),
+      token: TOKEN,
+      probeHealth: async () => ({ ok: true }),
       out,
       err,
     },
   );
-  assert.equal(code, 2);
-  assert.match(err.text(), /provider\.key is missing: E:\\limes-config\\provider\.key/);
-  assert.match(err.text(), /\/config\/provider\.key/);
-  assert.match(err.text(), /--config-dir/);
-  assert.equal(fake.calls.length, 0, "no Docker call happens before the key preflight");
-  assert.equal(bridge.calls.length, 0, "the bridge is not touched before the preflight");
-  assert.equal(out.lines.length, 0);
+  assert.equal(code, 0, err.text());
+  assert.equal(wsl.calls.some((call) => call[0] === "providerKeyStatus"), false);
+  assert.deepEqual(
+    wsl.calls.filter((call) => call[0] === "mkdir").map((call) => call[1]),
+    ["/mnt/e/limes-state", "/mnt/e/limes-config", "/mnt/e/limes-config/secrets"],
+  );
+  const body = fake.calls.find((call) => call.name === "createContainer").args[1];
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_PROVIDER_LEASE=1"));
+  assert.ok(body.Env.includes("LIMES_CONSOLE_SECRETS_DIR=/config/secrets"));
+  assert.equal(body.Env.some((line) => line.startsWith("LIMES_PROVIDER_KEY_FILE=")), false);
+  assert.equal(body.Env.some((line) => line.startsWith("LIMES_PERSON_LABEL=")), false);
+  assert.ok(out.lines.includes("limes-console: running"));
 });
 
-test("runCli up: an empty key and a state/config overlap are refused before Docker", async (t) => {
+test("runCli up: forwards LIMES_PERSON_LABEL and LIMES_TOOLHOST_IMAGE from the host env", async (t) => {
+  const wsl = new FakeWslHost();
+  const fake = new FakeDocker();
+  const bridge = makeFakeBridge(t);
+  const code = await runCli(
+    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {
+        LIMES_PERSON_LABEL: "alice",
+        LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.0",
+      },
+      homedir: "C:\\Users\\tester",
+      platform: "win32",
+      wslHost: wsl,
+      docker: fake,
+      bridge: bridgeDeps(bridge),
+      token: TOKEN,
+      probeHealth: async () => ({ ok: true }),
+      out: collector(),
+      err: collector(),
+    },
+  );
+  assert.equal(code, 0);
+  const body = fake.calls.find((call) => call.name === "createContainer").args[1];
+  assert.ok(body.Env.includes("LIMES_PERSON_LABEL=alice"));
+  assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.0"));
+  assert.equal(body.Env.some((line) => line.startsWith("LIMES_CONSOLE_TOKEN_USER=")), false);
+});
+
+test("runCli up: a failed directory preflight and a state/config overlap are refused before Docker", async (t) => {
   const fake = new FakeDocker();
   const bridge = makeFakeBridge(t);
   let err = collector();
@@ -150,12 +195,12 @@ test("runCli up: an empty key and a state/config overlap are refused before Dock
     ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
     {
       env: {}, homedir: "C:\\Users\\tester", platform: "win32",
-      wslHost: new FakeWslHost({ keyStatus: "empty" }),
+      wslHost: new FakeWslHost({ mkdirError: new Error("could not create directory /mnt/e/limes-config/secrets") }),
       docker: fake, bridge: bridgeDeps(bridge), out: collector(), err,
     },
   );
   assert.equal(code, 2);
-  assert.match(err.text(), /provider\.key is empty/);
+  assert.match(err.text(), /could not create directory .*secrets/);
   assert.equal(fake.calls.length, 0);
   assert.equal(bridge.calls.length, 0);
 
@@ -210,6 +255,66 @@ test("runCli down and status use the injected Docker client and exit codes", asy
     wslHost: wsl, docker: fake, probeHealth: async () => ({ ok: true }), out, err: collector(),
   });
   assert.equal(code, 1);
+});
+
+test("runCli down removes an owned limes-toolhost with the console; a foreign one is left alone", async (t) => {
+  const wsl = new FakeWslHost();
+  const consoleContainer = makeContainer({ id: "a".repeat(64) });
+  const toolhost = makeToolhost({ id: "d".repeat(64) });
+  const fake = new FakeDocker({ containers: [consoleContainer, toolhost] });
+  const bridge = makeFakeBridge(t);
+  const out = collector();
+  const err = collector();
+  const code = await runCli(["down"], {
+    env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+    wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), out, err,
+  });
+  assert.equal(code, 0, err.text());
+  assert.match(out.text(), /limes-console: removed/);
+  assert.match(out.text(), /limes-toolhost: removed/);
+  assert.equal(fake.containers.size, 0);
+  assert.equal(err.text(), "");
+
+  // A same-named container without the console's toolhost labels is never removed and
+  // does not make `down` fail when the console container is absent.
+  const foreign = makeContainer({
+    id: "9".repeat(64),
+    name: "/limes-toolhost",
+    labels: { "app.kubernetes.io/name": "someone-else" },
+    port: null,
+    ports: false,
+  });
+  const guarded = new FakeDocker({ containers: [foreign] });
+  const out2 = collector();
+  const err2 = collector();
+  const code2 = await runCli(["down"], {
+    env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+    wslHost: new FakeWslHost(), docker: guarded, bridge: bridgeDeps(makeFakeBridge(t)), out: out2, err: err2,
+  });
+  assert.equal(code2, 0, err2.text());
+  assert.match(out2.text(), /not running \(no such container\)/);
+  assert.match(err2.text(), /leaving container "limes-toolhost" untouched/);
+  assert.equal(guarded.byId(foreign.Id).State.Running, true);
+});
+
+test("runCli up removes a stale owned limes-toolhost before creating the console", async (t) => {
+  const wsl = new FakeWslHost();
+  const stale = makeToolhost({ id: "d".repeat(64) });
+  const fake = new FakeDocker({ containers: [stale] });
+  const bridge = makeFakeBridge(t);
+  const err = collector();
+  const code = await runCli(
+    ["up", "--state-dir", "E:\\limes-state", "--config-dir", "E:\\limes-config"],
+    {
+      env: {}, homedir: "C:\\Users\\tester", platform: "win32",
+      wslHost: wsl, docker: fake, bridge: bridgeDeps(bridge), token: TOKEN,
+      probeHealth: async () => ({ ok: true }), out: collector(), err,
+    },
+  );
+  assert.equal(code, 0, err.text());
+  assert.match(err.text(), /removed stale console-managed toolhost container/);
+  assert.equal(fake.byId(stale.Id), null);
+  assert.ok(fake.containers.has("limes-console"));
 });
 
 test("runCli down stops the bridge even when the console container is already absent", async (t) => {

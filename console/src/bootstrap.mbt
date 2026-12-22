@@ -5,6 +5,9 @@
 /// the console itself; it bootstraps the container and blocks until it exits or a
 /// signal arrives. No token or provider key is ever written to disk or argv; the
 /// console token and the internal MCP token travel only in the container environment.
+/// The local console uses provider leasing (no `provider.key`), mounts the config dir
+/// read-only plus its 0700 `secrets` store read-write at `/config/secrets`, and manages
+/// the local `limes-toolhost` container through the console itself.
 
 ///|
 /// Identity of the process running the host entry. `socket_gid` is the runtime socket's
@@ -101,7 +104,7 @@ pub let console_config_target : String = "/config"
 pub let console_socket_target : String = "/run/runtime.sock"
 
 ///|
-pub let console_provider_key_target : String = "/config/provider.key"
+pub let console_secrets_target : String = "/config/secrets"
 
 ///|
 pub let console_ui_target : String = "/ui"
@@ -110,16 +113,16 @@ pub let console_ui_target : String = "/ui"
 pub let console_audit_target : String = "/state/audit/usage.jsonl"
 
 ///|
-pub let console_mcp_registry_target : String = "/mcp/registry.json"
+pub let console_person_label_var : String = "LIMES_PERSON_LABEL"
 
 ///|
-pub let console_mcp_secrets_target : String = "/mcp/secrets"
+pub let console_secrets_dir_var : String = "LIMES_CONSOLE_SECRETS_DIR"
 
 ///|
-pub let console_mcp_config_file_var : String = "LIMES_MCP_CONFIG_FILE"
+pub let console_config_dir_var : String = "LIMES_CONSOLE_CONFIG_DIR"
 
 ///|
-pub let console_mcp_secrets_dir_var : String = "LIMES_MCP_SECRETS_DIR"
+pub let console_toolhost_image_var : String = "LIMES_TOOLHOST_IMAGE"
 
 ///|
 /// How long `start` waits for `/api/health` before giving up and removing the container.
@@ -296,8 +299,8 @@ pub(all) struct ConsoleEnvInput {
   launcher_user : String
   selinux : Bool
   host_home : String
-  mcp_registry_mounted : Bool
-  mcp_secrets_mounted : Bool
+  toolhost_image : String
+  person_label : String?
   api_base : String?
   api_style : String?
   /// The local host bridge URL/token; both `None` unless the bridge started. The
@@ -309,9 +312,10 @@ pub(all) struct ConsoleEnvInput {
 ///|
 /// The exact environment of the `limes-console` container: `serve` with the socket
 /// launcher over the mounted socket, the host-visible state root for session binds, the
-/// console's internal URL/token for the gateway lease, the provider key path and the
+/// console's internal URL/token for provider and MCP leasing, the console-owned secret
+/// store at `/config/secrets`, the config dir at `/config` (for `git.token`) and the
 /// audit ledger under `/state`. No `LIMES_LAUNCHER_CMD` (the socket launcher is not a
-/// CLI launcher).
+/// CLI launcher) and no `LIMES_PROVIDER_KEY_FILE`: the local gateway always leases.
 pub fn console_container_env(
   input : ConsoleEnvInput,
 ) -> Array[(String, String)] {
@@ -328,11 +332,18 @@ pub fn console_container_env(
     ("LIMES_LAUNCHER_NETWORK", console_network_name),
     ("LIMES_LAUNCHER_MCP_INTERNAL_URL", console_internal_url),
     ("LIMES_MCP_INTERNAL_TOKEN", input.mcp_token),
-    ("LIMES_PROVIDER_KEY_FILE", console_provider_key_target),
+    ("LIMES_LAUNCHER_PROVIDER_LEASE", "1"),
+    (console_secrets_dir_var, console_secrets_target),
+    (console_config_dir_var, console_config_target),
+    (console_toolhost_image_var, input.toolhost_image),
     ("LIMES_AUDIT_FILE", console_audit_target),
     ("LIMES_LAUNCHER_USER", input.launcher_user),
     ("LIMES_LAUNCHER_SELINUX", if input.selinux { "on" } else { "off" }),
   ]
+  match input.person_label {
+    Some(label) => env.push((console_person_label_var, label))
+    None => ()
+  }
   match input.api_base {
     Some(value) => env.push(("LIMES_LAUNCHER_API_BASE", value))
     None => ()
@@ -340,12 +351,6 @@ pub fn console_container_env(
   match input.api_style {
     Some(value) => env.push(("LIMES_LAUNCHER_API_STYLE", value))
     None => ()
-  }
-  if input.mcp_registry_mounted {
-    env.push((console_mcp_config_file_var, console_mcp_registry_target))
-  }
-  if input.mcp_secrets_mounted {
-    env.push((console_mcp_secrets_dir_var, console_mcp_secrets_target))
   }
   // The local-only host bridge reaches the console container only when `start`
   // actually brought the bridge up; both halves are required.
@@ -393,7 +398,7 @@ pub fn console_labels_owned(labels : Map[String, String]) -> Bool {
 
 ///|
 /// Everything `start` needs to run the console container, built from config.json and
-/// the preflight checks (socket, images, key, tokens).
+/// the preflight checks (socket, images, secrets store, tokens).
 #derive(Eq, Debug)
 pub(all) struct ConsoleRunSpec {
   command : String
@@ -408,9 +413,8 @@ pub(all) struct ConsoleRunSpec {
   selinux : Bool
   home : String
   config_dir : String
+  secrets_dir : String?
   socket : String
-  mcp_registry_source : String?
-  mcp_secrets_source : String?
   env : Array[(String, String)]
 }
 
@@ -429,7 +433,7 @@ pub fn console_bind(
 ///|
 /// The complete `run` argument vector (without the runtime command itself, which is
 /// `spec.command`): name, three labels, network/alias, loopback port publishing, user
-/// and group/namespace options, the state/config/socket mounts, optional MCP mounts,
+/// and group/namespace options, the state/config/secrets/socket mounts,
 /// `-e NAME=VALUE` for every env entry, and the image last.
 pub fn console_run_argv(spec : ConsoleRunSpec) -> Array[String] {
   let args : Array[String] = ["run", "-d", "--name", spec.name]
@@ -461,26 +465,19 @@ pub fn console_run_argv(spec : ConsoleRunSpec) -> Array[String] {
   args.push(
     console_bind(spec.config_dir, console_config_target, true, spec.selinux),
   )
+  // The nested rw mount of <config>/secrets over the read-only /config keeps the secret
+  // store writable in the console container only; agents never mount it.
+  match spec.secrets_dir {
+    Some(source) => {
+      args.push("-v")
+      args.push(
+        console_bind(source, console_secrets_target, false, spec.selinux),
+      )
+    }
+    None => ()
+  }
   args.push("-v")
   args.push(console_bind(spec.socket, console_socket_target, true, false))
-  match spec.mcp_registry_source {
-    Some(source) => {
-      args.push("-v")
-      args.push(
-        console_bind(source, console_mcp_registry_target, true, spec.selinux),
-      )
-    }
-    None => ()
-  }
-  match spec.mcp_secrets_source {
-    Some(source) => {
-      args.push("-v")
-      args.push(
-        console_bind(source, console_mcp_secrets_target, true, spec.selinux),
-      )
-    }
-    None => ()
-  }
   for pair in spec.env {
     args.push("-e")
     if console_env_is_secret(pair.0) {
@@ -701,7 +698,7 @@ pub async fn probe_health_curl(port : Int32) -> Bool {
 }
 
 ///|
-/// The preflight result of `start`: validated config/layout/key, both images, the
+/// The preflight result of `start`: validated config/layout/secrets, both images, the
 /// runtime socket, host identity and SELinux decision, the two fresh tokens, and the
 /// exact container run spec.
 #derive(Eq, Debug)
@@ -709,7 +706,7 @@ pub(all) struct StartPrepared {
   config : ConsoleConfig
   home : String
   config_dir : String
-  key_path : String
+  secrets_dir : String
   socket : String
   identity : ConsoleIdentity
   selinux : Bool
@@ -783,70 +780,11 @@ fn validate_launcher_user_value(value : String) -> Result[Unit, String] {
 }
 
 ///|
-async fn resolve_mcp_file_source(
-  name : String,
-  get : (String) -> String?,
-  cwd : String,
-  platform : String,
-) -> Result[String?, String] {
-  match non_empty(get, name) {
-    None => Ok(None)
-    Some(raw) => {
-      if !is_absolute_path(raw, platform) {
-        return Err(
-          "\{name} must be an absolute host path (got \{@core.debug_quote(raw)}); it is mounted read-only into the console container at \{console_mcp_registry_target}",
-        )
-      }
-      let resolved = resolve_path_for(cwd, raw, platform)
-      let exists = @fs.exists(resolved) catch { _ => false }
-      if !exists {
-        return Err(
-          "\{name} \{@core.debug_quote(raw)} does not exist (resolved \{resolved})",
-        )
-      }
-      let kind = @fs.kind(resolved) catch { _ => @fs.FileKind::Unknown }
-      if kind is @fs.FileKind::Directory {
-        return Err(
-          "\{name} \{@core.debug_quote(raw)} is a directory, not a registry file",
-        )
-      }
-      Ok(Some(resolved))
-    }
-  }
-}
-
-///|
-async fn resolve_mcp_dir_source(
-  name : String,
-  get : (String) -> String?,
-  cwd : String,
-  platform : String,
-) -> Result[String?, String] {
-  match non_empty(get, name) {
-    None => Ok(None)
-    Some(raw) => {
-      if !is_absolute_path(raw, platform) {
-        return Err(
-          "\{name} must be an absolute host path (got \{@core.debug_quote(raw)}); it is mounted read-only into the console container at \{console_mcp_secrets_target}",
-        )
-      }
-      let resolved = resolve_path_for(cwd, raw, platform)
-      let kind = @fs.kind(resolved) catch { _ => @fs.FileKind::Unknown }
-      if !(kind is @fs.FileKind::Directory) {
-        return Err(
-          "\{name} \{@core.debug_quote(raw)} is not a directory (resolved \{resolved})",
-        )
-      }
-      Ok(Some(resolved))
-    }
-  }
-}
-
-///|
 /// The testable core of `start` preflight: read config.json, re-validate the layout,
-/// require the provider key, resolve and check the runtime socket, probe the runtime
-/// with both images (no fallback, no pull), resolve SELinux and the user specs, validate
-/// MCP mounts, mint fresh tokens and build the exact `run` spec. It starts nothing.
+/// ensure the 0700 secret store, resolve and check the runtime socket, probe the runtime
+/// with the session and console images (no fallback, no pull), resolve SELinux and the
+/// user specs, mint fresh tokens and build the exact `run` spec. It starts nothing and
+/// never reads a provider key: the local gateway always leases from the console.
 /// The runner is injected for the tests; `identity` supplies uid/gid/root; `host_selinux`
 /// is the host SELinux probe result.
 async fn prepare_start_with(
@@ -866,9 +804,16 @@ async fn prepare_start_with(
   let config_dir = resolve_path_for(cwd, config_dir_raw, platform)
   let home_raw = resolve_home_raw(get, platform)
   let home = resolve_path_for(cwd, home_raw, platform)
-  let key_path = provider_key_path(config_dir, platform)
-  let key_path_resolved = resolve_path_for(cwd, key_path, platform)
-  match validate_config_layout(home, config_dir, key_path_resolved, platform) {
+  match validate_config_layout(home, config_dir, platform) {
+    Ok(_) => ()
+    Err(error) => return Err(error)
+  }
+  let secrets_dir = resolve_path_for(
+    cwd,
+    join_path_for(config_dir, "secrets", platform),
+    platform,
+  )
+  match ensure_secrets_dir(secrets_dir) {
     Ok(_) => ()
     Err(error) => return Err(error)
   }
@@ -887,23 +832,6 @@ async fn prepare_start_with(
   if port == 0 {
     return Err(
       "config.json listens on port 0, which cannot be published for the console container; rerun `limes-console setup --listen 127.0.0.1:<port>` with a fixed port",
-    )
-  }
-  let key_exists = @fs.exists(key_path) catch { _ => false }
-  if !key_exists {
-    return Err(
-      "no provider key at \{@core.debug_quote(key_path)}; run `limes-console setup` to write it",
-    )
-  }
-  let key_text = @fs.read_text(key_path) catch {
-    error =>
-      return Err(
-        "could not read provider key file \{@core.debug_quote(key_path)}: \{error.to_string()}",
-      )
-  }
-  if key_text.trim().length() == 0 {
-    return Err(
-      "provider key file \{@core.debug_quote(key_path)} is empty; run `limes-console setup` to write it",
     )
   }
   // Resolve the runtime socket: the stored one, else derived from the runtime profile
@@ -1011,18 +939,14 @@ async fn prepare_start_with(
         }
     }
   }
-  // MCP mounts: absolute host paths, mounted read-only at the container paths `serve`
-  // reads from env.
-  let mcp_registry = match
-    resolve_mcp_file_source(console_mcp_config_file_var, get, cwd, platform) {
-    Ok(value) => value
-    Err(error) => return Err(error)
+  // Toolhost image: host override or the local dev default; start never requires the
+  // image to exist (the console reports the managed toolhost as failed with a hint).
+  let toolhost_image = match non_empty(get, console_toolhost_image_var) {
+    Some(value) => value
+    None => @core.DEFAULT_TOOLHOST_IMAGE
   }
-  let mcp_secrets = match
-    resolve_mcp_dir_source(console_mcp_secrets_dir_var, get, cwd, platform) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
+  // Person label: forwarded only when set; the console defaults to `person`.
+  let person_label = non_empty(get, console_person_label_var)
   let api_base = non_empty(get, @launcher.launcher_api_base_var)
   let api_style = match non_empty(get, @launcher.launcher_api_style_var) {
     None => None
@@ -1060,22 +984,22 @@ async fn prepare_start_with(
     launcher_user,
     selinux,
     host_home: home_real,
-    mcp_registry_mounted: mcp_registry is Some(_),
-    mcp_secrets_mounted: mcp_secrets is Some(_),
+    toolhost_image,
+    person_label,
     api_base,
     api_style,
     host_bridge_url: None,
     host_bridge_token: None,
   })
-  // Operator labelling, quotas, retention and the file-I/O limits stay
-  // environment-driven: the console container is a separate process, so the safe
-  // non-secret settings are forwarded explicitly (never a provider key, token or audit
-  // path; the audit file is fixed under /state so it stays on the mounted state root).
+  // Person label, quotas, retention and the file-I/O limits stay environment-driven:
+  // the console container is a separate process, so the safe non-secret settings are
+  // forwarded explicitly (never a provider key, token or audit path; the audit file is
+  // fixed under /state so it stays on the mounted state root).
   for
     name in [
-      "LIMES_CONSOLE_TOKEN_USER", "LIMES_MAX_SESSIONS_PER_OWNER", "LIMES_MAX_SPEND_USD_PER_OWNER",
-      "LIMES_RETENTION_DAYS", "LIMES_MAX_UPLOAD_BYTES", "LIMES_MAX_SESSION_SOURCE_BYTES",
-      "LIMES_MAX_SOURCES", "LIMES_MAX_ARTIFACT_BYTES", "LIMES_MAX_ARTIFACTS", "LIMES_UPLOAD_TTL_SECONDS",
+      "LIMES_MAX_SESSIONS_PER_OWNER", "LIMES_MAX_SPEND_USD_PER_OWNER", "LIMES_RETENTION_DAYS",
+      "LIMES_MAX_UPLOAD_BYTES", "LIMES_MAX_SESSION_SOURCE_BYTES", "LIMES_MAX_SOURCES",
+      "LIMES_MAX_ARTIFACT_BYTES", "LIMES_MAX_ARTIFACTS", "LIMES_UPLOAD_TTL_SECONDS",
       "LIMES_MAX_PREVIEW_BYTES", "LIMES_MAX_TREE_ENTRIES", "LIMES_MAX_TREE_DEPTH",
       "LIMES_TOOLHOST_URL", "LIMES_TOOL_AUTO_GLOBAL", "LIMES_TOOL_PROPOSALS",
     ] {
@@ -1097,16 +1021,15 @@ async fn prepare_start_with(
     selinux,
     home: home_real,
     config_dir,
+    secrets_dir: Some(secrets_dir),
     socket,
-    mcp_registry_source: mcp_registry,
-    mcp_secrets_source: mcp_secrets,
     env,
   }
   Ok(StartPrepared::{
     config,
     home: home_real,
     config_dir,
-    key_path,
+    secrets_dir,
     socket,
     identity,
     selinux,
@@ -1334,9 +1257,30 @@ async fn wait_for_console_with(
 }
 
 ///|
+/// Best-effort stop/remove of the console-managed `limes-toolhost` container: inspect
+/// it, remove it only when it carries the console's toolhost labels (never a foreign
+/// same-named container), and ignore every failure so `down` still succeeds when the
+/// runtime is unreachable or the toolhost was never started.
+async fn stop_managed_toolhost_best_effort(
+  runner : ProgramRunner,
+  command : String,
+) -> Unit {
+  let name = @launcher.toolhost_container_name
+  match lookup_console_container(runner, command, name) {
+    Ok(Some(info)) =>
+      if @launcher.toolhost_labels_owned(info.labels) {
+        let running = info.running == Some(true)
+        let _ = remove_console_container(runner, command, name, running, [])
+      }
+    _ => ()
+  }
+}
+
+///|
 /// The testable core of `down`: read config.json for the runtime command, look up
 /// `limes-console`, refuse a foreign same-named container, remove an owned one (stopping
-/// it first when running), and treat an absent container as success.
+/// it first when running), treat an absent container as success, and best-effort stop
+/// the owned `limes-toolhost` container.
 async fn down_with(
   options : DownOptions,
   get : (String) -> String?,
@@ -1357,27 +1301,32 @@ async fn down_with(
   }
   let command = config.command
   let name = console_container_name
-  let existing = match lookup_console_container(runner, command, name) {
-    Ok(value) => value
-    Err(error) => return Err(error)
-  }
-  match existing {
-    None => Ok(DownOutcome::Absent)
-    Some(info) =>
-      match owned_labels_problem(info.labels) {
-        Some(problem) =>
-          Err(
-            "refusing to remove container \{@core.debug_quote(name)}: \{problem}. Only a console container created by limes-console (labels app.kubernetes.io/name=limes, limes/console-role=console, limes/console-managed-by=limes-console) is removed; session containers and foreign containers are never touched.",
-          )
-        None => {
-          let running = info.running == Some(true)
-          match remove_console_container(runner, command, name, running, []) {
-            Ok(_) => Ok(DownOutcome::Removed)
-            Err(error) => Err(error)
+  let outcome = match lookup_console_container(runner, command, name) {
+    Ok(existing) =>
+      match existing {
+        None => Ok(DownOutcome::Absent)
+        Some(info) =>
+          match owned_labels_problem(info.labels) {
+            Some(problem) =>
+              Err(
+                "refusing to remove container \{@core.debug_quote(name)}: \{problem}. Only a console container created by limes-console (labels app.kubernetes.io/name=limes, limes/console-role=console, limes/console-managed-by=limes-console) is removed; session containers and foreign containers are never touched.",
+              )
+            None => {
+              let running = info.running == Some(true)
+              match
+                remove_console_container(runner, command, name, running, []) {
+                Ok(_) => Ok(DownOutcome::Removed)
+                Err(error) => Err(error)
+              }
+            }
           }
-        }
       }
+    Err(error) => Err(error)
   }
+  // The managed toolhost is stopped/removed best-effort even when the console container
+  // itself was absent; a foreign same-named container is never touched.
+  stop_managed_toolhost_best_effort(runner, command)
+  outcome
 }
 
 ///|

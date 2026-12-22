@@ -1685,7 +1685,7 @@ async fn handle_stop(
 /// allowlist. Never a server URL, credential or secret path; the console does not execute or
 /// spawn a tool. Auth, 404 and 405 come from the generic dispatch. A changed registry file is
 /// reloaded before the list is built.
-async fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
+fn handle_tools(state : ServerState) -> Result[ApiReply, ApiError] {
   refresh_mcp_registry(state)
   Ok(reply(200, state.mcp.tools_json()))
 }

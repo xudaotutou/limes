@@ -23,7 +23,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -119,7 +119,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "foreign pod",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-fail",
@@ -127,7 +127,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "failing pod",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -149,7 +149,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -173,7 +173,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "foreign pod",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-fail",
@@ -181,7 +181,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "failing pod",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -203,7 +203,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -233,7 +233,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -263,7 +263,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -287,7 +287,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "foreign pod",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "pod-fail",
@@ -295,7 +295,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "failing pod",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       }
@@ -606,7 +606,7 @@
             "containers": [
               "limes-pod-fail"
             ],
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "ts": "<TS>",
@@ -616,17 +616,34 @@
             "containers": [
               "limes-pod-foreign"
             ],
-            "owner": "operator"
+            "owner": "person"
           }
         ],
         "console_audit": [],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "managed toolhost lifecycle is not available with LIMES_LAUNCHER=k8s",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
       }
     },
     "tree": [
-      "console.db"
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json"
     ]
   }
 }

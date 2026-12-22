@@ -1,8 +1,10 @@
 ///|
-/// MCP registry hot reload tests. The console keeps the last good `McpControl`; a changed
-/// registry file is picked up by the next MCP-touching request (here `GET /api/tools` and
-/// `/internal/mcp/lease`), the catalog under `<home>/mcp/catalog.json` is rewritten, and a
-/// broken edit keeps both the old state and the old catalog. No golden case is involved.
+/// MCP registry refresh tests (ADR 0035). The registry is `console.db`: a person's
+/// create/update/delete through `/api/mcp-servers` takes effect on the next MCP-touching
+/// request (`GET /api/tools`, `/internal/mcp/lease`, session create) without a restart, and
+/// the catalog under `<home>/mcp/catalog.json` is rewritten when the effective control
+/// changes. Invalid input is refused before the store, so the previous state and catalog
+/// stay untouched. No golden case is involved.
 
 ///|
 const RELOAD_SOURCE_SHA : String = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -21,13 +23,11 @@ const RELOAD_SECOND_SERVER : String = "{\"name\":\"second_tools\",\"url\":\"http
 const RELOAD_SERVICE_TOKEN : String = "reload-service-token"
 
 ///|
-fn config_mcp_reload(home : String, registry : String) -> @core.Config {
+fn config_mcp_reload(home : String) -> @core.Config {
   let get = fn(name : String) -> String? {
     match name {
       "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
       "LIMES_UI_DIST" => Some(home + "/ui-dist")
-      "LIMES_MCP_CONFIG_FILE" => Some(registry)
-      "LIMES_MCP_SECRETS_DIR" => Some(home + "/secrets")
       "LIMES_MCP_INTERNAL_TOKEN" => Some(RELOAD_SERVICE_TOKEN)
       _ => None
     }
@@ -36,17 +36,6 @@ fn config_mcp_reload(home : String, registry : String) -> @core.Config {
     Ok(config) => config
     Err(error) => abort("config: " + error)
   }
-}
-
-///|
-fn reload_registry_text(servers : Array[String]) -> String {
-  let entries : Array[String] = []
-  for server in servers {
-    entries.push(server)
-  }
-  "{\"servers\":[" +
-  entries.join(",") +
-  "],\"sessions\":{\"session-a\":[\"limes_tools\"]}}"
 }
 
 ///|
@@ -71,36 +60,47 @@ async fn reload_lease(port : UInt16, server : String) -> Resp {
 }
 
 ///|
-async test "mcp registry hot reload: adds a server, rewrites the catalog and keeps the last good state" {
+async fn reload_add_server(port : UInt16, entry : String) -> Resp {
+  request_ok(
+    port,
+    "POST",
+    "/api/mcp-servers",
+    Some(TOKEN),
+    Some("application/json"),
+    Some(entry),
+  )
+}
+
+///|
+async test "mcp registry refresh: API add/delete, catalog rewrite and refused invalid input" {
   let home = new_home("limes-console-mcp-reload")
-  @fs.mkdir(home + "/secrets", recursive=true, allow_existing=true)
-  let registry = home + "/servers.json"
   let catalog_path = home + "/mcp/catalog.json"
-  @fs.write_text(registry, reload_registry_text([TOOL_ARTIFACT_SERVER]))
-  let config = config_mcp_reload(home, registry)
+  let config = config_mcp_reload(home)
   with_configured_app(config, @launcher.Launcher::Noop, port => {
     let token = Some(TOKEN)
-    // Startup wrote the catalog for registry A; GET /api/tools lists only A.
+    // Startup derives the effective control from console.db and writes the catalog (empty
+    // registry here).
     assert_true(path_is_regular(catalog_path), msg="startup writes the catalog")
+    let empty = request_ok(port, "GET", "/api/tools", token, None, None)
+    assert_eq(empty.status, 200)
+    assert_eq(reload_tool_names(empty.body).length(), 0)
+
+    // Add A through the person API; the next GET /api/tools picks it up and rewrites the
+    // catalog.
+    let added_a = reload_add_server(port, TOOL_ARTIFACT_SERVER)
+    assert_eq(added_a.status, 201, msg=added_a.body)
+    let first = request_ok(port, "GET", "/api/tools", token, None, None)
+    assert_eq(first.status, 200)
+    assert_eq(reload_tool_names(first.body).join(","), "hello_tool")
     let catalog_a = read_text_or_empty(catalog_path)
     assert_true(
       catalog_a.contains("hello_tool"),
       msg="catalog A has hello_tool",
     )
-    assert_true(
-      !catalog_a.contains("second_tool"),
-      msg="catalog A has no second_tool",
-    )
-    let first = request_ok(port, "GET", "/api/tools", token, None, None)
-    assert_eq(first.status, 200)
-    assert_eq(reload_tool_names(first.body).join(","), "hello_tool")
 
-    // Hot-add B by editing the registry file; the next GET picks it up without a restart
-    // and rewrites the catalog with the new server.
-    @fs.write_text(
-      registry,
-      reload_registry_text([TOOL_ARTIFACT_SERVER, RELOAD_SECOND_SERVER]),
-    )
+    // Add B without a restart; the next GET sees both and rewrites the catalog.
+    let added_b = reload_add_server(port, RELOAD_SECOND_SERVER)
+    assert_eq(added_b.status, 201, msg=added_b.body)
     let second = request_ok(port, "GET", "/api/tools", token, None, None)
     assert_eq(second.status, 200)
     assert_eq(
@@ -108,10 +108,7 @@ async test "mcp registry hot reload: adds a server, rewrites the catalog and kee
       "hello_tool,second_tool",
     )
     let catalog_b = read_text_or_empty(catalog_path)
-    assert_true(
-      catalog_b != catalog_a,
-      msg="catalog is rewritten on a valid reload",
-    )
+    assert_true(catalog_b != catalog_a, msg="catalog is rewritten on a change")
     assert_true(
       catalog_b.contains("second_tool"),
       msg="catalog B has second_tool",
@@ -120,51 +117,27 @@ async test "mcp registry hot reload: adds a server, rewrites the catalog and kee
       catalog_b.contains("second_tools"),
       msg="catalog B has second_tools",
     )
-
-    // A lease for the new server succeeds after the reload, reading its entry from the
-    // refreshed in-memory state.
     let lease_b = reload_lease(port, "second_tools")
     assert_eq(lease_b.status, 200)
     assert_true(
       lease_b.body.contains("http://127.0.0.1:9878/mcp"),
-      msg="lease targets the new server URL",
+      msg="lease targets the added server URL",
     )
 
-    // A parse error keeps the last good state and does not rewrite the catalog.
-    @fs.write_text(registry, "{\"servers\":[{\"name\":\"broken_tools\"")
-    let after_parse_error = request_ok(
-      port,
-      "GET",
-      "/api/tools",
-      token,
-      None,
-      None,
-    )
-    assert_eq(after_parse_error.status, 200)
-    assert_eq(
-      reload_tool_names(after_parse_error.body).join(","),
-      "hello_tool,second_tool",
-    )
-    assert_eq(
-      read_text_or_empty(catalog_path),
-      catalog_b,
-      msg="a parse error must not rewrite the catalog",
-    )
-    let lease_after_parse_error = reload_lease(port, "second_tools")
-    assert_eq(lease_after_parse_error.status, 200)
-
-    // A structurally valid but semantically broken registry (bad digest) is refused the same
-    // way: the artifact is not served and the catalog stays untouched.
+    // Invalid input is refused before the store: the effective state and catalog stay
+    // untouched (bad digest, reserved name, malformed body).
     let invalid_artifact = "{\"name\":\"bad_tools\",\"url\":\"http://127.0.0.1:9/mcp\",\"auth_header\":\"\",\"tools\":[],\"artifact\":{\"name\":\"bad_tool\",\"version\":\"0.1.0\",\"description\":\"bad\",\"runtime\":\"moonrun-v1\",\"sourceSha256\":\"" +
       RELOAD_SOURCE_SHA +
       "\",\"wasmSha256\":\"not-a-digest\",\"visibility\":\"shared\"}}"
-    @fs.write_text(
-      registry,
-      reload_registry_text([
-        TOOL_ARTIFACT_SERVER,
-        RELOAD_SECOND_SERVER,
-        invalid_artifact,
-      ]),
+    let refused = reload_add_server(port, invalid_artifact)
+    assert_eq(refused.status, 400, msg=refused.body)
+    let reserved = reload_add_server(
+      port, "{\"name\":\"limes_control\",\"url\":\"http://127.0.0.1:9/mcp\",\"auth_header\":\"\",\"tools\":[]}",
+    )
+    assert_eq(reserved.status, 400, msg=reserved.body)
+    assert_true(
+      reserved.body.contains("reserved"),
+      msg="reserved refusal names the rule: " + reserved.body,
     )
     let after_invalid = request_ok(port, "GET", "/api/tools", token, None, None)
     assert_eq(after_invalid.status, 200)
@@ -175,49 +148,50 @@ async test "mcp registry hot reload: adds a server, rewrites the catalog and kee
     assert_eq(
       read_text_or_empty(catalog_path),
       catalog_b,
-      msg="an invalid registry must not rewrite the catalog",
+      msg="a refused edit must not rewrite the catalog",
     )
 
-    // A later valid edit recovers: removing B is picked up and the catalog shrinks again.
-    @fs.write_text(registry, reload_registry_text([TOOL_ARTIFACT_SERVER]))
+    // Delete B: the next request drops it and the catalog shrinks again.
+    let deleted = request_ok(
+      port,
+      "DELETE",
+      "/api/mcp-servers/second_tools",
+      token,
+      None,
+      None,
+    )
+    assert_eq(deleted.status, 204, msg=deleted.body)
     let recovered = request_ok(port, "GET", "/api/tools", token, None, None)
     assert_eq(recovered.status, 200)
     assert_eq(reload_tool_names(recovered.body).join(","), "hello_tool")
     let catalog_c = read_text_or_empty(catalog_path)
-    assert_true(catalog_c != catalog_b, msg="catalog is rewritten on recovery")
+    assert_true(catalog_c != catalog_b, msg="catalog is rewritten on delete")
     assert_true(
       !catalog_c.contains("second_tool"),
       msg="catalog C drops second_tool",
     )
     assert_eq(reload_lease(port, "second_tools").status, 403)
 
-    // The lease endpoint is itself MCP-touching: when it is the first request after an edit
-    // it reloads the registry and rewrites the catalog before answering.
-    @fs.write_text(
-      registry,
-      reload_registry_text([TOOL_ARTIFACT_SERVER, RELOAD_SECOND_SERVER]),
-    )
-    assert_eq(reload_lease(port, "second_tools").status, 200)
+    // The lease endpoint is itself MCP-touching: when a DB row appears without an API
+    // call in between, the lease refreshes the control and rewrites the catalog.
+    seed_registry_text(home, "{\"servers\":[" + RELOAD_SECOND_SERVER + "]}")
+    let lease_after_db = reload_lease(port, "second_tools")
+    assert_eq(lease_after_db.status, 200, msg=lease_after_db.body)
     assert_true(
       read_text_or_empty(catalog_path).contains("second_tool"),
-      msg="a lease triggers a reload that rewrites the catalog",
+      msg="a lease triggers a refresh that rewrites the catalog",
     )
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }
 
 ///|
-async test "mcp registry hot reload: session create refreshes the catalog before launching" {
+async test "mcp registry refresh: session create refreshes the catalog before launching" {
   let home = new_home("limes-console-mcp-create")
   let key_file = home + "/provider.key"
   @fs.write_text(key_file, "test-key\n")
   let command = install_fake_podman(home)
-  @fs.mkdir(home + "/secrets", recursive=true, allow_existing=true)
-  let registry = home + "/servers.json"
-  @fs.write_text(registry, reload_registry_text([TOOL_ARTIFACT_SERVER]))
   let config = config_local(home, command, key_file, 0UL)
-  config.mcp_config_file = registry
-  config.mcp_secrets_dir = home + "/secrets"
   config.mcp_internal_token = RELOAD_SERVICE_TOKEN
   let launcher = match
     @launcher.launcher_from_config(launcher_settings_from(config), config.home) {
@@ -225,12 +199,9 @@ async test "mcp registry hot reload: session create refreshes the catalog before
     Err(error) => abort("launcher: " + error)
   }
   with_configured_app(config, launcher, port => {
-    // Edit the registry, then let session creation be the first MCP-touching request: the
-    // catalog must be refreshed before the launcher reads it for the new session.
-    @fs.write_text(
-      registry,
-      reload_registry_text([TOOL_ARTIFACT_SERVER, RELOAD_SECOND_SERVER]),
-    )
+    // Add a server straight into console.db, then let session creation be the first
+    // MCP-touching request: the catalog must be refreshed before the launcher reads it.
+    seed_registry_text(home, "{\"servers\":[" + RELOAD_SECOND_SERVER + "]}")
     let created = request_ok(
       port,
       "POST",
@@ -251,26 +222,19 @@ async test "mcp registry hot reload: session create refreshes the catalog before
 }
 
 ///|
-async test "mcp registry hot reload: no registry configured stays disabled and writes no catalog" {
-  let home = new_home("limes-console-mcp-disabled")
-  let get = fn(name : String) -> String? {
-    match name {
-      "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
-      "LIMES_UI_DIST" => Some(home + "/ui-dist")
-      _ => None
-    }
-  }
-  let config = match @core.Config::from_source(get, Some(home)) {
-    Ok(config) => config
-    Err(error) => abort("config: " + error)
-  }
+async test "mcp registry refresh: an empty registry writes an empty catalog, not a stale one" {
+  let home = new_home("limes-console-mcp-empty")
+  let config = config_mcp_reload(home)
   with_configured_app(config, @launcher.Launcher::Noop, port => {
     let listed = request_ok(port, "GET", "/api/tools", Some(TOKEN), None, None)
     assert_eq(listed.status, 200)
     assert_eq(tools_array(parse_json(listed.body)).length(), 0)
+    // The DB-backed control is always active, so startup rewrites the catalog to the
+    // current (empty) registry instead of leaving a stale file behind.
+    let catalog = read_text_or_empty(home + "/mcp/catalog.json")
     assert_true(
-      !path_is_regular(home + "/mcp/catalog.json"),
-      msg="no catalog is written without a configured registry",
+      catalog.contains("\"servers\":[]"),
+      msg="empty registry writes an empty catalog: " + catalog,
     )
   })
   @fs.remove(home, recursive=true, allow_missing=true)

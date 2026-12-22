@@ -69,7 +69,32 @@
       "kubectl": []
     },
     "files": {
-      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/cli-session.json": {
+        "session_id": "cli-session",
+        "servers": []
+      },
       "sessions/cli-session/meta.json": {
         "session": "cli-session",
         "task": "tidy the build",
@@ -136,7 +161,11 @@
       ]
     },
     "tree": [
-      "provider.key",
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/cli-session.json",
       "sessions/",
       "sessions/cli-session/",
       "sessions/cli-session/log/",

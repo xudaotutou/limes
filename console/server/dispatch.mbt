@@ -12,21 +12,17 @@
 priv struct ServerState {
   config : @core.Config
   launcher : @launcher.Launcher
-  /// The effective MCP control (operator registry + DB active tools + control server)
-  /// that `GET /api/tools`, the internal MCP lease/policy endpoints, catalogs and session
-  /// creation use. Rebuilt from the registry file and `console.db` on every MCP-touching
-  /// request.
+  /// The effective MCP control (DB MCP servers + DB active tools + control server) that
+  /// `GET /api/tools`, the internal MCP lease/policy endpoints, catalogs and session
+  /// creation use. Rebuilt from `console.db` and the toolhost state on every MCP-touching
+  /// request (the database is the source; there is no registry file to watch).
   mut mcp : @core.McpControl
-  /// The last good operator-registry-only control (DB/control servers are layered on top
-  /// by `with_dynamic`), kept when a registry edit fails to load.
-  mut mcp_registry : @core.McpControl
-  /// The registry file text the server last acted on (the last good text or the last
-  /// broken text already reported), so unchanged files are not re-parsed per request.
-  mut mcp_seen_text : String?
   /// Signature of the effective control the catalogs were last written from; a changed
   /// signature rewrites the global and per-session catalogs.
   mut mcp_signature : String?
-  provider : @core.ProviderControl
+  /// The provider control plane built from `console.db`; refreshed at startup, after
+  /// provider/session-provider mutations and on every lease so changes take effect at once.
+  mut provider : @core.ProviderControl
   /// The Phase 0 shim keeps POST /api/echo for its smoke test; the production app does not
   /// expose it.
   legacy_echo : Bool
@@ -130,6 +126,40 @@ async fn dispatch(
 
   if !allowed {
     send_empty(req, res, 405, extra=route_allow_headers(route))
+    return
+  }
+
+  // The registry surface (ADR 0035) writes its own responses (JSON or 204) because it
+  // returns 201/204 and awaits launcher calls; auth and the 405/Allow rule already ran.
+  if route_is_registry(route.kind) {
+    let who = match identity {
+      Some(identity) => identity
+      None => {
+        send_error_json(req, res, 401, "missing or invalid bearer token", extra={
+          "WWW-Authenticate": "Bearer",
+        })
+        return
+      }
+    }
+    let decoded_id = match decode_path_param(route.raw_id, "id") {
+      Ok(value) => value
+      Err(message) => {
+        send_text_value(req, res, 400, message)
+        return
+      }
+    }
+    let outcome = handle_registry_route(
+      state,
+      req,
+      res,
+      who,
+      route.kind,
+      decoded_id,
+    )
+    match outcome {
+      Ok(_) => ()
+      Err(error) => send_api_error(req, res, error)
+    }
     return
   }
 

@@ -1,7 +1,7 @@
 // Path rules for the Windows host -> WSL -> Kiri daemon chain.
 //
 // There are three views of a directory:
-//   * hostPath:    what the operator typed (C:\\... or /home/you/...)
+//   * hostPath:    what the person typed (C:\\... or /home/you/...)
 //   * distroPath:  the path inside the chosen WSL distro (used for mkdir and checks)
 //   * daemonPath:  what the Kiri daemon sees when it creates a bind mount.
 //
@@ -96,23 +96,17 @@ export function assertSeparateDirectories({ stateHost, stateDaemon, configHost, 
   const config = normalizePosixPath(configDaemon);
   if (state === config) {
     throw new LauncherError(
-      `the state directory and the config directory are the same directory (${stateHost} -> ${state}). Keep provider.key outside LIMES_HOME: the state bind must never expose the key directory.`,
+      `the state directory and the config directory are the same directory (${stateHost} -> ${state}). Keep the config directory (secrets, git.token) outside LIMES_HOME: the state bind must never expose it.`,
     );
   }
   if (isPathInside(state, config)) {
     throw new LauncherError(
-      `the config directory ${configHost} is inside the state directory ${stateHost} (config -> ${config}, state -> ${state}). provider.key would be inside the console's /state mount and in the session state binds. Keep the key directory outside the state directory (defaults: %APPDATA%\\limes and %USERPROFILE%\\.limes).`,
+      `the config directory ${configHost} is inside the state directory ${stateHost} (config -> ${config}, state -> ${state}). The console's secret store and Git token would be inside the console's /state mount and in the session state binds. Keep the config directory outside the state directory (defaults: %APPDATA%\\limes and %USERPROFILE%\\.limes).`,
     );
   }
   if (isPathInside(config, state)) {
     throw new LauncherError(
-      `the state directory ${stateHost} is inside the config directory ${configHost}. /config is mounted read-only, so the console could not write /state. Use two separate directories.`,
+      `the state directory ${stateHost} is inside the config directory ${configHost}. /config is mounted read-only (only /config/secrets is writable), so the console could not write /state. Use two separate directories.`,
     );
   }
-}
-
-export function providerKeyHostPath(hostPath) {
-  if (isWindowsDrivePath(hostPath)) return path.win32.join(hostPath, "provider.key");
-  if (/^\\\\/.test(hostPath)) return path.win32.join(hostPath, "provider.key");
-  return path.posix.join(hostPath, "provider.key");
 }

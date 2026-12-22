@@ -54,12 +54,12 @@
           "socket address": true
         }
       },
-      "startup invalid token user": {
+      "startup invalid person label": {
         "failed": true,
         "timed_out": false,
         "stdout_has_listening": false,
         "markers": {
-          "LIMES_CONSOLE_TOKEN_USER": true,
+          "LIMES_PERSON_LABEL": true,
           "control characters": true
         }
       },

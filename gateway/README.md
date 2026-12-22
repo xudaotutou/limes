@@ -15,9 +15,16 @@ it sends `{"session_id": ...}` to the console-internal `POST /internal/provider/
 `LIMES_CONSOLE_INTERNAL_TOKEN`, and receives `{base_url, style, api_key, api_tags,
 anthropic_version?}`. The lease is used for that request only; a missing console, a refused
 session/provider, or an empty credential is a 503 and never falls back to an environment key.
-The console owns the registry (`LIMES_PROVIDER_CONFIG_FILE`), credential files
-(`LIMES_PROVIDER_SECRETS_DIR`), and per-session provider policy. The legacy environment path
-remains for deployments that have not moved to console leasing.
+The console owns the `providers`/`provider_sessions` rows in `console.db` (schema v5, ADR 0035)
+and the credential values in its secret store (`LIMES_CONSOLE_SECRETS_DIR`, local
+`/config/secrets`); the gateway receives only the per-session lease. MCP leases use the same
+pattern: `POST /internal/mcp/lease` (with the session capability token) returns a server URL
+and optional credential from the console's `mcp_servers` row + secret store, and the gateway
+adds the auth header; `session_header: true` adds `x-limes-session-id` only for the
+`limes_control` lease. The legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` and
+`LIMES_MCP_<SERVER>_*` environment paths remain only for console-less Compose/manual gateway
+deployments. `limes-console start`/`up` always pass the lease configuration; there is no
+`provider.key`.
 
 ## Request redaction
 

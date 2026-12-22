@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { CONSOLE_LABELS } from "../lib/docker.mjs";
+import { CONSOLE_LABELS, TOOLHOST_LABELS, TOOLHOST_CONTAINER_NAME_DEFAULT } from "../lib/docker.mjs";
 
 export function consoleLabels(extra = {}) {
   return { ...CONSOLE_LABELS, ...extra };
+}
+
+export function toolhostLabels(extra = {}) {
+  return { ...TOOLHOST_LABELS, ...extra };
 }
 
 export function makeContainer({
@@ -27,6 +31,23 @@ export function makeContainer({
     HostConfig: { PortBindings: { [portKey]: bindings } },
     NetworkSettings: { Ports: { [portKey]: bindings } },
   };
+}
+
+export function makeToolhost({
+  id = "d".repeat(64),
+  running = true,
+  labels = toolhostLabels(),
+} = {}) {
+  return makeContainer({
+    id,
+    name: "/" + TOOLHOST_CONTAINER_NAME_DEFAULT,
+    labels,
+    running,
+    status: running ? "running" : "exited",
+    image: "limes-toolhost:dev",
+    port: null,
+    ports: false,
+  });
 }
 
 // In-memory stand-in for the DockerClient methods the commands use. It records

@@ -1,11 +1,14 @@
 #!/bin/sh
-# The console is the LLM provider source of truth: a session gateway starts without a key,
-# leases one provider from the console, injects only that lease, and fails closed if the
-# console is gone. No real model, key or network is involved.
+# The console is the LLM provider source of truth (ADR 0035): it starts without a
+# provider.key and manages providers and their secrets in console.db / the console secret
+# store. A session gateway starts without a key, leases one provider from the console,
+# injects only that lease, and fails closed before any provider exists or when the console
+# is gone. No real model, key or network is involved.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/ports.sh"
+. "$ROOT/tests/console_registry_helper.sh"
 GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 CONSOLE=${CONSOLE:-$ROOT/build/console/limes-console}
 MOCK=$ROOT/tests/mock_upstream.py
@@ -50,41 +53,114 @@ PROBE
   return 1
 }
 
-mkdir -p "$TMP/home" "$TMP/provider-secrets" "$TMP/records"
-printf 'sk-console-owned\n' > "$TMP/provider-secrets/openai"
-cat > "$TMP/providers.json" <<JSON
-{"providers":[{"name":"leased","base_url":"http://127.0.0.1:$MOCK_PORT/v1","style":"openai","credential":"openai"}],"default":"leased"}
-JSON
+mkdir -p "$TMP/home" "$TMP/records"
 
 MOCK_RECORD_DIR="$TMP/records" python3 "$MOCK" "$MOCK_PORT" > "$TMP/mock.log" 2>&1 &
 track $!
 wait_port "$MOCK_PORT"
 
+# The console starts without provider.key and without any operator registry file/env.
+# Old operator paths are deleted: pointing them at nonexistent files must not matter.
 LIMES_HOME="$TMP/home" \
-LIMES_CONSOLE_TOKEN=operator-token \
+LIMES_CONSOLE_TOKEN=person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$CONSOLE_PORT" \
 LIMES_LAUNCHER=none \
 LIMES_MCP_INTERNAL_TOKEN=service-token \
-LIMES_PROVIDER_CONFIG_FILE="$TMP/providers.json" \
-LIMES_PROVIDER_SECRETS_DIR="$TMP/provider-secrets" \
-"$CONSOLE" serve > "$TMP/console.out" 2> "$TMP/console.err" &
+LIMES_PROVIDER_CONFIG_FILE="$TMP/deleted-providers.json" \
+LIMES_PROVIDER_SECRETS_DIR="$TMP/deleted-provider-secrets" \
+  "$CONSOLE" serve > "$TMP/console.out" 2> "$TMP/console.err" &
 CONSOLE_PID=$!
 track $CONSOLE_PID
-wait_port "$CONSOLE_PORT"
+CONSOLE_API="http://127.0.0.1:$CONSOLE_PORT"
+if console_wait_http "$CONSOLE_API/api/health"; then
+  ok "the console starts without provider.key or an operator registry file"
+else
+  bad "the console did not start without provider.key: $(tail -n 5 "$TMP/console.err" 2>/dev/null)"
+  exit 1
+fi
 
 # The gateway deliberately also has a fallback key in its environment. It must not use it.
 LIMES_GATEWAY_LISTEN="127.0.0.1:$GW_PORT" \
 LIMES_PROVIDER_LEASE=1 \
-LIMES_CONSOLE_INTERNAL_URL="http://127.0.0.1:$CONSOLE_PORT" \
+LIMES_CONSOLE_INTERNAL_URL="$CONSOLE_API" \
 LIMES_CONSOLE_INTERNAL_TOKEN=service-token \
 LIMES_SESSION_ID=session-one \
 LIMES_API_KEY=sk-env-fallback \
 LIMES_AUDIT_FILE="$TMP/usage.jsonl" \
-"$GATEWAY" > "$TMP/gateway.out" 2> "$TMP/gateway.err" &
+  "$GATEWAY" > "$TMP/gateway.out" 2> "$TMP/gateway.err" &
 GW_PID=$!
 track $GW_PID
 wait_port "$GW_PORT"
 
+# No provider exists yet: the lease fails closed, clearly, and the fallback key is unused.
+status=$(curl -sS -o "$TMP/no-provider.json" -w '%{http_code}' \
+  -H 'content-type: application/json' \
+  --data-binary '{"model":"mock-model","messages":[{"role":"user","content":"before provider"}]}' \
+  "http://127.0.0.1:$GW_PORT/v1/chat/completions")
+check "a keyless gateway fails closed before any provider is configured" "503" "$status"
+case "$(cat "$TMP/no-provider.json")" in
+  *provider*|*lease*|*console*) ok "the no-provider failure names the provider lease source" ;;
+  *) bad "unexpected no-provider fail-closed body: $(cat "$TMP/no-provider.json")" ;;
+esac
+
+# A person creates a secret through the write-only API, then a provider referencing it.
+# The value is stored by the console in its secret store, never in the DB or API response.
+SECRET_STATUS=$(console_http "$CONSOLE_API" POST /api/secrets person-token \
+  '{"kind":"provider","label":"leased","value":"sk-console-owned"}' "$TMP/secret.json")
+check "POST /api/secrets creates a write-only secret" "201" "$SECRET_STATUS"
+SECRET_ID=$(json_field "$TMP/secret.json" secret.id)
+case "$SECRET_ID" in
+  sec_????????????????????????) ok "the secret id has the sec_<24hex> shape" ;;
+  *) bad "unexpected secret id: $SECRET_ID" ;;
+esac
+if grep -qF 'sk-console-owned' "$TMP/secret.json" 2>/dev/null; then
+  bad "the secret API response echoed the secret value"
+else
+  ok "the secret API response carries metadata only"
+fi
+check "the secret value is stored in the console secret store, 0600" "600" \
+  "$(stat -c %a "$TMP/home/secrets/$SECRET_ID" 2>/dev/null || echo missing)"
+
+PROVIDER_STATUS=$(console_http "$CONSOLE_API" POST /api/providers person-token \
+  "$(python3 - "$MOCK_PORT" "$SECRET_ID" <<'PY'
+import json
+import sys
+print(json.dumps({
+    "name": "leased",
+    "base_url": "http://127.0.0.1:%s/v1" % sys.argv[1],
+    "style": "openai",
+    "credential_ref": sys.argv[2],
+    "make_default": True,
+}, separators=(",", ":")))
+PY
+)" "$TMP/provider.json")
+check "POST /api/providers referencing an existing secret answers 201" "201" "$PROVIDER_STATUS"
+check "the provider is the default and reports only a credential flag" "leased|true|true" \
+  "$(json_field "$TMP/provider.json" provider.name)|$(json_field "$TMP/provider.json" provider.is_default)|$(json_field "$TMP/provider.json" provider.has_credential)"
+if grep -qF 'sk-console-owned' "$TMP/provider.json" 2>/dev/null; then
+  bad "the provider API response leaked the credential"
+else
+  ok "the provider API response never carries the credential"
+fi
+check "GET /api/providers hides the credential value" "yes" \
+  "$(console_http "$CONSOLE_API" GET /api/providers person-token - "$TMP/providers.json" >/dev/null; \
+     if grep -qF 'sk-console-owned' "$TMP/providers.json" 2>/dev/null; then echo no; else echo yes; fi)"
+check "DELETE /api/secrets/{id} is refused while a provider references it" "409" \
+  "$(console_http "$CONSOLE_API" DELETE "/api/secrets/$SECRET_ID" person-token - "$TMP/secret-delete.json")"
+check "the referenced secret still exists after the refused delete" "1" \
+  "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets.json" >/dev/null; \
+     python3 - "$TMP/secrets.json" "$SECRET_ID" <<'PY'
+import json
+import sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("secrets", [])
+except Exception:
+    rows = []
+print(sum(1 for row in rows if row.get("id") == sys.argv[2]))
+PY
+)"
+
+# Now the lease succeeds and the console-owned key reaches the provider.
 status=$(curl -sS -o "$TMP/response.json" -w '%{http_code}' \
   -H 'content-type: application/json' \
   --data-binary '{"model":"mock-model","messages":[{"role":"user","content":"lease me"}]}' \

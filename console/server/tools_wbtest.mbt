@@ -22,17 +22,19 @@ const TOOL_ARTIFACT_SERVER : String = "{\"name\":\"limes_tools\",\"url\":\"http:
 const LEGACY_ARTIFACT_SERVER : String = "{\"name\":\"legacy\",\"url\":\"http://127.0.0.1:9877/mcp\",\"auth_header\":\"authorization\",\"credential\":\"legacy-secret\",\"tools\":[]}"
 
 ///|
-fn config_tools(
+async fn config_tools(
   home : String,
   registry : String,
   secrets_dir : String,
 ) -> @core.Config {
+  let _ = secrets_dir
+  // Seed console.db from the legacy registry fixture when the test wrote one; the console
+  // itself never reads a registry file (ADR 0035).
+  seed_registry_file(home, registry)
   let get = fn(name : String) -> String? {
     match name {
       "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
       "LIMES_UI_DIST" => Some(home + "/ui-dist")
-      "LIMES_MCP_CONFIG_FILE" => Some(registry)
-      "LIMES_MCP_SECRETS_DIR" => Some(secrets_dir)
       _ => None
     }
   }

@@ -10,7 +10,7 @@
       "file": "read/health_public.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/auth_token_required",
@@ -19,7 +19,7 @@
       "file": "read/auth_token_required.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/unknown_api_404",
@@ -28,7 +28,7 @@
       "file": "read/unknown_api_404.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/api_methods_and_edges",
@@ -37,7 +37,7 @@
       "file": "read/api_methods_and_edges.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/sessions_list",
@@ -46,7 +46,7 @@
       "file": "read/sessions_list.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/session_detail",
@@ -55,7 +55,7 @@
       "file": "read/session_detail.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/session_detail_live_lock",
@@ -64,7 +64,7 @@
       "file": "read/session_detail_live_lock.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/session_detail_harness_subtasks",
@@ -73,7 +73,7 @@
       "file": "read/session_detail_harness_subtasks.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/sessions_events",
@@ -82,7 +82,7 @@
       "file": "read/sessions_events.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/events_rich_timeline",
@@ -91,7 +91,7 @@
       "file": "read/events_rich_timeline.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/sessions_launch_only_list",
@@ -109,7 +109,7 @@
       "file": "read/static_ui_built.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/static_traversal",
@@ -118,7 +118,7 @@
       "file": "read/static_traversal.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/static_ui_missing",
@@ -127,7 +127,7 @@
       "file": "read/static_ui_missing.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/session_ids_traversal",
@@ -136,7 +136,7 @@
       "file": "read/session_ids_traversal.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "write/messages_write",
@@ -181,7 +181,7 @@
       "file": "retention/retention_disabled.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "retention/retention_enabled",
@@ -190,12 +190,12 @@
       "file": "retention/retention_enabled.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "read/tools_artifacts",
       "group": "read",
-      "description": "GET /api/tools lists registry artifact metadata, omits legacy servers, and keeps auth/405/404 rules",
+      "description": "GET /api/tools lists DB registry artifact metadata, omits non-artifact servers, and keeps auth/405/404 rules",
       "file": "read/tools_artifacts.json",
       "unix_only": false,
       "expected_divergence": null,
@@ -217,7 +217,7 @@
       "file": "launcher/readonly_501.json",
       "unix_only": true,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     },
     {
       "case": "launcher/local_create",
@@ -276,7 +276,7 @@
     {
       "case": "launcher/local_start_failures",
       "group": "launcher",
-      "description": "missing/empty key and failing runtime runs return 500, clean up and write no launch record",
+      "description": "failing runtime runs return 500, clean up and write no launch record",
       "file": "launcher/local_start_failures.json",
       "unix_only": true,
       "expected_divergence": null,
@@ -388,7 +388,7 @@
       "file": "startup/startup_announcement.json",
       "unix_only": false,
       "expected_divergence": null,
-      "recordedFrom": "oracle"
+      "recordedFrom": "candidate"
     }
   ]
 }

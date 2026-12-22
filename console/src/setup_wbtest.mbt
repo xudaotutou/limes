@@ -1,11 +1,12 @@
 ///|
 /// End-to-end setup orchestration against fake runtimes: runtime auto-detection and
-/// explicit no-fallback, image pull/re-probe, key keep/--force, layout refusal, UI
-/// requirement, file modes and summary redaction. No real runtime, network or root.
+/// explicit no-fallback, image pull/re-probe, no provider key, the 0700 secrets store,
+/// toolhost image presence, layout refusal, UI requirement, file modes and summary
+/// redaction. No real runtime, network or root.
 
 ///|
 #cfg(not(platform="windows"))
-async test "setup: pulls a missing image, writes 0600 files and never prints the key" {
+async test "setup: pulls a missing image, writes 0600 config and 0700 secrets, and never writes a provider key" {
   let root = @fs.tmpdir(prefix="limes-cli-setup-")
   install_fake(root, "kiri")
   put_ui(@launcher.join_path(root, "ui"))
@@ -42,21 +43,20 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
     summary.config_path,
     @launcher.join_path(config_dir(root), "config.json"),
   )
-  @debug.assert_eq(
-    summary.key_path,
-    @launcher.join_path(config_dir(root), "provider.key"),
-  )
-  @debug.assert_eq(summary.key_source, KeySource::Env)
+  @debug.assert_eq(summary.toolhost_image, "limes-toolhost:dev")
+  @debug.assert_eq(summary.toolhost_present, false)
   @debug.assert_eq(summary.pulled, true)
   @debug.assert_eq(summary.console_pulled, true)
-  // Files and modes.
+  // Files and modes: config.json (0600) + secrets/ (0700); no provider.key.
   @debug.assert_eq(file_mode(config_dir(root)), "700")
   @debug.assert_eq(file_mode(summary.config_path), "600")
-  @debug.assert_eq(file_mode(summary.key_path), "600")
+  let secrets_dir = @launcher.join_path(config_dir(root), "secrets")
+  @debug.assert_eq(file_mode(secrets_dir), "700")
   let files = @fs.readdir(config_dir(root), sort=true)
   @debug.assert_eq(files.length(), 2)
   check(files.contains("config.json"), "config.json written")
-  check(files.contains("provider.key"), "provider.key written")
+  check(files.contains("secrets"), "secrets dir written")
+  check(!files.contains("provider.key"), "no provider.key is written")
   // config.json content: exactly the schema, no key.
   let loaded = match load_config_file(summary.config_path, "linux") {
     Ok(value) => value
@@ -78,9 +78,8 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   let config_text = read_text_or_empty(summary.config_path)
   check(!config_text.contains("sk-cli-test-secret"), "config.json has no key")
   check(!config_text.contains("token"), "config.json has no token")
-  // provider.key holds the key; the summary and runtime log never see it.
-  let key_text = read_text_or_empty(summary.key_path)
-  @debug.assert_eq(key_text.trim().to_owned(), "sk-cli-test-secret-7c31")
+  // The env key is never written anywhere by setup; the summary and runtime log never
+  // see it either.
   let text = summary.to_text()
   check(text.contains("runtime:    kiri 0.3.3\n"), text)
   check(
@@ -94,6 +93,12 @@ async test "setup: pulls a missing image, writes 0600 files and never prints the
   check(text.contains("image:      limes:test (pulled)"), text)
   check(text.contains("console:    limes-console:dev (pulled)"), text)
   check(text.contains("socket:     \{expected_socket}"), text)
+  check(text.contains("secrets:    \{config_dir(root)}/secrets (0700)"), text)
+  check(
+    text.contains("toolhost:   limes-toolhost:dev (not found"),
+    "the summary warns when the toolhost image is missing",
+  )
+  check(text.contains("just image-toolhost"), text)
   check(text.contains("next: run"), text)
   check(text.contains("limes-console start"), text)
   check(!text.contains("sk-cli-test-secret"), "summary must not print the key")
@@ -216,16 +221,19 @@ async test "setup: pull failure and pull-not-enough both name the runtime and ju
 
 ///|
 #cfg(not(platform="windows"))
-async test "setup: existing provider.key is kept unless --force, and --force replaces from a source" {
-  let root = @fs.tmpdir(prefix="limes-cli-key-")
+async test "setup: no provider.key is written, LIMES_API_KEY is ignored, and an existing secrets dir is kept and tightened to 0700" {
+  let root = @fs.tmpdir(prefix="limes-cli-nokey-")
   install_fake(root, "kiri")
   fake_mark(root, "kiri", "has-image")
   put_ui(@launcher.join_path(root, "ui"))
   let dir = config_dir(root)
   @fs.mkdir(dir, recursive=true, allow_existing=true)
-  let key_path = @launcher.join_path(dir, "provider.key")
-  @fs.write_text(key_path, "sk-existing-key\n")
-  @fs.chmod(key_path, 0o644)
+  let secrets_dir = @launcher.join_path(dir, "secrets")
+  @fs.mkdir(secrets_dir, recursive=true, allow_existing=true)
+  @fs.chmod(secrets_dir, 0o755)
+  // A stale provider.key from the old operator path is left untouched, never read.
+  let stale_key = @launcher.join_path(dir, "provider.key")
+  @fs.write_text(stale_key, "sk-stale-operator-key\n")
   let options = setup_options(root, Some(@launcher.RuntimeProfile::Kiri))
   let env = runtime_env(root, [("LIMES_API_KEY", "sk-env-candidate")])
   let summary = match
@@ -242,90 +250,25 @@ async test "setup: existing provider.key is kept unless --force, and --force rep
       empty_setup_summary()
     }
   }
-  @debug.assert_eq(summary.key_source, KeySource::Existing)
   @debug.assert_eq(summary.pulled, false)
-  @debug.assert_eq(
-    read_text_or_empty(key_path).trim().to_owned(),
-    "sk-existing-key",
+  @debug.assert_eq(file_mode(secrets_dir), "700")
+  // Setup writes no key file and never copies the env key into one.
+  check(
+    read_text_or_empty(stale_key).trim().to_owned() == "sk-stale-operator-key",
+    "setup must not read or rewrite a stale provider.key",
   )
-  // Keeping the key still tightens its mode to 0600.
-  @debug.assert_eq(file_mode(key_path), "600")
+  let files = @fs.readdir(dir, sort=true)
+  check(files.contains("config.json"), "config.json written")
+  check(files.contains("secrets"), "secrets dir kept")
   let text = summary.to_text()
-  check(text.contains("kept existing"), text)
-  check(text.contains("--force"), text)
   check(!text.contains("sk-env-candidate"), "summary never prints a key")
-  check(!text.contains("sk-existing-key"), "summary never prints a key")
+  check(!text.contains("sk-stale-operator-key"), "summary never prints a key")
+  check(!text.contains("key:"), "summary has no provider key line")
   check(!fake_log(root, "kiri").contains("pull"), "image was present, no pull")
-
-  // --force + --key-file replaces the kept key (the file wins over LIMES_API_KEY).
-  let new_key = @launcher.join_path(root, "new-key.txt")
-  @fs.write_text(new_key, "  sk-from-file  \n")
-  let forced = setup_options(root, Some(@launcher.RuntimeProfile::Kiri))
-  forced.force = true
-  forced.key_file = Some(new_key)
-  let env_file = runtime_env(root, [("LIMES_API_KEY", "sk-env-should-lose")])
-  let summary_file = match
-    run_setup_with(
-      forced,
-      env_get(env_file),
-      root,
-      @launcher.join_path(root, "exe"),
-      "linux",
-    ) {
-    Ok(value) => value
-    Err(error) => {
-      fail(error)
-      empty_setup_summary()
-    }
-  }
-  @debug.assert_eq(summary_file.key_source, KeySource::KeyFile)
-  @debug.assert_eq(
-    read_text_or_empty(key_path).trim().to_owned(),
-    "sk-from-file",
-  )
-  @debug.assert_eq(file_mode(key_path), "600")
-  let summary_file_text = summary_file.to_text()
-  check(
-    summary_file_text.contains("written from --key-file"),
-    summary_file_text,
-  )
-  check(
-    !summary_file_text.contains("sk-from-file"),
-    "summary never prints a key",
-  )
-
-  // --force with only LIMES_API_KEY replaces from the environment.
-  let forced_env = setup_options(root, Some(@launcher.RuntimeProfile::Kiri))
-  forced_env.force = true
-  let env_only = runtime_env(root, [("LIMES_API_KEY", "sk-env-wins")])
-  let summary_env = match
-    run_setup_with(
-      forced_env,
-      env_get(env_only),
-      root,
-      @launcher.join_path(root, "exe"),
-      "linux",
-    ) {
-    Ok(value) => value
-    Err(error) => {
-      fail(error)
-      empty_setup_summary()
-    }
-  }
-  @debug.assert_eq(summary_env.key_source, KeySource::Env)
-  @debug.assert_eq(
-    read_text_or_empty(key_path).trim().to_owned(),
-    "sk-env-wins",
-  )
-  check(
-    summary_env.to_text().contains("written from LIMES_API_KEY"),
-    summary_env.to_text(),
-  )
-  // Nothing in the config directory mentions a key value.
-  check(
-    !read_text_or_empty(@launcher.join_path(dir, "config.json")).contains("sk-"),
-    "config.json has no key",
-  )
+  // Nothing in config.json mentions a key value or the old provider-key path.
+  let config_text = read_text_or_empty(@launcher.join_path(dir, "config.json"))
+  check(!config_text.contains("sk-"), "config.json has no key")
+  check(!config_text.contains("provider.key"), "config.json has no key path")
   @fs.remove(root, recursive=true, allow_missing=true)
 }
 
@@ -352,7 +295,7 @@ async test "setup: refuses a config dir inside the home, the same dir, or a home
     Ok(_) => fail("a config dir inside home must be refused")
     Err(error) => {
       check(error.contains("inside the console home"), error)
-      check(error.contains("provider.key"), error)
+      check(error.contains("console secret store"), error)
     }
   }
   let exists = @fs.exists(@launcher.join_path(home, "config")) catch {
@@ -804,15 +747,14 @@ test "setup: to_text compacts a raw Kiri version and probe errors keep their dia
     version: report,
     image: "limes:dev",
     console_image: "limes-console:dev",
+    toolhost_image: "limes-toolhost:dev",
+    toolhost_present: true,
     socket: "/run/runtime.sock",
     command: "/usr/bin/kiri",
     ui_dist: "/srv/ui",
     home: "/home/alice/.limes",
     config_dir: "/home/alice/.config/limes",
     config_path: "/home/alice/.config/limes/config.json",
-    key_path: "/home/alice/.config/limes/provider.key",
-    key_source: KeySource::Env,
-    force: false,
     pulled: false,
     console_pulled: false,
   }

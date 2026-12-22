@@ -1,8 +1,8 @@
 ///|
 /// config.json for the local-first CLI: the settings `setup` writes and `start` reads.
 ///
-/// The file deliberately holds no secrets. The provider key is a separate 0600 file
-/// (`provider.key`) in the same directory, and the console token is generated for each
+/// The file deliberately holds no secrets. The console secret store lives beside it in
+/// `<config>/secrets` (0700, files 0600), and the console token is generated for each
 /// `start` and never saved. `version` is the schema version (1); `console_image` and
 /// `socket` were added without bumping it, so an older file without them still loads
 /// (`console_image` defaults to `limes-console:dev`, `socket` is derived at `start`).
@@ -291,18 +291,37 @@ pub async fn save_config_file(
 }
 
 ///|
-/// Read an existing key file, or None when it does not exist. An existing unreadable
-/// file is an error; the caller decides whether to keep or replace it.
-async fn read_existing_key(path : String) -> Result[String?, String] {
-  let exists = @fs.exists(path) catch { _ => false }
-  if !exists {
-    return Ok(None)
+/// Create the console secret store directory (`<config>/secrets`, 0700) if missing and
+/// enforce 0700 on it. An existing symlink or non-directory there is a clear error. The
+/// console container mounts this directory read-write at `/config/secrets`; no agent
+/// container ever mounts it.
+pub async fn ensure_secrets_dir(dir : String) -> Result[Unit, String] {
+  let kind = @fs.kind(dir, follow_symlink=false) catch {
+    _ => @fs.FileKind::Unknown
   }
-  let text = @fs.read_text(path) catch {
-    error =>
+  match kind {
+    Directory => ()
+    SymLink =>
       return Err(
-        "could not read existing provider key file \{@core.debug_quote(path)}: \{error.to_string()}",
+        "the console secret directory \{@core.debug_quote(dir)} is a symlink, not a directory; remove it and rerun setup/start",
+      )
+    Unknown =>
+      @fs.mkdir(dir, permission=0o700, recursive=true, allow_existing=true) catch {
+        error =>
+          return Err(
+            "could not create the console secret directory \{@core.debug_quote(dir)}: \{error.to_string()}",
+          )
+      }
+    _ =>
+      return Err(
+        "the console secret directory \{@core.debug_quote(dir)} exists but is not a directory; remove it and rerun setup/start",
       )
   }
-  Ok(Some(text))
+  @fs.chmod(dir, 0o700) catch {
+    error =>
+      return Err(
+        "could not set mode 0700 on the console secret directory \{@core.debug_quote(dir)}: \{error.to_string()}",
+      )
+  }
+  Ok(())
 }

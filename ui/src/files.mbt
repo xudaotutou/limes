@@ -137,7 +137,7 @@ fn shell_hint_for(files_attached : Bool, allow_shell : Bool) -> String {
 ///|
 /// Whether the form is blocked because a selected source needs a shell grant the person has not
 /// ticked. Selecting files, a repository or a project never grants shell on its own: it is an
-/// explicit operator decision. (`source_needs_shell_grant` is the P1b name for the same test;
+/// explicit person decision. (`source_needs_shell_grant` is the P1b name for the same test;
 /// this one stays for the files-only callers and tests.)
 fn files_need_shell_grant(files_attached : Bool, allow_shell : Bool) -> Bool {
   files_attached && !allow_shell
@@ -1132,6 +1132,7 @@ fn App::toggle_files(self : App) -> Unit {
   self.show_tools.set(false)
   self.show_projects.set(false)
   self.show_proposals.set(false)
+  self.close_registry_views()
   self.files_session.set(id)
   self.files_tab.set("sources")
   self.files_tab_user.val = false
@@ -3476,7 +3477,7 @@ fn parse_projects(body : String) -> Array[ProjectInfo] {
 }
 
 ///|
-/// A short one-line excerpt of a project's instructions for the card (model/operator text is
+/// A short one-line excerpt of a project's instructions for the card (model/person text is
 /// shown as plain text, never HTML). Empty stays empty; long text is cut with an ellipsis.
 fn project_excerpt(text : String) -> String {
   let trimmed = text.trim().to_owned()
@@ -3727,6 +3728,7 @@ fn App::open_projects(self : App) -> Unit {
   self.close_files()
   self.show_tools.set(false)
   self.show_proposals.set(false)
+  self.close_registry_views()
   self.show_projects.set(true)
   self.load_projects()
 }

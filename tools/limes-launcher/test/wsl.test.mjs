@@ -164,20 +164,18 @@ test("WslHost.resolveKiri: --socket uses the default distro even when no socket 
   assert.equal(calls.length, 2);
 });
 
-test("WslHost.providerKeyStatus and wslpath/mkdir surface command failures", async () => {
+test("WslHost.wslpath/mkdir surface command failures", async () => {
   const okRun = fakeRun(async (distro, argv) => {
-    if (argv[0] === "sh") return ok("ok\n");
     if (argv[0] === "wslpath") return ok("/mnt/e/state\n");
     return ok("");
   });
   const host = new WslHost({ runner: okRun.run });
-  assert.equal(await host.providerKeyStatus("d", "/mnt/e/cfg/provider.key"), "ok");
   assert.equal(await host.wslpath("d", "E:\\state"), "/mnt/e/state");
   await host.mkdir("d", "/mnt/e/state");
+  assert.equal(typeof host.providerKeyStatus, "undefined", "no provider.key preflight remains");
 
   const failRun = fakeRun(async () => ({ code: 1, signal: null, stdout: Buffer.alloc(0), stderr: Buffer.from("nope") }));
   const failing = new WslHost({ runner: failRun.run });
-  await assert.rejects(() => failing.providerKeyStatus("d", "/x"), /could not check provider\.key/);
   await assert.rejects(() => failing.mkdir("d", "/x"), /could not create directory/);
   await assert.rejects(() => failing.wslpath("d", "E:\\x"), /wslpath could not convert/);
 });

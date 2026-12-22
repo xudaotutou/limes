@@ -1,4 +1,4 @@
-/// White-box tests for the ADR 0033 operator Proposals helpers in `proposals.mbt`: the
+/// White-box tests for the ADR 0033 person Proposals helpers in `proposals.mbt`: the
 /// requested-permissions emptiness/formatting rules, tolerant parsing of `GET
 /// /api/tool-proposals`, action request bodies, labels/timestamps and the Freehand copy.
 ///
@@ -258,11 +258,11 @@ test "labels and facts for cards and notices" {
   assert_eq(proposal_session_text(""), "no proposing session")
   assert_eq(proposal_validation_text(true), "validation recorded")
   assert_eq(proposal_validation_text(false), "no validation record")
-  // Served is a fact with the setup hint when the operator has not provisioned the toolhost.
+  // Served is a fact with the hint when the toolhost is not serving the active tool.
   assert_eq(proposal_served_text(true), "Served")
   assert_eq(
     proposal_served_text(false),
-    "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)",
+    "Not served: start the toolhost from the Toolhost view",
   )
   // A blank version prints just the name.
   let no_version = parse_tool_proposals(

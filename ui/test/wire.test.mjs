@@ -274,6 +274,101 @@ let releaseProposalsGet = null;
 let deferNextProposalAction = false;
 let releaseProposalAction = null;
 let pinSeq = 0;
+// ADR 0035 (v0.21.0): person-managed registries fake. `providersList`, `mcpServersList`,
+// `skillsList` and `toolhostState` are the stores GET returns; the `*Status` switches (`0` =
+// normal) simulate refusals; the defer flags hold one request open so an in-flight button
+// label/disabled state can be observed. `failRegistryNetwork` throws once for a matching URL.
+const providerFixture = (name, overrides = {}) => ({
+  name,
+  base_url: `https://${name}.example/v1`,
+  style: "openai",
+  api_tags: [],
+  anthropic_version: null,
+  has_credential: false,
+  is_default: false,
+  enabled: true,
+  created_at: 1797812000,
+  updated_at: 1797812000,
+  ...overrides,
+});
+const mcpFixture = (name, overrides = {}) => ({
+  name,
+  url: `https://${name}.example/mcp`,
+  auth_header: "authorization",
+  has_credential: false,
+  tools: [],
+  artifact: null,
+  enabled: true,
+  sessions: null,
+  created_at: 1797812000,
+  updated_at: 1797812000,
+  ...overrides,
+});
+const skillFixture = (name, overrides = {}) => ({
+  name,
+  description: `${name} skill`,
+  source: "git",
+  source_url: "https://git.example/skills.git",
+  source_ref: null,
+  commit: "abcdef0123456789abcdef0123456789abcdef01",
+  manifest_sha256: "a".repeat(64),
+  enabled: true,
+  created_at: 1797812000,
+  updated_at: 1797812000,
+  ...overrides,
+});
+const managedToolhost = (status, detail = "") => ({
+  mode: "managed",
+  url: "http://limes-toolhost:19876/mcp",
+  image: "limes-toolhost:dev",
+  status,
+  detail,
+  updated_at: 1797812000,
+});
+let providersList = [];
+let providerSeq = 0;
+let providersStatus = 200;
+let providerWriteStatus = 0; // 0 = normal (201 create / 200 update)
+let providerWriteError = { error: "provider write refused" };
+let providerDeleteStatus = 0; // 0 = normal (204)
+let providerDeleteError = { error: "provider delete refused" };
+let providerDefaultStatus = 0; // 0 = normal (200)
+let providerDefaultError = { error: "default refused" };
+let deferNextProvidersGet = false;
+let releaseProvidersGet = null;
+let deferNextProviderSave = false;
+let releaseProviderSave = null;
+let mcpServersList = [];
+let mcpStatus = 200;
+let mcpWriteStatus = 0;
+let mcpWriteError = { error: "mcp write refused" };
+let mcpDeleteStatus = 0;
+let mcpDeleteError = { error: "mcp delete refused" };
+let deferNextMcpGet = false;
+let releaseMcpGet = null;
+let deferNextMcpSave = false;
+let releaseMcpSave = null;
+let skillsList = [];
+let skillsStatus = 200;
+let skillImportStatus = 0; // 0 = normal (201)
+let skillImportError = { error: "skill import refused" };
+let skillDeleteStatus = 0;
+let skillDeleteError = { error: "skill delete refused" };
+let deferNextSkillsGet = false;
+let releaseSkillsGet = null;
+let deferNextSkillImport = false;
+let releaseSkillImport = null;
+let toolhostState = managedToolhost("stopped");
+let toolhostGetStatus = 200;
+let toolhostPostStatus = 0; // 0 = normal (200)
+let toolhostPostError = { error: "toolhost action refused" };
+let toolhostSoftFailure = null; // {status, detail} answered as 200 by the next POST
+let toolhostNextStatus = null; // explicit status for the next POST (e.g. "starting")
+let deferNextToolhostGet = false;
+let releaseToolhostGet = null;
+let deferNextToolhostPost = false;
+let releaseToolhostPost = null;
+let failRegistryNetwork = null; // a URL prefix that throws once (simulated network outage)
 const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const fileTexts = {
   "notes.md": "# Notes\n<script>alert('x')</script>\nhello\n",
@@ -419,6 +514,10 @@ globalThis.fetch = async (url, init = {}) => {
       headers.Origin = "http://127.0.0.1:18991";
     }
     return realFetch(requestedUrl, { ...init, headers });
+  }
+  if (failRegistryNetwork && requestedUrl.startsWith(failRegistryNetwork)) {
+    failRegistryNetwork = null;
+    throw new Error("simulated network outage");
   }
   if (unauthorized) {
     return respond(401, { error: "missing or invalid bearer token" });
@@ -677,7 +776,7 @@ globalThis.fetch = async (url, init = {}) => {
     uploads.delete(decodeURIComponent(uploadDelete[1]));
     return respond(200, { ok: true });
   }
-  // --- ADR 0033 Phase 1: model-proposed tools (operator API) ---
+  // --- ADR 0033 Phase 1: model-proposed tools (person API) ---
   if (pathOnly === "/api/tool-proposals" && method === "GET") {
     const reply = () => {
       if (proposalsStatus !== 200) {
@@ -773,6 +872,376 @@ globalThis.fetch = async (url, init = {}) => {
     }
     return reply();
   }
+  // --- ADR 0035 (v0.21.0): person-managed registries — providers / MCP / skills / toolhost ---
+  // Providers: GET/POST /api/providers, PUT/DELETE /api/providers/{name}, POST .../default.
+  if (pathOnly === "/api/providers" && method === "GET") {
+    const reply = () => {
+      if (providersStatus !== 200) {
+        return respond(providersStatus, { error: "providers unavailable" });
+      }
+      const def = providersList.find((p) => p.is_default)?.name ?? null;
+      return respond(200, { providers: providersList, default: def });
+    };
+    if (deferNextProvidersGet) {
+      deferNextProvidersGet = false;
+      return await new Promise((resolve) => {
+        releaseProvidersGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  if (pathOnly === "/api/providers" && method === "POST") {
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const reply = () => {
+      if (providerWriteStatus !== 0) {
+        return respond(providerWriteStatus, providerWriteError);
+      }
+      if (!body.name || !body.base_url) {
+        return respond(400, { error: "provider name and base_url are required" });
+      }
+      if (providersList.some((p) => p.name === body.name)) {
+        return respond(409, { error: `provider "${body.name}" already exists` });
+      }
+      const makeDefault = body.make_default === true || providersList.length === 0;
+      if (makeDefault) {
+        for (const p of providersList) p.is_default = false;
+      }
+      providerSeq += 1;
+      const provider = {
+        name: body.name,
+        base_url: body.base_url,
+        style: body.style ?? "auto",
+        api_tags: Array.isArray(body.api_tags) ? body.api_tags : [],
+        anthropic_version: body.anthropic_version ?? null,
+        has_credential: Boolean(body.credential && body.credential.value),
+        is_default: makeDefault,
+        enabled: body.enabled !== false,
+        created_at: 1797812000 + providerSeq,
+        updated_at: 1797812000 + providerSeq,
+      };
+      providersList.push(provider);
+      return respond(201, { provider });
+    };
+    if (deferNextProviderSave) {
+      deferNextProviderSave = false;
+      return await new Promise((resolve) => {
+        releaseProviderSave = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const providerDefault = pathOnly.match(/^\/api\/providers\/([^/]+)\/default$/);
+  if (providerDefault && method === "POST") {
+    const name = decodeURIComponent(providerDefault[1]);
+    if (providerDefaultStatus !== 0) {
+      return respond(providerDefaultStatus, providerDefaultError);
+    }
+    const row = providersList.find((p) => p.name === name);
+    if (!row) {
+      return respond(404, { error: `no provider "${name}"` });
+    }
+    for (const p of providersList) p.is_default = p.name === name;
+    return respond(200, { default: name });
+  }
+  const providerItem = pathOnly.match(/^\/api\/providers\/([^/]+)$/);
+  if (providerItem) {
+    const name = decodeURIComponent(providerItem[1]);
+    const index = providersList.findIndex((p) => p.name === name);
+    if (method === "PUT") {
+      let body = {};
+      try {
+        body = JSON.parse(init.body ?? "{}");
+      } catch {}
+      const reply = () => {
+        if (providerWriteStatus !== 0) {
+          return respond(providerWriteStatus, providerWriteError);
+        }
+        if (index < 0) {
+          return respond(404, { error: `no provider "${name}"` });
+        }
+        const row = providersList[index];
+        if (body.base_url !== undefined) row.base_url = body.base_url;
+        if (body.style !== undefined) row.style = body.style;
+        if (Object.prototype.hasOwnProperty.call(body, "credential")) {
+          if (body.credential === null) {
+            row.has_credential = false;
+          } else if (body.credential && body.credential.value) {
+            row.has_credential = true;
+          }
+        }
+        if (body.enabled !== undefined) row.enabled = body.enabled === true;
+        if (body.make_default === true) {
+          for (const p of providersList) p.is_default = false;
+          row.is_default = true;
+        }
+        row.updated_at += 1;
+        return respond(200, { provider: row });
+      };
+      if (deferNextProviderSave) {
+        deferNextProviderSave = false;
+        return await new Promise((resolve) => {
+          releaseProviderSave = () => resolve(reply());
+        });
+      }
+      return reply();
+    }
+    if (method === "DELETE") {
+      if (providerDeleteStatus !== 0) {
+        return respond(providerDeleteStatus, providerDeleteError);
+      }
+      if (index < 0) {
+        return respond(404, { error: `no provider "${name}"` });
+      }
+      const wasDefault = providersList[index].is_default;
+      providersList.splice(index, 1);
+      if (wasDefault) {
+        const next = providersList.find((p) => p.enabled) ?? null;
+        for (const p of providersList) p.is_default = false;
+        if (next) next.is_default = true;
+      }
+      return respond(204, "");
+    }
+  }
+  // MCP servers: GET/POST /api/mcp-servers, PUT/DELETE /api/mcp-servers/{name}.
+  if (pathOnly === "/api/mcp-servers" && method === "GET") {
+    const reply = () => {
+      if (mcpStatus !== 200) {
+        return respond(mcpStatus, { error: "mcp servers unavailable" });
+      }
+      return respond(200, { servers: mcpServersList });
+    };
+    if (deferNextMcpGet) {
+      deferNextMcpGet = false;
+      return await new Promise((resolve) => {
+        releaseMcpGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  if (pathOnly === "/api/mcp-servers" && method === "POST") {
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const reply = () => {
+      if (mcpWriteStatus !== 0) {
+        return respond(mcpWriteStatus, mcpWriteError);
+      }
+      if (!body.name || !body.url) {
+        return respond(400, { error: "MCP server name and url are required" });
+      }
+      if (body.name === "limes_control" || String(body.name).startsWith("limes_tool_")) {
+        return respond(400, {
+          error: `MCP server name "${body.name}" is reserved for console-managed tools`,
+        });
+      }
+      if (!/^https?:\/\//.test(body.url)) {
+        return respond(400, { error: "MCP server url must be http(s)" });
+      }
+      if (mcpServersList.some((s) => s.name === body.name)) {
+        return respond(409, { error: `MCP server "${body.name}" already exists` });
+      }
+      const server = {
+        name: body.name,
+        url: body.url,
+        auth_header:
+          body.auth_header === undefined ? "authorization" : body.auth_header,
+        has_credential: Boolean(body.credential && body.credential.value),
+        tools: Array.isArray(body.tools) ? body.tools : [],
+        artifact: body.artifact ?? null,
+        enabled: body.enabled !== false,
+        sessions:
+          Array.isArray(body.sessions) && body.sessions.length > 0
+            ? body.sessions
+            : null,
+        created_at: 1797812000,
+        updated_at: 1797812000,
+      };
+      mcpServersList.push(server);
+      return respond(201, { server });
+    };
+    if (deferNextMcpSave) {
+      deferNextMcpSave = false;
+      return await new Promise((resolve) => {
+        releaseMcpSave = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const mcpItem = pathOnly.match(/^\/api\/mcp-servers\/([^/]+)$/);
+  if (mcpItem) {
+    const name = decodeURIComponent(mcpItem[1]);
+    const index = mcpServersList.findIndex((s) => s.name === name);
+    if (method === "PUT") {
+      let body = {};
+      try {
+        body = JSON.parse(init.body ?? "{}");
+      } catch {}
+      if (mcpWriteStatus !== 0) {
+        return respond(mcpWriteStatus, mcpWriteError);
+      }
+      if (index < 0) {
+        return respond(404, { error: `no MCP server "${name}"` });
+      }
+      const row = mcpServersList[index];
+      if (body.url !== undefined) {
+        if (!/^https?:\/\//.test(body.url)) {
+          return respond(400, { error: "MCP server url must be http(s)" });
+        }
+        row.url = body.url;
+      }
+      if (body.auth_header !== undefined) row.auth_header = body.auth_header;
+      if (body.tools !== undefined) {
+        row.tools = Array.isArray(body.tools) ? body.tools : [];
+      }
+      if (body.sessions !== undefined) {
+        row.sessions =
+          Array.isArray(body.sessions) && body.sessions.length > 0
+            ? body.sessions
+            : null;
+      }
+      if (body.enabled !== undefined) row.enabled = body.enabled === true;
+      if (Object.prototype.hasOwnProperty.call(body, "artifact")) {
+        row.artifact = body.artifact ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(body, "credential")) {
+        if (body.credential === null) {
+          row.has_credential = false;
+        } else if (body.credential && body.credential.value) {
+          row.has_credential = true;
+        }
+      }
+      row.updated_at += 1;
+      return respond(200, { server: row });
+    }
+    if (method === "DELETE") {
+      if (mcpDeleteStatus !== 0) {
+        return respond(mcpDeleteStatus, mcpDeleteError);
+      }
+      if (index < 0) {
+        return respond(404, { error: `no MCP server "${name}"` });
+      }
+      mcpServersList.splice(index, 1);
+      return respond(204, "");
+    }
+  }
+  // Skills: GET /api/skills, POST /api/skills/import, DELETE /api/skills/{name}.
+  if (pathOnly === "/api/skills" && method === "GET") {
+    const reply = () => {
+      if (skillsStatus !== 200) {
+        return respond(skillsStatus, { error: "skills unavailable" });
+      }
+      return respond(200, { skills: skillsList });
+    };
+    if (deferNextSkillsGet) {
+      deferNextSkillsGet = false;
+      return await new Promise((resolve) => {
+        releaseSkillsGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  if (pathOnly === "/api/skills/import" && method === "POST") {
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const reply = () => {
+      if (skillImportStatus !== 0) {
+        return respond(skillImportStatus, skillImportError);
+      }
+      if (!body.url) {
+        return respond(400, { error: "skills import needs a url" });
+      }
+      const names = body.name ? [body.name] : ["analytics", "triage"];
+      const imported = names.map((name) =>
+        skillFixture(name, {
+          description: `${name} skill imported from git`,
+          source_url: body.url,
+          source_ref: body.ref ?? null,
+        }),
+      );
+      for (const skill of imported) {
+        const existing = skillsList.findIndex((s) => s.name === skill.name);
+        if (existing >= 0) {
+          skillsList[existing] = skill;
+        } else {
+          skillsList.push(skill);
+        }
+      }
+      return respond(201, { imported, skills: skillsList });
+    };
+    if (deferNextSkillImport) {
+      deferNextSkillImport = false;
+      return await new Promise((resolve) => {
+        releaseSkillImport = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const skillItem = pathOnly.match(/^\/api\/skills\/([^/]+)$/);
+  if (skillItem && method === "DELETE") {
+    const name = decodeURIComponent(skillItem[1]);
+    if (skillDeleteStatus !== 0) {
+      return respond(skillDeleteStatus, skillDeleteError);
+    }
+    const index = skillsList.findIndex((s) => s.name === name);
+    if (index < 0) {
+      return respond(404, { error: `no skill "${name}"` });
+    }
+    skillsList.splice(index, 1);
+    return respond(204, "");
+  }
+  // Toolhost: GET /api/toolhost, POST /api/toolhost/{start,stop,restart} -> direct object.
+  if (pathOnly === "/api/toolhost" && method === "GET") {
+    const reply = () => {
+      if (toolhostGetStatus !== 200) {
+        return respond(toolhostGetStatus, { error: "toolhost status unavailable" });
+      }
+      return respond(200, toolhostState);
+    };
+    if (deferNextToolhostGet) {
+      deferNextToolhostGet = false;
+      return await new Promise((resolve) => {
+        releaseToolhostGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const toolhostAction = pathOnly.match(/^\/api\/toolhost\/(start|stop|restart)$/);
+  if (toolhostAction && method === "POST") {
+    const action = toolhostAction[1];
+    const reply = () => {
+      if (toolhostPostStatus !== 0) {
+        return respond(toolhostPostStatus, toolhostPostError);
+      }
+      if (toolhostSoftFailure) {
+        toolhostState = { ...toolhostState, ...toolhostSoftFailure };
+        toolhostSoftFailure = null;
+        return respond(200, toolhostState);
+      }
+      if (action === "stop") {
+        toolhostState = { ...toolhostState, status: "stopped", detail: "" };
+      } else if (toolhostNextStatus) {
+        toolhostState = { ...toolhostState, status: toolhostNextStatus, detail: "" };
+        toolhostNextStatus = null;
+      } else {
+        toolhostState = { ...toolhostState, status: "running", detail: "" };
+      }
+      return respond(200, toolhostState);
+    };
+    if (deferNextToolhostPost) {
+      deferNextToolhostPost = false;
+      return await new Promise((resolve) => {
+        releaseToolhostPost = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+
   // --- P1b: projects, patch export and push ---
   if (pathOnly === "/api/projects" && (method === "GET" || method === "POST")) {
     if (method === "GET") {
@@ -2527,6 +2996,50 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   releaseProposalsGet = null;
   deferNextProposalAction = false;
   releaseProposalAction = null;
+  providersList = [];
+  providerSeq = 0;
+  providersStatus = 200;
+  providerWriteStatus = 0;
+  providerWriteError = { error: "provider write refused" };
+  providerDeleteStatus = 0;
+  providerDeleteError = { error: "provider delete refused" };
+  providerDefaultStatus = 0;
+  providerDefaultError = { error: "default refused" };
+  deferNextProvidersGet = false;
+  releaseProvidersGet = null;
+  deferNextProviderSave = false;
+  releaseProviderSave = null;
+  mcpServersList = [];
+  mcpStatus = 200;
+  mcpWriteStatus = 0;
+  mcpWriteError = { error: "mcp write refused" };
+  mcpDeleteStatus = 0;
+  mcpDeleteError = { error: "mcp delete refused" };
+  deferNextMcpGet = false;
+  releaseMcpGet = null;
+  deferNextMcpSave = false;
+  releaseMcpSave = null;
+  skillsList = [];
+  skillsStatus = 200;
+  skillImportStatus = 0;
+  skillImportError = { error: "skill import refused" };
+  skillDeleteStatus = 0;
+  skillDeleteError = { error: "skill delete refused" };
+  deferNextSkillsGet = false;
+  releaseSkillsGet = null;
+  deferNextSkillImport = false;
+  releaseSkillImport = null;
+  toolhostState = managedToolhost("stopped");
+  toolhostGetStatus = 200;
+  toolhostPostStatus = 0;
+  toolhostPostError = { error: "toolhost action refused" };
+  toolhostSoftFailure = null;
+  toolhostNextStatus = null;
+  deferNextToolhostGet = false;
+  releaseToolhostGet = null;
+  deferNextToolhostPost = false;
+  releaseToolhostPost = null;
+  failRegistryNetwork = null;
   pinSeq = 0;
   sourcesBySession = defaultSources();
   workspaceBySession = defaultWorkspace();
@@ -4114,7 +4627,7 @@ assert(
 await reset2([probeBase(), benchBase()]);
 click2(row2("probe"));
 await wait(180);
-const humanNote = humanFileOf("human-note.txt", "human note from the operator\n");
+const humanNote = humanFileOf("human-note.txt", "human note from the person\n");
 const oneMark = calls.length;
 pickHumanFiles([humanNote]);
 await wait(500);
@@ -5144,7 +5657,7 @@ assert(q2("#project-delete-0")?.disabled === false, "files off: project records 
 
 
 // ---------------------------------------------------------------------------------------
-// ADR 0033 Phase 1: the operator Tool proposals view. The fake now serves
+// ADR 0033 Phase 1: the person Tool proposals view. The fake now serves
 // `GET /api/tool-proposals` and `POST /api/tool-proposals/{id}/{grant,reject,revoke}`; actions
 // mutate `proposalsList` so the reload reflects the new status/scope/served facts, and the
 // status switches simulate refusals. `reset2` clears the list, the switches and the deferral.
@@ -5510,7 +6023,7 @@ assert(
 assert(q2("#proposal-scope-label-1")?.textContent === "scope: session probe", "active served: shows the granted scope and session", q2("#proposal-scope-label-1")?.textContent);
 assert(q2("#proposal-status-2")?.textContent === "active", "active unserved: status is active");
 assert(
-  q2("#proposal-served-2")?.textContent === "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)",
+  q2("#proposal-served-2")?.textContent === "Not served: start the toolhost from the Toolhost view",
   "active not served: shows the not-served fact and the setup hint",
   q2("#proposal-served-2")?.textContent,
 );
@@ -7333,6 +7846,1569 @@ await wait(80);
       doc2.head.lastElementChild?.id === "luna-css",
     "migration css: P2 panels inject no extra stylesheet, keep one #luna-css and render no [object Object]",
     qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+}
+
+// =======================================================================================
+// ADR 0035 (v0.21.0): person-managed registries — Providers / MCP / Skills / Toolhost.
+//
+// The fake now serves /api/providers, /api/mcp-servers, /api/skills, /api/skills/import and
+// /api/toolhost with the locked contract; actions mutate the fake stores so reloads reflect
+// the result. These tests drive the views the way a person does: list, add, edit (credential
+// keep vs rotate), set default, delete, MCP tools-JSON validation and allowlist, Git skill
+// import, toolhost start/stop/restart + soft failure + external mode, view switching, error
+// sentences and 401 handling. Secrets are write-only: the typed values are asserted on the
+// request body and never in the rendered DOM afterwards.
+// =======================================================================================
+await reset2([probeBase(), benchBase()]);
+const noticeText = () => q2("#notice")?.textContent ?? "";
+const noticeIsOk = () => q2("#notice")?.classList.contains("ok") === true;
+const cardIndex = (selector, name) =>
+  qa2(selector).findIndex((card) => card.getAttribute("data-name") === name);
+const setSelect = (element, value) => {
+  element.value = value;
+  element.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+const callsFor = (mark, method, path) =>
+  calls.slice(mark).filter((call) => call.method === method && String(call.url) === path);
+const callBody = (call) => {
+  try {
+    return JSON.parse(call?.init?.body ?? "null");
+  } catch {
+    return null;
+  }
+};
+const bodyHasKey = (body, key) => Object.prototype.hasOwnProperty.call(body ?? {}, key);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// --- A. Sidebar toggles and the Providers view: empty, list, default, add, edit, delete -----
+
+assert(
+  q2("#providers-toggle") !== null &&
+    q2("#mcp-toggle") !== null &&
+    q2("#skills-toggle") !== null &&
+    q2("#toolhost-toggle") !== null,
+  "registries: the sidebar has Providers, MCP, Skills and Toolhost toggles",
+);
+assert(
+  ["providers", "mcp", "skills", "toolhost"].every((name) => {
+    const button = q2("#" + name + "-toggle");
+    const tokens = (button?.getAttribute("class") ?? "").split(/\s+/);
+    return (
+      button.textContent ===
+        { providers: "Providers", mcp: "MCP", skills: "Skills", toolhost: "Toolhost" }[name] &&
+      tokens.includes("tools-toggle") &&
+      tokens.includes(name + "-toggle")
+    );
+  }),
+  "registries: each toggle carries the shared tools-toggle marker + its own marker and label",
+);
+assert(
+  q2("#providers-view") === null &&
+    q2("#mcp-view") === null &&
+    q2("#skills-view") === null &&
+    q2("#toolhost-view") === null,
+  "registries: all four views are closed before a toggle is clicked",
+);
+assert(
+  q2("#providers-toggle")?.getAttribute("aria-pressed") !== "true" &&
+    q2("#mcp-toggle")?.getAttribute("aria-pressed") !== "true",
+  "registries: the toggles start unpressed",
+);
+
+// Open Providers on an empty store: one authenticated GET, the empty fact, the write-only hint.
+const providersOpenMark = calls.length;
+click2(q2("#providers-toggle"));
+await wait(260);
+assert(
+  q2("#providers-view") !== null &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "true",
+  "providers: the toggle opens #providers-view and presses the toggle",
+);
+assert(
+  callsFor(providersOpenMark, "GET", "/api/providers").length === 1 &&
+    callsFor(providersOpenMark, "GET", "/api/providers")[0]?.init?.headers?.Authorization ===
+      "Bearer devtoken" &&
+    callsFor(providersOpenMark, "GET", "/api/mcp-servers").length === 0 &&
+    callsFor(providersOpenMark, "GET", "/api/skills").length === 0 &&
+    callsFor(providersOpenMark, "GET", "/api/toolhost").length === 0,
+  "providers: opening sends exactly one authenticated GET /api/providers (no other registry calls)",
+);
+assert(
+  q2("#providers-count")?.textContent === "0" &&
+    q2("#providers-empty") !== null &&
+    q2("#providers-view")?.textContent.includes("No providers yet") &&
+    q2("#providers-refresh") !== null &&
+    q2("#providers-close") !== null &&
+    q2("#provider-add") !== null,
+  "providers empty: count 0, empty fact, Refresh/Close and Add provider controls",
+);
+const providersHint = q2("#providers-hint")?.textContent ?? "";
+assert(
+  providersHint.includes("write-only") &&
+    providersHint.includes("never shows them again") &&
+    providersHint.includes("default provider") &&
+    !providersHint.toLowerCase().includes("operator"),
+  "providers hint: explains the write-only key handling and the default lease in person copy",
+  providersHint,
+);
+
+// A populated list: default marker, base URL, wire style, credential state (never the key).
+providersList = [
+  providerFixture("magpie", {
+    is_default: true,
+    has_credential: true,
+    style: "openai",
+    base_url: "https://magpie.example/v1",
+  }),
+  providerFixture("claude", {
+    style: "anthropic",
+    base_url: "https://claude.example/v1",
+  }),
+];
+click2(q2("#providers-refresh"));
+await wait(240);
+assert(
+  qa2("#providers .registry-card").length === 2 && q2("#providers-count")?.textContent === "2",
+  "providers list: Refresh renders two cards and the count",
+);
+assert(
+  q2("#provider-0")?.getAttribute("data-name") === "magpie" &&
+    q2("#provider-0")?.getAttribute("data-default") === "true" &&
+    q2("#provider-0")?.classList.contains("registry-card") === true &&
+    q2("#provider-default-0")?.textContent === "default" &&
+    q2("#provider-1")?.getAttribute("data-name") === "claude" &&
+    q2("#provider-1")?.getAttribute("data-default") === "false" &&
+    q2("#provider-default-1") === null,
+  "providers list: the default provider carries the default marker and data-default; the other does not",
+);
+assert(
+  q2("#provider-url-0")?.textContent === "https://magpie.example/v1" &&
+    q2("#provider-style-0")?.textContent === "style: openai" &&
+    q2("#provider-credential-0")?.textContent === "API key: set" &&
+    q2("#provider-url-1")?.textContent === "https://claude.example/v1" &&
+    q2("#provider-style-1")?.textContent === "style: anthropic" &&
+    q2("#provider-credential-1")?.textContent === "API key: not set",
+  "providers list: cards show base URL, wire style and has_credential (not the key)",
+);
+assert(
+  q2("#provider-edit-0") !== null &&
+    q2("#provider-delete-0") !== null &&
+    q2("#provider-default-action-0")?.disabled === true &&
+    q2("#provider-default-action-1")?.disabled === false,
+  "providers list: Edit/Delete/Set default are present; Set default is disabled for the current default",
+);
+
+// Set default: POST /api/providers/{name}/default (no body), reload, badges move.
+const providerDefaultMark = calls.length;
+click2(q2("#provider-default-action-1"));
+await wait(260);
+const defaultCalls = callsFor(
+  providerDefaultMark,
+  "POST",
+  "/api/providers/claude/default",
+);
+assert(
+  defaultCalls.length === 1 &&
+    defaultCalls[0]?.init?.body === undefined &&
+    defaultCalls[0]?.init?.headers?.Authorization === "Bearer devtoken",
+  "providers default: POST /api/providers/claude/default with no body and the bearer token",
+  "calls=" + defaultCalls.length + " body=" + defaultCalls[0]?.init?.body,
+);
+assert(
+  q2("#provider-default-0") === null &&
+    q2("#provider-0")?.getAttribute("data-default") === "false" &&
+    q2("#provider-default-1")?.textContent === "default" &&
+    q2("#provider-1")?.getAttribute("data-default") === "true" &&
+    q2("#provider-default-action-1")?.disabled === true &&
+    q2("#provider-default-action-0")?.disabled === false,
+  "providers default: the reload moves the default marker and the disabled Set default button",
+);
+assert(
+  noticeText() === 'provider "claude" is now the default' && noticeIsOk(),
+  "providers default: ok notice names the new default",
+  noticeText(),
+);
+
+// Add provider: open form, cancel, reopen; write-only key + make default; in-flight state.
+click2(q2("#provider-add"));
+await wait(80);
+assert(
+  q2("#provider-form") !== null &&
+    q2("#provider-add") === null &&
+    q2("#provider-form-title")?.textContent === "Add provider" &&
+    q2("#provider-style")?.value === "auto" &&
+    q2("#provider-api-key")?.getAttribute("type") === "password" &&
+    q2("#provider-api-key")?.value === "" &&
+    q2("#provider-make-default")?.checked === false &&
+    q2("#provider-credential-0") !== null,
+  "providers add: the form opens blank with style auto, a password key field and Make default",
+);
+assert(
+  (q2("#provider-api-key")?.getAttribute("placeholder") ?? "").includes("write-only") &&
+    (q2("#provider-key-hint")?.textContent ?? "").includes("never returns or displays"),
+  "providers add: the key field and hint say the key is write-only",
+);
+click2(q2("#provider-cancel"));
+await wait(100);
+assert(
+  q2("#provider-form") === null && q2("#provider-add") !== null,
+  "providers add: Cancel closes the form and brings Add provider back",
+);
+click2(q2("#provider-add"));
+await wait(80);
+type2(q2("#provider-name"), "local");
+type2(q2("#provider-base-url"), "https://local.example/v1");
+setSelect(q2("#provider-style"), "anthropic");
+type2(q2("#provider-api-key"), "sk-super-secret");
+setCheckbox(q2("#provider-make-default"), true);
+deferNextProviderSave = true;
+const providerSaveMark = calls.length;
+click2(q2("#provider-save"));
+await wait(80);
+assert(
+  q2("#provider-save")?.textContent === "Saving…" &&
+    q2("#provider-save")?.disabled === true &&
+    q2("#provider-cancel")?.disabled === true &&
+    q2("#provider-name")?.disabled === true,
+  "providers add: while saving, Save reads Saving… and the form controls disable",
+  q2("#provider-save")?.textContent,
+);
+assert(typeof releaseProviderSave === "function", "providers add: the save request was deferred for the in-flight check");
+releaseProviderSave();
+await wait(300);
+const providerCreateCall = callsFor(providerSaveMark, "POST", "/api/providers")[0];
+const providerCreateBody = callBody(providerCreateCall);
+assert(
+  providerCreateCall !== undefined &&
+    providerCreateBody?.name === "local" &&
+    providerCreateBody?.base_url === "https://local.example/v1" &&
+    providerCreateBody?.style === "anthropic" &&
+    providerCreateBody?.make_default === true &&
+    providerCreateBody?.credential?.label === "API key" &&
+    providerCreateBody?.credential?.value === "sk-super-secret" &&
+    !bodyHasKey(providerCreateBody, "api_key") &&
+    !bodyHasKey(providerCreateBody, "secret"),
+  "providers add: POST body carries name/base_url/style/make_default and the write-only credential {label,value} (no api_key field)",
+  JSON.stringify(providerCreateBody),
+);
+assert(
+  q2("#provider-form") === null &&
+    q2("#provider-add") !== null &&
+    noticeText() === 'provider "local" added' &&
+    noticeIsOk(),
+  "providers add: success closes the form, restores Add and shows an ok notice",
+  noticeText(),
+);
+{
+  const localIdx = cardIndex("#providers .registry-card", "local");
+  const cards = qa2("#providers .registry-card")
+    .map((card) => card.getAttribute("data-name") + ":" + card.getAttribute("data-default"))
+    .join(",");
+  assert(
+    qa2("#providers .registry-card").length === 3 &&
+      localIdx >= 0 &&
+      q2("#provider-" + localIdx)?.getAttribute("data-default") === "true" &&
+      q2("#provider-credential-" + localIdx)?.textContent === "API key: set",
+    "providers add: the reloaded list shows local as the new default with a credential",
+    "cards=" + cards + " localIdx=" + localIdx + " cred=" + q2("#provider-credential-" + localIdx)?.textContent,
+  );
+}
+const providersTextAfterAdd = q2("#providers-view")?.textContent ?? "";
+assert(
+  !providersTextAfterAdd.includes("sk-super-secret") &&
+    q2("#provider-api-key") === null,
+  "providers add: the typed secret never appears in the rendered view or survives in a cleared field",
+);
+
+// Duplicate name: the console's 409 sentence is shown and the form keeps its values.
+click2(q2("#provider-add"));
+await wait(80);
+type2(q2("#provider-name"), "magpie");
+type2(q2("#provider-base-url"), "https://dup.example/v1");
+const providerDupMark = calls.length;
+click2(q2("#provider-save"));
+await wait(240);
+assert(
+  callsFor(providerDupMark, "POST", "/api/providers").length === 1 &&
+    noticeText() === 'could not save the provider (HTTP 409): provider "magpie" already exists' &&
+    !noticeIsOk() &&
+    q2("#provider-form") !== null &&
+    q2("#provider-name")?.value === "magpie" &&
+    q2("#provider-base-url")?.value === "https://dup.example/v1" &&
+    qa2("#providers .registry-card").length === 3,
+  "providers add error: a 409 shows the console sentence, keeps the form values and adds no card",
+  noticeText(),
+);
+click2(q2("#provider-cancel"));
+await wait(80);
+
+// Edit: prefilled name (disabled)/base/style, blank write-only key; blank key = keep (omitted).
+const magpieIndex = cardIndex("#providers .registry-card", "magpie");
+click2(q2("#provider-edit-" + magpieIndex));
+await wait(100);
+assert(
+  q2("#provider-form-title")?.textContent === "Edit provider" &&
+    q2("#provider-name")?.disabled === true &&
+    q2("#provider-name")?.value === "magpie" &&
+    q2("#provider-base-url")?.value === "https://magpie.example/v1" &&
+    q2("#provider-style")?.value === "openai" &&
+    q2("#provider-api-key")?.value === "" &&
+    (q2("#provider-api-key")?.getAttribute("placeholder") ?? "").includes("Leave blank to keep") &&
+    q2("#provider-make-default") === null &&
+    (q2("#provider-key-hint")?.textContent ?? "").includes("never shown"),
+  "providers edit: the form prefills name/base/style, leaves the key blank (never read back) and hides Make default",
+);
+type2(q2("#provider-base-url"), "https://magpie2.example/v1");
+setSelect(q2("#provider-style"), "openai");
+const providerKeepMark = calls.length;
+click2(q2("#provider-save"));
+await wait(280);
+const providerKeepCall = callsFor(providerKeepMark, "PUT", "/api/providers/magpie")[0];
+const providerKeepBody = callBody(providerKeepCall);
+assert(
+  providerKeepCall !== undefined &&
+    providerKeepBody?.base_url === "https://magpie2.example/v1" &&
+    providerKeepBody?.style === "openai" &&
+    !bodyHasKey(providerKeepBody, "credential") &&
+    !bodyHasKey(providerKeepBody, "name"),
+  "providers edit: a blank key omits credential (keep) and the PUT body carries only base_url/style",
+  JSON.stringify(providerKeepBody),
+);
+assert(
+  q2("#provider-form") === null &&
+    noticeText() === 'provider "magpie" updated' &&
+    noticeIsOk() &&
+    q2("#provider-url-" + cardIndex("#providers .registry-card", "magpie"))?.textContent ===
+      "https://magpie2.example/v1" &&
+    q2("#provider-credential-" + cardIndex("#providers .registry-card", "magpie"))?.textContent ===
+      "API key: set",
+  "providers edit keep: success closes the form, reloads the new URL and keeps the stored key",
+  noticeText(),
+);
+
+// Edit: key rotation sends credential.value and is never rendered.
+const claudeIndex = cardIndex("#providers .registry-card", "claude");
+click2(q2("#provider-edit-" + claudeIndex));
+await wait(100);
+type2(q2("#provider-api-key"), "sk-rotated");
+const providerRotateMark = calls.length;
+click2(q2("#provider-save"));
+await wait(280);
+const providerRotateCall = callsFor(providerRotateMark, "PUT", "/api/providers/claude")[0];
+const providerRotateBody = callBody(providerRotateCall);
+assert(
+  providerRotateCall !== undefined &&
+    providerRotateBody?.credential?.label === "API key" &&
+    providerRotateBody?.credential?.value === "sk-rotated" &&
+    !bodyHasKey(providerRotateBody, "api_key") &&
+    providerRotateBody?.base_url === "https://claude.example/v1" &&
+    providerRotateBody?.style === "anthropic",
+  "providers edit rotate: PUT body rotates via credential.value and sends no api_key",
+  JSON.stringify(providerRotateBody),
+);
+assert(
+  q2("#provider-credential-" + cardIndex("#providers .registry-card", "claude"))?.textContent ===
+    "API key: set" &&
+    !(q2("#providers-view")?.textContent ?? "").includes("sk-rotated") &&
+    q2("#provider-api-key") === null,
+  "providers edit rotate: the list shows only has_credential and the rotated key is never rendered",
+);
+
+// Delete: DELETE /api/providers/{name}, ok notice, reload; the default moves to the next provider.
+const localIndex = cardIndex("#providers .registry-card", "local");
+const providerDeleteMark = calls.length;
+click2(q2("#provider-delete-" + localIndex));
+await wait(280);
+assert(
+  callsFor(providerDeleteMark, "DELETE", "/api/providers/local").length === 1 &&
+    noticeText() === 'provider "local" deleted' &&
+    noticeIsOk() &&
+    qa2("#providers .registry-card").length === 2 &&
+    cardIndex("#providers .registry-card", "local") === -1,
+  "providers delete: DELETE /api/providers/local, ok notice and the reloaded list drops the card",
+  noticeText(),
+);
+assert(
+  q2("#provider-default-" + cardIndex("#providers .registry-card", "magpie"))?.textContent ===
+    "default",
+  "providers delete: deleting the default reassigns the marker from the reloaded list",
+);
+
+// Delete refusal: console sentence, card stays; a load failure shows the error line and Refresh retries.
+providerDeleteStatus = 500;
+providerDeleteError = { error: "provider store busy" };
+const magpieIndexAfterDelete = cardIndex("#providers .registry-card", "magpie");
+click2(q2("#provider-delete-" + magpieIndexAfterDelete));
+await wait(240);
+assert(
+  noticeText() === 'could not delete provider "magpie" (HTTP 500): provider store busy' &&
+    !noticeIsOk() &&
+    qa2("#providers .registry-card").length === 2,
+  "providers delete error: a refusal shows the console sentence and keeps the card",
+  noticeText(),
+);
+providerDeleteStatus = 0;
+providerDeleteError = { error: "provider delete refused" };
+providersStatus = 500;
+click2(q2("#providers-refresh"));
+await wait(240);
+assert(
+  q2("#providers-error")?.textContent ===
+    "could not load providers (HTTP 500): providers unavailable" &&
+    q2("#providers") === null,
+  "providers load error: a 500 shows the console sentence instead of a stale list",
+  q2("#providers-error")?.textContent,
+);
+providersStatus = 200;
+failRegistryNetwork = "/api/providers";
+click2(q2("#providers-refresh"));
+await wait(240);
+assert(
+  (q2("#providers-error")?.textContent ?? "").startsWith("could not load providers: "),
+  "providers load error: a network failure is reported as a fact and stays retryable",
+  q2("#providers-error")?.textContent,
+);
+click2(q2("#providers-refresh"));
+await wait(240);
+assert(
+  q2("#providers-error") === null && qa2("#providers .registry-card").length === 2,
+  "providers load error: Refresh recovers the list after the failure",
+);
+
+// --- B. MCP view: list, add (empty tools), edit (token/tools/allowlist), validation, delete ---
+
+click2(q2("#providers-close"));
+await wait(100);
+assert(
+  q2("#providers-view") === null &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "false",
+  "mcp: Close closes the Providers view and unpresses its toggle",
+);
+const mcpOpenMark = calls.length;
+click2(q2("#mcp-toggle"));
+await wait(260);
+assert(
+  q2("#mcp-view") !== null &&
+    q2("#mcp-toggle")?.getAttribute("aria-pressed") === "true" &&
+    callsFor(mcpOpenMark, "GET", "/api/mcp-servers").length === 1 &&
+    callsFor(mcpOpenMark, "GET", "/api/providers").length === 0,
+  "mcp: the toggle opens #mcp-view with exactly one authenticated GET /api/mcp-servers",
+);
+assert(
+  q2("#mcp-count")?.textContent === "0" &&
+    q2("#mcp-empty") !== null &&
+    q2("#mcp-add") !== null &&
+    q2("#mcp-refresh") !== null &&
+    q2("#mcp-close") !== null,
+  "mcp empty: count 0, empty fact and Add/Refresh/Close controls",
+);
+const mcpHint = q2("#mcp-hint")?.textContent ?? "";
+assert(
+  mcpHint.includes("without a network probe") &&
+    mcpHint.includes("write-only") &&
+    mcpHint.includes("session allowlist") &&
+    !mcpHint.toLowerCase().includes("operator"),
+  "mcp hint: explains stored-before-discovery, write-only tokens and allowlists in person copy",
+  mcpHint,
+);
+
+mcpServersList = [
+  mcpFixture("search", {
+    tools: [
+      { name: "search", description: "find things" },
+      { name: "fetch", description: "fetch a page" },
+    ],
+    has_credential: true,
+    auth_header: "authorization",
+    sessions: ["s1", "s2"],
+    enabled: true,
+  }),
+  mcpFixture("stored", {
+    tools: [],
+    auth_header: "x-api-key",
+    sessions: null,
+    enabled: false,
+  }),
+];
+click2(q2("#mcp-refresh"));
+await wait(240);
+assert(
+  qa2("#mcp-servers .registry-card").length === 2 && q2("#mcp-count")?.textContent === "2",
+  "mcp list: Refresh renders both server cards and the count",
+);
+assert(
+  q2("#mcp-0")?.getAttribute("data-name") === "search" &&
+    q2("#mcp-0")?.getAttribute("data-enabled") === "true" &&
+    q2("#mcp-enabled-0")?.textContent === "enabled" &&
+    q2("#mcp-url-0")?.textContent === "https://search.example/mcp" &&
+    q2("#mcp-auth-header-0")?.textContent === "auth header: authorization" &&
+    q2("#mcp-credential-0")?.textContent === "credential: set" &&
+    q2("#mcp-tools-count-0")?.textContent === "2 tools" &&
+    q2("#mcp-tools-count-0")?.getAttribute("title") === "search, fetch" &&
+    q2("#mcp-sessions-0")?.textContent === "sessions: s1, s2",
+  "mcp list: the first card shows URL, auth header, credential state, tool count/names and allowlist",
+);
+assert(
+  q2("#mcp-1")?.getAttribute("data-name") === "stored" &&
+    q2("#mcp-1")?.getAttribute("data-enabled") === "false" &&
+    q2("#mcp-enabled-1")?.textContent === "disabled" &&
+    q2("#mcp-auth-header-1")?.textContent === "auth header: x-api-key" &&
+    q2("#mcp-credential-1")?.textContent === "credential: not set" &&
+    q2("#mcp-tools-count-1")?.textContent === "no tools" &&
+    q2("#mcp-sessions-1")?.textContent === "all sessions" &&
+    q2("#mcp-tools-count-1")?.getAttribute("title") === "",
+  "mcp list: an empty tool list and no allowlist render as no tools / all sessions, and disabled as disabled",
+);
+
+// Add MCP server with empty tools: stored before discovery, no network probe; write-only token
+// is not sent when blank. The form defaults to auth header authorization and enabled.
+click2(q2("#mcp-add"));
+await wait(100);
+assert(
+  q2("#mcp-form") !== null &&
+    q2("#mcp-add") === null &&
+    q2("#mcp-form-title")?.textContent === "Add MCP server" &&
+    q2("#mcp-auth-header")?.value === "authorization" &&
+    q2("#mcp-enabled")?.checked === true &&
+    q2("#mcp-api-key")?.getAttribute("type") === "password" &&
+    q2("#mcp-api-key")?.value === "" &&
+    q2("#mcp-tools")?.value === "" &&
+    q2("#mcp-sessions")?.value === "" &&
+    (q2("#mcp-tools-hint")?.textContent ?? "").includes("without any network probe"),
+  "mcp add: the form opens with blank fields, auth header authorization, enabled ticked and empty tools",
+);
+type2(q2("#mcp-name"), "empty");
+type2(q2("#mcp-url"), "https://empty.example/mcp");
+deferNextMcpSave = true;
+const mcpSaveMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(80);
+assert(
+  q2("#mcp-save")?.textContent === "Saving…" &&
+    q2("#mcp-save")?.disabled === true &&
+    q2("#mcp-cancel")?.disabled === true,
+  "mcp add: while saving, Save reads Saving… and the controls disable",
+  q2("#mcp-save")?.textContent,
+);
+assert(typeof releaseMcpSave === "function", "mcp add: the save request was deferred for the in-flight check");
+releaseMcpSave();
+await wait(300);
+const mcpCreateCall = callsFor(mcpSaveMark, "POST", "/api/mcp-servers")[0];
+const mcpCreateBody = callBody(mcpCreateCall);
+assert(
+  mcpCreateCall !== undefined &&
+    mcpCreateBody?.name === "empty" &&
+    mcpCreateBody?.url === "https://empty.example/mcp" &&
+    mcpCreateBody?.auth_header === "authorization" &&
+    sameJson(mcpCreateBody?.tools, []) &&
+    mcpCreateBody?.sessions === null &&
+    mcpCreateBody?.enabled === true &&
+    !bodyHasKey(mcpCreateBody, "credential") &&
+    !bodyHasKey(mcpCreateBody, "api_key"),
+  "mcp add: POST carries tools: [] and sessions: null (all) with no credential when the token is blank",
+  JSON.stringify(mcpCreateBody),
+);
+assert(
+  q2("#mcp-form") === null &&
+    q2("#mcp-add") !== null &&
+    noticeText() === 'MCP server "empty" added' &&
+    noticeIsOk() &&
+    qa2("#mcp-servers .registry-card").length === 3 &&
+    q2("#mcp-tools-count-" + cardIndex("#mcp-servers .registry-card", "empty"))?.textContent ===
+      "no tools",
+  "mcp add: success closes the form, shows the ok notice and reloads with the empty-tools card",
+  noticeText(),
+);
+
+// Edit: prefill everything except the token; rotate token, add a tool and an allowlist.
+const emptyIndex = cardIndex("#mcp-servers .registry-card", "empty");
+click2(q2("#mcp-edit-" + emptyIndex));
+await wait(100);
+assert(
+  q2("#mcp-form-title")?.textContent === "Edit MCP server" &&
+    q2("#mcp-name")?.disabled === true &&
+    q2("#mcp-name")?.value === "empty" &&
+    q2("#mcp-url")?.value === "https://empty.example/mcp" &&
+    q2("#mcp-auth-header")?.value === "authorization" &&
+    q2("#mcp-api-key")?.value === "" &&
+    (q2("#mcp-api-key")?.getAttribute("placeholder") ?? "").includes("Leave blank to keep") &&
+    q2("#mcp-tools")?.value === "" &&
+    q2("#mcp-sessions")?.value === "" &&
+    q2("#mcp-enabled")?.checked === true,
+  "mcp edit: the form prefills URL/auth/tools/allowlist/enabled and leaves the token blank (never read back)",
+);
+type2(q2("#mcp-api-key"), "mcp-secret");
+type2(
+  q2("#mcp-tools"),
+  '[{"name":"lookup","description":"Look up a record"}]',
+);
+type2(q2("#mcp-sessions"), "s1, s2, s1");
+const mcpUpdateMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(280);
+const mcpUpdateCall = callsFor(mcpUpdateMark, "PUT", "/api/mcp-servers/empty")[0];
+const mcpUpdateBody = callBody(mcpUpdateCall);
+assert(
+  mcpUpdateCall !== undefined &&
+    !bodyHasKey(mcpUpdateBody, "name") &&
+    mcpUpdateBody?.url === "https://empty.example/mcp" &&
+    mcpUpdateBody?.auth_header === "authorization" &&
+    sameJson(mcpUpdateBody?.tools, [
+      { name: "lookup", description: "Look up a record" },
+    ]) &&
+    sameJson(mcpUpdateBody?.sessions, ["s1", "s2"]) &&
+    mcpUpdateBody?.enabled === true &&
+    mcpUpdateBody?.credential?.label === "Token / credential" &&
+    mcpUpdateBody?.credential?.value === "mcp-secret" &&
+    !bodyHasKey(mcpUpdateBody, "api_key") &&
+    !bodyHasKey(mcpUpdateBody, "secret"),
+  "mcp edit: PUT carries tools/allowlist (deduped+trimmed), enabled and the write-only credential, without name or api_key",
+  JSON.stringify(mcpUpdateBody),
+);
+const emptyIndexAfterEdit = cardIndex("#mcp-servers .registry-card", "empty");
+assert(
+  q2("#mcp-tools-count-" + emptyIndexAfterEdit)?.textContent === "1 tool" &&
+    q2("#mcp-sessions-" + emptyIndexAfterEdit)?.textContent === "sessions: s1, s2" &&
+    q2("#mcp-credential-" + emptyIndexAfterEdit)?.textContent === "credential: set" &&
+    noticeText() === 'MCP server "empty" updated' &&
+    noticeIsOk() &&
+    !(q2("#mcp-view")?.textContent ?? "").includes("mcp-secret") &&
+    q2("#mcp-api-key") === null,
+  "mcp edit: the reloaded card shows the tool count, allowlist and credential state; the token is never rendered",
+  noticeText(),
+);
+
+// Client-side tools JSON validation: malformed lists show the sentence, send nothing, keep the form.
+click2(q2("#mcp-add"));
+await wait(80);
+type2(q2("#mcp-name"), "bad");
+type2(q2("#mcp-url"), "https://bad.example/mcp");
+type2(q2("#mcp-tools"), "{not json");
+const mcpInvalidMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(200);
+const mcpToolsValidationError =
+  'tools must be a JSON array of objects, each with a non-empty "name" (or leave the box blank)';
+assert(
+  noticeText() === mcpToolsValidationError &&
+    !noticeIsOk() &&
+    callsFor(mcpInvalidMark, "POST", "/api/mcp-servers").length === 0 &&
+    q2("#mcp-form") !== null &&
+    q2("#mcp-tools")?.value === "{not json",
+  "mcp tools validation: invalid JSON shows the validation sentence, sends no POST and keeps the form",
+  noticeText(),
+);
+type2(q2("#mcp-tools"), '[{"name":"  "}]');
+click2(q2("#mcp-save"));
+await wait(200);
+assert(
+  noticeText() === mcpToolsValidationError &&
+    callsFor(mcpInvalidMark, "POST", "/api/mcp-servers").length === 0 &&
+    q2("#mcp-form") !== null,
+  "mcp tools validation: an entry with an empty name is rejected before any request",
+  noticeText(),
+);
+type2(q2("#mcp-tools"), '[{"name":"ok","description":"fine"}]');
+click2(q2("#mcp-save"));
+await wait(280);
+const mcpValidCall = callsFor(mcpInvalidMark, "POST", "/api/mcp-servers")[0];
+assert(
+  mcpValidCall !== undefined &&
+    sameJson(callBody(mcpValidCall)?.tools, [{ name: "ok", description: "fine" }]) &&
+    q2("#mcp-form") === null &&
+    noticeText() === 'MCP server "bad" added',
+  "mcp tools validation: a valid list is sent verbatim and the server is added",
+  noticeText(),
+);
+
+// Edit "bad": blank auth header = public; disabled toggle; both persisted on PUT and rendered.
+const badIndex = cardIndex("#mcp-servers .registry-card", "bad");
+click2(q2("#mcp-edit-" + badIndex));
+await wait(100);
+type2(q2("#mcp-auth-header"), "");
+setCheckbox(q2("#mcp-enabled"), false);
+const mcpPublicMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(280);
+const mcpPublicBody = callBody(callsFor(mcpPublicMark, "PUT", "/api/mcp-servers/bad")[0]);
+assert(
+  mcpPublicBody?.auth_header === "" &&
+    mcpPublicBody?.enabled === false &&
+    sameJson(mcpPublicBody?.tools, [{ name: "ok", description: "fine" }]) &&
+    mcpPublicBody?.sessions === null,
+  "mcp edit: a blank auth header is sent as \"\" (public) and enabled false is sent explicitly",
+  JSON.stringify(mcpPublicBody),
+);
+const badIndexAfter = cardIndex("#mcp-servers .registry-card", "bad");
+assert(
+  q2("#mcp-auth-header-" + badIndexAfter)?.textContent === "auth header: none (public)" &&
+    q2("#mcp-enabled-" + badIndexAfter)?.textContent === "disabled" &&
+    q2("#mcp-" + badIndexAfter)?.getAttribute("data-enabled") === "false",
+  "mcp edit: the card renders the public auth header and disabled state from the reloaded row",
+);
+
+// Duplicate and reserved names: 409/400 sentences, no card added, form kept; Cancel closes.
+click2(q2("#mcp-add"));
+await wait(80);
+type2(q2("#mcp-name"), "search");
+type2(q2("#mcp-url"), "https://dup.example/mcp");
+click2(q2("#mcp-save"));
+await wait(240);
+assert(
+  noticeText() ===
+    'could not save the MCP server (HTTP 409): MCP server "search" already exists' &&
+    !noticeIsOk() &&
+    q2("#mcp-form") !== null &&
+    qa2("#mcp-servers .registry-card").length === 4,
+  "mcp add error: a duplicate name shows the console 409 sentence and keeps the form",
+  noticeText(),
+);
+type2(q2("#mcp-name"), "limes_control");
+click2(q2("#mcp-save"));
+await wait(240);
+assert(
+  noticeText() ===
+    'could not save the MCP server (HTTP 400): MCP server name "limes_control" is reserved for console-managed tools' &&
+    q2("#mcp-form") !== null &&
+    q2("#mcp-name")?.value === "limes_control",
+  "mcp add error: a reserved name shows the console 400 sentence and keeps the typed name",
+  noticeText(),
+);
+click2(q2("#mcp-cancel"));
+await wait(100);
+
+// Delete + refusal + load error.
+const mcpDeleteMark = calls.length;
+click2(q2("#mcp-delete-" + cardIndex("#mcp-servers .registry-card", "empty")));
+await wait(280);
+assert(
+  callsFor(mcpDeleteMark, "DELETE", "/api/mcp-servers/empty").length === 1 &&
+    noticeText() === 'MCP server "empty" deleted' &&
+    noticeIsOk() &&
+    qa2("#mcp-servers .registry-card").length === 3 &&
+    cardIndex("#mcp-servers .registry-card", "empty") === -1,
+  "mcp delete: DELETE /api/mcp-servers/empty, ok notice and the reloaded list drops the card",
+  noticeText(),
+);
+mcpDeleteStatus = 409;
+mcpDeleteError = { error: 'MCP server "search" is referenced by an active tool' };
+click2(q2("#mcp-delete-" + cardIndex("#mcp-servers .registry-card", "search")));
+await wait(240);
+assert(
+  noticeText() ===
+    'could not delete the MCP server "search" (HTTP 409): MCP server "search" is referenced by an active tool' &&
+    !noticeIsOk() &&
+    qa2("#mcp-servers .registry-card").length === 3,
+  "mcp delete error: a refusal shows the console sentence and keeps the card",
+  noticeText(),
+);
+mcpDeleteStatus = 0;
+mcpDeleteError = { error: "mcp delete refused" };
+mcpStatus = 500;
+click2(q2("#mcp-refresh"));
+await wait(240);
+assert(
+  q2("#mcp-error")?.textContent ===
+    "could not load MCP servers (HTTP 500): mcp servers unavailable" &&
+    q2("#mcp-servers") === null,
+  "mcp load error: a 500 shows the console sentence instead of a stale list",
+  q2("#mcp-error")?.textContent,
+);
+mcpStatus = 200;
+click2(q2("#mcp-refresh"));
+await wait(240);
+assert(
+  q2("#mcp-error") === null && qa2("#mcp-servers .registry-card").length === 3,
+  "mcp load error: Refresh recovers the list",
+);
+
+// --- C. Skills view: empty, Git import (in-flight + error), delete, load error ---------------
+
+click2(q2("#mcp-close"));
+await wait(100);
+assert(
+  q2("#mcp-view") === null &&
+    q2("#mcp-toggle")?.getAttribute("aria-pressed") === "false",
+  "skills: Close closes the MCP view and unpresses its toggle",
+);
+const skillsOpenMark = calls.length;
+click2(q2("#skills-toggle"));
+await wait(260);
+assert(
+  q2("#skills-view") !== null &&
+    q2("#skills-toggle")?.getAttribute("aria-pressed") === "true" &&
+    callsFor(skillsOpenMark, "GET", "/api/skills").length === 1 &&
+    callsFor(skillsOpenMark, "GET", "/api/providers").length === 0 &&
+    callsFor(skillsOpenMark, "GET", "/api/mcp-servers").length === 0,
+  "skills: the toggle opens #skills-view with exactly one authenticated GET /api/skills",
+);
+assert(
+  q2("#skills-count")?.textContent === "0" &&
+    q2("#skills-empty") !== null &&
+    q2("#skills-refresh") !== null &&
+    q2("#skills-close") !== null &&
+    q2("#skill-import-form") !== null &&
+    q2("#skill-url") !== null &&
+    q2("#skill-ref") !== null &&
+    q2("#skill-name") !== null &&
+    q2("#skill-import") !== null,
+  "skills empty: count 0, empty fact, import form (url/ref/name) and Refresh/Close controls",
+);
+const skillsHint = q2("#skills-hint")?.textContent ?? "";
+assert(
+  skillsHint.includes("read-only at /skills") &&
+    skillsHint.includes("only points at that index") &&
+    skillsHint.includes("decides it needs one") &&
+    !skillsHint.toLowerCase().includes("operator"),
+  "skills hint: says skills are read-only and that the model reads one only when it decides to",
+  skillsHint,
+);
+
+// Client-side URL requirement: no request is sent for a blank URL.
+const skillBlankMark = calls.length;
+click2(q2("#skill-import"));
+await wait(160);
+assert(
+  noticeText() === "Skills repository URL is required." &&
+    !noticeIsOk() &&
+    callsFor(skillBlankMark, "POST", "/api/skills/import").length === 0 &&
+    q2("#skill-import-form") !== null,
+  "skills import validation: a blank URL shows the sentence and sends no request",
+  "notice=" + noticeText() + " ok=" + noticeIsOk() + " posts=" + callsFor(skillBlankMark, "POST", "/api/skills/import").length + " form=" + (q2("#skill-import-form") !== null),
+);
+
+// Import: in-flight state ("Importing…" + cloning hint), then success notice + reloaded cards.
+type2(q2("#skill-url"), "https://git.example/skills.git");
+type2(q2("#skill-ref"), "main");
+deferNextSkillImport = true;
+const skillImportMark = calls.length;
+click2(q2("#skill-import"));
+await wait(80);
+assert(
+  q2("#skill-import")?.textContent === "Importing…" &&
+    q2("#skill-import")?.disabled === true &&
+    q2("#skills-refresh")?.disabled === true &&
+    q2("#skill-url")?.disabled === true &&
+    q2("#skills-importing") !== null &&
+    (q2("#skills-importing")?.textContent ?? "").includes("Cloning and importing skills from Git") &&
+    (q2("#skills-importing")?.textContent ?? "").includes("few seconds"),
+  "skills import: while cloning, the button reads Importing…, controls disable and the view explains the wait",
+  q2("#skill-import")?.textContent,
+);
+assert(typeof releaseSkillImport === "function", "skills import: the request was deferred for the in-flight check");
+releaseSkillImport();
+await wait(340);
+const skillImportCall = callsFor(skillImportMark, "POST", "/api/skills/import")[0];
+const skillImportBody = callBody(skillImportCall);
+assert(
+  skillImportCall !== undefined &&
+    skillImportBody?.url === "https://git.example/skills.git" &&
+    skillImportBody?.ref === "main" &&
+    !bodyHasKey(skillImportBody, "name") &&
+    skillImportCall?.init?.headers?.Authorization === "Bearer devtoken",
+  "skills import: POST /api/skills/import carries {url, ref} and omits a blank name",
+  JSON.stringify(skillImportBody),
+);
+assert(
+  noticeText() === "imported 2 skills: analytics, triage" &&
+    noticeIsOk() &&
+    q2("#skills-importing") === null &&
+    q2("#skill-import")?.textContent === "Import skills" &&
+    q2("#skill-url")?.value === "" &&
+    q2("#skill-ref")?.value === "" &&
+    qa2("#skills .registry-card").length === 2 &&
+    q2("#skills-count")?.textContent === "2",
+  "skills import: success clears the form, shows the imported names and reloads two cards",
+  noticeText(),
+);
+assert(
+  q2("#skill-0")?.getAttribute("data-name") === "analytics" &&
+    q2("#skill-description-0")?.textContent === "analytics skill imported from git" &&
+    q2("#skill-source-0")?.textContent === "git https://git.example/skills.git @ main" &&
+    q2("#skill-commit-0")?.textContent === "commit abcdef01" &&
+    q2("#skill-commit-0")?.getAttribute("title") ===
+      "abcdef0123456789abcdef0123456789abcdef01" &&
+    q2("#skill-delete-0") !== null &&
+    q2("#skill-1")?.getAttribute("data-name") === "triage",
+  "skills list: cards show description, source (git url @ ref), short commit with full title and Delete",
+);
+assert(
+  !(q2("#skills-view")?.textContent ?? "").includes("[object Object]") &&
+    q2("#skills-view")?.textContent.includes("triage"),
+  "skills list: no [object Object] is rendered",
+);
+
+// Import refusal: the console's Git/validation sentence is shown and the form keeps its values.
+skillImportStatus = 400;
+skillImportError = { error: "no SKILL.md found in the repository" };
+type2(q2("#skill-url"), "https://git.example/bad.git");
+type2(q2("#skill-ref"), "dev");
+type2(q2("#skill-name"), "analytics");
+const skillErrorMark = calls.length;
+click2(q2("#skill-import"));
+await wait(240);
+assert(
+  noticeText() === "could not import skills (HTTP 400): no SKILL.md found in the repository" &&
+    !noticeIsOk() &&
+    q2("#skill-url")?.value === "https://git.example/bad.git" &&
+    q2("#skill-ref")?.value === "dev" &&
+    q2("#skill-name")?.value === "analytics" &&
+    callsFor(skillErrorMark, "GET", "/api/skills").length === 0 &&
+    qa2("#skills .registry-card").length === 2,
+  "skills import error: the console sentence is shown, typed values are kept and the list is not reloaded",
+  noticeText(),
+);
+skillImportStatus = 0;
+skillImportError = { error: "skill import refused" };
+
+// Name filter: only that skill is imported; the form clears and the list reflects the re-import.
+const skillFilterMark = calls.length;
+click2(q2("#skill-import"));
+await wait(300);
+const skillFilterBody = callBody(callsFor(skillFilterMark, "POST", "/api/skills/import")[0]);
+assert(
+  skillFilterBody?.name === "analytics" &&
+    skillFilterBody?.ref === "dev" &&
+    skillFilterBody?.url === "https://git.example/bad.git" &&
+    noticeText() === "imported 1 skill: analytics" &&
+    noticeIsOk() &&
+    q2("#skill-url")?.value === "" &&
+    q2("#skill-name")?.value === "" &&
+    qa2("#skills .registry-card").length === 2 &&
+    q2("#skill-source-0")?.textContent === "git https://git.example/bad.git @ dev",
+  "skills import name filter: the body carries name and the re-imported skill replaces the matching row",
+  JSON.stringify(skillFilterBody),
+);
+
+// Network error: reported as a fact and retryable.
+type2(q2("#skill-url"), "https://git.example/net.git");
+failRegistryNetwork = "/api/skills/import";
+click2(q2("#skill-import"));
+await wait(240);
+assert(
+  (noticeText()).startsWith("could not import skills: ") &&
+    !noticeIsOk() &&
+    q2("#skill-url")?.value === "https://git.example/net.git" &&
+    qa2("#skills .registry-card").length === 2,
+  "skills import error: a network failure is reported and the URL stays for a retry",
+  noticeText(),
+);
+type2(q2("#skill-url"), "");
+
+// Delete: DELETE /api/skills/{name}, ok notice, reload; a 404 keeps the card and shows the sentence.
+const skillDeleteMark = calls.length;
+click2(q2("#skill-delete-0"));
+await wait(280);
+assert(
+  callsFor(skillDeleteMark, "DELETE", "/api/skills/analytics").length === 1 &&
+    noticeText() === 'skill "analytics" deleted' &&
+    noticeIsOk() &&
+    qa2("#skills .registry-card").length === 1 &&
+    q2("#skills-count")?.textContent === "1" &&
+    q2("#skill-0")?.getAttribute("data-name") === "triage",
+  "skills delete: DELETE /api/skills/analytics, ok notice and the reloaded list drops the card",
+  noticeText(),
+);
+skillDeleteStatus = 404;
+skillDeleteError = { error: 'no skill "triage"' };
+click2(q2("#skill-delete-0"));
+await wait(240);
+assert(
+  noticeText() === 'could not delete skill "triage" (HTTP 404): no skill "triage"' &&
+    !noticeIsOk() &&
+    qa2("#skills .registry-card").length === 1,
+  "skills delete error: a 404 shows the console sentence and keeps the card",
+  noticeText(),
+);
+skillDeleteStatus = 0;
+skillDeleteError = { error: "skill delete refused" };
+
+// Load error, then Refresh recovers.
+skillsStatus = 500;
+click2(q2("#skills-refresh"));
+await wait(240);
+assert(
+  q2("#skills-error")?.textContent === "could not load skills (HTTP 500): skills unavailable" &&
+    q2("#skills") === null,
+  "skills load error: a 500 shows the console sentence instead of a stale list",
+  q2("#skills-error")?.textContent,
+);
+skillsStatus = 200;
+click2(q2("#skills-refresh"));
+await wait(240);
+assert(
+  q2("#skills-error") === null && qa2("#skills .registry-card").length === 1,
+  "skills load error: Refresh recovers the list",
+);
+
+// --- D. Toolhost view: stopped -> start -> running -> stop -> restart -> soft failure -> external ----
+
+click2(q2("#skills-close"));
+await wait(100);
+toolhostState = managedToolhost("stopped");
+const toolhostOpenMark = calls.length;
+click2(q2("#toolhost-toggle"));
+await wait(260);
+assert(
+  q2("#toolhost-view") !== null &&
+    q2("#toolhost-toggle")?.getAttribute("aria-pressed") === "true" &&
+    callsFor(toolhostOpenMark, "GET", "/api/toolhost").length === 1 &&
+    callsFor(toolhostOpenMark, "GET", "/api/skills").length === 0 &&
+    callsFor(toolhostOpenMark, "GET", "/api/providers").length === 0,
+  "toolhost: the toggle opens #toolhost-view with exactly one authenticated GET /api/toolhost",
+);
+const toolhostHint = q2("#toolhost-hint")?.textContent ?? "";
+assert(
+  toolhostHint.includes("The console manages the local toolhost container") &&
+    toolhostHint.includes("at /mcp/<name>") &&
+    toolhostHint.includes("served only while it runs") &&
+    toolhostHint.includes("LIMES_TOOLHOST_URL") &&
+    !toolhostHint.toLowerCase().includes("operator"),
+  "toolhost hint: explains the managed container, serving-while-running and the external override",
+  toolhostHint,
+);
+assert(
+  q2("#toolhost-status")?.textContent === "stopped" &&
+    q2("#toolhost-mode")?.textContent === "mode: managed" &&
+    q2("#toolhost-url")?.textContent === "url: http://limes-toolhost:19876/mcp" &&
+    q2("#toolhost-image")?.textContent === "image: limes-toolhost:dev" &&
+    q2("#toolhost-detail") === null &&
+    q2("#toolhost-start")?.disabled === false &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === false,
+  "toolhost stopped: facts show mode/url/image/status; Start and Restart are enabled, Stop disabled",
+);
+
+// Start: in-flight label, POST with no body, running notice, reloaded status and button states.
+deferNextToolhostPost = true;
+const toolhostStartMark = calls.length;
+click2(q2("#toolhost-start"));
+await wait(80);
+assert(
+  q2("#toolhost-start")?.textContent === "Starting…" &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === true,
+  "toolhost start: while the request runs, Start reads Starting… and all three buttons disable",
+  q2("#toolhost-start")?.textContent,
+);
+assert(typeof releaseToolhostPost === "function", "toolhost start: the request was deferred for the in-flight check");
+releaseToolhostPost();
+await wait(340);
+const toolhostStartCall = callsFor(toolhostStartMark, "POST", "/api/toolhost/start")[0];
+assert(
+  toolhostStartCall !== undefined &&
+    toolhostStartCall?.init?.body === undefined &&
+    callsFor(toolhostStartMark, "GET", "/api/toolhost").length === 1,
+  "toolhost start: POST /api/toolhost/start has no body and success reloads GET /api/toolhost",
+);
+assert(
+  q2("#toolhost-status")?.textContent === "running" &&
+    q2("#toolhost-status")?.getAttribute("data-status") === "running" &&
+    q2("#toolhost-status")?.classList.contains("registry-badge-ok") === true &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === false &&
+    q2("#toolhost-restart")?.disabled === false &&
+    noticeText() === "toolhost is running" &&
+    noticeIsOk(),
+  "toolhost start: running status, ok notice and Start disabled / Stop enabled",
+  noticeText(),
+);
+
+// Stop.
+const toolhostStopMark = calls.length;
+click2(q2("#toolhost-stop"));
+await wait(340);
+assert(
+  callsFor(toolhostStopMark, "POST", "/api/toolhost/stop").length === 1 &&
+    noticeText() === "toolhost stopped" &&
+    noticeIsOk() &&
+    q2("#toolhost-status")?.textContent === "stopped" &&
+    q2("#toolhost-start")?.disabled === false &&
+    q2("#toolhost-stop")?.disabled === true,
+  "toolhost stop: POST /api/toolhost/stop, stopped notice and Start re-enabled / Stop disabled",
+  noticeText(),
+);
+
+// Restart while the console reports "starting": notice + starting badge; then Refresh settles it.
+toolhostNextStatus = "starting";
+const toolhostRestartMark = calls.length;
+click2(q2("#toolhost-restart"));
+await wait(340);
+assert(
+  callsFor(toolhostRestartMark, "POST", "/api/toolhost/restart").length === 1 &&
+    noticeText() === "toolhost is starting" &&
+    noticeIsOk() &&
+    q2("#toolhost-status")?.textContent === "starting" &&
+    q2("#toolhost-status")?.classList.contains("registry-badge-warn") === true &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === false &&
+    q2("#toolhost-restart")?.disabled === false,
+  "toolhost restart: a starting status shows the warn badge/notice and keeps Stop available",
+  noticeText(),
+);
+toolhostState = managedToolhost("running", "container limes-toolhost is running");
+click2(q2("#toolhost-refresh"));
+await wait(280);
+assert(
+  q2("#toolhost-status")?.textContent === "running" &&
+    q2("#toolhost-detail")?.textContent === "container limes-toolhost is running",
+  "toolhost refresh: the detail sentence is shown as a fact when present",
+  q2("#toolhost-detail")?.textContent,
+);
+
+// Soft failure: 200 with status failed + detail is an error notice (never success), the detail
+// and failed badge are shown, and the reloaded status keeps Start/Restart available.
+toolhostState = managedToolhost("stopped");
+click2(q2("#toolhost-refresh"));
+await wait(260);
+toolhostSoftFailure = {
+  status: "failed",
+  detail: "container limes-toolhost exited 125: image not found",
+};
+const toolhostFailMark = calls.length;
+click2(q2("#toolhost-start"));
+await wait(340);
+assert(
+  callsFor(toolhostFailMark, "POST", "/api/toolhost/start").length === 1 &&
+    callsFor(toolhostFailMark, "GET", "/api/toolhost").length === 1 &&
+    noticeText() ===
+      "start the toolhost did not succeed: container limes-toolhost exited 125: image not found" &&
+    !noticeIsOk(),
+  "toolhost soft failure: a 200 with status failed is announced as an error with the console's detail",
+  noticeText(),
+);
+assert(
+  q2("#toolhost-status")?.textContent === "failed" &&
+    q2("#toolhost-status")?.classList.contains("registry-badge-danger") === true &&
+    q2("#toolhost-detail")?.textContent === "container limes-toolhost exited 125: image not found" &&
+    q2("#toolhost-start")?.disabled === false &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === false,
+  "toolhost soft failure: failed badge + detail stay visible and Start/Restart remain available",
+);
+
+// External override: mode external, no managed actions (all disabled with explanations), no POST.
+toolhostState = {
+  mode: "external",
+  url: "http://127.0.0.1:19876/mcp",
+  image: null,
+  status: "external",
+  detail: "",
+  updated_at: 1797812000,
+};
+click2(q2("#toolhost-refresh"));
+await wait(280);
+const toolhostExternalMark = calls.length;
+assert(
+  q2("#toolhost-mode")?.textContent === "mode: external" &&
+    q2("#toolhost-url")?.textContent === "url: http://127.0.0.1:19876/mcp" &&
+    q2("#toolhost-image")?.textContent === "image: not set" &&
+    q2("#toolhost-status")?.textContent === "external" &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === true &&
+    q2("#toolhost-start")?.getAttribute("title")?.includes("LIMES_TOOLHOST_URL") &&
+    q2("#toolhost-stop")?.getAttribute("title")?.includes("does not manage") &&
+    q2("#toolhost-restart")?.getAttribute("title")?.includes("does not manage") &&
+    callsFor(toolhostExternalMark, "POST", "/api/toolhost/start").length === 0,
+  "toolhost external: LIMES_TOOLHOST_URL mode shows external facts and disables Start/Stop/Restart with reasons",
+  q2("#toolhost-start")?.getAttribute("title"),
+);
+
+// GET error keeps the last status on screen; POST error shows the console sentence and re-enables.
+toolhostGetStatus = 500;
+click2(q2("#toolhost-refresh"));
+await wait(260);
+assert(
+  q2("#toolhost-error")?.textContent ===
+    "could not load toolhost status (HTTP 500): toolhost status unavailable" &&
+    q2("#toolhost-status")?.textContent === "external",
+  "toolhost load error: the error line is shown while the last known status stays on screen",
+  q2("#toolhost-error")?.textContent,
+);
+toolhostGetStatus = 200;
+toolhostState = managedToolhost("stopped");
+click2(q2("#toolhost-refresh"));
+await wait(280);
+assert(q2("#toolhost-status")?.textContent === "stopped", "toolhost load error: Refresh recovers the status");
+toolhostPostStatus = 500;
+toolhostPostError = { error: "container runtime unavailable" };
+click2(q2("#toolhost-start"));
+await wait(300);
+assert(
+  noticeText() === "could not start the toolhost (HTTP 500): container runtime unavailable" &&
+    !noticeIsOk() &&
+    q2("#toolhost-start")?.disabled === false &&
+    q2("#toolhost-stop")?.disabled === true,
+  "toolhost action error: a 500 shows the console sentence and re-enables the controls for a retry",
+  noticeText(),
+);
+toolhostPostStatus = 0;
+toolhostPostError = { error: "toolhost action refused" };
+failRegistryNetwork = "/api/toolhost";
+click2(q2("#toolhost-refresh"));
+await wait(240);
+assert(
+  (q2("#toolhost-error")?.textContent ?? "").startsWith("could not load toolhost status: "),
+  "toolhost load error: a network failure is reported and stays retryable",
+  q2("#toolhost-error")?.textContent,
+);
+click2(q2("#toolhost-refresh"));
+await wait(260);
+assert(
+  q2("#toolhost-error") === null && q2("#toolhost-status")?.textContent === "stopped",
+  "toolhost load error: Refresh recovers after the network failure",
+);
+
+// --- E. View switching: one right-pane view at a time; selecting a session closes them --------
+
+click2(q2("#providers-toggle"));
+await wait(260);
+assert(
+  q2("#providers-view") !== null &&
+    q2("#toolhost-view") === null &&
+    q2("#toolhost-toggle")?.getAttribute("aria-pressed") === "false" &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "true",
+  "switching: opening Providers closes Toolhost and moves the pressed state",
+);
+click2(q2("#mcp-toggle"));
+await wait(260);
+assert(
+  q2("#mcp-view") !== null && q2("#providers-view") === null,
+  "switching: opening MCP closes Providers",
+);
+click2(q2("#skills-toggle"));
+await wait(260);
+assert(q2("#skills-view") !== null && q2("#mcp-view") === null, "switching: opening Skills closes MCP");
+click2(q2("#toolhost-toggle"));
+await wait(260);
+assert(
+  q2("#toolhost-view") !== null && q2("#skills-view") === null && q2("#skills-toggle")?.getAttribute("aria-pressed") === "false",
+  "switching: opening Toolhost closes Skills",
+);
+click2(q2("#projects-toggle"));
+await wait(280);
+assert(
+  q2("#projects-view") !== null &&
+    q2("#toolhost-view") === null &&
+    q2("#toolhost-toggle")?.getAttribute("aria-pressed") === "false",
+  "switching: opening Projects closes Toolhost",
+);
+click2(q2("#proposals-toggle"));
+await wait(280);
+assert(q2("#proposals-view") !== null && q2("#projects-view") === null, "switching: opening Proposals closes Projects");
+click2(q2("#tools-toggle"));
+await wait(260);
+assert(
+  q2("#tools-view") !== null &&
+    q2("#proposals-view") === null &&
+    q2("#proposals-toggle")?.getAttribute("aria-pressed") === "false",
+  "switching: opening Tools closes Proposals",
+);
+click2(q2("#providers-toggle"));
+await wait(280);
+assert(q2("#providers-view") !== null && q2("#tools-view") === null, "switching: opening Providers closes Tools");
+click2(q2("#providers-close"));
+await wait(120);
+assert(
+  q2("#providers-view") === null &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "false" &&
+    q2("#detail-body") !== null,
+  "switching: Close closes the registry view and returns to the selected session's detail",
+);
+click2(q2("#providers-toggle"));
+await wait(260);
+click2(row2("probe"));
+await wait(220);
+assert(
+  q2("#providers-view") === null &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "false" &&
+    q2("#detail-body") !== null &&
+    q2("#sessions") !== null,
+  "switching: selecting a session closes the registry view and shows the detail pane",
+);
+
+// --- F. 401 handling for registry views and actions: back to the token form; reconnect resets ---
+
+providersList = [
+  providerFixture("alpha", { is_default: true, has_credential: true }),
+  providerFixture("beta"),
+];
+click2(q2("#providers-toggle"));
+await wait(260);
+assert(qa2("#providers .registry-card").length === 2, "401: Providers reloads the two fake providers");
+unauthorized = true;
+click2(q2("#provider-default-action-1"));
+await wait(280);
+assert(
+  q2("#token-input") !== null &&
+    q2("#providers-view") === null &&
+    q2("#providers-toggle") === null &&
+    dom2.window.sessionStorage.getItem("limesToken") === null,
+  "401 during a provider action: the token is dropped and the page returns to the token form",
+);
+unauthorized = false;
+await connect2();
+await wait(240);
+assert(
+  q2("#sessions") !== null &&
+    q2("#providers-view") === null &&
+    q2("#providers-toggle") !== null &&
+    q2("#providers-toggle")?.getAttribute("aria-pressed") === "false" &&
+    q2("#mcp-toggle")?.getAttribute("aria-pressed") === "false" &&
+    noticeText() === "",
+  "401 reconnect: the main view returns, the registry view stays closed and unpressed, no stale notice",
+);
+click2(q2("#skills-toggle"));
+await wait(260);
+assert(q2("#skills-view") !== null, "401: Skills opens after reconnect");
+unauthorized = true;
+click2(q2("#skills-refresh"));
+await wait(280);
+assert(
+  q2("#token-input") !== null &&
+    q2("#skills-view") === null &&
+    q2("#providers-toggle") === null &&
+    dom2.window.sessionStorage.getItem("limesToken") === null,
+  "401 on a registry load: the token is dropped and the page returns to the token form",
+);
+unauthorized = false;
+await connect2();
+await wait(240);
+assert(
+  q2("#sessions") !== null && q2("#skills-view") === null && q2("#providers-toggle") !== null,
+  "401 reconnect: registry state is reset and the main view is usable again",
+);
+
+// --- G. Luna CSS Style API wiring for the registry views (one #luna-css, base-only index.html) ---
+
+{
+  providersList = [
+    providerFixture("magpie", { is_default: true, has_credential: true, style: "openai" }),
+    providerFixture("claude", { style: "anthropic", has_credential: true }),
+  ];
+  mcpServersList = [
+    mcpFixture("search", {
+      tools: [{ name: "search" }, { name: "fetch" }],
+      has_credential: true,
+      sessions: ["s1", "s2"],
+    }),
+    mcpFixture("stored", { auth_header: "x-api-key", enabled: false }),
+  ];
+  skillsList = [
+    skillFixture("analytics"),
+    skillFixture("triage", { description: "" }),
+  ];
+  toolhostState = managedToolhost("running", "container limes-toolhost is running");
+
+  const servedHtml = fs.readFileSync(htmlPath, "utf8");
+  const lunaCssBefore = q2("style#luna-css")?.textContent ?? "";
+  const tokensOf = (el) =>
+    (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const inLunaSheet = (token) =>
+    lunaCssBefore.includes("." + token + "{") || lunaCssBefore.includes("." + token + ":");
+  const atomWired = (el) => {
+    const atoms = tokensOf(el).filter((token) => token.startsWith("_"));
+    return el !== null && atoms.length > 0 && atoms.every((token) => inLunaSheet(token));
+  };
+  const assertMarkerAtomic = (el, markers, label) => {
+    const tokens = tokensOf(el);
+    const missing = markers.filter((marker) => !tokens.includes(marker));
+    const first = tokens.slice(0, markers.length);
+    const orderOk = markers.every((marker, i) => first[i] === marker);
+    const atoms = tokens.filter((token) => token.startsWith("_"));
+    const unwired = atoms.filter((token) => !inLunaSheet(token));
+    assert(
+      el !== null && missing.length === 0 && orderOk && atoms.length > 0 && unwired.length === 0,
+      label,
+      el === null
+        ? "element missing"
+        : "class=" + (el.getAttribute("class") ?? "") + " missing=" + missing.join(",") + " orderOk=" + orderOk + " unwired=" + unwired.join(","),
+    );
+  };
+  const hasAtomRule = (el, markers, rule) => {
+    const decl = rule.replace(/^\{/, "").replace(/\}$/, "");
+    return tokensOf(el).some((token) => {
+      if (markers.includes(token) || !token.startsWith("_")) return false;
+      const start = lunaCssBefore.indexOf("." + token + "{");
+      if (start < 0) return false;
+      const end = lunaCssBefore.indexOf("}", start);
+      return end > start && lunaCssBefore.slice(start, end).includes(decl);
+    });
+  };
+
+  // index.html is still the base/token layer only: no registry selector, under 2 KiB, and the
+  // served copy is the source page byte for byte.
+  assert(
+    Buffer.byteLength(servedHtml) < 2048 &&
+      servedHtml === fs.readFileSync(path.join(uiDir, "site", "index.html"), "utf8"),
+    "registry css: index.html is still the base/token layer (< 2 KiB), byte-identical to ui/site",
+    "bytes=" + Buffer.byteLength(servedHtml),
+  );
+  const registryMarkers = [
+    ".registry-", ".provider-", ".mcp-", ".skill-", ".toolhost-",
+    ".providers-view", ".mcp-view", ".skills-view", ".toolhost-view",
+  ];
+  assert(
+    registryMarkers.every((marker) => !servedHtml.includes(marker)),
+    "registry css: no registry view/card/form selector was hand-written into index.html",
+    registryMarkers.filter((marker) => servedHtml.includes(marker)).join(","),
+  );
+  assert(
+    qa2("style").length === 2 &&
+      qa2("style#luna-css").length === 1 &&
+      doc2.head.lastElementChild?.id === "luna-css" &&
+      !lunaCssBefore.includes("[object") &&
+      !lunaCssBefore.includes("undefined"),
+    "registry css: one generated #luna-css sheet is still the last head style and nothing else is injected",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+  assert(
+    lunaCssBefore.includes("gap:6px 12px") &&
+      lunaCssBefore.includes("background:#16243a") &&
+      lunaCssBefore.includes("border-color:#2c4f7d") &&
+      !/\.(registry|provider|mcp|skill|toolhost)-[a-z0-9-]*\{/.test(lunaCssBefore),
+    "registry css: registry cards/facts/badges are generated atoms only (no marker selectors in the sheet)",
+  );
+
+  // Providers view.
+  click2(q2("#providers-toggle"));
+  await wait(280);
+  const providersPressed = q2("#providers-toggle");
+  assertMarkerAtomic(q2("#providers-view"), ["files-view", "providers-view"], "registry css: #providers-view keeps files-view/providers-view markers plus atoms");
+  assertMarkerAtomic(q2("#providers"), ["registry-list"], "registry css: #providers keeps registry-list plus atoms");
+  assertMarkerAtomic(q2("#provider-0"), ["registry-card"], "registry css: the default provider card keeps registry-card plus atoms");
+  assertMarkerAtomic(q2("#provider-1"), ["registry-card"], "registry css: the plain provider card keeps registry-card plus atoms");
+  assertMarkerAtomic(q2("#providers-hint"), ["hint"], "registry css: the Providers hint keeps its marker plus atoms");
+  assertMarkerAtomic(q2("#provider-url-0"), ["file-meta", "registry-url"], "registry css: the base URL keeps file-meta/registry-url markers");
+  assertMarkerAtomic(q2("#provider-default-0"), ["registry-badge", "registry-badge-accent"], "registry css: the default badge keeps its tone markers");
+  assertMarkerAtomic(q2("#provider-add"), ["create"], "registry css: Add provider keeps the create marker");
+  assertMarkerAtomic(q2("#providers-refresh"), ["cancel"], "registry css: Refresh keeps the cancel marker");
+  assertMarkerAtomic(q2("#provider-edit-0"), ["download"], "registry css: Edit keeps the download marker");
+  assertMarkerAtomic(q2("#provider-delete-0"), ["delete"], "registry css: Delete keeps the delete marker");
+  assert(
+    hasAtomRule(q2("#provider-0"), ["registry-card"], "{border-color:#2c4f7d}") &&
+      !hasAtomRule(q2("#provider-1"), ["registry-card"], "{border-color:#2c4f7d}") &&
+      hasAtomRule(q2("#provider-default-0"), ["registry-badge", "registry-badge-accent"], "{background:#16243a}"),
+    "registry css: only the default card carries the stronger border atom; the accent badge carries its colour",
+  );
+  assert(
+    tokensOf(providersPressed).includes("tools-toggle") &&
+      tokensOf(providersPressed).includes("providers-toggle") &&
+      hasAtomRule(providersPressed, ["tools-toggle", "providers-toggle"], "{background:var(--accent-soft)}") &&
+      !hasAtomRule(q2("#mcp-toggle"), ["tools-toggle", "mcp-toggle"], "{background:var(--accent-soft)}") &&
+      tokensOf(q2("#mcp-toggle")).includes("tools-toggle") &&
+      tokensOf(q2("#mcp-toggle")).includes("mcp-toggle"),
+    "registry css: the pressed Providers toggle carries the pressed atom while an unpressed toggle does not",
+  );
+  assert(
+    atomWired(q2("#provider-0")?.querySelector(".registry-facts")) &&
+      tokensOf(q2("#provider-0")?.querySelector(".registry-facts")).includes("registry-facts") &&
+      hasAtomRule(q2("#provider-0")?.querySelector(".registry-facts"), ["registry-facts"], "{gap:6px 12px}"),
+    "registry css: the card facts row keeps its registry-facts marker plus wired atoms",
+  );
+  // Provider form: registry markers and wired atoms for fields/actions/check row.
+  click2(q2("#provider-add"));
+  await wait(100);
+  assertMarkerAtomic(q2("#provider-form"), ["registry-form"], "registry css: the provider form keeps registry-form");
+  assertMarkerAtomic(q2("#provider-name"), ["registry-field"], "registry css: provider fields keep registry-field");
+  assertMarkerAtomic(q2("#provider-style"), ["registry-field"], "registry css: the wire-style select keeps registry-field");
+  assertMarkerAtomic(q2("#provider-make-default"), ["registry-check"], "registry css: the Make default checkbox keeps registry-check");
+  assertMarkerAtomic(q2("#provider-save"), ["create"], "registry css: the provider Save button keeps create");
+  assertMarkerAtomic(q2("#provider-cancel"), ["cancel"], "registry css: the provider Cancel button keeps cancel");
+  assert(
+    tokensOf(q2("#provider-form-title")).includes("registry-form-title") &&
+      tokensOf(q2('[for="provider-make-default"]')).includes("registry-check-label") &&
+      (q2("#provider-form .registry-form-actions")?.getAttribute("class") ?? "").includes("registry-form-actions") &&
+      (q2('[for="provider-style"]')?.getAttribute("class") ?? "").includes("registry-check-label"),
+    "registry css: the provider form's title, check label and actions keep their markers",
+  );
+  click2(q2("#provider-cancel"));
+  await wait(100);
+
+  // MCP view + form.
+  click2(q2("#mcp-toggle"));
+  await wait(280);
+  assertMarkerAtomic(q2("#mcp-view"), ["files-view", "mcp-view"], "registry css: #mcp-view keeps files-view/mcp-view markers plus atoms");
+  assertMarkerAtomic(q2("#mcp-0"), ["registry-card"], "registry css: an MCP card keeps registry-card plus atoms");
+  assertMarkerAtomic(q2("#mcp-enabled-0"), ["registry-badge", "registry-badge-ok"], "registry css: the enabled badge keeps ok-tone markers");
+  assertMarkerAtomic(q2("#mcp-tools-count-0"), ["registry-fact"], "registry css: the tool count keeps registry-fact");
+  assertMarkerAtomic(q2("#mcp-edit-0"), ["download"], "registry css: MCP Edit keeps the download marker");
+  assertMarkerAtomic(q2("#mcp-delete-0"), ["delete"], "registry css: MCP Delete keeps the delete marker");
+  assert(
+    hasAtomRule(q2("#mcp-enabled-0"), ["registry-badge", "registry-badge-ok"], "{background:var(--ok-bg)}") &&
+      tokensOf(q2("#mcp-enabled-1")).includes("registry-badge") &&
+      !tokensOf(q2("#mcp-enabled-1")).includes("registry-badge-ok"),
+    "registry css: enabled carries the ok badge atom; disabled keeps the muted base badge",
+  );
+  click2(q2("#mcp-add"));
+  await wait(100);
+  assertMarkerAtomic(q2("#mcp-form"), ["registry-form"], "registry css: the MCP form keeps registry-form");
+  assertMarkerAtomic(q2("#mcp-tools"), ["registry-field", "registry-textarea"], "registry css: the tools textarea keeps registry-field/registry-textarea");
+  assertMarkerAtomic(q2("#mcp-enabled"), ["registry-check"], "registry css: the enabled checkbox keeps registry-check");
+  assertMarkerAtomic(q2("#mcp-save"), ["create"], "registry css: MCP Save keeps create");
+  assertMarkerAtomic(q2("#mcp-cancel"), ["cancel"], "registry css: MCP Cancel keeps cancel");
+  assert(
+    (q2("#mcp-form .registry-form-title")?.getAttribute("class") ?? "").includes("registry-form-title") &&
+      (q2("#mcp-form .registry-form-actions")?.getAttribute("class") ?? "").includes("registry-form-actions") &&
+      (q2('[for="mcp-enabled"]')?.getAttribute("class") ?? "").includes("registry-check-label"),
+    "registry css: the MCP form's title/actions/check label keep their markers",
+  );
+  click2(q2("#mcp-cancel"));
+  await wait(100);
+
+  // Skills view + import form.
+  click2(q2("#skills-toggle"));
+  await wait(280);
+  assertMarkerAtomic(q2("#skills-view"), ["files-view", "skills-view"], "registry css: #skills-view keeps files-view/skills-view markers plus atoms");
+  assertMarkerAtomic(q2("#skill-import-form"), ["registry-form"], "registry css: the skill import form keeps registry-form");
+  assertMarkerAtomic(q2("#skill-url"), ["registry-field"], "registry css: the skill URL field keeps registry-field");
+  assertMarkerAtomic(q2("#skill-import"), ["create"], "registry css: Import skills keeps create");
+  assertMarkerAtomic(q2("#skill-0"), ["registry-card"], "registry css: a skill card keeps registry-card plus atoms");
+  assertMarkerAtomic(q2("#skill-description-0"), ["registry-description"], "registry css: the skill description keeps registry-description");
+  assertMarkerAtomic(q2("#skill-source-0"), ["registry-fact"], "registry css: the skill source keeps registry-fact");
+  assertMarkerAtomic(q2("#skill-delete-0"), ["delete"], "registry css: skill Delete keeps the delete marker");
+  assert(
+    tokensOf(q2("#skill-commit-0")).includes("registry-fact") &&
+      q2("#skill-commit-0")?.getAttribute("title") === "abcdef0123456789abcdef0123456789abcdef01",
+    "registry css: the short commit keeps registry-fact and the full commit title",
+  );
+
+  // Toolhost view: running badge (ok tone), detail, actions row and buttons.
+  click2(q2("#toolhost-toggle"));
+  await wait(280);
+  assertMarkerAtomic(q2("#toolhost-view"), ["files-view", "toolhost-view"], "registry css: #toolhost-view keeps files-view/toolhost-view markers plus atoms");
+  assertMarkerAtomic(q2("#toolhost-status"), ["registry-badge", "registry-badge-ok"], "registry css: the running toolhost badge keeps ok-tone markers");
+  assertMarkerAtomic(q2("#toolhost-detail"), ["toolhost-detail"], "registry css: the toolhost detail keeps toolhost-detail");
+  assertMarkerAtomic(q2("#toolhost-actions"), ["registry-actions", "toolhost-actions"], "registry css: the toolhost actions row keeps registry-actions/toolhost-actions");
+  assertMarkerAtomic(q2("#toolhost-start"), ["create"], "registry css: Toolhost Start keeps create");
+  assertMarkerAtomic(q2("#toolhost-stop"), ["delete"], "registry css: Toolhost Stop keeps delete");
+  assertMarkerAtomic(q2("#toolhost-restart"), ["download"], "registry css: Toolhost Restart keeps download");
+  assertMarkerAtomic(q2("#toolhost-refresh"), ["cancel"], "registry css: Toolhost Refresh keeps cancel");
+  assert(
+    hasAtomRule(q2("#toolhost-status"), ["registry-badge", "registry-badge-ok"], "{background:var(--ok-bg)}") &&
+      hasAtomRule(q2("#toolhost-detail"), ["toolhost-detail"], "{white-space:pre-wrap}") &&
+      hasAtomRule(q2("#toolhost-actions"), ["registry-actions", "toolhost-actions"], "{margin-top:12px}"),
+    "registry css: the running badge, detail and action row carry their generated atoms",
+  );
+
+  // One unchanged sheet across every open/close, and no secret value or [object Object] in the DOM.
+  assert(
+    qa2("style#luna-css").length === 1 &&
+      q2("style#luna-css")?.textContent === lunaCssBefore &&
+      qa2("style").length === 2,
+    "registry css: switching across the four registry views never duplicates or rewrites #luna-css",
+  );
+  const bodyText = doc2.body.textContent ?? "";
+  assert(
+    !bodyText.includes("[object Object]") &&
+      !bodyText.includes("sk-super-secret") &&
+      !bodyText.includes("sk-rotated") &&
+      !bodyText.includes("mcp-secret") &&
+      !(q2("#app")?.textContent ?? "").includes("[object Object]"),
+    "registry css/dom: no [object Object] and no typed secret value appears anywhere in the rendered page",
   );
 }
 

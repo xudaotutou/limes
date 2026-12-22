@@ -37,11 +37,14 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `files.mbt` | session file store: upload staging, source materialization (seed), workspace tree/read/preview, diff read, `FileLimits`, and host-owned file facts — metadata rows in `console.db` (`file_sessions`/`sources`/`artifacts`, `from` ∈ `outputs`/`pinned`/`declared`) plus artifact snapshot blobs under `files/<session>/artifacts/<artifact-id>/<relpath>`; never writes the legacy JSON facts |
 | `human_files.mbt` | P1a human files: `attach_human_file` (running session, staged upload reuse, normalized nested name, no overwrite, shared source limits, `0644` blob in `0755` human dirs so the agent can read it, pre-existing human-dir mode preserved, `human_files` row, staging consumed on success, rollback on DB failure), `list_human_files`, `HumanFile`/JSON, `hf_<24 hex>` ids, `human_files_dir` |
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
-| `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → sibling `git.token` of the provider key → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
+| `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-dir `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, then `LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
+| `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only reader/writer of secret values |
+| `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/`; manifest SHA-256 over commit + sorted files), `skill_delete` (remove row directory), `skills_dir` |
+| `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
 | `launcher.mbt` | `Launcher` enum seam, `launcher_from_config`, `soft_stop`, Noop, `no_launcher_message` |
-| `*_wbtest.mbt` | 67 whitebox tests (pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges) |
+| `*_wbtest.mbt` | whitebox tests (v0.20.0: 67; pure logic, fake podman/kubectl/docker/kiri shell scripts, probes, fake Engine API exchanges; ADR 0035 adds secret-store, skill-import, toolhost-lifecycle and registry-call tests) |
 | `support_wbtest.mbt` | test-only fake runtime scripts and invocation parsing |
 
 ## Public API (see `pkg.generated.mbti`)
@@ -231,8 +234,9 @@ pub let git_token_var / git_token_file_var / git_username_var / git_username_def
 
 **Token and child env.** `resolve_git_token` (private) reads `LIMES_GIT_TOKEN` (non-empty,
 trimmed), then `LIMES_GIT_TOKEN_FILE` (explicit; missing/unreadable/empty → error), then the
-sibling `git.token` of `LIMES_PROVIDER_KEY_FILE` (absent → anonymous; unreadable → error),
-else anonymous. `LIMES_GIT_USERNAME` defaults to `x-access-token`. `run_git` calls `git` with
+config-directory `git.token`: the parent of `LIMES_CONSOLE_SECRETS_DIR`, then
+`LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling (absent →
+anonymous; unreadable → error), else anonymous. Skill import uses the same resolver. `LIMES_GIT_USERNAME` defaults to `x-access-token`. `run_git` calls `git` with
 a filtered environment (plus the token/username, `GIT_TERMINAL_PROMPT=0`,
 `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, a static credential helper reading
 `LIMES_GIT_TOKEN` from the child env); `filtered_env` excludes `LIMES_GIT_TOKEN` and
@@ -270,6 +274,49 @@ with the same token/env/redaction/timeout. The seed, `workspace.diff` and source
 changed. Errors: no repo, running, missing work copy, no changes, or a redacted `push failed for
 branch "<branch>": …`; `PushResult { session, branch, commit, pushed }`. No PR/`gh`, SSH,
 force push or model push.
+
+### Secrets, skills and managed toolhost (ADR 0035)
+
+```moonbit
+pub fn is_secret_id / validate_secret_id(String) -> ...
+pub async fn secret_write(secrets_dir, id, value) -> Result[Unit, String]
+pub async fn secret_read(secrets_dir, id) -> Result[String, String]
+pub async fn secret_delete(secrets_dir, id) -> Result[Unit, String]
+pub async fn import_skill_repo(home, url, ref?, name?, limits?) -> Result[Array[SkillImportResult], String]
+pub async fn skill_delete(home, name) -> Result[Unit, String]
+pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart(...) -> ...
+```
+
+- **Secret store (`secrets.mbt`):** `<secrets_dir>/<sec_<24 hex>>` (`0600`, directory `0700`,
+  atomically written via a private temp file + rename; values byte-for-byte, no newline
+  added). The id is validated before any path is formed, so an HTTP-supplied id cannot
+  escape. `secret_read` is called only by `console/core` to build an internal provider/MCP
+  lease; `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
+  `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the agent never mounts it.
+  The local `start`/`up` entry mounts `<config>/secrets` rw at `/config/secrets`; `down`
+  removes nothing from the store.
+- **Skills (`skills.mbt`):** `import_skill_repo` clones one repository with the console Git
+  token rules and timeout, finds skill directories at the root and under `skills/*/`
+  (`SKILL.md` frontmatter must carry non-empty `name`/`description` ≤2000 bytes), enforces
+  the name rule (`[a-z0-9][a-z0-9_-]*`, ≤64 bytes), file-count/byte/per-file limits and no symlinks or special files, copies
+  each under `<home>/skills/<name>/` (atomic replace for the same name), and returns metadata
+  including the resolved commit and manifest SHA-256; `skill_delete` removes the directory
+  (the caller deletes the DB row). There is no model write path. The local/socket launcher
+  mounts `<home>/skills` read-only at `/skills` in every session and sets `LIMES_SKILLS=/skills`
+  (legacy local uses `<home>/skills`); the host still scans once per run into
+  `<session>/skills/index.json`.
+- **Managed local toolhost (`toolhost.mbt`):** the console's socket launcher starts/keeps one
+  container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`
+  (default `limes-toolhost:dev`; a published tag works), mounts `<host_home>/tools/active`
+  read-only at `/tools`, runs `serve --tools-dir /tools --listen 0.0.0.0:19876`, publishes no
+  host port and carries `app.kubernetes.io/name=limes`, `limes/console-role=toolhost`,
+  `limes/console-managed-by=limes-console`. Start is idempotent; stop/restart act only on a
+  container whose labels match (a foreign same-name container is never replaced, stopped or
+  adopted). `LIMES_TOOLHOST_URL` set → mode `external` (no lifecycle); Kubernetes → mode
+  `managed`/`unsupported`; a missing image is a soft `failed` with a build hint, never a throw.
+  Status/detail is persisted in the `toolhost` singleton row. `down` on Linux best-effort
+  removes the owned container; the Windows launcher's `up`/`down` also replace/remove a stale
+  owned `limes-toolhost` with the same exact labels (foreign containers untouched).
 
 ### Probes (shared with setup)
 
@@ -463,15 +510,19 @@ environment, so there is one config source of truth.
   is already stopped (idempotent); a container without the labels (old or foreign) is
   refused with a manual `rm -f <name>` hint and is never removed; a runtime error during
   inspect (not a "no such" error) or `rm` is an error, not silent success.
-- **Key**: the provider key is read at launch time and goes only into the gateway
-  runtime child's environment (podman/docker/kiri `-e LIMES_API_KEY` inherits it; the argv
-  names the variable without a value) or into the gateway's Pod env inline / via
-  `secretKeyRef`. It is never on argv, in kubectl's environment, in logs, in a launch
-  record, or in diagnostics. Every child is built with `inherit_env=false` and a filtered
-  environment that strips `LIMES_API_KEY`, `LIMES_CONSOLE_TOKEN` and
-  `LIMES_PROVIDER_KEY_FILE`; only the gateway invocation adds the key back. The audit
-  mount adds only a host directory path and `LIMES_AUDIT_FILE=/audit/<basename>` to the
-  gateway argv, never a key.
+- **Credentials**: local/socket sessions are **lease-only** — the gateway gets
+  `LIMES_PROVIDER_LEASE=1` plus the internal URL/token and no key; the console leases the
+  provider/MCP credential from its DB rows + secret store. The legacy key path (reading
+  `LIMES_PROVIDER_KEY_FILE`/`LIMES_LAUNCHER_KEY_SECRET`) remains only for the legacy
+  host-CLI/K8s launchers and console-less Compose: there the key goes only into the gateway
+  runtime child's environment (`-e LIMES_API_KEY` names the variable without the value) or
+  the gateway Pod env inline / `secretKeyRef`. It is never on argv, in kubectl's environment,
+  in logs, in a launch record, or in diagnostics. Every child is built with
+  `inherit_env=false` and a filtered environment that strips `LIMES_API_KEY`,
+  `LIMES_CONSOLE_TOKEN`, `LIMES_PROVIDER_KEY_FILE`, the Git token vars and the secret-store/
+  config-dir variables from the agent; only the gateway lease config or legacy key is added.
+  The audit mount adds only a host directory path and `LIMES_AUDIT_FILE=/audit/<basename>` to
+  the gateway argv, never a key. The secret store and config dir never enter a session bind.
 - **Audit mount is gateway-only**: the agent argv contains no audit mount and no
   `LIMES_AUDIT_FILE`; the gateway argv gets exactly one rw bind mount, the ledger's host
   directory at `/audit`, and the matching env. The mount source's directory must be outside
@@ -597,9 +648,18 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   (a call form remains future). **P1b Git/Projects/push** are also deliberately narrow: no SSH
   remotes, PR creation/`gh`, force push, zip bundle, live project checkouts or multi-repo
   sessions; push is a person action on a finished repo session's work copy; `git` is in the
-  console image and needs egress + a console-side token; `project.md` is operator input, not
+  console image and needs egress + a console-side token; `project.md` is person input, not
   prompt-injected. Real K8s human-file/project/repo runs rely on the human/shared claims and
   console PVC; no live Docker/Podman/K8s run is recorded from this tree.
+- **ADR 0035 limits (secrets/skills/toolhost):** the console secret store is files (`0600` in a
+  `0700` dir) outside `$LIMES_HOME`; a DB restored without it leaves providers/MCP servers
+  without credentials. Skills are Git-imported only (one repository per import, no editor,
+  no other source kind); bytes live under `<home>/skills/`. The managed toolhost is local/ socket
+  only: K8s reports `unsupported` (its Deployment/Service is separately applied and unchanged),
+  `LIMES_TOOLHOST_URL` external mode has no lifecycle, status is reported state rather than a
+  health loop, and a missing image is a soft `failed`. Windows `up`/`down` clean up a stale
+  owned `limes-toolhost` (exact labels; foreign containers untouched). No MCP server-side
+  discovery or secret reveal.
 - **Real runtime coverage**: this package's unit tests use fake runtime scripts and pure
   logic. Real Kiri 0.3.3 runs were exercised on AlmaLinux 9.9 (non-root console with
   Kiri; `--user 0:0` and `--user 1000:1000`; root-console launch and usage ledger); real
@@ -614,7 +674,7 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   given to `gateway_default_user = 1000:1000`, matching the shipped image's default user.
   A custom gateway image running as another uid needs the audit directory ownership adjusted
   out of band. A non-root console whose uid differs from `LIMES_LAUNCHER_USER` still needs
-  the operator to arrange directory ownership (or use `LIMES_LAUNCHER_USER` matching).
+  the person to arrange directory ownership (or use `LIMES_LAUNCHER_USER` matching).
 - **Audit ledger mount granularity**: the local launcher mounts the ledger's parent directory
   at `/audit`, not a single file, so the gateway can create the ledger under a read-only
   root. A custom `LIMES_AUDIT_FILE` must therefore live in a dedicated directory: either

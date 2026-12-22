@@ -9,17 +9,22 @@
 #               re-executes itself through sudo when invoked non-root) starts the owned
 #               `limes-console` container on `limes-console-net` with alias `limes-console`,
 #               the three console labels, the unified console image, the loopback port, the
-#               state/config/socket/registry mounts and the socket-launcher environment.
+#               state/config/secrets/socket mounts and the socket-launcher environment; the
+#               console starts with no provider.key and manages its registries in console.db.
 #               `start` also starts the local host bridge: `GET /api/host` exposes
 #               `host_bridge: {url,token}` (loopback URL, 64-hex token), the bridge /health
 #               answers, and `<home>/host-bridge.json` is 0600 `{pid,url,origins,started_at}`
 #               with a live pid and no token; a second `start` replaces the bridge. A `serve`
 #               run without bridge env is the explicit `host_bridge:null` case.
 #   API         `GET /api/health` is public; `GET /api/tools` needs the printed token and
-#               answers a tools array
+#               answers a tools array; `GET /api/toolhost` reports the managed toolhost
+#               (running from LIMES_TOOLHOST_IMAGE when present, else a soft failed status
+#               and the console stays healthy); `GET /api/providers` / `/api/secrets` are empty
+#               until the person seeds a provider through the API
 #   session     `POST /api/sessions` launches an agent + gateway pair through the socket
 #               launcher: deterministic names, session labels, shared network namespace,
-#               agent env without the provider key, gateway lease env; `DELETE` removes both
+#               agent env without any provider key or secret (plus the skills mount), gateway
+#               lease env; `DELETE` removes both
 #   soft stop   a running session driven by a mock LLM on the host: `POST /stop` answers
 #               200 and the in-flight command's `exec.jsonl` row has exit 130 +
 #               stopped_early (the socket launcher sends SIGUSR1 to the agent container's
@@ -28,9 +33,10 @@
 #   database    the control-plane store: a legacy `launches.jsonl` + `console-audit.jsonl`
 #               seeded before the first start are imported once into `console.db` and renamed
 #               `.imported`; `console.db` is mode 0600, SQLite WAL (`journal_mode=wal`;
-#               `-wal`/`-shm` are transient sidecars), schema v3 (`file_sessions.mode` is
+#               `-wal`/`-shm` are transient sidecars), schema v5 (`file_sessions.mode` is
 #               files|empty|repo; `sources` has Git `url`/`ref`/`commit`; `human_files`,
-#               `artifacts.from` outputs|pinned|declared and `projects` exist); `launches`,
+#               `artifacts.from` outputs|pinned|declared, `projects` and the ADR 0035
+#               `providers`/`mcp_servers`/`secrets`/`skills`/`toolhost` tables exist); `launches`,
 #               `console_audit`, `file_sessions`, `sources`, `artifacts`, `human_files` and
 #               `projects` rows are read with Python sqlite3 (read-only while running,
 #               read-write after `down`). `down` keeps `console.db`, the human file, the
@@ -41,7 +47,7 @@
 #               allow_shell) clones it, the mock agent edits `README.md` and adds `new-file.txt`;
 #               assertions cover the seed (incl. `.git`), `/work` read-only and agent env (no
 #               git token), `GET /sources` git entry (kind/url/commit/title, no download) and
-#               `GET /sources/<id>/content` 400, `user_version=4`/`projects` table/`repo` mode,
+#               `GET /sources/<id>/content` 400, `user_version=5`/`projects` table/`repo` mode,
 #               `GET /diff`, `GET/HEAD .../export/patch` (attachment `limes-<id>.patch`; a
 #               finished no-changes session has an empty host-written diff, so both answer
 #               200 with an empty body — 404 is only before the diff exists, e.g. while
@@ -96,9 +102,11 @@
 # a non-root host, or the images/binary are missing and BUILD is not 1. The script is POSIX
 # sh and is run from the repository root: `sh tests/console_container_tests.sh`.
 #
-# Everything is a throwaway: temp LIMES_HOME + config dir with a dummy provider key, a free
-# loopback port, a mock LLM and a TCP forwarder (so the session network can reach it on the
-# host bridge gateway). A trap removes the containers, the mock/forwarder and the temp dir.
+# Everything is a throwaway: temp LIMES_HOME + config dir with its 0700 secrets store, a
+# free loopback port, a mock LLM and a TCP forwarder (so the session network can reach it on
+# the host bridge gateway). The mock-LLM provider and its credential are seeded through the
+# authenticated API (no provider.key file); a trap removes the containers, the mock/forwarder
+# and the temp dir.
 
 set -eu
 
@@ -106,10 +114,14 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/tests/tmp.sh"
 . "$ROOT/tests/ports.sh"
+. "$ROOT/tests/console_registry_helper.sh"
 
 CONSOLE_BIN=${CONSOLE_BIN:-$ROOT/build/console/limes-console}
 CONSOLE_IMAGE=${CONSOLE_IMAGE:-limes-console:dev}
 SESSION_IMAGE=${SESSION_IMAGE:-limes:dev}
+TOOLHOST_IMAGE=${LIMES_TOOLHOST_IMAGE:-limes-toolhost:dev}
+export LIMES_TOOLHOST_IMAGE="$TOOLHOST_IMAGE"
+TOOLHOST_NAME=limes-toolhost
 BUILD=${BUILD:-0}
 REQUIRE=${CONSOLE_CONTAINER_TESTS_REQUIRE:-0}
 CONSOLE_NAME=limes-console
@@ -127,6 +139,8 @@ TRACKED_CONTAINERS=""
 MOCK_PID=""
 FWD_PID=""
 SERVE_PID=""
+TOOLHOST_RUNNING=0
+PROVIDER_SEEDED=0
 BRIDGE_PID=""
 BRIDGE_URL=""
 BRIDGE_TOKEN=""
@@ -241,9 +255,12 @@ fi
 [ -z "$missing" ] || skip "still missing after BUILD=1:$missing"
 
 # Never touch a console this run did not start: a pre-existing one (or a foreign same-named
-# container) could belong to the operator, and `start` replaces an owned one.
+# container) could belong to the person, and `start` replaces an owned one.
 if docker container inspect "$CONSOLE_NAME" >/dev/null 2>&1; then
   skip "a container named $CONSOLE_NAME already exists; run 'limes-console down' or remove it, then rerun"
+fi
+if docker container inspect "$TOOLHOST_NAME" >/dev/null 2>&1; then
+  skip "a container named $TOOLHOST_NAME already exists; run 'limes-console down' or remove it, then rerun"
 fi
 if docker network inspect "$NETWORK" >/dev/null 2>&1; then
   NET_EXISTED=1
@@ -264,8 +281,7 @@ SOCKET_REAL=$(readlink -f "$SOCKET_PATH")
 TMP=$(mktemp -d)
 STATE=$TMP/state
 CONFIG=$TMP/config
-KEY_FILE=$TMP/provider-key.txt
-REGISTRY=$TMP/mcp-registry.json
+SECRETS_DIR=$CONFIG/secrets
 MOCK_REPLIES=$TMP/mock-replies.jsonl
 AGENT_NAME=""
 GATEWAY_NAME=""
@@ -316,6 +332,7 @@ cleanup() {
   done
   if [ "$CONSOLE_TOUCHED" = "1" ]; then
     docker rm -f "$CONSOLE_NAME" >/dev/null 2>&1 || true
+    docker rm -f "$TOOLHOST_NAME" >/dev/null 2>&1 || true
   fi
   if [ "$NET_EXISTED" = "0" ]; then
     docker network rm "$NETWORK" >/dev/null 2>&1 || true
@@ -333,10 +350,6 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$STATE"
-printf '%s\n' "$DUMMY_KEY" > "$KEY_FILE"
-chmod 600 "$KEY_FILE"
-# An empty operator registry exercises the optional MCP mount and keeps /api/tools valid.
-printf '{"servers":[],"sessions":{}}\n' > "$REGISTRY"
 
 # Legacy seed for the first-start importer: one old-format launch record and one console
 # audit line. The console imports them into console.db on first open and renames both files
@@ -344,11 +357,10 @@ printf '{"servers":[],"sessions":{}}\n' > "$REGISTRY"
 # imported, so these must exist before the first `start`.
 printf '{"ts":1766270000,"session":"%s","backend":"socket","task":"legacy launch record imported once","containers":["limes-%s"],"owner":null,"model_endpoint":null,"human_claim":null,"runtime":null,"request_id":null}\n' \
   "$SID_LEGACY" "$SID_LEGACY" > "$STATE/launches.jsonl"
-printf '{"ts":1766270000,"user":"legacy-operator","action":"launch","session":"%s","ok":true}\n' \
+printf '{"ts":1766270000,"user":"legacy-person","action":"launch","session":"%s","ok":true}\n' \
   "$SID_LEGACY" > "$STATE/console-audit.jsonl"
 
 STATE_REAL=$(readlink -f "$STATE")
-REGISTRY_REAL=$(readlink -f "$REGISTRY")
 read -r PORT MOCK_PORT FWD_PORT <<EOF
 $(alloc_ports 3)
 EOF
@@ -510,13 +522,19 @@ def console():
         "LIMES_LAUNCHER_PROFILE": "docker",
         "LIMES_LAUNCHER_SOCKET": "/run/runtime.sock",
         "LIMES_LAUNCHER_HOST_HOME": E("STATE_REAL"),
-        "LIMES_PROVIDER_KEY_FILE": "/config/provider.key",
         "LIMES_LAUNCHER_IMAGE": E("SESSION_IMAGE"),
         "LIMES_LAUNCHER_NETWORK": "limes-console-net",
         "LIMES_LAUNCHER_MCP_INTERNAL_URL": "http://limes-console:18991",
         "LIMES_AUDIT_FILE": "/state/audit/usage.jsonl",
-        "LIMES_MCP_CONFIG_FILE": "/mcp/registry.json",
+        "LIMES_CONSOLE_SECRETS_DIR": "/config/secrets",
+        "LIMES_CONSOLE_CONFIG_DIR": "/config",
+        "LIMES_LAUNCHER_PROVIDER_LEASE": "1",
+        "LIMES_TOOLHOST_IMAGE": E("TOOLHOST_IMAGE"),
     })
+    for forbidden in ("LIMES_PROVIDER_KEY_FILE", "LIMES_MCP_CONFIG_FILE",
+                      "LIMES_MCP_SECRETS_DIR", "LIMES_CONSOLE_TOKEN_USER"):
+        expect_true("console env has no removed operator-era variable " + forbidden,
+                    forbidden not in env, "present (value not printed)")
     internal = env.get("LIMES_MCP_INTERNAL_TOKEN", "")
     expect_true("console env LIMES_MCP_INTERNAL_TOKEN is a fresh 64-hex token",
                 len(internal) == 64 and all(ch in "0123456789abcdef" for ch in internal)
@@ -540,9 +558,12 @@ def console():
 
     check_mount("console mount state read-write", c, "/state", E("STATE_REAL"), True)
     check_mount("console mount config read-only", c, "/config", E("CONFIG_REAL"), False)
+    check_mount("console mount secrets read-write", c, "/config/secrets",
+                E("SECRETS_REAL"), True)
     check_mount("console mount runtime socket read-only", c, "/run/runtime.sock", E("SOCKET_REAL"), False)
-    check_mount("console mount MCP registry read-only", c, "/mcp/registry.json",
-                E("REGISTRY_REAL"), False)
+    expect_true("console has no file-registry MCP mount",
+                not any((m or {}).get("Destination") == "/mcp/registry.json"
+                        for m in (c.get("Mounts") or [])), "found /mcp/registry.json")
 
     net = net_of(c, "limes-console-net")
     expect_true("console joins limes-console-net", net is not None, "no network entry")
@@ -627,6 +648,7 @@ def session():
         "LIMES_LLM_PROXY": "1",
         "LIMES_API_BASE": "http://127.0.0.1:18990/v1",
         "LIMES_MCP_CATALOG": "/state/mcp/catalogs/" + sid + ".json",
+        "LIMES_SKILLS": "/skills",
     })
     session_token = aenv.get("LIMES_MCP_SESSION_TOKEN", "")
     expect_true("agent env LIMES_MCP_SESSION_TOKEN is set", len(session_token) > 0, "missing")
@@ -634,7 +656,8 @@ def session():
     expect_true("agent env never contains the provider key", not leaked,
                 "found in " + ",".join(leaked))
     for forbidden in ("LIMES_API_KEY", "LIMES_GATEWAY_KEY_FILE", "LIMES_PROVIDER_KEY",
-                      "LIMES_PROVIDER_KEY_FILE"):
+                      "LIMES_PROVIDER_KEY_FILE", "LIMES_CONSOLE_SECRETS_DIR",
+                      "LIMES_CONSOLE_TOKEN", "LIMES_MCP_INTERNAL_TOKEN"):
         expect_true("agent env has no " + forbidden, forbidden not in aenv,
                     "present in the agent environment (value not printed)")
     expect("agent runs as LIMES_LAUNCHER_USER (root bootstrap default)", cfg(agent).get("User"), "1000:1000")
@@ -668,6 +691,8 @@ def session():
                 state_real + "/ephemeral/" + sid, True)
     check_mount("agent mount human channel at /human read-only", agent, "/human",
                 state_real + "/human/" + sid, False)
+    check_mount("agent mount skills at /skills read-only", agent, "/skills",
+                state_real + "/skills", False)
     check_mount("gateway mount audit ledger at /audit", gateway, "/audit",
                 state_real + "/audit", True)
 
@@ -943,7 +968,7 @@ def files_finished():
         expect_true("files-finished: the agent wrote outputs/report.md including the human note",
                     b"Smoke report" in report and human_fixture and human_fixture in report,
                     "content=%r" % (report[:120],))
-    expect("files-finished: the host human file human/<id>/files/human-note.txt matches the operator's bytes",
+    expect("files-finished: the host human file human/<id>/files/human-note.txt matches the person's bytes",
            read_bytes(human_path), human_fixture)
     # The agent may run as a different uid than the console (the root bootstrap hands
     # sessions to uid 1000), so the human channel must be readable/traversable across uids:
@@ -1132,7 +1157,7 @@ def files_finished():
             expect("files-finished: human_files row name/session", (hname, hsession), ("human-note.txt", sid))
             expect_true("files-finished: human_files row id is hf_<24 hex>", id_ok(hid, "hf"), "id=%r" % (hid,))
             expect("files-finished: human_files row id is the API id", hid, E("HUMAN_FILE_ID"))
-            expect("files-finished: human_files row bytes/sha256 match the operator's file",
+            expect("files-finished: human_files row bytes/sha256 match the person's file",
                    (hbytes, hsha), (len(human_fixture), sha256_hex(human_fixture)))
             expect_true("files-finished: human_files row created_at is positive",
                         isinstance(hcreated, int) and hcreated > 0, "created_at=%r" % (hcreated,))
@@ -1400,7 +1425,7 @@ def repo_finished():
     # DB v4: repo mode, git source rows, projects row (the kept one), launch project_id, audit.
     db = db_open_ro()
     try:
-        expect("repo-finished: PRAGMA user_version is 4", db.execute("PRAGMA user_version").fetchone()[0], 4)
+        expect("repo-finished: PRAGMA user_version is 5 (schema v5)", db.execute("PRAGMA user_version").fetchone()[0], 5)
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         expect_true("repo-finished: schema has a projects table", "projects" in tables, "tables=%r" % (sorted(tables),))
         modes = dict(db.execute("SELECT session, mode FROM file_sessions").fetchall())
@@ -1662,12 +1687,27 @@ def db_base():
     db = db_open_ro()
     try:
         expect("db-base: PRAGMA journal_mode is wal", db.execute("PRAGMA journal_mode").fetchone()[0], "wal")
-        expect("db-base: PRAGMA user_version is 4 (schema v4)", db.execute("PRAGMA user_version").fetchone()[0], 4)
+        expect("db-base: PRAGMA user_version is 5 (schema v5)", db.execute("PRAGMA user_version").fetchone()[0], 5)
         expect("db-base: PRAGMA integrity_check is ok", db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         expect_true("db-base: schema tables meta, launches, console_audit, file_sessions, sources, artifacts, human_files, projects, tools, tool_builds, capability_grants, control_events exist",
                     {"meta", "launches", "console_audit", "file_sessions", "sources", "artifacts", "human_files", "projects", "tools", "tool_builds", "capability_grants", "control_events"} <= tables,
                     "tables=%r" % (sorted(tables),))
+        expect_true("db-base: schema v5 registry tables providers, provider_sessions, mcp_servers, mcp_server_sessions, skills, secrets, toolhost exist",
+                    {"providers", "provider_sessions", "mcp_servers", "mcp_server_sessions", "skills", "secrets", "toolhost"} <= tables,
+                    "tables=%r" % (sorted(tables),))
+        for table in ("providers", "provider_sessions", "mcp_servers", "mcp_server_sessions", "skills", "secrets"):
+            expect("db-base: %s is empty before the person configures it" % table,
+                   db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0], 0)
+        toolhost_rows = db.execute("SELECT mode, url, image, status FROM toolhost").fetchall()
+        expect("db-base: the toolhost singleton has one managed row on the socket launcher",
+               len(toolhost_rows), 1)
+        if toolhost_rows:
+            mode, url, image, status = toolhost_rows[0]
+            expect("db-base: toolhost row is managed at the network URL with the configured image",
+                   (mode, url, image), ("managed", "http://limes-toolhost:19876", E("TOOLHOST_IMAGE")))
+            expect_true("db-base: toolhost status is running or failed (soft failure without the image)",
+                        status in ("running", "failed"), "status=%r" % (status,))
         source_cols = {r[1] for r in db.execute("PRAGMA table_info(sources)")}
         expect_true("db-base: sources has the v3 nullable url/ref/commit columns",
                     {"url", "ref", "commit"} <= source_cols, "columns=%r" % (sorted(source_cols),))
@@ -1703,7 +1743,7 @@ def db_base():
             (legacy_sid,)).fetchall()
         expect("db-base: legacy console-audit.jsonl imported as one console_audit row",
                [(r[1], r[2], r[3], r[4]) for r in audit_rows],
-               [("legacy-operator", "launch", legacy_sid, 1)])
+               [("legacy-person", "launch", legacy_sid, 1)])
     finally:
         db.close()
     expect_true("db-base: legacy launches.jsonl and console-audit.jsonl are renamed .imported",
@@ -1804,7 +1844,7 @@ def db_down():
                 human_fixture = read_bytes(E("FILES_HUMAN_NOTE")) or b""
                 expect("db-down: human_files row id/name match",
                        (hid, hname, hsession), (E("HUMAN_FILE_ID"), "human-note.txt", fid))
-                expect("db-down: human_files row bytes/sha256 match the operator's file",
+                expect("db-down: human_files row bytes/sha256 match the person's file",
                        (hbytes, hsha), (len(human_fixture), sha256_hex(human_fixture)))
         if repo_created:
             repo_sid = E("REPO_SID")
@@ -1870,6 +1910,21 @@ def db_down():
     finally:
         db.close()
 
+    if E("PROVIDER_SEEDED") == "1":
+        db = db_open_ro()
+        try:
+            providers = db.execute("SELECT name, base_url, style FROM providers").fetchall()
+            expect("db-down: the mock-LLM provider row persisted (name, base_url, style)",
+                   providers, [("mock", E("API_BASE"), "openai")])
+            secret_rows = db.execute("SELECT kind, label, fingerprint FROM secrets").fetchall()
+            expect("db-down: one secret metadata row persisted (kind, label, fingerprint)", len(secret_rows), 1)
+            if secret_rows:
+                expect("db-down: the secret row is kind provider, label mock, fingerprint = sha256(value)",
+                       (secret_rows[0][0], secret_rows[0][1], secret_rows[0][2]),
+                       ("provider", "mock", hashlib.sha256(E("DUMMY_KEY").encode()).hexdigest()))
+        finally:
+            db.close()
+
     primal = read_bytes(path) or b""
     wal = read_bytes(path + "-wal")
     if wal:
@@ -1877,6 +1932,10 @@ def db_down():
     key = E("DUMMY_KEY").encode()
     expect_true("db-down: console.db (and any -wal) never contains the provider key", key not in primal,
                 "provider key bytes found in console.db")
+    expect_true("db-down: the provider key is not persisted anywhere under the state root",
+                not any(key in (read_bytes(os.path.join(dp, fn)) or b"")
+                        for dp, _, fns in os.walk(state) for fn in fns),
+                "provider key bytes found under the state root")
 
     out_aid = E("ART_OUTPUT_ID")
     pin_aid = E("PIN_ID")
@@ -1968,8 +2027,40 @@ def db_down():
         sys.exit(1)
 
 
+def toolhost():
+    """The managed local toolhost container on limes-console-net (ADR 0035 §6)."""
+    name = E("TOOLHOST_NAME", "limes-toolhost")
+    c = inspect(name)
+    if c is None:
+        bad("managed toolhost container %s exists" % name)
+        sys.exit(1)
+    ok("managed toolhost container %s exists" % name)
+    state = c.get("State") or {}
+    expect("toolhost container is running", bool(state.get("Running")), True)
+    expect("toolhost image is the configured toolhost image", cfg(c).get("Image"), E("TOOLHOST_IMAGE"))
+    expect("toolhost command is serve --tools-dir /tools --listen 0.0.0.0:19876",
+           cfg(c).get("Cmd") or [], ["serve", "--tools-dir", "/tools", "--listen", "0.0.0.0:19876"])
+    check_labels("toolhost", c, {
+        "app.kubernetes.io/name": "limes",
+        "limes/console-role": "toolhost",
+        "limes/console-managed-by": "limes-console",
+    })
+    check_mount("toolhost mount tools active read-only", c, "/tools",
+                E("STATE_REAL") + "/tools/active", False)
+    net = net_of(c, "limes-console-net")
+    expect_true("toolhost joins limes-console-net", net is not None,
+                "networks=%r" % (list(((c.get("NetworkSettings") or {}).get("Networks") or {}).keys()),))
+    expect_true("toolhost publishes no host ports",
+                not (host_cfg(c).get("PortBindings") or {}),
+                "PortBindings=%r" % (host_cfg(c).get("PortBindings"),))
+    if fails:
+        sys.exit(1)
+
+
 if sys.argv[1] == "console":
     console()
+elif sys.argv[1] == "toolhost":
+    toolhost()
 elif sys.argv[1] == "session":
     session()
 elif sys.argv[1] == "files-created":
@@ -2444,7 +2535,7 @@ files_phase() {
   FILES_NESTED_SIZE=$(wc -c < "$FILES_NESTED" | tr -d ' ')
   FILES_HUMAN_NOTE=$TMP/files-human-note.txt
   FILES_HUMAN_LATE=$TMP/files-human-note-late.txt
-  printf 'human note from the operator\n' > "$FILES_HUMAN_NOTE"
+  printf 'human note from the person\n' > "$FILES_HUMAN_NOTE"
   printf 'late human note\n' > "$FILES_HUMAN_LATE"
   FILES_HUMAN_NOTE_SIZE=$(wc -c < "$FILES_HUMAN_NOTE" | tr -d ' ')
   FILES_HUMAN_LATE_SIZE=$(wc -c < "$FILES_HUMAN_LATE" | tr -d ' ')
@@ -2652,9 +2743,9 @@ PY
       "$(is_positive_int "$(api_field file.created_at)")"
     if [ -f "$STATE/human/$SID_FILES/files/human-note.txt" ] &&
        cmp -s "$STATE/human/$SID_FILES/files/human-note.txt" "$FILES_HUMAN_NOTE"; then
-      ok "the host human file <state>/human/<id>/files/human-note.txt matches the operator's bytes"
+      ok "the host human file <state>/human/<id>/files/human-note.txt matches the person's bytes"
     else
-      bad "the host human file <state>/human/<id>/files/human-note.txt matches the operator's bytes"
+      bad "the host human file <state>/human/<id>/files/human-note.txt matches the person's bytes"
     fi
     check "attaching the human file consumed its staging upload" "no" \
       "$([ -d "$STATE/uploads/$HUMAN_UPLOAD_ID" ] && echo yes || echo no)"
@@ -2995,9 +3086,9 @@ repo_phase() {
   fi
   chmod -R a+rwX "$STATE/git-fixtures" 2>/dev/null || true
 
-  # A local token beside provider.key exercises the console-side token path (file:// needs
-  # no token): the sentinel must never appear under the state dir, in the DB, sources,
-  # launch records, logs or an agent/gateway env.
+  # A local token in the config dir beside the secret store exercises the console-side token
+  # path (file:// needs no token): the sentinel must never appear under the state dir, in the
+  # DB, sources, launch records, logs or an agent/gateway env.
   printf '%s\n' "$GIT_TOKEN_SENTINEL" > "$CONFIG/git.token"
   chmod 600 "$CONFIG/git.token"
 
@@ -3394,25 +3485,26 @@ fi
 if ! run_logged "limes-console setup" "$TMP/setup.out" "$TMP/setup.err" \
   "$CONSOLE_BIN" setup --runtime docker \
     --image "$SESSION_IMAGE" --console-image "$CONSOLE_IMAGE" \
-    --config-dir "$CONFIG" --listen "127.0.0.1:$PORT" --no-pull --key-file "$KEY_FILE" $SETUP_SET_ARGS; then
-  bad "limes-console setup writes config.json and provider.key"
+    --config-dir "$CONFIG" --listen "127.0.0.1:$PORT" --no-pull $SETUP_SET_ARGS; then
+  bad "limes-console setup writes config.json and the 0700 secrets store"
   finish
 fi
-ok "limes-console setup writes config.json and provider.key"
+ok "limes-console setup writes config.json and the 0700 secrets store"
 CONFIG_REAL=$(readlink -f "$CONFIG")
 [ -f "$CONFIG/config.json" ] || { bad "setup wrote config.json"; finish; }
-[ -f "$CONFIG/provider.key" ] || { bad "setup wrote provider.key"; finish; }
+[ -d "$SECRETS_DIR" ] || { bad "setup created the secrets store ($SECRETS_DIR)"; finish; }
+SECRETS_REAL=$(readlink -f "$SECRETS_DIR")
 check "setup creates the config directory 0700" "700" \
   "$(stat -c %a "$CONFIG" 2>/dev/null || echo missing)"
-check "setup writes provider.key 0600" "600" \
-  "$(stat -c %a "$CONFIG/provider.key" 2>/dev/null || echo missing)"
+check "setup creates the secrets store 0700" "700" \
+  "$(stat -c %a "$SECRETS_DIR" 2>/dev/null || echo missing)"
+check "setup writes no provider.key (the person configures providers in the console)" "absent" \
+  "$([ -e "$CONFIG/provider.key" ] && echo present || echo absent)"
 if grep -q -F "$DUMMY_KEY" "$CONFIG/config.json" 2>/dev/null; then
-  bad "config.json never contains the provider key"
+  bad "config.json never contains a provider key"
 else
-  ok "config.json never contains the provider key"
+  ok "config.json never contains a provider key"
 fi
-
-export LIMES_MCP_CONFIG_FILE="$REGISTRY"
 
 CONSOLE_TOUCHED=1
 if ! run_logged "limes-console start --detach --no-open" "$TMP/start1.out" "$TMP/start1.err" \
@@ -3439,7 +3531,9 @@ check "GET /api/health body is ok" '{"ok":true}' "$(tr -d '\r\n' < "$TMP/health.
 NOAUTH_CODE=$(curl -sS --max-time 10 -o "$TMP/noauth.json" -w '%{http_code}' "$URL/api/tools" || true)
 check "GET /api/tools without a token answers 401" "401" "$NOAUTH_CODE"
 
-export CONSOLE_NAME CONSOLE_IMAGE SESSION_IMAGE STATE_REAL CONFIG_REAL SOCKET_REAL REGISTRY_REAL
+export LIMES_TOOLHOST_IMAGE="$TOOLHOST_IMAGE"
+export TOOLHOST_IMAGE SECRETS_DIR SECRETS_REAL
+export CONSOLE_NAME CONSOLE_IMAGE SESSION_IMAGE STATE_REAL CONFIG_REAL SOCKET_REAL
 export CONSOLE_TOKEN="$TOKEN" HOST_PORT="$PORT" DUMMY_KEY EXPECTED_API_BASE=""
 run_checks python3 "$TMP/assert.py" console
 
@@ -3449,6 +3543,35 @@ if ! assert_host_bridge "first start" "$TMP/start1.out" "$TMP/start1.err"; then
   bad "first start: /api/host did not expose the host bridge"
   finish
 fi
+
+# The console starts (or reports) the managed local toolhost container. On a socket
+# launcher with no LIMES_TOOLHOST_URL override it uses LIMES_TOOLHOST_IMAGE and
+# http://limes-toolhost:19876; a missing image is a soft failed status, not a dead console.
+api GET /api/toolhost
+check "GET /api/toolhost answers 200" "200" "$API_CODE"
+check "GET /api/toolhost reports managed mode, the toolhost image and the network URL" \
+  "managed|$TOOLHOST_IMAGE|http://limes-toolhost:19876" \
+  "$(api_field mode)|$(api_field image)|$(api_field url)"
+TOOLHOST_STATUS=$(api_field status)
+case "$TOOLHOST_STATUS" in
+  running)
+    TOOLHOST_RUNNING=1
+    ok "GET /api/toolhost reports the managed toolhost running"
+    export TOOLHOST_NAME
+    run_checks python3 "$TMP/assert.py" toolhost
+    ;;
+  failed)
+    ok "GET /api/toolhost reports a soft failed status (image unavailable)"
+    case "$(api_field detail)" in
+      *"$TOOLHOST_IMAGE"*|*image*|*Image*)
+        ok "the failed toolhost status names the missing image" ;;
+      *)
+        bad "the failed toolhost status does not name the image: $(api_field detail)" ;;
+    esac
+    ;;
+  *)
+    bad "unexpected managed toolhost status: $TOOLHOST_STATUS ($(api_field detail))" ;;
+esac
 
 api GET /api/tools
 check "GET /api/tools with the printed token answers 200" "200" "$API_CODE"
@@ -3642,11 +3765,12 @@ MOCK
     # Capture the bridge from the first start; the restart must stop and replace it.
     BRIDGE_PID_OLD=$BRIDGE_PID
     BRIDGE_URL_OLD=$BRIDGE_URL
-    # Restart the owned console so it carries the provider base; start replaces it.
-    if ! run_logged "limes-console start (mock LLM base)" "$TMP/start2.out" "$TMP/start2.err" \
-      env LIMES_LAUNCHER_API_BASE="$API_BASE" LIMES_LAUNCHER_API_STYLE=openai \
+    # Restart the owned console; start replaces it. The mock-LLM provider and its
+    # credential are seeded through the authenticated person API after the restart (no
+    # provider.key, no LIMES_LAUNCHER_API_BASE): the gateway leases the provider from DB.
+    if ! run_logged "limes-console start (mock LLM)" "$TMP/start2.out" "$TMP/start2.err" \
       "$CONSOLE_BIN" start --detach --no-open --config-dir "$CONFIG"; then
-      bad "start the console with LIMES_LAUNCHER_API_BASE (mock LLM)"
+      bad "restart the console for the mock-LLM provider phase"
       finish
     fi
     if ! parse_start_output "$TMP/start2.out"; then
@@ -3655,7 +3779,15 @@ MOCK
     fi
     URL=$START_URL
     TOKEN=$START_TOKEN
-    export CONSOLE_TOKEN="$TOKEN" EXPECTED_API_BASE="$API_BASE"
+    export CONSOLE_TOKEN="$TOKEN" EXPECTED_API_BASE="" API_BASE
+    PROVIDER_SEEDED=1
+    export PROVIDER_SEEDED
+    check "POST /api/providers seeds the mock-LLM provider with an inline credential" "201|true|true|$API_BASE" \
+      "$(console_seed_provider "$URL" "$TOKEN" mock "$API_BASE" openai "$DUMMY_KEY" 1 "$TMP/provider.json" && echo 201 || echo 000)|$(json_field "$TMP/provider.json" provider.has_credential)|$(json_field "$TMP/provider.json" provider.is_default)|$(json_field "$TMP/provider.json" provider.base_url)"
+    console_http "$URL" GET /api/secrets "$TOKEN" - "$TMP/provider-secrets.json" >/dev/null
+    PROVIDER_SECRET_ID=$(json_field "$TMP/provider-secrets.json" secrets.0.id)
+    check "the provider credential is stored under config/secrets with mode 0600" "yes|600" \
+      "$([ -n "$PROVIDER_SECRET_ID" ] && [ -f "$SECRETS_DIR/$PROVIDER_SECRET_ID" ] && echo yes || echo no)|$(stat -c %a "$SECRETS_DIR/$PROVIDER_SECRET_ID" 2>/dev/null || echo missing)"
     run_checks python3 "$TMP/assert.py" console
 
     # The restarted console also replaced the host bridge: a fresh state file, a new live
@@ -3673,6 +3805,16 @@ MOCK
     done
     check "restarting the console stopped the previous bridge process" "yes" \
       "$(pid_alive "$BRIDGE_PID_OLD" && echo no || echo yes)"
+    api GET /api/toolhost
+    if [ "$TOOLHOST_RUNNING" = "1" ]; then
+      check "GET /api/toolhost after restart reports the managed toolhost running" "managed|running" \
+        "$(api_field mode)|$(api_field status)"
+      export TOOLHOST_NAME
+      run_checks python3 "$TMP/assert.py" toolhost
+    else
+      check "GET /api/toolhost after restart keeps the soft failed status" "managed|failed" \
+        "$(api_field mode)|$(api_field status)"
+    fi
 
     # `allow_shell` is false by default (tool-first session): the mock's `exec` action needs
     # the grant, otherwise the command is refused and never runs.
@@ -3794,6 +3936,11 @@ if wait_gone "$CONSOLE_NAME"; then
 else
   bad "down removed the console container"
 fi
+if wait_gone "$TOOLHOST_NAME"; then
+  ok "down removed the managed toolhost container (or none was running)"
+else
+  bad "down removed the managed toolhost container"
+fi
 # `down` stops the bridge recorded in <home>/host-bridge.json: pid gone, state removed, the
 # loopback port no longer answering. The state root and sessions survive (asserted below).
 down_i=0
@@ -3845,8 +3992,8 @@ if [ "$REPO_CREATED" = "1" ]; then
   check "down kept the git token file in the config dir (never under state) and out of the state tree" "yes" \
     "$([ -f "$CONFIG/git.token" ] && ! grep -r -q -F "$GIT_TOKEN_SENTINEL" "$STATE" 2>/dev/null && echo yes || echo no)"
 fi
-check "down left config.json + provider.key in place" "yes" \
-  "$([ -f "$CONFIG/config.json" ] && [ -f "$CONFIG/provider.key" ] && echo yes || echo no)"
+check "down left config.json + the secrets store in place and no provider.key" "yes" \
+  "$([ -f "$CONFIG/config.json" ] && [ -d "$SECRETS_DIR" ] && [ ! -e "$CONFIG/provider.key" ] && echo yes || echo no)"
 
 # The tokens are printed once and live only in the container environment: neither the
 # first nor the second run's token may have been written under the state or config dir.
@@ -3859,7 +4006,7 @@ for printed in "$TOKEN_PHASE1" "$TOKEN"; do
   fi
 done
 
-# `down` on an absent console is a no-op (the operator may call it twice).
+# `down` on an absent console is a no-op (the person may call it twice).
 if run_logged "limes-console down (already absent)" "$TMP/down2.out" "$TMP/down2.err" \
   "$CONSOLE_BIN" down --config-dir "$CONFIG"; then
   ok "a second limes-console down is a no-op and exits 0"
@@ -3872,7 +4019,7 @@ fi
 # host_bridge:null (K8s/remote consoles do the same; local `start` is the only entry that
 # starts a bridge). The launcher is `none`, so files is false as well.
 echo "== serve without bridge env: /api/host reports host_bridge:null =="
-NO_BRIDGE_TOKEN=serve-no-bridge-operator-token
+NO_BRIDGE_TOKEN=serve-no-bridge-person-token
 NO_BRIDGE_OUT=$TMP/serve-nobridge.out
 env -u LIMES_HOST_BRIDGE_URL -u LIMES_HOST_BRIDGE_TOKEN \
   LIMES_CONSOLE_TOKEN="$NO_BRIDGE_TOKEN" LIMES_CONSOLE_LISTEN=127.0.0.1:0 \

@@ -1,15 +1,21 @@
 #!/bin/sh
-# MCP v2: the console owns the credential; the gateway leases it read-only.
+# MCP v2 + person-managed registries (ADR 0035).
 #
-# Offline on loopback: a console with an operator-only server registry and secret file, a
-# mock MCP server, a gateway with no MCP key in its environment, and the unmodified
-# limes-mcp client. Pins the parts the Phase 1 tests cannot: lease acquisition, the
-# session capability token, the standard /mcp/{server} endpoint and fail-closed behaviour
-# when the console disappears.
+# Offline on loopback: a console that owns its registries in console.db and its secrets in
+# the console secret store (no operator registry/secret files), a mock MCP server, a gateway
+# with no MCP key in its environment, and the unmodified limes-mcp client. Pins:
+#   * MCP server/secret creation through the authenticated person API (write-only secret,
+#     reference by id, session allowlist, catalog generation);
+#   * lease acquisition, the session capability token, the standard /mcp/{server} endpoint
+#     and fail-closed behaviour when the console disappears;
+#   * person API CRUD for providers, MCP servers, secrets, skills (Git import) and the
+#     toolhost view, including validation, reserved names and the new audit actions.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 . "$ROOT/tests/tmp.sh"
+. "$ROOT/tests/ports.sh"
+. "$ROOT/tests/console_registry_helper.sh"
 MCP=${LIMES_MCP:-$ROOT/target/release/limes-mcp}
 GATEWAY=${GATEWAY:-$ROOT/build/gateway/limes-llm-gateway}
 CONSOLE=${CONSOLE:-$ROOT/build/console/limes-console}
@@ -25,7 +31,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-. "$ROOT/tests/ports.sh"
 set -- $(alloc_ports 4)
 MOCK_PORT=$1
 CONSOLE_PORT=$2
@@ -60,38 +65,273 @@ PROBE
 
 MOCK_URL=http://127.0.0.1:$MOCK_PORT
 REC=$TMP/$MOCK_PORT.last_request
-CAT=$TMP/catalog.json
 HOME=$TMP/home
-CONFIG=$TMP/servers.json
-SECRETS=$TMP/secrets
-mkdir -p "$HOME" "$SECRETS"
-printf '%s\n' 'ghp_console_leased_42' > "$SECRETS/leased"
-cat > "$CONFIG" <<JSON
-{"servers":[{"name":"leased","url":"$MOCK_URL/ok","tools":[{"name":"search_code","description":"Search code","inputSchema":{"type":"object"}}]}],"sessions":{"allowed":["leased"],"denied":[]}}
-JSON
-cat > "$CAT" <<'JSON'
-{"servers":[{"name":"leased","url":"http://127.0.0.1:1","tools":[{"name":"search_code","description":"Search code"}]}]}
-JSON
+mkdir -p "$HOME"
 
 (cd "$TMP" && exec python3 "$MOCK" "$MOCK_PORT" "$TMP") > "$TMP/mock.log" 2>&1 &
 track $!
 wait_port "$MOCK_PORT"
 
+# The console starts with no operator registry or secret env; the person creates the MCP
+# server and its credential through the API. LIMES_TOOLHOST_URL only switches the toolhost
+# API to external mode (no Docker here); it is not an MCP registry path.
+TOOLHOST_OVERRIDE="http://127.0.0.1:19999"
 LIMES_HOME="$HOME" \
-LIMES_CONSOLE_TOKEN=operator-token \
+LIMES_CONSOLE_TOKEN=person-token \
 LIMES_CONSOLE_LISTEN="127.0.0.1:$CONSOLE_PORT" \
-LIMES_MCP_CONFIG_FILE="$CONFIG" \
-LIMES_MCP_SECRETS_DIR="$SECRETS" \
+LIMES_LAUNCHER=none \
 LIMES_MCP_INTERNAL_TOKEN=service-token \
-"$CONSOLE" serve > "$TMP/console.out" 2> "$TMP/console.err" &
+LIMES_LAUNCHER_MCP_INTERNAL_URL="http://127.0.0.1:$CONSOLE_PORT" \
+LIMES_TOOLHOST_URL="$TOOLHOST_OVERRIDE" \
+  "$CONSOLE" serve > "$TMP/console.out" 2> "$TMP/console.err" &
 CONSOLE_PID=$!
 track $CONSOLE_PID
-wait_port "$CONSOLE_PORT"
+CONSOLE_API="http://127.0.0.1:$CONSOLE_PORT"
+if console_wait_http "$CONSOLE_API/api/health"; then
+  ok "the console starts without operator registry/secret files"
+else
+  bad "the console did not start: $(tail -n 8 "$TMP/console.err" 2>/dev/null)"
+  exit 1
+fi
 
+# --- person registries: secrets + MCP server + allowlist + catalog -----------------------
+SECRET_ID=$(console_secret_id "$CONSOLE_API" person-token mcp leased ghp_console_leased_42 "$TMP/mcp-secret.json") || SECRET_ID=""
+case "$SECRET_ID" in
+  sec_????????????????????????) ok "POST /api/secrets creates the MCP credential and returns its id" ;;
+  *) bad "POST /api/secrets failed: $(cat "$TMP/mcp-secret.json" 2>/dev/null)" ;;
+esac
+check "GET /api/secrets returns metadata only (no value)" "yes" \
+  "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets.json" >/dev/null; \
+     if grep -qF 'ghp_console_leased_42' "$TMP/secrets.json" 2>/dev/null; then echo no; else echo yes; fi)"
+check "the MCP secret fingerprint is the sha256 of the value" "$(python3 -c 'import hashlib; print(hashlib.sha256(b"ghp_console_leased_42").hexdigest())')" \
+  "$(python3 - "$TMP/secrets.json" "$SECRET_ID" <<'PY'
+import json
+import sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("secrets", [])
+except Exception:
+    rows = []
+print(next((row.get("fingerprint", "") for row in rows if row.get("id") == sys.argv[2]), ""))
+PY
+)"
+
+TOOLS_JSON='[{"name":"search_code","description":"Search code","inputSchema":{"type":"object"}}]'
+MCP_BODY=$(python3 - "$MOCK_URL/ok" "$TOOLS_JSON" "$SECRET_ID" <<'PY'
+import json
+import sys
+print(json.dumps({
+    "name": "leased",
+    "url": sys.argv[1],
+    "tools": json.loads(sys.argv[2]),
+    "sessions": ["allowed"],
+    "credential_ref": sys.argv[3],
+}, separators=(",", ":")))
+PY
+)
+check "POST /api/mcp-servers referencing the secret answers 201" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token "$MCP_BODY" "$TMP/mcp-server.json")"
+check "the MCP server reports has_credential, the allowlist and no URL secret" "true|[\"allowed\"]|0" \
+  "$(json_field "$TMP/mcp-server.json" server.has_credential)|$(json_field "$TMP/mcp-server.json" server.sessions)|$(grep -c 'ghp_console_leased_42' "$TMP/mcp-server.json" || true)"
+check "DELETE /api/secrets/{id} is refused while the MCP server references it" "409" \
+  "$(console_http "$CONSOLE_API" DELETE "/api/secrets/$SECRET_ID" person-token - "$TMP/secret-delete.json")"
+
+# The person's allowlist is DB state: only the allowed session's catalog lists the server,
+# and another session is refused a lease.
+check "POST /internal/mcp/policy for the allowed session answers 200" "200" \
+  "$(python3 - "$CONSOLE_API" <<'PY'
+import json, subprocess, sys
+out = subprocess.run(["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST",
+    "-H", "Authorization: Bearer service-token", "-H", "content-type: application/json",
+    "--data", '{"session_id":"allowed"}', sys.argv[1] + "/internal/mcp/policy"], capture_output=True, text=True)
+print(out.stdout.strip())
+PY
+)"
+CAT="$HOME/mcp/catalogs/allowed.json"
+if [ -f "$CAT" ] && grep -qE '"name"[[:space:]]*:[[:space:]]*"leased"' "$CAT" 2>/dev/null; then
+  ok "the console generated the allowed session's catalog with the DB MCP server"
+else
+  bad "the console did not generate a catalog containing leased: $CAT"
+fi
+check "POST /internal/mcp/policy for a non-allowed session answers 200" "200" \
+  "$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Authorization: Bearer service-token' \
+     -H 'content-type: application/json' --data '{"session_id":"other"}' "$CONSOLE_API/internal/mcp/policy" || true)"
+if [ -f "$HOME/mcp/catalogs/other.json" ] && grep -qE '"name"[[:space:]]*:[[:space:]]*"leased"' "$HOME/mcp/catalogs/other.json" 2>/dev/null; then
+  bad "the non-allowed session's catalog leaked the allowlisted MCP server"
+else
+  ok "the non-allowed session's catalog omits the allowlisted MCP server"
+fi
+check "a non-allowed session may not lease the MCP server" "403" \
+  "$(console_http "$CONSOLE_API" POST /internal/mcp/lease service-token \
+     '{"session_id":"other","server":"leased"}' "$TMP/lease-other.json")"
+
+# --- person registries: provider CRUD/default/session override ---------------------------
+check "POST /api/providers with an inline credential answers 201" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/providers person-token \
+     "$(console_provider_body p1 http://127.0.0.1:18080/v1 openai sk-p1 1)" "$TMP/p1.json")"
+check "the first provider is the default and hides its credential" "true|true|0" \
+  "$(json_field "$TMP/p1.json" provider.is_default)|$(json_field "$TMP/p1.json" provider.has_credential)|$(grep -c 'sk-p1' "$TMP/p1.json" || true)"
+check "a duplicate provider name is a 409" "409" \
+  "$(console_http "$CONSOLE_API" POST /api/providers person-token \
+     "$(console_provider_body p1 http://127.0.0.1:18080/v1 openai sk-p1 0)" "$TMP/p1-dup.json")"
+check "a provider without base_url is a 400" "400" \
+  "$(console_http "$CONSOLE_API" POST /api/providers person-token \
+     '{"name":"broken"}' "$TMP/p-bad.json")"
+check "POST /api/providers for a second provider answers 201" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/providers person-token \
+     "$(console_provider_body p2 http://127.0.0.1:18082/v1 openai "" 0)" "$TMP/p2.json")"
+check "PUT /api/providers/p1 updates base_url/style and keeps the credential" "200|http://127.0.0.1:18081/v1|anthropic|true" \
+  "$(console_http "$CONSOLE_API" PUT /api/providers/p1 person-token \
+     '{"base_url":"http://127.0.0.1:18081/v1","style":"anthropic"}' "$TMP/p1-put.json")|$(json_field "$TMP/p1-put.json" provider.base_url)|$(json_field "$TMP/p1-put.json" provider.style)|$(json_field "$TMP/p1-put.json" provider.has_credential)"
+check "POST /api/providers/p2/default answers 200" "200" \
+  "$(console_http "$CONSOLE_API" POST /api/providers/p2/default person-token - "$TMP/p-default.json")"
+check "the default provider is p2" "p2|true" \
+  "$(json_field "$TMP/p-default.json" default)|$(console_http "$CONSOLE_API" GET /api/providers person-token - "$TMP/providers.json" >/dev/null; json_field "$TMP/providers.json" providers.1.is_default)"
+check "PUT /api/sessions/session-one/provider selects p1" "200|session-one|p1" \
+  "$(console_http "$CONSOLE_API" PUT /api/sessions/session-one/provider person-token '{"provider":"p1"}' "$TMP/session-provider.json")|$(json_field "$TMP/session-provider.json" session)|$(json_field "$TMP/session-provider.json" provider)"
+check "PUT /api/sessions/session-one/provider refuses an unknown provider" "404" \
+  "$(console_http "$CONSOLE_API" PUT /api/sessions/session-one/provider person-token '{"provider":"nope"}' "$TMP/session-provider-bad.json")"
+check "DELETE /api/providers/p2 answers 204" "204" \
+  "$(console_http "$CONSOLE_API" DELETE /api/providers/p2 person-token - "$TMP/p2-del.json")"
+check "deleting the default reassigns it to the remaining provider (p1)" "p1|true" \
+  "$(console_http "$CONSOLE_API" GET /api/providers person-token - "$TMP/providers-after.json" >/dev/null; json_field "$TMP/providers-after.json" default)|$(json_field "$TMP/providers-after.json" providers.0.is_default)"
+
+# --- person registries: MCP CRUD, empty tools, reserved names, validation ----------------
+check "an MCP server may be stored with tools: []" "201|[]" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body blank "$MOCK_URL/blank" '[]' '' 'null')" "$TMP/mcp-blank.json")|$(json_field "$TMP/mcp-blank.json" server.tools)"
+check "PUT /api/mcp-servers/blank fills in explicit tools" "200|echo" \
+  "$(console_http "$CONSOLE_API" PUT /api/mcp-servers/blank person-token \
+     '{"tools":[{"name":"echo","description":"Echo"}]}' "$TMP/mcp-blank-put.json")|$(json_field "$TMP/mcp-blank-put.json" server.tools.0.name)"
+check "POST /api/mcp-servers refuses the reserved name limes_control" "400|reserved" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body limes_control "$MOCK_URL/x" '[]' '' 'null')" "$TMP/mcp-reserved.json")|$(json_field "$TMP/mcp-reserved.json" error | grep -o 'reserved' | head -1)"
+check "POST /api/mcp-servers refuses the reserved prefix limes_tool_" "400|reserved" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body limes_tool_x "$MOCK_URL/x" '[]' '' 'null')" "$TMP/mcp-reserved2.json")|$(json_field "$TMP/mcp-reserved2.json" error | grep -o 'reserved' | head -1)"
+check "POST /api/mcp-servers refuses a non-http(s) URL" "400" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body badurl 'file:///tmp/mcp' '[]' '' 'null')" "$TMP/mcp-badurl.json")"
+check "DELETE /api/mcp-servers/blank answers 204" "204" \
+  "$(console_http "$CONSOLE_API" DELETE /api/mcp-servers/blank person-token - "$TMP/mcp-blank-del.json")"
+
+# --- person registries: skills imported from Git -----------------------------------------
+if command -v git >/dev/null 2>&1; then
+  SKILL_REPO="$TMP/skill-repo"
+  mkdir -p "$SKILL_REPO/skills/demo"
+  cat > "$SKILL_REPO/skills/demo/SKILL.md" <<'MD'
+---
+name: demo_skill
+description: A demo skill imported through the console API
+---
+# Demo skill
+
+Read this file when a test needs an imported skill.
+MD
+  (
+    cd "$SKILL_REPO" &&
+      git init -q &&
+      git config user.email test@example.com &&
+      git config user.name test &&
+      git add skills/demo/SKILL.md &&
+      git commit -qm 'add demo skill'
+  )
+  SKILL_URL="file://$SKILL_REPO"
+  check "POST /api/skills/import imports a skill from a Git repository" "201|1" \
+    "$(console_http "$CONSOLE_API" POST /api/skills/import person-token \
+       "$(console_skill_body "$SKILL_URL")" "$TMP/skills-import.json")|$(json_field "$TMP/skills-import.json" imported | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
+  SKILL_NAME=$(json_field "$TMP/skills-import.json" imported.0.name)
+  case "$SKILL_NAME" in
+    ""|"null"|"None") bad "the import response did not name the imported skill" ;;
+    *) ok "the import response names the skill: $SKILL_NAME" ;;
+  esac
+  if [ -n "$SKILL_NAME" ] && [ "$SKILL_NAME" != "null" ] && [ "$SKILL_NAME" != "None" ]; then
+    check "the imported skill bytes live under <home>/skills/<name>/SKILL.md" "yes" \
+      "$([ -f "$HOME/skills/$SKILL_NAME/SKILL.md" ] && echo yes || echo no)"
+    check "the imported skill row records source git, a 40-hex commit and a 64-hex manifest sha" "git|yes|yes" \
+      "$(json_field "$TMP/skills-import.json" imported.0.source)|$(python3 -c 'import re,sys; print("yes" if re.fullmatch(r"[0-9a-f]{40}", sys.argv[1] or "") else "no")' "$(json_field "$TMP/skills-import.json" imported.0.commit)")|$(python3 -c 'import re,sys; print("yes" if re.fullmatch(r"[0-9a-f]{64}", sys.argv[1] or "") else "no")' "$(json_field "$TMP/skills-import.json" imported.0.manifest_sha256)")"
+    check "GET /api/skills lists the imported skill" "yes" \
+      "$(console_http "$CONSOLE_API" GET /api/skills person-token - "$TMP/skills.json" >/dev/null; grep -qF "\"$SKILL_NAME\"" "$TMP/skills.json" && echo yes || echo no)"
+    check "re-importing the same skill replaces it and keeps one row" "201|1" \
+      "$(console_http "$CONSOLE_API" POST /api/skills/import person-token \
+         "$(console_skill_body "$SKILL_URL")" "$TMP/skills-reimport.json")|$(json_field "$TMP/skills-reimport.json" skills | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
+    check "DELETE /api/skills/<name> answers 204" "204" \
+      "$(console_http "$CONSOLE_API" DELETE "/api/skills/$SKILL_NAME" person-token - "$TMP/skill-del.json")"
+    check "deleting the skill removes its <home>/skills/<name> directory" "no" \
+      "$([ -e "$HOME/skills/$SKILL_NAME" ] && echo yes || echo no)"
+  fi
+else
+  echo "skip skills import check: git unavailable" >&2
+fi
+
+# --- person registries: standalone secret delete, toolhost view --------------------------
+EXTRA_SECRET=$(console_secret_id "$CONSOLE_API" person-token generic extra extra-value "$TMP/extra-secret.json") || EXTRA_SECRET=""
+case "$EXTRA_SECRET" in
+  sec_????????????????????????) ok "POST /api/secrets creates a standalone secret" ;;
+  *) bad "standalone POST /api/secrets failed: $(cat "$TMP/extra-secret.json" 2>/dev/null)" ;;
+esac
+check "DELETE /api/secrets/{id} removes an unreferenced secret (204)" "204" \
+  "$(console_http "$CONSOLE_API" DELETE "/api/secrets/$EXTRA_SECRET" person-token - "$TMP/extra-del.json")"
+check "the deleted standalone secret is gone from GET /api/secrets" "no" \
+  "$(console_http "$CONSOLE_API" GET /api/secrets person-token - "$TMP/secrets-after.json" >/dev/null; grep -qF "$EXTRA_SECRET" "$TMP/secrets-after.json" && echo yes || echo no)"
+check "GET /api/toolhost reports the external LIMES_TOOLHOST_URL override" "200|external|$TOOLHOST_OVERRIDE" \
+  "$(console_http "$CONSOLE_API" GET /api/toolhost person-token - "$TMP/toolhost.json")|$(json_field "$TMP/toolhost.json" mode)|$(json_field "$TMP/toolhost.json" url)"
+check "POST /api/toolhost/start is a soft no-op in external mode" "200|external" \
+  "$(console_http "$CONSOLE_API" POST /api/toolhost/start person-token '{}' "$TMP/toolhost-start.json")|$(json_field "$TMP/toolhost-start.json" mode)"
+check "POST /api/toolhost/restart is a soft no-op in external mode" "200|external" \
+  "$(console_http "$CONSOLE_API" POST /api/toolhost/restart person-token '{}' "$TMP/toolhost-restart.json")|$(json_field "$TMP/toolhost-restart.json" mode)"
+
+# --- the new person audit actions, attributed to the default person label ----------------
+AUDIT_BODY=$(python3 - "$HOME/console.db" <<'PY'
+import json
+import sqlite3
+import sys
+try:
+    conn = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=5.0)
+    conn.execute("PRAGMA busy_timeout = 5000")
+    rows = conn.execute("SELECT action, user, session FROM console_audit ORDER BY rowid").fetchall()
+    conn.close()
+except Exception as exc:
+    print(json.dumps({"error": str(exc)}))
+    sys.exit(0)
+print(json.dumps({"rows": rows}))
+PY
+)
+check "console_audit records person registry actions with user=person" "yes" \
+  "$(python3 - "$AUDIT_BODY" <<'PY'
+import json
+import sys
+try:
+    data = json.loads(sys.argv[1])
+except Exception:
+    data = {"error": "bad json"}
+rows = data.get("rows", [])
+required = {
+    "provider_create", "provider_update", "provider_delete",
+    "mcp_server_create", "mcp_server_update", "mcp_server_delete",
+    "secret_set", "secret_delete",
+}
+actions = {row[0] for row in rows}
+users = {row[1] for row in rows}
+print("yes" if required <= actions and users == {"person"} else "no: %r" % (data,))
+PY
+)"
+check "the session provider override is audited as provider_update with the session id" "yes" \
+  "$(python3 - "$AUDIT_BODY" <<'PY'
+import json
+import sys
+try:
+    rows = json.loads(sys.argv[1]).get("rows", [])
+except Exception:
+    rows = []
+print("yes" if any(r[0] == "provider_update" and r[2] == "session-one" for r in rows) else "no")
+PY
+)"
+
+# --- gateway lease path: limes-mcp -> gateway -> console MCP lease ------------------------
 LIMES_GATEWAY_LISTEN="127.0.0.1:$GW_PORT" \
 LIMES_API_KEY=sk-gateway-only \
 LIMES_AUDIT_FILE="$TMP/usage.jsonl" \
-LIMES_CONSOLE_INTERNAL_URL="http://127.0.0.1:$CONSOLE_PORT" \
+LIMES_CONSOLE_INTERNAL_URL="$CONSOLE_API" \
 LIMES_CONSOLE_INTERNAL_TOKEN=service-token \
 LIMES_MCP_SESSION_TOKEN=session-token \
 LIMES_SESSION_ID=allowed \

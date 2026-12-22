@@ -8,7 +8,6 @@ import {
   isUnsafeRoot,
   normalizePosixPath,
   parseWslUnc,
-  providerKeyHostPath,
   windowsDriveToWslFallback,
 } from "../lib/paths.mjs";
 
@@ -98,8 +97,13 @@ test("state and config must be separate, non-nested directories", () => {
   );
 });
 
-test("providerKeyHostPath keeps Windows and WSL spellings", () => {
-  assert.equal(providerKeyHostPath("C:\\Users\\x\\AppData\\Roaming\\limes"), "C:\\Users\\x\\AppData\\Roaming\\limes\\provider.key");
-  assert.equal(providerKeyHostPath("/home/you/.config/limes"), "/home/you/.config/limes/provider.key");
-  assert.equal(providerKeyHostPath("\\\\wsl.localhost\\Ubuntu-20.04\\home\\you\\limes"), "\\\\wsl.localhost\\Ubuntu-20.04\\home\\you\\limes\\provider.key");
+test("config/secrets maps into the daemon-visible config directory", () => {
+  // The launcher derives the secret-store bind as <config daemon path>/secrets; the map
+  // keeps the config root and its nested secrets directory on the same daemon filesystem.
+  const configDaemon = daemonPathForWslPath("/home/you/.config/limes", roots);
+  assert.equal(configDaemon + "/secrets", "/mnt/wsl/kiri/roots/Ubuntu-20.04/home/you/.config/limes/secrets");
+  assert.equal(
+    daemonPathForWslPath("/mnt/e/limes-config", roots) + "/secrets",
+    "/mnt/e/limes-config/secrets",
+  );
 });

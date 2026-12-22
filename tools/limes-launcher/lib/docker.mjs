@@ -13,6 +13,9 @@ export const CONTAINER_PORT = 18991;
 export const CONSOLE_IMAGE_DEFAULT = "limes-console:dev";
 export const CONTAINER_NAME_DEFAULT = "limes-console";
 export const SESSION_IMAGE_DEFAULT = "limes:dev";
+// The console manages the local toolhost container on the console network from the
+// dedicated toolhost image (ADR 0035); the launcher only passes the image name through.
+export const TOOLHOST_IMAGE_DEFAULT = "limes-toolhost:dev";
 export const DEFAULT_PORT = 18991;
 export const DEFAULT_NETWORK = "limes-console-net";
 export const CONSOLE_RESTART_DEFAULT = "unless-stopped";
@@ -50,6 +53,32 @@ export const CONSOLE_LABELS = Object.freeze({
   "limes/console-role": "console",
 });
 
+// The console-managed local toolhost container (ADR 0035). The console's socket launcher
+// creates it as `limes-toolhost` on the console network with these exact labels; the
+// Windows/Kiri entry only cleans it up best-effort and never touches a foreign container
+// that merely shares the name. `limes/console-managed-by` is `limes-console` here (the
+// console container itself is marked `limes-launcher`), matching console/launcher/toolhost.mbt.
+export const TOOLHOST_CONTAINER_NAME_DEFAULT = "limes-toolhost";
+export const TOOLHOST_LABELS = Object.freeze({
+  "app.kubernetes.io/name": "limes",
+  "limes/console-managed-by": "limes-console",
+  "limes/console-role": "toolhost",
+});
+
+// null when every ownership label matches; otherwise a human explanation. A same-named
+// container without these labels is foreign and must not be stopped or removed.
+export function ownedToolhostLabelsProblem(labels) {
+  if (!labels || typeof labels !== "object" || Array.isArray(labels)) {
+    return "the container has no labels";
+  }
+  const missing = [];
+  for (const [key, value] of Object.entries(TOOLHOST_LABELS)) {
+    if (labels[key] !== value) missing.push(`${key}=${value}`);
+  }
+  if (missing.length === 0) return null;
+  return `it does not carry the console toolhost labels (${missing.join(", ")})`;
+}
+
 export function shortId(id) {
   return String(id ?? "").replace(/^sha256:/, "").slice(0, 12);
 }
@@ -58,6 +87,8 @@ export function buildConsoleEnv({
   token,
   hostHome,
   sessionImage,
+  personLabel = null,
+  toolhostImage = TOOLHOST_IMAGE_DEFAULT,
   apiBase = null,
   apiStyle = null,
   network = DEFAULT_NETWORK,
@@ -68,6 +99,12 @@ export function buildConsoleEnv({
 }) {
   if ((hostBridgeUrl && !hostBridgeToken) || (!hostBridgeUrl && hostBridgeToken)) {
     throw new LauncherError("host bridge URL and token must be provided together");
+  }
+  if (personLabel !== null && (typeof personLabel !== "string" || personLabel.trim().length === 0)) {
+    throw new LauncherError("person label must be a non-empty string when provided");
+  }
+  if (typeof toolhostImage !== "string" || toolhostImage.trim().length === 0) {
+    throw new LauncherError("toolhost image must be a non-empty string");
   }
   const env = [
     "LIMES_HOME=/state",
@@ -80,12 +117,20 @@ export function buildConsoleEnv({
     "LIMES_LAUNCHER_PROFILE=kiri",
     "LIMES_LAUNCHER_SOCKET=/var/run/docker.sock",
     "LIMES_LAUNCHER_HOST_HOME=" + hostHome,
-    "LIMES_PROVIDER_KEY_FILE=/config/provider.key",
+    // Provider credentials are leased from the console (ADR 0035): the gateway starts
+    // without a key and the console owns the provider registry and secret store.
+    "LIMES_LAUNCHER_PROVIDER_LEASE=1",
+    "LIMES_CONSOLE_CONFIG_DIR=/config",
+    "LIMES_CONSOLE_SECRETS_DIR=/config/secrets",
+    // The console manages the local toolhost container from this image (default dev tag).
+    "LIMES_TOOLHOST_IMAGE=" + toolhostImage,
     "LIMES_LAUNCHER_IMAGE=" + sessionImage,
     "LIMES_LAUNCHER_NETWORK=" + network,
     "LIMES_LAUNCHER_MCP_INTERNAL_URL=http://" + consoleName + ":18991",
   ];
   if (mcpInternalToken) env.push("LIMES_MCP_INTERNAL_TOKEN=" + mcpInternalToken);
+  // The single person label; omitted lets the console use its own `person` default.
+  if (personLabel) env.push("LIMES_PERSON_LABEL=" + personLabel);
   if (apiBase) env.push("LIMES_LAUNCHER_API_BASE=" + apiBase);
   if (apiStyle) env.push("LIMES_LAUNCHER_API_STYLE=" + apiStyle);
   // P2 local host bridge: both are present only when the bridge started; the console
@@ -105,6 +150,8 @@ export function buildCreateBody({
   socketPath,
   socketGid,
   sessionImage,
+  personLabel = null,
+  toolhostImage = TOOLHOST_IMAGE_DEFAULT,
   apiBase = null,
   apiStyle = null,
   hostPort = DEFAULT_PORT,
@@ -126,6 +173,8 @@ export function buildCreateBody({
       token,
       hostHome: hostState,
       sessionImage,
+      personLabel,
+      toolhostImage,
       apiBase,
       apiStyle,
       network,
@@ -145,7 +194,11 @@ export function buildCreateBody({
       NetworkMode: network,
       Binds: [
         `${hostState}:/state:rw`,
+        // The config dir holds git.token and the console-owned secret store: read-only at
+        // /config, with the nested `<config>/secrets` mounted read-write so only the secret
+        // store is writable by the console. It never enters session containers.
         `${hostConfig}:/config:ro`,
+        `${hostConfig}/secrets:/config/secrets:rw`,
         `${socketPath}:/var/run/docker.sock:ro`,
       ],
       // Kiri creates the container from the image's USER 1000; the socket is

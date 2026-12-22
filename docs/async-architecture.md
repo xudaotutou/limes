@@ -105,13 +105,13 @@ one-second command finish in ~1.4 s and the thread count does not move.
 Two consequences worth being precise about:
 
 - **The CLI does not use it for concurrent root sessions.** `limes run` is one root session
-  per process on purpose: how many independent tasks run at once belongs to the operator
+  per process on purpose: how many independent tasks run at once belongs to the person
   (more containers), not to the runtime. Sub-agents are the instances that park on the pool:
   a session tree's children share one driver thread, so a sub-agent costs a store and a fiber.
   A built-in fan-out was tried and removed — it cannot restart one session
-  independently, give each its own log, or let the operator pick the concurrency.
+  independently, give each its own log, or let the person pick the concurrency.
 - **The sub-agent case is different from that removed fan-out**, and the difference is who
-  decides. Fan-out decided concurrency for the operator; sub-agents let the model decide
+  decides. Fan-out decided concurrency for the person; sub-agents let the model decide
   inside its own task, exactly as `execute-many` does for commands. The harness supplies the
   mechanism, never the number.
 

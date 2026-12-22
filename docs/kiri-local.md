@@ -16,7 +16,7 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
 
 ## On this page
 
-- **Setup:** [What is different on this path](#what-is-different-on-this-path) · [Prerequisites](#prerequisites) · [The console image](#the-console-image) · [The provider key file](#the-provider-key-file)
+- **Setup:** [What is different on this path](#what-is-different-on-this-path) · [Prerequisites](#prerequisites) · [The console image](#the-console-image) · [The config directory and secret store](#the-config-directory-and-secret-store)
 - **Run:** [Run it](#run-it) · [Flags that matter here](#flags-that-matter-here) · [What `up` creates](#what-up-creates) · [Continuing the conversation](#continuing-the-conversation)
 - **Paths and limits:** [Path mapping](#path-mapping) · [Socket discovery and overrides](#socket-discovery-and-overrides) · [Verification](#verification) · [MCP credential broker on Kiri](#mcp-credential-broker-on-kiri) · [Security notes and limits](#security-notes-and-limits) · [Related](#related)
 
@@ -52,7 +52,7 @@ decision: [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) (gen
 | Windows Node.js | tested with Node 26.13.1; the entry is standard-library only |
 | a console image in Kiri's image store | default `limes-console:dev` (`kiri images`); `--image limes-console-kiri:dev` selects the optional no-`kubectl` slim image; the entry never pulls, so build/import it first |
 | a session runtime image in Kiri's image store | default `limes:dev`; override with `--session-image` / `LIMES_LAUNCHER_IMAGE` |
-| the provider key in the config dir | default `%APPDATA%\limes\provider.key`; `--config-dir` points elsewhere |
+| a writable config directory (no key required) | default `%APPDATA%\limes`; `--config-dir` points elsewhere. `up` creates it and its `0700` `secrets/` store; providers, MCP servers, skills and secrets are configured in the console. |
 
 The host entry must run from a checkout (there are no installers or signed binaries).
 
@@ -74,22 +74,24 @@ Git remote). The optional slim build `limes-console-kiri:dev` is the same consol
 - The K3s in-cluster console ([Console on Kiri](kiri-console-deploy.md)) needs the full
   `limes-console:dev` because it calls `kubectl`.
 
-### The provider key file
+### The config directory and secret store
 
-The console image runs `limes-console serve` and needs the provider key at
-`/config/provider.key`; the entry binds the **config directory** read-only at `/config`. Create
-the file with the same layout `limes-console setup` writes (only the key), or point
-`--config-dir` at an existing config directory:
+No provider key is needed (ADR 0035): the console image runs `limes-console serve` with provider
+leasing enabled and owns providers, MCP servers, skills and secrets in `console.db` + its secret
+store. `up` creates the config directory and its `0700` `secrets/` store under WSL, binds the
+**config directory** read-only at `/config` and `<config>/secrets` read-write at
+`/config/secrets` (the console container only), and creates the state directory. An optional
+`<config>/git.token` (`0600`) serves HTTPS repository sources and skill import:
 
 ```powershell
+# optional Git token; no provider key file is read or written
 New-Item -ItemType Directory -Force "$env:APPDATA\limes" | Out-Null
-Set-Content -NoNewline -Encoding ascii "$env:APPDATA\limes\provider.key" "YOUR_PROVIDER_KEY"
+Set-Content -NoNewline -Encoding ascii "$env:APPDATA\limes\git.token" "YOUR_GIT_TOKEN"
 ```
 
-If missing or empty, `up` fails before any Docker call and prints the key path and layout. The
-config and state dirs must be separate and non-nested; the entry refuses otherwise, because
-`/state` is shared with session state binds while `/config` is only for the console. The
-`provider.key` directory never enters a session container.
+The config and state dirs must be separate and non-nested; the entry refuses otherwise, because
+`/state` is shared with session state binds while `/config` and `/config/secrets` are only for the
+console. Neither directory enters a session container; the agent never mounts the secret store.
 
 ## Run it
 
@@ -134,7 +136,7 @@ Flags override environment variables; see [the launcher README](../tools/limes-l
 | flag | why |
 |---|---|
 | `--state-dir DIR` | state directory (`LIMES_HOME` on the host, not the container); default `%USERPROFILE%\.limes` |
-| `--config-dir DIR` | directory holding `provider.key`; default `%APPDATA%\limes` |
+| `--config-dir DIR` | config directory (`git.token`, console-owned `secrets/`); default `%APPDATA%\limes` |
 | `--image IMAGE` | console image; default `limes-console:dev` (unified); `limes-console-kiri:dev` is the optional no-`kubectl` slim image; never pulled |
 | `--session-image IMAGE` | runtime image for sessions the console launches; default `limes:dev` |
 | `--api-base URL` | provider API base for launched sessions, including `/v1`; e.g. `http://host.docker.internal:3425/v1` (inside Kiri a Windows-loopback provider is reachable through `host.docker.internal`, not the container's `127.0.0.1`) |
@@ -168,7 +170,8 @@ labels (`limes/session`, `limes/managed-by=console`) and are never touched here.
 | bind source (daemon-visible) | in the container | mode |
 |---|---|---|
 | state directory | `/state` | `rw` |
-| config directory | `/config` | `ro` |
+| config directory (`git.token`, `config.json`) | `/config` | `ro` |
+| `<config>/secrets` (console secret store) | `/config/secrets` | `rw` |
 | Kiri Docker socket | `/var/run/docker.sock` | `ro` |
 
 | console environment | value |
@@ -184,22 +187,29 @@ labels (`limes/session`, `limes/managed-by=console`) and are never touched here.
 | `LIMES_LAUNCHER_NETWORK` | `limes-console-net` |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | `http://limes-console:18991` |
 | `LIMES_MCP_INTERNAL_TOKEN` | fresh service token for the console ↔ gateway lease/MCP channel |
-| `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
+| `LIMES_LAUNCHER_PROVIDER_LEASE` | `1` — the local gateway always leases from the console (no `provider.key`) |
+| `LIMES_CONSOLE_SECRETS_DIR` | `/config/secrets` (the console-owned secret store) |
+| `LIMES_CONSOLE_CONFIG_DIR` | `/config` (config-dir `git.token` fallback) |
+| `LIMES_TOOLHOST_IMAGE` | managed toolhost image (`LIMES_TOOLHOST_IMAGE` on the host; default `limes-toolhost:dev`) |
+| `LIMES_PERSON_LABEL` | passed when set on the host (default in the console: `person`) |
 | `LIMES_LAUNCHER_IMAGE` | the session image |
 | `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | passed when set (`--api-base`, `--api-style`) |
 | `LIMES_HOST_BRIDGE_URL` / `LIMES_HOST_BRIDGE_TOKEN` | loopback URL and per-`up` 64-hex token, **only when the P2 bridge started**; exposed by `GET /api/host` as `host_bridge`; absent → `host_bridge: null` |
 
-The Windows entry exposes no flags to mount an MCP registry file/secrets directory (Linux does,
-via `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR`) and does not forward
-`LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`,
-`LIMES_RETENTION_DAYS`, or the nine file-I/O limits (`LIMES_MAX_UPLOAD_BYTES`,
-`LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`,
-`LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`,
-`LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`) the way Linux `start` does. It wires the
-network, internal URL and token, so provider leasing works; MCP/operator/file-limit settings
-need an extended host entry or a hand-run container (keep registry/secrets outside `/state`).
-Session file I/O works (`/state` holds upload staging, `console.db`, snapshot blobs, seeds and
-the session record; the agent's bind is read-only). Since v0.20.0 **`up` also starts the local-only P2 host bridge**
+ADR 0035 closes the old platform gap: there is no registry/secrets mount or tool env to forward,
+because providers, MCP servers, skills, secrets and the managed `limes-toolhost` container are
+console-side; the entry forwards `LIMES_PERSON_LABEL` and `LIMES_TOOLHOST_IMAGE` and mounts the
+secret store. It still does **not** forward `LIMES_MAX_SESSIONS_PER_OWNER`,
+`LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`, `LIMES_TOOLHOST_URL`,
+`LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`, or the nine file-I/O limits
+(`LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`,
+`LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`,
+`LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`) the way Linux
+`start` does; those need an extended host entry or a hand-run container (do not put them in
+`/state`). It wires the network, internal URL and token, so provider leasing and MCP leases
+work; `LIMES_TOOLHOST_IMAGE` lets the console start the managed toolhost from a published tag.
+Session file I/O works (`/state` holds upload staging, `console.db`, snapshot blobs, seed
+`skills/`, and the session record; the agent's bind is read-only). Since v0.20.0 **`up` also starts the local-only P2 host bridge**
 ([ADR 0034](adr/0034-local-host-bridge.md)) as a detached child, passes
 `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` to the console only when healthy, and `down`
 stops it and removes `<state-dir>/host-bridge.json` (`0600`, fields in
@@ -287,19 +297,21 @@ and is **not** suitable; give `--state-dir` (or `LIMES_HOME`) a directory inside
 distro's ext4 rootfs (e.g. `/home/you/.limes`, as a WSL path or
 `\\wsl.localhost\<distro>\home\you\.limes`) or a Kiri-managed ext4 volume. A refused WAL fails
 startup with a clear error; there is no fallback journal mode. `console.db` (+ `-wal`/`-shm`)
-is `0600`, **schema v4** (older versions migrate on open with rows preserved; an older console
+is `0600`, **schema v5** (older versions migrate on open with rows preserved; an older console
 refuses a newer DB, so back up before upgrading); schema, legacy import and backup rules are
 [local-first](local-first.md#console-state-store-sqlite-wal). The agent's `/state` bind is
 read-only, so it cannot write the DB, `files/<session>/` snapshots or the human channel; human
 files live under `<home>/human/<session>/files/` (`0755`/`0644`, not secret), read-only at
 `/human/files/…`. Repo/project seeds clone into `<home>/workspaces/<session>/` (incl.
 `.git`); `project.md` goes to `<home>/human/<session>/`, read at `/human/project.md`. Put
-**`git.token`** (`0600`) beside `provider.key` for HTTPS remotes: the Kiri entry and
-`limes-console start` mount `/config` read-only and pick up `/config/git.token`; neither forwards
-`LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE` or `LIMES_GIT_USERNAME` (use a hand-run console or
-Kubernetes for those/non-default names). Tool env (`LIMES_TOOLHOST_URL`,
-`LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`) is forwarded by `limes-console start`/`serve`;
-Kiri's gap is in its README. One replica only. Back up `console.db` with
+**`git.token`** (`0600`) in the config directory for HTTPS remotes and skill import: the Kiri
+entry and `limes-console start` mount `/config` read-only and pick up `/config/git.token`;
+neither forwards `LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE` or `LIMES_GIT_USERNAME` (use a
+hand-run console or Kubernetes for those/non-default names). `LIMES_TOOLHOST_IMAGE` and
+`LIMES_PERSON_LABEL` are forwarded; `LIMES_TOOLHOST_URL`/`LIMES_TOOL_AUTO_GLOBAL`/
+`LIMES_TOOL_PROPOSALS` are forwarded by Linux `limes-console start`/`serve` only (Kiri's gap is
+in its README). One replica only. The secret store (`<config>/secrets`) and imported `skills/`
+belong in the same backup set as `console.db`. Back up `console.db` with
 `.backup`/`VACUUM INTO` or stop and copy DB + `-wal`/`-shm` with `files/`, `workspaces/`
 (incl. `.git`), `human/` and `sessions/`; `human_files` rows/bytes restore together,
 `projects`/Git rows are in the DB, pushed branches in the remote, `git.token` separate
@@ -375,29 +387,36 @@ socket `root:docker` gid 1001):
 ## MCP credential broker on Kiri
 
 The host entry creates the `limes-console-net` Docker network and starts the console on it
-(`LIMES_LAUNCHER_NETWORK=limes-console-net`). Session containers join it; each gateway reaches
-the console at `http://limes-console:18991`, presents `LIMES_MCP_INTERNAL_TOKEN`, and leases
-only the MCP servers allowed for its session. Provider/MCP credentials never enter the agent
-container; the endpoint is not published on the host. The network is created once, left by
-`down`, and carries no credentials. The operator-run toolhost joins `limes-console-net` and is
-registered at `http://limes-toolhost:19876/mcp`; mounting an MCP registry file is not yet a
-`limes-launcher` flag ([Run it](#run-it)).
+(`LIMES_LAUNCHER_NETWORK=limes-console-net`). Session containers and the console-managed
+`limes-toolhost` container join it; each gateway reaches the console at
+`http://limes-console:18991`, presents `LIMES_MCP_INTERNAL_TOKEN`, and leases only the MCP
+servers allowed for its session. Providers/MCP servers/skills/secrets are configured in the
+console; provider/MCP credentials never enter the agent container, and the secret store is
+mounted only into the console container. The endpoint is not published on the host. The network
+is created once, left by `down`, and carries no credentials. The console starts the managed
+`limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, active dir read-only at `/tools`) and
+reports it at `GET /api/toolhost`; no registry file or mount is involved ([Run it](#run-it)).
+Windows `up` removes a stale owned `limes-toolhost` before starting a fresh console, and
+`down` stops the bridge, removes the console container and then best-effort removes the owned
+`limes-toolhost` (only with the console's exact toolhost labels; a foreign same-name container
+is left untouched with a warning, and cleanup failures only warn).
 
 ## Security notes and limits
 
 - **Kiri is root-equivalent.** The console container mounts the Docker socket and can create or
   remove containers; the console token is a root-equivalent bearer credential. Give it only to
-  the operator, keep the published port on loopback, and use a TLS proxy for any non-loopback
+  the person, keep the published port on loopback, and use a TLS proxy for any non-loopback
   exposure. The token is printed once by `up` and not
   written to disk by the launcher, but lives in the container environment (`docker inspect`,
   and anyone with the Docker socket, can read it); the launcher redacts it from failure logs
   and never puts it in a URL or argv. There is no TLS in the console process.
-- The provider key is mounted read-only at `/config` in the console container only, never part
-  of a session bind; `LIMES_PROVIDER_KEY_FILE=/config/provider.key` lets the launcher pass it to
-  the session's gateway sidecar only. The config dir must be outside the state dir.
+- Credentials live in the console's secret store (`<config>/secrets`, mounted read-write at
+  `/config/secrets` in the console container only); the config dir, secret store and optional
+  `git.token` never enter a session bind, and the console leases credentials to a session's
+  gateway in memory. The config dir and state dir must be separate and not nested.
 - Session containers created through the socket backend keep running when the console is
-  replaced or taken down; `down` stops the P2 host bridge and removes only the console
-  container. Its restart policy (`--restart`, default `unless-stopped`) restarts it after exit
+  replaced or taken down; `down` stops the P2 host bridge, removes the console container and
+  best-effort removes the owned `limes-toolhost`. Its restart policy (`--restart`, default `unless-stopped`) restarts it after exit
   with the same environment and token; `down`/stop does not. **Kiri 0.3.3's Engine API has not
   been exercised for restart policies**, and a reboot or `kiri engine restart` is outside any
   container policy: after either, check `status`/`up`. An unhealthy-but-running console is not

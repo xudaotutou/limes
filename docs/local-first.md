@@ -1,17 +1,19 @@
 # Local-first console
 
 The Limes console is the MoonBit control plane and browser UI: it reads the sessions on a machine, serves the static UI, and starts sessions through a
-launcher. It is **single-operator** — one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
-`LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the operator on owner and audit fields. With provider leasing enabled it owns the provider
-registry and reads the credential only to lease it to a session gateway; the key still never enters the agent environment, argv or logs.
+launcher. It is **single-person** — one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates every `/api/*` request, and
+`LIMES_PERSON_LABEL` (default `person`) labels the person on owner, audit and gateway-ledger fields. Since v0.21.0 ([ADR
+0035](adr/0035-person-console-registries-and-toolhost.md)) the console owns the person-managed **Providers**, **MCP servers**, **Skills** and
+**Toolhost** registries in `console.db` schema v5, plus a console-owned secret store; it leases a provider or MCP credential only to a session
+gateway, and the value never enters the agent environment, argv, DB, audit or logs.
 
 Since 2026-12-20 the console server **always runs in a container** ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). "Local-first"
-means the **Linux host bootstrap** that starts that container and checks its images, socket and key boundary, not a console process on the host:
+means the **Linux host bootstrap** that starts that container and checks its images and socket boundary, not a console process on the host:
 
 ```sh
-limes-console setup    # probe runtime/socket, check/pull both images, write config.json + provider.key
+limes-console setup    # probe runtime/socket, check/pull session+console images, check toolhost image, write config.json, create secrets/
 limes-console start    # start the limes-console container, print URL + token once, open browser, block
-limes-console down     # stop and remove the owned console container
+limes-console down     # stop the bridge, remove the owned console and limes-toolhost containers
 ```
 
 The container runs `limes-console serve` with `LIMES_LAUNCHER=socket` and creates single-host sessions through the Docker-compatible Engine API over a
@@ -21,10 +23,11 @@ Kiri](kiri-local.md)); Kubernetes runs the same `limes-console:dev` image as a D
 [console/README.md](../console/README.md) for the API/launcher contract, [deploying](deploy.md) for deployment shapes, and [ADR
 0010](adr/0010-moonbit-console.md) / [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) for the decisions.
 
-**On this page.** [What runs where](#what-runs-where) · [Build from source](#build-from-source) · [Quick start](#quick-start) · [Commands and
-flags](#commands-and-flags) ([`setup`](#setup), [`start`](#start), [`down`](#down), [`bridge`](#bridge)) · [What `setup` does](#what-setup-does) ·
-[What `start` does](#what-start-does) · [What the console container gets](#what-the-console-container-gets) · [config.json and
-provider.key](#configjson-and-providerkey) · [Sessions: the socket launcher](#sessions-the-socket-launcher) · [Files and outputs](#files-and-outputs)
+**On this page.** [What runs where](#what-runs-where) · [Build from source](#build-from-source) · [Quick start](#quick-start) · [Person-managed
+registries and secrets](#person-managed-registries-and-secrets) · [Commands and flags](#commands-and-flags) ([`setup`](#setup), [`start`](#start),
+[`down`](#down), [`bridge`](#bridge)) · [What `setup` does](#what-setup-does) · [What `start` does](#what-start-does) · [What the console container
+gets](#what-the-console-container-gets) · [config.json, the secret store and git.token](#configjson-the-secret-store-and-gittoken) · [Sessions: the
+socket launcher](#sessions-the-socket-launcher) · [Files and outputs](#files-and-outputs)
 — [attach](#attach-files-to-a-new-session), [repository sources](#repository-sources-git-p1b), [Projects](#projects),
 [export/push](#export-a-patch-and-push-a-branch), [local host bridge (P2)](#the-local-host-bridge-p2-open-a-folder--save-to-folder), [attach
 flow](#attach-flow), [human files](#human-files-in-a-running-session-humanfiles), [declared
@@ -34,8 +37,8 @@ artifacts](#outputs-declared-artifacts-and-keep-as-output-pin), [session views](
 [filesystem/replica](#filesystem-and-replica-requirements), [legacy import](#legacy-files-imported-once-then-imported),
 [backup/restore](#backup-and-restore), [DB troubleshooting](#troubleshooting-consoledb) · [Tools: Wasm tool artifacts](#tools-wasm-tool-artifacts) —
 [build](#1-build-the-images-and-the-tool), [model-proposed](#2-model-proposed-tools-phase-1-adr-0033),
-[serve](#3-serve-the-toolhost-on-limes-console-net-manual-path), [register](#4-register-the-artifact-manual-path), [MCP
-wiring](#5-start-the-console-with-mcp-wired), [hot-add](#6-hot-add-and-reuse) · [`serve` / env console](#serve-and-the-environment-driven-console) ·
+[toolhost](#3-toolhost-managed-local-container), [MCP servers](#4-person-managed-mcp-servers-and-manual-artifacts),
+[hot-add](#5-hot-add-and-reuse) · [`serve` / env console](#serve-and-the-environment-driven-console) ·
 [Legacy](#legacy-host-cli-launcher-and-host-run-serve) · [Data and stopping](#data-sessions-and-stopping) · [Security notes](#security-notes) ·
 [Runtime profiles](#runtime-profiles-and-notes) · [Testing](#testing-the-console) · [Troubleshooting](#troubleshooting) · [What this page does not
 cover](#what-this-page-does-not-cover) · [Related](#related)
@@ -43,8 +46,9 @@ cover](#what-this-page-does-not-cover) · [Related](#related)
 ## What runs where
 
 The host entry bootstraps the console container and never serves; the container (`limes-console:dev`, `serve` with `LIMES_LAUNCHER=socket` on
-`limes-console-net`, `/state` rw, `/config` ro, socket ro, one shared token, no TLS) owns the session file store and `console.db`; session containers
-are the agent (no provider key) + gateway (`/audit` rw only); the operator-managed toolhost sits on the same network. Detail:
+`limes-console-net`, `/state` rw, `/config` ro, `/config/secrets` rw, socket ro, one shared token, no TLS) owns the session file store, `console.db`,
+the secret store, imported skills and the managed local `limes-toolhost` container; session containers are the agent (no provider key; `/skills`
+read-only) + gateway (`/audit` rw only). Detail:
 [architecture](architecture.md#where-things-run-the-console-container-and-the-launcher-seam).
 
 ## Build from source
@@ -55,6 +59,7 @@ There are no installers and no signed host binaries; build from the checkout wit
 just moon-console        # build/console/limes-console (native host bootstrap; just console)
 just image               # limes:dev, the session/runtime image
 just console-image       # limes-console:dev, the unified console image (+ kubectl)
+just image-toolhost      # limes-toolhost:dev, the dedicated toolhost image (console-managed locally)
 just console-image-kiri  # optional: limes-console-kiri:dev, the no-kubectl slim console image
 just ui                  # build/ui, needed only to build the console image / a host UI
 ```
@@ -70,19 +75,61 @@ console-container-test` (`tests/console_container_tests.sh`, Docker/CI-only) is 
 
 ```sh
 just moon-console
-just image          # if limes:dev does not exist yet
-just console-image  # if limes-console:dev does not exist yet
+just image                                          # if limes:dev does not exist yet
+just console-image                                  # if limes-console:dev does not exist yet
+just image-toolhost                                 # optional but recommended: the managed toolhost image
 
-./build/console/limes-console setup   # probe kiri -> docker -> podman, resolve socket, check both images
+./build/console/limes-console setup   # probe kiri -> docker -> podman, resolve socket, check images, create config + secrets/
 ./build/console/limes-console start   # start the console container, print URL + token, open the browser
 ```
 
-`setup` picks the runtime, socket, images and provider key, writes the config directory and prints a summary plus the next command. `start` re-checks
-config/key/runtime/socket/images, creates or reuses `limes-console-net`, starts the container with its mounts, waits for `GET /api/health`, prints the
-URL and a fresh token once, opens the browser and blocks. Paste the token into the page's form (it stays in `sessionStorage`, never the URL).
-Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the URL/token and returns without opening the browser (remove with
-`down`). The token is not saved: a later `start` prints a new one and the old one stops working; `--no-open`/`LIMES_NO_BROWSER=1` skip the browser.
-With `build/console` on `PATH`, the commands are `limes-console setup|start|down`.
+`setup` picks the runtime, socket and session/console images, checks whether the toolhost image exists (it never pulls it and a missing image is
+only a warning), creates the config directory and its `0700` `secrets/` store, writes `config.json`, and prints a summary plus the next command. It
+**never asks for or writes a provider key**: after `start`, paste the token into the page and add providers, MCP servers, skills and secrets in the
+**Providers**, **MCP**, **Skills** and **Toolhost** views. `start` re-checks config/runtime/socket/images, creates or reuses `limes-console-net`,
+starts the container with its mounts, waits for `GET /api/health`, prints the URL and a fresh token once, opens the browser and blocks. The console
+starts the managed `limes-toolhost` container itself when its image is present and reports real status in the **Toolhost** view (a missing image
+shows `failed` with a build hint; the console still runs). Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the
+URL/token and returns without opening the browser (remove with `down`). The token is not saved: a later `start` prints a new one and the old one
+stops working; `--no-open`/`LIMES_NO_BROWSER=1` skip the browser. With `build/console` on `PATH`, the commands are `limes-console setup|start|down`.
+
+## Person-managed registries and secrets
+
+The console is the source of truth for what sessions may use. Nothing here needs a host file edit or a console restart; every change is a
+person action recorded in `console_audit` and takes effect for subsequent leases/catalogs (existing sessions pick up catalog changes on their next
+MCP-touching request). The browser views live in the sidebar beside **Tools** and **Proposals**; the same operations are plain JSON APIs under the
+person bearer token.
+
+- **Providers** (`Providers` view; `GET/POST /api/providers`, `PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/default`,
+  `PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
+  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may override the provider for its gateway. Credentials are **write-only**: the form sends
+  `credential: {label?, value}` (or you reference an existing `credential_ref: "sec_…"`); the API only ever answers `has_credential`. The secret
+  value lives in the console secret store, never in `console.db`.
+- **MCP servers** (`MCP` view; `GET/POST /api/mcp-servers`, `PUT/DELETE /api/mcp-servers/{name}`). A server stores `{name, url, auth_header?,
+  tools?, artifact?, credential?|credential_ref?, sessions?, enabled?}`. `tools` may be **empty** (`tools: []`): the person can store a server
+  before supplying its tool list, and later discovery can fill it; there is no console-side network probe in this iteration. `sessions` is `null`
+  or empty for all sessions, or an explicit allowlist. Names `limes_control` and `limes_tool_*` are reserved. Reserved names, URL/tool/artifact
+  validation and the allowlist are enforced at the API. `GET /api/tools` remains the read-only artifact view (`mcp_servers` rows with `artifact`
+  metadata); DB-proposed tools stay on `/api/tool-proposals`.
+- **Secrets** (`GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly). Values are written
+  to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint. Deleting a secret
+  referenced by a provider or MCP server is refused (`409`). Rotating a credential does not delete the old secret automatically.
+- **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}`). Import clones one Git repository
+  (`https://`, `http://` or `file://`; the console's Git token rules apply) and validates skill directories (`SKILL.md` frontmatter with
+  `name`/`description`) at the repository root and under `skills/*/`. Bytes are host-owned under `<home>/skills/<name>/`; the DB stores name,
+  description, source URL/ref, resolved commit and a manifest digest; `name` selects one skill by its frontmatter name when a repo holds several. A re-import replaces the same name; delete removes row and directory. Limits:
+  safe lowercase names ≤64 bytes, ≤4 MiB/file, ≤16 MiB/skill, ≤256 files/skill, no symlinks. Local/socket sessions mount `<home>/skills`
+  read-only at `/skills`; the host still indexes it once per run into `<session>/skills/index.json` and only points the prompt at that index.
+- **Toolhost** (`Toolhost` view; `GET /api/toolhost`, `POST /api/toolhost/start|stop|restart`). Locally the console's socket launcher manages one
+  container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`; released as
+  `ghcr.io/xudaotutou/limes-toolhost`), mounting `<host_home>/tools/active` read-only at `/tools` and running `serve --tools-dir /tools --listen
+  0.0.0.0:19876`. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with a `detail` sentence; a missing image is a soft `failed` with
+  a build hint. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management reports `unsupported` this iteration.
+
+**Secrets and keys are never in the DB, audit, catalogs, logs, argv or a session.** The console secret store is outside `$LIMES_HOME` (local
+`/config/secrets`), mounted read-write into the console container only; a launched agent never mounts it. Only `console/launcher`,
+`console/src`, `console/core/provider.mbt`/`mcp.mbt` and `console/server/mcp_internal.mbt`/`registries.mbt` may name a secret; `scripts/check-console-security.sh`
+is the gate. Back up `console.db` and the secret store together (see [Backup and restore](#backup-and-restore)).
 
 ## Commands and flags
 
@@ -95,18 +142,21 @@ usage: limes-console [COMMAND] [OPTIONS]
 With no command (or `serve`), run the console from LIMES_* environment variables (the
 in-container and K8s mode; this is the console image entrypoint). `setup`, `start`, `down`
 and `bridge` are the Linux host entry that configures and runs the `limes-console` container
-(local host bridge: P2).
+and its local-only host bridge. The console is single-person: LIMES_PERSON_LABEL (default
+person) labels the one authenticated principal, and providers, MCP servers, secrets, skills
+and the toolhost are configured in the console.
 
 commands:
   (none), serve      run from the environment (default); requires LIMES_CONSOLE_TOKEN
   setup              detect a runtime and socket, check/pull the session and console images,
-                     write config.json and provider.key
+                     create the config dir and 0700 secrets store, write config.json
   start              start the limes-console container, wait for /api/health, print URL/token,
                      open the browser and block (or --detach); also starts the local host bridge
-  down               stop the recorded local host bridge and remove the owned limes-console
-                     container (session containers and state stay)
-  bridge             run the local-only loopback host bridge for folder pick/snapshot/save
-                     (started automatically by start; host-owned, internal)
+  down               stop the local host bridge, stop/remove the owned limes-console container
+                     and best-effort stop the owned limes-toolhost container (session
+                     containers and state stay)
+  bridge             run the local-only host bridge for folder snapshot and save-to-folder
+                     (normally started by `start`)
   version            print the version (also --version)
   help [COMMAND]     this help (also --help, -h; COMMAND is serve, setup, start, down or bridge)
 ```
@@ -119,8 +169,7 @@ configuration rules; `limes-console help setup` / `help start` / `help down` / `
 ```sh
 limes-console setup [--runtime kiri|docker|podman] [--image IMG]
                     [--console-image IMG] [--socket PATH] [--ui-dist DIR]
-                    [--listen ADDR] [--key-file FILE] [--config-dir DIR]
-                    [--no-pull] [--force]
+                    [--listen ADDR] [--config-dir DIR] [--no-pull]
 ```
 
 | flag | default | meaning |
@@ -131,21 +180,22 @@ limes-console setup [--runtime kiri|docker|podman] [--image IMG]
 | `--socket PATH` | resolved (below) | Docker-compatible Engine API socket. Wins over `LIMES_CONSOLE_SOCKET` and the runtime default. |
 | `--ui-dist DIR` | optional; image `/ui` when none is found | Host UI directory recorded in `config.json`; explicit values are validated and never silently fall back. |
 | `--listen ADDR` | `127.0.0.1:18991` | Host listener address for the published console port; parsed as `IP:port`. Only the port is published, on `127.0.0.1`. |
-| `--key-file FILE` | — | Read the provider key from `FILE` when a key is needed or `--force` is set; the key is never printed. |
-| `--config-dir DIR` | `LIMES_CONSOLE_CONFIG_DIR` or the platform default | Directory that receives `config.json` and `provider.key`. |
+| `--config-dir DIR` | `LIMES_CONSOLE_CONFIG_DIR` or the platform default | Directory that receives `config.json` and its `0700` `secrets/` store. |
 | `--no-pull` | off | Do not pull a missing image; fail and suggest `just image` / `just console-image`. |
-| `--force` | off | Replace an existing `provider.key` when `--key-file` or `LIMES_API_KEY` supplies one (see key selection). |
 | `--help`, `-h` | — | Show setup help. |
 
 Setup environment:
 
 | variable | meaning |
 |---|---|
-| `LIMES_API_KEY` | Provider-key fallback when no `provider.key` exists yet (or with `--force`). |
-| `LIMES_HOME` | Console state home, default `~/.limes` (`%USERPROFILE%\.limes` on Windows). Must not contain the config dir or the key. |
+| `LIMES_HOME` | Console state home, default `~/.limes` (`%USERPROFILE%\.limes` on Windows). Must not contain the config dir. |
 | `LIMES_UI_DIST` | Host UI directory fallback when `--ui-dist` is absent (optional). |
 | `LIMES_CONSOLE_CONFIG_DIR` | Config-directory override when `--config-dir` is absent. |
 | `LIMES_CONSOLE_SOCKET` | Runtime socket fallback when `--socket` is absent. |
+| `LIMES_TOOLHOST_IMAGE` | Toolhost image checked for presence (default `limes-toolhost:dev`); never pulled and not fatal if missing. |
+
+`LIMES_API_KEY` is not read by `setup` any more: there is no `provider.key` step. It remains only as the legacy console-less Compose/manual-gateway
+key (see [One session with Compose](../README.md#one-session-with-compose)).
 
 ### Socket resolution
 
@@ -171,27 +221,29 @@ limes-console start [--config-dir DIR] [--no-open] [--detach]
 | `--detach` | off | Return after printing the URL and token; the container keeps running until `down`. |
 | `--help`, `-h` | — | Show start help. |
 
-`start` takes no runtime/image/socket flags (from `config.json`) and generates its own console token. It forwards safe operator settings and mounts
-the MCP registry/secrets. The **audit file is fixed** at `/state/audit/usage.jsonl` (a host `LIMES_AUDIT_FILE` is ignored; hand-run `serve`, legacy
-host-CLI and K8s honour their own). **Host bridge (P2):** `start` launches the local bridge before the container and forwards
+`start` takes no runtime/image/socket flags (from `config.json`) and generates its own console token. It forwards safe person/limit settings, mounts
+the config dir (`/config` read-only) and its secret store (`/config/secrets` read-write), and lets the console manage the local `limes-toolhost`
+container. The **audit file is fixed** at `/state/audit/usage.jsonl` (a host `LIMES_AUDIT_FILE` is ignored; hand-run `serve`, legacy host-CLI and
+K8s honour their own). **Host bridge (P2):** `start` launches the local bridge before the container and forwards
 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` only when it came up (a failure only warns; `host_bridge: null`); `LIMES_HOST_BRIDGE_PICKER` and
 `LIMES_HOST_BRIDGE_MAX_*` are read by the bridge child, and `--listen`/`--allow-origin`/ `--state-file` are supplied by `start`. Bridge lifecycle:
 [What `start` does](#what-start-does) step 4 and [Operations: Local host bridge](operations.md#local-host-bridge). The bridge is **local-only**.
 
 | variable | effect on `start` |
 |---|---|
-| `LIMES_HOME` | State home mounted at `/state`; the config dir and key must stay outside it. |
+| `LIMES_HOME` | State home mounted at `/state`; the config dir must stay outside it. |
 | `LIMES_NO_BROWSER` | `1`/`true`/`yes`/`on` skips opening the browser. |
 | `LIMES_CONSOLE_SOCKET` | Runtime socket when `config.json` has none (an older v1 file); Kiri needs it. |
 | `LIMES_LAUNCHER_USER` | Agent user inside sessions (default: `1000:1000` as root, else the host uid:gid). |
 | `LIMES_LAUNCHER_SELINUX` | `auto\|on\|off`; resolved on the host and passed as `on`/`off` to the console. |
 | `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | Optional provider base and wire style passed to launched sessions. |
-| `LIMES_CONSOLE_TOKEN_USER` | Operator label, forwarded to the console container (default `operator`). |
-| `LIMES_MAX_SESSIONS_PER_OWNER` | Per-operator session quota, forwarded to the console container. |
-| `LIMES_MAX_SPEND_USD_PER_OWNER` | Per-operator spend quota, forwarded to the console container. |
+| `LIMES_PERSON_LABEL` | Person label forwarded to the console container when set (default `person`). |
+| `LIMES_CONSOLE_SECRETS_DIR` | Always set to `/config/secrets` in the console container; on the host, `<config>/secrets` is mounted there read-write. |
+| `LIMES_TOOLHOST_IMAGE` | Toolhost image for the managed local container (default `limes-toolhost:dev`; a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.0` works too). |
+| `LIMES_TOOLHOST_URL` | Optional external toolhost base URL override (the console reports mode `external` and never starts a container). |
+| `LIMES_MAX_SESSIONS_PER_OWNER` | Per-person session quota, forwarded to the console container. |
+| `LIMES_MAX_SPEND_USD_PER_OWNER` | Per-person spend quota, forwarded to the console container. |
 | `LIMES_RETENTION_DAYS` | Retention window, forwarded to the console container. |
-| `LIMES_MCP_CONFIG_FILE` | Absolute host path of the MCP registry file, mounted read-only at `/mcp/registry.json`. |
-| `LIMES_MCP_SECRETS_DIR` | Host path of the MCP secrets directory, mounted read-only at `/mcp/secrets`. |
 | `LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH` | File-I/O limits, forwarded to the console container when set (see [Files and outputs](#files-and-outputs)). |
 | `LIMES_HOST_BRIDGE_PICKER` | Optional host-owned picker command for the local host bridge (also `--picker` on `bridge`); when unset Linux auto-detects `zenity`/`kdialog`. Read by the bridge child, not passed to the console container. |
 | `LIMES_HOST_BRIDGE_MAX_FILES`, `LIMES_HOST_BRIDGE_MAX_BYTES`, `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` | Optional bridge snapshot limits (defaults 200 / 128 MiB / 32 MiB); read by the bridge child. |
@@ -208,8 +260,9 @@ limes-console down [--config-dir DIR]
 Reads `config.json` and stops/removes the `limes-console` container **only when all three ownership labels match** (`app.kubernetes.io/name=limes`,
 `limes/console-role=console`, `limes/console-managed-by=limes-console`); a same-named foreign container is refused untouched, and an absent container
 is a success. It also stops the local host bridge recorded in `<home>/host-bridge.json` (best-effort; runs even when the container is already absent,
-never fails because the bridge is gone) and removes that state file. Session containers and state files are left alone. There is no `status`
-subcommand on Linux; the Windows/Kiri launcher has one.
+never fails because the bridge is gone) and removes that state file, then **best-effort removes the owned `limes-toolhost` container** (only when its
+labels `app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console` match; a foreign same-name container
+is never touched). Session containers and state files are left alone. There is no `status` subcommand on Linux; the Windows/Kiri launcher has one.
 
 ### `bridge`
 
@@ -244,8 +297,8 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
 
 1. **Resolve the layout.** Home is `LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows); config dir is `--config-dir`, else
   `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`, falling back to `%USERPROFILE%\.config\limes`). Paths resolve
-  against the nearest existing ancestor with `realpath` plus lexical normalization. The config dir must not be the home or inside it, `provider.key`
-  must not be in the home, and the home must not be inside the config dir; the error names the failed rule.
+  against the nearest existing ancestor with `realpath` plus lexical normalization. The config dir must not be the home or inside it, and the home
+  must not be inside the config dir; the error names the failed rule.
 2. **Probe the runtime and socket.** Auto-detection tries `kiri`, `docker`, `podman`; one probe is bounded at 10 s and runs `<cmd> version`, `<cmd>
   info` (Kiri falls back to `kiri engine status`) and `<cmd> image inspect`; an explicit `--runtime` never falls back, and a missing executable/failed
   version/unready engine names the runtime and command. Socket resolution: [Socket resolution](#socket-resolution). The probe never reads or logs the
@@ -255,11 +308,14 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
   `--no-pull` it fails without pulling.
 4. **Record the UI (optional).** Explicit `--ui-dist`, else `LIMES_UI_DIST` (must be a directory with `index.html`, never fall back), else in order
   `build/ui`, `<exe-dir>/ui`, `<exe-dir>/../share/limes/ui`, `<exe-dir>/../ui`; if none, records `/ui`.
-5. **Select the provider key.** See [Provider key selection](#provider-key-selection).
-6. **Write the config files.** Config dir created `0700` if absent (existing mode not tightened); `provider.key` and `config.json` written atomically
-  `0600`; an existing kept key is chmodded `0600` on POSIX. The key is trimmed and written only to `provider.key`; never in `config.json`, the summary
-  or an error. The summary names runtime/version, both images (and whether pulled), socket, command, UI path, home, config dir and key path/source,
-  ending `next: run limes-console start`:
+5. **Check the toolhost image (optional).** `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`) is inspected for presence only; it is never pulled
+  and a missing image does not fail `setup` — the summary warns with `build with just image-toolhost` and `start` still succeeds (the console reports
+  the managed toolhost as `failed` with a hint until the image exists).
+6. **Create the config directory and secret store.** Config dir created `0700` if absent (existing mode not tightened); `<config>/secrets` created
+  and enforced `0700`. No provider key is read, written or printed.
+7. **Write `config.json`.** Written atomically `0600`; auth, quotas and limits stay environment-driven. The summary names runtime/version, both
+  images (and whether pulled), toolhost image (and whether present), socket, command, UI path, home, config dir and secret store, ending
+  `next: run limes-console start, then configure providers, MCP servers, secrets and skills in the console`:
 
    ```text
    limes-console setup: wrote /home/you/.config/limes/config.json
@@ -267,22 +323,23 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
      runtime:    docker 27.3.1
      image:      limes:dev
      console:    limes-console:dev
+     toolhost:   limes-toolhost:dev
      socket:     /var/run/docker.sock
      command:    /usr/bin/docker
      ui_dist:    /ui
      home:       /home/you/.limes
      config dir: /home/you/.config/limes
-     key:        /home/you/.config/limes/provider.key (written from LIMES_API_KEY)
+     secrets:    /home/you/.config/limes/secrets (0700)
 
-   next: run `limes-console start`
+   next: run `limes-console start`, then configure providers, MCP servers, secrets and skills in the console
    ```
 
 ## What `start` does
 
-1. **Read the config and preflight.** Missing `config.json` is a clear "run setup first" error. The config dir and `provider.key` must be outside the
-  home; `provider.key` must exist and be non-empty. Config, runtime, both images and the socket are checked with no fallback and **no pull**: a missing
-  image points at `just image`/`just console-image`, a missing socket names the runtime and `setup --socket`, a missing UI directory does not fail (the
-  image serves `/ui`), and only the configured runtime's command is used.
+1. **Read the config and preflight.** Missing `config.json` is a clear "run setup first" error. The config dir must be outside the home; `<config>/secrets`
+  is ensured `0700`. Config, runtime, both images and the socket are checked with no fallback and **no pull**: a missing image points at
+  `just image`/`just console-image`, a missing socket names the runtime and `setup --socket`, a missing UI directory does not fail (the image serves
+  `/ui`), and only the configured runtime's command is used. **No provider key is required or read**; a missing toolhost image does not fail `start`.
 2. **Generate the tokens.** A fresh 32-byte console token (64 lower-case hex), a fresh `LIMES_MCP_INTERNAL_TOKEN` and (P2) a fresh 64-hex
   **host-bridge token**. The console token is printed once and never saved to disk/URL/audit (`console.db`)/UI; it is passed in the container env. The
   bridge token is never printed or persisted; it goes only to the bridge child and, when it started, the container. Piped stdout holds the console token
@@ -295,7 +352,8 @@ is `cli_version` in `console/src/cli.mbt`; it is not the Limes release version.
   [P2](#the-local-host-bridge-p2-open-a-folder--save-to-folder).
 5. **Run the console container.** An existing `limes-console` with all three labels is replaced first; a same-named container with other labels is
   foreign and refused untouched. It runs through the runtime CLI as `run -d --name limes-console --label … --network limes-console-net --network-alias
-  limes-console -p 127.0.0.1:<port>:18991 --user …` with the mounts and environment below; the image is `config.console_image`.
+  limes-console -p 127.0.0.1:<port>:18991 --user …` with the mounts and environment below; the image is `config.console_image`. The console server
+  then starts the managed `limes-toolhost` container itself (idempotently; `LIMES_TOOLHOST_IMAGE`) and reports its real status at `GET /api/toolhost`.
 6. **Mounts, user and environment.** See [What the console container gets](#what-the-console-container-gets).
 7. **Wait and print.** It polls `http://127.0.0.1:<port>/api/health` for up to 30 s while checking the container is running. On failure it prints the
   log tail (token redacted), stops any bridge it started, removes the container it started and exits non-zero. On success it prints `URL:
@@ -323,14 +381,18 @@ are the contract, not examples):
 | `LIMES_LAUNCHER_NETWORK` | `limes-console-net` |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | `http://limes-console:18991` |
 | `LIMES_MCP_INTERNAL_TOKEN` | fresh service token for the console ↔ gateway lease/MCP channel |
-| `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
+| `LIMES_LAUNCHER_PROVIDER_LEASE` | `1` — the local gateway always leases from the console (no `provider.key`) |
+| `LIMES_CONSOLE_SECRETS_DIR` | `/config/secrets` (the console's own secret store; values only) |
+| `LIMES_CONSOLE_CONFIG_DIR` | `/config` (for config-dir `git.token` fallback) |
+| `LIMES_TOOLHOST_IMAGE` | the managed toolhost image (`LIMES_TOOLHOST_IMAGE` on the host, default `limes-toolhost:dev`) |
 | `LIMES_LAUNCHER_IMAGE` | the session image (`config.image`, default `limes:dev`) |
 | `LIMES_LAUNCHER_USER` | agent user inside sessions (default `1000:1000` as root, else host uid:gid) |
 | `LIMES_LAUNCHER_SELINUX` | `on` or `off`, resolved on the host from `LIMES_LAUNCHER_SELINUX` |
 | `LIMES_AUDIT_FILE` | `/state/audit/usage.jsonl` |
 | `LIMES_LAUNCHER_API_BASE`, `LIMES_LAUNCHER_API_STYLE` | passed when set on the host |
-| `LIMES_MCP_CONFIG_FILE` | `/mcp/registry.json` when the host `LIMES_MCP_CONFIG_FILE` is set |
-| `LIMES_MCP_SECRETS_DIR` | `/mcp/secrets` when the host `LIMES_MCP_SECRETS_DIR` is set |
+| `LIMES_PERSON_LABEL` | passed when set on the host; otherwise the console's `person` default applies |
+| `LIMES_TOOLHOST_URL` | passed when set on the host (external override; mode `external`) |
+| `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS` | passed when set on the host |
 | `LIMES_HOST_BRIDGE_URL`, `LIMES_HOST_BRIDGE_TOKEN` | P2: the local host bridge's loopback URL and per-`start` 64-hex token, set **only when the bridge started** (never logged/persisted; `GET /api/host` returns them as `host_bridge`; absent → `host_bridge: null`) |
 | `LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH` | forwarded when set on the host (file-I/O limits; see [Files and outputs](#files-and-outputs)) |
 
@@ -339,19 +401,21 @@ Mounts:
 | host source | in the container | mode |
 |---|---|---|
 | state home (`$LIMES_HOME`) | `/state` | rw |
-| config dir (`config.json`, `provider.key`) | `/config` | ro |
+| config dir (`config.json`, `git.token`) | `/config` | ro |
+| `<config>/secrets` (console-owned secret store) | `/config/secrets` | rw |
 | runtime socket | `/run/runtime.sock` | ro |
-| `LIMES_MCP_CONFIG_FILE` (absolute host path) | `/mcp/registry.json` | ro |
-| `LIMES_MCP_SECRETS_DIR` | `/mcp/secrets` | ro |
+
+The nested read-write `secrets` mount over the read-only `/config` is the only writable part of the config directory; it never enters a session
+container, and the console container gets only `/state`, `/config`, `/config/secrets` and the runtime socket.
 
 **User and ownership.** When `start` runs as root the console container runs as `0:0`; the existing root ownership rules hand `sessions/<id>` and
 `ephemeral/<id>` to `LIMES_LAUNCHER_USER` and the audit directory (plus an existing regular ledger) to image user `1000:1000`; a failed chown fails
 the start before any container runs. A normal user runs the console as the host `uid:gid` with no chown, adding the runtime socket's numeric group on
 Docker/Kiri (`--group-add`) while Podman uses `--userns=keep-id`. SELinux `:z` follows the resolved `on`/`off` rule. `LIMES_LAUNCHER_USER=0:0` runs
-session agents as root. The config dir and key stay outside the state home, and `/config` is mounted read-only in the console container only — session
-containers never receive it.
+session agents as root. The config dir and secret store stay outside the state home, and `/config` + `/config/secrets` are mounted in the console
+container only — session containers never receive them.
 
-## `config.json` and `provider.key`
+## `config.json`, the secret store and `git.token`
 
 `config.json` (`0600`, version 1, pretty-printed with a trailing newline) is intentionally small and contains no secret:
 
@@ -379,65 +443,68 @@ containers never receive it.
 | `listen` | Host listen address; default `127.0.0.1:18991` (its port is published). |
 | `socket` | Resolved Docker-compatible runtime socket; absent in an older v1 file (derived at `start` from the runtime or `LIMES_CONSOLE_SOCKET`). |
 
-`config.json` has no token, provider key, key-file path, operator label, quota or retention field (those are environment-driven; the audit path is
+`config.json` has no token, secret, secret-store path, person label, quota or retention field (those are environment-driven; the audit path is
 fixed under `/state`; tokens are generated per start). `console_image` and `socket` were added without bumping `version`; an older v1 file still loads
 (`console_image` defaults to `limes-console:dev`, socket derived at `start`). Fields are validated on load: `version` is the number 1, `runtime` one
-of kiri/docker/podman, `ui_dist` an absolute path, `listen` a socket address, no required string empty. Config dir is `0700` if created, `config.json`
-and `provider.key` `0600`; `provider.key` holds the key with a trailing newline. Modes are enforced on POSIX; the Windows branch is implemented but
-not exercised, so protect the config dir with Windows ACLs there.
+of kiri/docker/podman, `ui_dist` an absolute path, `listen` a socket address, no required string empty. Config dir is `0700` if created and
+`config.json` `0600`. Modes are enforced on POSIX; the Windows branch is implemented but not exercised, so protect the config dir with Windows ACLs
+there.
 
-### Provider key selection
+**The config directory holds three things:** `config.json`; the console-owned **`secrets/`** store (`0700`, created by `setup`/`start`, mounted
+read-write at `/config/secrets`); and an optional **`git.token`** (`0600`) for Git-over-HTTPS repository sources and skill import. There is **no
+`provider.key`**: `setup` never reads or writes one, and `start` never requires one. Providers and MCP credentials are entered in the console, stored
+as files in `secrets/` and referenced from `console.db`; the gateway always leases from the console on the local path.
 
-The console's `config.json` names no key and no key path. `setup` writes `provider.key` beside `config.json`; the console's provider control plane
-treats that file as the single-provider credential source (mounted read-only at `/config/provider.key`), and the launcher either leases it to the
-gateway or, on the legacy launch path, passes it to the gateway only.
-
-- **An existing, non-empty `provider.key` is kept** unless `--force` is given; setup prints a note saying so and does not read `--key-file` in that
-  case.
-- **With no existing key**, the source is `--key-file FILE`, else a non-empty `LIMES_API_KEY`, else a clear error telling you to set `LIMES_API_KEY`
-  or pass `--key-file FILE`.
-- **With `--force`**, the source is `--key-file FILE`, else a non-empty `LIMES_API_KEY`; if neither is provided, the existing key is kept rather than
-  deleted.
-- `--key-file` must exist, not be a directory, be readable and be non-empty. Key contents are trimmed and never printed, echoed into argv, written to
-  an error, or stored in `config.json`.
+- **Git token resolution (console-side only):** `LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-directory `git.token` (the parent of
+  `LIMES_CONSOLE_SECRETS_DIR`, else `LIMES_CONSOLE_CONFIG_DIR`, else a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous. `LIMES_GIT_USERNAME`
+  defaults to `x-access-token`. `start` mounts `/config` read-only and forwards none of the three env vars, so use `<config>/git.token` (`0600`).
+- **Secret store resolution (`LIMES_CONSOLE_SECRETS_DIR`):** explicit value; else a legacy `LIMES_PROVIDER_KEY_FILE`'s directory `secrets/` (K8s /
+  legacy); else `<home>/secrets` for `serve`/tests. The local container always sets `/config/secrets`. Files are `<dir>/<sec_<24hex>>` (`0600`,
+  dir `0700`, written atomically), values byte-for-byte. The DB, audit, catalogs, logs and argv carry only the id; `GET /api/secrets` returns
+  metadata and a fingerprint.
+- **Git token (P1b and skills):** only `console/launcher/git.mbt`/`skills.mbt` read it, only into the short-lived `git` child env; never argv, logs,
+  DB, source rows, launch records, the gateway or the agent; errors redact it.
 
 ### Home and config directory are separate on purpose
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v4: launches, idempotency, console audit, file-facts metadata, projects, tool rows/control events), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
-| config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `provider.key` |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v5: launches, idempotency, 24-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
 directory or sets `LIMES_HOME`. The console token is either generated by the host entry or supplied as `LIMES_CONSOLE_TOKEN`; it is never stored in
 the config directory.
 
 The separation is a security property: the state home is mounted read-write at `/state` in the console container and into session state binds, while
-the console's launcher reads `provider.key` from the config dir (mounted read-only at `/config` in the console container only). If the config dir or
-key lived under the home, that mount would put the key within the agent's reach. `setup` and `start` therefore refuse a same-directory, nested or
-key-inside-home layout, and supporting a shell whose `HOME` and `LIMES_HOME` overlap requires moving one of them.
+the config dir, secret store and Git token live outside it (mounted into the console container only). If the config dir or secret store lived under
+the home, that mount would put secrets within the agent's reach. `setup` and `start` therefore refuse a same-directory or nested layout, and
+supporting a shell whose `HOME` and `LIMES_HOME` overlap requires moving one of them.
 
 ## Sessions: the socket launcher
 
 A session the console starts on a single host is the same sibling pair `deploy/container/run.sh` creates, made through the Engine API instead of the
 CLI:
 
-- the **agent container** first (`limes` as PID 1, no provider key, the read-only workspace seed, its state directory and the read-only human
-  channel);
-- the **gateway container** with `NetworkMode: container:<agent>` (shares only the agent's network namespace; holds the provider lease or legacy key;
-  gets the usage-ledger directory at `/audit` only);
+- the **agent container** first (`limes` as PID 1, no provider key, the read-only workspace seed, its state directory, the read-only human channel and
+  `<home>/skills` read-only at `/skills` with `LIMES_SKILLS=/skills`);
+- the **gateway container** with `NetworkMode: container:<agent>` (shares only the agent's network namespace; gets no key at launch — it leases the
+  provider and MCP credentials from the console: `LIMES_PROVIDER_LEASE=1` + internal URL/token; gets the usage-ledger directory at `/audit` only);
 - both on `limes-console-net` with the session labels, and both removed by `DELETE /api/sessions/{id}` after the launcher verifies the labels and the
-  container IDs it captured.
+  container IDs it captured;
+- the console-managed **`limes-toolhost`** container is on the same network (active tool dir read-only at `/tools`), started idempotently by the
+  console; a missing image or stopped container leaves active DB tools unserved and is reported in the Toolhost view.
 
 `LIMES_LAUNCHER_HOST_HOME` is the daemon-visible state root. The launcher derives the state, workspace, human and audit bind sources from it and
 accepts only workspaces under the state root (`<home>/workspaces/<session>`); a request naming a workspace outside it is refused. The workspace is the
 read-only seed; the session's writable copy is `<home>/ephemeral/<session>/work`, and the human side is `<home>/human/<session>/inbox.jsonl`, mounted
 read-only at `/human`.
 
-The gateway reaches the console at `http://limes-console:18991` and the operator-run toolhost at `http://limes-toolhost:19876/mcp`; the console's
+The gateway reaches the console at `http://limes-console:18991` and the managed toolhost at `http://limes-toolhost:19876/mcp`; the console's
 internal lease/MCP API is not published on the host. Provider leasing is enabled when both `LIMES_LAUNCHER_MCP_INTERNAL_URL` and
-`LIMES_MCP_INTERNAL_TOKEN` are set, which the host bootstrap always does. The legacy `LIMES_PROVIDER_KEY_FILE` path is still passed to the gateway
-only.
+`LIMES_MCP_INTERNAL_TOKEN` are set, which the host bootstrap always does (`LIMES_LAUNCHER_PROVIDER_LEASE=1`); the local path passes no provider key
+at all. The legacy `LIMES_PROVIDER_KEY_FILE` path remains only for K8s/legacy deployments (`serve` or the legacy host-CLI launcher) and only reaches
+the gateway.
 
 ### Soft stop
 
@@ -470,8 +537,8 @@ session, takes deliverables out, saves chosen files to a local folder, exports a
 0034](adr/0034-local-host-bridge.md)). The model is **Sources → Workspace → Artifacts**, with human files on the human channel:
 
 - **Sources** — uploads materialized under `<home>/workspaces/<session>/sources/<relpath>`, one Git repository cloned at
-  `<home>/workspaces/<session>/` (`.git` included), or a **Project** (repo + operator instructions); seed read-only to the agent; metadata in
-  `console.db` (`file_sessions`, `sources`, `projects`; schema v4; legacy `files/<session>/sources.json` imported once).
+  `<home>/workspaces/<session>/` (`.git` included), or a **Project** (repo + person instructions); seed read-only to the agent; metadata in
+  `console.db` (`file_sessions`, `sources`, `projects`; schema v5; legacy `files/<session>/sources.json` imported once).
 - **Human files** — attached to a **running** session on the human channel (`<home>/human/<session>/files/<relpath>`, read-only at
   `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, schema v2). See [Human
   files](#human-files-in-a-running-session-humanfiles).
@@ -525,10 +592,11 @@ the grant.
   path. An optional ref is ≤200 bytes: branch/tag (shallow; `refs/heads/...` allowed) or 7–40 hex commit (full clone); no traversal (`..`, `//`),
   leading `-`, whitespace/control, or `.lock` suffix. Invalid inputs are 400 and never echo credentials. **SSH remotes are not supported** (no keys in
   the image); use an HTTPS URL with a token or a `file://` path for local tests.
-- **Token and username (console-side only).** Resolution is `LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → sibling `git.token` of
-  `LIMES_PROVIDER_KEY_FILE` (`/config/git.token` locally; absent → anonymous; unreadable → error) → anonymous; `LIMES_GIT_USERNAME` defaults to
-  `x-access-token` (`oauth2` for GitLab). The bootstrap mounts `/config` read-only and does **not** forward the three git env vars, so use the
-  config-dir `git.token` (`0600`); env/file forms and custom usernames are for `serve`, Kubernetes or a hand-run container. The token is read only by
+- **Token and username (console-side only).** Resolution is `LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-directory `git.token` (parent of
+  `LIMES_CONSOLE_SECRETS_DIR`, else `LIMES_CONSOLE_CONFIG_DIR`, else a legacy `LIMES_PROVIDER_KEY_FILE` sibling; `/config/git.token` locally; absent
+  → anonymous; unreadable → error) → anonymous; `LIMES_GIT_USERNAME` defaults to `x-access-token` (`oauth2` for GitLab). The bootstrap mounts
+  `/config` read-only and does **not** forward the three git env vars, so use the config-dir `git.token` (`0600`); env/file forms and custom
+  usernames are for `serve`, Kubernetes or a hand-run container. The token is read only by
   the launcher and enters only the `git` child env — never argv, logs, `console.db`, source rows, launch records, the gateway or the agent; errors
   redact it; `LIMES_GIT_TOKEN[_FILE]` are filtered from session env. **Never put credentials in the repository URL.** Full mechanics:
   [architecture](architecture.md#session-files-sources-workspace-artifacts).
@@ -540,8 +608,8 @@ the grant.
 
 ### Projects
 
-A **Project** is a saved `{name, repo_url, ref?, instructions}` template: the repo to clone plus operator-authored instructions. Projects are
-persistent console records (`console.db` `projects`, schema v4) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
+A **Project** is a saved `{name, repo_url, ref?, instructions}` template: the repo to clone plus person-authored instructions. Projects are
+persistent console records (`console.db` `projects`, schema v5) managed via `/api/projects` (`GET/POST /api/projects`, `GET/PUT/DELETE
 /api/projects/{id}`; bearer auth; exact routes; `Allow` `GET,POST` on the collection and `GET,PUT,DELETE` on an item). The **Projects** view lists,
 creates, deletes and uses projects; the UI has **no edit form** — full-replace `PUT` and item `GET` are API-only.
 
@@ -553,7 +621,7 @@ creates, deletes and uses projects; the UI has **no edit form** — full-replace
   the detail header shows a project tag button; the sidebar does not show it (it is not a DB foreign key). An unknown id is 400 (`project "<id>" does
   not exist`). There is **no live shared checkout**: every session gets its own seed and ephemeral copy.
 - **Instructions at `/human/project.md`.** Non-empty instructions are written verbatim to `<home>/human/<session>/project.md` (`0644` in `0755` dirs,
-  like human files; on K8s the Pod sees it only when the human claim is shared), read-only at `/human/project.md`. They are **operator-authored
+  like human files; on K8s the Pod sees it only when the human claim is shared), read-only at `/human/project.md`. They are **person-authored
   environment input**, not injected into the model's prompt; the model decides whether to read the file.
 - **Deleting a project** removes only the project row; existing sessions keep their repo source, seed, launch-record `project_id` and `project.md`,
   and remote branches are untouched. Updating or deleting a project never rewrites a running or finished session.
@@ -807,7 +875,7 @@ entries. Repository/project sessions use the same `FileLimits` (`LIMES_MAX_SESSI
 bounds: repo URL 1–2048 bytes, ref 200, push branch 200, project name 1–100, project instructions 16,384 bytes, clone/push timeout 120 s each; no
 separate Git limit variable. `git` is a console-image control-plane dependency (agent image unchanged). The nine values are positive integers; a bad
 value is a `FileLimits` parse error naming the variable; `start` forwards them when set, `serve`/K8s read the console environment; the Windows/Kiri
-launcher does not forward operator/quota/retention or these limits yet ([kiri-local.md](kiri-local.md)).
+Windows/Kiri launcher forwards `LIMES_PERSON_LABEL` and `LIMES_TOOLHOST_IMAGE` but not quotas, retention, `LIMES_TOOLHOST_URL`/`LIMES_TOOL_AUTO_GLOBAL`/`LIMES_TOOL_PROPOSALS` or these limits yet ([kiri-local.md](kiri-local.md)).
 
 **Host bridge limits (P2)** are separate and read by the bridge process, not the console: `LIMES_HOST_BRIDGE_MAX_FILES` (default `200`),
 `LIMES_HOST_BRIDGE_MAX_BYTES` (`134217728`, 128 MiB), `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` (`33554432`, 32 MiB); they bound the snapshot walk (grant
@@ -847,6 +915,11 @@ allowed only for upload content.
 | `GET /api/sessions/{id}/artifacts/{aid}` | Download an artifact (attachment; GET audited as `artifact_download`, HEAD not audited) |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | Safe preview (415 unsupported, 413 too large; not audited) |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, when the local host bridge is running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote/no-env is `null` (P2) |
+| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `PUT /api/sessions/{id}/provider` | Person provider registry: list/create (201)/update/delete (204)/set default/per-session override; inline `credential:{label?,value}` or `credential_ref`, mutually exclusive; never returns a secret; audits `provider_create`/`update`/`delete` |
+| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | Person MCP server registry: `tools` optional/`[]` allowed, optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; reserved names refused; no network probe; audits `mcp_server_create`/`update`/`delete` |
+| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` |
+| `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
+| `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 
 Validation errors are `400`; missing sessions, sources, artifacts, human files, files, diffs and projects are `404`; duplicates/conflicts (source
 names, human-file names, count limits, completed upload, not-running human-file attach, push conflicts) are `409`; byte limits `413`; unsupported
@@ -858,15 +931,19 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
 
 ```text
 <home>/
-  console.db (+ -wal, -shm)           SQLite WAL (schema v4): launches, idempotency,
-                                      console_audit, file_sessions/sources/artifacts metadata,
-                                      human_files metadata, projects, tools/tool_builds/
-                                      capability_grants/control_events (host-owned, 0600)
+  console.db (+ -wal, -shm)           SQLite WAL (schema v5): launches, idempotency,
+                                      console_audit (24 actions), file_sessions/sources/artifacts
+                                      metadata, human_files metadata, projects, tools/tool_builds/
+                                      capability_grants/control_events, providers/provider_sessions,
+                                      mcp_servers/mcp_server_sessions, skills, secrets metadata,
+                                      toolhost (host-owned, 0600; never secret values)
   host-bridge.json                    local host bridge pid/state (P2; host-owned, 0600,
                                       {pid,url,origins,started_at}; never the token; no folder
                                       paths or grants; written by start/up, removed by down)
   tools/candidates/<tl_id>/            proposed tool manifest + entry (host-owned)
   tools/active/<name>/                 materialized active DB tools (toolhost reads read-only)
+  skills/<name>/                       Git-imported skill bytes (host-owned; mounted read-only at
+                                       /skills in local/socket sessions; read-only index per run)
   launches.jsonl.imported             legacy import input (only after a one-time import)
   console-audit.jsonl.imported        legacy import input
   uploads/<upload-id>/meta.json       staging metadata (state pending|complete, size, sha256, expires_at)
@@ -878,7 +955,7 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
                                       /human/files/…; read-only mount; not private/secret)
   human/<session>/project.md          P1b project instructions (0644 in 0755 dirs; read-only
                                       at /human/project.md in the agent when the human claim is
-                                      shared; operator-authored, not prompt-injected; on the
+                                      shared; person-authored, not prompt-injected; on the
                                       human claim on K8s when configured)
   sessions/<session>/                 the session record (`meta.json`, memory, logs, exec, human)
   workspaces/<session>/sources/<relpath>                 materialized read-only upload seed
@@ -890,10 +967,11 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
   ephemeral/<session>/workspace.diff                     host-written diff
 ```
 
-The config dir (outside `<home>`) may hold **`git.token`** beside `provider.key` (`0600`) for Git-over-HTTPS remotes; it is never in the state root,
-DB, sources or a session. File metadata (`file_sessions`, `sources`, `artifacts`, `human_files`, `projects`) is in `console.db`; snapshot bytes in
-`files/<session>/`; repo bytes (with `.git`) in the seed; human bytes and `project.md` on the human channel; session records stay model-writable under
-`sessions/<id>/`. Host-owned vs agent-readable boundaries, K8s claims and write ownership:
+The config dir (outside `<home>`) holds `config.json`, the console-owned `secrets/` store (`0600` files in a `0700` dir) and optional **`git.token`**
+(`0600`) for Git-over-HTTPS remotes and skill import; none of it is in the state root, DB, sources or a session. File metadata (`file_sessions`,
+`sources`, `artifacts`, `human_files`, `projects`) and the registry rows (`providers`, `mcp_servers`, `skills`, `secrets` metadata, `toolhost`) are in
+`console.db`; secret values in the secret store; snapshot bytes in `files/<session>/`; skill bytes in `skills/`; repo bytes (with `.git`) in the seed;
+human bytes and `project.md` on the human channel; session records stay model-writable under `sessions/<id>/`. Host-owned vs agent-readable boundaries, K8s claims and write ownership:
 [architecture](architecture.md#session-files-sources-workspace-artifacts).
 
 `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed including a repo and `.git`, snapshots, human files, `project.md`) and
@@ -902,13 +980,14 @@ branches untouched). **Retention prunes only `ephemeral/`** — sources, artifac
 TTL-swept or deleted via `DELETE /api/uploads/{id}`. Automated pruning and human-file delete are future work. Back up `console.db` (`.backup`/`VACUUM
 INTO`, or stop and copy DB + `-wal`/`-shm`), `files/`, `workspaces/`, `human/` and `sessions/`; on K8s: the console's own `/state` PVC, the human
 claim (`limes-human-channels`) and the shared session-records claim. Pushed branches and `git.token` are separate; a `human_files` row without bytes
-(or the reverse) is dangling. Retention, deletion, backup and single-operator visibility detail:
+(or the reverse) is dangling. Retention, deletion, backup and single-person visibility detail:
 [operations](operations.md#session-files-and-outputs).
 
 ### Kubernetes and `GET /api/host`
 
-Kubernetes storage, claims and mounts are detailed in [architecture](architecture.md#kubernetes) and [k8s/README.md](../k8s/README.md). The operator
-requirements: **`LIMES_LAUNCHER_STATE_PVC`** is the shared session-records claim for file sources and P1b repo seeds (console mounts it at
+Kubernetes storage, claims and mounts are detailed in [architecture](architecture.md#kubernetes) and [k8s/README.md](../k8s/README.md). K8s
+toolhost lifecycle and skill delivery are **not updated in this iteration** (ADR 0035): registries live in `console.db` on the console PVC, while the
+existing provider-key Secret, toolhost example and skills ConfigMap keep their prior shape. The requirements: **`LIMES_LAUNCHER_STATE_PVC`** is the shared session-records claim for file sources and P1b repo seeds (console mounts it at
 `/state/workspaces` and `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`, read-only); `console.db` (+`-wal`/`-shm`) and snapshots
 stay on the console's own `limes-console-state` PVC; human files and `project.md` use the human claim (`limes-human-channels`,
 `LIMES_LAUNCHER_HUMAN_PVC`), read-only at `/human` in the Pod — without it messages and human-file attach are `501` (`human_claim` missing/mismatched)
@@ -922,8 +1001,8 @@ controls, and uploads or a create with sources, a repository or a project are re
 legacy local launcher also reports `files: false` and refuses with 400; the read-only `LIMES_LAUNCHER=none` console keeps its **501** for `POST
 /api/sessions` (its read-only check runs before JSON parsing), while uploads are still 400. **`host_bridge` is non-null only on a local host entry**
 (Linux `start`, Windows `up`); Kubernetes, remote consoles and `serve` without bridge env return `null`, and no K8s manifest, Secret, env or volume is
-added for the bridge. The bridge is **not** a host mount or live sync: the console container mounts only `/state`, `/config`, the runtime socket and
-optional MCP registry/secrets.
+added for the bridge. The bridge is **not** a host mount or live sync: the console container mounts only `/state`, `/config`, `/config/secrets`
+(local) and the runtime socket; K8s keeps its own pre-v0.21 secret/skills wiring.
 
 ### What is not in P0/P1a/P1b/P2
 
@@ -954,14 +1033,16 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | data | where |
 |---|---|
 | launch records, newest launch per session, `request_id` idempotency, quota/retention inputs | `console.db` → `launches` (append-only; `record_json` is the exact record) |
-| console audit (eleven actions: launch/stop/message/`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`) | `console.db` → `console_audit` (append-only) |
+| console audit (24 actions: the eleven session/file actions launch/stop/message/`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, plus `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`) | `console.db` → `console_audit` (append-only; never a secret value) |
 | attached-source, human-file, project and artifact metadata | `console.db` → `file_sessions`, `sources` (Git rows carry `url`/`ref`/`commit`), `projects`, `human_files`, `artifacts` (`from` ∈ `outputs`/`pinned`/`declared`) |
 | artifact snapshot bytes | files: `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` |
 | human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` even for a different uid; read-only mount; not private/secret) |
-| project instructions (P1b) | files on the human channel: `<home>/human/<session>/project.md` (operator-authored; read-only at `/human/project.md` when the human claim is shared; on the human claim on K8s when configured; not a DB blob) |
+| project instructions (P1b) | files on the human channel: `<home>/human/<session>/project.md` (person-authored; read-only at `/human/project.md` when the human claim is shared; on the human claim on K8s when configured; not a DB blob) |
 | repository seed bytes (P1b) | files: `<home>/workspaces/<session>/` including `.git` (not a DB blob; the source row records only URL/ref/resolved commit) |
-| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from the eleven `console_audit` actions); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the operator toolhost) |
-| MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived; the gateway's lease/policy is authoritative); operator registry and secrets stay separate files |
+| tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost) |
+| person registries (ADR 0035) | `console.db` → `providers` (+ `provider_sessions`), `mcp_servers` (+ `mcp_server_sessions`), `skills` (metadata + commit + manifest SHA-256), `secrets` (metadata + fingerprint only), singleton `toolhost`; secret values are files in the console secret store `<secrets_dir>/<sec_…>` (local `/config/secrets`); imported skill bytes are files under `<home>/skills/<name>/` |
+| MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; the gateway's lease/policy is authoritative) |
+| provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` on the local path); DB/audit/catalogs hold only `credential_ref` ids |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
 `console/db` reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`,
@@ -972,11 +1053,14 @@ write-ownership and tradeoff detail: [architecture](architecture.md#storage-and-
 `console.db` is created `0600` under `<home>` with `console.db-wal`/`-shm` beside it. On every open the console sets `journal_mode=WAL` (verified; a
 filesystem that refuses WAL is a clear error, no fallback), `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000` and `wal_autocheckpoint=1000`.
 `launches`, `console_audit` and `control_events` have append-only triggers; file-facts rows are replaced transactionally, `human_files` inserted per
-attach, project rows created/updated/deleted, Git source rows saved once, and tool proposals/builds/grants/control events written transactionally (one
-live name, unique `(name, version)`, one live grant per tool, scope/session checks). Schema is `PRAGMA user_version = 4`: **v2** added `human_files`
-and widened `artifacts.from` to `declared`; **v3** adds nullable `sources.url/ref/commit`, rebuilds `file_sessions` for mode `repo`, and creates
-`projects`; **v4** adds `tools`, `tool_builds`, `capability_grants`, `control_events`. A v1/v2/v3 DB migrates on first open with rows preserved
-(legacy rows get `NULL` Git columns; v3→v4 starts the tool tables empty); a fresh DB ends at v4; an older console refuses a v4 DB (no downgrade).
+attach, project rows created/updated/deleted, Git source rows saved once, tool proposals/builds/grants/control events written transactionally (one
+live name, unique `(name, version)`, one live grant per tool, scope/session checks), and registry rows created/updated/deleted with foreign keys
+(`credential_ref` → `secrets(id)` `ON DELETE RESTRICT`, one default provider via a partial unique index, per-session overrides/allowlists
+`ON DELETE CASCADE`, singleton `toolhost`). Schema is `PRAGMA user_version = 5`: **v2** added `human_files` and widened `artifacts.from` to
+`declared`; **v3** added nullable `sources.url/ref/commit`, rebuilt `file_sessions` for mode `repo`, and created `projects`; **v4** added `tools`,
+`tool_builds`, `capability_grants`, `control_events`; **v5** adds `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`,
+`secrets` and `toolhost`. A v1–v4 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
+tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v5; an older console refuses a v5 DB (no downgrade).
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
@@ -999,8 +1083,9 @@ the DB and rename `.imported` back), then run the old binary; keep DB and `.impo
 
 ### Backup and restore
 
-`console.db` holds launches, idempotency, audit history, file-fact/human-file metadata, (P1b) `projects` and Git source rows, and (ADR 0033)
-tool/build/grant/control-event rows; back it up with the rest of the state:
+`console.db` holds launches, idempotency, audit history, file-fact/human-file metadata, (P1b) `projects` and Git source rows, (ADR 0033)
+tool/build/grant/control-event rows and (ADR 0035) the person registries (providers, MCP servers, skills metadata, secret metadata, toolhost). Back it
+up together with the secret store and the rest of the state:
 
 - **Online:** `sqlite3 <home>/console.db ".backup /path/console.db"` or `sqlite3 <home>/console.db "VACUUM INTO '/path/console.db'"` (safe while
   running).
@@ -1008,11 +1093,12 @@ tool/build/grant/control-event rows; back it up with the rest of the state:
   can lose committed transactions.
 - **Restore:** stopped, put the backup (and its `-wal`/`-shm` if copied) back at `<home>/console.db`; `.imported` files are not needed.
 - Also back up snapshot blobs (`files/<session>/artifacts/`), tool artifacts (`tools/candidates/` + `tools/active/`; the toolhost serves the
-  materialized files and there is no automatic rematerialization), seeds (including `.git`), the human channel (`files/` and `project.md`) and
-  `sessions/<id>/`. Per-session catalogs regenerate; registry/secrets are separate config files. On K8s: DB/snapshots/`tools/`/catalogs on
-  `limes-console-state`, human files/`project.md` on `limes-human-channels`, repo seeds/session records on the shared session-records claim — back all
-  three up together. Pushed branches live in the remote; `git.token` is a separate secret. See
-  [operations](operations.md#console-state-store-sqlite-wal).
+  materialized files), imported skills (`skills/`), seeds (including `.git`), the human channel (`files/` and `project.md`) and `sessions/<id>/`.
+  **The console secret store (`<config>/secrets`) is separate from `console.db` and must be protected and backed up with it**: the DB holds only
+  `credential_ref` ids, so a DB restore without the secret store leaves providers/MCP servers without credentials (they fail leases clearly; they are
+  not silently recreated). Per-session catalogs regenerate. On K8s: DB/snapshots/`tools/`/`skills/`/catalogs on `limes-console-state`, human
+  files/`project.md` on `limes-human-channels`, repo seeds/session records on the shared session-records claim — back all three up together. Pushed
+  branches live in the remote; `git.token` is a separate secret. See [operations](operations.md#console-state-store-sqlite-wal).
 
 ### Troubleshooting `console.db`
 
@@ -1025,8 +1111,12 @@ tool/build/grant/control-event rows; back it up with the rest of the state:
 - A session's file facts disappeared from the Files view: check it is the same `console.db` (same `LIMES_HOME`) and its `sources`/`artifacts` rows
   exist; a legacy `sources.json` renamed `.imported` is not read again.
 - `console.db` lost or corrupted: stop the console and restore a backup; deleting the DB discards
-  launch/idempotency/audit/file-fact/human-file/project/Git-source metadata (not snapshots, human bytes, `project.md`, repo seeds or session records).
-  Do not start an old file-based binary against DB-only state expecting old files to be recreated.
+  launch/idempotency/audit/file-fact/human-file/project/Git-source/registry metadata (not snapshots, human bytes, `project.md`, repo seeds, skill
+  bytes, tool artifacts or session records). A DB restored without the matching secret store leaves providers/MCP servers lacking credentials; restore
+  both. Do not start an old file-based binary against DB-only state expecting old files to be recreated.
+- `the console secret directory is empty; set LIMES_CONSOLE_SECRETS_DIR …` / `refusing to use the console secret directory …`: the secrets dir is
+  unset, a symlink or not a directory. On the local path `start` sets `/config/secrets`; for `serve` set `LIMES_CONSOLE_SECRETS_DIR` (or let it
+  default to `<home>/secrets`); restore the real directory (do not symlink it).
 - `the database schema version 3 is newer than this console supports (v2)`: the DB was migrated by a newer console. No automatic downgrade; restore
   the pre-upgrade backup, or let the newer console open the older DB after taking a backup.
 - **Git/push/project/human/declared failures:** see [Repository sources](#repository-sources-git-p1b),
@@ -1040,9 +1130,10 @@ tool/build/grant/control-event rows; back it up with the rest of the state:
 
 The console serves Wasm tool artifacts built with `limes-forge` and served by `limes-toolhost` through the MCP lease path. The loop is closed ([ADR
 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); Phase 1 model-proposed tool sedimentation ([ADR
-0033](adr/0033-model-proposed-tool-sedimentation.md)) adds the **model-proposed path** beside the manual/external one. Protocol, validation grammar,
-API view, Proposals DOM and hot-reload rules: [mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1); this is the containerized operator recipe. The
-console never starts a toolhost.
+0033](adr/0033-model-proposed-tool-sedimentation.md)) adds the **model-proposed path** beside person-configured MCP servers and manual artifacts. Since
+v0.21.0 the MCP server registry, MCP secrets and the active DB tools live in `console.db`/the secret store, and the console manages the local
+`limes-toolhost` container from the dedicated image ([ADR 0035](adr/0035-person-console-registries-and-toolhost.md)). Protocol, validation grammar,
+API view, Proposals DOM and hot-reload rules: [mcp.md](mcp.md#model-proposed-tools-adr-0033-phase-1); this is the local recipe.
 
 ### 1. Build the images and the tool
 
@@ -1051,9 +1142,10 @@ just image-code-moonbit   # limes:code-moonbit: MoonBit + limes-forge + limes-to
 just image-toolhost       # limes-toolhost:dev: static limes-toolhost + moonrun, no compiler
 ```
 
-A session builds/tests a tool only in the builder image with `forge` (and `shell`) granted: `setup --image limes:code-moonbit` (or
-`LIMES_LAUNCHER_IMAGE=limes:code-moonbit` under `serve`), or directly `LIMES_IMAGE=limes:code-moonbit LIMES_ALLOW_SHELL=1 LIMES_ALLOW_FORGE=1 limes
-run ...`. The New form sends `task`/`model` and (with **Run commands**) `allow_shell: true` plus `sources`; `allow_forge` is API-only:
+A session builds/tests a tool only in the builder image with `forge` (and `shell`) granted: configure the console's session image with
+`setup --image limes:code-moonbit`, or under `serve` set `LIMES_LAUNCHER_IMAGE=limes:code-moonbit`; for a direct run use `LIMES_IMAGE=limes:code-moonbit
+LIMES_ALLOW_SHELL=1 LIMES_ALLOW_FORGE=1 limes run ...` with a provider configured in the console (or a legacy gateway env key). The New form sends
+`task`/`model` and (with **Run commands**) `allow_shell: true` plus `sources`; `allow_forge` is API-only:
 
 ```sh
 curl -sS -X POST "http://127.0.0.1:18991/api/sessions" \
@@ -1068,18 +1160,18 @@ command naming the grant (best-effort; the builder image is the gate). A tool-fi
 
 ### 2. Model-proposed tools (Phase 1, ADR 0033)
 
-The model proposes; the console validates/materializes and owns `console.db`; the operator-pre-provisioned toolhost is a DB-free directory server:
+The model proposes; the console validates/materializes and owns `console.db`; `limes-toolhost` remains a DB-free directory server:
 
 ```sh
 limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.json"}'
 ```
 
 The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`. Limits: manifest
-≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; candidates go to
-`<home>/tools/candidates/<tl_id>/`; invalid proposals are not stored and append `tool_propose_denied`. Pure-compute tools auto-activate (**session**
-scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot widen scope); capability-bearing tools (`fs`/`net`/`env`/`process`) stay
-`pending` until the operator grants the full set in **Proposals** (facts, grant/reject/revoke, no ranking) or via the API (404/409/400/500). Operator
-actions append `control_events` (six actions, separate from `console_audit`):
+≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; invalid proposals are not stored and append
+`tool_propose_denied`. Pure-compute tools auto-activate (**session** scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot
+widen scope); capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
+grant/reject/revoke, no ranking) or via the API (404/409/400/500). Person actions append `control_events` (six actions, separate from
+`console_audit`):
 
 ```sh
 export CONSOLE=http://127.0.0.1:18991
@@ -1096,133 +1188,128 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json'   -d '{}' "$CONSOLE/api/tool-proposals/<tl_id>/revoke"
 ```
 
-**Serve once.** Run the operator toolhost on `limes-console-net` with the active directory mounted read-only; it has no DB/compiler/key and rescans
-per request (hot activation/revocation):
+**Serving.** The console materializes active DB tools under `<home>/tools/active/<name>/`; the managed local `limes-toolhost` container serves them at
+`http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`). The console starts it when it starts and on `POST
+/api/toolhost/start`; unknown `/mcp/<name>` is 404 and invalid/duplicate entries are skipped with a warning. `start` forwards
+`LIMES_TOOLHOST_URL`, `LIMES_TOOLHOST_IMAGE`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` when set (`LIMES_TOOLHOST_IMAGE` defaults to
+`limes-toolhost:dev`); see [Toolhost: managed local container](#3-toolhost-managed-local-container). `limes_control` is offered only when
+`LIMES_TOOL_PROPOSALS` is on **and** the console knows its own internal URL (`LIMES_LAUNCHER_MCP_INTERNAL_URL`) and `LIMES_MCP_INTERNAL_TOKEN`; the
+gateway adds `x-limes-session-id` only for that lease. With a running managed toolhost (or an external `LIMES_TOOLHOST_URL`), active DB tools appear
+in catalogs as `limes_tool_<name>`; when the toolhost is unavailable they stay recorded but `served:false`, in no catalog and not callable. With
+proposals disabled, existing DB tools still serve. Per-session catalogs live at `<home>/mcp/catalogs/<session>.json` (`LIMES_MCP_CATALOG` points at
+the session's file; `<home>/mcp/catalog.json` is the global default). Person-created MCP servers may not use `limes_control`/`limes_tool_*`; DB
+tools ignore the MCP server allowlist. Workflow: build/test → propose → grant/reject/revoke → toolhost running → call via `limes-mcp`.
+
+### 3. Toolhost: managed local container
+
+Locally the console's socket launcher owns one container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE` (default
+`limes-toolhost:dev`; the released image is `ghcr.io/xudaotutou/limes-toolhost` with the same tags as the runtime/console images):
+
+- mounts `<host_home>/tools/active` read-only at `/tools`, runs `serve --tools-dir /tools --listen 0.0.0.0:19876`, publishes **no host port**, and
+  carries ownership labels (`app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console`);
+- is started idempotently by the console server on startup and by `POST /api/toolhost/start`; `POST /api/toolhost/stop` and `/restart` act on the
+  owned container, and `limes-console down` removes it best-effort (only when its labels match — a foreign same-name container is never touched);
+- reports real state at `GET /api/toolhost` and in the **Toolhost** view: `{mode, url, image, status, detail, updated_at}` with `status` one of
+  `running`, `stopped`, `starting`, `failed`, `unsupported`, `external`. A missing image is a soft `failed` with a build hint
+  (`just image-toolhost`); the console keeps running and active DB tools stay unserved until the image exists and it starts.
+
+`LIMES_TOOLHOST_URL` remains only as an **external override** for tests or a hand-run toolhost: when set, `mode` is `external` and the console never
+starts, stops or restarts a container. To run one by hand on the console network (for explicit manifests, or `--tools-dir` without the managed
+container):
 
 ```sh
-export LIMES_HOME="$HOME/.limes"
-docker run -d --name limes-toolhost --network limes-console-net   -v "$LIMES_HOME/tools/active:/tools/active:ro" limes-toolhost:dev   serve --tools-dir /tools/active --listen 0.0.0.0:19876
+just image-toolhost
+docker run -d --name limes-toolhost-external --network limes-console-net \
+  -v "$LIMES_HOME/tools/active:/tools:ro" limes-toolhost:dev \
+  serve --tools-dir /tools --listen 0.0.0.0:19876
+# then start the console with an external override; active DB tools use http://limes-toolhost-external:19876
+export LIMES_TOOLHOST_URL="http://limes-toolhost-external:19876"
 ```
 
-Per-tool URLs are `http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`); unknown `/mcp/<name>` is 404, invalid/duplicate
-entries are skipped with a warning. Kubernetes example: [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033). **Wire the console**
-before `setup`/`start` (or under `serve`/K8s):
+Bound to `0.0.0.0:19876` **inside** the private network and never published (`serve` executes artifacts). `LIMES_TOOLHOST_STATE` (or
+`LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists idempotency records across restarts. A host toolhost on `127.0.0.1` is
+unreachable from a gateway container; Kubernetes uses a Service/Pod name (its example is unchanged this iteration:
+[k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033)).
+
+### 4. Person-managed MCP servers and manual artifacts
+
+The old file-based registry is gone. Add a server in the **MCP** view or with the person API: the console stores `{name, url, auth_header?,
+tools?, artifact?, credential?|credential_ref?, sessions?, enabled?}` in `console.db`, and the gateway leases a credential (if any) from the console
+secret store. The person supplies the tool list (`[{name, description?, inputSchema?}]`) — the server may be stored with `tools: []` and the list
+filled later; no console-side discovery probe runs in this release. For a hand-run or external MCP server, list its tools explicitly:
 
 ```sh
-export LIMES_TOOLHOST_URL="http://limes-toolhost:19876"   # active DB tools are listed/callable
-export LIMES_TOOL_AUTO_GLOBAL=0                           # 1 = empty-permission tools auto-share
-export LIMES_TOOL_PROPOSALS=1                             # default on; 0 disables tool.propose
-./build/console/limes-console start --no-open
+export CONSOLE=http://127.0.0.1:18991
+export TOKEN=...   # LIMES_CONSOLE_TOKEN
+
+# a write-only secret (optional for a public server), referenced by id
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"mcp","label":"tools token","value":"sentinel"}' "$CONSOLE/api/secrets"
+# -> {"secret":{"id":"sec_…","kind":"mcp","label":"tools token","fingerprint":"…",…}}   (value never returned)
+
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"limes_tools","url":"http://limes-toolhost:19876/mcp","auth_header":"authorization",
+       "tools":[{"name":"hello_tool","description":"hello","inputSchema":{"type":"object","properties":{}}}],
+       "sessions":["session-a"],"credential_ref":"sec_…"}' \
+  "$CONSOLE/api/mcp-servers"
 ```
 
-`start` forwards those three variables when set. `limes_control` is offered only when `LIMES_TOOL_PROPOSALS` is on **and** the console knows its own
-internal URL (`LIMES_LAUNCHER_MCP_INTERNAL_URL`) and `LIMES_MCP_INTERNAL_TOKEN`; the gateway adds `x-limes-session-id` only for that lease. With
-`LIMES_TOOLHOST_URL` unset, active DB tools stay recorded but `served:false`, in no catalog and not callable; with proposals disabled, existing DB
-tools still serve. Per-session catalogs live at `<home>/mcp/catalogs/<session>.json` (`LIMES_MCP_CATALOG` points at the session's file;
-`<home>/mcp/catalog.json` is the global default). Operator registry entries may not use `limes_control`/`limes_tool_*`; DB tools ignore the registry
-`sessions` allowlist. Workflow once per deployment: build/test → propose → grant/reject/revoke → serve once and set `LIMES_TOOLHOST_URL` → call via
-`limes-mcp`.
+For a local Wasm artifact on a hand-run toolhost, add the optional `artifact` object (same metadata shape as the manifest: `name`, `version`,
+`description`, `runtime:"moonrun-v1"`, `sourceSha256`, `wasmSha256`, `visibility`; `visibility:"session"` requires a non-empty `sessions` allowlist).
+`limes-toolhost register --print <manifest...> --url <url>` remains a manifest-verifying helper that prints the server entry for manual transcription;
+its `--registry` file is no longer read by the console. `GET /api/tools` remains the read-only artifact view over DB `mcp_servers` rows carrying
+`artifact` metadata; DB-proposed tools stay on `/api/tool-proposals`. Full shape and validation: [mcp.md](mcp.md#artifact-metadata-and-get-apitools).
 
-### 3. Serve the toolhost on `limes-console-net` (manual path)
+### 5. Hot-add and reuse
 
-```sh
-docker run -d --name limes-toolhost --network limes-console-net \
-  -v "$PWD/artifacts:/artifacts:ro" limes-toolhost:dev \
-  serve /artifacts/my-tool/dist/tool.manifest.json --listen 0.0.0.0:19876
-#   -> register http://limes-toolhost:19876/mcp
-```
-
-Bound to `0.0.0.0:19876` **inside** the private network and never published (`serve` executes artifacts). `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists idempotency
-records across restarts. A host toolhost on `127.0.0.1` is unreachable from a gateway container; Kubernetes uses a Service/Pod name.
-
-### 4. Register the artifact (manual path)
-
-```sh
-export REGISTRY="$HOME/.config/limes/mcp/registry.json"   # operator-owned, outside LIMES_HOME
-export TOOLHOST_URL="http://limes-toolhost:19876/mcp"     # as the gateway reaches it
-
-build/toolhost/limes-toolhost register /path/to/my-tool/dist/tool.manifest.json \
-  --registry "$REGISTRY" \
-  --url "$TOOLHOST_URL" \
-  --server my_tool \
-  --session session-b \
-  --visibility session
-```
-
-`register` validates the manifest and entry digest, writes the server entry and merges the allowlist (idempotent; `--session` repeats; `--visibility`
-defaults `shared`; `--url` required on create; `--server` defaults to the existing server else artifact name; `--print` writes nothing;
-tampered/missing Wasm refused; one artifact per entry; collisions error; other keys preserved). Full flags and registry shape:
-[mcp.md](mcp.md#local-wasm-tools-limes-toolhost).
-
-### 5. Start the console with MCP wired
-
-Export the two host paths (both **outside `LIMES_HOME`**) and run `setup`/`start`; the bootstrap mounts them and wires the internal URL/token:
-
-```sh
-export LIMES_HOME="$HOME/.limes"
-export LIMES_MCP_CONFIG_FILE="$REGISTRY"
-export LIMES_MCP_SECRETS_DIR="$HOME/.config/limes/mcp-secrets" # outside LIMES_HOME; may be empty for public toolhosts
-
-./build/console/limes-console setup --runtime docker --image limes:dev --console-image limes-console:dev
-./build/console/limes-console start --no-open
-```
-
-`start` mounts registry/secrets read-only at `/mcp/registry.json` and `/mcp/secrets`, passes
-`LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh internal token, forwards the three tool variables when set, and keeps
-`limes-console-net`. The console merges the operator registry with active DB tools and `limes_control` into the catalogs; the gateway leases the
-internal URL/token and `LIMES_MCP_SESSION_TOKEN` (no `LIMES_API_KEY`), and the agent gets `LIMES_MCP_SESSION_TOKEN`, `LIMES_ALLOW_SHELL`,
-`LIMES_ALLOW_FORGE`, `LIMES_TOOL_GRANTS`. A missing/invalid registry warns and starts empty (picked up once valid); DB tools and `limes_control`
-follow their own env. Under `serve` the same variables apply; the registry is optional for DB tools/`limes_control`, needed for external servers and
-manual artifacts.
-
-### 6. Hot-add and reuse
-
-**Model-proposed tools** hot-reload without a restart (DB + `<home>/tools/active/<name>/` + catalogs; the toolhost scans per request). **Manual
-artifacts** hot-add on the next MCP-touching request (`GET /api/tools`, `/internal/mcp/lease`, `/internal/mcp/policy`, or `POST /api/sessions` before
-launch), which re-reads/validates the registry; a bad edit keeps the last good state, logs a warning and recovers on a valid edit
-([mcp.md](mcp.md#local-wasm-tools-limes-toolhost)). A tool-first session reaches the tool through the constrained bridge:
+**Model-proposed/DB tools** hot-reload through `console.db` + `<home>/tools/active/<name>/` + rewritten catalogs; the managed toolhost scans the
+active directory per request. **MCP servers** take effect when the console writes the next catalog (`POST /internal/mcp/policy`/`lease`, session
+creation, or the next MCP-touching request) — no restart, no file to edit. A tool-first session reaches tools through the constrained bridge:
 
 ```sh
 limes-mcp list
-limes-mcp describe my_tool my_tool
-limes-mcp call my_tool my_tool '{"text":"x"}'
+limes-mcp describe limes_tools hello_tool
+limes-mcp call limes_tools hello_tool '{"text":"x"}'
 ```
 
-The call appears in the gateway ledger as `mcp:my_tool/my_tool`; the result is ordinary untrusted tool output. Arbitrary commands are refused by the
+The call appears in the gateway ledger as `mcp:<server>/<tool>`; the result is ordinary untrusted tool output. Arbitrary commands are refused by the
 tool-first policy, and a call is one shell + CLI round trip (no typed `tools` import: ADR 0029).
 
-**Limits and safety.** The console never starts/stops the toolhost; it reads only `<home>/tools/active`, never `console.db`, and holds no
-DB/compiler/key. `limes:code-moonbit` is the only builder image; never publish the toolhost publicly (it executes artifacts). Quotas, size limits and
-digest validation reject clearly and never truncate. The **Proposals** view is the UI for DB tools; no registry UI, marketplace or OCI publication.
-Back up `<home>/tools/` with `console.db`; catalogs are derived. A separated sandbox cannot reach the gateway, so networked MCP there waits for the
-broker in [limitations](limitations.md). **Freehand:** the model decides what to keep/propose/call/retry; the environment supplies facts and bounds;
-capability authority stays with the operator (`LIMES_TOOL_AUTO_GLOBAL` default off); no automatic capture, capability-gap counter, `reusable` flag,
+**Limits and safety.** The toolhost reads only `<home>/tools/active`, never `console.db`, and holds no DB/compiler/provider/MCP key. The active
+directory is mounted read-only; the toolhost stays on the private console network and is never published publicly (it executes artifacts).
+`limes:code-moonbit` is the only builder image. Quotas, size limits and digest validation reject clearly and never truncate. The **Proposals** view
+is the UI for DB tools; the **MCP** view configures person MCP servers; no marketplace or OCI publication. Back up `<home>/tools/`, `console.db` and
+the secret store together; catalogs are derived. A separated sandbox cannot reach the gateway, so networked MCP there waits for the broker in
+[limitations](limitations.md). **Freehand:** the model decides what to keep/propose/call/retry; the environment supplies facts and bounds;
+capability authority stays with the person (`LIMES_TOOL_AUTO_GLOBAL` default off); no automatic capture, capability-gap counter, `reusable` flag,
 auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check).
 
 ## `serve` and the environment-driven console
 
 `serve` (or no command) is the console without `config.json`: the environment is the configuration (console image entrypoint and Kubernetes mode).
 
-- **Authentication** is one shared bearer token: `serve` requires `LIMES_CONSOLE_TOKEN` at startup; `LIMES_CONSOLE_TOKEN_USER` (default `operator`)
-  labels the operator. Only those two configure auth (removed auth variables are ignored); no per-user identity, alternate auth mode or admin-only
-  endpoint — the token holder sees every session and may call retention.
+- **Authentication** is one shared bearer token: `serve` requires `LIMES_CONSOLE_TOKEN` at startup; `LIMES_PERSON_LABEL` (default `person`) labels
+  the person (`LIMES_CONSOLE_TOKEN_USER` is removed and ignored). Only those two configure auth; no per-user identity, role, alternate auth mode or
+  admin-only endpoint — the token holder sees every session and may call retention. `serve` **starts without a provider**: provider/MCP lease requests
+  fail clearly until the person configures one in the console; `LIMES_PROVIDER_KEY_FILE` is not required (K8s/legacy only).
 - **`LIMES_CONSOLE_LISTEN`** defaults to `127.0.0.1:18991`; the container sets `0.0.0.0:18991`. No TLS: loopback or a private network/TLS proxy; a
   non-loopback listener warns.
 - **State and launching:** `LIMES_HOME`, `LIMES_UI_DIST`, `LIMES_LAUNCHER=none|socket|k8s` (`none` default, read-only; legacy
   `local|kiri|docker|podman` aliases remain), `LIMES_LAUNCHER_PROFILE`, `_SOCKET`, `_HOST_HOME`, `_NETWORK`, `_MCP_INTERNAL_URL`,
-  `LIMES_MCP_INTERNAL_TOKEN`, `_CMD`, `_IMAGE`, `LIMES_PROVIDER_KEY_FILE`, `LIMES_LAUNCHER_KEY_SECRET` (K8s), `_NAMESPACE`, the PVC/ConfigMap/API
-  variables, and runtime knobs `LIMES_LAUNCHER_USER` (`1000:1000`), `LIMES_LAUNCHER_SELINUX` (`auto|on|off`), `LIMES_LAUNCHER_PULL`
-  (`auto|always|never`). `FileLimits` reads the nine limits; `GET /api/host` reports `files` (true for socket or K8s with `LIMES_LAUNCHER_STATE_PVC`;
-  else false) with `host_bridge: null`. **Host bridge env (P2):** `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (both or neither; loopback URL,
+  `LIMES_MCP_INTERNAL_TOKEN`, `_CMD`, `_IMAGE`, `LIMES_PROVIDER_KEY_FILE` (K8s/legacy only), `LIMES_LAUNCHER_KEY_SECRET` (K8s), `_NAMESPACE`, the
+  PVC/API variables, `LIMES_CONSOLE_SECRETS_DIR` (default `<home>/secrets`), `LIMES_PERSON_LABEL`, `LIMES_TOOLHOST_URL`,
+  `LIMES_TOOLHOST_IMAGE`/`LIMES_TOOLHOST_CONTAINER`/runtime socket as needed by the managed toolhost, and runtime knobs `LIMES_LAUNCHER_USER`
+  (`1000:1000`), `LIMES_LAUNCHER_SELINUX` (`auto|on|off`), `LIMES_LAUNCHER_PULL` (`auto|always|never`). `FileLimits` reads the nine limits;
+  `GET /api/host` reports `files` (true for socket or K8s with `LIMES_LAUNCHER_STATE_PVC`; else false) with `host_bridge: null`. **Host bridge env (P2):** `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (both or neither; loopback URL,
   64-hex token) enable the bridge and `/api/host` reports `{"url","token"}`; `start`/`up` set them only when the bridge came up; K8s and hand-run
   `serve` stay `null`; no other route exposes them.
-- **Git tokens (P1b)** are separate: `LIMES_GIT_TOKEN` / `LIMES_GIT_TOKEN_FILE` / `LIMES_GIT_USERNAME` (default `x-access-token`) are read from the
-  console/launcher env, with `<config>/git.token` (sibling of `provider.key`) as the local default when `LIMES_PROVIDER_KEY_FILE` is set; `start` mounts
-  `/config` and forwards none of the three.
-- **Operator label, quotas, retention, audit:** `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`, `LIMES_RETENTION_DAYS`,
-  `LIMES_AUDIT_FILE`; `start` forwards the first four plus the nine limits and fixes `LIMES_AUDIT_FILE=/state/audit/usage.jsonl` (host value ignored);
-  hand-run `serve` and K8s honour their env's value. Quotas apply to the operator label; retention report/prune are token-holder actions and prune only
-  `ephemeral/`. API contract: [the console](../console/README.md); K8s: [deploying](deploy.md#the-console-optional), [console on
+- **Git tokens (P1b and skills)** are separate: `LIMES_GIT_TOKEN` / `LIMES_GIT_TOKEN_FILE` / `LIMES_GIT_USERNAME` (default `x-access-token`) are read
+  from the console/launcher env, with config-directory `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, else `LIMES_CONSOLE_CONFIG_DIR`, else a
+  legacy `LIMES_PROVIDER_KEY_FILE` sibling) as the local default; `start` mounts `/config` and forwards none of the three.
+- **Person label, quotas, retention, audit:** `LIMES_PERSON_LABEL`, `LIMES_MAX_SESSIONS_PER_OWNER`, `LIMES_MAX_SPEND_USD_PER_OWNER`,
+  `LIMES_RETENTION_DAYS`, `LIMES_AUDIT_FILE`; `start` forwards the first four plus the nine limits and fixes `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`
+  (host value ignored); hand-run `serve` and K8s honour their env's value. Quotas apply to the person label; retention report/prune are token-holder
+  actions and prune only `ephemeral/`. API contract: [the console](../console/README.md); K8s: [deploying](deploy.md#the-console-optional), [console on
   kiri](kiri-console-deploy.md). `setup`/`start`/`down` are single-host only.
 
 ## Legacy: host-CLI launcher and host-run `serve`
@@ -1238,9 +1325,10 @@ keep working (`setup` adds `console_image`/`socket`), and `kiri-socket` remains 
 Under the state home, each path's writer and role are in the [storage layout](#storage-layout-retention-and-deletion) and
 [architecture](architecture.md#storage-and-trust-domains-sqlite-wal-plus-files): the host entry writes `host-bridge.json`; the host/session process
 writes `sessions/<id>/` (model-writable record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`,
-`host.pid`, `.lock`); `console/db` writes `console.db` (`0600`); the launcher writes `files/`, `tools/`, `uploads/`, `human/`, `workspaces/` and
-`ephemeral/`; the gateway writes `audit/usage.jsonl`; the console writes derived `mcp/` catalogs; `<config>/git.token` is operator-owned;
-`launches.jsonl`/`console-audit.jsonl` are legacy import inputs renamed `.imported`; upload staging is TTL-swept and not a source until create.
+`host.pid`, `.lock`); `console/db` writes `console.db` (`0600`); the launcher writes `files/`, `tools/`, `skills/`, `uploads/`, `human/`,
+`workspaces/`, `ephemeral/` and the secret store `<config>/secrets`; the gateway writes `audit/usage.jsonl`; the console writes derived `mcp/` catalogs
+and manages the `limes-toolhost` container; `<config>/git.token` is person-owned; `launches.jsonl`/`console-audit.jsonl` are legacy import inputs
+renamed `.imported`; upload staging is TTL-swept and not a source until create.
 
 A console-started session is an ordinary session directory plus a launch record. The browser/API can **start** (`POST /api/sessions`; 501 when
 `LIMES_LAUNCHER=none`); **soft-stop** a socket session (`POST /api/sessions/{id}/stop`; 409 when not running/live; 501 for K8s; legacy local uses
@@ -1256,22 +1344,28 @@ watch`) and MoonBit `console/session` — pinned by shared fixtures and the gold
 
 ## Security notes
 
-- **Provider-key boundary.** `config.json` and argv never contain the key; `setup` reads it once and writes only `provider.key`. The console's
-  provider control plane reads that file (or `LIMES_PROVIDER_CONFIG_FILE` + `LIMES_PROVIDER_SECRETS_DIR`) and serves one short-lived lease to the
-  gateway, which keeps it only in memory; the agent's argv/env never contain it. Without the internal URL/token the legacy local launcher passes it by
-  env name (`-e LIMES_API_KEY`) to the gateway only; on K8s the legacy `LIMES_LAUNCHER_KEY_SECRET` names a `secretKeyRef` the console does not read
-  while the managed path uses the registry/lease (ADR 0016). The console never prints the key or lease; the audit mount gives the gateway only the
-  ledger directory at `/audit` and `LIMES_AUDIT_FILE` (fixed under `/state` by `start`); the agent gets neither. Inside `LIMES_HOME` only `<home>/audit`
-  and its subdirectories may be mounted.
+- **Credential boundary (ADR 0035).** Providers and MCP credentials live in the console secret store (`LIMES_CONSOLE_SECRETS_DIR`; local
+  `/config/secrets`, `0600` files in a `0700` dir), mounted read-write only into the console container and outside `$LIMES_HOME`; `config.json`,
+  `console.db`, audit, catalogs, logs and argv never contain a secret value. The console reads a value only to answer the internal lease endpoints and
+  hands the session's gateway one in-memory copy; the gateway injects it upstream and the agent's argv/env never contain it. `serve` and `start` need
+  no `provider.key`; the legacy gateway `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains only for console-less Compose/manual gateway
+  deployments, and on K8s the legacy `LIMES_LAUNCHER_KEY_SECRET` names a `secretKeyRef` the console does not read (K8s provider/skills wiring is
+  unchanged this iteration). The console never prints a secret value or lease; the audit mount gives the gateway only the ledger directory at `/audit`
+  and `LIMES_AUDIT_FILE` (fixed under `/state` by `start`); the agent gets neither. Inside `LIMES_HOME` only `<home>/audit` and its subdirectories may
+  be mounted; the agent never mounts the config dir or secret store.
 - **The console container is root-equivalent** (it mounts the runtime socket) and the console token is a root-equivalent bearer credential in the
   container environment; there is no TLS in the process, so keep the port on loopback and put a TLS proxy in front of a shared deployment. **Kiri is
   root-equivalent** too (`--user <LIMES_LAUNCHER_USER>`, default `1000:1000`, `0:0` root); treat its agents as downweighted. The token is printed once
   and never persisted; no per-user accounts/roles; restarting `start` rotates it.
-- **MCP secrets stay outside the state home** (mounted read-only at `/mcp/registry.json` and `/mcp/secrets`); the toolhost stays on the private
-  network. **Git token (P1b)** is console-side and separate from the provider key: resolved from `LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE`, or
+- **MCP secrets and tokens** live only in the console secret store and are write-only through the API/UI (`GET /api/secrets` returns metadata and a
+  fingerprint; `POST` returns metadata only); MCP leases are the only place a value leaves the console. The toolhost stays on the private
+  network and carries no key/DB. **Git token (P1b and skill import)** is console-side: resolved from `LIMES_GIT_TOKEN`, `LIMES_GIT_TOKEN_FILE`, or
   config-dir `git.token`, passed only into the `git` child env (never argv/logs/DB/sources/launch records/gateway/agent; errors redact it); URLs must
   not carry credentials; no SSH keys; `git` is a console control-plane dependency; push is a person action (no model/force push, no PR). **Project
-  instructions** are operator-authored at `/human/project.md`, not prompt injection or host policy.
+  instructions** are person-authored at `/human/project.md`, not prompt injection or host policy.
+- **Skills are read-only to the agent.** Imported bytes under `<home>/skills/` are host-owned; local/socket sessions mount them read-only at `/skills`;
+  the host indexes them per run and points the prompt only at the index. There is no model write path and no prompt injection; delete/import are
+  person actions in the console (audited `skill_import`/`skill_delete`).
 - **Source gates:** `scripts/check-console-security.sh` (in `just check`) enforces key-naming, process-spawn, write allow-list and MoonBack
   confinement rules; tests/harness/CI smoke cover auth-before-404, constant-time token comparison, allow-listed writes and no-key-in-agent. **Agent
   downweighting is part of the deployment, not a console switch** — quotas and audit are guardrails, not isolation ([limitations](limitations.md), [ADR
@@ -1307,7 +1401,7 @@ just ui-test                # jsdom wire test, including Open a folder / Save to
 ```
 
 `console/tests/` drives the real binary over loopback with fake runtimes; `moon-console-golden` (CI/release, not `just check`) compares the 43-entry
-golden store (18 Rust-console transcripts + 25 candidate-recorded); provenance, oracle modes and full coverage/counts are in
+golden store (43 candidate-recorded transcripts as of ADR 0035; the 18 originally oracle-captured and 25 candidate-recorded cases were re-recorded); provenance, oracle modes and full coverage/counts are in
 [verification](verification.md) and the [harness README](../console/tests/README.md). `just console-container-test` (Docker/CI-only) runs `setup` +
 `start --detach`, checks labels/network/env/mounts, `/api/health`, `/api/tools`, the P2 bridge lifecycle, a session create/delete, the ADR 0031 files
 phase and soft stop (`REQUIRE=1` in CI).
@@ -1316,16 +1410,17 @@ phase and soft stop (`REQUIRE=1` in CI).
 
 | symptom | what it means / what to do |
 |---|---|
-| `the config directory … is the same directory` / `is inside the console home` / `the provider key file … is inside the console home` / `the console home … is inside the config directory` | Config dir and key must live outside `LIMES_HOME`, and the home must not sit under the config dir. Move one or set `--config-dir`. |
+| `the config directory … is the same directory` / `is inside the console home` / `the console home … is inside the config directory` | Config dir (secrets, `git.token`) must live outside `LIMES_HOME`, and the home must not sit under the config dir. Move one or set `--config-dir`. |
 | `no config.json at …` | `start`/`down` need a config written by `setup` in the same config dir (`--config-dir`/`LIMES_CONSOLE_CONFIG_DIR`). |
-| `no provider key` / empty key | Run `setup` with `--key-file FILE` or non-empty `LIMES_API_KEY`, or place `provider.key` in the config dir; for `serve`, set `LIMES_PROVIDER_KEY_FILE` or `LIMES_LAUNCHER_KEY_SECRET` (K8s). |
+| `no provider configured` / provider lease fails | The console has no enabled provider yet: add one in the **Providers** view or `POST /api/providers` (a `provider.key` is no longer read by `setup`/`start`/`serve`). K8s keeps its legacy Secret path. |
+| Toolhost shows `failed` / active DB tools are `served:false` | The managed image is missing (`just image-toolhost`, or set `LIMES_TOOLHOST_IMAGE` to a published tag like `ghcr.io/xudaotutou/limes-toolhost:0.21.0`) or the runtime refused to start it; the view's `detail` says why. Start/restart from the **Toolhost** view or `POST /api/toolhost/start`. |
 | `could not run "kiri"` / `probe timed out after 10000ms` / `engine is not ready` | Runtime not on `PATH` or its engine/VM not running. Start it or pass `--runtime`; a probe is bounded at 10 s. |
 | `Kiri on Linux needs a Docker-compatible socket …` | Kiri has no fixed socket path: pass `--socket PATH`/`LIMES_CONSOLE_SOCKET` or choose docker/podman; Windows/Kiri uses `tools/limes-launcher`. |
 | `runtime socket "…" does not exist` | Daemon not running or `config.json`'s `socket` stale: start it, or rerun `setup --socket PATH`/set `LIMES_CONSOLE_SOCKET`. |
 | `image "limes:dev" is not present` / console image missing | Build with `just image`/`just console-image`, or rerun `setup` without `--no-pull`; `start` never pulls. |
 | `no built UI found` / `is not a directory containing index.html` | Explicit `--ui-dist`/`LIMES_UI_DIST` invalid: omit it (image `/ui`) or run `just ui` and point at `build/ui`. |
 | `could not listen on …` | Address in use/invalid: rerun `setup --listen 127.0.0.1:18991`; for `serve`, set `LIMES_CONSOLE_LISTEN`. |
-| `start` fails after starting (`health check failed …`) | Container unhealthy; bootstrap prints the log tail (token redacted) and removes it. Check `provider.key`, `config.json`, or an image too old for `LIMES_LAUNCHER=socket` (`just console-image`). |
+| `start` fails after starting (`health check failed …`) | Container unhealthy; bootstrap prints the log tail (token redacted) and removes it. Check `config.json`, the secret dir permissions, or an image too old for `LIMES_LAUNCHER=socket` (`just console-image`). |
 | A same-named `limes-console` container is foreign / refused | It lacks the three ownership labels (`app.kubernetes.io/name=limes`, `limes/console-role=console`, `limes/console-managed-by=limes-console`); remove/rename it. `start`/`down` never touch foreign containers. |
 | `limes-console down` says it removed nothing | No owned container exists (success); session containers and state are left alone. |
 | The browser did not open | Use the printed base URL and token; openers are best-effort (`--no-open`/`LIMES_NO_BROWSER=1` disable them). |
@@ -1334,6 +1429,7 @@ phase and soft stop (`REQUIRE=1` in CI).
 | `permission denied` writing `sessions/` or `/human` | Container user and home files disagree: sessions run as `LIMES_LAUNCHER_USER` (default `1000:1000`); Podman adds `keep-id`. A root bootstrap chowns session/ephemeral/audit dirs (failed chown fails the start); a non-root bootstrap runs as host uid:gid with no chown, so its uid must own the dirs. Adjust `LIMES_LAUNCHER_USER` or run as the matching user. |
 | A Kiri launch behaves like root unexpectedly | `LIMES_LAUNCHER_USER` defaults to `1000:1000`; `0:0` deliberately runs the agent as root. Kiri is root-equivalent: downweight its agents and expose no host secrets. |
 | `could not give … to …: chown exited …` | A root bootstrap could not hand host dirs to container users: use a numeric `LIMES_LAUNCHER_USER` (`1000:1000` or `0:0`) or run as that user; the start stops before any container runs. |
+| `limes-toolhost` container is foreign / refused | It lacks the console's toolhost labels (`app.kubernetes.io/name=limes`, `limes/console-role=toolhost`, `limes/console-managed-by=limes-console`); the console never reads, stops or replaces it. Remove/rename it or use a separate external toolhost via `LIMES_TOOLHOST_URL`. |
 | `LIMES_AUDIT_FILE` errors (`is empty`, `must name a ledger file`, `would mount the filesystem root`, `is or contains LIMES_HOME`, `is inside LIMES_HOME … but is not under`) | From `serve`/legacy/K8s that configured `LIMES_AUDIT_FILE`; `start` ignores a host value and fixes `/state/audit/usage.jsonl`. Use a file under `<home>/audit/` (default `<home>/audit/usage.jsonl`; subdirectories allowed) or outside `LIMES_HOME`; not a directory, trailing slash, `/`, the home or an ancestor, or another in-home dir (`sessions`, `ephemeral`, `human`, `workspaces`, `audit2`). Relative paths resolve against the console's cwd. |
 | A `POST /api/sessions` is refused with a workspace error | The socket launcher accepts only workspaces inside the state root (`<home>/workspaces/<session>`). |
 | `POST /api/sessions` with `sources` returns 400 about `allow_shell` | Sources need shell commands: pass `allow_shell: true` (tick **Run commands**; attaching never ticks it) or remove the files; tool-first sessions cannot read sources. |
@@ -1359,7 +1455,7 @@ phase and soft stop (`REQUIRE=1` in CI).
   E2E; a recorded live Docker/Podman/Kubernetes run is pending. See [limitations](limitations.md), [Kiri console deploy](kiri-console-deploy.md),
   [deploying](deploy.md#the-console-optional), [What is not in P0–P2](#what-is-not-in-p0p1ap1bp2) and [Local host bridge
   limits](limitations.md#local-host-bridge-p2).
-- **Operator label, quotas, retention and audit details** are in [the console](../console/README.md) and [operations](operations.md).
+- **Person label, quotas, retention and audit details** are in [the console](../console/README.md) and [operations](operations.md).
 
 ## Related
 

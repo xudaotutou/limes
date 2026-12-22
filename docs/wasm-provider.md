@@ -13,7 +13,7 @@ deferred: the OpenSandbox client and mock conformance tests stay in the tree; th
 execution-sandbox work is the **local sandbox** (`bwrap` + per-command namespaces). The
 **Wasm tools closed loop** (`limes-forge` + `limes-toolhost`; ADR 0017, roadmap item 1)
 shipped its M1 on 2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md));
-[mcp.md](mcp.md#the-tool-loop-closed) records the remaining operator steps and limits, and no
+[mcp.md](mcp.md#the-tool-loop-closed) records the remaining person steps and limits, and no
 typed `tools` import is planned.
 
 ## Scope
@@ -34,7 +34,7 @@ kind of execution. If only host tools/sub-agents use Wasm, WIT does not change a
 |---|---|
 | agent loop as Wasm | shipped: MoonBit component, WIT 0.3.0, wasmtime 51, WASI preview2 |
 | provider SPI / OCI | shipped: local + mock, and an OpenSandbox client (mock-tested; real integration deferred); lifecycle, execd, volumes, network policy |
-| Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped, operator-managed); a `WasmSandbox` for `work` is **absent and not planned in-house** (ADR 0028) |
+| Wasm runtime (independent) | tools: `limes-toolhost` + `moonrun` (shipped; managed locally by the console or run as an external service); a `WasmSandbox` for `work` is **absent and not planned in-house** (ADR 0028) |
 | Wasm workload | **deferred** (ADR 0028): no in-house artifact model, `run_module`, WASI policy, fuel/epoch or module cache; adopt a mature open-source runtime when a need appears |
 | supply chain / conformance | OCI digest only; no Wasm digest/signature/cache or Wasm provider tests |
 

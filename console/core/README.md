@@ -1,9 +1,9 @@
 # console/core
 
 The framework-free core of the MoonBit console: startup configuration, session-id
-validation, single-operator bearer-token authentication, the console's own audit trail (rows
-in `console.db`), the per-owner spend quota reader and retention of disposable `ephemeral/`
-workspace copies.
+validation, single-person bearer-token authentication, the console's own audit trail (24
+actions, rows in `console.db`), DB-backed provider/MCP control over the console secret store,
+the per-owner spend quota reader and retention of disposable `ephemeral/` workspace copies.
 
 It has no MoonBack dependency and no socket code; it calls `limes/console/db` for the audit
 rows (`console_audit`). `console/server` maps HTTP requests onto these functions,
@@ -11,16 +11,18 @@ rows (`console_audit`). `console/server` maps HTTP requests onto these functions
 follows the earlier Rust console's rules and error text, with the intentional differences
 listed under "Differences from Rust".
 
-The console is single-operator: one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates
+The console is single-person: one shared bearer token (`LIMES_CONSOLE_TOKEN`) authenticates
 every `/api/*` request except the public `/api/health` probe and the page shell, and
-`LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels that operator on owner and audit
-fields. There are no per-user identities, alternate authentication modes, administrator roles
-or JWT/SSO support. Owner fields are attribution, not access control.
+`LIMES_PERSON_LABEL` (default `person`; `LIMES_CONSOLE_TOKEN_USER` is removed) labels that
+person on owner and audit fields. There are no per-user identities, roles, alternate
+authentication modes or JWT/SSO support. Owner fields are attribution, not access control.
 
-The one non-negotiable rule lives in config: **no token, no process**. Nothing in this
-package reads a provider credential — only the *path* of the gateway's key file and the
-*name* of a Kubernetes Secret (`LauncherSettings.provider_key_file` / `key_secret`), which
-the launcher reads at launch time.
+The one non-negotiable rule lives in config: **no token, no process**. `console/core` itself
+names no secret value; `provider.mbt`/`mcp.mbt` resolve a `credential_ref` from the console
+secret store only to build an internal lease, and config parses the secret-store path
+(`LIMES_CONSOLE_SECRETS_DIR`), the toolhost settings and (K8s/legacy only) the *path* of a
+gateway key file / the *name* of a K8s Secret (`LauncherSettings.provider_key_file` /
+`key_secret`).
 
 ## Build and test
 
@@ -58,7 +60,7 @@ secrets.
   octets, bracketed IPv4, zone ids and out-of-range ports are refused.
 - `AuthSettings` (public mutable fields; constructors `AuthSettings::default()`,
   `token_mode(token)`, `token_mode_for(token, user)`): `token : String` and
-  `token_user : String`. `Show` redacts the token. There is no mode field: the console
+  `token_user : String` (the person label; `PERSON_LABEL_VAR`/`DEFAULT_PERSON_LABEL`). `Show` redacts the token. There is no mode field: the console
   authenticates with the shared token only.
 - `LauncherSettings` (public mutable fields; `LauncherSettings::default()`) — the Rust
   oracle fields plus the rewrite's local-runtime knobs:
@@ -75,7 +77,9 @@ secrets.
   `Option::None` in MoonBit pattern matching; `as_str()` and the JSON/launch records still
   say `none`. `RuntimeProfile::from_name`, `SelinuxMode::from_name`,
   `PullPolicy::from_name` and `profile_from_command(command)` are exported for adapters.
-- Constants for every variable and default: `TOKEN_VAR`, `TOKEN_USER_VAR`,
+- Constants for every variable and default: `TOKEN_VAR`, `PERSON_LABEL_VAR`,
+  `DEFAULT_PERSON_LABEL`, `CONSOLE_SECRETS_DIR_VAR`, `TOOLHOST_URL_VAR`,
+  `TOOLHOST_IMAGE_VAR`, `DEFAULT_TOOLHOST_IMAGE`, `MANAGED_TOOLHOST_URL`,
   `LISTEN_VAR`, `HOME_VAR`, `UI_DIST_VAR`, `LAUNCHER_VAR`, `LAUNCHER_PROFILE_VAR`,
   `LAUNCHER_CMD_VAR`, `LAUNCHER_IMAGE_VAR`, `LAUNCHER_NAMESPACE_VAR`,
   `LAUNCHER_KEY_SECRET_VAR`,
@@ -93,7 +97,10 @@ secrets.
   `LIMES_CONSOLE_PROXY_SECRET_HEADER`, `LIMES_CONSOLE_ADMIN_USER`,
   `LIMES_CONSOLE_ADMIN_ROLE`, `LIMES_CONSOLE_JWT_SECRET`,
   `LIMES_CONSOLE_JWT_JWKS_FILE`, `LIMES_CONSOLE_JWT_ISSUER`,
-  `LIMES_CONSOLE_JWT_AUDIENCE`. The bearer token is still required.
+  `LIMES_CONSOLE_JWT_AUDIENCE`. Removed registry/auth variables (`LIMES_CONSOLE_TOKEN_USER`,
+  `LIMES_PROVIDER_CONFIG_FILE`, `LIMES_PROVIDER_SECRETS_DIR`, `LIMES_MCP_CONFIG_FILE`,
+  `LIMES_MCP_SECRETS_DIR`) are likewise ignored, not read; `LIMES_PERSON_LABEL` replaces the
+  person label. The bearer token is still required.
 - `Show for Config` / `Show for AuthSettings` print redacted settings; the bearer token
   never appears in the output.
 
@@ -102,18 +109,18 @@ secrets.
 `LIMES_LAUNCHER` accepts `none` (default), `local`, `k8s`, `socket` (alias
 `kiri-socket`) and the legacy local aliases `kiri`, `docker` and `podman`. `socket` selects
 the Engine API backend: it needs `LIMES_LAUNCHER_HOST_HOME` (the host-visible state root),
-a provider key (or provider leasing), and optionally `LIMES_LAUNCHER_SOCKET` (default
-`/var/run/docker.sock`) and `LIMES_LAUNCHER_NETWORK`; it creates the session containers
-itself. `LIMES_LAUNCHER_PROFILE` accepts `kiri|docker|podman` (trimmed, case-insensitive)
+the internal lease URL/token (provider/MCP leasing), and optionally `LIMES_LAUNCHER_SOCKET`
+(default `/var/run/docker.sock`) and `LIMES_LAUNCHER_NETWORK`; it creates the session
+containers itself (and the managed local toolhost). `LIMES_LAUNCHER_PROFILE` accepts `kiri|docker|podman` (trimmed, case-insensitive)
 and is validated for every backend; for `socket`/`kiri-socket` it selects the profile and
 defaults to `kiri`, and for `local` it overrides the profile/command derivation below.
 An alias selects `backend = Local` and `profile` Kiri/Docker/Podman, with default command
-`kiri`/`docker`/`podman` unless `LIMES_LAUNCHER_CMD` overrides it; the local provider-key
-requirement still applies. Without an alias, `local` derives `profile` from the command's
+`kiri`/`docker`/`podman` unless `LIMES_LAUNCHER_CMD` overrides it; the legacy local
+provider-key/lease path still applies there. Without an alias, `local` derives `profile` from the command's
 basename (both path separators, trailing `.exe` stripped, unknown names use the podman
 shape — same as `console/launcher`); `none` and `k8s` keep `Podman`. `k8s` defaults the
 command to `kubectl` and accepts either `LIMES_PROVIDER_KEY_FILE` or
-`LIMES_LAUNCHER_KEY_SECRET`. `LIMES_LAUNCHER_USER` defaults to `1000:1000` and must be one
+`LIMES_LAUNCHER_KEY_SECRET` (K8s/legacy wiring, unchanged this iteration). `LIMES_LAUNCHER_USER` defaults to `1000:1000` and must be one
 token (no whitespace/control characters, at most 128 bytes);
 `LIMES_LAUNCHER_SELINUX` defaults to `auto` and accepts `auto|on|off` (trimmed,
 case-insensitive); `LIMES_LAUNCHER_PULL` defaults to `auto` and accepts
@@ -149,7 +156,7 @@ error messages mirror `console/launcher/config.mbt`.
   (case-insensitive scheme, no extra parts), `constant_time_eq(Bytes, Bytes)`,
   `constant_time_eq_str(String, String)`.
 - `validate_user_name(user, source) -> Result[Unit, String]` — non-blank, at most 128
-  UTF-8 bytes, no control characters. The same rule validates `LIMES_CONSOLE_TOKEN_USER` at
+  UTF-8 bytes, no control characters. The same rule validates `LIMES_PERSON_LABEL` at
   startup.
 - Server call site:
   `match @core.authenticate_request(config.auth, req.path.to_owned(), fn(n) {
@@ -159,11 +166,14 @@ error messages mirror `console/launcher/config.mbt`.
 
 - `CONSOLE_AUDIT_FILE` is the **legacy** name `console-audit.jsonl` only: the one-time
   importer reads it into `console_audit` and renames it `console-audit.jsonl.imported`; the
-  console no longer writes it. The eleven action constants: `ACTION_LAUNCH`, `ACTION_STOP`,
-  `ACTION_MESSAGE`, `ACTION_ATTACH`, `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD`, P1a
-  `ACTION_HUMAN_FILE` (`human_file`), and P1b `ACTION_GIT_PUSH` (`git_push`),
-  `ACTION_PROJECT_CREATE` (`project_create`), `ACTION_PROJECT_UPDATE` (`project_update`),
-  `ACTION_PROJECT_DELETE` (`project_delete`).
+  console no longer writes it. There are **24** action constants: the eleven session/file
+  actions (`ACTION_LAUNCH`, `ACTION_STOP`, `ACTION_MESSAGE`, `ACTION_ATTACH`,
+  `ACTION_ARTIFACT_PIN`, `ACTION_ARTIFACT_DOWNLOAD`, P1a `ACTION_HUMAN_FILE`, P1b
+  `ACTION_GIT_PUSH`, `ACTION_PROJECT_CREATE`, `ACTION_PROJECT_UPDATE`,
+  `ACTION_PROJECT_DELETE`) and the thirteen ADR 0035 person registry actions
+  (`provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`,
+  `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`).
+  Registry rows record the action/person, never a secret value.
 - `ConsoleAuditEntry { ts : UInt64, user : String, action : String, session : String,
   ok : Bool }` with `to_json_line()` (the pre-SQLite line shape, kept for the pure serializer
   and tests; documented field order `ts, user, action, session, ok`; JSON-escaped user/session
@@ -225,10 +235,11 @@ error messages mirror `console/launcher/config.mbt`.
    used to fall back to `./.limes`; the Rust tree (`crates/session/src/lib.rs`,
    `crates/host/src/sessions.rs`) was synced to the same rule, so the host and the console
    resolve one home.
-2. **Single operator.** The console authenticates with one shared bearer token
-   (`LIMES_CONSOLE_TOKEN`) and labels that operator with `LIMES_CONSOLE_TOKEN_USER`. The
-   earlier header-proxy and JWT/SSO modes, administrator roles, proxy secrets and JWT secret
-   floor are removed; the removed environment variables are ignored.
+2. **Single person.** The console authenticates with one shared bearer token
+   (`LIMES_CONSOLE_TOKEN`) and labels that person with `LIMES_PERSON_LABEL` (default
+   `person`; the v0.20.0 `LIMES_CONSOLE_TOKEN_USER`/`operator` is removed). The earlier
+   header-proxy and JWT/SSO modes, administrator roles, proxy secrets and JWT secret floor
+   are removed; the removed environment variables are ignored.
 3. **Launcher extension.** The rewrite's plan adds `LIMES_LAUNCHER=kiri|docker|podman`
    aliases, the `socket`/`kiri-socket` Engine API backend, `LIMES_LAUNCHER_PROFILE`, and
    `LIMES_LAUNCHER_USER` / `LIMES_LAUNCHER_SELINUX` / `LIMES_LAUNCHER_PULL` plus the

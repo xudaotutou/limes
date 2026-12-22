@@ -225,6 +225,13 @@
               {
                 "args": [
                   "inspect",
+                  "limes-toolhost"
+                ],
+                "key_in_env": false
+              },
+              {
+                "args": [
+                  "inspect",
                   "limes-valid-extra"
                 ],
                 "key_in_env": false
@@ -270,6 +277,8 @@
                   "<HOME>/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
                   "-v",
                   "<HOME>/human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/human:ro,z",
+                  "-v",
+                  "<HOME>/skills:/skills:ro,z",
                   "-e",
                   "LIMES_LLM_PROXY=1",
                   "-e",
@@ -283,7 +292,9 @@
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
                   "-e",
-                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "LIMES_SKILLS=/skills",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalogs/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.json",
                   "-e",
                   "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
                   "-e",
@@ -328,22 +339,26 @@
                   "-v",
                   "<HOME>/audit:/audit:z",
                   "-e",
-                  "LIMES_API_KEY",
-                  "-e",
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
-                  "LIMES_LEDGER_OWNER=operator",
+                  "LIMES_PROVIDER_LEASE=1",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=person",
                   "-e",
                   "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
                   "-e",
                   "LIMES_SESSION_ID=ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                  "-e",
+                  "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991",
+                  "-e",
+                  "LIMES_CONSOLE_INTERNAL_TOKEN=test-internal-token",
                   "-e",
                   "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
                   "/usr/local/bin/limes-llm-gateway",
                   "limes:test"
                 ],
-                "key_in_env": true
+                "key_in_env": false
               },
               {
                 "args": [
@@ -379,6 +394,8 @@
                   "<HOME>/ephemeral/valid-extra:/state/ephemeral/valid-extra:z",
                   "-v",
                   "<HOME>/human/valid-extra:/human:ro,z",
+                  "-v",
+                  "<HOME>/skills:/skills:ro,z",
                   "-e",
                   "LIMES_LLM_PROXY=1",
                   "-e",
@@ -392,7 +409,9 @@
                   "-e",
                   "LIMES_HUMAN_DIR=/human",
                   "-e",
-                  "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+                  "LIMES_SKILLS=/skills",
+                  "-e",
+                  "LIMES_MCP_CATALOG=/state/mcp/catalogs/valid-extra.json",
                   "-e",
                   "LIMES_MODEL=test-model",
                   "-e",
@@ -439,22 +458,26 @@
                   "-v",
                   "<HOME>/audit:/audit:z",
                   "-e",
-                  "LIMES_API_KEY",
-                  "-e",
                   "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
                   "-e",
-                  "LIMES_LEDGER_OWNER=operator",
+                  "LIMES_PROVIDER_LEASE=1",
+                  "-e",
+                  "LIMES_LEDGER_OWNER=person",
                   "-e",
                   "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
                   "-e",
                   "LIMES_SESSION_ID=valid-extra",
+                  "-e",
+                  "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991",
+                  "-e",
+                  "LIMES_CONSOLE_INTERNAL_TOKEN=test-internal-token",
                   "-e",
                   "LIMES_AUDIT_FILE=/audit/usage.jsonl",
                   "--entrypoint",
                   "/usr/local/bin/limes-llm-gateway",
                   "limes:test"
                 ],
-                "key_in_env": true
+                "key_in_env": false
               }
             ]
           },
@@ -493,6 +516,13 @@
             "args": [
               "inspect",
               "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway"
+            ],
+            "key_in_env": false
+          },
+          {
+            "args": [
+              "inspect",
+              "limes-toolhost"
             ],
             "key_in_env": false
           },
@@ -544,6 +574,8 @@
               "<HOME>/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/state/ephemeral/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:z",
               "-v",
               "<HOME>/human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss:/human:ro,z",
+              "-v",
+              "<HOME>/skills:/skills:ro,z",
               "-e",
               "LIMES_LLM_PROXY=1",
               "-e",
@@ -557,7 +589,9 @@
               "-e",
               "LIMES_HUMAN_DIR=/human",
               "-e",
-              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "LIMES_SKILLS=/skills",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalogs/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.json",
               "-e",
               "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
               "-e",
@@ -602,22 +636,26 @@
               "-v",
               "<HOME>/audit:/audit:z",
               "-e",
-              "LIMES_API_KEY",
-              "-e",
               "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
               "-e",
-              "LIMES_LEDGER_OWNER=operator",
+              "LIMES_PROVIDER_LEASE=1",
+              "-e",
+              "LIMES_LEDGER_OWNER=person",
               "-e",
               "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
               "-e",
               "LIMES_SESSION_ID=ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+              "-e",
+              "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991",
+              "-e",
+              "LIMES_CONSOLE_INTERNAL_TOKEN=test-internal-token",
               "-e",
               "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
               "limes:test"
             ],
-            "key_in_env": true
+            "key_in_env": false
           },
           {
             "args": [
@@ -653,6 +691,8 @@
               "<HOME>/ephemeral/valid-extra:/state/ephemeral/valid-extra:z",
               "-v",
               "<HOME>/human/valid-extra:/human:ro,z",
+              "-v",
+              "<HOME>/skills:/skills:ro,z",
               "-e",
               "LIMES_LLM_PROXY=1",
               "-e",
@@ -666,7 +706,9 @@
               "-e",
               "LIMES_HUMAN_DIR=/human",
               "-e",
-              "LIMES_MCP_CATALOG=/state/mcp/catalog.json",
+              "LIMES_SKILLS=/skills",
+              "-e",
+              "LIMES_MCP_CATALOG=/state/mcp/catalogs/valid-extra.json",
               "-e",
               "LIMES_MODEL=test-model",
               "-e",
@@ -713,22 +755,26 @@
               "-v",
               "<HOME>/audit:/audit:z",
               "-e",
-              "LIMES_API_KEY",
-              "-e",
               "LIMES_GATEWAY_LISTEN=127.0.0.1:<PORT>",
               "-e",
-              "LIMES_LEDGER_OWNER=operator",
+              "LIMES_PROVIDER_LEASE=1",
+              "-e",
+              "LIMES_LEDGER_OWNER=person",
               "-e",
               "LIMES_MCP_SESSION_TOKEN=<TOKEN>",
               "-e",
               "LIMES_SESSION_ID=valid-extra",
+              "-e",
+              "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991",
+              "-e",
+              "LIMES_CONSOLE_INTERNAL_TOKEN=test-internal-token",
               "-e",
               "LIMES_AUDIT_FILE=/audit/usage.jsonl",
               "--entrypoint",
               "/usr/local/bin/limes-llm-gateway",
               "limes:test"
             ],
-            "key_in_env": true
+            "key_in_env": false
           }
         ]
       },
@@ -746,7 +792,7 @@
               "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
               "limes-ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss-gateway"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": null,
               "api_style": null
@@ -761,7 +807,7 @@
               "limes-valid-extra",
               "limes-valid-extra-gateway"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": null,
               "api_style": null
@@ -771,14 +817,14 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
             "ok": true
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "valid-extra",
             "ok": true
@@ -786,11 +832,99 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "stopped",
+            "detail": "the managed toolhost container is not present; start it with POST /api/toolhost/start",
+            "updated_at": "<TS>"
+          }
+        ]
       },
-      "provider.key": "sk-contract-test-do-not-leak-4f2b\n",
-      "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/owner": "operator\n",
-      "sessions/valid-extra/owner": "operator\n"
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": [
+          {
+            "name": "limes_control",
+            "url": "http://limes-console:18991/mcp",
+            "tools": [
+              {
+                "name": "tool.propose",
+                "description": "Propose a validated Wasm tool artifact as a candidate tool; the person grants requested capabilities when needed.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "manifest_path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "manifest_path"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "mcp/catalogs/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.json": {
+        "session_id": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "servers": [
+          {
+            "name": "limes_control",
+            "url": "http://limes-console:18991/mcp",
+            "tools": [
+              {
+                "name": "tool.propose",
+                "description": "Propose a validated Wasm tool artifact as a candidate tool; the person grants requested capabilities when needed.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "manifest_path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "manifest_path"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "mcp/catalogs/valid-extra.json": {
+        "session_id": "valid-extra",
+        "servers": [
+          {
+            "name": "limes_control",
+            "url": "http://limes-console:18991/mcp",
+            "tools": [
+              {
+                "name": "tool.propose",
+                "description": "Propose a validated Wasm tool artifact as a candidate tool; the person grants requested capabilities when needed.",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "manifest_path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "manifest_path"
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/owner": "person\n",
+      "sessions/valid-extra/owner": "person\n"
     },
     "tree": [
       "audit/",
@@ -801,12 +935,17 @@
       "human/",
       "human/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
       "human/valid-extra/",
-      "provider.key",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.json",
+      "mcp/catalogs/valid-extra.json",
       "sessions/",
       "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
       "sessions/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/owner",
       "sessions/valid-extra/",
       "sessions/valid-extra/owner",
+      "skills/",
       "workspaces/",
       "workspaces/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss/",
       "workspaces/valid-extra/"

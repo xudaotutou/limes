@@ -9,7 +9,16 @@ import {
   statusCommand,
   upCommand,
 } from "../lib/entry.mjs";
-import { FakeBridge, FakeDocker, TOKEN, collector, consoleLabels, makeContainer } from "./helpers.mjs";
+import {
+  FakeBridge,
+  FakeDocker,
+  TOKEN,
+  collector,
+  consoleLabels,
+  makeContainer,
+  makeToolhost,
+  toolhostLabels,
+} from "./helpers.mjs";
 
 const HOST_STATE = "/mnt/c/Users/tester/.limes";
 const HOST_CONFIG = "/mnt/c/Users/tester/AppData/Roaming/limes";
@@ -80,9 +89,16 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
     "inspectNetwork",
     "createNetwork",
     "inspectContainer",
+    // A stale console-managed limes-toolhost is checked/removed before the console is created.
+    "inspectContainer",
     "createContainer",
     "startContainer",
     "inspectContainer",
+  ]);
+  assert.deepEqual(fake.calls.filter((c) => c.name === "inspectContainer").map((c) => c.args[0]), [
+    "limes-console",
+    "limes-toolhost",
+    "b".repeat(64),
   ]);
   const create = fake.calls.find((c) => c.name === "createContainer");
   assert.equal(create.args[0], "limes-console");
@@ -93,12 +109,19 @@ test("up: happy path creates, starts, waits for health, prints URL and exactly o
   assert.ok(body.Env.includes("LIMES_LAUNCHER=socket"));
   assert.ok(body.Env.includes("LIMES_LAUNCHER_PROFILE=kiri"));
   assert.ok(body.Env.includes("LIMES_LAUNCHER_IMAGE=limes:dev"));
-  // Only the HOME state directory is mapped to /state; config is read-only at /config.
+  // Only the HOME state directory is mapped to /state; config is read-only at /config,
+  // with the console-owned secret store mounted read-write at /config/secrets.
   assert.deepEqual(body.HostConfig.Binds, [
     HOST_STATE + ":/state:rw",
     HOST_CONFIG + ":/config:ro",
+    HOST_CONFIG + "/secrets:/config/secrets:rw",
     SOCKET + ":/var/run/docker.sock:ro",
   ]);
+  assert.ok(body.Env.includes("LIMES_LAUNCHER_PROVIDER_LEASE=1"));
+  assert.ok(body.Env.includes("LIMES_CONSOLE_CONFIG_DIR=/config"));
+  assert.ok(body.Env.includes("LIMES_CONSOLE_SECRETS_DIR=/config/secrets"));
+  assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=limes-toolhost:dev"));
+  assert.equal(body.Env.some((line) => line.startsWith("LIMES_PROVIDER_KEY_FILE=")), false);
   assert.deepEqual(body.HostConfig.GroupAdd, ["1001", "0"]);
   assert.deepEqual(body.HostConfig.RestartPolicy, { Name: "unless-stopped" });
   assert.equal(body.HostConfig.NetworkMode, "limes-console-net");
@@ -151,6 +174,70 @@ test("up: refuses to replace a same-named container without our labels", async (
   assert.deepEqual(fake.names(), ["inspectImage", "inspectNetwork", "createNetwork", "inspectContainer"]);
   assert.equal(fake.byId(foreign.Id).State.Running, true, "the foreign container is untouched");
   assert.ok(fake.containers.has("limes-console"), "the foreign container still owns the name");
+  assert.equal(
+    fake.calls.some((c) => c.name === "inspectContainer" && c.args[0] === "limes-toolhost"),
+    false,
+    "a refused console start does not touch the toolhost",
+  );
+});
+
+test("up: removes a stale console-managed limes-toolhost before creating the console", async () => {
+  const stale = makeToolhost();
+  const fake = new FakeDocker({ containers: [stale] });
+  const opts = upOptions(fake);
+  await upCommand(opts);
+  assert.equal(fake.byId(stale.Id), null, "the stale running toolhost was removed");
+  assert.match(opts.err.text(), /removed stale console-managed toolhost container/);
+  const names = fake.names();
+  const inspectIndex = fake.calls.findIndex(
+    (c) => c.name === "inspectContainer" && c.args[0] === "limes-toolhost",
+  );
+  const removeIndex = fake.calls.findIndex(
+    (c) => c.name === "removeContainer" && c.args[0] === stale.Id,
+  );
+  assert.ok(inspectIndex >= 0, "the toolhost was inspected");
+  assert.ok(removeIndex > inspectIndex, "the stale toolhost was removed after inspection");
+  assert.ok(removeIndex < names.indexOf("createContainer"), "before the new console is created");
+  assert.ok(fake.containers.has("limes-console"));
+
+  // A stopped stale toolhost is removed without a stop call and still before create.
+  const stopped = makeToolhost({ id: "e".repeat(64), running: false });
+  const stoppedFake = new FakeDocker({ containers: [stopped] });
+  const stoppedOpts = upOptions(stoppedFake);
+  await upCommand(stoppedOpts);
+  assert.equal(stoppedFake.byId(stopped.Id), null);
+  assert.equal(stoppedFake.calls.some((c) => c.name === "stopContainer"), false);
+  assert.ok(stoppedFake.containers.has("limes-console"));
+});
+
+test("up: a foreign limes-toolhost is left untouched and does not block the console", async () => {
+  const foreign = makeContainer({
+    id: "9".repeat(64),
+    name: "/limes-toolhost",
+    labels: toolhostLabels({ "limes/console-managed-by": "someone-else" }),
+    image: "foreign-toolhost:1",
+    port: null,
+    ports: false,
+  });
+  const fake = new FakeDocker({ containers: [foreign] });
+  const opts = upOptions(fake);
+  await upCommand(opts);
+  assert.equal(fake.byId(foreign.Id).State.Running, true, "the foreign container is untouched");
+  assert.match(opts.err.text(), /leaving container "limes-toolhost" untouched/);
+  assert.ok(fake.containers.has("limes-console"));
+});
+
+test("up: a toolhost cleanup error warns but does not block the console start", async () => {
+  const fake = new FakeDocker();
+  const realInspect = fake.inspectContainer.bind(fake);
+  fake.inspectContainer = async (ref) => {
+    if (ref === "limes-toolhost") throw new Error("toolhost API unavailable");
+    return realInspect(ref);
+  };
+  const opts = upOptions(fake);
+  await upCommand(opts);
+  assert.match(opts.err.text(), /warning: could not inspect toolhost container "limes-toolhost"/);
+  assert.ok(fake.containers.has("limes-console"));
 });
 
 test("up: replaces only an owned console, stopping/removing it before creating the new one", async () => {
@@ -237,14 +324,21 @@ test("down: absent is a no-op; owned is stopped and removed; foreign is refused"
   let out = collector();
   assert.equal(await downCommand({ docker: absent, name: "limes-console", out }), 0);
   assert.match(out.text(), /not running \(no such container\)/);
-  assert.deepEqual(absent.names(), ["inspectContainer"]);
+  // The console and then the (absent) managed toolhost are inspected.
+  assert.deepEqual(absent.names(), ["inspectContainer", "inspectContainer"]);
+  assert.deepEqual(absent.calls.map((c) => c.args[0]), ["limes-console", "limes-toolhost"]);
 
   const owned = makeContainer();
   const fake = new FakeDocker({ containers: [owned] });
   out = collector();
   assert.equal(await downCommand({ docker: fake, name: "limes-console", out }), 0);
   assert.match(out.text(), /removed/);
-  assert.deepEqual(fake.names(), ["inspectContainer", "stopContainer", "removeContainer"]);
+  assert.deepEqual(fake.names(), [
+    "inspectContainer",
+    "stopContainer",
+    "removeContainer",
+    "inspectContainer",
+  ]);
   assert.equal(fake.containers.size, 0);
 
   const foreign = makeContainer({ labels: { "app.kubernetes.io/name": "something-else" } });
@@ -254,7 +348,8 @@ test("down: absent is a no-op; owned is stopped and removed; foreign is refused"
     () => downCommand({ docker: guarded, name: "limes-console", out }),
     /refusing to remove container/,
   );
-  assert.deepEqual(guarded.names(), ["inspectContainer"]);
+  // The foreign console is untouched; the managed toolhost cleanup still ran (absent).
+  assert.deepEqual(guarded.names(), ["inspectContainer", "inspectContainer"]);
   assert.equal(guarded.byId(foreign.Id).State.Running, true);
 });
 
@@ -263,8 +358,108 @@ test("down: an already-stopped owned container is removed without a stop call", 
   const fake = new FakeDocker({ containers: [stopped] });
   const out = collector();
   assert.equal(await downCommand({ docker: fake, name: "limes-console", out }), 0);
-  assert.deepEqual(fake.names(), ["inspectContainer", "removeContainer"]);
+  assert.deepEqual(fake.names(), ["inspectContainer", "removeContainer", "inspectContainer"]);
   assert.deepEqual(fake.calls[1].args, [stopped.Id, { force: true }]);
+});
+
+test("down: removes an owned console-managed limes-toolhost (running or stopped)", async () => {
+  // Console already absent: the managed toolhost is still cleaned up best-effort.
+  const runningToolhost = makeToolhost();
+  const fake = new FakeDocker({ containers: [runningToolhost] });
+  const out = collector();
+  assert.equal(await downCommand({ docker: fake, name: "limes-console", out }), 0);
+  assert.match(out.text(), /not running \(no such container\)/);
+  assert.match(out.text(), /limes-toolhost: removed/);
+  assert.deepEqual(fake.names(), [
+    "inspectContainer",
+    "inspectContainer",
+    "stopContainer",
+    "removeContainer",
+  ]);
+  assert.deepEqual(fake.calls[2].args, [runningToolhost.Id, 10]);
+  assert.equal(fake.containers.size, 0);
+
+  const stoppedToolhost = makeToolhost({ id: "e".repeat(64), running: false });
+  const stoppedFake = new FakeDocker({ containers: [stoppedToolhost] });
+  const stoppedOut = collector();
+  assert.equal(
+    await downCommand({ docker: stoppedFake, name: "limes-console", out: stoppedOut }),
+    0,
+  );
+  assert.match(stoppedOut.text(), /limes-toolhost: removed/);
+  assert.deepEqual(stoppedFake.names(), ["inspectContainer", "inspectContainer", "removeContainer"]);
+  assert.deepEqual(stoppedFake.calls[2].args, [stoppedToolhost.Id, { force: true }]);
+
+  // Console and toolhost both owned: both go, console first then toolhost.
+  const console = makeContainer();
+  const toolhost = makeToolhost({ id: "f".repeat(64) });
+  const both = new FakeDocker({ containers: [console, toolhost] });
+  const bothOut = collector();
+  assert.equal(await downCommand({ docker: both, name: "limes-console", out: bothOut }), 0);
+  assert.match(bothOut.text(), /limes-console: removed/);
+  assert.match(bothOut.text(), /limes-toolhost: removed/);
+  assert.equal(both.containers.size, 0);
+});
+
+test("down: a foreign limes-toolhost is never touched and down still succeeds", async () => {
+  const foreign = makeContainer({
+    id: "9".repeat(64),
+    name: "/limes-toolhost",
+    labels: toolhostLabels({ "limes/console-managed-by": "someone-else" }),
+    image: "foreign-toolhost:1",
+    port: null,
+    ports: false,
+  });
+  const fake = new FakeDocker({ containers: [foreign] });
+  const out = collector();
+  const err = collector();
+  assert.equal(await downCommand({ docker: fake, name: "limes-console", out, err }), 0);
+  assert.match(out.text(), /not running \(no such container\)/);
+  assert.equal(out.text().includes("limes-toolhost: removed"), false);
+  assert.match(err.text(), /leaving container "limes-toolhost" untouched/);
+  assert.match(err.text(), /foreign containers are never touched/);
+  assert.deepEqual(fake.names(), ["inspectContainer", "inspectContainer"]);
+  assert.equal(fake.byId(foreign.Id).State.Running, true, "the foreign container is untouched");
+});
+
+test("down: toolhost inspect, stop and remove failures only warn and never change the exit code", async () => {
+  // Toolhost inspect fails (for example the toolhost API path is unreachable): warning only.
+  const inspectFake = new FakeDocker();
+  inspectFake.inspectContainer = async (ref) => {
+    if (ref === "limes-toolhost") throw new Error("toolhost daemon unavailable");
+    return null;
+  };
+  let err = collector();
+  let out = collector();
+  assert.equal(await downCommand({ docker: inspectFake, name: "limes-console", out, err }), 0);
+  assert.match(out.text(), /not running \(no such container\)/);
+  assert.match(err.text(), /warning: could not inspect toolhost container "limes-toolhost"/);
+
+  // A stop error is swallowed and a forced remove still happens.
+  const stopFake = new FakeDocker({ containers: [makeToolhost()] });
+  stopFake.stopContainer = async (id, timeout) => {
+    stopFake.calls.push({ name: "stopContainer", args: [id, timeout] });
+    throw new Error("stop refused");
+  };
+  out = collector();
+  err = collector();
+  assert.equal(await downCommand({ docker: stopFake, name: "limes-console", out, err }), 0);
+  assert.match(out.text(), /limes-toolhost: removed/);
+  assert.equal(stopFake.containers.size, 0);
+  assert.equal(err.text(), "");
+
+  // A remove error is a warning; down still succeeds.
+  const removeFake = new FakeDocker({ containers: [makeToolhost()] });
+  removeFake.removeContainer = async (id) => {
+    removeFake.calls.push({ name: "removeContainer", args: [id] });
+    throw new Error("remove refused");
+  };
+  out = collector();
+  err = collector();
+  assert.equal(await downCommand({ docker: removeFake, name: "limes-console", out, err }), 0);
+  assert.match(err.text(), /warning: could not remove toolhost container/);
+  assert.equal(out.text().includes("limes-toolhost: removed"), false);
+  assert.equal(removeFake.containers.size, 2, "toolhost container left when removal fails");
 });
 
 test("status: absent (1), foreign (2), stopped (1), running + healthy (0)", async () => {
@@ -539,7 +734,11 @@ test("down: stops the bridge first, even when the console container is absent", 
     },
   });
   assert.equal(code, 0);
-  assert.deepEqual(events, [["stop", "/tmp/host-bridge.json"], ["inspect", "limes-console"]]);
+  assert.deepEqual(events, [
+    ["stop", "/tmp/host-bridge.json"],
+    ["inspect", "limes-console"],
+    ["inspect", "limes-toolhost"],
+  ]);
   assert.match(out.text(), /host bridge: stopped \(pid 777\)/);
   assert.match(out.text(), /not running \(no such container\)/);
   assert.equal(err.text(), "");

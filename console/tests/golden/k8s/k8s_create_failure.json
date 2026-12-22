@@ -101,7 +101,7 @@
                         },
                         {
                           "name": "LIMES_MCP_CATALOG",
-                          "value": "/mcp/catalog.json"
+                          "value": "/state/mcp/catalogs/pod-create-fail.json"
                         },
                         {
                           "name": "LIMES_DONE_FILE",
@@ -219,7 +219,7 @@
                         },
                         {
                           "name": "LIMES_LEDGER_OWNER",
-                          "value": "operator"
+                          "value": "person"
                         },
                         {
                           "name": "LIMES_MCP_SESSION_TOKEN",
@@ -393,7 +393,7 @@
                     },
                     {
                       "name": "LIMES_MCP_CATALOG",
-                      "value": "/mcp/catalog.json"
+                      "value": "/state/mcp/catalogs/pod-create-fail.json"
                     },
                     {
                       "name": "LIMES_DONE_FILE",
@@ -511,7 +511,7 @@
                     },
                     {
                       "name": "LIMES_LEDGER_OWNER",
-                      "value": "operator"
+                      "value": "person"
                     },
                     {
                       "name": "LIMES_MCP_SESSION_TOKEN",
@@ -677,7 +677,7 @@
                     },
                     {
                       "name": "LIMES_MCP_CATALOG",
-                      "value": "/mcp/catalog.json"
+                      "value": "/state/mcp/catalogs/pod-ok.json"
                     },
                     {
                       "name": "LIMES_DONE_FILE",
@@ -795,7 +795,7 @@
                     },
                     {
                       "name": "LIMES_LEDGER_OWNER",
-                      "value": "operator"
+                      "value": "person"
                     },
                     {
                       "name": "LIMES_MCP_SESSION_TOKEN",
@@ -906,7 +906,7 @@
             "containers": [
               "limes-pod-ok"
             ],
-            "owner": "operator",
+            "owner": "person",
             "model_endpoint": {
               "api_base": null,
               "api_style": null
@@ -917,14 +917,14 @@
         "console_audit": [
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "pod-create-fail",
             "ok": false
           },
           {
             "ts": "<TS>",
-            "user": "operator",
+            "user": "person",
             "action": "launch",
             "session": "pod-ok",
             "ok": true
@@ -932,14 +932,42 @@
         ],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "managed toolhost lifecycle is not available with LIMES_LAUNCHER=k8s",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/pod-create-fail.json": {
+        "session_id": "pod-create-fail",
+        "servers": []
+      },
+      "mcp/catalogs/pod-ok.json": {
+        "session_id": "pod-ok",
+        "servers": []
       }
     },
     "tree": [
       "console.db",
       "human/",
       "human/pod-create-fail/",
-      "human/pod-ok/"
+      "human/pod-ok/",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/pod-create-fail.json",
+      "mcp/catalogs/pod-ok.json"
     ]
   }
 }

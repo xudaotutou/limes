@@ -1,8 +1,8 @@
 # MCP — external tools through the credential gateway
 
-**On this page:** [Catalog](#the-catalog) · [`limes-mcp`](#limes-mcp) · [Tool loop](#the-tool-loop-closed) · [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1) · [Artifact metadata](#artifact-metadata-and-get-apitools) · [Gateway route](#the-gateway-route) · [Phase 2 missing](#phase-2-what-is-deliberately-missing) · [Console credentials](#phase-2-console-owned-credentials)
+**On this page:** [Catalog](#the-catalog) · [`limes-mcp`](#limes-mcp) · [Tool loop](#the-tool-loop-closed) · [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1) · [Artifact metadata](#artifact-metadata-and-get-apitools) · [Gateway route](#the-gateway-route) · [Phase 2 missing](#phase-2-what-is-deliberately-missing) · [Console credentials](#console-owned-registries-and-credentials-adr-0035)
 
-Status: Phase 2 partial. The console owns the MCP registry and per-server secret files; a per-session gateway verifies a session capability token, leases a credential from the console and proxies standard MCP JSON-RPC. The Phase 1 env-key relay remains for compatibility. Model-proposed tools ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md), Phase 1) add a synthesized `limes_control` server and DB-backed active tools to the same catalog/lease path; the toolhost stays DB-free. OAuth refresh-token custody and true streaming are pending.
+Status: console-managed (ADR 0035, v0.21.0). The console owns the MCP server registry (`mcp_servers`/`mcp_server_sessions` in `console.db` schema v5) and the per-server credentials (values in the console secret store, referenced by `credential_ref`; never in the DB); the person manages them in the **MCP** view or `/api/mcp-servers`. A per-session gateway verifies a session capability token, leases a credential from the console and proxies standard MCP JSON-RPC. The Phase 1 env-key relay remains only for console-less Compose/manual gateway deployments. Model-proposed tools ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md), Phase 1) add a synthesized `limes_control` server and DB-backed active tools to the same catalog/lease path; the toolhost stays DB-free and is managed locally by the console from the dedicated image. OAuth refresh-token custody, live discovery and true streaming are pending.
 
 The host does **not** speak MCP; the model reaches external tools as it reaches a compiler: with a command. The client library is reusable. A typed host tool import is **not planned**: the constrained `limes-mcp` bridge is the chosen call path and the five-import contract stays final ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md); [ADR 0014](adr/0014-tools-capability.md) is rejected).
 
@@ -15,7 +15,8 @@ agent container (uid 1000, no key)                gateway container (--network=c
        | POST 127.0.0.1:18990/mcp/github/search_code      (no credential)
        | body {"jsonrpc":"2.0",...,"params":{"name","arguments"}}
        v
-  limes-llm-gateway  --- reads LIMES_MCP_GITHUB_URL / _KEY(_FILE) from its own env
+  limes-llm-gateway  --- leases server URL + credential from the console (or uses
+       |                   LIMES_MCP_GITHUB_URL / _KEY(_FILE) in a console-less run)
        |              --- wraps/validates one JSON-RPC tools/call
        |              --- adds Authorization: Bearer <key>
        |              --- appends one ledger line (model = mcp:github/search_code)
@@ -27,13 +28,16 @@ Two surfaces exist:
 
 | surface | who reads it | where |
 |---|---|---|
-| the catalog | the model (`cat`/`limes-mcp list`) | per-session `/state/mcp/catalogs/<session>.json` or the global `/mcp/catalog.json` (read-only, `$LIMES_MCP_CATALOG`) |
-| the credentials | the gateway only | gateway environment, `LIMES_MCP_<SERVER>_*` |
+| the catalog | the model (`cat`/`limes-mcp list`) | per-session `/state/mcp/catalogs/<session>.json` or the global `/mcp/catalog.json` (read-only, `$LIMES_MCP_CATALOG`); derived from `console.db` (or a hand-written file in a console-less run) |
+| the registry | the console/person | `console.db` → `mcp_servers`, `mcp_server_sessions` (managed in the **MCP** view / `/api/mcp-servers`) |
+| the credentials | the console secret store, leased to the gateway | `<secrets_dir>/<sec_…>` on the console; the gateway receives a lease per call. Console-less Compose/manual gateway runs use `LIMES_MCP_<SERVER>_*` env |
 
 ## The catalog
 
 One JSON file per consumer, mounted read-only and named by `$LIMES_MCP_CATALOG` (default
-`/mcp/catalog.json`):
+`/mcp/catalog.json`). In a console-managed deployment it is a **derived file**: the console
+writes it from `console.db` (see [the catalog](#the-catalog) and [Serving, catalogs, environment and gateway](#serving-catalogs-environment-and-gateway));
+a hand-written file remains supported for console-less Compose/manual runs:
 
 ```json
 {
@@ -50,15 +54,15 @@ One JSON file per consumer, mounted read-only and named by `$LIMES_MCP_CATALOG` 
 }
 ```
 
-- `name` is the key for everything else: the gateway's variables and the ledger derive from it. `LIMES_MCP_` + name uppercased, every non-alphanumeric folded to `_` (`my-server.v2` → `LIMES_MCP_MY_SERVER_V2_URL`).
-- `url` is informational for the model; the gateway forwards to the URL in its own environment. Keep the two in step; only the gateway's copy is trusted.
-- `tools` is discovery data: names, descriptions and `inputSchema` when supplied (the console catalog includes it; a hand-written one may omit it). The gateway's per-session policy is authoritative.
+- `name` is the key for everything else: the lease/policy keys and the ledger derive from it. In a console-less run the gateway's env variables derive from it: `LIMES_MCP_` + name uppercased, every non-alphanumeric folded to `_` (`my-server.v2` → `LIMES_MCP_MY_SERVER_V2_URL`).
+- `url` is informational for the model; the gateway forwards to the URL the console leases (or its own env in a console-less run). In a console-managed run the DB `mcp_servers` row is the one source; the catalog is regenerated from it.
+- `tools` is discovery data: names, descriptions and `inputSchema` when supplied (the console catalog includes what the person stored; a hand-written one may omit it). A console-managed server may store `tools: []` until the person supplies its list. The gateway's per-session policy is authoritative.
 - A missing or unreadable catalog is not fatal: `limes-mcp` exits non-zero naming the variable to fix; a run that never uses tools is unchanged.
-- `deploy/mcp/catalog.json` ships as `{"servers": []}` — "no external tools", the safe default.
+- `deploy/mcp/catalog.json` ships as `{"servers": []}` — "no external tools", the safe default for the console-less Compose path.
 
-**Per-session catalogs and the merged control.** Before launch the console writes `<home>/mcp/catalogs/<session>.json` and points `LIMES_MCP_CATALOG` at it; `<home>/mcp/catalog.json` stays the global default. Effective control merges the operator registry, active DB tools (server `limes_tool_<name>` at `<LIMES_TOOLHOST_URL>/mcp/<name>`, governed by `session`/`shared` scope), and synthesized `limes_control` (proposals on + console self URL). Registry entries may not be `limes_control` or `limes_tool_*` (registry-load error). Catalogs are discovery data; the gateway's lease/policy is authoritative. See [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1).
+**Per-session catalogs and the merged control.** Before launch the console writes `<home>/mcp/catalogs/<session>.json` and points `LIMES_MCP_CATALOG` at it; `<home>/mcp/catalog.json` stays the global default. Effective control merges the DB `mcp_servers` rows (`mcp_server_sessions` allowlists; `enabled` flag), active DB tools (server `limes_tool_<name>` at the managed toolhost URL or an external `LIMES_TOOLHOST_URL`, governed by `session`/`shared` scope), and synthesized `limes_control` (proposals on + console self URL). Person-created MCP servers may not be named `limes_control` or start with `limes_tool_*` (API validation refuses them). Catalogs are discovery data; the gateway's lease/policy is authoritative. See [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1).
 
-Catalogs are rewritten whenever effective control changes (registry reload, tool activation/grant/reject/revoke, startup where practical); a session's file appears before its container launches with only its allowed servers/tools.
+Catalogs are rewritten whenever effective control changes (MCP server create/update/delete, tool activation/grant/reject/revoke, startup where practical) and on demand from `/internal/mcp/lease` or `/internal/mcp/policy`; a session's file appears before its container launches with only its allowed servers/tools.
 
 ## `limes-mcp`
 
@@ -96,8 +100,8 @@ If `LIMES_MCP_<SERVER>_KEY`/`_KEY_FILE` is visible in the client's own environme
 A local artifact server is optional and sits behind the same gateway. It has two serving
 modes:
 
-- **Manual/operator mode:** `limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT` serves the named artifacts at `/mcp`; register that URL as one MCP server in the operator registry. The registry's `sessions` map is the per-session allowlist; the entry may carry optional `artifact` metadata.
-- **Directory mode (model-proposed tools):** `limes-toolhost serve --tools-dir <DIR> --listen 127.0.0.1:PORT` serves the console-materialized active set, one tool per `/mcp/<name>`, hot-reloading as the directory changes; see [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1). Exactly one of manifest arguments or `--tools-dir` is required; both is a usage error.
+- **Manual mode:** `limes-toolhost serve <manifest...> --listen 127.0.0.1:PORT` serves the named artifacts at `/mcp`; add that URL as one MCP server in the **MCP** view / `POST /api/mcp-servers` (with its `tools` list and optional `artifact` metadata). The server's `sessions` allowlist is the per-session allowlist. This is the manual/external path for hand-run artifacts and external MCP servers.
+- **Directory mode (model-proposed tools):** `limes-toolhost serve --tools-dir <DIR> --listen 127.0.0.1:PORT` serves the console-materialized active set, one tool per `/mcp/<name>`, hot-reloading as the directory changes; see [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1). Locally the console manages this container itself (`--tools-dir /tools`, active dir read-only). Exactly one of manifest arguments or `--tools-dir` is required; both is a usage error.
 
 In both modes the manifest permissions become a deny-by-default moonrun policy inside the toolhost; the gateway still owns credentials, and the toolhost holds none, no compiler and no DB.
 
@@ -107,21 +111,13 @@ The toolhost has no compiler or provider/MCP key. It verifies `wasmSha256`, caps
 
 **The builder image is `limes:code-moonbit`** (`just image-code-moonbit`): `/usr/local/bin/limes-forge` (static), `/usr/local/bin/limes-toolhost` (static) and the MoonBit toolchain (`moon`, `moonrun`) — where a shell-enabled session builds/tests a tool. No provider/MCP key or session data. The `forge` grant (`LIMES_ALLOW_FORGE`, console `allow_forge`) is best-effort: the host refuses a command whose first token is `limes-forge` when off (`0`/`false`/`no`/`off`; unset allows bare CLI/legacy sessions), with the shell-grant shape. A grant statement, not a security boundary; the image is the gate (`forge` defaults off in `schemas/session-capabilities.v1.json`).
 
-**The toolhost service image is `limes-toolhost:dev`** (`just image-toolhost`): static-musl `limes-toolhost` + runtime-only `moonrun` on Debian slim, user `1000:1000`, no compiler or key. A host process binds `127.0.0.1:<port>`; a container on a private Compose/session network binds `0.0.0.0:<port>` inside it and must be reachable only from the gateway (its `serve` executes artifacts — never expose it publicly).
+**The toolhost image is `ghcr.io/xudaotutou/limes-toolhost`** (local dev tag `limes-toolhost:dev`, built with `just image-toolhost`; `Containerfile.toolhost`): static-musl `limes-toolhost` + runtime-only `moonrun` on Debian slim, user `1000:1000`, no compiler or key. The local console's socket launcher runs it as the managed `limes-toolhost` container on `limes-console-net` (`<host_home>/tools/active:/tools:ro`, `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, console-owned labels) and reports status/start/stop/restart at `/api/toolhost`; `LIMES_TOOLHOST_IMAGE` overrides the image. A host process binds `127.0.0.1:<port>`; a container on a private Compose/session network binds `0.0.0.0:<port>` inside it and must be reachable only from the gateway (its `serve` executes artifacts — never expose it publicly).
 
-**Registering an artifact** uses the operator helper:
+**Adding a local Wasm artifact** is a person action in the **MCP** view or `POST /api/mcp-servers` (server `{name, url, tools[], artifact?, credential?|credential_ref?, sessions?}`); the `artifact` object carries the manifest identity + `visibility`. `limes-toolhost register --print <manifest...> --url <url>` remains a manifest-verifying helper that prints a server entry to transcribe; its `--registry` file is no longer read by the console.
 
-```sh
-limes-toolhost register <manifest...> --url http://127.0.0.1:<port>/mcp \
-  [--registry registry.json] [--server <name>] [--session <id>]... \
-  [--visibility shared|session] [--print]
-```
+**Hot reload.** There is no registry file to re-read. The console rewrites catalogs from `console.db` on the next MCP-touching request — startup, `GET /api/tools`/`HEAD`, `POST /internal/mcp/lease` or `POST /internal/mcp/policy`, `POST /api/sessions` (before launch) — and after every MCP server or DB-tool change, so new entries appear without restart. Control is enabled when `limes_control` exists **or** active DB tools exist (with the managed toolhost running or an external `LIMES_TOOLHOST_URL`) **or** at least one enabled DB MCP server exists; otherwise MCP is disabled and no catalog is written. The managed toolhost is started and reported by the console; an external toolhost is the person's responsibility.
 
-It validates each manifest and the entry's sha256, writes the `servers` entry (`url`, `auth_header: ""`, `credential`, `tools[]`, `artifact` identity + `visibility`) and merges the `sessions` allowlist; re-runs are idempotent and atomic. `credential` defaults to the server name; `--visibility` defaults to `shared`; `--print` prints the entry without writing. It is a helper over the console's registry file — the console stays validator and catalog generator; one artifact per server entry.
-
-**Hot reload.** The console re-reads `LIMES_MCP_CONFIG_FILE` on the next MCP-touching request when its text changed — startup, `GET /api/tools`/`HEAD`, `POST /internal/mcp/lease` or `POST /internal/mcp/policy`, `POST /api/sessions` (before launch). A valid change replaces operator state, layers active DB tools and `limes_control`, and rewrites global/per-session catalogs, so new entries appear without restart. Malformed edits (incl. reserved names) keep the last good state, leave catalogs byte-identical, warn, and are not re-parsed; a later valid edit recovers. A registry missing/invalid at startup leaves the operator registry empty with a warning. Control is enabled when the registry is enabled **or** `limes_control` exists **or** active DB tools exist with `LIMES_TOOLHOST_URL`; otherwise MCP is disabled and no catalog is written. The toolhost is still operator-started.
-
-To build and register a tool manually, follow [the create-tool skill](../skills/create-tool/SKILL.md).
+To build and add a tool manually, follow [the create-tool skill](../skills/create-tool/SKILL.md).
 
 **Directory mode: `--tools-dir`.** Layout: `<DIR>/<tool>/tool.manifest.json` + the entry `.wasm`. The entry resolves relative to the manifest directory (forge writes plain `tool.wasm`; the console validator restricts `entry` to a plain `.wasm` filename). The toolhost scans on **each request** so additions/removals/replacements are hot; it verifies each manifest and Wasm digest and skips invalid/duplicate entries with a stderr warning. No DB, compiler or key. Routing:
 
@@ -129,43 +125,43 @@ To build and register a tool manually, follow [the create-tool skill](../skills/
 - `POST /mcp` serves all currently valid tools (debug/compat); the per-tool URLs are what the catalog uses.
 - An unknown `/mcp/<name>` is **HTTP 404**; existing idempotency, timeout and output-cap behaviour is unchanged.
 
-The operator starts this service **once**; the console materializes/removes `<home>/tools/active/<name>/` and rewrites catalogs, so no per-tool restart or registry edit is needed. The toolhost still never reads or writes `console.db`.
+The console starts this service once (managed local container) and materializes/removes `<home>/tools/active/<name>/` while rewriting catalogs, so no per-tool restart or registry edit is needed. The toolhost still never reads or writes `console.db`.
 
 ## The tool loop, closed
 
-A model notices a repeated task is expensive or error-prone as ad-hoc shell, writes a tool artifact, builds/tests it, and later sessions call it as a tool. It is **closed** as of 2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md), roadmap item 1). Phase 1 model-proposed sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)) adds a second path: the model proposes its artifact and the operator grants capabilities. Manual publish remains for external/manual artifacts.
+A model notices a repeated task is expensive or error-prone as ad-hoc shell, writes a tool artifact, builds/tests it, and later sessions call it as a tool. It is **closed** as of 2026-12-20 ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md), roadmap item 1). Phase 1 model-proposed sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)) adds a second path: the model proposes its artifact and the person grants capabilities. Person-configured MCP servers and manual artifacts cover external/manual tools.
 
 | step | who | how |
 |---|---|---|
 | author + build | model in a shell-enabled, `allow_forge` session | `limes:code-moonbit` carries `limes-forge`, `limes-toolhost`, `moon`, `moonrun`; model writes `tool.json` + `src/` and runs `limes-forge build`. `LIMES_ALLOW_FORGE=0` refuses a direct `limes-forge` command (best-effort grant; image is the gate) |
 | test | same session | `limes-forge test` → `limes-toolhost run` |
 | propose (model path) | model | `limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.json"}'`; console validates and copies to `<home>/tools/candidates/`. Empty-permission pure-compute tools auto-activate; `fs`/`net`/`env`/`process` requests stay pending |
-| grant / reject / revoke | operator | `GET /api/tool-proposals` and `POST /api/tool-proposals/{id}/grant|reject|revoke`; grant body `{scope?:"session"|"shared"}` (default `session`). Capability/safety decision, not a judgment on whether the abstraction is worth keeping |
-| serve (one-time, model path) | operator | pre-provision `limes-toolhost serve --tools-dir <home>/tools/active --listen …`; each active tool is at `/mcp/<name>` and hot-reloads as the console adds/removes tools |
-| serve / register (manual path) | operator | `limes-toolhost serve <manifest...> --listen …`, then `limes-toolhost register <manifest...> --url <url> --registry <file> [--session <id>]...`; console hot-reloads the changed registry and rewrites catalogs; for external MCP servers and manual artifacts |
-| discover + call | model | `limes-mcp list`/`describe`/`call`; catalog at `$LIMES_MCP_CATALOG`; DB tools appear as `limes_tool_<name>` with `LIMES_TOOLHOST_URL` set, `limes_control` with proposals on + console self URL |
-| containerized local console | operator | `start` (Linux) / `limes-launcher up` (Windows/Kiri) forwards `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS` and keeps registry/secrets mounts; toolhost runs on `limes-console-net`, `<home>/tools/active` read-only — see [local-first](local-first.md#tools-wasm-tool-artifacts) |
+| grant / reject / revoke | person | `GET /api/tool-proposals` and `POST /api/tool-proposals/{id}/grant|reject|revoke`; grant body `{scope?:"session"|"shared"}` (default `session`). Capability/safety decision, not a judgment on whether the abstraction is worth keeping |
+| serve (model path, local) | console | the console manages the `limes-toolhost` container (`serve --tools-dir /tools`, active dir read-only at `/tools`); each active tool is at `/mcp/<name>` and hot-reloads as the console adds/removes tools; status/start/stop/restart in the **Toolhost** view or `/api/toolhost`; `LIMES_TOOLHOST_URL` is an external override only |
+| serve + server entry (manual/external path) | person | `limes-toolhost serve <manifest...> --listen …` (or an external MCP server), then add it in the **MCP** view / `POST /api/mcp-servers` with its `tools[]` and optional `artifact`; the console rewrites catalogs from `console.db` |
+| discover + call | model | `limes-mcp list`/`describe`/`call`; catalog at `$LIMES_MCP_CATALOG`; DB tools appear as `limes_tool_<name>` while the managed toolhost runs (or `LIMES_TOOLHOST_URL` is set), `limes_control` with proposals on + console self URL |
+| containerized local console | person | `start` (Linux) / `limes-launcher up` (Windows/Kiri) forwards `LIMES_PERSON_LABEL`, `LIMES_TOOLHOST_IMAGE`, `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`; registries/secrets/skills are console-managed; the managed toolhost runs on `limes-console-net` with `<home>/tools/active` read-only — see [local-first](local-first.md#tools-wasm-tool-artifacts) |
 
-`tests/tool_loop_tests.sh` (in `just check`) walks the scenario offline: manual build/test/register/serve/call, plus model-proposed pure-compute auto-activation → catalog → call, pending elevated permissions → grant → call, reject/revoke, session vs shared scope, and the no-`LIMES_TOOLHOST_URL` "not served" fact; it also pins the forge refusal and registry hot-add.
+`tests/tool_loop_tests.sh` (in `just check`) walks the scenario offline: build/test, a person-created MCP server via `POST /api/mcp-servers` + a write-only secret, model-proposed pure-compute auto-activation → catalog → call, pending elevated permissions → grant → call, reject/revoke, session vs shared scope, and the "not served" fact when no toolhost serves active DB tools; it also pins the forge refusal and hot-add without a restart.
 
 **What remains, and is deliberately not in this loop:**
 
 - **Each call is a shell + CLI round trip.** The typed `tools` sixth import was rejected as not a clean design ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); the bridge is the call path and the five imports stay final.
-- **Capability grants are the boundary, not operator-only publishing.** A model proposes only through `limes_control`/`tool.propose`; it cannot self-grant, widen scope, edit grants/rows/registry, reject/revoke or start a toolhost. Pure-compute tools auto-activate under explicit operator policy (session default; `LIMES_TOOL_AUTO_GLOBAL=1` allows shared); any capability needs an operator grant. Manual `register` remains for external servers/manual artifacts; `limes_control`/`limes_tool_*` are reserved.
-- **Builder is `limes:code-moonbit`; toolhost is operator-managed and DB-free.** `limes:dev` has neither forge nor MoonBit. The console materializes the active directory and leases the URL but never starts/stops the toolhost; it reads only the active directory, never `console.db`. A toolhost outage is an MCP upstream error, not a session failure; no health reconciliation. Unset `LIMES_TOOLHOST_URL` leaves active tools registered/granted but unserved (`served: false`).
-- **Local-first MCP needs operator configuration:** reachable console listen address matching `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`, operator registry/secrets for external/manual servers, `LIMES_TOOLHOST_URL` for DB tools; the toolhost must be reachable as the gateway sees it. The UI has a **Proposals** view (separate from read-only Tools artifacts); no UI for the operator registry. Unset registry leaves external/manual servers absent while DB tools and `limes_control` follow their settings.
-- **A separated sandbox still breaks networked MCP** (the bridge needs the gateway reachable from the command; local/Compose/Kiri share the agent network namespace; a structurally separated sandbox needs the broker deferred in [limitations](limitations.md)). **No marketplace, OCI publication or per-session sidecar:** distribution is digest-through the operator registry or DB-backed proposal store ([ADR 0019](adr/0019-oci-artifact-distribution.md)); per-session sidecars are future ([ADR 0018](adr/0018-toolhost-lifecycle.md)).
+- **Capability grants are the boundary, not publishing rights.** A model proposes only through `limes_control`/`tool.propose`; it cannot self-grant, widen scope, edit grants/rows/DB, reject/revoke or start a toolhost. Pure-compute tools auto-activate under explicit policy (session default; `LIMES_TOOL_AUTO_GLOBAL=1` allows shared); any capability needs a person grant. Person-configured MCP servers cover external/manual artifacts; `limes_control`/`limes_tool_*` are reserved.
+- **Builder is `limes:code-moonbit`; toolhost is DB-free and managed locally by the console.** `limes:dev` has neither forge nor MoonBit. Locally the console starts/stops/restarts the `limes-toolhost` container from the dedicated image; it reads only the active directory, never `console.db`. A toolhost outage is an MCP upstream error, not a session failure; no health reconciliation. An unavailable toolhost (missing image, stopped, or K8s without the Deployment) leaves active tools registered/granted but unserved (`served: false`).
+- **Local-first MCP needs the console's internal URL/token and a reachable console** (`LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`); registries and secrets are configured in the console, and the managed toolhost is reachable as the gateway sees it (`http://limes-toolhost:19876`). The UI has **MCP**, **Skills** and **Toolhost** views beside **Proposals**, and a read-only **Tools** artifacts panel. No enabled MCP server leaves external/manual servers absent while DB tools and `limes_control` follow their settings.
+- **A separated sandbox still breaks networked MCP** (the bridge needs the gateway reachable from the command; local/Compose/Kiri share the agent network namespace; a structurally separated sandbox needs the broker deferred in [limitations](limitations.md)). **No marketplace, OCI publication or per-session sidecar:** distribution is a DB `mcp_servers` row with `artifact` metadata or the DB-backed proposal store ([ADR 0019](adr/0019-oci-artifact-distribution.md)); per-session sidecars are future ([ADR 0018](adr/0018-toolhost-lifecycle.md)).
 
 ## Model-proposed tools (ADR 0033, Phase 1)
 
-Phase 1 tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)) lets a model explicitly propose a tool it built and tested; the environment validates it and the operator grants or denies capabilities. It adds no typed import: `tool.propose` is an MCP tool on the console-synthesized `limes_control` server, reached through `limes-mcp → gateway → console`. Operators act in the **Proposals** view (v0.19.1) or via `/api/tool-proposals`; both call the same endpoints.
+Phase 1 tool sedimentation ([ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)) lets a model explicitly propose a tool it built and tested; the environment validates it and the person grants or denies capabilities. It adds no typed import: `tool.propose` is an MCP tool on the console-synthesized `limes_control` server, reached through `limes-mcp → gateway → console`. The person acts in the **Proposals** view (v0.19.1) or via `/api/tool-proposals`; both call the same endpoints.
 
 ### `limes_control` and `tool.propose`
 
 - The console synthesizes `limes_control` when proposals are enabled (`LIMES_TOOL_PROPOSALS`; default on) and it knows its own URL (`LIMES_LAUNCHER_MCP_INTERNAL_URL`, trailing `/` trimmed; empty = not offered). URL `<self_url>/mcp`; single tool `tool.propose` with inputSchema `{"type":"object","properties":{"manifest_path":{"type":"string"}},"required":["manifest_path"]}`, allowed for every session.
 - `POST /mcp` (exact console route, not `/api/*`; non-POST is 405 with `Allow: POST` after auth) accepts JSON-RPC 2.0 from the gateway. Auth: `Authorization: Bearer <LIMES_MCP_INTERNAL_TOKEN>` plus `x-limes-session-id: <session>`; the gateway sends that header only for the `limes_control` lease (`session_header: true`). Missing/wrong auth → HTTP 401 with `WWW-Authenticate: Bearer`; missing/invalid session header → HTTP 400 JSON error; nonexistent session → HTTP 403 JSON (not a JSON-RPC error). The model cannot choose/spoof the session.
 - Supported call: `method="tools/call"`, `params.name="tool.propose"`, `params.arguments` with string `manifest_path` relative to the session work copy (`<home>/ephemeral/<session>/work`), e.g. `limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.json"}'`.
-- Success: HTTP 200 with JSON-RPC `result.content[0].text` JSON fact `{"candidate":{"id","name","version","status","scope","session_id","requested_permissions"},"auto_activated": <bool>, "message": "..."}`. Pending = capabilities need an operator grant; active = active (session/shared). Validation/policy/limit failures → JSON-RPC `-32000` with reason; unknown method `-32601`; unknown tool/arguments `-32602`; invalid request shape `-32600`. Only `tools/call` is accepted (`initialize`/`tools/list` → `-32601`). Other failures append `tool_propose_denied` and write no rows. With `LIMES_TOOL_PROPOSALS=0`, `/mcp` answers 200 with `-32000` `{"jsonrpc":"2.0","id":…,"error":{"code":-32000,"message":"tool proposals are disabled on this console (LIMES_TOOL_PROPOSALS)"}}`; existing DB tools serve.
+- Success: HTTP 200 with JSON-RPC `result.content[0].text` JSON fact `{"candidate":{"id","name","version","status","scope","session_id","requested_permissions"},"auto_activated": <bool>, "message": "..."}`. Pending = capabilities need a person grant; active = active (session/shared). Validation/policy/limit failures → JSON-RPC `-32000` with reason; unknown method `-32601`; unknown tool/arguments `-32602`; invalid request shape `-32600`. Only `tools/call` is accepted (`initialize`/`tools/list` → `-32601`). Other failures append `tool_propose_denied` and write no rows. With `LIMES_TOOL_PROPOSALS=0`, `/mcp` answers 200 with `-32000` `{"jsonrpc":"2.0","id":…,"error":{"code":-32000,"message":"tool proposals are disabled on this console (LIMES_TOOL_PROPOSALS)"}}`; existing DB tools serve.
 - `limes-mcp` is unchanged: `limes_control` is an ordinary catalog server to it.
 
 ### Validation, limits and host-owned layout
@@ -198,17 +194,17 @@ Three facts are kept separate:
 | fact | who decides | where |
 |---|---|---|
 | the proposal (artifact, name, version, requested permissions) | model | `tools`, `tool_builds`, candidate files |
-| the capability grant (requested permissions approved, or auto for empty) | environment policy / operator | `capability_grants` |
-| the execution (Wasm in the operator toolhost) | environment | toolhost, per materialized manifest |
+| the capability grant (requested permissions approved, or auto for empty) | environment policy / person | `capability_grants` |
+| the execution (Wasm in the local toolhost) | environment | toolhost, per materialized manifest |
 
-- **Pure-compute tools** (`permissions_empty`) auto-activate: status `active`, grant row `grant_kind='auto'`, `granted_by='auto'`, `capabilities_json` = requested (empty) permissions, scope from operator policy. Default scope **session**; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises empty-permission tools as **shared**. The model cannot choose or widen scope.
-- **Tools with any requested capability** stay `pending` (scope `session`, proposing session, no active directory) until the operator grants; body `{scope?: "session" | "shared"}` defaults to `session` (`shared` allowed). Phase 1 grants the requested set in full; partial narrowing and effective manifests are Phase 2. `granted_by` is the operator label; `grant_kind='operator'`.
-- Operator `reject` (pending) or `revoke` (active): revoke removes the active directory, revokes the grant and records the fact. Model sessions cannot list/manage grants, reject, revoke, edit rows or the registry; they see their catalog and tool results.
-- **Auto-activation = registered and granted; callability is separate.** Active DB tools are listed/callable only when `LIMES_TOOLHOST_URL` is set and the operator pre-provisioned the toolhost directory service once. With the URL unset they remain active in DB with `served: false`, are absent from every catalog, and a gateway lease for them is HTTP 403; the proposal message includes "no toolhost URL is configured (LIMES_TOOLHOST_URL), so it is not served yet" — a "not served" fact.
+- **Pure-compute tools** (`permissions_empty`) auto-activate: status `active`, grant row `grant_kind='auto'`, `granted_by='auto'`, `capabilities_json` = requested (empty) permissions, scope from the configured policy. Default scope **session**; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises empty-permission tools as **shared**. The model cannot choose or widen scope.
+- **Tools with any requested capability** stay `pending` (scope `session`, proposing session, no active directory) until the person grants; body `{scope?: "session" | "shared"}` defaults to `session` (`shared` allowed). Phase 1 grants the requested set in full; partial narrowing and effective manifests are Phase 2. `granted_by` is the person label (`LIMES_PERSON_LABEL`); `grant_kind='person'` records that person grant. (Migration v4→v5 rewrites any legacy `operator` value to `person`.)
+- Person `reject` (pending) or `revoke` (active): revoke removes the active directory, revokes the grant and records the fact. Model sessions cannot list/manage grants, reject, revoke, edit rows or `mcp_servers`; they see their catalog and tool results.
+- **Auto-activation = registered and granted; callability is separate.** Active DB tools are listed/callable only when a toolhost serves them: the console-managed local `limes-toolhost` container is running, or an external `LIMES_TOOLHOST_URL` is set. When neither holds they remain active in DB with `served: false`, are absent from every catalog, and a gateway lease for them is HTTP 403; the proposal message carries a "not served" fact (no toolhost URL / toolhost not running) — an observation, not an error.
 
-### Operator API and control events
+### Person API and control events
 
-All routes require the operator bearer token and follow existing `/api` auth, `Allow`, 405, 404, 409 and 500 conventions; responses contain no filesystem paths, manifest text or secrets. The three operator POSTs return **200** `{"tool": view}` (no 201/204); unknown ids 404, state conflicts 409, bad body/scope/session 400, store/materialize failures 500.
+All routes require the person bearer token and follow existing `/api` auth, `Allow`, 405, 404, 409 and 500 conventions; responses contain no filesystem paths, manifest text or secrets. The three proposal POSTs return **200** `{"tool": view}` (no 201/204); unknown ids 404, state conflicts 409, bad body/scope/session 400, store/materialize failures 500.
 
 | method(s) | path | behaviour |
 |---|---|---|
@@ -220,60 +216,64 @@ All routes require the operator bearer token and follow existing `/api` auth, `A
 
 `view` is `{id,name,version,description,status,scope,session_id,requested_permissions,
 validation,created_at,activated_at,revoked_at,served}`; `validation` is the parsed build
-validation JSON (or null), and `served` is true only for an active tool when
-`LIMES_TOOLHOST_URL` is non-empty. `GET /api/tools` remains the operator-registry artifact
-view; DB tools are listed and managed only through `/api/tool-proposals`.
+validation JSON (or null), and `served` is true only for an active tool when a toolhost serves
+DB tools: the managed local container is running, or `LIMES_TOOLHOST_URL` is set (external).
+`GET /api/tools` remains the artifact view over DB `mcp_servers` rows carrying `artifact`
+metadata; DB-proposed tools are listed and managed only through `/api/tool-proposals`.
 
-Operator actions append `control_events` with the operator label as actor; malformed bodies and unknown ids do not audit. Actors: `session:<sid>` (`tool_propose_denied`/`tool_proposed`), `auto` (auto-activation/auto-rejection), operator label (operator actions). A grant writes `tool_granted` then `tool_activated`; reject's optional reason goes in `tool_rejected` detail; candidates remain on pending/reject/revoke, while revoke removes the active directory. `control_events` is append-only and **separate from the eleven `console_audit` actions**; its six Phase 1 actions are `tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`. Per-call evidence stays in the gateway ledger and toolhost; no "used"/"liked" claim is stored.
+Person actions append `control_events` with the person label as actor; malformed bodies and unknown ids do not audit. Actors: `session:<sid>` (`tool_propose_denied`/`tool_proposed`), `auto` (auto-activation/auto-rejection), the person label (`LIMES_PERSON_LABEL`; proposal actions). A grant writes `tool_granted` then `tool_activated`; reject's optional reason goes in `tool_rejected` detail; candidates remain on pending/reject/revoke, while revoke removes the active directory. `control_events` is append-only and **separate from the 24 `console_audit` actions**; its six Phase 1 actions are `tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked`. Per-call evidence stays in the gateway ledger and toolhost; no "used"/"liked" claim is stored.
 
-### Operator Proposals view (v0.19.1)
+### Person Proposals view (v0.19.1)
 
-The console UI's **Proposals** view (`#proposals-toggle` in the sidebar, after Tools/Projects → `#proposals-view`, "Tool proposals") is the operator UI over the same `/api/tool-proposals` endpoints. It is separate from the read-only **Tools artifacts** panel (`#tools-view` / `GET /api/tools`, unchanged), loads lazily, has no polling or action on open, and does not rank:
+The console UI's **Proposals** view (`#proposals-toggle` in the sidebar beside Tools/Projects → `#proposals-view`, "Tool proposals") is the person UI over the same `/api/tool-proposals` endpoints. It is separate from the read-only **Tools artifacts** panel (`#tools-view` / `GET /api/tools`, unchanged), loads lazily, has no polling or action on open, and does not rank:
 
 - **Cards** show name/version, status badge, description, proposing session, requested capabilities (compact JSON, or `none (pure compute)` when effectively empty; unknown keys capability-bearing), validation presence, and created/activated/revoked times (only what the API sent; no invented rejection time).
-- **Pending** cards offer a grant scope (`session (this session)` by default when `session_id` is non-null, else forced `shared (all sessions)`), an optional reject reason, **Grant capabilities** (`POST .../grant` `{"scope":...}`) and **Reject** (`{"reason": <trimmed>}` if non-blank, else `{}`). **Active** cards offer **Revoke** (`POST .../revoke` `{}`) and the served fact ("Served" or "Not served: set LIMES_TOOLHOST_URL and run the toolhost's --tools-dir (see docs)"); active-but-unserved is a fact, not an error. Rejected/revoked cards are read-only; no edit form, ranking, auto-grant or bulk approval.
-- Success reloads the list with an ok notice; errors keep the card, scope and reason, do not reload, and show the API/network error; 401 returns to the token form. In-flight actions disable every card control and **Refresh** (buttons **Granting…** / **Rejecting…** / **Revoking…**). Drafts are keyed by proposal id and survive refresh/reloads/polling. Opening Proposals closes Tools/Files/Projects; selecting a session closes it.
-- **Freehand copy:** model-proposed tools come from a builder session via `limes_control`/`tool.propose`, pure-compute tools auto-activate, capability requests wait for the operator's grant, and "You grant capabilities and safety, not whether the abstraction is worth keeping. No tool is selected or injected automatically." The view does not rank, recommend, auto-grant or judge the abstraction.
+- **Pending** cards offer a grant scope (`session (this session)` by default when `session_id` is non-null, else forced `shared (all sessions)`), an optional reject reason, **Grant capabilities** (`POST .../grant` `{"scope":...}`) and **Reject** (`{"reason": <trimmed>}` if non-blank, else `{}`). **Active** cards offer **Revoke** (`POST .../revoke` `{}`) and the served fact ("Served" or "Not served: start the toolhost from the Toolhost view"); active-but-unserved is a fact, not an error. Rejected/revoked cards are read-only; no edit form, ranking, auto-grant or bulk approval.
+- Success reloads the list with an ok notice; errors keep the card, scope and reason, do not reload, and show the API/network error; 401 returns to the token form. In-flight actions disable every card control and **Refresh** (buttons **Granting…** / **Rejecting…** / **Revoking…**). Drafts are keyed by proposal id and survive refresh/reloads/polling. Opening Proposals closes Tools/Files/Projects/registries; selecting a session closes it.
+- **Freehand copy:** model-proposed tools come from a builder session via `limes_control`/`tool.propose`, pure-compute tools auto-activate, capability requests wait for the person's grant, and "You grant capabilities and safety, not whether the abstraction is worth keeping. No tool is selected or injected automatically." The view does not rank, recommend, auto-grant or judge the abstraction.
 
 DOM ids: `#proposal-<i>` (`data-id`/`data-name`/`data-status`), `#proposal-{session,permissions,validation,times,scope,reason,grant,reject,revoke,served}-<i>`. Test coverage and CSS (Luna CSS Style API since v0.19.3; Proposals was the v0.19.2 pilot) are in [ui/README.md](../ui/README.md) and the [v0.19.3](releases/v0.19.3.md), [v0.19.2](releases/v0.19.2.md) and [v0.19.1](releases/v0.19.1.md) release notes; the API remains available for automation and shares these status/error rules.
 
 ### Serving, catalogs, environment and gateway
 
-- **Per-tool URLs.** With `LIMES_TOOLHOST_URL=http://limes-toolhost:19876`, active DB tool `word_count` is catalog server `limes_tool_word_count`, URL `http://limes-toolhost:19876/mcp/word_count`, with one tool and its artifact metadata. `allowed_sessions` is `[session_id]` for session scope and unrestricted for shared; DB tools are independent of the registry's `sessions` map.
-- **Per-session catalogs.** The console writes `<home>/mcp/catalogs/<session>.json` at startup, before a session launches, on every effective-control change (registry reload; DB tool activate/grant/reject/revoke), and on demand from `/internal/mcp/lease` or `/internal/mcp/policy`; existing sessions' catalogs are rewritten. The agent's `LIMES_MCP_CATALOG` points at its own file; `<home>/mcp/catalog.json` stays the global default. The gateway's lease/policy stays authoritative.
-- **Reserved names.** Operator registry entries may not be `limes_control` or start with `limes_tool_` (registry-load error); DB tools use `limes_tool_<name>`. Proposal names are not reserved-checked: a proposed `limes_control` becomes `limes_tool_limes_control`; only the operator registry enforces reserved names.
-- **Gateway lease.** `POST /internal/mcp/lease` special-cases `limes_control`: with proposals on, self URL set and the session allowed, it returns the console's `limes_control` URL, internal bearer token, `auth_header: "authorization"` and `"session_header": true`. The gateway sends `x-limes-session-id` (from its session config) only when that flag is true; no other lease carries it, and caller headers are not forwarded. With proposals off or no self URL, the lease is 403 `tool proposals are disabled on this console (LIMES_TOOL_PROPOSALS)` or `the console control server is not configured (LIMES_LAUNCHER_MCP_INTERNAL_URL is unset)`.
-- **Once per deployment, not per tool.** The operator pre-provisions the toolhost with `serve --tools-dir <active dir>`; the console materializes/removes active directories and rewrites catalogs. No per-tool restart or registry edit.
+- **Per-tool URLs.** Locally the managed `limes-toolhost` container serves `http://limes-toolhost:19876`; active DB tool `word_count` is catalog server `limes_tool_word_count`, URL `http://limes-toolhost:19876/mcp/word_count`, with one tool and its artifact metadata. With an external override `LIMES_TOOLHOST_URL`, the same path applies under that base. `allowed_sessions` is `[session_id]` for session scope and unrestricted for shared; DB tools are independent of the `mcp_servers` allowlists.
+- **Per-session catalogs.** The console writes `<home>/mcp/catalogs/<session>.json` at startup, before a session launches, on every effective-control change (MCP server create/update/delete; DB tool activate/grant/reject/revoke), and on demand from `/internal/mcp/lease` or `/internal/mcp/policy`; existing sessions' catalogs are rewritten. The agent's `LIMES_MCP_CATALOG` points at its own file; `<home>/mcp/catalog.json` stays the global default. The gateway's lease/policy stays authoritative.
+- **Reserved names.** Person-created MCP servers may not be `limes_control` or start with `limes_tool_` (API validation refuses them); DB tools use `limes_tool_<name>`. Proposal names are not reserved-checked: a proposed `limes_control` becomes `limes_tool_limes_control`; only `mcp_servers` enforces reserved names.
+- **Gateway lease.** `POST /internal/mcp/lease` special-cases `limes_control`: with proposals on, self URL set and the session allowed, it returns the console's `limes_control` URL, internal bearer token, `auth_header: "authorization"` and `"session_header": true`. The gateway sends `x-limes-session-id` (from its session config) only when that flag is true; no other lease carries it, and caller headers are not forwarded. With proposals off or no self URL, the lease is 403 `tool proposals are disabled on this console (LIMES_TOOL_PROPOSALS)` or `the console control server is not configured (LIMES_LAUNCHER_MCP_INTERNAL_URL is unset)`. For a DB `mcp_servers` row with `credential_ref`, the lease resolves the secret file in the console secret store and returns its value; no credential means no auth header.
+- **Once per deployment, not per tool.** Locally the console starts the managed toolhost once; the console materializes/removes active directories and rewrites catalogs. No per-tool restart or registry edit.
 
 Environment and config:
 
 | variable | default | meaning |
 |---|---|---|
-| `LIMES_TOOLHOST_URL` | empty | base URL of the pre-provisioned toolhost, e.g. `http://limes-toolhost:19876` (trailing `/` trimmed); empty = active DB tools are not listed/callable (`served: false`) |
+| `LIMES_TOOLHOST_URL` | empty (managed local container) | **external override** only: base URL of a hand-run/external toolhost, e.g. `http://limes-toolhost:19876` (trailing `/` trimmed); when set the console reports mode `external` and does not start/stop a container |
+| `LIMES_TOOLHOST_IMAGE` | `limes-toolhost:dev` | image for the managed local `limes-toolhost` container (a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.0` works) |
 | `LIMES_TOOL_AUTO_GLOBAL` | off | `1`/`true`/`yes`/`on` lets empty-permission tools auto-activate as `shared`; otherwise auto-activation is `session` scope |
 | `LIMES_TOOL_PROPOSALS` | on | `0`/`false`/`no`/`off` disables the `limes_control` server and `/mcp` proposals; existing DB tools still serve |
-| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | empty | console self URL used for `limes_control` (e.g. `http://limes-console:18991`); empty = control server not offered |
-| `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR`, `LIMES_MCP_INTERNAL_TOKEN` | — | operator registry/secrets and internal bearer token as before; `limes_control` and `limes_tool_*` are reserved |
+| `LIMES_LAUNCHER_MCP_INTERNAL_URL` | empty | console self URL used for `limes_control` and leases (e.g. `http://limes-console:18991`); empty = control server not offered |
+| `LIMES_MCP_INTERNAL_TOKEN` | — | internal bearer token for `/mcp`, `/internal/mcp/*` and `/internal/provider/lease`; never the person token |
+| `LIMES_CONSOLE_SECRETS_DIR` | `<home>/secrets` (`/config/secrets` locally) | directory of secret files referenced by `credential_ref`; DB holds ids only |
+| `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR` | — | **removed** (old file-based registry/secrets); no longer read by the console |
 
-`limes-console start` forwards `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` into the console container when set (alongside registry/secrets/internal-URL wiring); it does not forward unrelated variables.
+`limes-console start` forwards `LIMES_PERSON_LABEL` (when set), `LIMES_TOOLHOST_IMAGE`, `LIMES_TOOLHOST_URL` (when set), `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` into the console container, sets `LIMES_CONSOLE_SECRETS_DIR=/config/secrets`, and sets the internal URL/token; it does not forward unrelated variables.
 
-### Operator workflow
+### Person workflow
 
 1. **Build and test** in a `limes:code-moonbit` session with `shell` and `forge`.
 2. **Let the model propose** (`tool.propose`): pure-compute tools auto-activate; capability requests stay pending.
 3. **Grant/reject/revoke** in **Proposals** or `/api/tool-proposals` (capability authority, not abstraction judgment); active tools show **Served**/**Not served**.
-4. **Serve once**: `limes-toolhost serve --tools-dir <home>/tools/active --listen 0.0.0.0:19876` on the private network (or the K8s Deployment/Service), active dir read-only; set `LIMES_TOOLHOST_URL`; `LIMES_TOOL_AUTO_GLOBAL=1` only for shared pure-compute tools.
-5. **Call** via `limes-mcp list`/`call`, or keep manual `register` + registry for external/manual artifacts.
+4. **Serve:** locally the console manages the `limes-toolhost` container (start/stop/restart in the **Toolhost** view or `/api/toolhost`); if the image is missing, build it with `just image-toolhost` or set `LIMES_TOOLHOST_IMAGE`. For a hand-run/external toolhost, set `LIMES_TOOLHOST_URL`. `LIMES_TOOL_AUTO_GLOBAL=1` only for shared pure-compute tools.
+5. **Call** via `limes-mcp list`/`call`; add external/manual servers in the **MCP** view or `/api/mcp-servers` with their tool list.
 
 ### Security, Freehand and Phase 1 non-goals
 
-The credential boundary is unchanged: provider/MCP key stays in the gateway; the console holds the internal MCP token; the toolhost has no DB, compiler or key; manifests/artifacts/DB carry no secrets; `x-limes-session-id` only reaches the console's control server; the toolhost stays on the private network because it executes artifacts. The console remains the only writer of `console.db`; the toolhost reads only the materialized active directory.
+The credential boundary: provider/MCP credential values live in the console secret store and reach only the gateway through an internal lease; the console holds the internal MCP token; the toolhost has no DB, compiler or key; manifests/artifacts/DB carry no secrets; `x-limes-session-id` only reaches the console's control server; the toolhost stays on the private network because it executes artifacts. The console remains the only writer of `console.db`; the toolhost reads only the materialized active directory.
 
 **Freehand check** ([ADR 0033 §Freehand check](adr/0033-model-proposed-tool-sedimentation.md#freehand-check)):
 
 - **Model decides strategy:** whether an implementation is worth keeping, what to propose, which tools to call and whether to retry after rejection; no capability-gap counter, automatic capture of successful shell commands, `reusable` flag on ordinary calls, planner/compactor/scheduler or host-side auto-proposal.
 - **Environment supplies facts and bounds:** validation results, capability denials, quotas, pending/granted states and "not served" are facts, not hidden prompt policy; no per-command/per-file approval; the host never rewrites the model's source or artifact.
-- **Capability authority stays with operator/environment:** the operator grants/denies/revokes capabilities; the model cannot self-grant, widen scope or edit grants; pure compute is pre-authorised only by explicit operator policy (`LIMES_TOOL_AUTO_GLOBAL`, default off); the operator's action is never a judgment that the abstraction is worth keeping.
+- **Capability authority stays with the person/environment:** the person grants/denies/revokes capabilities; the model cannot self-grant, widen scope or edit grants; pure compute is pre-authorised only by explicit policy (`LIMES_TOOL_AUTO_GLOBAL`, default off); the person's action is never a judgment that the abstraction is worth keeping.
 - **Host records are host-owned facts:** tools/builds/grants/control events and artifacts sit under the console's DB/state root, outside agent-writable paths; no secrets; no sixth import.
 - **Model-facing visibility:** the catalog is read-only discovery; per-session catalogs show only allowed tools; no hidden executor substitution or automatic escalation.
 - **Evidence and limits:** all control transitions are audited; limits reject clearly and never truncate; artifacts stay digest-bound; rejected/revoked tools remain facts.
@@ -282,7 +282,7 @@ The credential boundary is unchanged: provider/MCP key stays in the gateway; the
 
 ## Artifact metadata and `GET /api/tools`
 
-`GET /api/tools` remains the operator-registry artifact view; model-proposed DB tools are managed through `/api/tool-proposals` (see [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1)), not here. A local Wasm tool's registry entry may carry an optional `artifact` object, recording ADR 0017 §4 metadata in the same registry as the MCP server (no second registry). `limes-toolhost register` writes this shape from `dist/tool.manifest.json` (digest-checked); operators may supply it by hand:
+`GET /api/tools` remains the artifact view over DB `mcp_servers` rows carrying `artifact` metadata; model-proposed DB tools are managed through `/api/tool-proposals` (see [Model-proposed tools](#model-proposed-tools-adr-0033-phase-1)), not here. A person-configured MCP server that fronts a local Wasm tool carries the optional `artifact` object, recording ADR 0017 §4 metadata on the same `mcp_servers` row as the server (no second registry). `POST /api/mcp-servers` accepts this shape; `limes-toolhost register --print` prints the same fields from `dist/tool.manifest.json` (digest-checked) for manual transcription:
 
 ```json
 {
@@ -304,14 +304,14 @@ The credential boundary is unchanged: provider/MCP key stays in the gateway; the
 }
 ```
 
-Required: `name`, `version`, `description`, `runtime`, `sourceSha256`, `wasmSha256`; `inputSchema` defaults `{}`, `permissions` `{}`, `visibility` `"shared"`. If present, `artifact` must be an object with the manifest identity: `runtime` exactly `moonrun-v1`; both digests 64 lowercase hex; `name` starts lowercase ASCII and continues letters/digits/`_`/`-`/`.` (≤64); `version` non-empty; `description` a string (may be empty); `visibility` `shared` or `session`; artifact `name` unique across the registry. Any violation fails the whole registry load — warning, MCP control disabled; unknown extra fields ignored. A server without `artifact` is legacy: unchanged, not listed by `GET /api/tools`, still governed by `sessions`.
+Required: `name`, `version`, `description`, `runtime`, `sourceSha256`, `wasmSha256`; `inputSchema` defaults `{}`, `permissions` `{}`, `visibility` `"shared"`. If present, `artifact` must be an object with the manifest identity: `runtime` exactly `moonrun-v1`; both digests 64 lowercase hex; `name` starts lowercase ASCII and continues letters/digits/`_`/`-`/`.` (≤64); `version` non-empty; `description` a string (may be empty); `visibility` `shared` or `session`; artifact `name` unique across `mcp_servers`. `visibility: "session"` requires a non-empty `sessions` allowlist. A server row's otherwise-valid `artifact` may be omitted; a server without `artifact` is not listed by `GET /api/tools` and is still governed by its `sessions` allowlist. A create/update with an invalid artifact is refused (`400`) and the prior row is kept; unknown extra fields are ignored. The person's `tools` list may be `[]`; discovery can fill it later.
 
 Visibility uses the same allowlist check that feeds `lease`, the policy/catalog JSON and `/internal/mcp/policy`:
 
-- `shared` (or no `artifact`): no `sessions` entry means every session may use the server; an explicit entry limits it to the listed sessions.
-- `session`: an entry is required; no entry means no session may use it, and an explicit entry lists the allowed sessions.
+- `shared` (or no `artifact`): no allowlist means every session may use the server; an explicit allowlist limits it to the listed sessions.
+- `session`: an allowlist is required; an explicit allowlist lists the allowed sessions.
 
-`GET /api/tools` (and `HEAD`; `POST`/`DELETE` are 405 with `Allow: GET,HEAD`) requires the operator bearer token and is read-only. It lists servers with an `artifact` in registry order; a disabled control or no artifacts returns `{"tools":[]}`.
+`GET /api/tools` (and `HEAD`; `POST`/`DELETE` are 405 with `Allow: GET,HEAD`) requires the person bearer token and is read-only. It lists `mcp_servers` rows carrying `artifact` metadata; no such rows (or a disabled MCP control) returns `{"tools":[]}`.
 
 ```json
 {"tools": [
@@ -324,18 +324,18 @@ Visibility uses the same allowlist check that feeds `lease`, the policy/catalog 
 ]}
 ```
 
-`server` is the registry entry's name. `allowedSessions` is the explicit `sessions` array when present, `null` when visibility is `shared` with no entry, and `[]` when visibility is `session` with no entry. The response never includes the server `url`, `auth_header`, `credential`, secrets directory, file paths or the console token.
+`server` is the `mcp_servers` row's name. `allowedSessions` is the explicit allowlist array when present and `null` when no allowlist (`shared` for all sessions). The response never includes the server `url`, `auth_header`, `credential`, the secret store, file paths or the console token.
 
 ## The gateway route
 
 `POST /mcp/<server>/<tool>`, added to `gateway/src/main.mbt`:
 
-- A server is configured when `LIMES_MCP_<SERVER>_URL` is set. With no key variable it is called unauthenticated (public MCP endpoint). Unset URL → **404** `{"error":{"message":"gateway: MCP server '<name>' is not configured"}}`; the message never mentions another server's configuration or key.
-- `LIMES_MCP_<SERVER>_KEY` or `LIMES_MCP_<SERVER>_KEY_FILE` (contents, trailing newline trimmed) is the credential, added as `Authorization: Bearer <key>` by default; `LIMES_MCP_<SERVER>_AUTH_HEADER=x-api-key` sends the key verbatim under that header.
+- A server is configured when `LIMES_MCP_<SERVER>_URL` is set (console-less env relay) or when the console leases it. With no key variable it is called unauthenticated (public MCP endpoint). Unset URL → **404** `{"error":{"message":"gateway: MCP server '<name>' is not configured"}}`; the message never mentions another server's configuration or key.
+- `LIMES_MCP_<SERVER>_KEY` or `LIMES_MCP_<SERVER>_KEY_FILE` (contents, trailing newline trimmed) is the credential, added as `Authorization: Bearer <key>` by default; `LIMES_MCP_<SERVER>_AUTH_HEADER=x-api-key` sends the key verbatim under that header. On the console lease path the auth header name and value come from the `mcp_servers` row and its referenced secret.
 - The body has two shapes; the JSON-RPC envelope is always rebuilt here, so the gateway is the single protocol speaker:
   - `{"jsonrpc":"2.0","id":...,"method":"tools/call","params":{"name":"<tool>","arguments":{...}}}` (what `limes-mcp` sends; `params.name` must match the path),
   - `{"arguments": {...}}` — shorthand for `curl` and hand-written callers.
-- Upstream headers: `Content-Type: application/json`, `Accept: application/json, text/event-stream`, plus the credential. For the console's `limes_control` lease (`session_header: true`) only, the gateway also adds `x-limes-session-id: <LIMES_SESSION_ID>` from its own session config; external/operator/DB-toolhost leases never get it, and a caller-supplied header is not forwarded. All other lease JSON is unchanged.
+- Upstream headers: `Content-Type: application/json`, `Accept: application/json, text/event-stream`, plus the credential. For the console's `limes_control` lease (`session_header: true`) only, the gateway also adds `x-limes-session-id: <LIMES_SESSION_ID>` from its own session config; external/person-configured/DB-toolhost leases never get it, and a caller-supplied header is not forwarded. All other lease JSON is unchanged.
 - **2xx is passed through unchanged** (status, content-type, body). **Non-2xx becomes this gateway's error JSON** with the upstream's message when it sent one; 502 when the upstream is unreachable.
 - No upstream timeout in Phase 1; the client's timeout bounds how long the model waits, and the ledger line is written when the upstream finishes (see Phase 2).
 
@@ -364,11 +364,11 @@ A failed call records the upstream status and its message in `error`; a call to 
 
 ## Deployment
 
-The catalog is read-only in the agent; the credentials are in the gateway.
+The catalog is read-only in the agent; the credentials are in the console secret store (or the gateway env in a console-less run).
 
-- `deploy/compose.yaml`: agent gets `LIMES_MCP_CATALOG=/mcp/catalog.json` and mounts `${MCP_CATALOG_DIR:-./deploy/mcp}:/mcp:ro`. The gateway has commented examples (`LIMES_MCP_GITHUB_URL`, `LIMES_MCP_GITHUB_KEY_FILE`) and mounts `${MCP_SECRETS_DIR:-./deploy/mcp-secrets}:/mcp-secrets:ro` for file-form secrets. `deploy/mcp/README.md` has details.
+- `deploy/compose.yaml`: console-less single-session path — agent gets `LIMES_MCP_CATALOG=/mcp/catalog.json` and mounts `${MCP_CATALOG_DIR:-./deploy/mcp}:/mcp:ro`; the gateway has commented examples (`LIMES_MCP_GITHUB_URL`, `LIMES_MCP_GITHUB_KEY_FILE`) and mounts `${MCP_SECRETS_DIR:-./deploy/mcp-secrets}:/mcp-secrets:ro` for file-form secrets. `deploy/mcp/README.md` has details.
 - `deploy/kubernetes.yaml`: agent mounts an `emptyDir` named `mcp` at `/mcp:ro` (replace with a ConfigMap/PVC for a real catalog); gateway MCP variables are commented examples, including a `secretKeyRef` for the key.
-- **Model-proposed toolhost (Phase 1):** locally run the operator-managed toolhost once on `limes-console-net` with `serve --tools-dir <home>/tools/active --listen 0.0.0.0:19876`, mounting `<home>/tools/active` read-only; set `LIMES_TOOLHOST_URL=http://limes-toolhost:19876` (optionally `LIMES_TOOL_AUTO_GLOBAL=1`). On Kubernetes the toolhost Deployment mounts `limes-console-state` read-only for `--tools-dir`, and the console sets `LIMES_TOOLHOST_URL` to the Service base URL (single-node Phase 1). Recipe: [local-first](local-first.md#tools-wasm-tool-artifacts), [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033); manual `register`/registry remains for external/manual artifacts.
+- **Console-managed deployments (local/socket):** the console owns `mcp_servers` + the secret store and starts the managed `limes-toolhost` container (`LIMES_TOOLHOST_IMAGE`, default `limes-toolhost:dev`; released as `ghcr.io/xudaotutou/limes-toolhost`). The active dir is `<host_home>/tools/active`, mounted read-only at `/tools`; the console reports status at `GET /api/toolhost`. `LIMES_TOOLHOST_URL` remains only an external override. **K8s toolhost lifecycle is out of scope this iteration:** on Kubernetes the toolhost stays the separately applied `deploy/toolhost-k8s.example.yaml` Deployment/Service mounting `limes-console-state` read-only for `--tools-dir`, with `LIMES_TOOLHOST_URL` set to the Service base URL (single-node Phase 1); the K8s example and its dev tag are unchanged. Recipe: [local-first](local-first.md#tools-wasm-tool-artifacts), [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
 - `limes-mcp` is in the **agent** image on `PATH`: `just mcp-musl`, then `COPY target/x86_64-unknown-linux-musl/release/limes-mcp /usr/local/bin/limes-mcp` in `deploy/container/Containerfile`. The gateway image does not need it; where missing, mount it into the agent read-only.
 
 Static-build check:
@@ -380,33 +380,33 @@ built target/x86_64-unknown-linux-musl/release/limes-mcp (844496 bytes, static)
 
 ## Tests
 
-Model-proposed tools (ADR 0033 Phase 1) are covered at each boundary (`console/db`, `console/launcher/tools`, console `/mcp` and operator API, gateway `session_header`, `limes-toolhost` directory mode); `tests/tool_loop_tests.sh` runs the end-to-end model-proposed + manual loop, and `tests/mcp_tests.sh` (`just mcp-test`) covers the gateway + mock server on loopback (catalog, JSON-RPC, credentials, ledger, failures/timeouts, with `crates/mcp/` unit tests). Other gates unchanged; totals: [README](../README.md), [verification](verification.md).
+Console-managed MCP (ADR 0035) and model-proposed tools (ADR 0033 Phase 1) are covered at each boundary: `console/db` registry + `console/launcher/{secrets,skills,toolhost}` + `console/server/registries` (providers, MCP servers, write-only secrets, skill import, toolhost status), console `/mcp` and tenant/person API, gateway `session_header`, `limes-toolhost` directory mode. `tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and `limes-mcp` and checks leases, catalogs, reserved names and fail-closed behaviour after the console is killed; `tests/tool_loop_tests.sh` runs the end-to-end person-configured MCP server + model-proposed loop; `tests/mcp_tests.sh` (`just mcp-test`) covers the gateway + mock server on loopback (catalog, JSON-RPC, credentials, ledger, failures/timeouts, with `crates/mcp/` unit tests). Other gates unchanged; totals: [README](../README.md), [verification](verification.md).
 
 ## Phase 2 (what is deliberately missing)
 
 - **SSE / full Streamable HTTP.** The gateway forwards SSE response bytes and the standard endpoint; the CLI is still one request per invocation and does not parse event streams or maintain `Mcp-Session-Id` across calls. A stateful client is next.
-- **Tool schemas.** The console catalog carries `inputSchema` when supplied, and `limes-mcp describe` prints it. A live `tools/list` import is the remaining piece.
+- **Server-side discovery.** A person supplies a server's `tools` list (which may be empty); the console does not probe the server or import a live `tools/list`. That import is the remaining piece; `limes-mcp describe` prints stored `inputSchema`.
 - **Host-native import — rejected, not pending.** Phase 1 keeps MCP at the command layer: no new host code or boundary. The typed `tools` sixth import ([ADR 0014](adr/0014-tools-capability.md)) was rejected when the tool loop closed ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)); `limes-mcp` is the call path and the five imports stay final.
 - **Cancellation and gateway-side timeouts.** A client that times out leaves the gateway's upstream request running; the ledger line arrives late. Phase 2 ties upstream cancellation to the client connection and adds `LIMES_MCP_UPSTREAM_TIMEOUT_MS`.
-- **OAuth-capable servers.** Static key/bearer credentials are implemented through the console lease; OAuth refresh-token custody and automatic refresh are not. Place a pre-exchanged access token in the server's secret file for now.
+- **OAuth-capable servers.** Static key/bearer credentials are implemented through the console secret store and lease; OAuth refresh-token custody and automatic refresh are not. Store a pre-exchanged access token as the server's secret for now.
 - **Big responses.** The result is buffered in memory and printed; no streaming to the model and no size cap beyond the transport's.
-- **Directory catalogs.** One file per consumer, `$LIMES_MCP_CATALOG` (console writes per-session files under `<home>/mcp/catalogs/`). An operator-managed directory of `*.json` catalogs is a small Phase 2 convenience.
+- **K8s console management.** Local/socket toolhost lifecycle is console-managed; Kubernetes toolhost Deployment/Service management and skill delivery remain the next platform step (ADR 0035 explicitly leaves them out of v0.21.0).
 
-## Phase 2: console-owned credentials
+## Console-owned registries and credentials (ADR 0035)
 
-The single-operator console can own the MCP server registry and credentials:
+The single-person console owns the MCP server registry and credentials:
 
 ```text
-console (operator-only /config)
-  servers.json          names, URLs, auth headers, tool schemas, session allowlist
-  mcp-secrets/<name>    one credential file, 0600, never mounted into an agent
+console (person-only; console.db + <config>/secrets)
+  mcp_servers / mcp_server_sessions   names, URLs, auth headers, tools, artifact metadata, allowlists
+  secrets/<sec_…> (0600)               credential values; DB holds only credential_ref ids
         |
-        | authenticated internal API
+        | authenticated internal API (POST /internal/mcp/lease, /policy)
         v
 per-session gateway
   verifies x-limes-session-token
   loads /mcp/<server> or /mcp/<server>/<tool>
-  leases the credential from the console
+  leases the server URL and credential from the console
   injects the auth header and forwards
 ```
 
@@ -414,11 +414,11 @@ Environment:
 
 | variable | process | meaning |
 |---|---|---|
-| `LIMES_MCP_CONFIG_FILE` | console | operator MCP registry (external/manual servers); empty disables the operator registry but DB active tools and `limes_control` can still work when configured |
-| `LIMES_MCP_SECRETS_DIR` | console | directory of per-server credential files |
+| `LIMES_CONSOLE_SECRETS_DIR` | console | console-owned secret store (`<dir>/<sec_…>`, `0600`, dir `0700`; local `/config/secrets`); DB holds only `credential_ref` |
 | `LIMES_MCP_INTERNAL_TOKEN` | console + gateway | service token for the internal lease API and the console control server |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | console launcher | URL the gateway uses for the console (`http://limes-console:18991` on the socket stack; K8s uses the console Service); also the console self URL for `limes_control` |
-| `LIMES_TOOLHOST_URL` | console | base URL of the operator-preprovisioned toolhost for active DB tools (`http://limes-toolhost:19876`); empty = `served:false`, not listed/callable |
+| `LIMES_TOOLHOST_IMAGE` | console launcher | image for the console-managed local `limes-toolhost` container (default `limes-toolhost:dev`) |
+| `LIMES_TOOLHOST_URL` | console | **external override** for a hand-run/external toolhost (`http://limes-toolhost:19876`); unset = managed local container; when set, mode is `external` |
 | `LIMES_TOOL_AUTO_GLOBAL` | console | `1`/`true`/`yes`/`on` lets empty-permission tools auto-activate `shared` (default `session`) |
 | `LIMES_TOOL_PROPOSALS` | console | default on; `0`/`false`/`no`/`off` disables `/mcp` proposals and `limes_control` |
 | `LIMES_CONSOLE_INTERNAL_URL` | gateway | console base URL the gateway uses for the internal lease/MCP path (set by the launcher from `LIMES_LAUNCHER_MCP_INTERNAL_URL`) |
@@ -426,12 +426,12 @@ Environment:
 | `LIMES_MCP_SESSION_TOKEN` | agent + gateway | opaque per-session capability token |
 | `LIMES_SESSION_ID` | gateway | session id sent with a lease request; forwarded as `x-limes-session-id` only for the `limes_control` lease |
 
-The gateway no longer treats `LIMES_MCP_<SERVER>_*` as the primary path. It uses the console lease when `LIMES_CONSOLE_INTERNAL_URL` is set (`LIMES_MCP_*` only for older deployments). A call without the session token is refused; an unknown session/server/tool is refused before any upstream request.
+Removed: `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR` (old file registry and secrets dir), `LIMES_CONSOLE_TOKEN_USER`. The gateway treats `LIMES_MCP_<SERVER>_*` as the fallback only for console-less runs; it uses the console lease when `LIMES_CONSOLE_INTERNAL_URL` is set. A call without the session token is refused; an unknown session/server/tool is refused before any upstream request.
 
-The console writes the effective catalogs (operator registry + active DB tools + `limes_control`) to `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json`; each agent's `LIMES_MCP_CATALOG` points at `/state/mcp/catalogs/<session>.json`. On the containerized local stack, export `LIMES_MCP_CONFIG_FILE` and `LIMES_MCP_SECRETS_DIR` (outside `LIMES_HOME`) and optionally the three tool variables, then run `limes-console setup`/`start`: it mounts registry/secrets read-only (`/mcp/registry.json`, `/mcp/secrets`), forwards tool env, sets `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991` and a fresh `LIMES_MCP_INTERNAL_TOKEN`, and reuses `limes-console-net`. Run `limes-toolhost:dev` on that network (`--tools-dir` for DB tools at `http://limes-toolhost:19876/mcp/<name>`, or explicit manifests at `/mcp`); under `serve`/Kubernetes the same variables configure state. Launcher URL + internal token also enable provider leasing (`LIMES_LAUNCHER_PROVIDER_LEASE=1` explicit); `start` still needs `provider.key`. Recipe: [local-first](local-first.md#tools-wasm-tool-artifacts).
+The console writes the effective catalogs (DB `mcp_servers` + active DB tools + `limes_control`) to `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json`; each agent's `LIMES_MCP_CATALOG` points at `/state/mcp/catalogs/<session>.json`. On the containerized local stack, `limes-console setup`/`start` mounts `/config` read-only and `<config>/secrets` read-write at `/config/secrets`, sets `LIMES_CONSOLE_SECRETS_DIR=/config/secrets`, `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`, a fresh `LIMES_MCP_INTERNAL_TOKEN`, `LIMES_LAUNCHER_PROVIDER_LEASE=1` and `LIMES_TOOLHOST_IMAGE`; there is no `provider.key`, no registry/secrets mount and no `LIMES_MCP_CONFIG_FILE`. The console starts the managed `limes-toolhost` container (`--tools-dir /tools`); for explicit manifests or a hand-run toolhost, set `LIMES_TOOLHOST_URL`. Under `serve`/Kubernetes the environment configures state (K8s provider/key and toolhost wiring unchanged this iteration). Recipe: [local-first](local-first.md#tools-wasm-tool-artifacts).
 
 `tests/mcp_console_tests.sh` starts a real console, a mock MCP server, a keyless gateway and `limes-mcp`, and checks the lease, standard `/mcp/{server}` route, wrong-token refusal and fail-closed behaviour after the console is killed.
 
 ## Phase 2 design
 
-The Phase 1 relay is superseded by [ADR 0013](adr/0013-mcp-gateway.md); the durable shape is the console lease path described above (console owns registry/catalog/encrypted credentials/allowlist; gateway verifies an opaque session token and leases credentials; `POST /mcp/{server}` speaks standard JSON-RPC, legacy `POST /mcp/{server}/{tool}` stays a shorthand; `limes-mcp` is a reusable client library plus CLI). Out of scope for v1: stdio MCP servers, multiuser/RBAC, resources/prompts/sampling, automatic tool selection, and a typed host tool import ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)). The environment-key path is a migration aid; OAuth refresh-token custody and a stateful SSE client remain next. New deployments should use the console lease path.
+The Phase 1 relay is superseded by [ADR 0013](adr/0013-mcp-gateway.md); the durable shape is the console lease path described above (console owns registry/catalog/credentials/allowlist; gateway verifies an opaque session token and leases credentials; `POST /mcp/{server}` speaks standard JSON-RPC, legacy `POST /mcp/{server}/{tool}` stays a shorthand; `limes-mcp` is a reusable client library plus CLI). Out of scope for v1: stdio MCP servers, multiuser/RBAC, resources/prompts/sampling, automatic tool selection, and a typed host tool import ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)). The environment-key path is a console-less migration aid; OAuth refresh-token custody, live discovery and a stateful SSE client remain next. New deployments should use the console lease path.

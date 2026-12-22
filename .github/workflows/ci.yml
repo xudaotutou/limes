@@ -251,7 +251,8 @@ jobs:
   packaging:
     # The container images, parallel to `test`. The dev container has no container runtime, so
     # these are only built and smoked here: the toolhost service image (`limes-toolhost:dev`,
-    # static toolhost + moonrun), the code-moonbit builder image (MoonBit + forge + toolhost),
+    # static toolhost + moonrun; release.yml publishes the same Containerfile as
+    # `ghcr.io/xudaotutou/limes-toolhost`), the code-moonbit builder image (MoonBit + forge + toolhost),
     # the runtime image (`limes:dev`), both console image variants (the unified
     # `limes-console:dev` that keeps kubectl and the no-kubectl Kiri-slim
     # `limes-console-kiri:dev`), and the containerized console + socket launcher smoke
@@ -453,6 +454,9 @@ jobs:
           CONSOLE_BIN: build/console/limes-console
           CONSOLE_IMAGE: limes-console:dev
           SESSION_IMAGE: limes:dev
+          # The console's socket launcher manages the local toolhost container from this
+          # image; the packaging job built it above (the default is also limes-toolhost:dev).
+          LIMES_TOOLHOST_IMAGE: limes-toolhost:dev
           CONSOLE_CONTAINER_TESTS_REQUIRE: "1"
         run: just console-container-test
 
@@ -461,4 +465,6 @@ jobs:
 # the console smoke/golden suites and the image smokes, and only then publishes to ghcr.io.
 # Tags run only release.yml (see the `on:` comment above); this workflow's `test`, `ui`,
 # `integration` and `packaging` jobs run on main pushes, pull requests and manual dispatches.
-# The packaging job only proves the dev images build and run; they are not released.
+# The packaging job proves the dev images build and run (the toolhost dev tag here is the
+# same Containerfile release.yml publishes as ghcr.io/<repo>-toolhost); the builder image and
+# Kiri-slim variant stay CI-only.

@@ -10,6 +10,7 @@ import {
   CONTAINER_NAME_DEFAULT,
   DEFAULT_PORT,
   SESSION_IMAGE_DEFAULT,
+  TOOLHOST_IMAGE_DEFAULT,
   parseRestartPolicy,
 } from "./docker.mjs";
 
@@ -28,9 +29,11 @@ const USAGE_LINES = [
   "Commands:",
   "  up      replace our console container with a fresh one, wait for /api/health,",
   "          then print its URL and a one-time token (a fresh token every time);",
-  "          also starts the detached loopback host bridge for local folders",
-  "  down    stop the host bridge and remove only the console container this",
-  "          launcher owns; session containers and the other state files are left untouched",
+  "          also starts the detached loopback host bridge for local folders and",
+  "          removes a stale console-managed limes-toolhost container first",
+  "  down    stop the host bridge, remove only the console container this launcher owns,",
+  "          and best-effort remove a console-managed limes-toolhost container (a foreign",
+  "          container is never touched); session containers and other state stay untouched",
   "  status  print whether the console container is running",
   "  bridge  internal: run the loopback host bridge that 'up' starts detached for local",
   "          folder snapshot/save; the token comes from LIMES_HOST_BRIDGE_TOKEN, never argv",
@@ -41,8 +44,9 @@ const USAGE_LINES = [
   "  --name NAME            console container name (default: " + CONTAINER_NAME_DEFAULT + "; env LIMES_CONSOLE_NAME)",
   "  --port PORT            loopback host port to publish (default: " + DEFAULT_PORT + "; env LIMES_CONSOLE_PORT)",
   "  --state-dir DIR        host state directory -> /state (default: %USERPROFILE%\\.limes; env LIMES_HOME)",
-  "  --config-dir DIR       directory holding provider.key -> /config read-only",
-  "                         (default: %APPDATA%\\limes; env LIMES_CONSOLE_CONFIG_DIR)",
+  "  --config-dir DIR       config directory (git.token, console-owned secrets) -> /config",
+  "                         read-only, with <config>/secrets mounted read-write at",
+  "                         /config/secrets (default: %APPDATA%\\limes; env LIMES_CONSOLE_CONFIG_DIR)",
   "  --session-image IMAGE  image for sessions the console launches (default: " + SESSION_IMAGE_DEFAULT + ";",
   "                         env LIMES_LAUNCHER_IMAGE)",
   "  --api-base URL         provider API base for launched sessions (env LIMES_LAUNCHER_API_BASE);",
@@ -72,9 +76,13 @@ const USAGE_LINES = [
   "  LIMES_CONSOLE_TOKEN, LIMES_CONSOLE_LISTEN, LIMES_HOME=/state, LIMES_UI_DIST=/ui,",
   "  LIMES_LAUNCHER=socket, LIMES_LAUNCHER_PROFILE=kiri,",
   "  LIMES_LAUNCHER_SOCKET=/var/run/docker.sock,",
-  "  LIMES_LAUNCHER_HOST_HOME=<daemon-visible state dir>, LIMES_PROVIDER_KEY_FILE=/config/provider.key,",
+  "  LIMES_LAUNCHER_HOST_HOME=<daemon-visible state dir>,",
+  "  LIMES_LAUNCHER_PROVIDER_LEASE=1, LIMES_CONSOLE_CONFIG_DIR=/config,",
+  "  LIMES_CONSOLE_SECRETS_DIR=/config/secrets,",
+  "  LIMES_TOOLHOST_IMAGE=<toolhost image, default " + TOOLHOST_IMAGE_DEFAULT + "; env LIMES_TOOLHOST_IMAGE>,",
   "  LIMES_LAUNCHER_IMAGE=<session image>.",
-  "  Optional: LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE.",
+  "  Optional: LIMES_PERSON_LABEL (env; the console defaults to person),",
+  "  LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE.",
   "  When the host bridge starts: LIMES_HOST_BRIDGE_URL, LIMES_HOST_BRIDGE_TOKEN (fresh per 'up',",
   "  never printed; both unset when the bridge could not start, so GET /api/host reports null).",
   "  Host-side bridge environment forwarded: LIMES_HOST_BRIDGE_PICKER,",
@@ -239,6 +247,11 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
     values["session-image"] !== undefined
       ? mustNonEmpty(values["session-image"], "session-image")
       : (nonEmpty(env.LIMES_LAUNCHER_IMAGE) ?? SESSION_IMAGE_DEFAULT);
+  // The console's single-person label is optional: absent leaves the console's own
+  // `person` default. The toolhost image the console starts is passed through so a host
+  // override (e.g. a published image) works the same way as on the Linux entry.
+  const personLabel = nonEmpty(env.LIMES_PERSON_LABEL);
+  const toolhostImage = nonEmpty(env.LIMES_TOOLHOST_IMAGE) ?? TOOLHOST_IMAGE_DEFAULT;
   const apiBase =
     values["api-base"] !== undefined
       ? mustNonEmpty(values["api-base"], "api-base")
@@ -292,6 +305,8 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
       restart,
       image,
       sessionImage,
+      personLabel,
+      toolhostImage,
       apiBase,
       apiStyle,
       stateDir,

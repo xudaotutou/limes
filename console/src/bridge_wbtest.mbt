@@ -1567,9 +1567,11 @@ async test "down: stops the bridge recorded in home state even without the conso
     "down removes the bridge state file",
   )
   bridge_check(
-    runtime_calls.length() == 1 &&
-    runtime_calls[0].has_suffix("inspect limes-console"),
-    "down still runs the container inspect: " + runtime_calls.join("; "),
+    runtime_calls.length() == 2 &&
+    runtime_calls[0].has_suffix("inspect limes-console") &&
+    runtime_calls[1].has_suffix("inspect limes-toolhost"),
+    "down still inspects the console and managed toolhost: " +
+    runtime_calls.join("; "),
   )
   // 2. Malformed state: removed without killing anything; down still succeeds.
   let kill_before = kill_calls.length()
@@ -1673,8 +1675,8 @@ test "bridge: console container env carries host bridge URL/token only when both
     launcher_user: "1000:1000",
     selinux: false,
     host_home: "/state",
-    mcp_registry_mounted: false,
-    mcp_secrets_mounted: false,
+    toolhost_image: "limes-toolhost:dev",
+    person_label: None,
     api_base: None,
     api_style: None,
     host_bridge_url: Some("http://127.0.0.1:45678"),
@@ -1717,9 +1719,8 @@ test "bridge: console container env carries host bridge URL/token only when both
     selinux: false,
     home: "/state",
     config_dir: "/config",
+    secrets_dir: Some("/config/secrets"),
     socket: "/run/docker.sock",
-    mcp_registry_source: None,
-    mcp_secrets_source: None,
     env: console_container_env(base),
   }
   let argv = console_run_argv(spec)

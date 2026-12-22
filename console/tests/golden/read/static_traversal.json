@@ -110,6 +110,28 @@
     "files": {
       ".env": "SECRET-SENTINEL=do-not-serve\n",
       "Cargo.toml": "[package]\nname = \"limes\"\n",
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
       "outside/secret.txt": "OUTSIDE-UI-SECRET\n",
       "ui-dist/.hidden": "HIDDEN-SENTINEL\n",
       "ui-dist/app.js": "// the luna console module\nexport const ready = true;\n",
@@ -118,6 +140,9 @@
     "tree": [
       ".env",
       "Cargo.toml",
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
       "outside/",
       "outside/secret.txt",
       "ui-dist/",

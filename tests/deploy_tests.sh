@@ -981,10 +981,10 @@ if grep -qF 'limes-toolhost:dev' "$K8S_FLAT" &&
    grep -qF 'read-only' "$K8S_FLAT" &&
    grep -qF 'LIMES_LAUNCHER_MCP_INTERNAL_URL' "$K8S_FLAT" &&
    grep -qF 'reserved' "$K8S_FLAT" &&
-   grep -qF 'schema v4' "$K8S_FLAT"; then
-  ok "k8s README: documents the operator-built toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v4"
+   grep -qF 'schema v5' "$K8S_FLAT"; then
+  ok "k8s README: documents the toolhost image, the read-only mount, the internal URL/token pair, reserved names and schema v5"
 else
-  bad "k8s README: missing the operator-built toolhost image, read-only mount, internal URL/token pair, reserved names or schema v4"
+  bad "k8s README: missing the toolhost image, read-only mount, internal URL/token pair, reserved names or schema v5"
 fi
 
 # ---- console: the local host bridge stays local-only (K8s keeps host_bridge:null) -----

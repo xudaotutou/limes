@@ -1,11 +1,16 @@
-//! MCP control-plane storage for the single-operator console.
+//! MCP control-plane storage for the single-person console (ADR 0035).
 //!
 //! The console is the only process that holds MCP credentials. A gateway asks it for a
 //! short-lived lease by server name; the agent only ever receives the catalog and the
-//! session capability token. This first implementation keeps the operator-managed registry
-//! in an operator-only config file and each credential in a separate 0600 file under a
-//! directory that is not mounted into session containers. A deployment can provide that
-//! directory from a Kubernetes Secret or another external secret store.
+//! session capability token. The registry lives in `console.db` (schema v5): every row
+//! carries its URL, auth header, optional `credential_ref` naming a secret, tools and
+//! optional artifact metadata; a row with no `mcp_server_sessions` allowlist rows is
+//! allowed for every session. The secret value itself lives only in
+//! `<secrets_dir>/<credential_ref>` and is read only on a lease.
+//!
+//! The effective control is the DB MCP servers plus the console's dynamic servers
+//! (`limes_control` and active DB tools, added by `with_dynamic`). There is no operator
+//! registry file and no hot-reload of files.
 
 ///|
 pub(all) struct McpTool {
@@ -19,21 +24,24 @@ pub(all) struct McpServer {
   name : String
   url : String
   auth_header : String
-  credential : String
+  /// The secret id (`sec_<24hex>`) under `secrets_dir`, or `None` when the server is
+  /// configured without a credential (for example `auth_header: ""`).
+  credential_ref : String?
   tools : Array[McpTool]
-  /// Optional tool-artifact metadata (ADR 0017 §4). Absent means a legacy MCP server: it
-  /// keeps the old allowlist behaviour and is not listed by `GET /api/tools`. DB tools
-  /// carry it, but `GET /api/tools` skips independent servers so it stays the
-  /// operator-registry view (ADR 0033).
+  /// Optional tool-artifact metadata (ADR 0017 §4). Absent means a plain MCP server: it
+  /// keeps the allowlist behaviour and is not listed by `GET /api/tools`. DB tools carry
+  /// it, but `GET /api/tools` skips independent servers so it stays the person-registry
+  /// artifact view (ADR 0033).
   artifact : ArtifactMeta?
   /// True for servers synthesized by the console (DB active tools and `limes_control`):
-  /// their allowed-session rule is `allowed_sessions` and the operator registry's
-  /// `sessions` map does not apply, so operator allowlists cannot hide DB tools. False
-  /// for operator-registry servers (which keep the existing rules).
+  /// their allowed-session rule is `allowed_sessions` and the person registry's allowlist
+  /// does not apply, so person allowlists cannot hide DB tools. False for person-configured
+  /// servers (which also use `allowed_sessions`, derived from `mcp_server_sessions`).
   independent : Bool
-  /// Exact session allowlist for an independent server; None means every session.
-  /// Session-scoped DB tools list their proposing session; shared tools and the control
-  /// server use None.
+  /// Exact session allowlist; `None` means every session is allowed. Session-scoped DB
+  /// tools list their proposing session; shared tools and the control server use `None`.
+  /// Person-configured servers get `Some(list)` when allowlist rows exist and `None`
+  /// otherwise (no row = all sessions).
   allowed_sessions : Array[String]?
   /// True when `/internal/mcp/lease` must return `session_header: true` so the gateway
   /// adds `x-limes-session-id` (only the console control server).
@@ -53,7 +61,10 @@ pub(all) struct McpControl {
   enabled : Bool
   servers : Array[McpServer]
   secrets_dir : String
-  /// Optional per-session allowlist. An absent session uses every configured server.
+  /// session id -> names of servers whose allowlist explicitly names that session (the
+  /// inverse of `mcp_server_sessions`). Used by the artifact view (`allowedSessions`); a
+  /// server with no allowlist rows has no entry here. An absent session is allowed every
+  /// server that has no allowlist rows.
   sessions : Map[String, Array[String]]
 }
 
@@ -74,166 +85,234 @@ fn mcp_json_string(obj : Map[String, @json.Json], key : String) -> String? {
 }
 
 ///|
-fn mcp_json_array(
-  obj : Map[String, @json.Json],
-  key : String,
-) -> Array[@json.Json] {
-  match obj.get(key) {
-    Some(@json.Json::Array(values)) => values
-    _ => []
+/// A tool name accepted in a person-configured MCP server: non-empty, at most 128 bytes,
+/// no control characters, no whitespace or `/`. MCP servers define their own tool names;
+/// this only keeps the derived catalog and the `limes_tool_*` namespace unambiguous.
+fn mcp_tool_name_is_valid(name : String) -> Bool {
+  if name.length() == 0 || name.length() > 128 {
+    return false
   }
-}
-
-///|
-fn mcp_parse_tool(value : @json.Json) -> McpTool? {
-  match mcp_json_object(value) {
-    Some(obj) => {
-      let name = match mcp_json_string(obj, "name") {
-        Some(name) if name.trim().length() > 0 => name
-        _ => return None
-      }
-      Some({
-        name,
-        description: mcp_json_string(obj, "description").unwrap_or(""),
-        input_schema: obj.get("inputSchema").unwrap_or(@json.Json::null()),
-      })
+  for ch in name {
+    let code = ch.to_int()
+    if code < 0x20 || code == 0x7f || ch == ' ' || ch == '/' || ch == '\\' {
+      return false
     }
-    None => None
   }
+  true
 }
 
 ///|
-fn mcp_parse_server(value : @json.Json) -> Result[McpServer, String] {
-  let obj = match mcp_json_object(value) {
-    Some(obj) => obj
-    None => return Err("an MCP server entry is not a JSON object")
+/// Parse and validate a JSON array of person-supplied MCP tools (`[{name, description?,
+/// inputSchema?}]`) into `McpTool` values. Used by the server to validate a create/update
+/// body before storing canonical `tools_json`; `from_rows` parses the stored array again.
+/// Duplicate tool names are refused so the catalog has no ambiguous entries.
+pub fn mcp_tools_from_json(
+  value : @json.Json,
+) -> Result[Array[McpTool], String] {
+  let items = match value {
+    @json.Json::Array(items) => items
+    _ => return Err("tools must be a JSON array")
   }
-  let name = match mcp_json_string(obj, "name") {
-    Some(name) if name.trim().length() > 0 => name
-    _ => return Err("an MCP server entry has no non-empty name")
-  }
-  if name == "limes_control" {
-    return Err(
-      "MCP server 'limes_control' is reserved for the console control server; rename it in the operator registry",
-    )
-  }
-  if name.has_prefix("limes_tool_") {
-    return Err(
-      "MCP server '" +
-      name +
-      "' is reserved for DB tools (names starting with 'limes_tool_'); rename it in the operator registry",
-    )
-  }
-  let url = match mcp_json_string(obj, "url") {
-    Some(url) if url.trim().length() > 0 => url
-    _ => return Err("MCP server '\{name}' has no non-empty url")
-  }
-  let auth_header = mcp_json_string(obj, "auth_header").unwrap_or(
-    "authorization",
-  )
-  let credential = mcp_json_string(obj, "credential").unwrap_or(name)
   let tools : Array[McpTool] = []
-  for value in mcp_json_array(obj, "tools") {
-    match mcp_parse_tool(value) {
-      Some(tool) => tools.push(tool)
-      None => ()
+  let names : Map[String, Bool] = Map([])
+  for item in items {
+    let obj = match mcp_json_object(item) {
+      Some(obj) => obj
+      None => return Err("each tool entry must be a JSON object")
     }
+    let raw_name = match mcp_json_string(obj, "name") {
+      Some(name) => name.trim().to_owned()
+      None => return Err("each tool entry needs a string \"name\"")
+    }
+    if !mcp_tool_name_is_valid(raw_name) {
+      return Err(
+        "tool name \{debug_quote(raw_name)} is invalid (non-empty, at most 128 bytes, no control characters, whitespace or '/')",
+      )
+    }
+    if names.get(raw_name) is Some(_) {
+      return Err("duplicate tool name \{debug_quote(raw_name)}")
+    }
+    names[raw_name] = true
+    let description = match obj.get("description") {
+      None | Some(@json.Json::Null) => ""
+      Some(@json.Json::String(text)) => text
+      Some(_) =>
+        return Err("tool \{debug_quote(raw_name)} description must be a string")
+    }
+    let input_schema = match obj.get("inputSchema") {
+      None | Some(@json.Json::Null) => @json.Json::empty_object()
+      Some(value) => value
+    }
+    tools.push({ name: raw_name, description, input_schema, })
   }
-  let artifact = match obj.get("artifact") {
-    Some(value) =>
-      match mcp_parse_artifact(name, value) {
-        Ok(artifact) => Some(artifact)
-        Err(error) => return Err(error)
-      }
-    None => None
-  }
-  Ok(McpServer::{
-    name,
-    url,
-    auth_header,
-    credential,
-    tools,
-    artifact,
-    independent: false,
-    allowed_sessions: None,
-    session_header: false,
-  })
+  Ok(tools)
 }
 
 ///|
-fn mcp_parse_sessions(
-  obj : Map[String, @json.Json],
-) -> Map[String, Array[String]] {
+/// Canonical JSON for a tool list: `[{name, description, inputSchema}]`.
+pub fn mcp_tools_to_json(tools : Array[McpTool]) -> @json.Json {
+  let items : Array[@json.Json] = []
+  for tool in tools {
+    items.push(
+      @json.Json::object({
+        "name": @json.Json::string(tool.name),
+        "description": @json.Json::string(tool.description),
+        "inputSchema": tool.input_schema,
+      }),
+    )
+  }
+  @json.Json::array(items)
+}
+
+///|
+/// Validate one `artifact` object on a person-configured MCP server. Exposed so the server
+/// can refuse a malformed artifact at create/update time with the same rules
+/// `from_rows` applies when the row is read back.
+pub fn validate_artifact_meta(
+  server_name : String,
+  value : @json.Json,
+) -> Result[Unit, String] {
+  match mcp_parse_artifact(server_name, value) {
+    Ok(_) => Ok(())
+    Err(error) => Err(error)
+  }
+}
+
+///|
+/// Parse the stored `tools_json` of a DB MCP server. What the API accepts is what is
+/// stored; a malformed row is a console.db error, not silently dropped.
+fn mcp_parse_stored_tools(
+  server_name : String,
+  tools_json : String,
+) -> Result[Array[McpTool], String] {
+  let parsed = @json.parse(tools_json) catch {
+    _ =>
+      return Err(
+        "MCP server '\{server_name}' has unreadable tools_json in console.db",
+      )
+  }
+  match mcp_tools_from_json(parsed) {
+    Ok(tools) => Ok(tools)
+    Err(error) =>
+      Err("MCP server '\{server_name}' has invalid tools_json: " + error)
+  }
+}
+
+///|
+/// Build the MCP control from database rows and allowlist rows. Only `enabled` rows are
+/// listed (a disabled server is neither leased nor in the catalog); artifacts are parsed
+/// with the same validation as the old registry, and duplicate artifact names across
+/// enabled servers are refused. `allowlists` maps a server name to its session allowlist;
+/// a missing/empty list means every session is allowed. `enabled` is true whenever the
+/// control is built from the DB (even with zero servers) so an empty registry still
+/// rewrites catalogs and clears stale ones.
+pub fn McpControl::from_rows(
+  rows : Array[@db.McpServerRow],
+  allowlists : Map[String, Array[String]],
+  secrets_dir : String,
+) -> Result[McpControl, String] {
+  let servers : Array[McpServer] = []
   let sessions : Map[String, Array[String]] = Map([])
-  match obj.get("sessions") {
-    Some(@json.Json::Object(m)) =>
-      for name, value in m {
-        let allowed : Array[String] = []
-        match value {
-          @json.Json::Array(items) =>
-            for item in items {
-              match item {
-                @json.Json::String(server) => allowed.push(server)
-                _ => ()
+  let artifact_servers : Map[String, String] = Map([])
+  for row in rows {
+    if !row.enabled {
+      continue
+    }
+    let tools = match mcp_parse_stored_tools(row.name, row.tools_json) {
+      Ok(value) => value
+      Err(error) => return Err(error)
+    }
+    let artifact : ArtifactMeta? = match row.artifact_json {
+      None => None
+      Some(text) => {
+        let parsed = @json.parse(text) catch {
+          _ =>
+            return Err(
+              "MCP server '\{row.name}' has unreadable artifact_json in console.db",
+            )
+        }
+        match mcp_parse_artifact(row.name, parsed) {
+          Ok(meta) =>
+            match artifact_servers.get(meta.name) {
+              Some(previous) =>
+                return Err(
+                  "duplicate artifact name '\{meta.name}' in MCP servers (servers '\{previous}' and '\{row.name}')",
+                )
+              None => {
+                artifact_servers[meta.name] = row.name
+                Some(meta)
               }
             }
-          _ => ()
+          Err(error) => return Err(error)
         }
-        sessions[name] = allowed
       }
-    _ => ()
+    }
+    let allowed : Array[String]? = match allowlists.get(row.name) {
+      Some(list) if list.length() > 0 => {
+        let copy : Array[String] = []
+        for session in list {
+          copy.push(session)
+          match sessions.get(session) {
+            Some(existing) => existing.push(row.name)
+            None => {
+              let names : Array[String] = [row.name]
+              sessions[session] = names
+            }
+          }
+        }
+        Some(copy)
+      }
+      _ => None
+    }
+    servers.push({
+      name: row.name,
+      url: row.url,
+      auth_header: row.auth_header,
+      credential_ref: row.credential_ref,
+      tools,
+      artifact,
+      independent: false,
+      allowed_sessions: allowed,
+      session_header: false,
+    })
   }
-  sessions
+  Ok({ enabled: true, servers, secrets_dir, sessions, })
+}
+
+///|
+/// Read the MCP registry from `<home>/console.db` and build the control.
+pub fn McpControl::from_db(
+  home : String,
+  secrets_dir : String,
+) -> Result[McpControl, String] {
+  let rows = match @db.list_mcp_servers(home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err("cannot read MCP servers from console.db: " + error)
+  }
+  let pairs = match @db.list_mcp_server_sessions(home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(
+        "cannot read the MCP server allowlists from console.db: " + error,
+      )
+  }
+  let allowlists : Map[String, Array[String]] = Map([])
+  for pair in pairs {
+    match allowlists.get(pair.0) {
+      Some(existing) => existing.push(pair.1)
+      None => {
+        let list : Array[String] = [pair.1]
+        allowlists[pair.0] = list
+      }
+    }
+  }
+  McpControl::from_rows(rows, allowlists, secrets_dir)
 }
 
 ///|
 pub fn McpControl::disabled() -> McpControl {
   { enabled: false, servers: [], secrets_dir: "", sessions: Map([]), }
-}
-
-///|
-/// Load the operator registry. An empty path means MCP is disabled. A malformed explicit
-/// registry is an error: silently starting with no tools would hide a deployment mistake.
-pub fn McpControl::load(
-  config_file : String,
-  secrets_dir : String,
-) -> Result[McpControl, String] {
-  if config_file.trim().length() == 0 {
-    return Ok({ enabled: false, servers: [], secrets_dir, sessions: Map([]), })
-  }
-  let text = @fs.read_file_to_string(config_file) catch {
-    @fs.IOError(message) =>
-      return Err("cannot read MCP registry \{config_file}: \{message}")
-  }
-  let parsed = @json.parse(text) catch {
-    _ => return Err("MCP registry \{config_file} is not valid JSON")
-  }
-  let obj = match mcp_json_object(parsed) {
-    Some(obj) => obj
-    None => return Err("MCP registry \{config_file} must be a JSON object")
-  }
-  let servers : Array[McpServer] = []
-  let artifact_names : Map[String, String] = Map([])
-  for value in mcp_json_array(obj, "servers") {
-    match mcp_parse_server(value) {
-      Ok(server) => {
-        match server.artifact {
-          Some(artifact) =>
-            match artifact_names.get(artifact.name) {
-              Some(previous) =>
-                return Err(
-                  "duplicate artifact name '\{artifact.name}' in MCP registry (servers '\{previous}' and '\{server.name}')",
-                )
-              None => artifact_names[artifact.name] = server.name
-            }
-          None => ()
-        }
-        servers.push(server)
-      }
-      Err(error) => return Err(error)
-    }
-  }
-  Ok({ enabled: true, servers, secrets_dir, sessions: mcp_parse_sessions(obj), })
 }
 
 ///|
@@ -247,18 +326,18 @@ pub fn McpControl::server(self : McpControl, name : String) -> McpServer? {
 }
 
 ///|
-/// Whether this session may use the named server. An explicit session entry decides by
-/// membership alone (an empty array means none). With no entry for the session, a legacy
-/// server (no artifact) and a `visibility: "shared"` artifact are allowed, while a
-/// `visibility: "session"` artifact is denied. The same rule reaches `lease`, `policy_json`,
-/// `catalog_json` and `/internal/mcp/policy` because they all call this.
+/// Whether this session may use the named server. A server with an explicit allowlist
+/// decides by membership alone; `None` means every session is allowed. DB tools and
+/// `limes_control` use the same rule through `allowed_sessions`. The same rule reaches
+/// `lease`, `policy_json`, `catalog_json` and `/internal/mcp/policy` because they all call
+/// this.
 pub fn McpControl::session_allows(
   self : McpControl,
   session_id : String,
   server : String,
 ) -> Bool {
   match self.server(server) {
-    Some(found) if found.independent =>
+    Some(found) =>
       match found.allowed_sessions {
         Some(allowed) => {
           let mut permitted = false
@@ -271,38 +350,18 @@ pub fn McpControl::session_allows(
         }
         None => true
       }
-    _ =>
-      match self.sessions.get(session_id) {
-        Some(servers) => {
-          let mut allowed = false
-          for candidate in servers {
-            if candidate == server {
-              allowed = true
-            }
-          }
-          allowed
-        }
-        None =>
-          match self.server(server) {
-            Some(found) =>
-              match found.artifact {
-                Some(artifact) => artifact.visibility == "shared"
-                None => true
-              }
-            None => false
-          }
-      }
+    None => false
   }
 }
 
 ///|
-fn mcp_credential_path(secrets_dir : String, credential : String) -> String {
+fn mcp_credential_path(secrets_dir : String, credential_ref : String) -> String {
   if secrets_dir.length() == 0 {
     ""
   } else if secrets_dir.has_suffix("/") {
-    secrets_dir + credential
+    secrets_dir + credential_ref
   } else {
-    secrets_dir + "/" + credential
+    secrets_dir + "/" + credential_ref
   }
 }
 
@@ -328,7 +387,16 @@ pub fn McpControl::lease(
   let value = if found.auth_header.trim().length() == 0 {
     ""
   } else {
-    let path = mcp_credential_path(self.secrets_dir, found.credential)
+    let credential_ref = match found.credential_ref {
+      Some(ref_id) if ref_id.trim().length() > 0 => ref_id
+      _ => ""
+    }
+    if credential_ref.length() == 0 {
+      return Err(
+        "MCP server '\{server}' has no credential configured; set one through the console",
+      )
+    }
+    let path = mcp_credential_path(self.secrets_dir, credential_ref)
     if path.length() == 0 {
       return Err(
         "MCP server '\{server}' needs a credential but no secrets directory is configured",
@@ -463,17 +531,17 @@ fn mcp_control_input_schema() -> @json.Json {
 }
 
 ///|
-/// Build the effective control from the operator registry plus the console's dynamic
+/// Build the effective control from the DB-configured servers plus the console's dynamic
 /// servers (ADR 0033 §4):
 ///   - `limes_control` (when proposals are enabled and the console knows its own URL),
 ///     allowed for every session, carrying `tool.propose`;
-///   - one server per active DB tool when `LIMES_TOOLHOST_URL` is non-empty:
+///   - one server per active DB tool when `toolhost_url` is non-empty:
 ///     `limes_tool_<name>` at `<toolhost>/mcp/<name>`, allowed for `[session_id]` for
-///     session scope and unrestricted for shared scope, independent of the operator
-///     `sessions` map. When the toolhost URL is empty active tools are not listed or
+///     session scope and unrestricted for shared scope. When the toolhost URL is empty
+///     (stopped, failed, unsupported or no override) active tools are not listed or
 ///     callable ("not served").
-/// Operator-registry servers keep their order, rules and `sessions` map. `enabled` is true
-/// when the registry is enabled or any dynamic server exists.
+/// DB-configured servers keep their DB order, tools, artifacts and allowlists. `enabled` is
+/// true when the DB control is enabled or any dynamic server exists.
 pub fn McpControl::with_dynamic(
   self : McpControl,
   home : String,
@@ -497,11 +565,11 @@ pub fn McpControl::with_dynamic(
       name: "limes_control",
       url: base + "/mcp",
       auth_header: "authorization",
-      credential: "",
+      credential_ref: None,
       tools: [
         McpTool::{
           name: "tool.propose",
-          description: "Propose a validated Wasm tool artifact as a candidate tool; the operator grants requested capabilities when needed.",
+          description: "Propose a validated Wasm tool artifact as a candidate tool; the person grants requested capabilities when needed.",
           input_schema: mcp_control_input_schema(),
         },
       ],
@@ -565,7 +633,7 @@ pub fn McpControl::with_dynamic(
         name: "limes_tool_" + tool.name,
         url: host_base + "/mcp/" + tool.name,
         auth_header: "",
-        credential: "",
+        credential_ref: None,
         tools: [
           McpTool::{
             name: tool.name,
@@ -634,7 +702,8 @@ pub fn McpControl::write_session_catalog(
 ///|
 /// Rewrite the per-session catalogs for every session that exists in `<home>/sessions/`
 /// plus every catalog file already under `<home>/mcp/catalogs/`. Used after a control
-/// change (registry reload, auto-activation, grant, reject, revoke) and at startup.
+/// change (server/provider/MCP mutation, tool grant/reject/revoke, toolhost lifecycle) and
+/// at startup.
 pub fn McpControl::write_all_session_catalogs(
   self : McpControl,
   home : String,

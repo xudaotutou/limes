@@ -5,7 +5,9 @@
 /// in the console process (never in the agent container and never as a model tool). Only
 /// `https://`, `http://` and `file://` remotes are supported (no SSH keys in the image).
 /// A token is resolved from a console-side secret (`LIMES_GIT_TOKEN`,
-/// `LIMES_GIT_TOKEN_FILE`, or a `git.token` sibling of `LIMES_PROVIDER_KEY_FILE`) and is
+/// `LIMES_GIT_TOKEN_FILE`, or the config-directory `git.token` — found beside the console
+/// secrets dir, in `LIMES_CONSOLE_CONFIG_DIR`, or as a legacy `LIMES_PROVIDER_KEY_FILE`
+/// sibling) and is
 /// placed only in the short-lived `git` child environment, never in argv, the DB, sources,
 /// launch records, responses or logs; all outputs are redacted. `filtered_env()` excludes
 /// the token variables so neither the agent nor the gateway container inherits them.
@@ -95,9 +97,10 @@ async fn read_git_token_file(path : String) -> Result[String, String] {
 
 ///|
 /// Resolve the git token, in order: `LIMES_GIT_TOKEN` (non-empty, trimmed) →
-/// `LIMES_GIT_TOKEN_FILE` (explicit; missing/unreadable/empty is an error) → sibling
-/// `git.token` of `LIMES_PROVIDER_KEY_FILE` (absent means anonymous; unreadable/empty is
-/// an error) → no token.
+/// `LIMES_GIT_TOKEN_FILE` (explicit; missing/unreadable/empty is an error) → the
+/// config-directory `git.token`: the parent of `LIMES_CONSOLE_SECRETS_DIR`, then
+/// `LIMES_CONSOLE_CONFIG_DIR`, then the legacy sibling of `LIMES_PROVIDER_KEY_FILE`
+/// (absent means anonymous; unreadable/empty is an error) → no token.
 async fn resolve_git_token() -> Result[String?, String] {
   match @env.get_env_var(git_token_var) {
     Some(value) => {
@@ -123,27 +126,54 @@ async fn resolve_git_token() -> Result[String?, String] {
     }
     None => ()
   }
+  // Config-directory `git.token` candidates, in order. The local container mounts the
+  // config dir at /config and the secret dir at /config/secrets, so the secret dir's
+  // parent is the config dir; serve/K8s may set LIMES_CONSOLE_CONFIG_DIR directly; the
+  // legacy provider-key sibling remains for K8s/legacy deployments.
+  let candidates : Array[String] = []
+  match @env.get_env_var("LIMES_CONSOLE_SECRETS_DIR") {
+    Some(value) => {
+      let secrets_dir = value.trim().to_owned()
+      if secrets_dir.length() > 0 {
+        match path_parent(secrets_dir, host_platform()) {
+          Some(dir) => candidates.push(join_path(dir, "git.token"))
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  match @env.get_env_var("LIMES_CONSOLE_CONFIG_DIR") {
+    Some(value) => {
+      let config_dir = value.trim().to_owned()
+      if config_dir.length() > 0 {
+        candidates.push(join_path(config_dir, "git.token"))
+      }
+    }
+    None => ()
+  }
   match @env.get_env_var("LIMES_PROVIDER_KEY_FILE") {
     Some(value) => {
       let key_file = value.trim().to_owned()
-      if key_file.length() == 0 {
-        return Ok(None)
-      }
-      let sibling = match path_parent(key_file, host_platform()) {
-        Some(dir) => join_path(dir, "git.token")
-        None => "git.token"
-      }
-      let exists = @fs.exists(sibling) catch { _ => false }
-      if exists {
-        match read_git_token_file(sibling) {
-          Ok(token) => return Ok(Some(token))
-          Err(error) => return Err(error)
+      if key_file.length() > 0 {
+        match path_parent(key_file, host_platform()) {
+          Some(dir) => candidates.push(join_path(dir, "git.token"))
+          None => candidates.push("git.token")
         }
       }
-      Ok(None)
     }
-    None => Ok(None)
+    None => ()
   }
+  for sibling in candidates {
+    let exists = @fs.exists(sibling) catch { _ => false }
+    if exists {
+      match read_git_token_file(sibling) {
+        Ok(token) => return Ok(Some(token))
+        Err(error) => return Err(error)
+      }
+    }
+  }
+  Ok(None)
 }
 
 ///|

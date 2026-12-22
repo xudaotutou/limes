@@ -105,9 +105,9 @@ or `colmugx/json-schema` (2020-12, compile-once, 11k dl) could execute the schem
 and the console, making the schema authoritative instead of a third copy of the rules. Worth
 doing when the manifest schema next changes or the copies drift; keep the Rust verifier's own
 parser (exception d), and note that neither validator adds network or process capability. The
-console's `GET /api/tools` validation of the registry `artifact` object is not covered by the
-manifest schema (it is a registry shape, not a manifest) and would stay hand-written unless a
-second schema is added.
+console's `GET /api/tools` validation of the `mcp_servers` row's `artifact` object is not covered
+by the manifest schema (it is a DB registry shape, not a manifest) and would stay hand-written
+unless a second schema is added.
 
 ## What the ecosystem could supply for capabilities not built yet
 

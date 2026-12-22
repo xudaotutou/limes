@@ -401,11 +401,6 @@ pub fn config_file_path(config_dir : String, platform : String) -> String {
 }
 
 ///|
-pub fn provider_key_path(config_dir : String, platform : String) -> String {
-  join_path_for(config_dir, "provider.key", platform)
-}
-
-///|
 /// Trim trailing separators for comparisons (keeping a root).
 fn comparable_path(path : String, platform : String) -> String {
   let cleaned = lexical_normalize(path, platform)
@@ -450,38 +445,28 @@ pub fn path_within(path : String, root : String, platform : String) -> Bool {
 }
 
 ///|
-/// Refuse a layout where the config dir or provider.key is inside the console home,
-/// or where the config dir and home are the same directory. Inputs must already be
-/// resolved absolute paths (resolve_path).
+/// Refuse a layout where the config dir (holding config.json, the console secret store
+/// and the optional git.token) is inside the console home, or where the config dir and
+/// home are the same directory. Inputs must already be resolved absolute paths
+/// (resolve_path).
 pub fn validate_config_layout(
   home : String,
   config_dir : String,
-  key_path : String,
   platform : String,
 ) -> Result[Unit, String] {
   if is_same_path(home, config_dir, platform) {
     return Err(
-      "the config directory \{@core.debug_quote(config_dir)} and the console home \{@core.debug_quote(home)} are the same directory; keep them separate (config.json and provider.key must live outside the home, where sessions cannot reach them)",
-    )
-  }
-  if is_same_path(home, key_path, platform) {
-    return Err(
-      "the provider key file \{@core.debug_quote(key_path)} and the console home \{@core.debug_quote(home)} are the same path; the key must live outside the home.",
+      "the config directory \{@core.debug_quote(config_dir)} and the console home \{@core.debug_quote(home)} are the same directory; keep them separate (config.json, the console secret store and git.token must live outside the home, where sessions cannot reach them)",
     )
   }
   if path_within(config_dir, home, platform) {
     return Err(
-      "the config directory \{@core.debug_quote(config_dir)} is inside the console home \{@core.debug_quote(home)}; config.json and provider.key must live outside the home. Set LIMES_HOME elsewhere or pass --config-dir outside it.",
-    )
-  }
-  if path_within(key_path, home, platform) {
-    return Err(
-      "the provider key file \{@core.debug_quote(key_path)} is inside the console home \{@core.debug_quote(home)}; the key must live outside the home so sessions cannot read it. Set LIMES_HOME elsewhere or pass --config-dir outside it.",
+      "the config directory \{@core.debug_quote(config_dir)} is inside the console home \{@core.debug_quote(home)}; config.json, the console secret store and git.token must live outside the home. Set LIMES_HOME elsewhere or pass --config-dir outside it.",
     )
   }
   if path_within(home, config_dir, platform) {
     return Err(
-      "the console home \{@core.debug_quote(home)} is inside the config directory \{@core.debug_quote(config_dir)}; keep the home separate from the directory that holds config.json and provider.key. Set LIMES_HOME elsewhere or pass --config-dir outside it.",
+      "the console home \{@core.debug_quote(home)} is inside the config directory \{@core.debug_quote(config_dir)}; keep the home separate from the directory that holds config.json, the console secret store and git.token. Set LIMES_HOME elsewhere or pass --config-dir outside it.",
     )
   }
   Ok(())

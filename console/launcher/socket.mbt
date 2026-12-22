@@ -202,6 +202,12 @@ fn socket_agent_create_body(
       selinux,
     ),
     bind_mount(human, human_root_in_container, true, selinux),
+    bind_mount(
+      join_path(host_home, "skills"),
+      skills_root_in_container,
+      true,
+      selinux,
+    ),
   ]
   let host_config : Map[String, Json] = {
     "Binds": socket_binds_json(binds),
@@ -682,6 +688,12 @@ pub async fn SocketLauncher::start(
   }
   let ephemeral = match realpath(ephemeral) {
     Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  // Skills are host-owned under <home>/skills; the agent sees them read-only at /skills.
+  let skills = join_path(home, "skills")
+  match ensure_dir(skills) {
+    Ok(_) => ()
     Err(error) => return Err(error)
   }
   // The launcher must pre-create the bind-mount source, but the host uses

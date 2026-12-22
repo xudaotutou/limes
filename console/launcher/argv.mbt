@@ -104,6 +104,7 @@ pub fn agent_environment(
     ("LIMES_WORKDIR", workdir_in_container),
     ("LIMES_EPHEMERAL", "1"),
     ("LIMES_HUMAN_DIR", human_root_in_container),
+    ("LIMES_SKILLS", skills_root_in_container),
     (
       "LIMES_MCP_CATALOG",
       state_root_in_container + "/mcp/catalogs/" + session + ".json",
@@ -237,6 +238,15 @@ pub fn local_agent_arguments(
   )
   args.push("-v")
   args.push(bind_mount(human, human_root_in_container, true, selinux))
+  args.push("-v")
+  args.push(
+    bind_mount(
+      join_path(home, "skills"),
+      skills_root_in_container,
+      true,
+      selinux,
+    ),
+  )
   for entry in agent_environment(spec, session) {
     let (name, value) = entry
     args.push("-e")

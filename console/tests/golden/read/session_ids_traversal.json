@@ -213,6 +213,36 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/demo.json": {
+        "session_id": "demo",
+        "servers": []
+      },
+      "mcp/catalogs/escape.json": {
+        "session_id": "escape",
+        "servers": []
+      },
       "outside/evil/meta.json": {
         "session": "outside-evil",
         "task": "tidy the build",
@@ -293,6 +323,12 @@
       ]
     },
     "tree": [
+      "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/demo.json",
+      "mcp/catalogs/escape.json",
       "outside/",
       "outside/evil/",
       "outside/evil/meta.json",

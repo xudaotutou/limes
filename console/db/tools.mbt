@@ -65,8 +65,8 @@ pub(all) struct ToolBuildRow {
 
 ///|
 /// One capability grant for a tool. Phase 1 grants the requested capability set in full;
-/// `grant_kind` is `"auto"` (empty-permission policy) or `"operator"`, and `granted_by` is
-/// `"auto"` or the operator label. A grant is revoked (`revoked_at` set) when its tool is
+/// `grant_kind` is `"auto"` (empty-permission policy) or `"person"`, and `granted_by` is
+/// `"auto"` or the person label. A grant is revoked (`revoked_at` set) when its tool is
 /// revoked; at most one unrevoked grant exists per tool.
 pub(all) struct CapabilityGrantRow {
   id : String
@@ -517,7 +517,7 @@ pub fn get_tool_build(
 /// Activate a tool and create its capability grant in one transaction.
 ///
 /// The callers generate the grant id (`tg_<24hex>`); `scope` is `"session"` or `"shared"`,
-/// `grant_kind` is `"auto"` or `"operator"`, and `capabilities_json` is the granted set
+/// `grant_kind` is `"auto"` or `"person"`, and `capabilities_json` is the granted set
 /// (Phase 1: the requested set). The tool's state, scope, `session_id` and `activated_at`
 /// are updated together with the insert, so a failure rolls all of it back:
 ///   - `pending` → active (the normal operator-grant / auto-activate path);
@@ -544,10 +544,10 @@ pub fn activate_tool(
       prefix + "scope must be \"session\" or \"shared\", got \"" + scope + "\"",
     )
   }
-  if grant_kind != "auto" && grant_kind != "operator" {
+  if grant_kind != "auto" && grant_kind != "person" {
     return Err(
       prefix +
-      "grant_kind must be \"auto\" or \"operator\", got \"" +
+      "grant_kind must be \"auto\" or \"person\", got \"" +
       grant_kind +
       "\"",
     )

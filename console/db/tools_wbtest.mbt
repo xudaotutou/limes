@@ -49,7 +49,7 @@ fn raw_insert_grant_row(
     grant_id(hex_digit) +
     "', '" +
     tool +
-    "', '{}', 'operator', 'operator', 'session', 9, " +
+    "', '{}', 'person', 'person', 'session', 9, " +
     revoked_sql +
     ")",
   )
@@ -125,7 +125,7 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
   raw_close(raw)
   // Opening migrates v3→v4 in place.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
   let log = match db.launch_log_json() {
     Ok(values) => values
     Err(error) => fail(error)
@@ -225,8 +225,8 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
       tool.id,
       grant_id("c"),
       "session",
-      "operator",
-      "operator",
+      "person",
+      "person",
       "{}",
       201L,
     ),
@@ -235,7 +235,7 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
   unwrap_ok(
     append_control_event(
       home,
-      "operator",
+      "person",
       "tool_granted",
       Some(tool.id),
       Some("s1"),
@@ -247,7 +247,7 @@ test "tools: a v3 database migrates to v4 preserving rows and adding the tool ta
   // Reopen: still v4, migrated rows and the new tool rows persist.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
   assert_eq(
     expect_some(unwrap_ok(get_tool(home, tool.id), "get"), "tool").status,
     "active",
@@ -699,7 +699,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
     grant_id("a") +
     "', '" +
     tool_a.id +
-    "', '{}', 'operator', 'operator', 'session', 30, NULL)"
+    "', '{}', 'person', 'person', 'session', 30, NULL)"
   assert_eq(raw_exec_error(db.handle, valid_grant), "")
   let second_live = raw_exec_error(
     db.handle,
@@ -707,7 +707,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
     grant_id("b") +
     "', '" +
     tool_a.id +
-    "', '{}', 'operator', 'operator', 'session', 31, NULL)",
+    "', '{}', 'person', 'person', 'session', 31, NULL)",
   )
   check(
     second_live.contains("UNIQUE constraint failed: capability_grants.tool_id"),
@@ -719,7 +719,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
     grant_id("c") +
     "', '" +
     tool_id("z") +
-    "', '{}', 'operator', 'operator', 'session', 32, NULL)",
+    "', '{}', 'person', 'person', 'session', 32, NULL)",
   )
   check(
     orphan_grant.contains("FOREIGN KEY constraint failed"),
@@ -731,7 +731,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
     grant_id("d") +
     "', '" +
     tool_id("d") +
-    "', '{}', 'operator', 'manual', 'session', 33, NULL)",
+    "', '{}', 'person', 'manual', 'session', 33, NULL)",
   )
   check(
     bad_kind.contains("CHECK constraint failed"),
@@ -743,7 +743,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
     grant_id("e") +
     "', '" +
     tool_id("d") +
-    "', '{}', 'operator', 'operator', 'global', 34, NULL)",
+    "', '{}', 'person', 'person', 'global', 34, NULL)",
   )
   check(
     bad_grant_scope.contains("CHECK constraint failed"),
@@ -752,7 +752,7 @@ test "tools: schema constraints reject invalid tool, build, grant and live-name 
 }
 
 ///|
-test "tools: operator activation grants the requested capabilities in one transaction" {
+test "tools: person activation grants the requested capabilities in one transaction" {
   let home = make_home("tools-activate")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -772,8 +772,8 @@ test "tools: operator activation grants the requested capabilities in one transa
       tool.id,
       grant_id("x"),
       "global",
-      "operator",
-      "operator",
+      "person",
+      "person",
       "{}",
       200L,
     ),
@@ -786,7 +786,7 @@ test "tools: operator activation grants the requested capabilities in one transa
       tool.id,
       grant_id("x"),
       "session",
-      "operator",
+      "person",
       "manual",
       "{}",
       200L,
@@ -801,7 +801,7 @@ test "tools: operator activation grants the requested capabilities in one transa
   assert_eq(still_pending.status, "pending")
   expect_none(still_pending.activated_at, "activated_at before grant")
   assert_eq(raw_grant_rows(db.handle, tool.id).length(), 0)
-  // The operator grants the requested set for this session.
+  // The person grants the requested set for this session.
   unwrap_ok(
     activate_tool(
       home,
@@ -809,7 +809,7 @@ test "tools: operator activation grants the requested capabilities in one transa
       grant_id("a"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{\"fs\":true}",
       200L,
     ),
@@ -831,7 +831,7 @@ test "tools: operator activation grants the requested capabilities in one transa
   assert_eq(grant.tool_id, tool.id)
   assert_eq(grant.capabilities_json, "{\"fs\":true}")
   assert_eq(grant.granted_by, "alice")
-  assert_eq(grant.grant_kind, "operator")
+  assert_eq(grant.grant_kind, "person")
   assert_eq(grant.scope, "session")
   assert_eq(grant.granted_at, 200L)
   expect_none(grant.revoked_at, "grant revoked_at")
@@ -854,7 +854,7 @@ test "tools: operator activation grants the requested capabilities in one transa
       grant_id("b"),
       "shared",
       "alice",
-      "operator",
+      "person",
       "{}",
       300L,
     ),
@@ -877,7 +877,7 @@ test "tools: operator activation grants the requested capabilities in one transa
       grant_id("z"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       300L,
     ),
@@ -897,7 +897,7 @@ test "tools: operator activation grants the requested capabilities in one transa
       grant_id("a"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       210L,
     ),
@@ -944,7 +944,7 @@ test "tools: scope rules clear session_id for shared, require it for session; au
       grant_id("a"),
       "shared",
       "alice",
-      "operator",
+      "person",
       "{}",
       110L,
     ),
@@ -970,7 +970,7 @@ test "tools: scope rules clear session_id for shared, require it for session; au
       grant_id("e"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       121L,
     ),
@@ -1129,7 +1129,7 @@ test "tools: reject moves pending to rejected, frees the live name and keeps his
       grant_id("x"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       152L,
     ),
@@ -1172,7 +1172,7 @@ test "tools: reject moves pending to rejected, frees the live name and keeps his
       grant_id("b"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       170L,
     ),
@@ -1205,7 +1205,7 @@ test "tools: revoke moves active to revoked, revokes the live grant and frees th
       grant_id("a"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{\"net\":true}",
       120L,
     ),
@@ -1280,7 +1280,7 @@ test "tools: revoke moves active to revoked, revokes the live grant and frees th
       grant_id("x"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       203L,
     ),
@@ -1305,7 +1305,7 @@ test "tools: revoke moves active to revoked, revokes the live grant and frees th
       grant_id("b"),
       "shared",
       "alice",
-      "operator",
+      "person",
       "{}",
       220L,
     ),
@@ -1476,7 +1476,7 @@ test "tools: failed activation and revocation roll back atomically" {
       grant_id("x"),
       "shared",
       "alice",
-      "operator",
+      "person",
       "{}",
       200L,
     ),
@@ -1512,7 +1512,7 @@ test "tools: failed activation and revocation roll back atomically" {
       grant_id("b"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       210L,
     ),
@@ -1584,7 +1584,7 @@ test "tools: counts cover pending+active live rows and pending-only rows" {
       grant_id("c"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       150L,
     ),
@@ -1605,7 +1605,7 @@ test "tools: counts cover pending+active live rows and pending-only rows" {
       grant_id("e"),
       "session",
       "alice",
-      "operator",
+      "person",
       "{}",
       153L,
     ),

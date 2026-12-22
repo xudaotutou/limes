@@ -49,7 +49,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "old launch",
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "session": "launch-stopped",
@@ -57,7 +57,7 @@
             "turns": 0,
             "cost_usd": 0.0,
             "task": "stopped pod",
-            "owner": "operator"
+            "owner": "person"
           }
         ]
       },
@@ -109,7 +109,7 @@
           "finished": null,
           "summary": null,
           "running": false,
-          "owner": "operator",
+          "owner": "person",
           "backend": "k8s",
           "capabilities": {
             "send_message": false,
@@ -177,7 +177,7 @@
               "limes-launch-old",
               "limes-launch-old-gateway"
             ],
-            "owner": "operator"
+            "owner": "person"
           },
           {
             "ts": "<TS>",
@@ -187,7 +187,7 @@
             "containers": [
               "limes-launch-stopped"
             ],
-            "owner": "operator",
+            "owner": "person",
             "stopped_at": "<TS>"
           },
           {
@@ -199,13 +199,36 @@
               "limes-../bad",
               "limes-../bad-gateway"
             ],
-            "owner": "operator"
+            "owner": "person"
           }
         ],
         "console_audit": [],
         "file_sessions": [],
         "sources": [],
-        "artifacts": []
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/meta-a.json": {
+        "session_id": "meta-a",
+        "servers": []
+      },
+      "mcp/catalogs/meta-b.json": {
+        "session_id": "meta-b",
+        "servers": []
       },
       "sessions/meta-a/meta.json": {
         "session": "meta-a",
@@ -338,6 +361,11 @@
     },
     "tree": [
       "console.db",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/meta-a.json",
+      "mcp/catalogs/meta-b.json",
       "sessions/",
       "sessions/meta-a/",
       "sessions/meta-a/log/",

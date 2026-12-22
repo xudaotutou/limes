@@ -6,24 +6,28 @@ console/tests/ -- MoonBit console candidate vs the checked-in golden store
 ```
 
 The **golden store** under `golden/` is the contract reference: the normalised transcripts
-of 43 scenarios. 18 were captured from the Rust console before it was removed; the other 25
-are candidate-recorded snapshots under
-[ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md) (the historical candidate
-regenerations listed under *Golden mode and the golden store*, the `read/tools_*` cases, the
-two `request_id` cases, and the 22 cases re-recorded for the `console.db` store on
-2026-12-21). Each case's lineage is recorded in the manifest's `recordedFrom` (documented
-under *Golden mode and the golden store*). This directory drives the **MoonBit console
-binary** over real loopback sockets, under isolated throwaway `$LIMES_HOME` fixtures and
-fake container runtimes, and diffs everything a caller can observe:
+of 43 scenarios. All 43 are candidate-recorded snapshots under
+[ADR 0024](../../docs/adr/0024-candidate-recorded-goldens.md): the 18 originally captured
+from the removed Rust console and the 25 candidate-recorded ones were all re-recorded from
+the MoonBit candidate for ADR 0035 on 2026-12-22 (the earlier lineage is kept in the
+provenance notes below). Each case's lineage is recorded in the manifest's `recordedFrom`
+(documented under *Golden mode and the golden store*). This directory drives the **MoonBit
+console binary** over real loopback sockets, under isolated throwaway `$LIMES_HOME` fixtures
+and fake container runtimes, and diffs everything a caller can observe:
 
 - HTTP status, contract headers, JSON/text bodies (raw path bytes are sent on the
   wire, so `..` and `%2f` traversal cases reach the server un-normalised);
 - session files and trees the console writes (`human/…/inbox.jsonl`, `sessions/<id>/owner`,
-  the `audit/` usage-ledger directory, the logical `console.db` tables (`launches`,
-  `console_audit`, `file_sessions`, `sources`, `artifacts`), retention effects, …). New
-  sessions no longer write `launches.jsonl`, `console-audit.jsonl` or
-  `files/<session>/{sources,artifacts}.json`: those legacy files are import-only input,
-  consumed once and renamed `.imported`;
+  the `audit/` usage-ledger directory, the derived `mcp/catalog.json` and
+  `mcp/catalogs/<session>.json`, the logical `console.db` tables (`launches`,
+  `console_audit`, `file_sessions`, `sources`, `artifacts`, plus the schema-v5 registry
+  tables when they hold rows: `providers`, `provider_sessions`, `mcp_servers`,
+  `mcp_server_sessions`, `skills`, `secrets` metadata and the `toolhost` singleton),
+  retention effects, …). New sessions no longer write `launches.jsonl`,
+  `console-audit.jsonl` or `files/<session>/{sources,artifacts}.json`: those legacy files
+  are import-only input, consumed once and renamed `.imported`. The console's secret store
+  is pointed outside the state home (`{HOME}/../secrets`), so secret bytes never enter a
+  golden transcript; generated secret ids are normalised to `<SECRET_ID>`;
 - the fake runtime's invocation log: `podman`/`docker`/`kiri` argv, which invocation saw
   `LIMES_API_KEY` in its environment, and `kubectl` argv + stdin Pod manifests.
 
@@ -55,15 +59,23 @@ case by case. Neither side was specified beyond these transcripts. So:
 
 ## Authentication contract
 
-The console is **single-operator**: one shared bearer token authenticates every `/api/*`
-request (except the public `/api/health` probe). `LIMES_CONSOLE_TOKEN` is the shared token;
-`LIMES_CONSOLE_TOKEN_USER` (default `operator`) is the operator label it authenticates as.
-There are no header, JWT, proxy or administrator modes: owner fields are attribution, not
-access control, every session under the console's home is visible to the token holder,
-retention report/prune are available to the token holder, and quotas apply to that one
-operator. The harness pins this surface in `read/auth_token_required`, `write/*`,
-`retention/*` and the launcher/k8s cases; it does not test multi-user identities, ownership
-hiding or administrator-only 403s.
+The console is **single-person** (ADR 0035): one shared bearer token authenticates every
+`/api/*` request (except the public `/api/health` probe). `LIMES_CONSOLE_TOKEN` is the
+shared token; `LIMES_PERSON_LABEL` (default `person`; the old `LIMES_CONSOLE_TOKEN_USER` is
+removed) is the person label it authenticates as. There are no header, JWT, proxy or
+administrator modes: owner fields are attribution, not access control, every session under
+the console's home is visible to the token holder, retention report/prune are available to
+the token holder, and quotas apply to that one person. The harness pins this surface in
+`read/auth_token_required`, `write/*`, `retention/*` and the launcher/k8s cases; it does not
+test multi-user identities, ownership hiding or administrator-only 403s.
+
+Registries are **person-managed through the console API** (ADR 0035): the harness creates
+providers, MCP servers, secrets and skills through `POST /api/providers`,
+`/api/mcp-servers`, `/api/secrets` and `/api/skills/import` (see `read/tools_artifacts`);
+there are no operator registry/secret files or `provider.key`. The console's secret store is
+pointed at `{HOME}/../secrets` (outside the state home, as in a deployment), so secret bytes
+never enter a golden transcript; generated `sec_<24hex>` ids are normalised to
+`<SECRET_ID>`. The schema-v5 registry tables enter a transcript only when they hold rows.
 
 ## Quick start
 
@@ -129,10 +141,10 @@ prints a summary; the full diff report is written to
 | `contract_harness.py` | CLI, mode/binary resolution, per-case oracle/golden/candidate-record run, normalised diff, diff classification, report |
 | `harness_lib.py` | raw HTTP/1.1 client, process/server management, fixture helpers, fake runtimes, normalisation, transcript snapshot, registry |
 | `golden_lib.py` | golden store format: manifest/case load+write, `recordedFrom` provenance, validation, runtime-invocation canonicalisation |
-| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; 18 oracle-captured and 25 candidate-recorded cases (historical regenerations, the two `read/tools_*` cases, the two `request_id` cases, and the 22 cases re-recorded for `console.db`); each manifest entry's `recordedFrom` says which (see below) |
+| `golden/` | checked-in golden store: `manifest.json` plus one normalised reference transcript per case under `<group>/<name>.json`; all 43 cases are candidate-recorded snapshots (the 18 originally oracle-captured and the 25 candidate-recorded ones were re-recorded for ADR 0035; history below); each manifest entry's `recordedFrom` says which |
 | `cases_read.py` | read-only, shared-token auth, static/traversal, messages, soft stop, retention, tool artifacts (`GET /api/tools`) |
 | `cases_launcher.py` | read-only 501, local launcher (podman/docker/kiri), status/capabilities, K8s launcher |
-| `cases_startup.py` | fail-closed single-operator configuration, stdout announcement |
+| `cases_startup.py` | fail-closed single-person configuration, stdout announcement |
 | `.gitignore` | ignores `__pycache__` / `*.pyc` and interrupted atomic golden writes (`golden/**/*.tmp.*`) |
 
 Requirements: Linux/POSIX with `python3` ≥ 3.10 (stdlib only; no curl, no network, no
@@ -332,27 +344,23 @@ differences are advisory. The three local-create goldens (`launcher/local_create
 `launcher/local_create_docker`, `launcher/local_create_generated_id`) were regenerated
 from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), and
 the console.db re-record on 2026-12-21 refreshed the runtime-protocol baseline of the eight
-local-launcher and four K8s cases in the affected set (see *Current results*). **Since
-v0.20.0 (ADR 0034), the eight local-launcher cases (`local_create`, `local_create_docker`,
-`local_create_generated_id`, `local_create_validation`, `local_create_conflicts`,
-`local_create_idempotent`, `local_start_failures`, `local_delete`) and the four K8s cases
-(`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`, `k8s_create_failure`)
-again carry an advisory runtime-protocol diff**, because the agent catalog env moved to the
-per-session `/state/mcp/catalogs/<session>.json` while those goldens still record
-`/mcp/catalog.json`; the goldens were not re-recorded for v0.20.0. Future launcher hardening
-or tool-env changes still show up as advisory runtime diffs rather than failing a case.
-K8s launch invocations and Pod manifests were compared exactly against the oracle when the
-original goldens were captured; the current candidate-recorded K8s goldens include the
-MCP/tool env diff from those captures.
+local-launcher and four K8s cases in the affected set (see *Current results*). **After the ADR 0035 re-record on 2026-12-22 all 43 goldens carry the current candidate's
+runtime protocol, so no case is runtime-advisory** and `--strict-runtime-protocol` passes
+43/43. The local launcher now runs with console provider leasing (no `LIMES_API_KEY`
+inherited by the gateway; gateway argv/env carry `LIMES_PROVIDER_LEASE=1` and the console
+internal URL/token; the agent gets `LIMES_SKILLS=/skills` and the read-only
+`<home>/skills:/skills:ro` mount), which was captured in the re-record rather than left as
+an advisory diff. Future launcher hardening or tool-env changes still show up as advisory
+runtime diffs rather than failing a case. K8s launch invocations and Pod manifests are
+candidate-recorded too; the K8s provider-key path stays as-is (out of scope for ADR 0035).
 
 ## Golden mode and the golden store
 
 The Rust console is gone; the checked-in golden store under `console/tests/golden/` is
-the contract reference. It holds 43 case files plus `manifest.json`: 18 cases captured
-from the Rust oracle and 25 candidate-recorded cases (the four historical regenerations, the
-two `read/tools_*` cases, `launcher/local_create_idempotent`,
-`write/messages_idempotent`, and the 22 cases re-recorded for the `console.db` store; each
-update is described in the provenance notes below).
+the contract reference. It holds 43 case files plus `manifest.json`. All 43 are now
+candidate-recorded (`recordedFrom: "candidate"`): the 18 cases originally captured from the
+Rust oracle and the 25 candidate-recorded cases were re-recorded from the MoonBit candidate
+for ADR 0035 on 2026-12-22 (the history is described in the provenance notes below).
 
 ```text
 golden/
@@ -363,9 +371,10 @@ golden/
 
 > **Provenance note:** `golden/startup/startup_fail_closed.json` was regenerated from the
 > MoonBit candidate's normalised transcript after the multi-user removal (header, JWT,
-> administrator and proxy scenarios deleted; single-operator scenarios kept). Do not use
-> the old Rust oracle to regenerate this case: it predates the single-operator contract and
-> its auth-mode scenarios are gone.
+> administrator and proxy scenarios deleted; single-person scenarios kept) and again for
+> ADR 0035 (`LIMES_PERSON_LABEL`, no provider-key startup requirement). Do not use the old
+> Rust oracle to regenerate this case: it predates the single-person contract and its
+> auth-mode scenarios are gone.
 >
 > **Provenance note (local-create goldens):** `golden/launcher/local_create.json`,
 > `golden/launcher/local_create_docker.json` and
@@ -425,8 +434,28 @@ golden/
 > goldens were recorded once more after the harness began normalising the K8s
 > `LIMES_MCP_SESSION_TOKEN` env value to `<TOKEN>`. The store is 18 `oracle` + 25
 > `candidate`; at that re-record no case had a runtime-protocol advisory difference. Since
-> v0.20.0 the per-session `LIMES_MCP_CATALOG` path again produces 12 advisory diffs (see
-> *Current results*).
+> v0.20.0 the per-session `LIMES_MCP_CATALOG` path again produced 12 advisory diffs until
+> the ADR 0035 re-record below.
+
+> **Provenance note (ADR 0035 person registries, 2026-12-22):** all 43 cases were
+> re-recorded from the MoonBit candidate with `console/tests/run.sh --record-golden --group
+> {read,write,retention,launcher,k8s,startup}` because the console now (a) starts without
+> `provider.key` and records the managed/external/unsupported `toolhost` row and derived MCP
+> catalogs, (b) labels the person `person` (default `LIMES_PERSON_LABEL`; the old
+> `LIMES_CONSOLE_TOKEN_USER` is removed) on owner, audit and gateway-ledger fields, and
+> (c) seeds `read/tools_artifacts` through the person API (`POST /api/secrets` and
+> `POST /api/mcp-servers`) instead of operator registry/secret files. The reviewed delta is:
+> `console.db` v5 gains the `toolhost` row (and registry rows where seeded), and every case
+> gains the startup-written `mcp/catalog.json` (plus per-session catalogs for fixture
+> sessions); local launcher cases lose `provider.key`, gain the `skills/` dir, the agent's
+> `LIMES_SKILLS=/skills` + `<home>/skills:/skills:ro` mount, and the gateway's lease env in
+> place of the inherited `LIMES_API_KEY`; local/case owner fields and audit users read
+> `person`; `startup_fail_closed` uses `LIMES_PERSON_LABEL` and no longer expects a provider
+> key for local; `read/tools_artifacts` lists `chat_tool` before `hello_tool` (DB order) and
+> returns `allowedSessions` from the explicit allowlists. No case carried a runtime-protocol
+> advisory after this re-record (43/43 also under `--strict-runtime-protocol`). The manifest
+> is 43 `candidate`; the historical `oracle` captures are no longer in the store (their
+> history is in the notes above).
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
 `description`, `file`, `unix_only`, `expected_divergence` and, where recorded, the
@@ -578,8 +607,8 @@ Run `console/tests/run.sh --list` for descriptions. Group summary:
 - **startup (2)** — `startup_fail_closed`, `startup_announcement`.
 
 The multi-user group (10 header/JWT/ownership/quota/retention-admin cases) and the JWT
-32-byte floor divergence case were removed with multi-user auth. Single-operator token auth,
-operator attribution, retention and startup quota validation stay covered by `read/`,
+32-byte floor divergence case were removed with multi-user auth. Single-person token auth,
+person attribution, retention and startup quota validation stay covered by `read/`,
 `write/`, `retention/`, the launcher/k8s cases and `startup/startup_fail_closed`; runtime
 quota enforcement is not covered by a dedicated remaining case.
 
@@ -590,68 +619,52 @@ merges/harnesses/torn lines, human inbox channels, `console.db` launch/stop rows
 the importer is under test; torn launch lines are skipped by the importer), owner fields and
 labels, UI dists with MIME types and escape
 sentinels, ephemeral workspaces (empty/old/young/hidden/stray/symlink),
-`host.pid`/`.lock` liveness, and the MCP registry with tool-artifact metadata
-(`GET /api/tools` populated and empty/disabled).
+`host.pid`/`.lock` liveness, and the DB-managed MCP registry with tool-artifact metadata
+(`GET /api/tools` populated from API-created servers and empty).
 
-## Current results and known differences (snapshot 2026-12-21)
+## Current results and known differences (snapshot 2026-12-22)
 
-Candidate: `build/console/limes-console`, a release build from `just moon-console` rebuilt
-for the `console.db` store. The in-tree oracle is gone; the golden store holds 43 reference
-cases: 18 captured from the pre-cutover Rust console and 25 candidate-recorded snapshots
-under ADR 0024 (see the provenance notes above; the 22 cases re-recorded for `console.db`
-are listed there).
+Candidate: `build/console/limes-console`, a release build from `just moon-console` with the
+ADR 0035 person registries. The in-tree oracle is gone; the golden store holds 43 reference
+cases, all candidate-recorded (`recordedFrom: "candidate"`; see the ADR 0035 provenance note
+above).
 
 | run | result |
 |---|---|
 | `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **43 passed, 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
-| golden mode, `--strict-runtime-protocol` | 31 passed, 12 failed (runtime-protocol-only diffs: per-session `LIMES_MCP_CATALOG`; see below) |
+| golden mode, `--strict-runtime-protocol` | **43 passed, 0 failed** (no runtime-protocol-only diffs remain) |
 
-All 43 cases pass against the current candidate in golden mode. Twelve carry advisory
-runtime-protocol diffs as of v0.20.0: the 8 local-launcher cases (`local_create`,
-`local_create_docker`, `local_create_generated_id`, `local_create_validation`,
-`local_create_conflicts`, `local_create_idempotent`, `local_start_failures`, `local_delete`)
-and the 4 K8s cases (`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`,
-`k8s_create_failure`). They record the older `/mcp/catalog.json` value; the candidate now
-passes `/state/mcp/catalogs/<session>.json` (ADR 0034), so `--strict-runtime-protocol`
-reports 31 passed / 12 failed (runtime-protocol only). The 22 cases re-recorded for
-`console.db` on 2026-12-21 had refreshed these baselines at that time; `--record-golden`
-records the whole candidate transcript, so a future re-record carries the current launcher
-hardening and MCP/tool env (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`,
-`LIMES_TOOL_GRANTS`, `LIMES_ALLOW_*`). The K8s session
-token is normalised to `<TOKEN>` in both argv/env and Pod manifest env entries, so those
-cases are deterministic across runs. `read/tools_artifacts` and `read/tools_empty` were
-recorded from the candidate as well; they are candidate snapshots (manifest
-`recordedFrom: "candidate"`), not oracle-parity evidence.
+All 43 cases pass against the current candidate in golden mode with no runtime-protocol
+advisory diffs, so `--strict-runtime-protocol` also passes 43/43. The 2026-12-22 ADR 0035
+re-record captured the current launcher runtime protocol (local lease env, agent skills
+mount, per-session catalogs) and added the schema-v5 `toolhost` row and derived catalogs to
+every transcript; the K8s provider-key path is unchanged (out of scope for ADR 0035). The
+K8s session token is normalised to `<TOKEN>` in both argv/env and Pod manifest entries, so
+those cases are deterministic across runs. `read/tools_artifacts` and `read/tools_empty`
+are candidate snapshots (manifest `recordedFrom: "candidate"`), like every other case.
 
-Local usage-ledger and Kiri `--user` contract (2026-12-16): a local launch now creates
+Local usage-ledger and Kiri `--user` contract (2026-12-16): a local launch creates
 `$LIMES_HOME/audit/` (the default host ledger is `$LIMES_HOME/audit/usage.jsonl`; a custom
 `LIMES_AUDIT_FILE` mounts its parent directory at `/audit`). The gateway container gets a
 read-write bind mount of that directory at `/audit` and
 `LIMES_AUDIT_FILE=/audit/<file>`; the agent container gets neither. The local launcher
 passes `--user 1000:1000` (or `LIMES_LAUNCHER_USER`) to the agent for podman and docker,
-and now for Kiri too; Kiri remains root-equivalent. The three regenerated goldens record
-the new `audit/` tree entry and the podman/docker runtime argv with these mounts, env and
-flags; the Kiri argv change was an advisory `local_delete` runtime diff until that golden
-was re-recorded for `console.db` on 2026-12-21 (it now carries the current Kiri argv and the
-`audit/` tree entry).
+and for Kiri too; Kiri remains root-equivalent.
 
 History: the multi-user removal deleted `cases_multiuser.py` (10 cases), its
 `golden/multiuser/` files, and `startup/jwt_secret_floor_divergence`;
-`startup/startup_fail_closed` was trimmed to single-operator scenarios and its golden
-regenerated from the candidate (captured against the rebuilt candidate and byte-identical
-to the earlier candidate capture). The store went from 50 to 39 cases. The 2026-12-16
-local usage-ledger/Kiri `--user` change regenerated the three local-create goldens from
-the candidate; the reviewed API delta was the single `audit/` tree entry, leaving steps,
-files, processes and non-runtime observations unchanged, and the runtime-protocol advisory
-count dropped from 8 to 5 at that point (later candidate tool-env changes brought it to
-12; see above). The two `read/tools_*` cases (ADR 0024) took the store from **39 to 41**;
+`startup/startup_fail_closed` was trimmed to single-person scenarios and its golden
+regenerated from the candidate. The store went from 50 to 39 cases. The 2026-12-16
+local usage-ledger/Kiri `--user` change regenerated the three local-create goldens from the
+candidate; the reviewed API delta was the single `audit/` tree entry. The two
+`read/tools_*` cases (ADR 0024) took the store from **39 to 41**;
 the `launcher/local_create_idempotent` case then took it to **42**, and
-`write/messages_idempotent` to **43**: 35 `oracle` + 8 `candidate`, with `recordedFrom`
-recorded per manifest entry and the new transcripts candidate-recorded rather than
-oracle-captured. The `console.db` re-record on 2026-12-21 (22 cases, 17 of them previously
-`oracle`) moved the store to 18 `oracle` + 25 `candidate`.
+`write/messages_idempotent` to **43**. The `console.db` re-record on 2026-12-21 (22 cases,
+17 of them previously `oracle`) moved the store to 18 `oracle` + 25 `candidate`. The ADR
+0035 re-record on 2026-12-22 (all 43 cases) moved it to 43 `candidate` and removed the
+remaining runtime-protocol advisory diffs.
 
 ## Adding a case
 

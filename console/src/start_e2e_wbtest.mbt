@@ -1,8 +1,9 @@
 ///|
-/// End-to-end `start` preflight against fake runtimes: setup writes config.json and
-/// provider.key, `start` re-validates the layout and key, preflights both images and
-/// the socket, mints fresh tokens, and the container environment it builds is the exact
-/// environment the in-container `serve` reads into `core.Config`.
+/// End-to-end `start` preflight against fake runtimes: setup writes config.json and the
+/// 0700 secrets store (no provider.key), `start` re-validates the layout without a key,
+/// preflights both images and the socket, mints fresh tokens, and the container
+/// environment it builds is the exact environment the in-container `serve` reads into
+/// `core.Config`.
 
 ///|
 #cfg(not(platform="windows"))
@@ -33,7 +34,7 @@ async fn setup_once(
 
 ///|
 #cfg(not(platform="windows"))
-async test "start preflight: missing config, missing key, empty key and bad layout are clear errors" {
+async test "start preflight: missing config and bad layout are clear errors; no provider key is required" {
   // Missing config.json.
   let bare = @fs.tmpdir(prefix="limes-cli-start-bare-")
   let bare_env = runtime_env(bare, [])
@@ -58,12 +59,17 @@ async test "start preflight: missing config, missing key, empty key and bad layo
   install_fake(root, "kiri")
   fake_mark(root, "kiri", "has-image")
   let _ = create_socket_placeholder(root)
-  let summary = setup_once(root, @launcher.RuntimeProfile::Kiri)
-  let key_path = summary.key_path
+  let _summary = setup_once(root, @launcher.RuntimeProfile::Kiri)
   let env = runtime_env(root, [])
-  // Missing provider.key.
-  @fs.remove(key_path, allow_missing=true)
-  match
+  // No provider.key exists (or is needed): start preflight succeeds and ensures the
+  // 0700 secrets directory exists. A stale provider.key is ignored if present.
+  let stale_key = @launcher.join_path(config_dir(root), "provider.key")
+  check(
+    !(@fs.exists(stale_key) catch { _ => false }),
+    "setup writes no provider.key",
+  )
+  @fs.write_text(stale_key, "")
+  let prepared = match
     prepare_start_with(
       start_options(root),
       env_get(env),
@@ -72,30 +78,22 @@ async test "start preflight: missing config, missing key, empty key and bad layo
       unexpected_runner,
       identity=ConsoleIdentity::root(),
     ) {
-    Ok(_) => fail("start without provider.key must fail")
+    Ok(value) => value
     Err(error) => {
-      check(error.contains("no provider key at"), error)
-      check(error.contains("limes-console setup"), error)
+      fail("start must not require provider.key: " + error)
+      empty_start_prepared()
     }
   }
-  // Empty provider.key.
-  @fs.write_text(key_path, "  \n")
-  match
-    prepare_start_with(
-      start_options(root),
-      env_get(env),
-      root,
-      "linux",
-      unexpected_runner,
-      identity=ConsoleIdentity::root(),
-    ) {
-    Ok(_) => fail("start with an empty provider.key must fail")
-    Err(error) => {
-      check(error.contains("is empty"), error)
-      check(error.contains("limes-console setup"), error)
-    }
-  }
-  @fs.write_text(key_path, "sk-restored\n")
+  @debug.assert_eq(
+    prepared.secrets_dir,
+    @launcher.join_path(config_dir(root), "secrets"),
+  )
+  check(
+    @fs.kind(prepared.secrets_dir, follow_symlink=false)
+    is @fs.FileKind::Directory,
+    "start ensures <config>/secrets exists",
+  )
+  @fs.remove(stale_key, allow_missing=true)
   // Layout is re-validated on start: config dir inside home.
   let inside = start_options(root)
   inside.config_dir = Some(@launcher.join_path(root, "home/config"))
@@ -198,10 +196,15 @@ async test "start preflight: each runtime's container env is a socket-launcher c
         @debug.assert_eq(config.launcher.profile.as_str(), runtime.as_str())
         @debug.assert_eq(config.launcher.socket_path, Some("/run/runtime.sock"))
         @debug.assert_eq(config.launcher.host_home, Some(prepared.home))
+        @debug.assert_eq(config.launcher.provider_key_file, None)
+        @debug.assert_eq(config.secrets_dir, "/config/secrets")
+        @debug.assert_eq(config.toolhost_image, "limes-toolhost:dev")
+        @debug.assert_eq(config.toolhost_url, "")
         @debug.assert_eq(
-          config.launcher.provider_key_file,
-          Some("/config/provider.key"),
+          config.toolhost_effective_url(),
+          "http://limes-toolhost:19876",
         )
+        @debug.assert_eq(config.auth.token_user, "person")
         @debug.assert_eq(config.launcher.image, "limes:test")
         @debug.assert_eq(
           config.launcher.mcp_internal_url,

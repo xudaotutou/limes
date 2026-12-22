@@ -1,33 +1,55 @@
 ///|
-/// MCP registry hot reload and effective-control refresh (ADR 0033).
+/// Effective MCP control and catalog refresh (ADR 0035).
 ///
-/// The operator registry file stays the source for external MCP servers and manually
-/// registered artifacts. Every MCP-touching request compares the file's current text with
-/// the text this server last acted on, so a changed registry is picked up without a
-/// restart. A valid change replaces the last good registry; a read or validation failure
-/// keeps it and leaves the catalogs untouched (the broken text is remembered, so the
-/// failure is reported once). On top of the registry, the effective control is rebuilt from
-/// `console.db` active tools and the console control server (`with_dynamic`); when its
-/// signature changes, the global catalog and the per-session catalogs are rewritten.
-/// With no registry configured the operator registry stays disabled, while DB tools and
-/// `limes_control` can still make the effective control enabled.
+/// `console.db` is the source: the DB MCP servers (`mcp_servers` + `mcp_server_sessions`),
+/// the active DB tools and `limes_control` are combined by `McpControl::with_dynamic` on
+/// every MCP-touching request, so a person's create/update/delete or a tool
+/// grant/reject/revoke takes effect without a restart. There is no registry file to watch or
+/// hot-reload. The toolhost URL is the external override when set, otherwise the managed
+/// URL only while the managed toolhost reports `running`; when it is stopped, failed or
+/// unsupported, active DB tools stay unserved. When the effective control's signature
+/// changes, the global and per-session catalogs are rewritten; a DB read failure keeps the
+/// last good control.
 
 ///|
-/// What the console keeps serving after a failed load: the last good registry, or disabled
-/// when there has not been a good registry yet (startup failure, or a registry that has
-/// never been readable).
-fn mcp_fallback_state(state : ServerState) -> String {
-  if state.mcp_registry.enabled {
-    "keeping the last good state"
-  } else {
-    "MCP control plane disabled"
+/// The base URL active DB tools are served at, or `""` when they are not served: the
+/// external `LIMES_TOOLHOST_URL` override if set, else the managed URL only while the
+/// stored toolhost state is `mode=managed, status=running`.
+fn served_toolhost_url(state : ServerState) -> String {
+  let config = state.config
+  if config.toolhost_url.trim().length() > 0 {
+    return config.toolhost_url.trim().to_owned()
+  }
+  match @db.get_toolhost(config.home) {
+    Ok(Some(row)) =>
+      if row.mode == "managed" && row.status == "running" {
+        config.toolhost_effective_url()
+      } else {
+        ""
+      }
+    _ => ""
+  }
+}
+
+///|
+/// Rebuild the provider control from `console.db` and store it on the server state.
+fn reload_provider_control(
+  state : ServerState,
+) -> Result[@core.ProviderControl, String] {
+  match
+    @core.ProviderControl::from_db(state.config.home, state.config.secrets_dir) {
+    Ok(control) => {
+      state.provider = control
+      Ok(control)
+    }
+    Err(error) => Err(error)
   }
 }
 
 ///|
 /// A stable signature of everything that affects the catalogs: enabled flag, every
-/// effective server's name/URL/tools, and each server's independent-session rule. A change
-/// rewrites the catalogs; unchanged signatures do no file I/O.
+/// effective server's name/URL/tools, and each server's session rule. A change rewrites
+/// the catalogs; unchanged signatures do no file I/O.
 fn mcp_control_signature(control : @core.McpControl) -> String {
   let parts : Array[String] = []
   parts.push(if control.enabled { "enabled" } else { "disabled" })
@@ -86,55 +108,26 @@ fn write_session_catalog_best_effort(
 }
 
 ///|
-/// Refresh the operator registry (when its file changed) and rebuild the effective control
-/// from DB active tools + the control server. A changed effective control rewrites the
-/// global catalog and the per-session catalogs; a broken registry keeps the last good
-/// state and reports once.
-async fn refresh_mcp_registry(state : ServerState) -> Unit {
+/// Rebuild the effective MCP control from `console.db` (configured servers + active DB
+/// tools + control server). A changed effective control rewrites the global and
+/// per-session catalogs; a DB read failure keeps the last good state and reports a warning.
+fn refresh_mcp_registry(state : ServerState) -> Unit {
   let config = state.config
-  let config_file = config.mcp_config_file
-  if config_file.trim().length() > 0 {
-    let text = @fs.read_text(config_file) catch {
-      error => {
-        eprintln(
-          "limes-console: warning: cannot read MCP registry " +
-          @core.debug_quote(config_file) +
-          ": " +
-          error.to_string() +
-          "; " +
-          mcp_fallback_state(state),
-        )
-        return
-      }
-    }
-    let unchanged = match state.mcp_seen_text {
-      Some(seen) if seen == text => true
-      _ => false
-    }
-    if !unchanged {
-      match @core.McpControl::load(config_file, config.mcp_secrets_dir) {
-        Ok(control) => {
-          state.mcp_registry = control
-          state.mcp_seen_text = Some(text)
-        }
-        Err(error) => {
-          state.mcp_seen_text = Some(text)
-          eprintln(
-            "limes-console: warning: MCP registry " +
-            @core.debug_quote(config_file) +
-            " is not usable (" +
-            error +
-            "); " +
-            mcp_fallback_state(state),
-          )
-        }
-      }
+  let base = match @core.McpControl::from_db(config.home, config.secrets_dir) {
+    Ok(value) => value
+    Err(error) => {
+      eprintln(
+        "limes-console: warning: could not read the MCP registry from console.db (" +
+        error +
+        "); keeping the last good state",
+      )
+      return
     }
   }
   let effective = match
-    state.mcp_registry.with_dynamic(
+    base.with_dynamic(
       config.home,
-      config.toolhost_url,
+      served_toolhost_url(state),
       config.tool_proposals,
       config.console_self_url,
     ) {
@@ -158,4 +151,71 @@ async fn refresh_mcp_registry(state : ServerState) -> Unit {
     state.mcp_signature = Some(signature)
     write_mcp_catalogs(state, state.mcp)
   }
+}
+
+///|
+/// Server-startup initialization: start the managed toolhost idempotently on the socket
+/// backend when no external override is set (soft failure: status is stored as
+/// `failed`/`unsupported` and the console keeps running with DB tools unserved), refresh the
+/// stored toolhost state otherwise, load the provider control, and derive the first
+/// effective MCP control/catalogs. Never throws: a registry problem is a warning, not a
+/// failed startup.
+async fn initialize_registries(state : ServerState) -> Unit {
+  let config = state.config
+  let now = @launcher.now_seconds()
+  if config.toolhost_url.trim().length() > 0 {
+    let row = toolhost_external_row(
+      state, "LIMES_TOOLHOST_URL is set; the console uses the external toolhost and manages no container",
+    )
+    match persist_toolhost_row(state, row) {
+      Ok(_) => ()
+      Err(error) =>
+        eprintln(
+          "limes-console: warning: could not store the toolhost state: " + error,
+        )
+    }
+  } else if config.launcher.backend is @core.LauncherBackend::Socket {
+    let settings = launcher_settings_from(config)
+    let row = match
+      @launcher.toolhost_start(
+        settings,
+        config.home,
+        config.toolhost_image,
+        None,
+      ) {
+      Ok(status) => toolhost_row_from_status(state, status, now)
+      Err(error) => toolhost_failed_row(state, error, now)
+    }
+    match persist_toolhost_row(state, row) {
+      Ok(stored) =>
+        if stored.status != "running" {
+          eprintln(
+            "limes-console: warning: managed toolhost is " +
+            stored.status +
+            " (" +
+            stored.detail +
+            "); active DB tools stay unserved until it starts",
+          )
+        }
+      Err(error) =>
+        eprintln(
+          "limes-console: warning: could not store the toolhost state: " + error,
+        )
+    }
+  } else {
+    // No managed toolhost on this backend (or no launcher): record the real state so a
+    // stale `running` row from an earlier run cannot make DB tools look served.
+    match toolhost_refresh(state) {
+      Ok(_) => ()
+      Err(_) => ()
+    }
+  }
+  match reload_provider_control(state) {
+    Ok(_) => ()
+    Err(error) =>
+      eprintln(
+        "limes-console: warning: LLM provider control plane disabled: " + error,
+      )
+  }
+  refresh_mcp_registry(state)
 }

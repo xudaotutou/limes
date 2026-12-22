@@ -231,11 +231,15 @@ image-code-moonbit: kernel host-musl gateway mcp-musl audit-musl forge-static to
         -f deploy/container/Containerfile.code-moonbit \
         -t ${LIMES_CODE_MOONBIT_IMAGE:-limes:code-moonbit} .
 
-# The toolhost service image: static limes-toolhost + moonrun, no compiler, no key. A host
-# process binds 127.0.0.1:<port>; a container on a private compose/session network binds
-# 0.0.0.0:<port> inside so the gateway can reach it, and stays off public networks: `serve`
-# executes artifacts. `toolhost-musl` is a dependency so one recipe builds the binary the
-# Containerfile COPYs.
+# The dedicated toolhost service image: static limes-toolhost + moonrun, no compiler, no
+# key. The console's socket launcher manages it locally as `limes-toolhost` on
+# limes-console-net (ADR 0035); the local dev tag is `limes-toolhost:dev` and release.yml
+# publishes `ghcr.io/xudaotutou/limes-toolhost`. Override the local tag with
+# LIMES_TOOLHOST_IMAGE (default limes-toolhost:dev), which the console reads for the managed
+# container. A host process binds 127.0.0.1:<port>; a container on a private compose/session
+# network binds 0.0.0.0:<port> inside so the gateway can reach it, and stays off public
+# networks: `serve` executes artifacts. `toolhost-musl` is a dependency so one recipe builds
+# the binary the Containerfile COPYs.
 # build the toolhost service image
 image-toolhost: toolhost-musl
     {{PODMAN}} build --build-arg MOONBIT_VERSION={{MOONBIT_VERSION}} \
@@ -282,9 +286,9 @@ forge-static:
     printf 'built %s (%s bytes, static)\n' "{{FORGE_STATIC}}" \
         "$(wc -c < {{FORGE_STATIC}} | tr -d ' ')"
 
-# The toolhost (Rust) is the digest-verifying runner the operator serves; it has no compiler
-# and no credential and shells out to moonrun. The musl build is what the toolhost image and
-# limes:code-moonbit COPY, so it must not need a libc.
+# The toolhost (Rust) is the digest-verifying runner the toolhost image/console serves; it
+# has no compiler and no credential and shells out to moonrun. The musl build is what the
+# toolhost image and limes:code-moonbit COPY, so it must not need a libc.
 # build the host toolhost binary
 toolhost:
     cargo build --release -p limes-toolhost

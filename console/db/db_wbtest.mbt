@@ -1,5 +1,5 @@
 ///|
-/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v4 and
+/// Whitebox tests for the SQLite control-plane store: open/pragmas/WAL, schema v5 and
 /// migrations, append-only triggers, launches, audit, file facts, human files, git
 /// sources, projects, tool sedimentation (in `tools_wbtest.mbt`), one-shot helpers and
 /// persistence across reopen.
@@ -19,7 +19,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
   assert_eq(raw_int_one(db.handle, "PRAGMA foreign_keys"), 1L)
   assert_eq(raw_int_one(db.handle, "PRAGMA busy_timeout"), 5000L)
   assert_eq(raw_int_one(db.handle, "PRAGMA wal_autocheckpoint"), 1000L)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
   // WAL side files exist while the console holds the database open and inherit the
   // database's 0600 mode (they hold the same control-plane evidence).
   assert_eq(exists(path + "-wal"), true)
@@ -51,7 +51,7 @@ async test "db: open creates nested home, 0600 file and verified WAL; external r
   // Reopen: same schema version, rows persist, WAL still verified.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
   assert_eq(raw_text_one(db2.handle, "PRAGMA journal_mode"), "wal")
   let log = match db2.launch_log_json() {
     Ok(values) => values
@@ -70,11 +70,11 @@ async test "db: an existing database file with broader permissions is tightened 
   let db = open_ok(home)
   defer db.close()
   assert_eq(file_mode(path), "600")
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
 }
 
 ///|
-test "db: schema v4 has the contract tables, indexes, CHECKs and append-only triggers" {
+test "db: schema v5 has the contract tables, indexes, CHECKs and append-only triggers" {
   let home = make_home("schema")
   defer remove_tree(home)
   let db = open_ok(home)
@@ -86,7 +86,9 @@ test "db: schema v4 has the contract tables, indexes, CHECKs and append-only tri
   for
     expected in [
       "artifacts", "capability_grants", "console_audit", "control_events", "file_sessions",
-      "human_files", "launches", "meta", "projects", "sources", "tool_builds", "tools",
+      "human_files", "launches", "mcp_server_sessions", "mcp_servers", "meta", "projects",
+      "provider_sessions", "providers", "secrets", "skills", "sources", "tool_builds",
+      "toolhost", "tools",
     ] {
     check(contains_value(tables, expected), "missing table " + expected)
   }
@@ -105,7 +107,8 @@ test "db: schema v4 has the contract tables, indexes, CHECKs and append-only tri
   for
     expected in [
       "artifacts_session", "capability_grants_one_live", "human_files_session", "launches_request_id",
-      "launches_session", "sources_session", "tools_name_version", "tools_one_live_name",
+      "launches_session", "mcp_server_sessions_session", "providers_one_default",
+      "sources_session", "tools_name_version", "tools_one_live_name",
     ] {
     check(contains_value(indexes, expected), "missing index " + expected)
   }
@@ -328,7 +331,7 @@ test "db: a newer schema version is refused and left untouched" {
   defer remove_tree(home)
   let path = control_db_path(home)
   let raw = raw_open_path(path)
-  raw_exec_ok(raw, "PRAGMA user_version = 5")
+  raw_exec_ok(raw, "PRAGMA user_version = 6")
   raw_close(raw)
   let error = open_err(home)
   check(
@@ -336,16 +339,16 @@ test "db: a newer schema version is refused and left untouched" {
     "error should mention the newer version: " + error,
   )
   check(
-    error.contains("(v4)"),
+    error.contains("(v5)"),
     "error should name the supported version: " + error,
   )
   let raw2 = raw_open_path(path)
-  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 5L)
+  assert_eq(raw_int_one(raw2, "PRAGMA user_version"), 6L)
   raw_close(raw2)
 }
 
 ///|
-test "db: a version-0 database with tables already present is brought to v4" {
+test "db: a version-0 database with tables already present is brought to v5" {
   let home = make_home("migration-zero")
   defer remove_tree(home)
   let path = control_db_path(home)
@@ -355,7 +358,7 @@ test "db: a version-0 database with tables already present is brought to v4" {
   raw_close(raw)
   let db = open_ok(home)
   defer db.close()
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
   // v1 ran (idempotently), then v2 (artifacts/human_files) and v3 (git columns/repo
   // mode/projects) and v4 (tool sedimentation) migrated the existing tables.
   let tables = raw_text(
@@ -1102,7 +1105,7 @@ test "db: a v1 database migrates to v4 preserving rows and admitting declared, h
 
   // The first open runs the v1→v2, v2→v3 and v3→v4 steps in place.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
   // Every v1 row survived.
   let log = match db.launch_log_json() {
     Ok(values) => values
@@ -1232,7 +1235,7 @@ test "db: a v1 database migrates to v4 preserving rows and admitting declared, h
   // Reopen: still v4, rows persist, and no second migration/rebuild happens.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
   let artifacts2 = match db2.list_artifacts("s1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -1511,7 +1514,7 @@ test "db: a v2 database migrates to v4 preserving rows and admitting repo mode, 
 
   // First open runs only the v2→v3 step.
   let db = open_ok(home)
-  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db.handle, "PRAGMA user_version"), 5L)
   // Every v2 row survived the migration.
   let log = match db.launch_log_json() {
     Ok(values) => values
@@ -1663,7 +1666,7 @@ test "db: a v2 database migrates to v4 preserving rows and admitting repo mode, 
   // Reopen: still v3, the new repo source and project persist.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
   let git_rows2 = match db2.list_sources("r1") {
     Ok(values) => values
     Err(error) => fail(error)
@@ -2169,7 +2172,7 @@ test "db: projects insert, list by created_at DESC then id, update and delete" {
   // Persistence across reopen: projects and their updates/deletes survive; user_version 4.
   let db2 = open_ok(home)
   defer db2.close()
-  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 4L)
+  assert_eq(raw_int_one(db2.handle, "PRAGMA user_version"), 5L)
   let persisted = match db2.list_projects() {
     Ok(values) => values
     Err(error) => fail(error)

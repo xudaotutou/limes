@@ -26,25 +26,25 @@
         "body": {
           "candidates": [
             {
-              "age_days": "<AGE_DAYS>",
-              "bytes": 0,
-              "last_modified": 1700000000,
+              "session": "old-empty",
               "path": "ephemeral/old-empty",
-              "session": "old-empty"
+              "last_modified": 1700000000,
+              "age_days": "<AGE_DAYS>",
+              "bytes": 0
             },
             {
-              "age_days": "<AGE_DAYS>",
-              "bytes": 0,
-              "last_modified": 1700000000,
+              "session": "old-link",
               "path": "ephemeral/old-link",
-              "session": "old-link"
+              "last_modified": 1700000000,
+              "age_days": "<AGE_DAYS>",
+              "bytes": 0
             },
             {
-              "age_days": "<AGE_DAYS>",
-              "bytes": 4,
-              "last_modified": 1700000000,
+              "session": "old-run",
               "path": "ephemeral/old-run",
-              "session": "old-run"
+              "last_modified": 1700000000,
+              "age_days": "<AGE_DAYS>",
+              "bytes": 4
             }
           ],
           "cutoff": "<CUTOFF>",
@@ -118,9 +118,39 @@
       "kubectl": []
     },
     "files": {
+      "console.db": {
+        "launches": [],
+        "console_audit": [],
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
+      },
       "ephemeral/stray.txt": "stray",
       "ephemeral/.hidden/work/seed.txt": "hidden",
       "ephemeral/young-run/work/seed.txt": "copy",
+      "mcp/catalog.json": {
+        "session_id": "",
+        "servers": []
+      },
+      "mcp/catalogs/kept-session.json": {
+        "session_id": "kept-session",
+        "servers": []
+      },
+      "mcp/catalogs/old-run.json": {
+        "session_id": "old-run",
+        "servers": []
+      },
       "sessions/kept-session/meta.json": {
         "session": "kept-session",
         "task": "tidy the build",
@@ -251,6 +281,7 @@
       ]
     },
     "tree": [
+      "console.db",
       "ephemeral/",
       "ephemeral/.hidden/",
       "ephemeral/.hidden/work/",
@@ -259,6 +290,11 @@
       "ephemeral/young-run/",
       "ephemeral/young-run/work/",
       "ephemeral/young-run/work/seed.txt",
+      "mcp/",
+      "mcp/catalog.json",
+      "mcp/catalogs/",
+      "mcp/catalogs/kept-session.json",
+      "mcp/catalogs/old-run.json",
       "sessions/",
       "sessions/kept-session/",
       "sessions/kept-session/log/",

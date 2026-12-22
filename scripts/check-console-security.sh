@@ -1,7 +1,8 @@
 #!/bin/sh
 # Security source gate for the MoonBit console (the port of crates/console/tests/security.rs
-# and the plan's "only launcher/setup spawn, only launcher/setup name the key, only the
-# allow-listed modules write" rules).
+# and the plan's "only launcher/src spawn, only the console's provider/secret control plane
+# names a key, only the allow-listed modules write" rules; updated for ADR 0035, where the
+# console itself owns the DB registries and the console-owned secret store).
 #
 # These are source checks, not behavioural ones: a future change must not silently gain a
 # capability outside the module that owns it. Behaviour is covered by the package tests, the
@@ -35,24 +36,30 @@ else
   ok "source walk found $count production files"
 fi
 
-# 1. Provider-key names belong to the launcher (legacy gateway env), setup (the local key
-#    file), the console provider control plane (registry/lease custody) and the internal lease
-#    handler that returns the one provider a gateway may use. No other module may name one.
+# 1. Provider-key/secret names belong to the launcher (legacy gateway env and the
+#    console-owned secret store), the executable (the legacy setup key path), the provider/MCP
+#    control plane (DB registries, secret-file custody and gateway leases), the internal
+#    lease handler that returns the one provider a gateway may use, and the person-facing
+#    registry/secret endpoints (request/response field names only; they never read secret
+#    files). No other module may name one. The console itself no longer requires a
+#    provider.key (ADR 0035): the legacy env/key-file path remains only for console-less
+#    Compose and manual gateway deployments.
 section
 grep -InE 'LIMES_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|api_key|apiKey' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
-        console/launcher/*|console/src/*|console/core/provider.mbt|console/server/mcp_internal.mbt) ;;
+        console/launcher/*|console/src/*|console/core/provider.mbt|console/core/mcp.mbt|console/server/mcp_internal.mbt|console/server/registries.mbt) ;;
         *) printf '%s:%s: %s\n' "$file" "$line" "$rest" ;;
       esac
     done > "$tmp/key-hits"
 if [ -s "$tmp/key-hits" ]; then
-  while IFS= read -r hit; do bad "provider key named outside launcher/setup: $hit"; done < "$tmp/key-hits"
+  while IFS= read -r hit; do bad "provider key/secret name outside the launcher and registry/lease control plane: $hit"; done < "$tmp/key-hits"
 fi
-section_ok "only launcher/setup/provider control plane name a provider key"
+section_ok "only launcher, provider/MCP control plane and registry/lease/secret endpoints name provider-key fields"
 
-# 2. Starting a process (the container runtime, probes, the browser) belongs to the launcher
-#    and the executable's setup/start path. The API, core and session packages must not spawn.
+# 2. Starting a process (the container runtime, probes, the browser, git for skills and repo
+#    sources) belongs to the launcher and the executable's setup/start path. The API, core
+#    and session packages must not spawn.
 section
 grep -InE '@process\.(run|spawn|Cmd)|Command::|process\.spawn|system\(|popen\(' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
@@ -66,17 +73,20 @@ if [ -s "$tmp/spawn-hits" ]; then
 fi
 section_ok "only launcher/setup spawn processes"
 
-# 3. Writes are allow-listed by owner: the launcher's own records/workspace dirs, the session
-#    crate's human inbox, the console audit/retention, the shared write helpers, and setup's
-#    config/provider.key. The HTTP server and the rest of core must stay read-only.
+# 3. Writes are allow-listed by owner: the launcher's own records/workspace dirs, the
+#    console-owned secret store (<config>/secrets), imported skills (<home>/skills), tool
+#    artifacts and the console records, the session crate's human inbox, the console
+#    audit/retention, the shared write helpers, and the entry's setup config/secret dirs.
+#    The HTTP server and the rest of core must stay read-only.
 section
 grep -InE '@fs\.(open|create|write|write_text|write_binary|remove|remove_file|remove_dir|rename|mkdir|create_dir|chmod|symlink|copy)' $(cat "$tmp/sources") 2>/dev/null \
   | while IFS=: read -r file line rest; do
       case "$file" in
         console/launcher/*|console/session/*|console/src/*) ;;
         console/core/audit.mbt|console/core/retention.mbt|console/core/internal.mbt) ;;
-        # The MCP control plane may write only its discovery catalog under <home>/mcp;
-        # credentials remain operator-supplied files and are never written here.
+        # The MCP control plane may write only its derived discovery catalogs under
+        # <home>/mcp; credentials live in the console-owned secret store written by
+        # console/launcher/secrets.mbt and are never written here.
         console/core/mcp.mbt) ;;
         # The control-plane DB package creates the state root and drives SQLite through the
         # community SQLite client (`moonbit-community/sqlite3`); its only `@fs` mutations are

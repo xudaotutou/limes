@@ -154,33 +154,6 @@ fn mcp_parse_artifact(
 }
 
 ///|
-/// The sessions whose allowlist explicitly names `server`, sorted for a stable response, or
-/// `None` when no session entry names it. Only explicit entries are enumerable; a shared
-/// artifact still allows sessions that have no entry at all.
-fn mcp_explicit_sessions(
-  control : McpControl,
-  server : String,
-) -> Array[String]? {
-  let allowed : Array[String] = []
-  for session_id, servers in control.sessions {
-    let mut listed = false
-    for candidate in servers {
-      if candidate == server {
-        listed = true
-      }
-    }
-    if listed {
-      allowed.push(session_id)
-    }
-  }
-  if allowed.length() == 0 {
-    return None
-  }
-  allowed.sort_by(fn(left, right) { utf8_byte_compare(left, right) })
-  Some(allowed)
-}
-
-///|
 /// The configured artifact metadata, as `(server_name, artifact)` in registry order. Legacy
 /// servers without an artifact are omitted.
 pub fn McpControl::artifacts(
@@ -198,12 +171,13 @@ pub fn McpControl::artifacts(
 
 ///|
 /// The body of `GET /api/tools`: every configured artifact in registry order, with the
-/// server it belongs to and the sessions explicitly allowed to use it. `allowedSessions` is
-/// the explicit list when one exists, `null` for a shared artifact with no explicit entry
-/// (every session), or `[]` for a session-only artifact nobody is allowed yet.
+/// server it belongs to and the sessions allowed to use it. `allowedSessions` comes only
+/// from the server's session allowlist (`mcp_server_sessions`): the explicit sorted list
+/// when rows exist, `null` when there are none (every session is allowed). The artifact's
+/// `visibility` field is display metadata and never an authorization source (ADR 0035).
 ///
 /// Only artifact metadata and the server name are rendered: never `url`, `auth_header`,
-/// `credential`, `secrets_dir`, a file path or the token. A disabled control returns an
+/// `credential_ref`, `secrets_dir`, a file path or the token. A disabled control returns an
 /// empty list.
 pub fn McpControl::tools_json(self : McpControl) -> @json.Json {
   let tools : Array[@json.Json] = []
@@ -215,18 +189,12 @@ pub fn McpControl::tools_json(self : McpControl) -> @json.Json {
       match server.artifact {
         None => ()
         Some(artifact) => {
-          let allowed_sessions : @json.Json = match
-            mcp_explicit_sessions(self, server.name) {
+          let allowed_sessions : @json.Json = match server.allowed_sessions {
             Some(sessions) =>
               @json.Json::array(
                 sessions.map(fn(session) { @json.Json::string(session) }),
               )
-            None =>
-              if artifact.visibility == "shared" {
-                @json.Json::null()
-              } else {
-                @json.Json::array([])
-              }
+            None => @json.Json::null()
           }
           tools.push(
             @json.Json::object({

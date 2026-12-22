@@ -22,21 +22,57 @@ pub fn current_launch_json(String, String) -> Result[String?, String]
 
 pub fn current_launches_json(String) -> Result[Array[String], String]
 
+pub fn delete_mcp_server(String, String) -> Result[Bool, String]
+
+pub fn delete_provider(String, String, Int64) -> Result[Bool, String]
+
+pub fn delete_secret(String, String) -> Result[Bool, String]
+
+pub fn delete_skill(String, String) -> Result[Bool, String]
+
+pub fn ensure_default_provider(String, Int64) -> Result[String?, String]
+
 pub fn find_launch_json_by_request_id(String, String) -> Result[String?, String]
 
 pub fn find_live_tool_by_name(String, String) -> Result[ToolRow?, String]
 
 pub fn find_tool_by_name_version(String, String, String) -> Result[ToolRow?, String]
 
+pub fn get_mcp_server(String, String) -> Result[McpServerRow?, String]
+
+pub fn get_provider(String, String) -> Result[ProviderRow?, String]
+
+pub fn get_secret(String, String) -> Result[SecretRow?, String]
+
+pub fn get_session_provider(String, String) -> Result[String?, String]
+
+pub fn get_skill(String, String) -> Result[SkillRow?, String]
+
 pub fn get_tool(String, String) -> Result[ToolRow?, String]
 
 pub fn get_tool_build(String, String) -> Result[ToolBuildRow?, String]
+
+pub fn get_toolhost(String) -> Result[ToolhostRow?, String]
 
 pub fn insert_tool_proposal(String, ToolRow, ToolBuildRow) -> Result[Unit, String]
 
 pub fn list_active_tools(String) -> Result[Array[ToolRow], String]
 
 pub fn list_control_events(String) -> Result[Array[ControlEventRow], String]
+
+pub fn list_mcp_server_allowlist(String, String) -> Result[Array[String], String]
+
+pub fn list_mcp_server_sessions(String) -> Result[Array[(String, String)], String]
+
+pub fn list_mcp_servers(String) -> Result[Array[McpServerRow], String]
+
+pub fn list_provider_sessions(String) -> Result[Array[(String, String)], String]
+
+pub fn list_providers(String) -> Result[Array[ProviderRow], String]
+
+pub fn list_secrets(String) -> Result[Array[SecretRow], String]
+
+pub fn list_skills(String) -> Result[Array[SkillRow], String]
 
 pub fn list_tools(String) -> Result[Array[ToolRow], String]
 
@@ -45,6 +81,24 @@ pub fn open_control_db(String) -> Result[ControlDb, String]
 pub fn reject_tool(String, String, Int64) -> Result[Unit, String]
 
 pub fn revoke_tool(String, String, Int64) -> Result[Unit, String]
+
+pub fn save_toolhost(String, ToolhostRow) -> Result[ToolhostRow, String]
+
+pub fn secret_references(String, String) -> Result[Array[String], String]
+
+pub fn set_default_provider(String, String, Int64) -> Result[ProviderRow, String]
+
+pub fn set_mcp_server_allowlist(String, String, Array[String]?) -> Result[Unit, String]
+
+pub fn set_session_provider(String, String, String?) -> Result[Unit, String]
+
+pub fn upsert_mcp_server(String, McpServerRow) -> Result[McpServerRow, String]
+
+pub fn upsert_provider(String, ProviderRow) -> Result[ProviderRow, String]
+
+pub fn upsert_secret(String, SecretRow) -> Result[SecretRow, String]
+
+pub fn upsert_skill(String, SkillRow) -> Result[SkillRow, String]
 
 // Errors
 
@@ -126,12 +180,59 @@ pub(all) struct HumanFileRow {
   created_at : Int64
 }
 
+pub(all) struct McpServerRow {
+  name : String
+  url : String
+  auth_header : String
+  credential_ref : String?
+  tools_json : String
+  artifact_json : String?
+  enabled : Bool
+  created_at : Int64
+  updated_at : Int64
+}
+
 pub(all) struct ProjectRow {
   id : String
   name : String
   repo_url : String
   ref : String?
   instructions : String
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct ProviderRow {
+  name : String
+  base_url : String
+  style : String
+  api_tags_json : String
+  anthropic_version : String?
+  credential_ref : String?
+  is_default : Bool
+  enabled : Bool
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct SecretRow {
+  id : String
+  kind : String
+  label : String
+  fingerprint : String
+  created_at : Int64
+  updated_at : Int64
+}
+
+pub(all) struct SkillRow {
+  name : String
+  description : String
+  source : String
+  source_url : String
+  source_ref : String?
+  commit : String
+  manifest_sha256 : String
+  enabled : Bool
   created_at : Int64
   updated_at : Int64
 }
@@ -180,6 +281,15 @@ pub(all) struct ToolRow {
   created_at : Int64
   activated_at : Int64?
   revoked_at : Int64?
+}
+
+pub(all) struct ToolhostRow {
+  mode : String
+  url : String
+  image : String
+  status : String
+  detail : String
+  updated_at : Int64
 }
 
 // Type aliases

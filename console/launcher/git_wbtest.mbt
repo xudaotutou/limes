@@ -294,6 +294,8 @@ async test "git: token resolution precedence, file errors and filtered child env
   let old_token = @env.get_env_var("LIMES_GIT_TOKEN")
   let old_file = @env.get_env_var("LIMES_GIT_TOKEN_FILE")
   let old_key_file = @env.get_env_var("LIMES_PROVIDER_KEY_FILE")
+  let old_secrets_dir = @env.get_env_var("LIMES_CONSOLE_SECRETS_DIR")
+  let old_config_dir = @env.get_env_var("LIMES_CONSOLE_CONFIG_DIR")
   let old_user = @env.get_env_var("LIMES_GIT_USERNAME")
   defer {
     match old_token {
@@ -308,6 +310,14 @@ async test "git: token resolution precedence, file errors and filtered child env
       Some(v) => @env.set_env_var("LIMES_PROVIDER_KEY_FILE", v)
       None => @env.unset_env_var("LIMES_PROVIDER_KEY_FILE")
     }
+    match old_secrets_dir {
+      Some(v) => @env.set_env_var("LIMES_CONSOLE_SECRETS_DIR", v)
+      None => @env.unset_env_var("LIMES_CONSOLE_SECRETS_DIR")
+    }
+    match old_config_dir {
+      Some(v) => @env.set_env_var("LIMES_CONSOLE_CONFIG_DIR", v)
+      None => @env.unset_env_var("LIMES_CONSOLE_CONFIG_DIR")
+    }
     match old_user {
       Some(v) => @env.set_env_var("LIMES_GIT_USERNAME", v)
       None => @env.unset_env_var("LIMES_GIT_USERNAME")
@@ -316,26 +326,48 @@ async test "git: token resolution precedence, file errors and filtered child env
   @env.unset_env_var("LIMES_GIT_TOKEN")
   @env.unset_env_var("LIMES_GIT_TOKEN_FILE")
   @env.unset_env_var("LIMES_PROVIDER_KEY_FILE")
+  @env.unset_env_var("LIMES_CONSOLE_SECRETS_DIR")
+  @env.unset_env_var("LIMES_CONSOLE_CONFIG_DIR")
   @env.unset_env_var("LIMES_GIT_USERNAME")
   // No token configured: anonymous.
   @debug.assert_eq(resolve_git_token(), Ok(None))
   @debug.assert_eq(resolve_git_username(), "x-access-token")
   @env.set_env_var("LIMES_GIT_USERNAME", " oauth2 ")
   @debug.assert_eq(resolve_git_username(), "oauth2")
-  // Sibling git.token beside LIMES_PROVIDER_KEY_FILE.
+  // The config-dir git.token, found as the parent of LIMES_CONSOLE_SECRETS_DIR
+  // (/config/secrets -> /config/git.token in the local container).
+  let config_root = join_path(root, "config")
+  let secrets_dir = join_path(config_root, "secrets")
+  @fs.mkdir(secrets_dir, recursive=true, allow_existing=true)
+  let config_token = join_path(config_root, "git.token")
+  @env.set_env_var("LIMES_CONSOLE_SECRETS_DIR", secrets_dir)
+  @debug.assert_eq(resolve_git_token(), Ok(None))
+  fh_write_text_file(config_token, "config-tok\n")
+  @debug.assert_eq(resolve_git_token(), Ok(Some("config-tok")))
+  // An empty config-dir token is a clear error, not anonymous.
+  fh_write_text_file(config_token, "   \n")
+  match resolve_git_token() {
+    Ok(_) => fail("empty config-dir token must error")
+    Err(error) =>
+      check(error.contains("is empty"), "empty token error: " + error)
+  }
+  fh_write_text_file(config_token, "config-tok\n")
+  // LIMES_CONSOLE_CONFIG_DIR is the second config-dir fallback.
+  let other_dir = join_path(root, "other-config")
+  @fs.mkdir(other_dir, recursive=true, allow_existing=true)
+  let other_token = join_path(other_dir, "git.token")
+  fh_write_text_file(other_token, "other-config-tok\n")
+  @env.unset_env_var("LIMES_CONSOLE_SECRETS_DIR")
+  @env.set_env_var("LIMES_CONSOLE_CONFIG_DIR", other_dir)
+  @debug.assert_eq(resolve_git_token(), Ok(Some("other-config-tok")))
+  @env.unset_env_var("LIMES_CONSOLE_CONFIG_DIR")
+  // Legacy sibling git.token beside LIMES_PROVIDER_KEY_FILE (K8s/legacy only).
   @env.set_env_var("LIMES_PROVIDER_KEY_FILE", provider_key)
   @debug.assert_eq(resolve_git_token(), Ok(None))
   let sibling = join_path(root, "git.token")
   fh_write_text_file(sibling, "sibling-tok\n")
   @debug.assert_eq(resolve_git_token(), Ok(Some("sibling-tok")))
-  // An empty sibling is a clear error, not anonymous.
-  fh_write_text_file(sibling, "   \n")
-  match resolve_git_token() {
-    Ok(_) => fail("empty sibling token must error")
-    Err(error) =>
-      check(error.contains("is empty"), "empty token error: " + error)
-  }
-  fh_write_text_file(sibling, "sibling-tok\n")
+  @env.unset_env_var("LIMES_PROVIDER_KEY_FILE")
   // Explicit token file beats sibling, and is trimmed.
   @env.set_env_var("LIMES_GIT_TOKEN_FILE", token_file)
   @debug.assert_eq(resolve_git_token(), Ok(Some("tok-file")))

@@ -41,7 +41,8 @@ fn artifact_server(name : String, artifact : String?) -> String {
 
 ///|
 /// A server whose URL, auth header, credential and secrets directory all carry sentinels, to
-/// prove `tools_json` never renders any of them.
+/// prove `tools_json` never renders any of them. The credential becomes a secret row and
+/// `credential_ref`; the reference and the value must both stay out of the artifact body.
 fn artifact_server_with_secrets(name : String, artifact : String) -> String {
   "{\"name\":\"" +
   name +
@@ -61,14 +62,131 @@ fn registry_body(servers : Array[String], sessions : String?) -> String {
 }
 
 ///|
+const ARTIFACT_TEST_SECRET_REF : String = "sec_000000000000000000000001"
+
+///|
+/// Seed `console.db` from the legacy registry-fixture JSON the tests author, then build the
+/// MCP control from the DB rows + allowlists (`McpControl::from_db`). ADR 0035: the console
+/// reads `mcp_servers`/`mcp_server_sessions` and the secret store, never a registry file.
+fn seeded_artifact_control(
+  root : String,
+  body : String,
+) -> Result[@core.McpControl, String] {
+  let home = root + "/home"
+  let parsed = @json.parse(body) catch {
+    _ => return Err("registry fixture is not valid JSON")
+  }
+  let obj = match parsed {
+    @json.Json::Object(map) => map
+    _ => return Err("registry fixture is not a JSON object")
+  }
+  let servers = match obj.get("servers") {
+    Some(@json.Json::Array(items)) => items
+    _ => []
+  }
+  let session_map : Map[String, @json.Json] = match obj.get("sessions") {
+    Some(@json.Json::Object(map)) => map
+    _ => Map([])
+  }
+  // The fixture may name a credential; keep a secret row so the FK is satisfied and the
+  // ref exists to be checked for leaks.
+  let secret : @db.SecretRow = {
+    id: ARTIFACT_TEST_SECRET_REF,
+    kind: "mcp",
+    label: "fixture",
+    fingerprint: "fixture",
+    created_at: 1L,
+    updated_at: 1L,
+  }
+  match @db.upsert_secret(home, secret) {
+    Ok(_) => ()
+    Err(error) => return Err("seed secret: " + error)
+  }
+  let mut index = 0
+  for item in servers {
+    let entry = match item {
+      @json.Json::Object(map) => map
+      _ => return Err("registry fixture server is not a JSON object")
+    }
+    let name = match entry.get("name") {
+      Some(@json.Json::String(value)) => value
+      _ => return Err("registry fixture server has no name")
+    }
+    let url = match entry.get("url") {
+      Some(@json.Json::String(value)) => value
+      _ => return Err("registry fixture server has no url")
+    }
+    let auth_header = match entry.get("auth_header") {
+      Some(@json.Json::String(value)) => value
+      None => "authorization"
+      _ => return Err("registry fixture auth_header is not a string")
+    }
+    let tools_json = match entry.get("tools") {
+      Some(@json.Json::Array(items)) => @json.Json::array(items).stringify()
+      None => "[]"
+      _ => return Err("registry fixture tools is not an array")
+    }
+    let artifact_json : String? = match entry.get("artifact") {
+      None | Some(@json.Json::Null) => None
+      Some(value) => Some(value.stringify())
+    }
+    let credential_ref : String? = match entry.get("credential") {
+      Some(@json.Json::String(_)) => Some(ARTIFACT_TEST_SECRET_REF)
+      _ => None
+    }
+    let row : @db.McpServerRow = {
+      name,
+      url,
+      auth_header,
+      credential_ref,
+      tools_json,
+      artifact_json,
+      enabled: true,
+      created_at: 1L + index.to_int64(),
+      updated_at: 1L + index.to_int64(),
+    }
+    match @db.upsert_mcp_server(home, row) {
+      Ok(_) => ()
+      Err(error) => return Err("seed MCP server: " + error)
+    }
+    let allowlist : Array[String] = []
+    for session, names in session_map {
+      match names {
+        @json.Json::Array(items) =>
+          for candidate in items {
+            match candidate {
+              @json.Json::String(server) =>
+                if server == name {
+                  allowlist.push(session)
+                }
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+    }
+    allowlist.sort_by(fn(left, right) { left.compare(right) })
+    let value : Array[String]? = if allowlist.length() == 0 {
+      None
+    } else {
+      Some(allowlist)
+    }
+    match @db.set_mcp_server_allowlist(home, name, value) {
+      Ok(_) => ()
+      Err(error) => return Err("seed MCP allowlist: " + error)
+    }
+    index += 1
+  }
+  @core.McpControl::from_db(home, root + "/SECRETS-DIR-SENTINEL")
+}
+
+///|
 fn load_artifact_registry(
   tag : String,
   body : String,
 ) -> (String, @core.McpControl) raise {
   let root = temp_dir("artifact-" + tag)
-  let config = root + "/servers.json"
-  @fs.write_string_to_file(config, body)
-  let control = match @core.McpControl::load(config, root + "/secrets") {
+  let control = match seeded_artifact_control(root, body) {
     Ok(control) => control
     Err(error) => fail("expected a valid registry (" + tag + "), got: " + error)
   }
@@ -82,9 +200,7 @@ fn expect_artifact_refused(
   needle : String,
 ) -> Unit raise {
   let root = temp_dir("artifact-" + tag)
-  let config = root + "/servers.json"
-  @fs.write_string_to_file(config, body)
-  let result = @core.McpControl::load(config, root + "/secrets")
+  let result = seeded_artifact_control(root, body)
   cleanup(root)
   match result {
     Ok(_) => fail("expected the registry to be refused (" + tag + ")")
@@ -219,7 +335,7 @@ test "artifact metadata: tools_json lists only artifacts and every field" {
 }
 
 ///|
-test "artifact visibility: session-only requires an explicit allowlist entry" {
+test "artifact visibility is metadata only: the per-server allowlist decides" {
   let session_artifact = artifact_valid_json().replace_all(
     old="\"visibility\":\"shared\"",
     new="\"visibility\":\"session\"",
@@ -228,15 +344,16 @@ test "artifact visibility: session-only requires an explicit allowlist entry" {
     [artifact_server("limes_tools", Some(session_artifact))],
     None,
   )
+  // ADR 0035: no allowlist rows means every session is allowed, even for a
+  // visibility "session" artifact (visibility is display metadata, never authorization).
   let (root, control) = load_artifact_registry("session-none", body)
-  assert_eq(control.session_allows("s1", "limes_tools"), false)
+  assert_eq(control.session_allows("s1", "limes_tools"), true)
   let tools = tools_list(control)
   assert_eq(tools.length(), 1)
-  assert_allowed_sessions(tools[0], Some([]))
+  assert_allowed_sessions(tools[0], None)
   match control.lease("s1", "limes_tools") {
-    Ok(_) =>
-      fail("a session-only artifact must not lease without an allowlist entry")
-    Err(error) => assert_true(error.contains("is not allowed for this session"))
+    Ok(lease) => assert_eq(lease.server, "limes_tools")
+    Err(error) => fail("no allowlist rows must allow every session: " + error)
   }
   cleanup(root)
   let explicitly_allowed = registry_body(
@@ -309,11 +426,13 @@ test "artifact metadata: registry order and explicit session lists" {
   assert_eq(artifacts[0].1.name, "zeta_tool")
   assert_eq(artifacts[1].0, "alpha_srv")
   assert_eq(artifacts[1].1.name, "alpha_tool")
-  // The explicit entry for s3 is empty, so its shared artifacts are not allowed there.
-  assert_eq(control.session_allows("s3", "zeta_srv"), false)
-  // s1 names alpha_srv only; the shared zeta_srv is not allowed for it.
-  assert_eq(control.session_allows("s1", "zeta_srv"), false)
+  // The allowlist is per server: zeta_srv has no rows, so every session may use it;
+  // alpha_srv allowlists s1 and s2 only, so s3 is refused it.
+  assert_eq(control.session_allows("s3", "zeta_srv"), true)
+  assert_eq(control.session_allows("s1", "zeta_srv"), true)
   assert_eq(control.session_allows("s1", "alpha_srv"), true)
+  assert_eq(control.session_allows("s2", "alpha_srv"), true)
+  assert_eq(control.session_allows("s3", "alpha_srv"), false)
   cleanup(root)
 }
 
@@ -428,8 +547,9 @@ test "artifact validation: malformed metadata is refused at load" {
     ),
     "visibility",
   )
-  // Non-object artifact.
-  for bad_artifact in ["\"not-an-object\"", "[]", "null"] {
+  // Non-object artifact (JSON null means "no artifact metadata" in a DB row, so it is not
+  // a malformed artifact).
+  for bad_artifact in ["\"not-an-object\"", "[]"] {
     expect_artifact_refused(
       "non-object",
       registry_body([artifact_server("limes_tools", Some(bad_artifact))], None),
@@ -530,10 +650,7 @@ test "tools_json never leaks url, auth header, credential or secrets path" {
     None,
   )
   let root = temp_dir("artifact-secret")
-  let config = root + "/servers.json"
-  let secrets = root + "/SECRETS-DIR-SENTINEL"
-  @fs.write_string_to_file(config, body)
-  let control = match @core.McpControl::load(config, secrets) {
+  let control = match seeded_artifact_control(root, body) {
     Ok(control) => control
     Err(error) => fail(error)
   }
@@ -541,8 +658,15 @@ test "tools_json never leaks url, auth header, credential or secrets path" {
   assert_eq(text.contains("hello_tool"), true)
   for
     forbidden in [
-      "URL-SENTINEL", "AUTH-HEADER-SENTINEL", "CREDENTIAL-SENTINEL", "SECRETS-DIR-SENTINEL",
-      "\"url\"", "\"auth_header\"", "\"credential\"", "\"secrets_dir\"",
+      "URL-SENTINEL",
+      "AUTH-HEADER-SENTINEL",
+      "CREDENTIAL-SENTINEL",
+      "SECRETS-DIR-SENTINEL",
+      "\"url\"",
+      "\"auth_header\"",
+      "\"credential\"",
+      "\"secrets_dir\"",
+      ARTIFACT_TEST_SECRET_REF,
     ] {
     if text.contains(forbidden) {
       fail("tools_json leaked '" + forbidden + "': " + text)
@@ -581,7 +705,9 @@ test "tools_json: disabled control returns an empty tools array" {
   let disabled = @core.McpControl::disabled()
   assert_eq(disabled.tools_json().stringify(), "{\"tools\":[]}")
   assert_eq(disabled.artifacts().length(), 0)
-  let loaded = match @core.McpControl::load("", "") {
+  // An empty DB registry is still an active control (it rewrites catalogs); it lists no
+  // artifacts.
+  let loaded = match @core.McpControl::from_rows([], Map([]), "") {
     Ok(control) => control
     Err(error) => fail(error)
   }

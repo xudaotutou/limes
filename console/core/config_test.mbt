@@ -667,60 +667,61 @@ test "config: the launcher api override is optional, trimmed and validated" {
 }
 
 ///|
-test "config: the single token defaults to the operator label" {
+test "config: the single token defaults to the person label" {
   let config = must_ok([(@core.TOKEN_VAR, "s3cret")], None)
   assert_eq(config.auth.token, "s3cret")
-  assert_eq(config.auth.token_user, @core.DEFAULT_TOKEN_USER)
-  assert_eq(config.auth.token_user, "operator")
+  assert_eq(config.auth.token_user, @core.DEFAULT_PERSON_LABEL)
+  assert_eq(config.auth.token_user, "person")
   assert_eq(config.max_sessions_per_owner, 0UL)
   assert_eq(config.max_spend_usd_per_owner, 0.0)
   assert_eq(config.retention_days, 0UL)
 
-  // The operator label is configurable and its edges are trimmed.
+  // The person label is configurable and its edges are trimmed.
   let config = must_ok(
-    [(@core.TOKEN_VAR, "s3cret"), (@core.TOKEN_USER_VAR, " alice ")],
+    [(@core.TOKEN_VAR, "s3cret"), (@core.PERSON_LABEL_VAR, " alice ")],
     None,
   )
   assert_eq(config.auth.token_user, "alice")
 
-  // A blank label falls back to the default rather than naming an empty operator.
+  // A blank label falls back to the default rather than naming an empty person.
   for blank in ["", "   ", "\n\t"] {
     let config = must_ok(
-      [(@core.TOKEN_VAR, "s3cret"), (@core.TOKEN_USER_VAR, blank)],
+      [(@core.TOKEN_VAR, "s3cret"), (@core.PERSON_LABEL_VAR, blank)],
       None,
     )
-    assert_eq(config.auth.token_user, @core.DEFAULT_TOKEN_USER)
+    assert_eq(config.auth.token_user, @core.DEFAULT_PERSON_LABEL)
   }
 
   // A malformed configured label is refused, naming the variable.
   let error = must_fail([
     (@core.TOKEN_VAR, "s3cret"),
-    (@core.TOKEN_USER_VAR, "line\nbreak"),
+    (@core.PERSON_LABEL_VAR, "line\nbreak"),
   ])
-  assert_eq(error.contains(@core.TOKEN_USER_VAR), true)
+  assert_eq(error.contains(@core.PERSON_LABEL_VAR), true)
   assert_eq(error.contains("control characters"), true)
 
   let error = must_fail([
     (@core.TOKEN_VAR, "s3cret"),
-    (@core.TOKEN_USER_VAR, "ü".repeat(65)),
+    (@core.PERSON_LABEL_VAR, "ü".repeat(65)),
   ])
-  assert_eq(error.contains(@core.TOKEN_USER_VAR), true)
+  assert_eq(error.contains(@core.PERSON_LABEL_VAR), true)
   assert_eq(error.contains("at most 128 bytes"), true)
 }
 
 ///|
 test "config: removed header and JWT variables are ignored, not errors" {
   // Malformed header names, short JWT secrets and the old mode selectors are all inert:
-  // only LIMES_CONSOLE_TOKEN and LIMES_CONSOLE_TOKEN_USER are read.
+  // only LIMES_CONSOLE_TOKEN and LIMES_PERSON_LABEL are read; the old operator label
+  // variable is ignored entirely.
   let pairs : Array[(String, String)] = [
     (@core.TOKEN_VAR, "s3cret"),
-    (@core.TOKEN_USER_VAR, "alice"),
+    (@core.PERSON_LABEL_VAR, "alice"),
     ("LIMES_CONSOLE_AUTH", "header"),
     ("LIMES_CONSOLE_USER_HEADER", "X Forwarded User"),
     ("LIMES_CONSOLE_PROXY_SECRET", "proxy-s3cret"),
     ("LIMES_CONSOLE_PROXY_SECRET_HEADER", "X:Secret"),
     ("LIMES_CONSOLE_ADMIN_USER", "root"),
-    ("LIMES_CONSOLE_ADMIN_ROLE", "operator"),
+    ("LIMES_CONSOLE_ADMIN_ROLE", "admin"),
     ("LIMES_CONSOLE_JWT_SECRET", "short"),
     ("LIMES_CONSOLE_JWT_JWKS_FILE", "/etc/limes/jwks.pem"),
     ("LIMES_CONSOLE_JWT_ISSUER", "https://sso.example"),
@@ -729,6 +730,13 @@ test "config: removed header and JWT variables are ignored, not errors" {
   let config = must_ok(pairs, None)
   assert_eq(config.auth.token, "s3cret")
   assert_eq(config.auth.token_user, "alice")
+
+  // The old LIMES_CONSOLE_TOKEN_USER is gone: it is ignored, not an alias or an error.
+  let old_label = must_ok(
+    [(@core.TOKEN_VAR, "s3cret"), ("LIMES_CONSOLE_TOKEN_USER", "operator")],
+    None,
+  )
+  assert_eq(old_label.auth.token_user, "person")
 
   // The old modes that used to authenticate without a token still require the token.
   for mode in ["header", "jwt", "sso"] {
@@ -746,7 +754,7 @@ test "config: removed header and JWT variables are ignored, not errors" {
     None,
   )
   assert_eq(config.auth.token, "s3cret")
-  assert_eq(config.auth.token_user, @core.DEFAULT_TOKEN_USER)
+  assert_eq(config.auth.token_user, @core.DEFAULT_PERSON_LABEL)
 }
 
 ///|
@@ -1069,7 +1077,7 @@ test "config: the display never prints the token" {
   assert_eq(shown.contains("proxy-s3cret"), false)
   assert_eq(shown.contains("redacted"), true)
 
-  // Direct AuthSettings Show hides the token and prints the operator label.
+  // Direct AuthSettings Show hides the token and prints the person label.
   let settings = @core.AuthSettings::token_mode_for("s3cret-token", "alice")
   let shown = settings.to_string()
   assert_eq(shown.contains("s3cret-token"), false)
@@ -1079,14 +1087,91 @@ test "config: the display never prints the token" {
 }
 
 ///|
-test "config: AuthSettings constructors default to the operator label" {
+test "config: AuthSettings constructors default to the person label" {
   let defaults = @core.AuthSettings::default()
   assert_eq(defaults.token, "")
-  assert_eq(defaults.token_user, @core.DEFAULT_TOKEN_USER)
+  assert_eq(defaults.token_user, @core.DEFAULT_PERSON_LABEL)
   let token_only = @core.AuthSettings::token_mode("t")
   assert_eq(token_only.token, "t")
-  assert_eq(token_only.token_user, @core.DEFAULT_TOKEN_USER)
+  assert_eq(token_only.token_user, @core.DEFAULT_PERSON_LABEL)
   let named = @core.AuthSettings::token_mode_for("t", "alice")
   assert_eq(named.token, "t")
   assert_eq(named.token_user, "alice")
+}
+
+///|
+test "config: secrets_dir follows LIMES_CONSOLE_SECRETS_DIR, the legacy key dir, then the home" {
+  // Unset: <home>/secrets for serve/tests.
+  let config = must_ok([(@core.TOKEN_VAR, "t")], Some("/home/alice/.limes"))
+  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+
+  // Explicit directory wins and is not confined to the home; it is trimmed.
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.CONSOLE_SECRETS_DIR_VAR, " /config/secrets\n"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/legacy/provider.key"),
+    ],
+    Some("/home/alice/.limes"),
+  )
+  assert_eq(config.secrets_dir, "/config/secrets")
+
+  // Legacy LIMES_PROVIDER_KEY_FILE: the fallback is <its dir>/secrets.
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/run/limes/provider.key"),
+    ],
+    Some("/home/alice/.limes"),
+  )
+  assert_eq(config.secrets_dir, "/run/limes/secrets")
+
+  // A blank explicit variable counts as unset.
+  let config = must_ok(
+    [(@core.TOKEN_VAR, "t"), (@core.CONSOLE_SECRETS_DIR_VAR, "   ")],
+    Some("/home/alice/.limes"),
+  )
+  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+}
+
+///|
+test "config: toolhost image, override URL and effective URL" {
+  // Managed default: image limes-toolhost:dev and the console-network URL.
+  let config = must_ok([(@core.TOKEN_VAR, "t")], None)
+  assert_eq(config.toolhost_image, @core.DEFAULT_TOOLHOST_IMAGE)
+  assert_eq(config.toolhost_image, "limes-toolhost:dev")
+  assert_eq(config.toolhost_url, "")
+  assert_eq(config.toolhost_effective_url(), @core.MANAGED_TOOLHOST_URL)
+  assert_eq(config.toolhost_effective_url(), "http://limes-toolhost:19876")
+
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.TOOLHOST_IMAGE_VAR, " ghcr.io/xudaotutou/limes-toolhost:test "),
+      (@core.TOOLHOST_URL_VAR, " http://127.0.0.1:19876/ "),
+    ],
+    None,
+  )
+  assert_eq(config.toolhost_image, "ghcr.io/xudaotutou/limes-toolhost:test")
+  assert_eq(config.toolhost_url, "http://127.0.0.1:19876")
+  assert_eq(config.toolhost_effective_url(), "http://127.0.0.1:19876")
+}
+
+///|
+test "config: removed provider/MCP file registry variables are ignored" {
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      ("LIMES_PROVIDER_CONFIG_FILE", "/config/providers.json"),
+      ("LIMES_PROVIDER_SECRETS_DIR", "/config/provider-secrets"),
+      ("LIMES_MCP_CONFIG_FILE", "/config/mcp.json"),
+      ("LIMES_MCP_SECRETS_DIR", "/config/mcp-secrets"),
+      ("LIMES_LAUNCHER_SKILLS_CONFIGMAP", "limes-skills"),
+    ],
+    Some("/home/alice/.limes"),
+  )
+  // None of those paths becomes a config field or a secrets fallback.
+  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+  assert_eq(config.to_string().contains("providers.json"), false)
+  assert_eq(config.to_string().contains("mcp-secrets"), false)
 }

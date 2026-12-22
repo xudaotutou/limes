@@ -331,12 +331,16 @@ test "argv: podman agent and gateway keep the key out of argv and mounts correct
     array_has(agent, "/srv/home/human/1a2b3c-abcdef:/human:ro,z"),
     "human is read-only",
   )
+  check(
+    array_has(agent, "/srv/home/skills:/skills:ro,z"),
+    "home/skills is read-only at /skills",
+  )
   for
     expected in [
       "app.kubernetes.io/name=limes", "limes/session=1a2b3c-abcdef", "limes/managed-by=console",
       "LIMES_LLM_PROXY=1", "LIMES_API_BASE=http://127.0.0.1:18990/v1", "LIMES_HOME=/state",
-      "LIMES_WORKDIR=/work", "LIMES_EPHEMERAL=1", "LIMES_HUMAN_DIR=/human", "LIMES_MODEL=test-model",
-      "LIMES_MAX_COST=1.5",
+      "LIMES_WORKDIR=/work", "LIMES_EPHEMERAL=1", "LIMES_HUMAN_DIR=/human", "LIMES_SKILLS=/skills",
+      "LIMES_MODEL=test-model", "LIMES_MAX_COST=1.5",
     ] {
     check(array_has(agent, expected), "agent argv missing \{expected}")
   }
@@ -756,6 +760,7 @@ test "env: gateway entries only carry configured overrides and never reach the a
     contains(agent_text, "LIMES_MCP_CATALOG=/state/mcp/catalogs/s-agent.json;"),
     "per-session catalog path: " + agent_text,
   )
+  check(contains(agent_text, "LIMES_SKILLS=/skills;"), "skills mount env")
   check(contains(agent_text, "LIMES_ALLOW_SHELL=0"), "shell denied by default")
   check(contains(agent_text, "LIMES_ALLOW_FORGE=0"), "forge denied by default")
   let escalated = SessionSpec::new("escalated")

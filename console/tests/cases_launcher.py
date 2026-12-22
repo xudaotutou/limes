@@ -152,7 +152,6 @@ def _no_key_in_kubectl(capture):
     ),
 )
 def readonly_501(ctx):
-    ctx.write_key()
     ctx.write_session("cli-session")
     ctx.ensure_fake()
     ctx.observe("fake_runtime_installed", ctx.path(".fake-runtime/bin/podman").exists())
@@ -202,12 +201,11 @@ def readonly_501(ctx):
     "local create runs agent then gateway with the provider key isolated, creates the audit ledger dir, and records the launch",
     env=local_env(
         runtime="podman",
-        LIMES_LAUNCHER_API_BASE="http://operator:s3cret@magpie.limes.svc.cluster.local:8080/v1",
+        LIMES_LAUNCHER_API_BASE="http://person:s3cret@magpie.limes.svc.cluster.local:8080/v1",
         LIMES_LAUNCHER_API_STYLE="anthropic",
     ),
 )
 def local_create(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     response = ctx.post_json(
         "create local session",
@@ -230,8 +228,8 @@ def local_create(ctx):
     agent, gateway = runs[0], runs[1]
     ctx.check(lambda: _arg_value(agent["args"], "--name") == "limes-local-alpha", "agent container name")
     ctx.check(lambda: _arg_value(gateway["args"], "--name") == "limes-local-alpha-gateway", "gateway container name")
-    ctx.check(lambda: not agent["key_in_env"], "agent runtime must not inherit the provider key")
-    ctx.check(lambda: gateway["key_in_env"], "gateway runtime inherits the provider key")
+    ctx.check(lambda: not agent["key_in_env"] and not gateway["key_in_env"],
+              "lease mode: neither container inherits a provider key")
     ctx.check(lambda: _key_never_on_argv_or_env(capture), "provider key never appears in argv")
     ctx.check(lambda: _has(agent["args"], "LIMES_HOME=/state"), "agent LIMES_HOME")
     ctx.check(lambda: _has(agent["args"], "LIMES_WORKDIR=/work"), "agent LIMES_WORKDIR")
@@ -248,22 +246,35 @@ def local_create(ctx):
     )
     ctx.check(lambda: _has(gateway["args"], "--network=container:limes-local-alpha"), "gateway shares agent netns")
     ctx.check(lambda: _has(gateway["args"], "LIMES_GATEWAY_LISTEN=127.0.0.1:18990"), "gateway listener")
+    ctx.check(lambda: _has(gateway["args"], "LIMES_PROVIDER_LEASE=1"), "gateway gets the provider lease switch")
     ctx.check(
-        lambda: _has(gateway["args"], "LIMES_API_BASE=http://operator:s3cret@magpie.limes.svc.cluster.local:8080/v1"),
-        "gateway gets configured upstream",
+        lambda: _has(gateway["args"], "LIMES_CONSOLE_INTERNAL_URL=http://limes-console:18991"),
+        "gateway gets the console internal URL",
     )
-    ctx.check(lambda: _has(gateway["args"], "LIMES_API_STYLE=anthropic"), "gateway gets wire style")
-    ctx.check(lambda: _has(gateway["args"], "LIMES_LEDGER_OWNER=operator"), "gateway gets ledger owner")
+    ctx.check(
+        lambda: _has(gateway["args"], "LIMES_CONSOLE_INTERNAL_TOKEN=test-internal-token"),
+        "gateway gets the console internal token",
+    )
+    ctx.check(
+        lambda: not any(arg.startswith("LIMES_API_BASE=") for arg in gateway["args"]),
+        "lease mode: gateway gets no baked-in upstream",
+    )
+    ctx.check(lambda: not any(arg.startswith("LIMES_API_STYLE") for arg in gateway["args"]),
+              "lease mode: gateway gets no baked-in wire style")
+    ctx.check(lambda: _has(gateway["args"], "LIMES_LEDGER_OWNER=person"), "gateway gets ledger owner")
     ctx.check(lambda: not any("LIMES_LEDGER_OWNER" in arg for arg in agent["args"]), "agent gets no ledger owner")
-    key_index = gateway["args"].index("LIMES_API_KEY") if "LIMES_API_KEY" in gateway["args"] else -1
-    ctx.check(lambda: key_index > 0 and gateway["args"][key_index - 1] == "-e", "key inherited by name via -e")
+    ctx.check(lambda: _has(agent["args"], "LIMES_SKILLS=/skills"), "agent gets the skills mount path")
+    ctx.check(lambda: any(arg.endswith("/skills:/skills:ro") for arg in agent["args"]),
+              f"agent mounts <home>/skills read-only at /skills: {agent['args']}")
+    ctx.check(lambda: not any("LIMES_API_KEY" in arg for arg in gateway["args"]),
+              "lease mode: no LIMES_API_KEY env on the gateway")
     ctx.check(lambda: FAKE_PROVIDER_KEY not in json.dumps(capture), "provider key value never in argv/log")
 
     ctx.check(lambda: ctx.path("sessions/local-alpha").is_dir(), "session dir created")
     ctx.check(lambda: ctx.path("workspaces/local-alpha").is_dir(), "workspace dir created")
     ctx.check(lambda: ctx.path("ephemeral/local-alpha").is_dir(), "ephemeral dir created")
     ctx.check(lambda: ctx.path("human/local-alpha").is_dir(), "human dir created")
-    ctx.check(lambda: ctx.read("sessions/local-alpha/owner") == "operator\n", "owner file written")
+    ctx.check(lambda: ctx.read("sessions/local-alpha/owner") == "person\n", "owner file written")
     ctx.check(lambda: ctx.read("sessions/local-alpha/meta.json") is None, "launcher does not invent meta.json")
 
     rows = _wait_jsonl_rows(ctx, "launches.jsonl")
@@ -273,7 +284,7 @@ def local_create(ctx):
     ctx.check(lambda: row.get("backend") == "local", "record backend")
     ctx.check(lambda: row.get("task") == "tidy the build", "record task")
     ctx.check(lambda: row.get("containers") == ["limes-local-alpha", "limes-local-alpha-gateway"], "record containers")
-    ctx.check(lambda: row.get("owner") == "operator", "record owner")
+    ctx.check(lambda: row.get("owner") == "person", "record owner")
     ctx.check(lambda: row.get("ts", 0) > 0, "record timestamp")
     ctx.check(
         lambda: row.get("model_endpoint") == {
@@ -297,7 +308,7 @@ def local_create(ctx):
                 "turns": 0,
                 "cost_usd": 0.0,
                 "task": "tidy the build",
-                "owner": "operator",
+                "owner": "person",
             }
         ],
     )
@@ -305,7 +316,7 @@ def local_create(ctx):
     body = detail.json_or({})
     ctx.check(lambda: body.get("status") == "launching", "launch-only local status is launching while running")
     ctx.check(lambda: body.get("backend") == "local", "detail backend local")
-    ctx.check(lambda: body.get("owner") == "operator", "detail owner")
+    ctx.check(lambda: body.get("owner") == "person", "detail owner")
     ctx.check(lambda: body.get("task") == "tidy the build", "detail task from record")
     ctx.check(lambda: body.get("turns") == 0 and body.get("cost_usd") == 0.0, "launch-only counters are zero")
     ctx.check(
@@ -344,7 +355,7 @@ def local_create(ctx):
     audit_rows = _wait_jsonl_rows(ctx, "console-audit.jsonl")
     ctx.check(
         lambda: [(r.get("action"), r.get("user"), r.get("session"), r.get("ok")) for r in audit_rows]
-        == [("launch", "operator", "local-alpha", True), ("message", "operator", "local-alpha", True), ("stop", "operator", "local-alpha", False)],
+        == [("launch", "person", "local-alpha", True), ("message", "person", "local-alpha", True), ("stop", "person", "local-alpha", False)],
         f"local audit rows: {audit_rows}",
     )
     ctx.check(lambda: not ctx.path("sessions/local-alpha/stop").exists(), "no stop file")
@@ -357,7 +368,6 @@ def local_create(ctx):
     env=local_env(runtime="docker"),
 )
 def local_create_docker(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     ctx.post_json(
         "create with docker runtime",
@@ -377,12 +387,14 @@ def local_create_docker(ctx):
     ctx.check(lambda: len(runs) == 2, f"docker runtime ran agent and gateway: {len(runs)}")
     if len(runs) < 2:
         return
-    ctx.check(lambda: not runs[0]["key_in_env"] and runs[1]["key_in_env"], "key isolation under docker")
+    ctx.check(lambda: not runs[0]["key_in_env"] and not runs[1]["key_in_env"],
+              "lease mode under docker: neither container inherits a provider key")
+    ctx.check(lambda: _has(runs[1]["args"], "LIMES_PROVIDER_LEASE=1"), "docker gateway uses the provider lease")
     ctx.check(lambda: FAKE_PROVIDER_KEY not in json.dumps(capture), "key never in argv under docker")
     ctx.check(lambda: _arg_value(runs[0]["args"], "--name") == "limes-local-docker", "docker agent name")
     detail = ctx.get("detail docker session", "/api/sessions/local-docker", token=TOKEN, expect_status=200)
     ctx.check(lambda: detail.json_or({}).get("backend") == "local", "backend stays local regardless of runtime")
-    ctx.check(lambda: ctx.read("sessions/local-docker/owner") == "operator\n", "owner file")
+    ctx.check(lambda: ctx.read("sessions/local-docker/owner") == "person\n", "owner file")
 
 
 @case(
@@ -392,7 +404,6 @@ def local_create_docker(ctx):
     env=local_env(runtime="podman"),
 )
 def local_create_generated_id(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     response = ctx.post_json(
         "create generated id",
@@ -443,7 +454,6 @@ def local_create_generated_id(ctx):
     env=local_env(runtime="podman"),
 )
 def local_create_validation(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     invalid = [
         ("not json", "not JSON", 400, ["body must be a JSON object"]),
@@ -506,7 +516,7 @@ def local_create_validation(ctx):
     runs = _runs(capture)
     ctx.check(lambda: len(runs) == 4, f"two valid starts, two runs each: {len(runs)}")
     ctx.check(lambda: _has(runs[2]["args"], "LIMES_MODEL=test-model"), "model reaches agent")
-    ctx.check(lambda: ctx.read(f"sessions/{long_id}/owner") == "operator\n", "long id session created")
+    ctx.check(lambda: ctx.read(f"sessions/{long_id}/owner") == "person\n", "long id session created")
 
 
 @case(
@@ -516,7 +526,6 @@ def local_create_validation(ctx):
     env=local_env(runtime="podman"),
 )
 def local_create_conflicts(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     ctx.write_session("cli-id")
     ctx.write("sessions/broken/meta.json", "not json")
@@ -544,7 +553,7 @@ def local_create_conflicts(ctx):
         expect_status=201,
     )
     ctx.check(lambda: ctx.read("sessions/empty-dir/leftover.txt") == "keep", "pre-existing file survives reuse")
-    ctx.check(lambda: ctx.read("sessions/empty-dir/owner") == "operator\n", "owner written on reuse")
+    ctx.check(lambda: ctx.read("sessions/empty-dir/owner") == "person\n", "owner written on reuse")
     ctx.post_json(
         "fresh session",
         "/api/sessions",
@@ -575,7 +584,6 @@ def local_create_conflicts(ctx):
     unix_only=True,
 )
 def local_create_idempotent(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     body = {"task": "tidy the build", "session": "idem-alpha", "request_id": "req-1"}
     ctx.post_json(
@@ -663,34 +671,11 @@ def local_create_idempotent(ctx):
 @case(
     "local_start_failures",
     "launcher",
-    "missing/empty key and failing runtime runs return 500, clean up and write no launch record",
+    "failing runtime runs return 500, clean up and write no launch record",
     env=local_env(runtime="podman"),
 )
 def local_start_failures(ctx):
     ctx.fake.set_running(True)
-    # No provider key file at all: the gateway would have no key.
-    ctx.post_json(
-        "start without key file",
-        "/api/sessions",
-        {"task": "no key", "session": "no-key"},
-        token=TOKEN,
-        expect_status=500,
-        expect_error_contains=["provider key file", "LIMES_PROVIDER_KEY_FILE"],
-    )
-    ctx.check(lambda: _runs(_capture(ctx)) == [], "no runtime ran without a key")
-    ctx.check(lambda: ctx.read("sessions/no-key/owner") == "operator\n", "owner written before key read")
-    ctx.check(lambda: ctx.path("human/no-key").is_dir() and ctx.path("ephemeral/no-key").is_dir(), "launch dirs prepared before key read")
-    ctx.write_key("")
-    ctx.post_json(
-        "start with empty key file",
-        "/api/sessions",
-        {"task": "empty key", "session": "empty-key"},
-        token=TOKEN,
-        expect_status=500,
-        expect_error_contains=["is empty", "LIMES_PROVIDER_KEY_FILE"],
-    )
-    ctx.check(lambda: _runs(_capture(ctx)) == [], "no runtime ran with an empty key")
-    ctx.write_key()
     ctx.fake.set_flag("run-fails")
     ctx.post_json(
         "start where agent run fails",
@@ -746,7 +731,6 @@ def local_start_failures(ctx):
     unix_only=True,
 )
 def local_delete(ctx):
-    ctx.write_key()
     ctx.fake.set_running(True)
     ctx.write_session("by-hand")
     ctx.post_json(
@@ -887,9 +871,8 @@ def local_delete(ctx):
     env=local_env(runtime="podman"),
 )
 def local_status_view(ctx):
-    ctx.write_key()
-    ctx.append_launch(launch_record("state-check", ts=300, task="state task", owner="operator"))
-    ctx.append_launch(launch_record("stopped-check", ts=250, task="stopped task", owner="operator", stopped_at=290))
+    ctx.append_launch(launch_record("state-check", ts=300, task="state task", owner="person"))
+    ctx.append_launch(launch_record("stopped-check", ts=250, task="stopped task", owner="person", stopped_at=290))
     # A runtime container exists for state-check and has exited 1; the stopped-check
     # container is gone (inspect says no such container).
     ctx.fake.create_container("limes-state-check", running=False, exit_code=1)
@@ -937,7 +920,7 @@ def local_status_view(ctx):
     ctx.fake.set_inspect_fails(False)
 
     # A meta-backed local launch still reports launcher diagnostics and the held-lock state.
-    ctx.append_launch(launch_record("local-meta", ts=280, task="meta task", owner="operator"))
+    ctx.append_launch(launch_record("local-meta", ts=280, task="meta task", owner="person"))
     ctx.write_session("local-meta", meta=standard_meta("local-meta", task="meta task", status="running", started="epoch:200"))
     ctx.fake.create_container("limes-local-meta", running=False, exit_code=7)
     detail = ctx.get("detail meta exited-7", "/api/sessions/local-meta", token=TOKEN)
@@ -954,7 +937,7 @@ def local_status_view(ctx):
         == [("state-check", "launching"), ("stopped-check", "stopped"), ("local-meta", "stopped")],
         f"mixed list order/status: {rows}",
     )
-    ctx.check(lambda: {r.get("session"): r.get("owner") for r in rows} == {"state-check": "operator", "stopped-check": "operator", "local-meta": "operator"}, "owners")
+    ctx.check(lambda: {r.get("session"): r.get("owner") for r in rows} == {"state-check": "person", "stopped-check": "person", "local-meta": "person"}, "owners")
 
 
 # --- Kubernetes launcher ------------------------------------------------------------------
@@ -1006,7 +989,7 @@ def k8s_create_and_manage(ctx):
     ctx.check(lambda: _env_value(agent, "LIMES_API_BASE") == "http://127.0.0.1:18990/v1", "agent loopback base")
     ctx.check(lambda: _env_value(gateway, "LIMES_API_BASE") == "http://magpie.limes.svc.cluster.local:8080/v1", "gateway upstream")
     ctx.check(lambda: _env_value(gateway, "LIMES_API_STYLE") == "auto", "gateway style")
-    ctx.check(lambda: _env_value(gateway, "LIMES_LEDGER_OWNER") == "operator", "gateway ledger owner")
+    ctx.check(lambda: _env_value(gateway, "LIMES_LEDGER_OWNER") == "person", "gateway ledger owner")
     ctx.check(lambda: _env_entry(agent, "LIMES_LEDGER_OWNER") is None, "agent has no ledger owner")
     ctx.check(lambda: _env_value(agent, "LIMES_MODEL") == "test-model", "agent model")
     ctx.check(lambda: agent.get("command", [])[-4:] == ["run", "--session", "pod-1", "talk to me"], f"agent command: {agent.get('command')}")
@@ -1023,7 +1006,7 @@ def k8s_create_and_manage(ctx):
     ctx.check(lambda: len(rows) == 1, "one launch record")
     record = rows[0] if rows else {}
     ctx.check(lambda: record.get("session") == "pod-1" and record.get("backend") == "k8s", "record identity")
-    ctx.check(lambda: record.get("owner") == "operator", "record owner")
+    ctx.check(lambda: record.get("owner") == "person", "record owner")
     ctx.check(lambda: record.get("human_claim") == "claim-a", "record human claim")
     ctx.check(lambda: record.get("containers") == ["limes-pod-1"], "record pod")
     ctx.check(
@@ -1044,7 +1027,7 @@ def k8s_create_and_manage(ctx):
                 "turns": 0,
                 "cost_usd": 0.0,
                 "task": "talk to me",
-                "owner": "operator",
+                "owner": "person",
             }
         ],
     )
@@ -1052,7 +1035,7 @@ def k8s_create_and_manage(ctx):
     body = detail.json_or({})
     ctx.check(lambda: body.get("status") == "unknown", "no Pod answer maps to unknown")
     ctx.check(lambda: body.get("backend") == "k8s", "detail backend")
-    ctx.check(lambda: body.get("owner") == "operator", "detail owner")
+    ctx.check(lambda: body.get("owner") == "person", "detail owner")
     ctx.check(
         lambda: body.get("capabilities") == {"send_message": True, "stop_command": False, "stop_session": True},
         f"k8s matching-claim capabilities: {body.get('capabilities')}",
@@ -1138,10 +1121,10 @@ def k8s_create_and_manage(ctx):
     ctx.check(
         lambda: [(r.get("action"), r.get("user"), r.get("session"), r.get("ok")) for r in audit_rows]
         == [
-            ("launch", "operator", "pod-1", True),
-            ("message", "operator", "pod-1", True),
-            ("stop", "operator", "pod-1", True),
-            ("stop", "operator", "pod-1", True),
+            ("launch", "person", "pod-1", True),
+            ("message", "person", "pod-1", True),
+            ("stop", "person", "pod-1", True),
+            ("stop", "person", "pod-1", True),
         ],
         f"k8s audit rows: {audit_rows}",
     )
@@ -1155,16 +1138,16 @@ def k8s_create_and_manage(ctx):
 )
 def k8s_human_claim_rules(ctx):
     ctx.append_launch(
-        launch_record("pod-match", ts=100, backend="k8s", task="matching claim", owner="operator", human_claim="claim-b")
+        launch_record("pod-match", ts=100, backend="k8s", task="matching claim", owner="person", human_claim="claim-b")
     )
     ctx.append_launch(
-        launch_record("pod-mismatch", ts=101, backend="k8s", task="mismatched claim", owner="operator", human_claim="claim-a")
+        launch_record("pod-mismatch", ts=101, backend="k8s", task="mismatched claim", owner="person", human_claim="claim-a")
     )
     ctx.append_launch(
-        launch_record("pod-legacy", ts=102, backend="k8s", task="legacy record", owner="operator")
+        launch_record("pod-legacy", ts=102, backend="k8s", task="legacy record", owner="person")
     )
     ctx.append_launch(
-        launch_record("pod-stopped", ts=103, backend="k8s", task="stopped pod", owner="operator", human_claim="claim-b", stopped_at=150)
+        launch_record("pod-stopped", ts=103, backend="k8s", task="stopped pod", owner="person", human_claim="claim-b", stopped_at=150)
     )
     rows = ctx.get(
         "list claim rules",
@@ -1172,10 +1155,10 @@ def k8s_human_claim_rules(ctx):
         token=TOKEN,
         expect_status=200,
         expect_json=[
-            {"session": "pod-stopped", "status": "stopped", "turns": 0, "cost_usd": 0.0, "task": "stopped pod", "owner": "operator"},
-            {"session": "pod-legacy", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "legacy record", "owner": "operator"},
-            {"session": "pod-mismatch", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "mismatched claim", "owner": "operator"},
-            {"session": "pod-match", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "matching claim", "owner": "operator"},
+            {"session": "pod-stopped", "status": "stopped", "turns": 0, "cost_usd": 0.0, "task": "stopped pod", "owner": "person"},
+            {"session": "pod-legacy", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "legacy record", "owner": "person"},
+            {"session": "pod-mismatch", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "mismatched claim", "owner": "person"},
+            {"session": "pod-match", "status": "unknown", "turns": 0, "cost_usd": 0.0, "task": "matching claim", "owner": "person"},
         ],
     )
     match = ctx.get("detail matching claim", "/api/sessions/pod-match", token=TOKEN, expect_status=200)
@@ -1409,8 +1392,8 @@ def k8s_key_file_missing(ctx):
     env=k8s_env(key_secret="limes-credentials"),
 )
 def k8s_diagnostics(ctx):
-    ctx.append_launch(launch_record("pod-fail", ts=200, backend="k8s", task="failing pod", owner="operator"))
-    ctx.append_launch(launch_record("pod-foreign", ts=201, backend="k8s", task="foreign pod", owner="operator"))
+    ctx.append_launch(launch_record("pod-fail", ts=200, backend="k8s", task="failing pod", owner="person"))
+    ctx.append_launch(launch_record("pod-foreign", ts=201, backend="k8s", task="foreign pod", owner="person"))
     events = [
         {
             "type": "Warning",

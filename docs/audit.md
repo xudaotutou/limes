@@ -22,7 +22,7 @@ spent, where the thing recorded cannot edit. ADR 0006 put it plainly: the transc
 **not evidence** — the model is invited to rewrite it. Evidence is the gateway ledger plus the console's launch
 records.
 
-"Outside the sandbox" is not "tamper-evident": an operator with a text editor, a restored backup, a truncated
+"Outside the sandbox" is not "tamper-evident": a person with a text editor, a restored backup, a truncated
 volume or a second process can still change the file afterwards. The hash chain makes such a change visible without
 trusting the gateway to admit it: every line commits to the one before it, so someone who was not there can check
 the file.
@@ -227,7 +227,7 @@ The chain does **not** prove:
 }
 ```
 
-- `hmac` is HMAC-SHA256 over the file's **exact bytes** under the operator's key. `bytes`, `lines` and `last_hash`
+- `hmac` is HMAC-SHA256 over the file's **exact bytes** under the person's key. `bytes`, `lines` and `last_hash`
   are checked first, so truncation, an appended newline, or a re-chained rewrite are all reported as a seal
   mismatch.
 - **The key never goes near the gateway.** The gateway only writes the chain; anyone holding the ledger without the
@@ -323,14 +323,14 @@ excluded. Only data goes to stdout; the row count to stderr.
 - **One writer per ledger file.** Appends are deterministic only with one writer; two gateways appending to the
   same path fork the chain and `verify` reports a break. Deployments give each session its own `LIMES_AUDIT_FILE`
   (as shipped manifests do); the local console instead mounts one audit file into every session's gateway so the
-  operator-level spend quota can read it (`<home>/audit/usage.jsonl`; `start` sets
+  person-level spend quota can read it (`<home>/audit/usage.jsonl`; `start` sets
   `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, ignoring a host value; a hand-run `serve` or legacy launch may
   configure another). Concurrent local sessions are therefore multiple writers to that file; the Kiri smoke was a
   single session ([limitations](limitations.md)).
 - **Owner attribution:** give each gateway/session its own `LIMES_LEDGER_OWNER=<label>` and ledger file (above);
   `summary` shows one `by owner` row per label and `spend --owner` totals one. This is the ledger side of
   `LIMES_MAX_SPEND_USD_PER_OWNER`; enforcement needs the console/session side to agree on the name, and the
-  launcher passes the operator label as `LIMES_LEDGER_OWNER` for console-started sessions.
+  launcher passes the person label (`LIMES_PERSON_LABEL`, default `person`) as `LIMES_LEDGER_OWNER` for console-started sessions.
 - **Restart and rotation.** At startup the gateway reads the last line's `hash` and continues (printing
   `ledger chain continues from <hash>`). A ledger predating the chain, or whose last line is truncated/corrupt,
   warns and starts a new chain from genesis; `verify` reports the boundary — archive or rotate. To rotate, seal the

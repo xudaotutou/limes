@@ -10,16 +10,16 @@ name: release
 #   manual run      -> ghcr.io/<repo>:edge, :sha-<short>  (unless push is disabled)
 #
 # Tags run ONLY this workflow (ci.yml no longer triggers on v*): nothing is published until
-# `verify` (the full offline suite plus the console smoke/golden suites), `artifacts` (both
-# published images' inputs, including the static console, plus the browser UI bundle and
+# `verify` (the full offline suite, the console smoke/golden suites and the dedicated
+# toolhost image's build + tool-execution smoke), `artifacts` (all three published images'
+# inputs, including the static console and the musl toolhost, plus the browser UI bundle and
 # wire test) and `integration` (the Rust host integration tests, edge and launcher suites)
-# have all passed, and `publish` has built and smoked both images and the containerized
+# have all passed, and `publish` has built and smoked all three images and the containerized
 # console/socket-launcher path.
 #
 # The dev-image checks CI's `packaging` job owns and this workflow does not publish (the
-# toolhost and code-moonbit builder images, and the Kiri-slim console variant) stay on
-# main/PR CI; the release gate above covers the artifacts and images that are actually
-# released.
+# code-moonbit builder image and the Kiri-slim console variant) stay on main/PR CI; the
+# release gate above covers the artifacts and images that are actually released.
 #
 # amd64 only: the host is a musl cross-build and the gateway is a MoonBit native build
 # through the system C compiler. An arm64 image needs an aarch64 toolchain for both, which
@@ -53,14 +53,16 @@ env:
   MOONBIT_VERSION: 1.0.0-rc2+ca74ebe6d
   IMAGE: ghcr.io/${{ github.repository }}
   IMAGE_CONSOLE: ghcr.io/${{ github.repository }}-console
+  IMAGE_TOOLHOST: ghcr.io/${{ github.repository }}-toolhost
 
 jobs:
   verify:
     # The release gate's core: the complete offline suite (`just check`, including the
     # MoonBit checks, Rust crate tests, shell suites, local-sandbox bwrap checks, tool loop
-    # and console security gate), the console loopback smoke and 43-case golden harness.
-    # It builds only what it needs; the image inputs and the UI wire test are covered in
-    # parallel by `artifacts`, and the Rust integration/edge/launcher suites by `integration`.
+    # and console security gate), the console loopback smoke and 43-case golden harness, and
+    # the dedicated toolhost image's build + real tool-execution smoke (the other image
+    # inputs and the UI wire test are covered in parallel by `artifacts`; the Rust
+    # integration/edge/launcher suites by `integration`).
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -144,8 +146,40 @@ jobs:
       - name: Run the console contract suite (golden)
         run: just moon-console-golden
 
+      # The dedicated toolhost image (ADR 0035) is published by `publish`; the release gate
+      # proves it here first: the pinned recipe builds it, and it executes a fixture tool
+      # built by the same `limes-forge` that `just check` just built, not merely `--help`.
+      - name: Build and smoke-test the toolhost image
+        run: |
+          set -eu
+          just PODMAN=docker MOONBIT_VERSION="$MOONBIT_VERSION" image-toolhost
+          docker run --rm limes-toolhost:dev --help > /tmp/toolhost-help.txt
+          grep -q 'limes-toolhost' /tmp/toolhost-help.txt
+          docker run --rm --entrypoint sh limes-toolhost:dev -c '
+            set -eu
+            test -x /opt/moon/bin/moonrun
+            test -x /usr/local/bin/limes-toolhost
+            if command -v moon >/dev/null || command -v moonc >/dev/null || \
+               command -v gcc >/dev/null || command -v limes-forge >/dev/null; then
+              echo "toolhost image must not carry a compiler or forge" >&2
+              exit 1
+            fi
+            echo "toolhost image: toolhost + moonrun, no compiler"
+          '
+          tmp=$(mktemp -d)
+          cp -R tests/fixtures/tool-hello "$tmp/tool-hello"
+          LIMES_MOON=moon LIMES_MOONRUN=moonrun \
+            build/forge/limes-forge build "$tmp/tool-hello"
+          chmod -R a+rX "$tmp"
+          out=$(printf '{"arguments":{}}' | docker run --rm -i -v "$tmp":/artifacts:ro \
+            limes-toolhost:dev run /artifacts/tool-hello/dist/tool.manifest.json)
+          printf 'toolhost output: %s\n' "$out"
+          [ "$out" = "hello from toolhost" ] || {
+            echo "unexpected toolhost output: $out" >&2; exit 1
+          }
+
   artifacts:
-    # Everything the two published images COPY, built once and handed to `publish` as a
+    # Everything the three published images COPY, built once and handed to `publish` as a
     # small artifact, plus the UI bundle and its jsdom wire test. This job is independent of
     # the offline suite, so the cold static-console build, the musl builds and the wire
     # test overlap with `verify` instead of sitting on its critical path (~2 minutes for the
@@ -206,7 +240,7 @@ jobs:
         run: |
           set -eu
           ( just --no-deps host-musl && just --no-deps mcp-musl && \
-            just --no-deps audit-musl ) &
+            just --no-deps audit-musl && just --no-deps toolhost-musl ) &
           rust_pid=$!
           trap 'kill "$rust_pid" 2>/dev/null || true' EXIT
           just kernel
@@ -224,6 +258,7 @@ jobs:
             build/components/limes-harness-code-moonbit.component.wasm \
             build/gateway/limes-llm-gateway-musl \
             build/console/limes-console \
+            build/toolhost/limes-toolhost-musl \
             build/ui/index.html build/ui/app.js \
             target/x86_64-unknown-linux-musl/release/limes \
             target/x86_64-unknown-linux-musl/release/limes-mcp \
@@ -322,11 +357,11 @@ jobs:
           node --test tools/limes-launcher/test/*.test.mjs
 
   publish:
-    # Everything is verified before this job starts: `needs` makes both published images
+    # Everything is verified before this job starts: `needs` makes all published images
     # unreachable until `verify`, `artifacts` and `integration` have all passed. The image
     # build itself is mostly cache hits, so this job is short; it still builds the exact
-    # images, smoke-tests both, runs the containerized console/socket-launcher contract, and
-    # only then logs in, pushes and attests.
+    # images, smoke-tests all three, runs the containerized console/socket-launcher contract,
+    # and only then logs in, pushes and attests.
     needs: [artifacts, verify, integration]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -360,6 +395,7 @@ jobs:
         run: |
           set -eu
           chmod 755 build/console/limes-console build/gateway/limes-llm-gateway-musl \
+            build/toolhost/limes-toolhost-musl \
             target/x86_64-unknown-linux-musl/release/limes \
             target/x86_64-unknown-linux-musl/release/limes-mcp \
             target/x86_64-unknown-linux-musl/release/limes-audit
@@ -372,6 +408,7 @@ jobs:
             build/components/limes-harness-code-moonbit.component.wasm \
             build/gateway/limes-llm-gateway-musl \
             build/console/limes-console \
+            build/toolhost/limes-toolhost-musl \
             build/ui/index.html build/ui/app.js \
             target/x86_64-unknown-linux-musl/release/limes \
             target/x86_64-unknown-linux-musl/release/limes-mcp \
@@ -411,6 +448,21 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_CONSOLE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=sha,format=short,prefix=sha-
+            type=raw,value=edge,enable=${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+
+      # The dedicated toolhost image (ADR 0035): released alongside the runtime and console
+      # images so the console's local/socket launcher can start `limes-toolhost` from a
+      # published tag. Same tag scheme as the other two.
+      - name: Toolhost image metadata (tags, labels)
+        id: toolhost-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_TOOLHOST }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
@@ -498,6 +550,48 @@ jobs:
           test "$code" = 401 || { echo "unauthenticated /api/sessions returned $code, expected 401" >&2; exit 1; }
           echo "console image smoke ok: token refusal, /api/health, auth-before-401"
 
+      # The dedicated toolhost image (ADR 0035), built for the smoke test with the same
+      # pinned MoonBit version and the artifact `artifacts` produced. The release smoke
+      # covers the shipped bytes structurally (binaries, no compiler, source label); the
+      # full tool-execution smoke runs in `verify` and CI's `packaging` job. Tag both the
+      # release name and the local dev name so the console smoke can start the managed
+      # toolhost whichever tag its environment uses.
+      - name: Build the toolhost image for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/container/Containerfile.toolhost
+          load: true
+          tags: |
+            limes-toolhost:release
+            limes-toolhost:dev
+          labels: ${{ steps.toolhost-meta.outputs.labels }}
+          build-args: MOONBIT_VERSION=${{ env.MOONBIT_VERSION }}
+          cache-from: type=gha,scope=toolhost
+          cache-to: type=gha,mode=max,scope=toolhost
+
+      - name: Smoke-test the toolhost image before publishing
+        run: |
+          docker run --rm limes-toolhost:release --help | grep -q 'limes-toolhost'
+          docker run --rm --entrypoint sh limes-toolhost:release -c '
+            set -eu
+            test -x /opt/moon/bin/moonrun
+            test -x /usr/local/bin/limes-toolhost
+            if command -v moon >/dev/null || command -v moonc >/dev/null || \
+               command -v gcc >/dev/null || command -v limes-forge >/dev/null; then
+              echo "toolhost image must not carry a compiler or forge" >&2
+              exit 1
+            fi
+            echo "toolhost image: toolhost + moonrun, no compiler"
+          '
+          label=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.source" }}' limes-toolhost:release)
+          echo "org.opencontainers.image.source=$label"
+          case "$label" in
+            "https://github.com/${GITHUB_REPOSITORY}"|"https://github.com/${GITHUB_REPOSITORY}/") ;;
+            *) echo "::error title=missing image source label::expected https://github.com/${GITHUB_REPOSITORY}, got '$label'; GHCR links the package by this label and refuses the push without it" >&2
+               exit 1 ;;
+          esac
+
       # The published images are already loaded locally, so the socket-launcher/console
       # container contract from CI's packaging job runs against exactly what will ship
       # (~13 s), keeping the tag gate at the same end-to-end depth as the CI packaging job
@@ -507,6 +601,7 @@ jobs:
           CONSOLE_BIN: build/console/limes-console
           CONSOLE_IMAGE: limes-console:release
           SESSION_IMAGE: limes:release
+          LIMES_TOOLHOST_IMAGE: limes-toolhost:release
           CONSOLE_CONTAINER_TESTS_REQUIRE: "1"
         run: just console-container-test
 
@@ -547,6 +642,20 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Publish the toolhost to GHCR
+        id: toolhost-push
+        if: github.event_name == 'push' || inputs.push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/container/Containerfile.toolhost
+          push: true
+          tags: ${{ steps.toolhost-meta.outputs.tags }}
+          labels: ${{ steps.toolhost-meta.outputs.labels }}
+          build-args: MOONBIT_VERSION=${{ env.MOONBIT_VERSION }}
+          cache-from: type=gha,scope=toolhost
+          cache-to: type=gha,mode=max,scope=toolhost
+
       - name: Attest what was published
         if: (github.event_name == 'push' || inputs.push) && steps.push.outputs.digest != ''
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -563,6 +672,14 @@ jobs:
           subject-digest: ${{ steps.console-push.outputs.digest }}
           push-to-registry: true
 
+      - name: Attest the toolhost build provenance
+        if: (github.event_name == 'push' || inputs.push) && steps.toolhost-push.outputs.digest != ''
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_TOOLHOST }}
+          subject-digest: ${{ steps.toolhost-push.outputs.digest }}
+          push-to-registry: true
+
       - name: Summary
         env:
           # Through the environment, not interpolated into the script: a multi-line output
@@ -571,6 +688,8 @@ jobs:
           DIGEST: ${{ steps.push.outputs.digest }}
           CONSOLE_TAGS: ${{ steps.console-meta.outputs.tags }}
           CONSOLE_DIGEST: ${{ steps.console-push.outputs.digest }}
+          TOOLHOST_TAGS: ${{ steps.toolhost-meta.outputs.tags }}
+          TOOLHOST_DIGEST: ${{ steps.toolhost-push.outputs.digest }}
         run: |
           {
             echo "### Images"
@@ -578,12 +697,16 @@ jobs:
             echo '```'
             printf '%s\n' "$TAGS"
             printf '%s\n' "$CONSOLE_TAGS"
+            printf '%s\n' "$TOOLHOST_TAGS"
             echo '```'
             echo ""
             if [ -n "$DIGEST" ]; then
               echo "runtime digest: \`$DIGEST\`"
               if [ -n "$CONSOLE_DIGEST" ]; then
                 echo "console digest: \`$CONSOLE_DIGEST\`"
+              fi
+              if [ -n "$TOOLHOST_DIGEST" ]; then
+                echo "toolhost digest: \`$TOOLHOST_DIGEST\`"
               fi
               echo ""
               echo "verify with:"

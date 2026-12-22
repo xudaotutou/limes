@@ -5,6 +5,146 @@
   "runtime_protocol": "advisory",
   "transcript": {
     "steps": {
+      "create MCP secret": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "secret": {
+            "id": "<SECRET_ID>",
+            "kind": "mcp",
+            "label": "limes_tools_token",
+            "fingerprint": "0299430326171b80d73fdcb085c95817f526857bfc4d18ab7954a8fdf575596c",
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        }
+      },
+      "create artifact server limes_tools": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "server": {
+            "name": "limes_tools",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "Authorization",
+            "has_credential": true,
+            "tools": [
+              {
+                "name": "hello_tool",
+                "description": "hello",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            ],
+            "artifact": {
+              "name": "hello_tool",
+              "version": "0.1.0",
+              "description": "A tiny tool artifact used by the offline tests",
+              "runtime": "moonrun-v1",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              },
+              "permissions": {
+                "fs": {
+                  "read": [],
+                  "write": []
+                },
+                "net": {
+                  "dns": [],
+                  "connect": [],
+                  "bind": []
+                },
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
+                },
+                "process": {
+                  "spawn": false
+                }
+              },
+              "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "visibility": "shared"
+            },
+            "enabled": true,
+            "sessions": [
+              "session-a"
+            ],
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        }
+      },
+      "create artifact server chat_srv": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "server": {
+            "name": "chat_srv",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "",
+            "has_credential": false,
+            "tools": [
+              {
+                "name": "chat",
+                "description": "chat",
+                "inputSchema": {}
+              }
+            ],
+            "artifact": {
+              "name": "chat_tool",
+              "version": "0.2.0",
+              "description": "",
+              "runtime": "moonrun-v1",
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "visibility": "session"
+            },
+            "enabled": true,
+            "sessions": [
+              "session-b"
+            ],
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        }
+      },
+      "create non-artifact server legacy": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "server": {
+            "name": "legacy",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "",
+            "has_credential": false,
+            "tools": [
+              {
+                "name": "legacy_tool",
+                "description": "legacy",
+                "inputSchema": {}
+              }
+            ],
+            "artifact": null,
+            "enabled": true,
+            "sessions": null,
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        }
+      },
       "no token GET /api/tools": {
         "status": 401,
         "headers": {
@@ -23,28 +163,43 @@
         "body": {
           "tools": [
             {
+              "name": "chat_tool",
+              "version": "0.2.0",
+              "description": "",
+              "runtime": "moonrun-v1",
+              "inputSchema": {},
+              "permissions": {},
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "visibility": "session",
+              "server": "chat_srv",
+              "allowedSessions": [
+                "session-b"
+              ]
+            },
+            {
               "name": "hello_tool",
               "version": "0.1.0",
               "description": "A tiny tool artifact used by the offline tests",
               "runtime": "moonrun-v1",
               "inputSchema": {
-                "properties": {},
-                "type": "object"
+                "type": "object",
+                "properties": {}
               },
               "permissions": {
-                "env": {
-                  "from_host": [],
-                  "required_from_host": [],
-                  "set": {}
-                },
                 "fs": {
                   "read": [],
                   "write": []
                 },
                 "net": {
-                  "bind": [],
+                  "dns": [],
                   "connect": [],
-                  "dns": []
+                  "bind": []
+                },
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
                 },
                 "process": {
                   "spawn": false
@@ -57,19 +212,6 @@
               "allowedSessions": [
                 "session-a"
               ]
-            },
-            {
-              "name": "chat_tool",
-              "version": "0.2.0",
-              "description": "",
-              "runtime": "moonrun-v1",
-              "inputSchema": {},
-              "permissions": {},
-              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-              "visibility": "session",
-              "server": "chat_srv",
-              "allowedSessions": []
             }
           ]
         }
@@ -82,28 +224,43 @@
         "body": {
           "tools": [
             {
+              "name": "chat_tool",
+              "version": "0.2.0",
+              "description": "",
+              "runtime": "moonrun-v1",
+              "inputSchema": {},
+              "permissions": {},
+              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "visibility": "session",
+              "server": "chat_srv",
+              "allowedSessions": [
+                "session-b"
+              ]
+            },
+            {
               "name": "hello_tool",
               "version": "0.1.0",
               "description": "A tiny tool artifact used by the offline tests",
               "runtime": "moonrun-v1",
               "inputSchema": {
-                "properties": {},
-                "type": "object"
+                "type": "object",
+                "properties": {}
               },
               "permissions": {
-                "env": {
-                  "from_host": [],
-                  "required_from_host": [],
-                  "set": {}
-                },
                 "fs": {
                   "read": [],
                   "write": []
                 },
                 "net": {
-                  "bind": [],
+                  "dns": [],
                   "connect": [],
-                  "dns": []
+                  "bind": []
+                },
+                "env": {
+                  "from_host": [],
+                  "required_from_host": [],
+                  "set": {}
                 },
                 "process": {
                   "spawn": false
@@ -116,19 +273,6 @@
               "allowedSessions": [
                 "session-a"
               ]
-            },
-            {
-              "name": "chat_tool",
-              "version": "0.2.0",
-              "description": "",
-              "runtime": "moonrun-v1",
-              "inputSchema": {},
-              "permissions": {},
-              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-              "visibility": "session",
-              "server": "chat_srv",
-              "allowedSessions": []
             }
           ]
         }
@@ -180,113 +324,111 @@
       "kubectl": []
     },
     "files": {
-      "mcp-registry.json": {
-        "servers": [
+      "console.db": {
+        "launches": [],
+        "console_audit": [
           {
-            "artifact": {
-              "description": "A tiny tool artifact used by the offline tests",
-              "inputSchema": {
-                "properties": {},
-                "type": "object"
-              },
-              "name": "hello_tool",
-              "permissions": {
-                "env": {
-                  "from_host": [],
-                  "required_from_host": [],
-                  "set": {}
-                },
-                "fs": {
-                  "read": [],
-                  "write": []
-                },
-                "net": {
-                  "bind": [],
-                  "connect": [],
-                  "dns": []
-                },
-                "process": {
-                  "spawn": false
-                }
-              },
-              "runtime": "moonrun-v1",
-              "sourceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-              "version": "0.1.0",
-              "visibility": "shared",
-              "wasmSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-            },
-            "auth_header": "Authorization",
-            "credential": "limes_tools_token",
-            "name": "limes_tools",
-            "tools": [
-              {
-                "description": "hello",
-                "inputSchema": {
-                  "properties": {},
-                  "type": "object"
-                },
-                "name": "hello_tool"
-              }
-            ],
-            "url": "http://127.0.0.1:<PORT>/mcp"
+            "ts": "<TS>",
+            "user": "person",
+            "action": "secret_set",
+            "session": "",
+            "ok": true
           },
           {
-            "artifact": {
-              "description": "",
-              "name": "chat_tool",
-              "runtime": "moonrun-v1",
-              "sourceSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-              "version": "0.2.0",
-              "visibility": "session",
-              "wasmSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-            },
-            "auth_header": "",
-            "name": "chat_srv",
-            "tools": [
-              {
-                "description": "chat",
-                "inputSchema": {},
-                "name": "chat"
-              }
-            ],
-            "url": "http://127.0.0.1:<PORT>/mcp"
+            "ts": "<TS>",
+            "user": "person",
+            "action": "mcp_server_create",
+            "session": "",
+            "ok": true
           },
           {
-            "auth_header": "",
-            "name": "legacy",
-            "tools": [
-              {
-                "description": "legacy",
-                "inputSchema": {},
-                "name": "legacy_tool"
-              }
-            ],
-            "url": "http://127.0.0.1:<PORT>/mcp"
+            "ts": "<TS>",
+            "user": "person",
+            "action": "mcp_server_create",
+            "session": "",
+            "ok": true
+          },
+          {
+            "ts": "<TS>",
+            "user": "person",
+            "action": "mcp_server_create",
+            "session": "",
+            "ok": true
           }
         ],
-        "sessions": {
-          "session-a": [
-            "limes_tools"
-          ]
-        }
+        "file_sessions": [],
+        "sources": [],
+        "artifacts": [],
+        "mcp_servers": [
+          {
+            "name": "chat_srv",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "",
+            "credential_ref": null,
+            "tools_json": "[{\"name\":\"chat\",\"description\":\"chat\",\"inputSchema\":{}}]",
+            "artifact_json": "{\"name\":\"chat_tool\",\"version\":\"0.2.0\",\"description\":\"\",\"runtime\":\"moonrun-v1\",\"sourceSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"wasmSha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"visibility\":\"session\"}",
+            "enabled": 1,
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          },
+          {
+            "name": "legacy",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "",
+            "credential_ref": null,
+            "tools_json": "[{\"name\":\"legacy_tool\",\"description\":\"legacy\",\"inputSchema\":{}}]",
+            "artifact_json": null,
+            "enabled": 1,
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          },
+          {
+            "name": "limes_tools",
+            "url": "http://127.0.0.1:<PORT>/mcp",
+            "auth_header": "Authorization",
+            "credential_ref": "<SECRET_ID>",
+            "tools_json": "[{\"name\":\"hello_tool\",\"description\":\"hello\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]",
+            "artifact_json": "{\"name\":\"hello_tool\",\"version\":\"0.1.0\",\"description\":\"A tiny tool artifact used by the offline tests\",\"runtime\":\"moonrun-v1\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"permissions\":{\"fs\":{\"read\":[],\"write\":[]},\"net\":{\"dns\":[],\"connect\":[],\"bind\":[]},\"env\":{\"from_host\":[],\"required_from_host\":[],\"set\":{}},\"process\":{\"spawn\":false}},\"sourceSha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"wasmSha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"visibility\":\"shared\"}",
+            "enabled": 1,
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        ],
+        "mcp_server_sessions": [
+          {
+            "server": "limes_tools",
+            "session": "session-a"
+          },
+          {
+            "server": "chat_srv",
+            "session": "session-b"
+          }
+        ],
+        "secrets": [
+          {
+            "id": "<SECRET_ID>",
+            "kind": "mcp",
+            "label": "limes_tools_token",
+            "fingerprint": "0299430326171b80d73fdcb085c95817f526857bfc4d18ab7954a8fdf575596c",
+            "created_at": "<TS>",
+            "updated_at": "<TS>"
+          }
+        ],
+        "toolhost": [
+          {
+            "id": 1,
+            "mode": "managed",
+            "url": "http://limes-toolhost:19876",
+            "image": "limes-toolhost:dev",
+            "status": "unsupported",
+            "detail": "no local launcher is configured (LIMES_LAUNCHER is none); the managed toolhost is not available",
+            "updated_at": "<TS>"
+          }
+        ]
       },
       "mcp/catalog.json": {
         "session_id": "",
         "servers": [
-          {
-            "name": "limes_tools",
-            "url": "http://127.0.0.1:<PORT>/mcp",
-            "tools": [
-              {
-                "name": "hello_tool",
-                "description": "hello",
-                "inputSchema": {
-                  "properties": {},
-                  "type": "object"
-                }
-              }
-            ]
-          },
           {
             "name": "legacy",
             "url": "http://127.0.0.1:<PORT>/mcp",
@@ -299,13 +441,10 @@
             ]
           }
         ]
-      },
-      "mcp-secrets/limes_tools_token": "sentinel-mcp-credential\n"
+      }
     },
     "tree": [
-      "mcp-registry.json",
-      "mcp-secrets/",
-      "mcp-secrets/limes_tools_token",
+      "console.db",
       "mcp/",
       "mcp/catalog.json"
     ]

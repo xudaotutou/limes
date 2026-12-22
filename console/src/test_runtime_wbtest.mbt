@@ -12,15 +12,14 @@ fn empty_setup_summary() -> SetupSummary {
     version: "",
     image: "",
     console_image: "",
+    toolhost_image: "",
+    toolhost_present: false,
     socket: "",
     command: "",
     ui_dist: "",
     home: "",
     config_dir: "",
     config_path: "",
-    key_path: "",
-    key_source: KeySource::Existing,
-    force: false,
     pulled: false,
     console_pulled: false,
   }
@@ -41,9 +40,8 @@ fn empty_start_prepared() -> StartPrepared {
     selinux: false,
     home: "",
     config_dir: "",
+    secrets_dir: None,
     socket: "",
-    mcp_registry_source: None,
-    mcp_secrets_source: None,
     env: [],
   }
   StartPrepared::{
@@ -58,7 +56,7 @@ fn empty_start_prepared() -> StartPrepared {
     },
     home: "",
     config_dir: "",
-    key_path: "",
+    secrets_dir: "",
     socket: "",
     identity: ConsoleIdentity::nonroot_default(),
     selinux: false,
@@ -296,8 +294,9 @@ fn env_without(
 }
 
 ///|
-/// Write config.json + a provider.key for `start`/`down` tests, returning the base
-/// environment. `socket` is what config.json stores (None simulates an old v1 file).
+/// Write config.json for `start`/`down` tests, returning the base environment. No
+/// provider.key is written: `start` no longer requires or reads one. `socket` is what
+/// config.json stores (None simulates an old v1 file).
 #cfg(not(platform="windows"))
 async fn write_start_fixture(
   root : String,
@@ -334,7 +333,10 @@ async fn write_start_fixture(
     Ok(_) => ()
     Err(error) => fail(error)
   }
-  @fs.write_text(provider_key_path(config_dir(root), "linux"), "sk-test\n")
+  match ensure_secrets_dir(@launcher.join_path(config_dir(root), "secrets")) {
+    Ok(_) => ()
+    Err(error) => fail(error)
+  }
   env
 }
 
