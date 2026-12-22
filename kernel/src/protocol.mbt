@@ -606,5 +606,5 @@ pub fn step(
 
 ///|
 pub fn version_line() -> String {
-  "limes-kernel 0.19.2 (component model, wasi-preview2)"
+  "limes-kernel 0.19.3 (component model, wasi-preview2)"
 }

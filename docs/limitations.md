@@ -428,15 +428,34 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   Docker/Podman/kubectl runtimes, Kubernetes or the Kiri k3s channel, a desktop browser
   opener, Windows, and installers/signed binaries. A fake runtime proves the command shape,
   not that a new engine version accepts it.
-- **Frontend styling is a pilot, and rendering is still unproven.** In v0.19.2 only the
-  **Proposals** view uses the Luna CSS Style API (`ui/src/styles.mbt`); Tools, Files, Projects
-  and the page shell still use hand-written static CSS in `ui/site/index.html`. The generated
-  `#luna-css` sheet is produced at runtime once at startup rather than statically compiled,
-  and the `luna css compile` route (~45 KB saved) is measured only and deferred; there is no
-  JS minification/code-splitting. The jsdom wire test proves the DOM, classes and generated
-  rules, not real-browser rendering, layout, focus or a live network stack; a Playwright
-  visual pass remains the missing half (item 8 in [roadmap](roadmap.md)). No behaviour,
-  policy or data rule depends on the styling refactor.
+- **All views use the Luna CSS Style API, but rendering is still unproven and the sheet is
+  runtime-generated.** Since v0.19.3 every browser UI view is styled through the Luna CSS
+  Style API (`styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`); `ui/site/index.html` is a
+  **1,831 B** base/token layer only (11 selectors, 39 declarations), with no view selector,
+  `@media` block or keyframe left in the shell. The generated `#luna-css` sheet (8,219 B, 276
+  atomic rules, 19 media blocks) is produced at runtime once before first render, not
+  statically compiled; `luna css compile` (Node 24 build step) is a measured-only option
+  (earlier ~45 KB recovery for the pilot only), and there is no JS minification/code-splitting
+  or further style-runtime trimming. The bundle grew to `build/ui/app.js` **1,248,737 B**
+  (+138,762 B over v0.19.2; +257,304 B over v0.19.1), the cost of the typed Style API for
+  every view. The jsdom wire test proves the DOM, classes, declarations and generated rules,
+  not real-browser rendering, layout, focus or a live network stack; a Playwright visual
+  pass remains the missing half (item 8 in [roadmap](roadmap.md)). No behaviour, policy or
+  data rule depends on the styling refactor; DOM ids, marker classes and copy are unchanged.
+- **CI/release: tags run only `release.yml`, and some checks are main/PR CI only.** Since
+  v0.19.3 `ci.yml` no longer triggers on `v*` tags (a tag runs only `release.yml`), so
+  branch/tag-protection or ruleset required checks must use the new job names (`test`, `ui`,
+  `integration`, `packaging` for CI; `verify`, `artifacts`, `integration`, `publish` for
+  release). Release covers the full offline suite, console smoke/golden, UI bundle + wire
+  test, Rust integration/edge/launcher, both published images and the containerized
+  console/socket-launcher smoke; the **dev-only images** (`limes-toolhost:dev`,
+  `limes:code-moonbit` builder), the Kiri-slim console variant and `just bindings` remain on
+  main/PR CI only, and a tag relies on main CI at the same commit for them. Release `verify`
+  installs bubblewrap, so the bwrap checks run there as in CI; the timings in the v0.19.3
+  notes were measured on branch dispatches and the final main/tag run gates a release. The
+  concurrency overlap test uses a 2.5 s command / 4.5 s ceiling margin (queued >5 s,
+  overlapping ~3.1–3.3 s; a loaded runner once took 3.26 s against the old 2.6 s ceiling);
+  the property is unchanged.
 - **The containerized console + socket launcher is the deployment shape, and these are its
   limits.** The console container mounts the runtime socket and can create or remove
   containers with host-level authority; the console token is a root-equivalent bearer

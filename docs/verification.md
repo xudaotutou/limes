@@ -4,17 +4,17 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1441 shell checks + 252 Rust tests + 656 MoonBit tests, all offline
+just check   # 1441 shell checks + 252 Rust tests + 662 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just tool-loop-test  # closed loop: build -> register -> serve -> hot add -> tool-first call
-just ui-test   # build the browser bundle and run its jsdom wire test (CI; needs node + jsdom)
+just ui-test   # build the browser bundle and run its jsdom wire test (CI ui + release artifacts; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
-just moon-console-smoke   # console loopback smoke (CI and release)
-just moon-console-golden  # console 43-case golden contract suite (CI and release)
-# CI-only (needs Docker; not in just check): just console-container-test  (tests/console_container_tests.sh)
+just moon-console-smoke   # console loopback smoke (CI test + release verify)
+just moon-console-golden  # console 43-case golden contract suite (CI test + release verify)
+# Docker only (not in just check): just console-container-test  (CI packaging + release publish; tests/console_container_tests.sh)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -229,8 +229,8 @@ sections below say what each suite covers, not how many lines it prints.
   changes; no golden edits).
 
 - **Builder and toolhost images**: the dev container has no container runtime, so the image
-  checks run in CI's packaging job (`packaging`, separate from and parallel to the test job).
-  It builds `just image-toolhost` and smokes `limes-toolhost:dev`: `--help`; `/opt/moon/bin/moonrun`
+  checks run in CI's packaging job (`packaging`, one of the four parallel CI jobs). It builds
+  `just image-toolhost` and smokes `limes-toolhost:dev`: `--help`; `/opt/moon/bin/moonrun`
   and `/usr/local/bin/limes-toolhost` present while `moon`, `moonc`, `gcc` and `limes-forge`
   are absent (no compiler, no builder); and a `tool-hello` fixture built into a temp directory,
   mounted read-only and run through the image with stdin `{"arguments":{}}`, prints the tool's
@@ -240,12 +240,14 @@ sections below say what each suite covers, not how many lines it prints.
   artifact loads on bookworm (it refuses for want of a credential, not for a missing libc
   symbol). The job uses the CI-pinned `MOONBIT_VERSION` so builder and toolhost images share
   one `moonrun`. It is part of CI, not `just check` and not the release workflow — neither
-  image is published to GHCR. Locally, the binary-level half is covered by `just forge-static`
-  + a static forge build of a fixture, and `just toolhost-musl` + a musl toolhost run of one
-  with a copied `moonrun`.
+  image is published to GHCR, and because tags run only the release workflow, release relies
+  on main CI at the same commit for these dev-image checks. Locally, the binary-level half is
+  covered by `just forge-static` + a static forge build of a fixture, and `just toolhost-musl`
+  + a musl toolhost run of one with a copied `moonrun`.
 
 - **The containerized console and socket launcher** (`just console-container-test`, i.e. `tests/console_container_tests.sh`): a
-  Docker-host smoke, CI-only and not part of `just check`; run outside CI it skips cleanly
+  Docker-host smoke (CI `packaging` and release `publish`), not part of `just check`; run
+  outside CI it skips cleanly
   (exit 0 with a message) when `docker`, passwordless `sudo` or the images are missing, and CI
   sets
   `CONSOLE_CONTAINER_TESTS_REQUIRE=1` so a missing precondition fails instead of skipping. It
@@ -268,9 +270,11 @@ sections below say what each suite covers, not how many lines it prints.
   unreachable mock into a failure rather than a skip; a local run reports the skipped phase
   and the launcher/server unit tests still cover the request). `limes-console down` must
   remove only the console container while state, launch records and session directories
-  remain, and a second `down` is a no-op. CI's packaging job builds `limes:dev` and
+  remain, and a second `down` is a no-op. CI's `packaging` job builds `limes:dev` and
   `limes-console:dev` (and the static console) before running it, alongside the existing
-  smokes. It does not run in the dev container or in `just check`, so it is not part of the
+  smokes; release's `publish` job runs the same smoke against the `:release` images it built
+  (`CONSOLE_IMAGE=limes-console:release`, `SESSION_IMAGE=limes:release`) before pushing
+  anything. It does not run in the dev container or in `just check`, so it is not part of the
   published offline check count. Since ADR 0031 it also has a **files phase**, extended by
   P1a with human files and a model-declared artifact (below).
 
@@ -379,7 +383,7 @@ sections below say what each suite covers, not how many lines it prints.
   at <commit>` clears input, error keeps input and shows `could not push the branch (HTTP N):
   …`, disabled while running/sources loading/non-repo; the 404 pre-write notice shows, while
   an empty finished diff downloads an empty patch). The
-  CI-only container smoke's **files phase** now uploads a file and a nested name, `GET /api/host` reports `files: true`, creates a shell session with
+  CI/release container smoke's **files phase** now uploads a file and a nested name, `GET /api/host` reports `files: true`, creates a shell session with
   `sources` from a mock model that waits (bounded) for `/human/files/human-note.txt`, includes
   it in `outputs/report.md` and writes `outputs/artifacts.json` declaring `outputs/report.md`
   with title "Smoke report"; it attaches a human file via two-step upload +
@@ -483,7 +487,8 @@ sections below say what each suite covers, not how many lines it prints.
   session root hidden while the workdir and `$LIMES_TRANSCRIPT` stay writable, the
   `share`/`isolate` network switch, timeout and stop, and a missing or failing `bwrap` either
   falling back (`auto`) or failing clearly (`bwrap`). The provider conformance suite
-  (`crates/host/tests/provider_conformance.rs`, run by `just host-test` and CI) drives an
+  (`crates/host/tests/provider_conformance.rs`, run by `just host-test`, CI's `integration`
+  job and release's `integration` job) drives an
   in-test mock OpenSandbox server through lifecycle create/poll/delete, exec SSE, `stop_on`
   patterns and `hang_s` -> interrupt, `execute-stream` forwarding chunks over SSE and
   interrupting on a reader drop, `execute-many`, background commands with cancel, and
@@ -504,8 +509,9 @@ sections below say what each suite covers, not how many lines it prints.
   `stream` fields, their canonical shape and their typed errors), the prompt the model sees, and
   the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page, the Proposals view's pure helpers (status/served/validation/time text,
-  permission display, scope choices and action bodies) and the v0.19.2 Luna CSS Style API /
-  static-stylesheet assertions (`styles_wbtest.mbt`; needs node); the standalone
+  permission display, scope choices and action bodies) and the v0.19.3 Luna CSS Style API /
+  full-migration assertions (`styles_wbtest.mbt`, `styles_migration_wbtest.mbt`; needs node);
+  the standalone
   `gateway/src/main.mbt` runs its tests on the native target: request/response shapes, routes,
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
@@ -599,29 +605,40 @@ sections below say what each suite covers, not how many lines it prints.
   vs unserved facts, in-flight disabling of all card controls/Refresh with the button labels
   (`Granting…`/`Rejecting…`/`Revoking…`), drafts surviving Refresh/list reloads and
   background-poll preservation, and the Freehand copy (no recommendation/ranking/auto-grant;
-  no tool selected or injected). The test count is 67 js package tests and 910 wire
-  assertions; the existing 862 wire assertions remain green.
-- **The UI styling (v0.19.2)** (`ui/src/styles.mbt`, `ui/src/styles_wbtest.mbt`,
-  `ui/test/wire.test.mjs`): the 5 new js package tests cover the deterministic generated sheet
-  (`@css.stylesheet(luna_styles())`), layout/border/status-colour/hover/focus-visible/disabled/
-  placeholder/`@media` declarations, marker-first-plus-atoms, variant selection and class
-  stability (no empty tokens or `[object Object]`). The 48 new wire assertions cover exactly
-  one `#luna-css` as the last `<head>` style with generated rules, marker-plus-atom classes on
-  cards/badges/Grant/Reject/Revoke/reason/scope/facts/permissions/served, Refresh not
-  duplicating or rewriting `#luna-css`, file/Projects markup keeping markers with no
-  `files-styles`, and the served `index.html` statically containing the moved selectors and
-  `.create:hover`/`.delete:hover` with no proposal CSS or injection markers; the existing 862
-  pass. Full detail is in the [v0.19.2 release notes](releases/v0.19.2.md#verification).
-- Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in one
-  process overlap (1.68 s for two 1.5 s sessions), six sessions share one bounded thread pool
-  (~1.4 s, thread count unchanged — the property sub-agents will depend on), and a session
-  has exactly one owner. These run in CI rather than in `just check`.
+  no tool selected or injected). The test count is **73** js package tests and **1,131** wire
+  assertions; the existing checks remain green (904 prior labels unchanged and 6 retargeted to
+  the base/generated split).
+- **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete)** (`ui/src/styles.mbt`,
+  `ui/src/shell_styles.mbt`, `ui/src/files_styles.mbt`, `ui/src/styles_wbtest.mbt`,
+  `ui/src/styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`): the 5
+  `styles_wbtest.mbt` tests cover the deterministic generated sheet
+  (`@css.stylesheet(luna_styles())`), declarations (layout/border/status-colour/hover/
+  focus-visible/disabled/placeholder/`@media`), marker-first + atoms, variant selection and
+  class stability. The 6 `styles_migration_wbtest.mbt` tests assert the full old-declaration
+  manifest, helper→atom wiring for shared/shell/Files/Proposals, state variants selecting the
+  right atoms and dropping the overridden group, and helper purity/stability. The 221 new
+  wire assertions (v0.19.3; the 910 prior already included the 48 v0.19.2 pilot assertions)
+  cover the base layer (`index.html` 1,831 B: 11 selectors, 39 declarations), exactly one
+  `#luna-css` as the last `<head>` style
+  with generated rules (8,219 B, 276 atomic rules, 19 media blocks), every rendered atom wired
+  per view, marker-plus-atom classes across the views, one unchanged `#luna-css` across view
+  switching/repaints, and no runtime-injected legacy style. Full detail is in the
+  [v0.19.3 release notes](releases/v0.19.3.md#verification); the v0.19.2 pilot is
+  historical in its [release notes](releases/v0.19.2.md#verification).
+- Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in
+  one process overlap (2.5 s commands at a 4.5 s ceiling; queued would be >5 s, overlapping
+  takes ~3.1–3.3 s), six sessions share one bounded thread pool (~1.4 s, thread count
+  unchanged — the property sub-agents will depend on), and a session has exactly one owner.
+  The overlap margin was widened for loaded CI runners in v0.19.3 (a runner once took 3.26 s
+  against the old 2.6 s ceiling while the sessions did overlap); the property is unchanged.
+  These run in CI's `integration` job and release's `integration` job rather than in
+  `just check`.
 
 The optional edge has its own `just edge-test` suite (OpenAI/Anthropic wire requests, skill
 index + fault checks, an ACP initialize/session-new/prompt turn, and an A2A card + SendMessage,
-all against a mock console). It is run by CI as a separate step and is deliberately not part of
-the `just check` aggregate count: the edge carries the MoonBit protocol ecosystem while the
-credential gateway stays lightweight.
+all against a mock console). It is run by CI's `test` job and release's `integration` job as a
+separate step and is deliberately not part of the `just check` aggregate count: the edge
+carries the MoonBit protocol ecosystem while the credential gateway stays lightweight.
 
 Every shell suite above is wired into `just check`; none is a side script someone has to
 remember. The Rust tests are run by the same target (`host --lib`, `session`, `mcp`, `audit`),
@@ -630,15 +647,56 @@ breaks one fails the loop. The console's source gate
 (`scripts/check-console-security.sh`) is inside `just check`. Two gates are deliberately
 outside it: the console's loopback smoke and black-box contract harness
 (`just moon-console-smoke`, `just moon-console-golden` / `console/tests/run.sh`), which CI
-and release run as separate steps, and the browser wire test (`just ui-test`), which needs
-node/jsdom, so CI runs `just ui-check` and `just ui` then `just ui-test`; the MoonBit UI tests
-run in `just moon-test`. CI also runs the Node launcher suite
-(`node --test tools/limes-launcher/test/*.test.mjs`) and builds both console images
-(`just PODMAN=docker console-images`), asserting the Kiri-slim image has no `kubectl`, the
-full image keeps it, and both images' console answers `--help` on Alpine. The CI packaging
-side additionally builds `limes:dev` and `limes-console:dev` and runs
-`just console-container-test` (`tests/console_container_tests.sh`) — the containerized-console + socket-launcher smoke
-described above — on a Docker runner; it is not part of `just check`.
+`test` and release `verify` run as separate steps, and the browser wire test (`just ui-test`),
+which needs node/jsdom and is run by CI's `ui` job (`just ui-check`, `just ui`, `just
+ui-test`) and release's `artifacts` job (build + `just ui-test`); the MoonBit UI tests run in
+`just moon-test` (inside `just check`).
+
+**CI and release jobs (v0.19.3).** Tags run only `release.yml`; `ci.yml` triggers on `main`
+pushes, pull requests and manual dispatches, with four parallel jobs:
+
+- `test` — build (`just kernel && just host && just gateway && just gateway-musl`),
+  `just bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full
+  `just check`, `just edge-test`, Node launcher suite (`node --test
+  tools/limes-launcher/test/*.test.mjs`) and `just check-imports`.
+- `ui` — `just ui-check`, `just ui`, jsdom setup and `just ui-test`.
+- `integration` — `just kernel`, `cargo test --release -p limes --test concurrency` and
+  `--test provider_conformance` (rust-cache `shared-key: test`).
+- `packaging` — `limes-toolhost:dev` and `limes:code-moonbit` builds + smokes; `limes:dev`;
+  both console image variants via `just PODMAN=docker console-images`, asserting the
+  Kiri-slim image has no `kubectl`, the full image keeps it, and both `--help` on Alpine;
+  `just console-container-test` with `CONSOLE_CONTAINER_TESTS_REQUIRE=1`.
+
+`release.yml` (main, `v*` tags, dispatch) has four jobs: `verify` (full `just check` with
+bubblewrap installed, console smoke + golden), `artifacts` (Rust musl chain in parallel with
+the MoonBit chain incl. static console + UI; `just ui-test`; uploads `image-artifacts`),
+`integration` (Rust integration + edge + launcher), and `publish` (`needs` all three;
+rebuilds both `:release` images, runs the baseline image smokes plus
+`just console-container-test` against `:release`, then logs in, pushes, attests and writes
+the summary). **Coverage:** full offline suite/MoonBit/shell/bwrap/security/docs/tool-loop in
+CI `test` + release `verify`; console smoke/golden in `test` + `verify`; UI bundle + wire in
+CI `ui` + release `artifacts`; Rust integration/edge/launcher in CI
+`integration`/`test` + release `integration`; images + container smoke in CI `packaging`
+(dev images) + release `publish` (`:release` images). **Main/PR CI only:** dev-only images
+(`limes-toolhost:dev`, `limes:code-moonbit` builder), the Kiri-slim console variant and
+`just bindings`; a tag relies on main CI at the same commit for those, and release does not
+publish the builder/toolhost images. Branch/tag-protection contexts change (`ci` no longer
+runs on tags; release jobs are `verify`/`artifacts`/`integration`/`publish`).
+`just console-container-test` honours `CONSOLE_BIN`/`CONSOLE_IMAGE`/`SESSION_IMAGE` overrides
+(defaults unchanged); release points it at `:release`.
+
+**Measured wall time** (final branch dispatch, run 50988068014 / 50988072082; baseline in
+parentheses): CI `test` **~10m54** (654 s; was 1147 s ≈ 19m07), `ui` ~1m53 (113 s),
+`integration` ~3m24 (204 s), `packaging` ~7m17 (437 s; was 428 s); release `verify` ~9m32
+(572 s), `artifacts` ~5m27 (327 s), `integration` ~3m53 (233 s), `publish` 62 s (no push; was
+part of the 1088 s single job); release wall **~10m34** (was 18m08).
+(baseline single `publish` 1088 s ≈ 18m08; a tag ran both CI and release). Runs: CI
+50981449694 / release 50981453671; post-fix dispatch CI 50988068014 / release 50988072082.
+The final main/tag run gates a release; these are branch-dispatch measurements, not a
+claimed tag result. Full tables and the two validation findings (missing `just` in `publish`;
+the 2.5 s/4.5 s concurrency margin) are in
+[development](development.md#ci-and-release-workflows) and the
+[v0.19.3 release notes](releases/v0.19.3.md).
 
 The offline suite never calls a model. For that there is `just smoke-model`: one small
 self-checking task (the agent must write a file) against a real OpenAI-compatible endpoint.
@@ -648,7 +706,8 @@ key-free. Verified against the Nous Portal's free model `upstage/solar-mini-4-5:
 
 The container is verified two ways: by the `release` workflow on a tag (green on `v0.16.0` — it
 builds the musl binaries and both components, runs `version` and `doctor`, runs an offline
-session, and checks that the gateway refuses to start without a credential), and by hand on an AlmaLinux 9 host
+session, and checks that the gateway refuses to start without a credential; in the v0.19.3
+workflow this is the `publish` job after `verify`/`artifacts`/`integration`), and by hand on an AlmaLinux 9 host
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
 session through the gateway, and the hardened flag set. The current image was later run on
 AlmaLinux 9 with Kiri 0.3.3; that evidence follows.
@@ -660,9 +719,9 @@ The recorded evidence below **predates the containerized console**
 ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)): it was gathered with the
 earlier host-native Linux console (`setup`/`start` serving on the host) and the Kiri host-CLI
 launcher, plus the later Windows/Kiri console-container socket E2E. The containerized Linux
-bootstrap and the generalized socket launcher have offline unit coverage and the CI-only
-`tests/console_container_tests.sh` smoke; a live recorded Docker/Podman run is still to be
-added (see [limitations](limitations.md)).
+bootstrap and the generalized socket launcher have offline unit coverage and the
+CI-`packaging`/release-`publish` `tests/console_container_tests.sh` smoke; a live recorded
+Docker/Podman run is still to be added (see [limitations](limitations.md)).
 
 On an AlmaLinux 9.9 host with Kiri 0.3.3 installed and active, a fresh `limes:dev` built from
 the current source was exercised through the real console and gateway:

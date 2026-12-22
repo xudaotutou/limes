@@ -363,7 +363,7 @@ node --test tools/limes-launcher/test
 
 CI runs that suite, builds both console images (`just console-images` with `PODMAN=docker`)
 and asserts the Kiri-slim image carries the console, UI and curl but no `kubectl`, while the
-full image keeps `kubectl`, and that the console runs on Alpine (`--help`). The CI-only
+full image keeps `kubectl`, and that the console runs on Alpine (`--help`). The Docker/CI-only
 `tests/console_container_tests.sh` exercises the containerized console + socket launcher on
 Docker (not Kiri): container labels/network/env/mounts, session create/delete, `down`, and
 soft stop when a mock LLM is reachable.

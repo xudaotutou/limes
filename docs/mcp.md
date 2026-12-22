@@ -501,7 +501,8 @@ proposals polling and no action on open.
   not rank, recommend, auto-grant or judge the abstraction.
 
 See [ui/README.md](../ui/README.md) for the view's DOM ids, test coverage and CSS
-architecture (the Proposals styling moved to the Luna CSS Style API in v0.19.2; see the
+architecture (every view moved to the Luna CSS Style API in v0.19.3; Proposals was the
+v0.19.2 pilot; see the [v0.19.3 release notes](releases/v0.19.3.md) and
 [v0.19.2 release notes](releases/v0.19.2.md)), and the
 [v0.19.1 release notes](releases/v0.19.1.md). The API remains available for
 automation; the view and the API share the exact status/error rules above.

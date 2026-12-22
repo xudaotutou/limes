@@ -78,7 +78,7 @@ just ui                  # build/ui, needed only to build the console image / a 
 - The console's package tests run in `just moon-test` and its source gate
   (`scripts/check-console-security.sh`) runs in `just check`; `just moon-check` type-checks the
   workspace and `just moon-console-smoke` is a loopback smoke against the built binary. The
-  CI-only Docker smoke of the containerized console + socket launcher is
+  Docker/CI-only smoke of the containerized console + socket launcher is
   `just console-container-test` (`tests/console_container_tests.sh`; not in `just check`).
 
 ## Quick start
@@ -1992,7 +1992,7 @@ because the launcher performs the inspect/pull preflight. See the
 The socket launcher, the soft-stop `kill?signal=SIGUSR1` request, the `stop_command`
 capability and the `setup`/`start`/`down` container argv/env/mounts/user rules are covered by
 the console package tests with a fake runtime runner and fake Engine exchange. The
-**containerized end-to-end smoke** is `just console-container-test` (`tests/console_container_tests.sh`): CI-only (needs
+**containerized end-to-end smoke** is `just console-container-test` (`tests/console_container_tests.sh`): Docker/CI-only (needs
 Docker; not in `just check`; skips cleanly when Docker or the images are missing). It runs
 `setup` + `start --detach` on a temp home/config, checks the console container's labels,
 network, env and mounts, calls `/api/health` and `/api/tools`, creates a session and inspects
@@ -2058,7 +2058,7 @@ contract the parser enforces.
 - **Real-runtime coverage.** The recorded real-runtime evidence is the earlier host-native
   AlmaLinux 9.9 / Kiri 0.3.3 console flow and the Windows/Kiri console-container E2E; the
   containerized Linux bootstrap and the generalized socket launcher are covered offline by
-  package tests with a fake runtime runner and fake Engine exchange and by the CI-only
+  package tests with a fake runtime runner and fake Engine exchange and by the Docker/CI-only
   `tests/console_container_tests.sh` Docker smoke, not yet by a recorded live run from this
   tree. Still unverified live: a real provider model over HTTPS (no key was used; the provider
   was a local HTTP mock), real Docker/Podman/kubectl runtimes, Kubernetes or Kiri k3s, a
@@ -2072,7 +2072,7 @@ contract the parser enforces.
   `deploy/console.yaml` as described in [deploying](deploy.md#the-console-optional).
 - **Live file I/O on a real runtime.** The upload/sources/artifacts flow, previews, path
   traversal and K8s manifest shapes are covered offline by the console package tests and the
-  CI-only container smoke; a recorded live run on Docker/Podman/Kubernetes is still pending
+  Docker/CI-only container smoke; a recorded live run on Docker/Podman/Kubernetes is still pending
   (see [limitations](limitations.md)).
 - **Connectors and the native folder bridge.** Git sources, Projects, patch export and push
   are built (P1b); connectors (P3) and the native folder bridge (P2) are not. See

@@ -571,8 +571,8 @@ implementation is in [ui/README.md](../ui/README.md) and the CSS architecture in
 - **Freehand unchanged.** Style-only: facts, actions, copy, operator-only scope and the
   no-ranking/no-auto-grant/no-auto-selection boundary are untouched; no new data, capability,
   policy or model-visible change.
-- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, **656** MoonBit tests
-  (including **67** UI js tests and **910** wire assertions; +5 styles tests / +48 CSS
+- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, a MoonBit test total of
+  656 (including **67** UI js tests and **910** wire assertions; +5 styles tests / +48 CSS
   assertions, existing 862 green), golden 43, ADRs 33, tool-loop suite 289, deploy suite 120;
   backend/DB/API unchanged. Full detail is in the
   [release notes](releases/v0.19.2.md#verification).
@@ -580,20 +580,73 @@ implementation is in [ui/README.md](../ui/README.md) and the CSS architecture in
 **Future, non-blocking frontend follow-ups:** migrate the remaining views (Tools/Files/
 Projects/page shell) to the Luna Style API; optionally static-compile/precompile the sheet
 when Node 24 is available in the build/CI; JS minification/code-splitting; and a real-browser
-(Playwright) visual pass. None gates the current release.
+(Playwright) visual pass. None gates the current release. (The view migration was completed
+in v0.19.3; see below.)
+
+## v0.19.3 — faster CI/release + all views on Luna CSS
+
+The 2026-12-22 follow-up has two independent tracks and changes no runtime behaviour: CI/release
+wall-time optimization, and completion of the Luna CSS Style API migration started in v0.19.2.
+Full notes, timings, coverage map, validation findings, upgrade and verification are in the
+[release notes](releases/v0.19.3.md); the UI architecture is in
+[ui/README.md](../ui/README.md#css-architecture-v0193); the CI/release maps are in
+[development](development.md#ci-and-release-workflows).
+
+- **Tags run only `release.yml`.** `ci.yml` triggers on main/PR/dispatch with parallel `test`,
+  `ui`, `integration` and `packaging`; release is split into `verify`, `artifacts`,
+  `integration` and `publish` (`needs` all three; nothing publishes until they pass).
+  Baseline: CI `test` 1147 s (~19m07), `packaging` 428 s; release `publish` 1088 s (~18m08);
+  a tag ran both CI and release. Measured on the final branch dispatch: CI `test` ~10m54, `ui`
+  ~1m53, `integration` ~3m24, `packaging` ~7m17; release `verify` ~9m32, `artifacts` ~5m27,
+  `integration` ~3m53, `publish` 62 s (no push); release wall ~10m34. Every check is preserved
+  and redistributed; the coverage map is in the release notes and [verification](verification.md).
+  Dev-only images (toolhost, code-moonbit builder), the Kiri-slim variant and `just bindings`
+  remain main/PR CI checks; a tag relies on main CI at the same commit. Branch/tag-protection
+  contexts change (`ci` no longer runs on tags). Validation findings: the new `publish` job
+  lacked `just` (commit `38ef57e`), and the concurrency overlap test margin was widened to
+  2.5 s commands / 4.5 s ceiling (commit `1dffbb3`; queued >5 s, overlapping ~3.1–3.3 s;
+  property unchanged).
+- **All views on the Luna CSS Style API.** `ui/site/index.html` is a **1,831 B** base/token
+  layer only (11 selectors / 39 declarations; no view selector, `@media` or keyframe); every
+  view is declared in `styles.mbt` (911 lines: shared + Proposals + sheet), `shell_styles.mbt`
+  (1,354 lines) and `files_styles.mbt` (1,389 lines) — **225** top-level `@css.Style` values /
+  **199** class helpers, marker classes first + atoms, `.when` state variants, one generated
+  `#luna-css` sheet (**8,219 B**, 276 atomic rules, 19 media blocks: 11×900px, 8×520px).
+  Mapping: 271 unique old declarations / 252 rule blocks → 239 generated + 39 base (7
+  overlap, 0 unaccounted); 245 old selectors mapped. `styles_migration_wbtest.mbt` (+6 tests)
+  asserts the old-declaration manifest, helper→atom wiring, variants and purity; the wire
+  test is 910 → **1,131** (+221; 904 old labels unchanged, 6 retargeted); js package tests
+  67 → **73**. `build/ui/app.js` 1,109,975 → **1,248,737 B** (+138,762 B; +257,304 B vs
+  v0.19.1); `index.html` 23,201 → 1,831 B. Future work: optional static compile/precompile
+  (Node 24), JS minification/code-splitting, Playwright, further style-runtime trimming.
+- **Freehand unchanged.** Style-only UI refactor and build/publish plumbing: no new
+  capability, data, policy, route, env or DB change; Proposals remains facts plus
+  grant/reject/revoke; no model-visible change.
+- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, **662** MoonBit tests
+  (wasm 116, js 73, native 473), UI 73 js tests / 1,131 wire assertions, golden 43, ADRs 33,
+  tool-loop 289, deploy 120; backend/DB/API unchanged (schema v4). Branch dispatch measured;
+  the final main/tag run gates the release. Full detail is in the
+  [release notes](releases/v0.19.3.md#verification).
+
+**Future, non-blocking UI/CI follow-ups:** optional static compile/precompile (Node 24), JS
+minification/code-splitting, Playwright visual pass and further style-runtime trimming; update
+branch/tag protection or ruleset required checks for the new job names and optionally tune
+caches further. None gates the current release.
 
 ## What is next
 
 The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0, item 1;
 see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)), with the operator
 **Proposals** UI following in v0.19.1 (see
-[v0.19.1](#v0191--tool-approvals-ui)) and the frontend styling refactor (Luna CSS Style API
-pilot, static page CSS) in v0.19.2 (see
-[v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles)); the **session file
+[v0.19.1](#v0191--tool-approvals-ui)), the frontend styling pilot (Luna CSS Style API,
+static page CSS) in v0.19.2 (see
+[v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles)) and the completion
+of that migration plus the CI/release restructuring in v0.19.3 (see
+[v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css)); the **session file
 I/O P0/P0.1/P1a/P1b** and the
 **control-plane SQLite store Phase 1** shipped on 2026-12-21 (v0.18.0, items 10 and 11); and the
 **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed
-re-prioritization after v0.19.0/v0.19.1/v0.19.2** is:
+re-prioritization after v0.19.0/v0.19.1/v0.19.2/v0.19.3** is:
 
 - **Next main track — P2 host bridge.** The local-only loopback host bridge for native folder
   pick/snapshot and "Save to folder" follows tool sedimentation Phase 1 (`GET /api/host`
@@ -604,11 +657,16 @@ re-prioritization after v0.19.0/v0.19.1/v0.19.2** is:
   credentials (item 4) are the precondition for letting capabilities — including proposed
   tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
   inspect/backup/prune CLI are smaller items tracked beside them.
-- **Frontend follow-ups — future, non-blocking.** The v0.19.2 pilot leaves the other views
-  (Tools/Files/Projects/page shell) on hand-written static CSS; migrating them to the Luna
-  Style API, optional static compile/precompile (Node 24), JS minification/code-splitting
-  and the Playwright visual pass (item 8) are follow-ups, not prerequisites for P2 or the
-  security/evidence track.
+- **Frontend follow-ups — future, non-blocking.** All views are migrated to the Luna CSS
+  Style API (pilot in v0.19.2, the remaining views in v0.19.3). What remains is optional:
+  static compile/precompile (Node 24), JS minification/code-splitting, the Playwright visual
+  pass (item 8) and further style-runtime trimming. These are follow-ups, not prerequisites
+  for P2 or the security/evidence track.
+- **CI/release follow-ups — future, non-blocking.** Update branch/tag protection or ruleset
+  required checks for the v0.19.3 job names (`ci` no longer runs on tags); further cache
+  tuning and wall-time work are optional. The dev-only images (toolhost, code-moonbit
+  builder), the Kiri-slim variant and `just bindings` remain main/PR CI checks; a tag relies
+  on main CI at the same commit for them.
 - **Tool plane Phase 2 — future, not the next track.** The approval UI shipped in v0.19.1;
   remaining follow-ons after Phase 1: capability grammar v2 with partial grants/effective
   manifests, workspace tools or a session executor, `value_ref`/secret broker, version
@@ -731,10 +789,11 @@ and is listed under [Deliberately not built](#deliberately-not-built).
 8. **A real browser in CI.** The wire test proves the DOM and the requests against jsdom; it does
    not prove rendering, layout or focus. A Playwright job is the missing half, and it belongs in
    CI because the development container has no `libglib`/`nss`.
-9. **Keep the image job honest.** It is manual/`v*`-only by design and it now runs on a tag —
-   green on `v0.15.0` (musl build, `version`, `doctor`, an offline session, and the gateway
-   refusing to start without a credential). The next tags should keep paying that cost so the
-   path cannot rot.
+9. **Keep the release workflow honest.** Since v0.19.3 a tag runs only `release.yml` (which
+   also runs on `main` pushes for `edge` and on manual dispatch, optionally without publishing),
+   and the final main/tag run gates each release — green on `v0.15.0` (musl build, `version`,
+   `doctor`, an offline session, and the gateway refusing to start without a credential). The
+   next tags should keep paying that cost so the path cannot rot.
 10. **Session file I/O after P0 — P1a/P1b shipped; host bridge after tool sedimentation, then
     connectors.** P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
     **P1a** shipped the same day: mid-session human files on `/human/files` and model-declared

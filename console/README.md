@@ -801,7 +801,7 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   P1a human files, the declared-manifest snapshot and P1b repository/Projects/patch/push are
   covered by console/UI package tests; the UI wire test covers the file controls, the consent
   lock, the composer attach flow, the declared label and the P1b New-form/Projects/git-source/
-  patch/push flows; the CI-only `tests/console_container_tests.sh` has a files phase
+  patch/push flows; the Docker/CI-only `tests/console_container_tests.sh` has a files phase
   asserting the DB rows/blobs, the human file, the declared artifact, the bare-repo session,
   patch export, push and the project session/`project.md`. A live Docker/Podman/Kubernetes
   file run has not been recorded from this tree. Not in P0/P1a/P1b: host mounts, live folder
@@ -842,7 +842,7 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   `setup`/`start`, root with default `1000:1000` and `0:0`, image HTTPS gateway smoke) and the
   Windows/Kiri console-container socket E2E. The containerized Linux bootstrap
   (`setup`/`start`/`down` plus the generalized socket launcher, soft stop and `down`) has unit
-  tests with a fake runtime runner/Engine exchange and the CI-only
+  tests with a fake runtime runner/Engine exchange and the Docker/CI-only
   `tests/console_container_tests.sh` smoke; it has not been recorded live on Docker/Podman
   from this tree yet. Not run: a real provider model over HTTPS (no key; a local HTTP mock
   was used), a desktop browser, real Docker/Podman/kubectl runtimes live, or the Kiri k3s

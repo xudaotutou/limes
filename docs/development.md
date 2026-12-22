@@ -257,8 +257,9 @@ artifact under `<home>/tools/candidates/` → `console.db` schema v4 (`tools`/`t
 `capability_grants`/append-only `control_events`) → active materialization under
 `<home>/tools/active/<name>/` → operator-preprovisioned `limes-toolhost serve --tools-dir`
 serving `/mcp/<name>`; grants/rejections/revocations go through the console's **Proposals**
-view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; styles via the Luna CSS Style API in
-`ui/src/styles.mbt`, static page CSS in `ui/site/index.html`) or `/api/tool-proposals`, and
+view (`ui/src/proposals.mbt`, wired in `ui/src/main.mbt`; its styles are in `ui/src/styles.mbt`
+with the other views' Luna CSS Style API modules — the page shell is only the base/token
+layer) or `/api/tool-proposals`, and
 the console merges operator-registry + active DB tools +
 `limes_control` into per-session
 catalogs (`<home>/mcp/catalogs/<session>.json`). The toolhost has no DB, compiler or key.
@@ -319,37 +320,115 @@ just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add 
   model-proposed path (pure-compute auto → catalog/call, pending → grant → call,
   reject/revoke, session versus shared, no-toolhost-URL fact). It is offline (scripted model,
   loopback services) like the other shell suites.
-- **CI packaging job.** `.github/workflows/ci.yml` builds both images and smokes them:
-  `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit` runs
-  `limes-forge build` + `limes-forge test` inside the image. The dev container has no
-  container runtime, so the images themselves are validated in CI.
+- **CI packaging job.** `.github/workflows/ci.yml`'s `packaging` job builds both dev images
+  and smokes them: `limes-toolhost:dev` runs a fixture through `run`, and `limes:code-moonbit`
+  runs `limes-forge build` + `limes-forge test` inside the image. The dev container has no
+  container runtime, so the images themselves are validated in CI. These dev-only images are
+  not built by `release.yml`; a tag relies on main CI at the same commit for them (see
+  [CI and release workflows](#ci-and-release-workflows)).
 
 ## UI and CSS development
 
 The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to
 one ES module plus the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns the app
 state and view wiring, `ui/src/proposals.mbt` is the operator **Proposals** view and
-`ui/src/files.mbt` the file/Projects views. `just ui` builds `build/ui/app.js` and copies
-`ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks the module and
-`just ui-test` runs the jsdom wire test (`node ui/test/wire.test.mjs`) after the build.
+`ui/src/files.mbt` the file/Projects views; the CSS modules are `ui/src/styles.mbt`,
+`ui/src/shell_styles.mbt` and `ui/src/files_styles.mbt`. `just ui` builds `build/ui/app.js`
+and copies `ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks the
+module and `just ui-test` runs the jsdom wire test (`node ui/test/wire.test.mjs`) after the
+build.
 
-**CSS architecture (v0.19.2).** All legacy CSS is static in `ui/site/index.html` from first
-paint: the page shell plus one commented block of 106 file/Projects/human/git rules moved
-verbatim from the former `files_css()` in `ui/src/files.mbt`. The Proposals view is the
-**Luna CSS Style API** pilot: `ui/src/styles.mbt` declares 33 top-level immutable `@css.Style`
-values; `ui/src/proposals.mbt` helpers keep the existing marker classes and append generated
-atomic classes (dynamic variants via `.when`); `luna_css()` resolves
+**CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (completing the
+v0.19.2 Proposals pilot). `ui/site/index.html` is a **1,831 B** base/token layer only: `:root`
+design tokens + `color-scheme`, the element reset (`*`, `html`/`body`, form controls, `ul`),
+`#app` viewport height and generic `:focus-visible`/`::selection` — 11 selectors / 39
+declarations, no view selector, `@media` or keyframe. The views' **225 top-level immutable
+`@css.Style` values** and **199 class helpers** live in `styles.mbt` (911 lines: shared
+primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
+`shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline,
+failure/subtasks, composer/say, Tools) and `files_styles.mbt` (1,389 lines: attachments,
+Files, human files, git, Projects/project form). Helpers keep the existing marker classes
+first and append generated atomic classes; state/attribute variants use `.when`; hover,
+focus-visible, disabled, placeholder and media queries stay in the Style API; descendant and
+compound rules become per-element atoms. `luna_css()` resolves
 `@css.stylesheet(luna_styles())` over all styles and `install_luna_styles()` injects
-`<style id="luna-css">` once at startup, after the page stylesheet. There is no legacy
+`<style id="luna-css">` once before first render, after the base block. There is no legacy
 registry, `with_vars`, inline style, `files_css()` or `files-styles` runtime injection.
 `ui/src/moon.pkg` imports `mizchi/luna/x/css`; the pinned `mizchi/luna@0.26.2` supports the
-typed Style API while the linked upstream CSS page documents the older string API. Tests:
-`styles_wbtest.mbt` covers the sheet, declarations, markers+atoms and variants;
-`ui/test/wire.test.mjs` asserts the one `#luna-css` and static `index.html` selectors; see
-[ui/README.md](../ui/README.md#css-architecture-v0192). New views stay on static page CSS
-until migrated; the Style API is the intended direction. The bundle tradeoff (app.js
-+118,542 B) and the optional static-compile future are in the
-[v0.19.2 release notes](releases/v0.19.2.md#tradeoffs-and-measurements).
+typed Style API while the linked upstream CSS page documents the older string API.
+**Mapping:** 271 unique old declarations / 252 old rule blocks → 239 in the generated sheet
++ 39 in the base layer (7 overlap, 0 unaccounted); 245 old selectors mapped. The generated
+`#luna-css` is **8,219 B** (276 atomic rules; 19 media blocks: 11 at 900px, 8 at 520px).
+**Tests:** `styles_wbtest.mbt` covers the sheet/declarations/markers+atoms/variants;
+`styles_migration_wbtest.mbt` (+6 tests) asserts the full old-declaration manifest,
+helper→atom wiring for shared/shell/Files/Proposals, state variants and purity;
+`ui/test/wire.test.mjs` (1,131 assertions) asserts the base layer, wired atoms per view and
+one unchanged `#luna-css`; totals are **73** js tests / **1,131** wire assertions. See
+[ui/README.md](../ui/README.md#css-architecture-v0193) for the architecture and migration
+guidance. **Bundle tradeoff:** `build/ui/app.js` is 1,248,737 B (+138,762 B over v0.19.2;
++257,304 B over v0.19.1) while `index.html` shrank 23,201 → 1,831 B. The optional
+static-compile/minify/Playwright follow-ups and the measurements are in the
+[v0.19.3 release notes](releases/v0.19.3.md#tradeoffs-and-measurements).
+
+## CI and release workflows
+
+**Tags run only `release.yml`.** `ci.yml` triggers on `main` pushes, pull requests and manual
+dispatches; `release.yml` triggers on `main`, `v*` tags and dispatch (with a `push` input,
+default true). Nothing publishes until release `verify`, `artifacts` and `integration` have
+all passed.
+
+**CI jobs (parallel).**
+
+| job | what it runs |
+|---|---|
+| `test` | build (`just kernel && just host && just gateway && just gateway-musl`), `just bindings`, `just moon-check`, `just moon-test`, console smoke + golden, full `just check`, optional edge suite, Node launcher suite, `just check-imports` |
+| `ui` | `just ui-check`, `just ui`, jsdom setup and `just ui-test` (the bundle + wire test) |
+| `integration` | `just kernel`, `cargo test --release -p limes --test concurrency`, `--test provider_conformance` (shares the `test` rust-cache via `shared-key: test`) |
+| `packaging` | dev images (`limes-toolhost:dev`, `limes:code-moonbit`) + smokes; `limes:dev` and both console variants once (`just console-images`); Kiri-slim/full assertions; `just console-container-test` with `REQUIRE=1` |
+
+**Release jobs.**
+
+| job | what it runs |
+|---|---|
+| `verify` | full offline suite (`just check`, with bubblewrap installed so the local-sandbox checks run), console smoke + golden |
+| `artifacts` | Rust musl binaries in parallel with the MoonBit chain (`kernel`, `gateway-musl`, `ui`, `console-musl`), artifact checks, `just ui-test`; uploads `image-artifacts` (~35 MB) |
+| `integration` | Rust `concurrency` + `provider_conformance`, `just edge-test`, Node launcher suite |
+| `publish` | `needs: [artifacts, verify, integration]`; installs `just`, downloads artifacts and restores exec bits, rebuilds both `:release` images from the GHA cache, runs the baseline image smokes plus `just console-container-test` against `:release`, then logs in, pushes, attests and writes the summary |
+
+**Coverage map.** Full offline suite/MoonBit/shell/bwrap/security/docs/tool-loop: CI `test` +
+release `verify`. Console smoke/golden: `test` + `verify`. UI bundle + jsdom wire test: CI
+`ui` + release `artifacts` (the UI js package tests run in `just moon-test` inside `test` /
+`verify`). Rust integration/edge/launcher: CI `integration`/`test` + release `integration`.
+Images + container smoke: CI `packaging` (dev images) + release `publish` (`:release`
+images). **Main/PR CI only:** the dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`
+builder), the Kiri-slim console variant and `just bindings`. A tag relies on main CI at the
+same commit for those; release does not build or publish the builder/toolhost images.
+`just console-container-test` honours `CONSOLE_BIN`, `CONSOLE_IMAGE` and `SESSION_IMAGE`
+overrides (defaults unchanged); release points it at `:release`.
+
+**Local dispatch guidance.** Before a tag, use branch dispatches: `gh workflow run ci.yml
+--ref <branch>` and `gh workflow run release.yml --ref <branch> -f push=false` (build/test
+only; `push=false` does not publish). `gh run list`/`gh run watch` follow them. The release
+`publish` job only runs after the other three; `push` defaults to true on a dispatch and is
+ignored by `verify`/`artifacts`/`integration`. Timings measured on branch dispatches
+(CI 50981449694, release 50981453671; post-fix dispatch CI 50988068014 / release 50988072082):
+CI `test` **~10m17** (was 1147 s ≈ 19m07), `ui` ~1m44, `integration` ~3m13, `packaging`
+~6m01 (was 428 s); release `verify` ~10m16, `artifacts` ~5m18, `integration` ~3m38, `publish`
+~2m expected; release wall ≈12–14m (was 1088 s ≈ 18m08). The final main/tag run gates a
+release; branch dispatch numbers are measurements, not a claimed tag result.
+
+**Branch/tag protection.** Required-check contexts change: `ci` no longer runs on tags, and
+the release job names are now `verify`, `artifacts`, `integration`, `publish` (CI: `test`,
+`ui`, `integration`, `packaging`). Update branch/tag protection or ruleset required checks
+before tagging.
+
+**Validation findings (v0.19.3).** (1) The new `publish` job lacked `just` (only it runs
+`just console-container-test`); commit `38ef57e` adds the install step. (2) The Rust
+`two_sessions_overlap_instead_of_queueing` test flaked once on a loaded runner at 3.26 s
+against its old 2.6 s ceiling while the sessions did overlap; commit `1dffbb3` uses 2.5 s
+commands and a 4.5 s ceiling (queued >5 s, overlapping ~3.1–3.3 s locally; property
+unchanged). See [verification](verification.md) for what each job covers and the
+[v0.19.3 release notes](releases/v0.19.3.md) for the full tables and validation notes.
 
 ## Layout
 
@@ -418,8 +497,10 @@ edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic,
 ui/                                 the browser UI: MoonBit + luna, one static ES module; the
                                     operator Proposals view is `ui/src/proposals.mbt` (helpers in
                                     `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`);
-                                    CSS: static page CSS in `ui/site/index.html` plus the Luna CSS
-                                    Style API pilot in `ui/src/styles.mbt` (`styles_wbtest.mbt`), with
+                                    CSS: base/token layer only in `ui/site/index.html` (1,831 B) plus
+                                    every view on the Luna CSS Style API in `ui/src/styles.mbt`
+                                    (shared + Proposals), `shell_styles.mbt` and `files_styles.mbt`
+                                    (`styles_wbtest.mbt`, `styles_migration_wbtest.mbt`), with
                                     `mizchi/luna/x/css` imported in `ui/src/moon.pkg`
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file

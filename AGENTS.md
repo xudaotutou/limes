@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working here. This is a map, not the manual: every statement should
-point at a file you can open. Limes v0.19.2, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+point at a file you can open. Limes v0.19.3, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
 ## What this is
 
@@ -176,7 +176,7 @@ point at a file you can open. Limes v0.19.2, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
 | `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `just schemas-check`) and applies it to what it writes; the Rust verifier keeps its own parser, and both sides are pinned to `tests/fixtures/schemas/tool-manifest/` (see [schemas/README.md](schemas/README.md)). |
 | `tools/limes-launcher/` | Windows host entry: starts the `limes-console:dev` container through Kiri's WSL Docker socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` (`up`/`down`/`status`); the Linux counterpart is `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). |
-| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console; includes the operator **Proposals** view (`ui/src/proposals.mbt`, v0.19.1; separate from the read-only Tools artifacts panel) and its js/wire tests. CSS (v0.19.2): static page CSS in `ui/site/index.html` (shell + 106 moved file/Projects/human/git rules) plus the **Luna CSS Style API** pilot in `ui/src/styles.mbt` (33 top-level `@css.Style` values, marker classes + atomic atoms, one `#luna-css` sheet; `ui/src/moon.pkg` imports `mizchi/luna/x/css`; `styles_wbtest.mbt`); no `files-styles` runtime injection. |
+| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console; includes the operator **Proposals** view (`ui/src/proposals.mbt`, v0.19.1; separate from the read-only Tools artifacts panel) and its js/wire tests. CSS (v0.19.3, all views migrated): `ui/site/index.html` is a **1,831 B** base/token layer only (11 selectors / 39 declarations; no view selector, `@media` or keyframe); every view is declared through the **Luna CSS Style API** in `ui/src/styles.mbt` (911 lines: shared primitives + Proposals + `luna_styles()`/`luna_css()`/`install_luna_styles()`), `ui/src/shell_styles.mbt` (1,354 lines) and `ui/src/files_styles.mbt` (1,389 lines) — 225 top-level `@css.Style` values / 199 class helpers, marker classes first + atoms, `.when` variants, one generated `#luna-css` sheet (8,219 B, 276 atomic rules, 19 media blocks); `ui/src/moon.pkg` imports `mizchi/luna/x/css`; `styles_wbtest.mbt` + `styles_migration_wbtest.mbt` (+6 tests) assert the sheet, old-declaration manifest, helper→atom wiring, variants and purity; **73** js tests / **1,131** wire assertions; `build/ui/app.js` 1,248,737 B; no runtime-injected legacy style. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds the hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records, the usage ledger and the human channel (messages + P1a human files + P1b `project.md`) outlive the Pod; for session file/repo sources it mounts the session-records claim at `/state/workspaces` and `/state/ephemeral` in the console and sets `LIMES_LAUNCHER_STATE_PVC`, so the session Pod's `/work` is that claim's `workspaces/<session>` subPath (single-node; replace with RWX on multi-node); repo seeds (including `.git`) live there too; `console.db` (+`-wal`/`-shm`; schema v4) and the `files/<session>/artifacts/` snapshot blobs stay on the console's own `limes-console-state` PVC, not the shared claim (WAL needs a local POSIX filesystem, so not on an RWX/NFS claim), while human-file bytes and `project.md` live under `<home>/human/` (on the human claim when configured; the Pod sees them only when the human claim is shared) and `human_files`/`projects`/Git rows live in `console.db`. Secrets are created out of band; file/repo/project sources need the session-records claim — without it they are off; human-file attach and messages need the human claim — without it they are unavailable (501 when the launch record's `human_claim` is missing/mismatched); a project session is still created without the human claim, but its `project.md` never reaches the Pod (no separate refusal). `tools/candidates/` and `tools/active/` and the MCP catalogs also live on `limes-console-state`; the optional operator-provisioned toolhost example (`deploy/toolhost-k8s.example.yaml`) mounts that PVC read-only for `--tools-dir`, and the console env sets `LIMES_TOOLHOST_URL` (plus optional `LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS`). The console image carries `git`, and the Git token comes from a Secret file/env on K8s (or `/config/git.token` beside `provider.key` on the local bootstrap), never a manifest/DB/source. See `k8s/README.md`. |
 | `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (the **builder image**: Debian bookworm + MoonBit + static `limes-forge` + static `limes-toolhost`; copies the host glibc gateway artifact), `Containerfile.toolhost` (the **toolhost service image**: static `limes-toolhost` + `moonrun` on Debian slim, no compiler, no key; `limes-toolhost:dev`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl + `git` for P1b repository sources, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); `deploy/toolhost-k8s.example.yaml` is the optional Phase 1 operator-provisioned toolhost Deployment/Service that mounts `limes-console-state` read-only for `--tools-dir` (not part of the Kustomize base); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
@@ -184,7 +184,7 @@ point at a file you can open. Limes v0.19.2, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `scripts/` | `check_imports.sh`, `check-docs.sh`, `check-deploy-state.sh`, `check-console-security.sh` (console source gate: key naming, process spawning, write allow-list, MoonBack confinement), `check-names.sh`, `workspace-scan.sh`, `gen-abi-shim.sh`, `console-moon-smoke.sh`, the C-compiler wrappers `mooncc` (static, console only), `mooncc-host` (gateway dynamic glibc) and `mooncc-musl` (gateway dynamic musl), and the target-machine PoC script `opensandbox-poc.sh` (the removed `sandboxd` smoke script is gone with the backend). |
 | `docs/` | prose docs and `docs/adr/`; indexed by the Documentation table in README.md. |
 | `build/` | build output, git-ignored: `build/components/` (the harness components), `build/fixtures/` (the kernel fixture), `build/gateway/` (both native gateway artifacts: host glibc and musl), `build/ui/` (the console's static UI bundle), `build/console/limes-console` (the MoonBit console binary), `build/forge/` (`limes-forge`, `limes-forge-static`) and `build/toolhost/` (`limes-toolhost`, `limes-toolhost-musl`). |
-| `.github/workflows/` | `ci.yml` runs the MoonBit workspace checks, the console smoke and golden contract suite, builds both gateway artifacts and both console images (the Kiri-slim one is checked for no kubectl), runs `just check`, the UI wire test and the Node launcher suite, and a parallel packaging job builds and smokes `limes-toolhost:dev` and `limes:code-moonbit`; the packaging side also builds `limes:dev` + `limes-console:dev` and runs `just console-container-test` (containerized console + socket launcher + soft stop). `release.yml` builds the runtime and the MoonBit console images on main/tags, smoke-checks the image's musl gateway over HTTPS and publishes both images to GHCR (the builder and toolhost images are not released). |
+| `.github/workflows/` | **Tags run only `release.yml`**; `ci.yml` triggers on `main` pushes, PRs and manual dispatches, with four parallel jobs: `test` (build, `just bindings`, MoonBit checks/tests, console smoke + golden, full `just check`, edge, launcher, import audit), `ui` (`just ui-check`, `just ui`, `just ui-test`), `integration` (`just kernel`, Rust `concurrency` + `provider_conformance`, cache `shared-key: test`) and `packaging` (smokes `limes-toolhost:dev` + `limes:code-moonbit`, builds `limes:dev` + both console variants once via `just console-images` and checks Kiri-slim/full contents, runs `just console-container-test`). `release.yml` (main, `v*` tags, dispatch) has four jobs: `verify` (full `just check` + bubblewrap, console smoke + golden), `artifacts` (Rust musl + MoonBit chain incl. static console + UI, `just ui-test`, uploads `image-artifacts`), `integration` (Rust integration, edge, launcher), and `publish` (`needs` all three; rebuilds both `:release` images, image smokes + `just console-container-test` against `:release`, then pushes/attests). Dev-only images, the Kiri-slim variant and `just bindings` stay on main/PR CI; release relies on main CI at the same commit and does not publish the builder/toolhost images. Branch/tag-protection contexts change (`ci` no longer runs on tags). |
 
 There is no `tui/`: the full-screen TUI was removed in v0.14; `limes watch` / `say` / `stop`
 are the terminal door now.
@@ -220,7 +220,8 @@ kernel boundary; see [docs/wasm-provider.md](docs/wasm-provider.md).
 
 The justfile runs every recipe through `sh` (`set shell := ["sh", "-c"]`), so the usual
 toolchain locations on PATH (MoonBit, `~/.cargo/bin`, `~/.local/bin`) resolve as they do in
-your shell. CI pins versions in `.github/workflows/ci.yml`.
+your shell. CI and release pin versions in `.github/workflows/ci.yml` and
+`.github/workflows/release.yml` (`MOONBIT_VERSION: 1.0.0-rc2+ca74ebe6d` in both).
 
 **Every entry point is a recipe** ([ADR 0022](docs/adr/0022-moonbit-first-language-policy.md)
 §4): run `just <recipe>` and document that, never `sh path/to/script.sh`. `just --list` is the
@@ -507,6 +508,22 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
 - Offline and deterministic: no model API, no network, no container. Scripted model via
   `LIMES_MOCK`; local mock servers (`tests/mock_llm.py`, `tests/mock_mcp.py`,
   `tests/mock_upstream.py`); fixtures built by `just kernel`.
+- **CI and release job map (v0.19.3).** Tags run only `release.yml`; `ci.yml` runs on
+  `main`/PR/dispatch with parallel `test`, `ui`, `integration`, `packaging`; `release.yml`
+  runs `verify`, `artifacts`, `integration`, `publish` (`publish` needs the first three;
+  nothing publishes until they pass). Coverage: full offline suite/MoonBit/shell/bwrap/
+  security/docs/tool-loop in CI `test` + release `verify`; console smoke/golden in `test` +
+  `verify`; UI bundle+wire in CI `ui` + release `artifacts`; Rust integration/edge/launcher
+  in CI `integration`/`test` + release `integration`; images + container smoke in CI
+  `packaging` (dev images) + release `publish` (`:release` images, via
+  `just console-container-test`'s `CONSOLE_BIN`/`CONSOLE_IMAGE`/`SESSION_IMAGE` overrides;
+  defaults unchanged). Dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`), the
+  Kiri-slim variant and `just bindings` run on main/PR CI only; a tag relies on main CI at
+  the same commit for those. Branch/tag-protection required checks must use the new job
+  names (`ci` no longer runs on tags). The Rust concurrency test's overlap margin is 2.5 s
+  commands / 4.5 s ceiling (queued >5 s, overlapping ~3.1–3.3 s; property unchanged). Full
+  maps: [docs/development.md](docs/development.md#ci-and-release-workflows) and
+  [docs/verification.md](docs/verification.md).
 - **Tool loop**: `tests/tool_artifact_tests.sh` (`just tool-test`) covers forge → manifest →
   digest → toolhost → MCP; `tests/tool_loop_tests.sh` (`just tool-loop-test`, in `just check`)
   walks the manual loop (session A builds/tests, operator registers/serves, hot-add, session B
@@ -535,11 +552,16 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   tests cover `session_header` (control lease only, external unchanged); toolhost tests cover
   directory mode; the UI's js package tests and `ui/test/wire.test.mjs` cover the **Proposals**
   view (view switching, lazy list, facts, grant/reject/revoke, served/unserved, errors/401,
-  in-flight disable, drafts across refresh, Freehand copy/no auto-grant) and, since v0.19.2,
-  its Luna CSS Style API / static stylesheet (`styles_wbtest.mbt`: sheet, declarations,
-  markers+atoms, variants; wire assertions for exactly one `#luna-css`, marker-plus-atom
-  classes, static file/Projects selectors in the served `index.html`, no `files-styles` and no
-  proposal CSS; **67** js tests and **910** wire assertions). The golden harness stays 43 cases.
+  in-flight disable, drafts across refresh, Freehand copy/no auto-grant) and, since
+  v0.19.2/v0.19.3, the Luna CSS Style API migration of every view: `styles_wbtest.mbt` (sheet,
+  declarations, markers+atoms, variants), `styles_migration_wbtest.mbt` (+6 tests: full
+  old-declaration manifest, helper→atom wiring for shared/shell/Files/Proposals, state
+  variants, purity), and wire assertions for the base layer (`index.html` 1,831 B, 11
+  selectors, 39 declarations), exactly one `#luna-css` as the last `<head>` style (8,219 B,
+  276 atomic rules, 19 media blocks), every rendered atom wired per view, marker-plus-atom
+  classes across views, one unchanged sheet across view switching, no runtime-injected
+  legacy style; **73** js tests and **1,131** wire assertions). The golden harness stays 43
+  cases.
 - **A session record has two readers** (Rust `crates/session` for the terminal, MoonBit
   `console/session` for the console). `tests/fixtures/sessions/` is the shared corpus: one
   session directory per semantic case plus a golden record, and both readers assert it, so a
@@ -623,8 +645,9 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   `limes-console-state` volume and the shared-claim mounts, and the manifests/README pin
   `console.db` to the own PVC (not the shared claim) and human-file bytes to the human claim.
 - Rust unit tests live in each crate; integration tests in `crates/host/tests/`. The UI wire
-  test (`just ui-test`, node + jsdom) runs in CI, not `just check`;
-  `just smoke-model` is the only path that touches a real key — never make a test require one.
+  test (`just ui-test`, node + jsdom) runs in CI's `ui` job and release's `artifacts` job,
+  not `just check`; `just smoke-model` is the only path that touches a real key — never make
+  a test require one.
 - MoonBit tests live next to the code in `*_test.mbt` (blackbox: the package's public API) and
   `*_wbtest.mbt` (whitebox: the package's private members) and run with `moon test`. The
   MoonBit side is six modules, each declaring its backend in `moon.mod` with
@@ -650,12 +673,14 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   [ADR 0024](docs/adr/0024-candidate-recorded-goldens.md)), the
   loopback smoke (`just moon-console-smoke`), and the source gate
   `scripts/check-console-security.sh` (in `just check`). CI and release run the smoke and
-  golden suite; neither is in `just check`. CI also runs the containerized-console smoke
-  (`just console-container-test`, i.e. `tests/console_container_tests.sh`, Docker only; not in `just check`): it builds
-  `limes:dev` and `limes-console:dev`, runs `limes-console setup`/`start --detach`, checks the
-  console container's labels/env/mounts/network, creates and deletes a session through the
+  golden suite; neither is in `just check`. CI's `packaging` job and release's `publish` job
+  run the containerized-console smoke (`just console-container-test`, i.e.
+  `tests/console_container_tests.sh`, Docker only; not in `just check`): CI uses the dev
+  images (`limes:dev` and `limes-console:dev`), release points it at the `:release` images it
+  just built via `CONSOLE_IMAGE`/`SESSION_IMAGE`; it runs `limes-console setup`/`start --detach`,
+  checks the container's labels/env/mounts/network, creates and deletes a session through the
   API, and removes the console with `down`; soft stop is exercised against a host mock LLM
-  (CI sets `CONSOLE_CONTAINER_TESTS_REQUIRE=1`, so the step cannot skip). The console package
+  (`CONSOLE_CONTAINER_TESTS_REQUIRE=1`, so the step cannot skip). The console package
   tests cover the socket launcher's Engine-API argv, profiles, `kill SIGUSR1` soft stop and
   the bootstrap's container argv/env/user rules with fake exchanges.
   `console/tests/README.md` is the harness manual.
