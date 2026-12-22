@@ -1052,7 +1052,7 @@ fn files_toggle_button(app : App) -> DomNode {
   }
   button(
     id="files-toggle",
-    class="files-toggle",
+    class=files_toggle_class(),
     disabled=!enabled,
     dyn_attrs=[
       ("title", attr_static(title)),
@@ -1808,7 +1808,7 @@ fn staged_row(app : App, index : Int32, item : StagedFile) -> DomNode {
   let busy = app.creating.get() || item.state == "uploading"
   li(
     id="staged-file-" + index.to_string(),
-    class="staged-file state-" + item.state,
+    class=staged_row_class(item.state),
     dyn_attrs=[
       ("data-file", attr_static(item.name)),
       ("data-state", attr_static(item.state)),
@@ -1818,18 +1818,18 @@ fn staged_row(app : App, index : Int32, item : StagedFile) -> DomNode {
       ),
     ],
   ) <| [
-    span(class="staged-name") <| [
+    span(class=staged_name_class()) <| [
       text(item.name),
     ],
-    span(class="staged-size") <| [
+    span(class=staged_size_class()) <| [
       text(size_text(item.size)),
     ],
-    span(class="staged-state") <| [
+    span(class=staged_state_class(item.state)) <| [
       text(staged_state_text(item.state)),
     ],
     button(
       id="staged-remove-" + index.to_string(),
-      class="staged-remove",
+      class=staged_remove_class(),
       disabled=busy,
       dyn_attrs=[
         ("aria-label", attr_static("Remove " + item.name)),
@@ -1852,19 +1852,19 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
   let files_attached = staged.length() > 0
   if !app.host_files.get() {
     parts.push(
-      p(id="new-files-unavailable", class="hint") <| [
+      p(id="new-files-unavailable", class=hint_class()) <| [
         text(files_unavailable_text()),
       ],
     )
   } else {
     parts.push(
-      div(class="attach-row") <| [
-        label(for_="new-files", id="attach-files", class="attach-button") <| [
+      div(class=attach_row_class()) <| [
+        label(for_="new-files", id="attach-files", class=attach_button_class()) <| [
           text("Attach files"),
         ],
         input(
           id="new-files",
-          class="new-files",
+          class=new_files_class(),
           type_="file",
           dyn_attrs=[
             ("multiple", attr_static("multiple")),
@@ -1877,7 +1877,7 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
             app.add_files(files)
           }),
         ),
-        span(class="attach-hint") <| [
+        span(class=attach_hint_class()) <| [
           text("or drop files on this form"),
         ],
       ],
@@ -1888,12 +1888,12 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
     for i, item in staged {
       rows.push(staged_row(app, i, item))
     }
-    parts.push(ul(id="new-files-list", class="staged-files") <| rows)
+    parts.push(ul(id="new-files-list", class=staged_files_class()) <| rows)
   }
   let progress = app.upload_progress.get()
   if progress != "" {
     parts.push(
-      p(id="new-upload-status", class="hint") <| [
+      p(id="new-upload-status", class=hint_class()) <| [
         text(progress),
       ],
     )
@@ -1916,10 +1916,10 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
   )
   let shell_blocked = source_needs_shell_grant(has_source, checked)
   parts.push(
-    div(class="shell-toggle") <| [
+    div(class=shell_toggle_class()) <| [
       input(
         id="new-allow-shell",
-        class="allow-shell",
+        class=allow_shell_class(),
         type_="checkbox",
         checked~,
         // While a create/upload is in flight the request owns the form; the box is otherwise
@@ -1931,16 +1931,13 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
           app.new_allow_shell.set(value == "true")
         }),
       ),
-      label(for_="new-allow-shell", class="shell-label") <| [
+      label(for_="new-allow-shell", class=shell_label_class()) <| [
         text("Run commands"),
       ],
     ],
   )
   parts.push(
-    p(
-      id="new-shell-hint",
-      class=if shell_blocked { "hint shell-needed" } else { "hint" },
-    ) <| [
+    p(id="new-shell-hint", class=shell_hint_class(shell_blocked)) <| [
       text(source_shell_hint(mode, checked)),
     ],
   )
@@ -1954,10 +1951,9 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
 ///|
 fn files_tab_button(app : App, key : String, label : String) -> DomNode {
   let active = app.files_tab.get() == key
-  let class_name = if active { "files-tab active" } else { "files-tab" }
   button(
     id="files-tab-" + key,
-    class=class_name,
+    class=files_tab_class(active),
     dyn_attrs=[
       ("role", attr_static("tab")),
       ("aria-selected", attr_static(if active { "true" } else { "false" })),
@@ -1975,7 +1971,7 @@ fn sources_body(app : App) -> Array[DomNode] {
   if !app.sources_loaded.get() {
     if app.files_error.get() == "" {
       parts.push(
-        p(id="sources-loading", class="hint") <| [
+        p(id="sources-loading", class=hint_class()) <| [
           text("Loading sources…"),
         ],
       )
@@ -1985,7 +1981,7 @@ fn sources_body(app : App) -> Array[DomNode] {
   let list = app.sources.get()
   if list.length() == 0 {
     parts.push(
-      p(id="sources-empty", class="hint") <| [
+      p(id="sources-empty", class=hint_class()) <| [
         text("No files were attached to this session."),
       ],
     )
@@ -2006,7 +2002,7 @@ fn sources_body(app : App) -> Array[DomNode] {
       rows.push(
         li(
           id="source-row-" + source.id,
-          class="source-row source-git",
+          class=source_row_class(true),
           dyn_attrs=[
             ("data-source", attr_static(source.id)),
             ("data-kind", attr_static("git")),
@@ -2015,21 +2011,21 @@ fn sources_body(app : App) -> Array[DomNode] {
             ("data-commit", attr_static(source.commit)),
           ],
         ) <| [
-          div(class="file-main") <| [
-            span(class="file-name") <| [
+          div(class=file_main_class()) <| [
+            span(class=file_name_class()) <| [
               text(shown),
             ],
-            span(class="file-meta git-url") <| [
+            span(class=git_url_meta_class()) <| [
               text(source.url),
             ],
             if source.git_ref != "" {
-              span(class="file-meta git-ref") <| [
+              span(class=git_ref_meta_class()) <| [
                 text("ref " + source.git_ref),
               ]
             } else {
               text("")
             },
-            span(class="file-meta git-commit") <| [
+            span(class=git_commit_meta_class()) <| [
               text("commit " + source.commit),
             ],
           ],
@@ -2045,24 +2041,24 @@ fn sources_body(app : App) -> Array[DomNode] {
       rows.push(
         li(
           id="source-row-" + source.id,
-          class="source-row",
+          class=source_row_class(false),
           dyn_attrs=[
             ("data-source", attr_static(source.id)),
             ("data-path", attr_static(source.path)),
             ("data-kind", attr_static(source.kind)),
           ],
         ) <| [
-          div(class="file-main") <| [
-            span(class="file-name") <| [
+          div(class=file_main_class()) <| [
+            span(class=file_name_class()) <| [
               text(shown),
             ],
-            span(class="file-meta") <| [
+            span(class=file_meta_class()) <| [
               text(size_text(source.bytes) + " · " + source.path),
             ],
           ],
           button(
             id="source-download-" + source.id,
-            class="download",
+            class=download_button_class(),
             dyn_attrs=[
               ("aria-label", attr_static("Download " + shown)),
               ("data-source", attr_static(source.id)),
@@ -2075,7 +2071,7 @@ fn sources_body(app : App) -> Array[DomNode] {
       )
     }
   }
-  parts.push(ul(id="sources", class="file-list") <| rows)
+  parts.push(ul(id="sources", class=file_list_class()) <| rows)
   parts
 }
 
@@ -2091,35 +2087,28 @@ fn workspace_row(
 ) -> DomNode {
   let is_dir = entry.kind == "dir"
   let is_selected = !is_dir && entry.path == selected_path
-  let class_name = if is_dir {
-    "tree-entry tree-dir"
-  } else if is_selected {
-    "tree-entry tree-file selected"
-  } else {
-    "tree-entry tree-file"
-  }
   let label = if is_dir { entry.path + "/" } else { entry.path }
   let id = "workspace-entry-" + index.to_string()
   if is_dir {
     li(
       id~,
-      class=class_name,
+      class=tree_entry_class(true, false),
       dyn_attrs=[
         ("data-path", attr_static(entry.path)),
         ("data-kind", attr_static("dir")),
       ],
     ) <| [
-      span(class="file-name") <| [
+      span(class=tree_dir_file_name_class()) <| [
         text(label),
       ],
-      span(class="file-kind") <| [
+      span(class=file_kind_class()) <| [
         text("dir"),
       ],
     ]
   } else {
     li(
       id~,
-      class=class_name,
+      class=tree_entry_class(false, is_selected),
       dyn_attrs=[
         ("data-path", attr_static(entry.path)),
         ("data-kind", attr_static("file")),
@@ -2140,10 +2129,10 @@ fn workspace_row(
           }
         }),
     ) <| [
-      span(class="file-name") <| [
+      span(class=file_name_class()) <| [
         text(label),
       ],
-      span(class="file-meta") <| [
+      span(class=file_meta_class()) <| [
         text(size_text(entry.bytes)),
       ],
     ]
@@ -2156,7 +2145,7 @@ fn workspace_body(app : App) -> Array[DomNode] {
   if !app.workspace_loaded.get() {
     if app.files_error.get() == "" {
       parts.push(
-        p(id="workspace-loading", class="hint") <| [
+        p(id="workspace-loading", class=hint_class()) <| [
           text("Loading the workspace…"),
         ],
       )
@@ -2166,21 +2155,21 @@ fn workspace_body(app : App) -> Array[DomNode] {
   match app.workspace.get() {
     Some(tree) => {
       parts.push(
-        div(class="workspace-meta") <| [
-          span(id="workspace-root", class="pill") <| [
+        div(class=workspace_meta_class()) <| [
+          span(id="workspace-root", class=pill_class()) <| [
             text(workspace_root_text(tree)),
           ],
-          span(id="workspace-diff-state", class="pill") <| [
+          span(id="workspace-diff-state", class=pill_class()) <| [
             text(if tree.diff { "diff available" } else { "no diff yet" }),
           ],
-          span(id="workspace-count", class="count") <| [
+          span(id="workspace-count", class=count_class()) <| [
             text(tree.entries.length().to_string() + " entries"),
           ],
         ],
       )
       if tree.truncated {
         parts.push(
-          p(id="workspace-truncated", class="hint") <| [
+          p(id="workspace-truncated", class=hint_class()) <| [
             text(
               "The tree is larger than this listing: only the first " +
               tree.entries.length().to_string() +
@@ -2191,14 +2180,14 @@ fn workspace_body(app : App) -> Array[DomNode] {
       }
       if tree.skipped.length() > 0 {
         parts.push(
-          p(id="workspace-skipped", class="hint") <| [
+          p(id="workspace-skipped", class=hint_class()) <| [
             text("Skipped: " + tree.skipped.join(", ")),
           ],
         )
       }
       if tree.entries.length() == 0 {
         parts.push(
-          p(id="workspace-empty", class="hint") <| [
+          p(id="workspace-empty", class=hint_class()) <| [
             text("The workspace is empty."),
           ],
         )
@@ -2210,7 +2199,7 @@ fn workspace_body(app : App) -> Array[DomNode] {
           rows.push(workspace_row(app, index, entry, selected_path))
           index += 1
         }
-        parts.push(ul(id="workspace-tree", class="file-list") <| rows)
+        parts.push(ul(id="workspace-tree", class=file_list_class()) <| rows)
       }
       parts.push(preview_panel(app))
     }
@@ -2235,21 +2224,21 @@ fn artifact_card(app : App, artifact : ArtifactInfo) -> DomNode {
   }
   li(
     id="artifact-" + artifact.id,
-    class="artifact-card",
+    class=artifact_card_class(),
     dyn_attrs=[
       ("data-artifact", attr_static(artifact.id)),
       ("data-from", attr_static(artifact.from)),
     ],
   ) <| [
-    div(class="artifact-head") <| [
-      span(class="artifact-title") <| [
+    div(class=artifact_head_class()) <| [
+      span(class=artifact_title_class()) <| [
         text(shown),
       ],
-      span(class="artifact-from") <| [
+      span(class=artifact_from_class()) <| [
         text(from),
       ],
     ],
-    span(class="file-meta") <| [
+    span(class=artifact_meta_class()) <| [
       text(
         size_text(artifact.bytes) +
         " · " +
@@ -2258,10 +2247,10 @@ fn artifact_card(app : App, artifact : ArtifactInfo) -> DomNode {
         artifact.created_at,
       ),
     ],
-    div(class="artifact-actions") <| [
+    div(class=artifact_actions_class()) <| [
       button(
         id="artifact-preview-" + artifact.id,
-        class="download",
+        class=download_button_class(),
         dyn_attrs=[
           ("aria-label", attr_static("Preview " + shown)),
           ("data-artifact", attr_static(artifact.id)),
@@ -2272,7 +2261,7 @@ fn artifact_card(app : App, artifact : ArtifactInfo) -> DomNode {
       ],
       button(
         id="artifact-download-" + artifact.id,
-        class="download",
+        class=download_button_class(),
         dyn_attrs=[
           ("aria-label", attr_static("Download " + shown)),
           ("data-artifact", attr_static(artifact.id)),
@@ -2291,7 +2280,7 @@ fn outputs_body(app : App) -> Array[DomNode] {
   if !app.artifacts_loaded.get() {
     if app.files_error.get() == "" {
       parts.push(
-        p(id="outputs-loading", class="hint") <| [
+        p(id="outputs-loading", class=hint_class()) <| [
           text("Loading outputs…"),
         ],
       )
@@ -2299,7 +2288,7 @@ fn outputs_body(app : App) -> Array[DomNode] {
     return parts
   }
   parts.push(
-    p(id="outputs-note", class="hint") <| [
+    p(id="outputs-note", class=hint_class()) <| [
       text(
         "Outputs are collected once the session is no longer running. Files the agent writes under outputs/ appear here, and files you keep are pinned.",
       ),
@@ -2308,7 +2297,7 @@ fn outputs_body(app : App) -> Array[DomNode] {
   // The optional model manifest: the agent can declare deliverables (with titles) in
   // outputs/artifacts.json, including files outside outputs/.
   parts.push(
-    p(id="outputs-declared-hint", class="hint") <| [
+    p(id="outputs-declared-hint", class=hint_class()) <| [
       text(
         "The agent may also declare artifacts in the optional model manifest outputs/artifacts.json.",
       ),
@@ -2317,7 +2306,7 @@ fn outputs_body(app : App) -> Array[DomNode] {
   let list = app.artifacts.get()
   if list.length() == 0 {
     parts.push(
-      p(id="outputs-empty", class="hint") <| [
+      p(id="outputs-empty", class=hint_class()) <| [
         text(
           "No outputs yet. Ask the agent to write deliverables under outputs/.",
         ),
@@ -2328,7 +2317,7 @@ fn outputs_body(app : App) -> Array[DomNode] {
     for artifact in list {
       rows.push(artifact_card(app, artifact))
     }
-    parts.push(ul(id="artifacts", class="artifact-list") <| rows)
+    parts.push(ul(id="artifacts", class=artifact_list_class()) <| rows)
   }
   parts.push(preview_panel(app))
   parts
@@ -2340,7 +2329,7 @@ fn diff_body(app : App) -> Array[DomNode] {
   if !app.diff_loaded.get() {
     if app.files_error.get() == "" {
       parts.push(
-        p(id="diff-loading", class="hint") <| [
+        p(id="diff-loading", class=hint_class()) <| [
           text("Loading the diff…"),
         ],
       )
@@ -2350,13 +2339,13 @@ fn diff_body(app : App) -> Array[DomNode] {
   let text_value = app.diff_text.get()
   if text_value == "" {
     parts.push(
-      p(id="diff-empty", class="hint") <| [
+      p(id="diff-empty", class=hint_class()) <| [
         text("No diff has been written yet."),
       ],
     )
   } else {
     parts.push(
-      pre(id="diff-text", class="diff-text") <| [
+      pre(id="diff-text", class=diff_text_class()) <| [
         text(text_value),
       ],
     )
@@ -2373,17 +2362,17 @@ fn preview_panel(app : App) -> DomNode {
   let parts : Array[DomNode] = []
   if preview.kind == "none" {
     parts.push(
-      p(id="preview-empty", class="hint") <| [
+      p(id="preview-empty", class=hint_class()) <| [
         text("Select a file to preview it."),
       ],
     )
   } else {
     parts.push(
-      div(class="preview-head") <| [
-        span(id="preview-title", class="preview-title") <| [
+      div(class=preview_head_class()) <| [
+        span(id="preview-title", class=preview_title_class()) <| [
           text(preview.title),
         ],
-        span(id="preview-origin", class="file-meta") <| [
+        span(id="preview-origin", class=file_meta_class()) <| [
           text(
             if preview.origin == "artifact" {
               "artifact"
@@ -2397,13 +2386,13 @@ fn preview_panel(app : App) -> DomNode {
     match preview.kind {
       "loading" =>
         parts.push(
-          p(id="preview-loading", class="hint") <| [
+          p(id="preview-loading", class=hint_class()) <| [
             text("Loading preview…"),
           ],
         )
       "text" =>
         parts.push(
-          pre(id="preview-text", class="preview-text") <| [
+          pre(id="preview-text", class=preview_text_class()) <| [
             text(preview.text),
           ],
         )
@@ -2411,20 +2400,20 @@ fn preview_panel(app : App) -> DomNode {
         parts.push(
           img(
             id="preview-image",
-            class="preview-image",
+            class=preview_image_class(),
             src=preview.src,
             alt="Preview of " + preview.title,
           ),
         )
       "info" =>
         parts.push(
-          p(id="preview-info", class="hint preview-message") <| [
+          p(id="preview-info", class=preview_hint_class()) <| [
             text(preview.message),
           ],
         )
       "error" =>
         parts.push(
-          p(id="preview-error", class="notice preview-message") <| [
+          p(id="preview-error", class=preview_notice_class()) <| [
             text(preview.message),
           ],
         )
@@ -2435,7 +2424,7 @@ fn preview_panel(app : App) -> DomNode {
       actions.push(
         button(
           id="preview-download",
-          class="download",
+          class=download_button_class(),
           on=events().click(fn(_) { app.download_preview() }),
         ) <| [
           text("Download"),
@@ -2445,7 +2434,7 @@ fn preview_panel(app : App) -> DomNode {
         actions.push(
           button(
             id="preview-pin",
-            class="download",
+            class=download_button_class(),
             dyn_attrs=[
               (
                 "title",
@@ -2458,10 +2447,10 @@ fn preview_panel(app : App) -> DomNode {
           ],
         )
       }
-      parts.push(div(class="preview-actions") <| actions)
+      parts.push(div(class=preview_actions_class()) <| actions)
     }
   }
-  div(id="preview-panel", class="preview") <| parts
+  div(id="preview-panel", class=preview_class()) <| parts
 }
 
 ///|
@@ -2472,17 +2461,17 @@ fn files_view(app : App) -> DomNode {
   let tab = app.files_tab.get()
   let children : Array[DomNode] = []
   children.push(
-    div(class="files-head") <| [
-      h2() <| [
+    div(class=files_head_class()) <| [
+      h2(class=pane_head_title_class()) <| [
         text("Files"),
       ],
-      span(id="files-session", class="session-ref") <| [
+      span(id="files-session", class=session_ref_class()) <| [
         text(selected),
       ],
-      div(class="files-actions") <| [
+      div(class=files_actions_class()) <| [
         button(
           id="files-refresh",
-          class="cancel",
+          class=cancel_button_class(),
           disabled=app.files_loading.get(),
           on=events().click(fn(_) { app.refresh_files() }),
         ) <| [
@@ -2490,7 +2479,7 @@ fn files_view(app : App) -> DomNode {
         ],
         button(
           id="files-close",
-          class="cancel",
+          class=cancel_button_class(),
           on=events().click(fn(_) { app.close_files() }),
         ) <| [
           text("Close"),
@@ -2500,7 +2489,7 @@ fn files_view(app : App) -> DomNode {
   )
   children.push(git_actions_row(app))
   children.push(
-    div(class="files-tabs") <| [
+    div(class=files_tabs_class()) <| [
       files_tab_button(app, "sources", "Sources"),
       files_tab_button(app, "workspace", "Workspace"),
       files_tab_button(app, "outputs", "Outputs"),
@@ -2510,7 +2499,7 @@ fn files_view(app : App) -> DomNode {
   let error = app.files_error.get()
   if error != "" {
     children.push(
-      p(id="files-error", class="notice") <| [
+      p(id="files-error", class=notice_class(false)) <| [
         text(error),
       ],
     )
@@ -2522,8 +2511,8 @@ fn files_view(app : App) -> DomNode {
     "diff" => diff_body(app)
     _ => []
   }
-  children.push(div(id="files-body", class="files-body") <| body)
-  section(id="files-view", class="files-view") <| children
+  children.push(div(id="files-body", class=files_body_class()) <| body)
+  section(id="files-view", class=files_view_class()) <| children
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3131,7 +3120,7 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
     actions.push(
       button(
         id="human-staged-retry-" + index.to_string(),
-        class="human-retry",
+        class=human_retry_class(),
         disabled=busy,
         dyn_attrs=[
           ("aria-label", attr_static("Retry " + item.name)),
@@ -3149,7 +3138,7 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
   actions.push(
     button(
       id="human-staged-remove-" + index.to_string(),
-      class="staged-remove",
+      class=human_staged_remove_class(),
       disabled=busy,
       dyn_attrs=[("aria-label", attr_static("Remove " + item.name))],
       on=events().click(fn(_) { app.remove_human_staged(index) }),
@@ -3159,7 +3148,7 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
   )
   li(
     id="human-staged-item-" + index.to_string(),
-    class="staged-file human-staged state-" + item.state,
+    class=human_staged_row_class(item.state),
     dyn_attrs=[
       ("data-file", attr_static(item.name)),
       ("data-state", attr_static(item.state)),
@@ -3169,16 +3158,16 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
       ),
     ],
   ) <| [
-    span(class="staged-name") <| [
+    span(class=staged_name_class()) <| [
       text(item.name),
     ],
-    span(class="staged-size") <| [
+    span(class=staged_size_class()) <| [
       text(size_text(item.size)),
     ],
-    span(class="staged-state") <| [
+    span(class=staged_state_class(item.state)) <| [
       text(human_staged_text(item.state)),
     ],
-    div(class="human-staged-actions") <| actions,
+    div(class=human_staged_actions_class()) <| actions,
   ]
 }
 
@@ -3189,18 +3178,18 @@ fn human_file_row(index : Int32, file : HumanFileInfo) -> DomNode {
   let path = if file.path != "" { file.path } else { human_agent_path(name) }
   li(
     id="human-file-" + index.to_string(),
-    class="source-row human-file",
+    class=human_file_row_class(),
     dyn_attrs=[
       ("data-file", attr_static(name)),
       ("data-path", attr_static(path)),
       ("data-id", attr_static(file.id)),
     ],
   ) <| [
-    div(class="file-main") <| [
-      span(class="file-name") <| [
+    div(class=file_main_class()) <| [
+      span(class=file_name_class()) <| [
         text(name),
       ],
-      span(class="file-meta") <| [
+      span(class=human_file_meta_class()) <| [
         text(path + " · " + size_text(file.bytes)),
       ],
     ],
@@ -3219,11 +3208,11 @@ fn human_files_view(app : App) -> DomNode {
     for i, item in staged {
       rows.push(human_staged_row(app, i, item))
     }
-    parts.push(ul(id="human-staged", class="human-file-list") <| rows)
+    parts.push(ul(id="human-staged", class=human_file_list_class()) <| rows)
     let progress = app.human_progress.get()
     if progress != "" {
       parts.push(
-        p(id="human-staged-status", class="hint") <| [
+        p(id="human-staged-status", class=hint_class()) <| [
           text(progress),
         ],
       )
@@ -3235,9 +3224,9 @@ fn human_files_view(app : App) -> DomNode {
     for i, file in files {
       rows.push(human_file_row(i, file))
     }
-    parts.push(ul(id="human-files", class="human-file-list") <| rows)
+    parts.push(ul(id="human-files", class=human_file_list_class()) <| rows)
     parts.push(
-      p(id="human-files-hint", class="hint") <| [
+      p(id="human-files-hint", class=hint_class()) <| [
         text("The agent can read these at /human/files/… (shell sessions)."),
       ],
     )
@@ -3245,7 +3234,7 @@ fn human_files_view(app : App) -> DomNode {
   if parts.length() == 0 {
     text("")
   } else {
-    div(id="human-zone", class="human-zone") <| parts
+    div(id="human-zone", class=human_zone_class()) <| parts
   }
 }
 
@@ -3952,7 +3941,7 @@ fn project_select_node(app : App) -> DomNode {
   }
   let attrs = [
     ("id", attr_static("new-project")),
-    ("className", attr_static("new-project")),
+    ("className", attr_static(new_project_class())),
     ("aria-label", attr_static("Project for the new session")),
   ]
   jsx("select", attrs, options)
@@ -3965,20 +3954,20 @@ fn project_select_node(app : App) -> DomNode {
 fn new_repo_project_zone(app : App) -> Array[DomNode] {
   let parts : Array[DomNode] = []
   parts.push(
-    p(id="new-source-hint", class="hint new-source-hint") <| [
+    p(id="new-source-hint", class=new_source_hint_class()) <| [
       text(
         "One source per session: attached files, a repository, or a project.",
       ),
     ],
   )
   parts.push(
-    div(class="new-repo-row") <| [
-      label(for_="new-repo-url", class="new-source-label") <| [
+    div(class=new_source_row_class("new-repo-row")) <| [
+      label(for_="new-repo-url", class=new_source_label_class()) <| [
         text("Repository"),
       ],
       input(
         id="new-repo-url",
-        class="new-repo-url",
+        class=new_repo_url_class(),
         type_="text",
         placeholder="https://host/owner/repo.git",
         value=app.new_repo_url.val,
@@ -3998,7 +3987,7 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
       ),
       input(
         id="new-repo-ref",
-        class="new-repo-ref",
+        class=new_repo_ref_class(),
         type_="text",
         placeholder="branch, tag, or commit (optional)",
         value=app.new_repo_ref.val,
@@ -4019,7 +4008,7 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
     ],
   )
   parts.push(
-    p(id="new-repo-hint", class="hint") <| [
+    p(id="new-repo-hint", class=hint_class()) <| [
       text(
         "Cloned by the console before launch (https://, http:// or file://; no SSH). Credentials come from the console's git token, never typed here.",
       ),
@@ -4027,13 +4016,13 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
   )
   parts.push(
     div(
-      class="new-project-row",
+      class=new_source_row_class("new-project-row"),
       on=events().change(fn(ev) {
         let value = ev.target().as_any()._get("value").to_string()
         app.set_project_selection(value)
       }),
     ) <| [
-      label(for_="new-project", class="new-source-label") <| [
+      label(for_="new-project", class=new_source_label_class()) <| [
         text("Project"),
       ],
       project_select_node(app),
@@ -4043,7 +4032,7 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
   if selected_project != "" {
     let name = project_label(app.projects.get(), selected_project)
     parts.push(
-      p(id="new-project-hint", class="hint") <| [
+      p(id="new-project-hint", class=hint_class()) <| [
         text(
           "Project " +
           name +
@@ -4053,7 +4042,7 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
     )
   } else if app.projects_loaded.get() && app.projects.get().length() == 0 {
     parts.push(
-      p(id="new-project-hint", class="hint") <| [
+      p(id="new-project-hint", class=hint_class()) <| [
         text("No projects yet — create one under Projects."),
       ],
     )
@@ -4096,10 +4085,10 @@ fn git_actions_row(app : App) -> DomNode {
   } else {
     "Download the workspace diff as limes-" + selected + ".patch"
   }
-  div(id="git-actions", class="files-git-actions") <| [
+  div(id="git-actions", class=files_git_actions_class()) <| [
     button(
       id="export-patch",
-      class="download",
+      class=download_button_class(),
       disabled=export_disabled,
       dyn_attrs=[
         ("title", attr_static(export_title)),
@@ -4111,7 +4100,7 @@ fn git_actions_row(app : App) -> DomNode {
     ],
     input(
       id="push-branch-input",
-      class="push-input",
+      class=push_input_class(),
       type_="text",
       placeholder="limes/<session>",
       value=app.push_branch.val,
@@ -4133,7 +4122,7 @@ fn git_actions_row(app : App) -> DomNode {
     ),
     button(
       id="push-branch",
-      class="download push",
+      class=push_button_class(),
       disabled=push_disabled,
       dyn_attrs=[
         ("title", attr_static(push_title)),
@@ -4171,35 +4160,35 @@ fn project_card(app : App, index : Int32, project : ProjectInfo) -> DomNode {
   }
   li(
     id="project-" + index.to_string(),
-    class="project-card",
+    class=project_card_class(),
     dyn_attrs=[
       ("data-id", attr_static(project.id)),
       ("data-name", attr_static(project.name)),
     ],
   ) <| [
-    div(class="project-head") <| [
-      span(class="project-name") <| [
+    div(class=project_head_class()) <| [
+      span(class=project_name_class()) <| [
         text(shown_name),
       ],
-      span(class="project-ref") <| [
+      span(class=project_ref_class()) <| [
         text(ref_text),
       ],
     ],
-    span(class="file-meta project-url") <| [
+    span(class=project_url_class()) <| [
       text(project.repo_url),
     ],
-    p(class="project-instructions") <| [
+    p(class=project_instructions_class()) <| [
       text(instructions),
     ],
-    span(class="project-times") <| [
+    span(class=project_times_class()) <| [
       text(
         "created " + project.created_at + " · updated " + project.updated_at,
       ),
     ],
-    div(class="project-actions") <| [
+    div(class=project_actions_class()) <| [
       button(
         id="project-use-" + index.to_string(),
-        class="download",
+        class=download_button_class(),
         disabled=!app.host_files.get() || saving,
         dyn_attrs=[("title", attr_static(use_title))],
         on=events().click(fn(_) { app.use_project(project.id) }),
@@ -4208,7 +4197,7 @@ fn project_card(app : App, index : Int32, project : ProjectInfo) -> DomNode {
       ],
       button(
         id="project-delete-" + index.to_string(),
-        class="delete",
+        class=delete_button_class(),
         disabled=saving,
         dyn_attrs=[("title", attr_static("Delete this project record"))],
         on=events().click(fn(_) { app.delete_project(project) }),
@@ -4230,17 +4219,17 @@ fn projects_view(app : App) -> DomNode {
   let saving = app.project_saving.get()
   let children : Array[DomNode] = []
   children.push(
-    div(class="files-head") <| [
-      h2() <| [
+    div(class=files_head_class()) <| [
+      h2(class=pane_head_title_class()) <| [
         text("Projects"),
       ],
-      span(class="count") <| [
+      span(class=count_class()) <| [
         text(list.length().to_string()),
       ],
-      div(class="files-actions") <| [
+      div(class=files_actions_class()) <| [
         button(
           id="projects-refresh",
-          class="cancel",
+          class=cancel_button_class(),
           disabled=loading,
           on=events().click(fn(_) { app.load_projects() }),
         ) <| [
@@ -4248,7 +4237,7 @@ fn projects_view(app : App) -> DomNode {
         ],
         button(
           id="projects-close",
-          class="cancel",
+          class=cancel_button_class(),
           on=events().click(fn(_) { app.show_projects.set(false) }),
         ) <| [
           text("Close"),
@@ -4258,7 +4247,7 @@ fn projects_view(app : App) -> DomNode {
   )
   if error != "" {
     children.push(
-      p(id="projects-error", class="notice") <| [
+      p(id="projects-error", class=notice_class(false)) <| [
         text(error),
       ],
     )
@@ -4266,13 +4255,13 @@ fn projects_view(app : App) -> DomNode {
     // Loading with nothing to show yet (first load, or a refresh after an empty/error state)
     // shows the loading line; a refresh over an existing list keeps the list on screen.
     children.push(
-      p(id="projects-loading", class="hint") <| [
+      p(id="projects-loading", class=hint_class()) <| [
         text("Loading projects…"),
       ],
     )
   } else if loaded && list.length() == 0 {
     children.push(
-      p(id="projects-empty", class="hint") <| [
+      p(id="projects-empty", class=hint_class()) <| [
         text(
           "No projects yet. Create one below, or use a repository URL in a new session.",
         ),
@@ -4283,23 +4272,23 @@ fn projects_view(app : App) -> DomNode {
     for i, project in list {
       rows.push(project_card(app, i, project))
     }
-    children.push(ul(id="projects", class="project-list") <| rows)
+    children.push(ul(id="projects", class=project_list_class()) <| rows)
   } else {
     children.push(
-      p(id="projects-loading", class="hint") <| [
+      p(id="projects-loading", class=hint_class()) <| [
         text("Loading projects…"),
       ],
     )
   }
   // Create form: name, repository URL, optional ref, optional instructions.
   children.push(
-    div(id="project-form", class="project-form") <| [
-      p(class="project-form-title") <| [
+    div(id="project-form", class=project_form_class()) <| [
+      p(class=project_form_title_class()) <| [
         text("New project"),
       ],
       input(
         id="project-name",
-        class="project-field",
+        class=project_field_class(),
         type_="text",
         placeholder="Project name",
         value=app.project_name.val,
@@ -4310,7 +4299,7 @@ fn projects_view(app : App) -> DomNode {
       ),
       input(
         id="project-url",
-        class="project-field",
+        class=project_field_class(),
         type_="text",
         placeholder="https://host/owner/repo.git",
         value=app.project_url.val,
@@ -4321,7 +4310,7 @@ fn projects_view(app : App) -> DomNode {
       ),
       input(
         id="project-ref",
-        class="project-field",
+        class=project_field_class(),
         type_="text",
         placeholder="Branch, tag, or commit (optional)",
         value=app.project_ref.val,
@@ -4332,7 +4321,7 @@ fn projects_view(app : App) -> DomNode {
       ),
       textarea(
         id="project-instructions",
-        class="project-field project-instructions-input",
+        class=project_instructions_input_class(),
         placeholder="Instructions for the agent (optional) — written to /human/project.md",
         dyn_attrs=[
           ("aria-label", attr_static("Project instructions (optional)")),
@@ -4347,22 +4336,22 @@ fn projects_view(app : App) -> DomNode {
       ) <| [
         text(app.project_instructions.val),
       ],
-      div(class="project-form-actions") <| [
+      div(class=project_form_actions_class()) <| [
         button(
           id="project-save",
-          class="create",
+          class=create_button_class(),
           disabled=saving,
           on=events().click(fn(_) { app.create_project() }),
         ) <| [
           text(if saving { "Saving…" } else { "Save project" }),
         ],
       ],
-      p(class="hint") <| [
+      p(class=project_form_hint_class()) <| [
         text(
           "A project stores a repository and optional instructions. Every session created from it gets its own clone and its own copy of the instructions at /human/project.md.",
         ),
       ],
     ],
   )
-  section(id="projects-view", class="files-view projects-view") <| children
+  section(id="projects-view", class=projects_view_class()) <| children
 }

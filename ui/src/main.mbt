@@ -2161,23 +2161,12 @@ fn should_follow_tail(pane : @doc.Element?) -> Bool {
 // ---------------------------------------------------------------------------------------
 
 ///|
-/// The `#notice` line's class: the confirming colour for a success, the stylesheet's default
-/// (error red) otherwise. One function so the class and the signal cannot drift apart.
-fn notice_class(app : App) -> String {
-  if app.notice_ok.get() {
-    "notice ok"
-  } else {
-    "notice"
-  }
-}
-
-///|
 /// The one live notice line. It is rendered in the New form while that form is open (so a
 /// refusal for a task is beside the task) and above the detail pane otherwise.
 fn notice_node(app : App) -> DomNode {
   p(
     id="notice",
-    class=notice_class(app),
+    class=notice_class(app.notice_ok.get()),
     dyn_attrs=[
       ("aria-live", attr_static("polite")),
       ("aria-atomic", attr_static("true")),
@@ -2239,14 +2228,13 @@ fn session_rows(app : App) -> Array[DomNode] {
   let rows : Array[DomNode] = []
   if sessions.length() == 0 {
     rows.push(
-      li(class="empty") <| [
+      li(class=empty_class()) <| [
         text("No sessions yet — start one with New session."),
       ],
     )
   }
   for session in sessions {
     let is_selected = session.id == selected
-    let class_name = if is_selected { "session selected" } else { "session" }
     let id = session.id
     // The id is what a person quotes in a report, but it is not what they read: the task is
     // the row's title, the id stays beside it in the meta line for a bug report.
@@ -2257,7 +2245,7 @@ fn session_rows(app : App) -> Array[DomNode] {
       li(
         // The row keeps an id so a repaint can restore keyboard focus to it.
         id="session-" + id,
-        class=class_name,
+        class=session_row_class(is_selected),
         // A row is the page's primary navigation, so it is reachable and operable without a
         // mouse: focusable with `tabindex`, announced as a control, selected on Enter or Space.
         dyn_attrs=[
@@ -2280,22 +2268,22 @@ fn session_rows(app : App) -> Array[DomNode] {
             }
           }),
       ) <| [
-        div(class="session-title") <| [
-          span(class="task") <| [
+        div(class=session_title_class()) <| [
+          span(class=session_task_class()) <| [
             text(if task == "" { "(untitled session)" } else { task }),
           ],
         ],
-        div(class="session-meta") <| [
-          span(class="id") <| [
+        div(class=session_meta_class()) <| [
+          span(class=session_id_class()) <| [
             text(id),
           ],
           span(class=session_status_class(status)) <| [
             text(status),
           ],
-          span(class="turns") <| [
+          span(class=session_turns_class()) <| [
             text(session.turns.to_string() + " turns"),
           ],
-          span(class="cost") <| [
+          span(class=session_cost_class()) <| [
             text(compact_cost(session.cost_usd)),
           ],
         ],
@@ -2303,23 +2291,6 @@ fn session_rows(app : App) -> Array[DomNode] {
     )
   }
   rows
-}
-
-///|
-/// The status badge's class. The visible word is always the API's own status; the class only
-/// colours known states so a running session reads differently from a done or failed one.
-fn session_status_class(status : String) -> String {
-  if status == "running" || status == "launching" {
-    "status status-running"
-  } else if status == "done" || status == "exited" {
-    "status status-done"
-  } else if status == "failed" {
-    "status status-failed"
-  } else if status == "stopped" {
-    "status status-stopped"
-  } else {
-    "status status-unknown"
-  }
 }
 
 ///|
@@ -2425,7 +2396,7 @@ fn new_session_zone(app : App) -> DomNode {
     form_children.push(
       textarea(
         id="new-task",
-        class="new-task",
+        class=new_task_class(),
         placeholder="What should this session do?",
         dyn_attrs=[("aria-label", attr_static("Task for the new session"))],
         on=events()
@@ -2445,7 +2416,7 @@ fn new_session_zone(app : App) -> DomNode {
     form_children.push(
       input(
         id="new-model",
-        class="new-model",
+        class=new_model_class(),
         placeholder="Model (blank = deployment default)",
         dyn_attrs=[("aria-label", attr_static("Model for the new session"))],
         value=app.new_model.val,
@@ -2466,10 +2437,10 @@ fn new_session_zone(app : App) -> DomNode {
       form_children.push(node)
     }
     form_children.push(
-      div(class="new-actions") <| [
+      div(class=new_actions_class()) <| [
         button(
           id="create-session",
-          class="create",
+          class=create_button_class(),
           disabled=create_disabled,
           dyn_attrs=[("title", attr_static(create_title))],
           on=events().click(fn(_) { app.create_new() }),
@@ -2478,7 +2449,7 @@ fn new_session_zone(app : App) -> DomNode {
         ],
         button(
           id="cancel-new",
-          class="cancel",
+          class=cancel_button_class(),
           disabled=creating,
           on=events().click(fn(_) { app.cancel_new() }),
         ) <| [
@@ -2487,7 +2458,7 @@ fn new_session_zone(app : App) -> DomNode {
       ],
     )
     form_children.push(
-      p(class="hint form-hint") <| [
+      p(class=form_hint_class()) <| [
         text("Ctrl/⌘ + Enter starts the session."),
       ],
     )
@@ -2499,7 +2470,7 @@ fn new_session_zone(app : App) -> DomNode {
     // Dragging files anywhere over the form stages them, the same as the Attach files picker.
     div(
       id="new-form",
-      class="new-form",
+      class=new_form_class(),
       on=events()
         .dragover(fn(ev) { ev.preventDefault() })
         .drop(fn(ev) {
@@ -2513,10 +2484,10 @@ fn new_session_zone(app : App) -> DomNode {
         }),
     ) <| form_children
   } else {
-    div(class="new-zone") <| [
+    div(class=new_zone_class()) <| [
       button(
         id="new-session",
-        class="new",
+        class=new_button_class(),
         on=events().click(fn(_) { app.open_new() }),
       ) <| [
         text("New session"),
@@ -2529,17 +2500,18 @@ fn new_session_zone(app : App) -> DomNode {
 fn timeline_rows(events : Array[TimelineEvent]) -> Array[DomNode] {
   let rows : Array[DomNode] = []
   for event in events {
+    let kind = kind_class(event.kind)
     rows.push(
-      li(class="ev k-" + kind_class(event.kind)) <| [
-        span(class="seq") <| [
+      li(class=timeline_row_class(kind)) <| [
+        span(class=timeline_seq_class()) <| [
           text(event.seq.to_string()),
         ],
-        span(class="kind") <| [
+        span(class=timeline_kind_class(kind)) <| [
           // The column is a fixed 70 px, so a row whose `kind` the API did not send must still
           // say something: an empty label reads as a rendering bug, not as "unknown".
           text(kind_label(event.kind)),
         ],
-        span(class="detail") <| [
+        span(class=timeline_detail_class(kind)) <| [
           text(event.detail),
         ],
       ],
@@ -2583,20 +2555,20 @@ fn session_task(sessions : Array[SessionInfo], id : String) -> String {
 
 ///|
 fn auth_view(app : App) -> DomNode {
-  div(class="auth") <| [
-    h1() <| [
+  div(class=auth_class()) <| [
+    h1(class=auth_title_class()) <| [
       text("Limes console"),
     ],
-    p(class="hint") <| [
+    p(class=auth_hint_class()) <| [
       text(
         "Paste the console token to connect. It stays in this tab only — never in the URL, " +
         "and it disappears when the tab closes.",
       ),
     ],
-    div(class="row") <| [
+    div(class=row_class()) <| [
       input(
         id="token-input",
-        class="token-input",
+        class=token_input_class(),
         type_="password",
         placeholder="Console token",
         dyn_attrs=[("aria-label", attr_static("Console bearer token"))],
@@ -2614,7 +2586,7 @@ fn auth_view(app : App) -> DomNode {
       ),
       button(
         id="connect",
-        class="connect",
+        class=connect_button_class(),
         on=events().click(fn(_) { app.connect() }),
       ) <| [
         text("Connect"),
@@ -2622,7 +2594,7 @@ fn auth_view(app : App) -> DomNode {
     ],
     p(
       id="auth-notice",
-      class="notice",
+      class=auth_notice_class(),
       dyn_attrs=[
         ("aria-live", attr_static("polite")),
         ("aria-atomic", attr_static("true")),
@@ -2635,11 +2607,11 @@ fn auth_view(app : App) -> DomNode {
 
 ///|
 fn loading_view() -> DomNode {
-  div(class="auth") <| [
-    h1() <| [
+  div(class=auth_class()) <| [
+    h1(class=auth_title_class()) <| [
       text("Limes console"),
     ],
-    p(class="hint") <| [
+    p(class=auth_hint_class()) <| [
       text("Loading sessions…"),
     ],
   ]
@@ -2647,13 +2619,13 @@ fn loading_view() -> DomNode {
 
 ///|
 fn error_view(app : App) -> DomNode {
-  div(class="auth") <| [
-    h1() <| [
+  div(class=auth_class()) <| [
+    h1(class=auth_title_class()) <| [
       text("Limes console"),
     ],
     p(
       id="auth-notice",
-      class="notice",
+      class=auth_notice_class(),
       dyn_attrs=[
         ("aria-live", attr_static("polite")),
         ("aria-atomic", attr_static("true")),
@@ -2661,17 +2633,17 @@ fn error_view(app : App) -> DomNode {
     ) <| [
       text(app.notice.get()),
     ],
-    div(class="row") <| [
+    div(class=row_class()) <| [
       button(
         id="retry",
-        class="connect",
+        class=connect_button_class(),
         on=events().click(fn(_) { app.load_sessions() }),
       ) <| [
         text("Retry"),
       ],
       button(
         id="disconnect",
-        class="stop",
+        class=stop_button_class(),
         on=events().click(fn(_) { app.disconnect() }),
       ) <| [
         text("Use a different token"),
@@ -2689,7 +2661,7 @@ fn detail_view(app : App) -> DomNode {
   let body : Array[DomNode] = []
   if selected == "" {
     body.push(
-      p(class="hint") <| [
+      p(class=view_hint_class()) <| [
         text("Select a session on the left."),
       ],
     )
@@ -2716,27 +2688,26 @@ fn detail_view(app : App) -> DomNode {
     } else {
       "Stop session"
     }
-    let delete_class = if confirming { "delete armed" } else { "delete" }
     let delete_title = match meta {
       Some(_) => stop_session_reason
       None => "Session details are still loading."
     }
     let title = session_title(sessions, selected)
     body.push(
-      div(class="detail-head") <| [
-        div(class="detail-title") <| [
-          h2() <| [
+      div(class=detail_head_class()) <| [
+        div(class=detail_title_class()) <| [
+          h2(class=detail_head_title_class()) <| [
             text(title),
           ],
-          p(class="session-ref") <| [
+          p(class=session_ref_class()) <| [
             text(selected),
           ],
         ],
-        div(class="detail-actions") <| [
+        div(class=detail_actions_class()) <| [
           files_toggle_button(app),
           button(
             id="delete-session",
-            class=delete_class,
+            class=detail_delete_class(confirming),
             disabled=deleting || !can_stop_session,
             dyn_attrs=[("title", attr_static(delete_title))],
             on=events().click(fn(_) { app.request_delete() }),
@@ -2750,10 +2721,10 @@ fn detail_view(app : App) -> DomNode {
     // is not loaded / was deleted) as a link into the Projects view.
     if project_id != "" {
       body.push(
-        p(class="meta project-tag") <| [
+        p(class=meta_project_tag_class()) <| [
           button(
             id="project-tag",
-            class="project-link",
+            class=project_link_class(),
             dyn_attrs=[
               ("title", attr_static("Open Projects")),
               ("data-project-id", attr_static(project_id)),
@@ -2769,14 +2740,14 @@ fn detail_view(app : App) -> DomNode {
     // control is off once `/api/host` has answered no.
     if !app.host_files.get() {
       body.push(
-        p(id="files-unavailable", class="hint") <| [
+        p(id="files-unavailable", class=view_hint_class()) <| [
           text(files_unavailable_text()),
         ],
       )
     }
     if stop_session_reason != "" {
       body.push(
-        p(id="stop-session-hint", class="hint") <| [
+        p(id="stop-session-hint", class=view_hint_class()) <| [
           text(stop_session_reason),
         ],
       )
@@ -2790,7 +2761,7 @@ fn detail_view(app : App) -> DomNode {
           " · loop " + meta.harness
         }
         body.push(
-          p(class="meta") <| [
+          p(class=meta_class()) <| [
             text(
               state +
               " · " +
@@ -2805,7 +2776,7 @@ fn detail_view(app : App) -> DomNode {
         // session. Absent for CLI sessions and pre-field launch records.
         if meta.endpoint != "" {
           body.push(
-            p(class="meta endpoint") <| [
+            p(class=meta_endpoint_class()) <| [
               text(meta.endpoint),
             ],
           )
@@ -2816,7 +2787,7 @@ fn detail_view(app : App) -> DomNode {
         if meta.has_diagnostics {
           let block : Array[DomNode] = []
           block.push(
-            p(class="notice failure-head") <| [
+            p(class=failure_head_class()) <| [
               text(meta.failure_header),
             ],
           )
@@ -2824,45 +2795,45 @@ fn detail_view(app : App) -> DomNode {
             let rows : Array[DomNode] = []
             for line in meta.failure_containers {
               rows.push(
-                li(class="subtask diagnostic") <| [
+                li(class=failure_subtask_class()) <| [
                   text(line),
                 ],
               )
             }
             block.push(
-              p(class="subtasks-label") <| [
+              p(class=subtasks_label_class()) <| [
                 text("containers"),
               ],
             )
-            block.push(ul(class="subtasks diagnostics-containers") <| rows)
+            block.push(ul(class=diagnostics_list_class("containers")) <| rows)
           }
           if meta.failure_events.length() > 0 {
             let rows : Array[DomNode] = []
             for line in meta.failure_events {
               rows.push(
-                li(class="subtask diagnostic") <| [
+                li(class=failure_subtask_class()) <| [
                   text(line),
                 ],
               )
             }
             block.push(
-              p(class="subtasks-label") <| [
+              p(class=subtasks_label_class()) <| [
                 text("recent pod events"),
               ],
             )
-            block.push(ul(class="subtasks diagnostics-events") <| rows)
+            block.push(ul(class=diagnostics_list_class("events")) <| rows)
           } else {
             block.push(
-              p(class="hint") <| [
+              p(class=failure_hint_class()) <| [
                 text("no recent pod events were reported"),
               ],
             )
           }
-          body.push(div(class="failure") <| block)
+          body.push(div(class=failure_class()) <| block)
         }
         if meta.summary != "" {
           body.push(
-            p(class="summary") <| [
+            p(class=summary_class()) <| [
               text(meta.summary),
             ],
           )
@@ -2878,37 +2849,37 @@ fn detail_view(app : App) -> DomNode {
               task.kind + " · " + task.harness
             }
             rows.push(
-              li(class="subtask") <| [
+              li(class=subtask_class()) <| [
                 text(which + " · " + task.state),
               ],
             )
           }
           body.push(
-            p(class="subtasks-label") <| [
+            p(class=subtasks_label_class()) <| [
               text("subtasks"),
             ],
           )
-          body.push(ul(class="subtasks") <| rows)
+          body.push(ul(class=subtasks_list_class()) <| rows)
         }
       }
       None => ()
     }
     if detail == "loading" && timeline.length() == 0 {
       body.push(
-        p(class="hint") <| [
+        p(class=view_hint_class()) <| [
           text("Loading events…"),
         ],
       )
     } else if detail == "error" {
       body.push(
-        p(class="notice") <| [
+        p(class=notice_class(false)) <| [
           text("Could not load this timeline."),
         ],
       )
       body.push(
         button(
           id="retry-events",
-          class="connect",
+          class=connect_button_class(),
           on=events().click(fn(_) { app.load_events() }),
         ) <| [
           text("Retry"),
@@ -2916,7 +2887,7 @@ fn detail_view(app : App) -> DomNode {
       )
     } else if timeline.length() == 0 {
       body.push(
-        p(class="hint") <| [
+        p(class=view_hint_class()) <| [
           text("No events yet."),
         ],
       )
@@ -2925,11 +2896,12 @@ fn detail_view(app : App) -> DomNode {
     body.push(
       ul(
         id="timeline",
+        class=timeline_class(),
         dyn_attrs=[("aria-label", attr_static("Session timeline"))],
       ) <| rows,
     )
   }
-  div(id="detail-body", class="pane") <| body
+  div(id="detail-body", class=pane_class()) <| body
 }
 
 ///|
@@ -2975,40 +2947,40 @@ fn tools_label(loaded : Bool, unsupported : Bool, count : Int32) -> String {
 fn tool_card(tool : ToolArtifact) -> DomNode {
   let parts : Array[DomNode] = []
   parts.push(
-    div(class="tool-head") <| [
-      span(class="tool-name") <| [
+    div(class=tool_head_class()) <| [
+      span(class=tool_name_class()) <| [
         text(tool.name),
       ],
-      span(class="tool-version") <| [
+      span(class=tool_version_class()) <| [
         text("v" + tool.version),
       ],
-      span(class="tool-visibility tool-visibility-" + tool.visibility) <| [
+      span(class=tool_visibility_class(tool.visibility)) <| [
         text(tool.visibility),
       ],
     ],
   )
   if tool.description != "" {
     parts.push(
-      p(class="tool-description") <| [
+      p(class=tool_description_class()) <| [
         text(tool.description),
       ],
     )
   }
   parts.push(
-    p(class="tool-server") <| [
+    p(class=tool_server_class()) <| [
       text("via MCP server " + tool.server),
     ],
   )
   parts.push(
-    p(class="tool-digests") <| [
+    p(class=tool_digests_class()) <| [
       span(
-        class="tool-digest",
+        class=tool_digest_class(),
         dyn_attrs=[("title", attr_static(tool.wasm_sha256))],
       ) <| [
         text("wasm " + short_digest(tool.wasm_sha256)),
       ],
       span(
-        class="tool-digest",
+        class=tool_digest_class(),
         dyn_attrs=[("title", attr_static(tool.source_sha256))],
       ) <| [
         text("source " + short_digest(tool.source_sha256)),
@@ -3016,27 +2988,27 @@ fn tool_card(tool : ToolArtifact) -> DomNode {
     ],
   )
   parts.push(
-    p(class="tool-permissions") <| [
+    p(class=tool_permissions_class()) <| [
       text("requested permissions: " + tool.permissions.stringify()),
     ],
   )
   parts.push(
-    p(class="tool-allowlist") <| [
+    p(class=tool_allowlist_class()) <| [
       text(allowlist_text(tool.allowed_sessions)),
     ],
   )
   parts.push(
-    details(class="tool-schema") <| [
-      summary() <| [
+    details(class=tool_schema_class()) <| [
+      summary(class=tool_schema_summary_class()) <| [
         text("input schema"),
       ],
-      pre(class="tool-schema-json") <| [
+      pre(class=tool_schema_json_class()) <| [
         text(tool.input_schema.stringify()),
       ],
     ],
   )
   li(
-    class="tool",
+    class=tool_card_class(),
     // `data-tool` is what a test or a person greps for; `data-runtime` carries the artifact's
     // runtime (e.g. `moonrun-v1`) without adding a line the card contract does not ask for.
     dyn_attrs=[
@@ -3057,16 +3029,16 @@ fn tools_view(app : App) -> DomNode {
   let error = app.tools_error.get()
   let unsupported = app.tools_unsupported.get()
   let children : Array[DomNode] = [
-    div(class="tools-head") <| [
-      h2() <| [
+    div(class=tools_head_class()) <| [
+      h2(class=pane_head_title_class()) <| [
         text("Tool artifacts"),
       ],
-      span(id="tools-count", class="count") <| [
+      span(id="tools-count", class=count_class()) <| [
         text(artifacts.length().to_string()),
       ],
       button(
         id="tools-refresh",
-        class="cancel",
+        class=tools_head_cancel_class(),
         disabled=loading,
         on=events().click(fn(_) { app.refresh_tools() }),
       ) <| [
@@ -3076,13 +3048,13 @@ fn tools_view(app : App) -> DomNode {
   ]
   if error != "" {
     children.push(
-      p(id="tools-error", class="notice") <| [
+      p(id="tools-error", class=notice_class(false)) <| [
         text(error),
       ],
     )
   } else if unsupported {
     children.push(
-      p(id="tools-empty", class="hint") <| [
+      p(id="tools-empty", class=view_hint_class()) <| [
         text(
           "This console does not expose tool artifacts (GET /api/tools returned 404).",
         ),
@@ -3090,13 +3062,13 @@ fn tools_view(app : App) -> DomNode {
     )
   } else if loading {
     children.push(
-      p(id="tools-loading", class="hint") <| [
+      p(id="tools-loading", class=view_hint_class()) <| [
         text("Loading tool artifacts…"),
       ],
     )
   } else if loaded && artifacts.length() == 0 {
     children.push(
-      p(id="tools-empty", class="hint") <| [
+      p(id="tools-empty", class=view_hint_class()) <| [
         text("No tool artifacts are registered in this console's MCP registry."),
       ],
     )
@@ -3105,17 +3077,17 @@ fn tools_view(app : App) -> DomNode {
     for artifact in artifacts {
       rows.push(tool_card(artifact))
     }
-    children.push(ul(id="tools", class="tools") <| rows)
+    children.push(ul(id="tools", class=tools_list_class()) <| rows)
   } else {
     // `toggle_tools` opens the view and `load_tools` sets `tools_loading` in the same tick;
     // this arm only covers a repaint before that batch lands, and still says loading.
     children.push(
-      p(id="tools-loading", class="hint") <| [
+      p(id="tools-loading", class=view_hint_class()) <| [
         text("Loading tool artifacts…"),
       ],
     )
   }
-  section(id="tools-view", class="tools-view") <| children
+  section(id="tools-view", class=tools_view_class()) <| children
 }
 
 ///|
@@ -3124,7 +3096,7 @@ fn tools_view(app : App) -> DomNode {
 fn connection_banner(app : App) -> DomNode {
   p(
     id="connection-banner",
-    class="connection",
+    class=connection_class(),
     dyn_attrs=[
       ("aria-live", attr_static("polite")),
       ("aria-atomic", attr_static("true")),
@@ -3178,10 +3150,10 @@ fn say_bar(app : App) -> DomNode {
   } else {
     "Attach a file for the agent to read at /human/files/…"
   }
-  div(class="say") <| [
+  div(class=say_class()) <| [
     input(
       id="say-input",
-      class="say-input",
+      class=say_input_class(),
       placeholder="say something to this session",
       // A placeholder is not a name: a screen reader has to hear what this box is for.
       dyn_attrs=[
@@ -3196,7 +3168,7 @@ fn say_bar(app : App) -> DomNode {
     ),
     button(
       id="human-attach",
-      class="human-attach",
+      class=human_attach_class(),
       disabled=attach_disabled,
       dyn_attrs=[
         ("title", attr_static(attach_title)),
@@ -3208,7 +3180,7 @@ fn say_bar(app : App) -> DomNode {
     ],
     input(
       id="human-file-input",
-      class="human-file-input",
+      class=human_file_input_class(),
       type_="file",
       disabled=attach_disabled,
       dyn_attrs=[
@@ -3229,7 +3201,7 @@ fn say_bar(app : App) -> DomNode {
     ),
     button(
       id="send",
-      class="send",
+      class=send_button_class(),
       disabled=!can_send,
       dyn_attrs=[("title", attr_static(send_title))],
       on=events().click(fn(_) { app.send() }),
@@ -3238,7 +3210,7 @@ fn say_bar(app : App) -> DomNode {
     ],
     button(
       id="stop",
-      class="stop",
+      class=stop_button_class(),
       disabled=!can_stop_command,
       dyn_attrs=[("title", attr_static(stop_title))],
       on=events().click(fn(_) { app.stop_session() }),
@@ -3266,7 +3238,7 @@ fn action_hints(app : App) -> DomNode {
       if text_value == "" {
         text("")
       } else {
-        p(id="action-hint", class="hint") <| [
+        p(id="action-hint", class=hint_class()) <| [
           text(text_value),
         ]
       }
@@ -3315,25 +3287,27 @@ fn main_view(app : App) -> DomNode {
     app.tools_unsupported.get(),
     app.tools.get().length(),
   )
-  div(class="app") <| [
-    section(id="session-list", class="list") <| [
-      div(class="list-head") <| [
-        h1() <| [
+  div(class=app_class()) <| [
+    section(id="session-list", class=session_list_class()) <| [
+      div(class=list_head_class()) <| [
+        h1(class=list_title_class()) <| [
           text("Sessions"),
         ],
-        span(class="count") <| [
+        span(class=count_class()) <| [
           text(sessions.length().to_string()),
         ],
       ],
       new_session_zone(app),
-      ul(id="sessions", dyn_attrs=[("aria-label", attr_static("Sessions"))]) <| session_rows(
-        app,
-      ),
+      ul(
+        id="sessions",
+        class=sessions_list_class(),
+        dyn_attrs=[("aria-label", attr_static("Sessions"))],
+      ) <| session_rows(app),
       // After the session list and before the token link: opening the tools view keeps the
       // list visible, so the toggle sits with the list it belongs beside.
       button(
         id="tools-toggle",
-        class="tools-toggle",
+        class=tools_toggle_class(app.show_tools.get()),
         dyn_attrs=[
           (
             "aria-pressed",
@@ -3347,7 +3321,7 @@ fn main_view(app : App) -> DomNode {
       // Projects sits beside Tools in the sidebar; opening it keeps the list visible.
       button(
         id="projects-toggle",
-        class="tools-toggle projects-toggle",
+        class=projects_toggle_class(app.show_projects.get()),
         dyn_attrs=[
           (
             "aria-pressed",
@@ -3362,7 +3336,7 @@ fn main_view(app : App) -> DomNode {
       // Tools/Projects in the sidebar.
       button(
         id="proposals-toggle",
-        class="tools-toggle proposals-toggle",
+        class=proposals_toggle_class(app.show_proposals.get()),
         dyn_attrs=[
           (
             "aria-pressed",
@@ -3375,13 +3349,13 @@ fn main_view(app : App) -> DomNode {
       ],
       button(
         id="disconnect",
-        class="link",
+        class=link_class(),
         on=events().click(fn(_) { app.disconnect() }),
       ) <| [
         text("Use a different token"),
       ],
     ],
-    section(class="detail-host") <| right,
+    section(class=detail_host_class()) <| right,
   ]
 }
 

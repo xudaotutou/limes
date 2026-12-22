@@ -79,11 +79,20 @@ test "message_body and new_session_body carry exactly their fields, escaped" {
 
 ///|
 test "session_status_class: stopped gets its own badge class" {
-  assert_eq(session_status_class("running"), "status status-running")
-  assert_eq(session_status_class("done"), "status status-done")
-  assert_eq(session_status_class("failed"), "status status-failed")
-  assert_eq(session_status_class("stopped"), "status status-stopped")
-  assert_eq(session_status_class("something-else"), "status status-unknown")
+  // The marker classes stay first and in the same order; generated atomic classes follow.
+  assert_true(
+    session_status_class("running").has_prefix("status status-running "),
+  )
+  assert_true(session_status_class("done").has_prefix("status status-done "))
+  assert_true(
+    session_status_class("failed").has_prefix("status status-failed "),
+  )
+  assert_true(
+    session_status_class("stopped").has_prefix("status status-stopped "),
+  )
+  assert_true(
+    session_status_class("something-else").has_prefix("status status-unknown "),
+  )
 }
 
 ///|

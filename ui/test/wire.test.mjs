@@ -1574,15 +1574,18 @@ for (const [selector, label] of [
     "aria-label=" + ariaLabel,
   );
 }
-// The class is only worth anything if the stylesheet separates the two colours.
+// The class is only worth anything if the generated atoms separate the two colours: the ok
+// notice carries the green atom and not the red one; the red atom still exists in #luna-css.
 {
-  const css = fs.readFileSync(htmlPath, "utf8");
-  const notice = css.match(/\.notice\s*\{[^}]*color\s*:\s*([^;]+);/)?.[1]?.trim();
-  const ok = css.match(/\.notice\.ok\s*\{[^}]*color\s*:\s*([^;]+);/)?.[1]?.trim();
+  const css = dom.window.document.querySelector("style#luna-css")?.textContent ?? "";
+  const tokens = ($("#notice")?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const okAtom = tokens.find((t) => t.startsWith("_") && css.includes("." + t + "{color:var(--ok)}"));
+  const errorAtom = /\._[0-9a-z]+\{color:var\(--danger\)\}/.test(css);
+  const hasErrorAtom = tokens.some((t) => t.startsWith("_") && css.includes("." + t + "{color:var(--danger)}"));
   assert(
-    notice !== undefined && ok !== undefined && notice !== ok,
-    "styles: .notice.ok is a different colour from the error .notice",
-    "notice=" + notice + " ok=" + ok,
+    okAtom !== undefined && errorAtom && !hasErrorAtom,
+    "styles: the ok notice atom is green while the error notice atom is red",
+    "class=" + ($("#notice")?.className ?? ""),
   );
 }
 
@@ -2407,8 +2410,11 @@ assert(
   q2("#notice")?.textContent,
 );
 {
-  const css = fs.readFileSync(htmlPath, "utf8");
-  assert(/\.status-stopped\s*\{/.test(css), "styles: .status-stopped badge rule exists");
+  const css = dom2.window.document.querySelector("style#luna-css")?.textContent ?? "";
+  const atoms = (stoppedRow?.querySelector(".status")?.getAttribute("class") ?? "").split(/\s+/).filter((t) => t.startsWith("_"));
+  const hasWarn = atoms.some((t) => css.includes("." + t + "{color:var(--warn)}"));
+  const hasBorder = atoms.some((t) => css.includes("." + t + "{border-color:var(--border-strong)}"));
+  assert(hasWarn && hasBorder, "styles: the stopped badge carries its warn colour and border atoms from #luna-css", "atoms=" + atoms.join(","));
 }
 
 // 21. A failed background poll raises a non-blocking connection banner while keeping the
@@ -5296,10 +5302,10 @@ assert(calls.slice(pollMark).some((call) => /\/events\?since=/.test(String(call.
 assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action stays usable after the repaint");
 
 // ---------------------------------------------------------------------------------------
-// Luna CSS Style API + static file/Projects styles. The Proposals view is rendered with
-// generated atomic classes beside its marker classes; one #luna-css stylesheet holds every
-// generated rule and is never re-injected on repaint; the legacy files/Projects/human/git CSS
-// is served statically from index.html instead of being injected by the bundle.
+// Luna CSS Style API: every view (Proposals and the migrated shell/session/file/Projects/git
+// views) is rendered with generated atomic classes beside its marker classes; one #luna-css
+// stylesheet holds every generated rule and is never re-injected on repaint; index.html is the
+// minimal page base/token layer only.
 // ---------------------------------------------------------------------------------------
 {
   const lunaStyleEls = qa2("style#luna-css");
@@ -5374,20 +5380,22 @@ assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action 
   assert(hasAtomRule(q2("#proposal-grant-0"), ["create", "proposal-grant"], ":hover{background:#21446f}"), "proposal css: Grant carries the generated create hover atom");
   assert(hasAtomRule(q2("#proposal-reject-0"), ["delete", "proposal-reject"], ":hover{background:var(--danger-bg)}"), "proposal css: Reject carries the generated danger hover atom");
   assert(hasAtomRule(q2("#proposal-reason-0"), ["proposal-reason"], "::placeholder{color:var(--faint)}"), "proposal css: the reject reason input carries the generated placeholder atom");
-  const createHover = servedHtml.match(/\.create:hover,[^{]*\{([^}]*)\}/)?.[1] ?? "";
-  const deleteHover = servedHtml.match(/\.delete:hover\{([^}]*)\}/)?.[1] ?? "";
-  const hasHoverDecls = (el, markers, hoverCss) =>
-    hoverCss
-      .split(";")
-      .map((decl) => decl.trim())
-      .filter(Boolean)
-      .every((decl) => classTokens(el).some((token) => !markers.includes(token) && lunaCss.includes("." + token + ":hover{" + decl + "}")));
+  // The shared .create/.delete look now lives in atomic classes too, so Grant/Reject carry the
+  // same base and hover declarations as atoms (none of it is hand-written in index.html).
+  const hasDecl = (el, markers, decl, pseudo = "") =>
+    classTokens(el).some(
+      (token) => !markers.includes(token) && lunaCss.includes("." + token + pseudo + "{" + decl + "}"),
+    );
+  const grantHas = (decl, pseudo = "") => hasDecl(q2("#proposal-grant-0"), ["create", "proposal-grant"], decl, pseudo);
+  const rejectHas = (decl, pseudo = "") => hasDecl(q2("#proposal-reject-0"), ["delete", "proposal-reject"], decl, pseudo);
   assert(
-    createHover !== "" && deleteHover !== "" &&
-      hasHoverDecls(q2("#proposal-grant-0"), ["create", "proposal-grant"], createHover) &&
-      hasHoverDecls(q2("#proposal-reject-0"), ["delete", "proposal-reject"], deleteHover),
-    "static css: .create:hover/.delete:hover still apply logically (Grant/Reject carry the same hover declarations as atoms)",
-    "createHover=" + createHover + " deleteHover=" + deleteHover,
+    grantHas("background:#1b3557") && grantHas("border:1px solid #30598e") && grantHas("color:#d6e7ff") &&
+      grantHas("background:#21446f", ":hover") && grantHas("border-color:#3d6da9", ":hover") &&
+      rejectHas("background:transparent") && rejectHas("border:1px solid var(--border-strong)") && rejectHas("color:var(--text-soft)") &&
+      rejectHas("background:var(--danger-bg)", ":hover") && rejectHas("border-color:var(--danger-border)", ":hover") && rejectHas("color:var(--danger)", ":hover") &&
+      !servedHtml.includes(".create:hover") && !servedHtml.includes(".delete:hover"),
+    "luna css: Grant/Reject carry the shared create/delete base and hover atoms; those rules are no longer static",
+    "grant=" + (q2("#proposal-grant-0")?.getAttribute("class") ?? "") + " reject=" + (q2("#proposal-reject-0")?.getAttribute("class") ?? ""),
   );
 
   // A repaint rebuilds #app only: the head stylesheet stays exactly one, unchanged.
@@ -5458,19 +5466,31 @@ assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action 
     qa2("style").map((s) => s.id || "(static)").join(","),
   );
 
-  // The served page shell carries the moved file/Projects/human/git rules statically, once, and
-  // no Proposals visual CSS at all.
-  const staticSelectors = [".attach-row{", ".staged-file{", ".files-view{", ".files-head{", ".files-tab{", ".project-card{", ".project-form{", ".human-attach{", ".new-repo-url{", ".push-input{"];
-  const missingStatic = staticSelectors.filter((selector) => !servedHtml.includes(selector));
-  assert(missingStatic.length === 0, "static css: file/Projects/human/git rules are in index.html from first paint", "missing=" + missingStatic.join(","));
+  // The old file/Projects/human/git rules are not in index.html any more: their declarations
+  // are generated atoms in #luna-css, and the shared right-pane scroll declarations appear once.
+  const migratedDecls = [
+    "display:flex", "align-items:center", "gap:8px", "padding:6px 10px", "border:1px solid var(--border-strong)",
+    "padding:12px 14px", "border-radius:10px", "background:var(--panel)", "padding:7px 12px",
+    "border-bottom:none", "border-radius:8px 8px 0 0", "padding:10px 12px", "max-width:640px",
+    "padding:9px 11px", "background:transparent", "padding:8px 9px", "flex:1 1 170px",
+    "padding:5px 8px", "max-width:260px", "white-space:pre",
+  ];
+  const missingMigrated = migratedDecls.filter((decl) => !lunaCss.includes(decl));
+  assert(missingMigrated.length === 0, "luna css: the old file/Projects/human/git declarations are generated in #luna-css", "missing=" + missingMigrated.join(","));
+  const staticViewSelectors = [".attach-row{", ".staged-file{", ".files-view{", ".files-head{", ".files-tab{", ".project-card{", ".project-form{", ".human-attach{", ".new-repo-url{", ".push-input{"];
+  const missingStatic = staticViewSelectors.filter((selector) => servedHtml.includes(selector));
+  assert(missingStatic.length === 0, "static css: migrated file/Projects/human/git selectors are gone from index.html", "still=" + missingStatic.join(","));
   assert(
-    servedHtml.includes(".delete:hover{") && servedHtml.includes(".create:hover"),
-    "static css: the shared create/delete hover rules stay in index.html",
+    !servedHtml.includes(".delete:hover") && !servedHtml.includes(".create:hover") && !servedHtml.includes(".notice") && !servedHtml.includes(".status-stopped"),
+    "static css: shared create/delete/notice/status rules are no longer hand-written in index.html",
+  );
+  const paneOnce = ["scrollbar-gutter:stable", "padding-right:4px", "min-height:0", "overflow:auto"].every(
+    (decl) => lunaCss.split(decl).length - 1 === 1,
   );
   assert(
-    servedHtml.split(".files-view{").length - 1 === 1,
-    "static css: .files-view is declared once (no duplicated file rules)",
-    "count=" + (servedHtml.split(".files-view{").length - 1),
+    paneOnce && !servedHtml.includes(".files-view{"),
+    "luna css: the shared right-pane declarations are generated once and absent from index.html",
+    "paneOnce=" + paneOnce,
   );
   assert(
     !/\.proposal-[a-z0-9-]*/.test(servedHtml) && !servedHtml.includes("proposals-view"),
@@ -5480,6 +5500,495 @@ assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action 
     !servedHtml.includes("files-styles") && !servedHtml.includes("ensure_extra_styles"),
     "static css: index.html has no runtime-injection marker or legacy helper reference",
   );
+}
+
+// ---------------------------------------------------------------------------------------
+// Luna CSS migration coverage: every view (auth, sidebar/New form, detail/timeline, say bar,
+// Tools, Files tabs/tree/preview, Projects, human files, git actions, Proposals) keeps its
+// marker classes first and carries generated atoms wired to the single #luna-css sheet. The
+// served index.html is the base/token layer only; repaints never duplicate or rewrite the
+// generated style; view switching, typing and drafts still behave as before.
+// ---------------------------------------------------------------------------------------
+{
+  const servedHtml = fs.readFileSync(htmlPath, "utf8");
+  const staticCss = (servedHtml.match(/<style>([\s\S]*?)<\/style>/) ?? [])[1] ?? "";
+  const lunaCssAtStart = q2("style#luna-css")?.textContent ?? "";
+  const classTokens = (el) =>
+    (typeof el?.getAttribute === "function" ? el.getAttribute("class") : "")?.split(/\s+/).filter(Boolean) ?? [];
+  const inLunaSheet = (cls) =>
+    lunaCssAtStart.includes("." + cls + "{") || lunaCssAtStart.includes("." + cls + ":");
+  const assertMarkersAtoms = (el, markers, label) => {
+    const tokens = classTokens(el);
+    const missing = markers.filter((m) => !tokens.includes(m));
+    const atoms = tokens.filter((t) => t.startsWith("_"));
+    const first = tokens.slice(0, markers.length);
+    const orderOk = markers.every((m, i) => first[i] === m);
+    const unwired = atoms.filter((t) => !inLunaSheet(t));
+    assert(
+      el !== null && missing.length === 0 && atoms.length > 0 && orderOk && unwired.length === 0,
+      label,
+      el === null
+        ? "element missing"
+        : "class=" + (el.getAttribute("class") ?? "") + " missing=" + missing.join(",") + " orderOk=" + orderOk + " unwired=" + unwired.join(","),
+    );
+  };
+  const assertAtomsOnly = (el, label) => {
+    const tokens = classTokens(el);
+    const atoms = tokens.filter((t) => t.startsWith("_"));
+    const markers = tokens.filter((t) => !t.startsWith("_"));
+    const unwired = atoms.filter((t) => !inLunaSheet(t));
+    assert(
+      el !== null && atoms.length > 0 && markers.length === 0 && unwired.length === 0,
+      label,
+      el === null ? "element missing" : "class=" + (el.getAttribute("class") ?? "") + " unwired=" + unwired.join(","),
+    );
+  };
+  const assertAtomsWired = (root, label) => {
+    const bad = [];
+    const nodes = root ? [root, ...root.querySelectorAll("[class]")] : [];
+    for (const el of nodes) {
+      for (const token of classTokens(el)) {
+        if (token.startsWith("_") && !inLunaSheet(token)) bad.push(token);
+        if (token.includes("[object") || token === "undefined") bad.push(token);
+      }
+    }
+    assert(bad.length === 0, label, [...new Set(bad)].slice(0, 8).join(","));
+  };
+
+  // 1. The served page kept only the documented base layer: :root tokens, the element reset,
+  //    #app, and the generic focus/selection pseudo rules; no view, media or keyframe CSS.
+  const staticNoComments = staticCss.replace(/\/\*[\s\S]*?\*\//g, "");
+  const staticSelectors = [...staticNoComments.matchAll(/([^{}]+)\{/g)].map((m) =>
+    m[1].trim().replace(/\s+/g, ""),
+  );
+  const baseSelectors = new Set([
+    ":root", "*", "html,body", "body", "button,input,textarea", "button", "button:disabled",
+    ":focus-visible", "::selection", "#app", "ul",
+  ]);
+  const unexpectedSelectors = staticSelectors.filter((s) => !baseSelectors.has(s));
+  assert(
+    staticSelectors.length === baseSelectors.size && unexpectedSelectors.length === 0,
+    "migration css: index.html holds only the base/token selectors",
+    "selectors=" + staticSelectors.join(" | "),
+  );
+  assert(
+    staticCss.includes("color-scheme:dark") && staticCss.includes("--bg:#0b0e14") &&
+      staticCss.includes("--accent:#6aa7ff") && staticCss.includes("--mono:ui-monospace") &&
+      staticCss.includes("box-sizing:border-box") && staticCss.includes("height:100dvh") &&
+      staticCss.includes("outline:2px solid var(--accent)") && staticCss.includes("list-style:none") &&
+      !staticCss.includes("@media") && !staticCss.includes("@keyframes") &&
+      !staticCss.includes(".hint") && !staticCss.includes(".notice") && !staticCss.includes(".session"),
+    "migration css: the base layer carries the tokens/reset/#app and no view rules or at-rules",
+  );
+  assert(
+    (servedHtml.match(/<style>/g) ?? []).length === 1 && !servedHtml.includes('id="luna-css"'),
+    "migration css: index.html has one static base style and no generated sheet",
+  );
+  // Full base-layer manifest: every declaration the old :root/reset/#app/focus/selection base
+  // rules carried is still present in index.html (the base layer was moved, not rewritten).
+  const baseDeclManifest = [
+    "color-scheme:dark", "--bg:#0b0e14",
+    "--panel:#10141c", "--panel-2:#151a24",
+    "--panel-3:#1a2130", "--border:#232a36",
+    "--border-strong:#2e3949", "--text:#e7ebf2",
+    "--text-soft:#c6cdd9", "--muted:#8b95a7",
+    "--faint:#7a8496", "--accent:#6aa7ff",
+    "--accent-strong:#8bbaff", "--accent-soft:#14243b",
+    "--ok:#82d99a", "--ok-bg:#13251a",
+    "--danger:#f2a0a0", "--danger-bg:#2a1519",
+    "--danger-border:#5a2932", "--warn:#e8c07d",
+    "--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,\"Liberation Mono\",monospace", "box-sizing:border-box",
+    "height:100%", "margin:0",
+    "background:var(--bg)", "color:var(--text)",
+    "font:14px/1.5 ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif", "-webkit-font-smoothing:antialiased",
+    "font:inherit", "color:inherit",
+    "cursor:pointer", "cursor:default",
+    "outline:2px solid var(--accent)", "outline-offset:2px",
+    "background:#284a78", "height:100vh",
+    "height:100dvh", "list-style:none",
+    "padding:0",
+  ];
+  const missingBase = baseDeclManifest.filter((decl) => !staticCss.includes(decl));
+  assert(missingBase.length === 0, "migration css: the base layer retains every old :root/reset/#app/focus/selection declaration", "missing=" + missingBase.join(","));
+
+  // 2. Representative shell/session view: probe selected; human file, endpoint, project tag.
+  await reset2(
+    [probeBase(), benchBase(), filedBase()],
+    { probe: { project_id: "prj_1", summary: "migrated summary" } },
+  );
+  projectsList = [projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs")];
+  sourcesBySession.probe = [...defaultSources().filed, gitSource()];
+  workspaceBySession.probe = defaultWorkspace().filed;
+  diffBySession.probe = defaultDiff().filed;
+  artifactsBySession.probe = defaultArtifacts().filed;
+  humanFilesBySession.probe = [
+    {
+      id: "hf_existing",
+      name: "human-note.txt",
+      path: "/human/files/human-note.txt",
+      bytes: 5,
+      sha256: "f".repeat(64),
+      created_at: 1797811400,
+    },
+  ];
+  click2(row2("probe"));
+  await wait(420);
+
+  assertMarkersAtoms(q2(".app"), ["app"], "migration css: .app keeps its marker plus grid atoms");
+  assertMarkersAtoms(q2("#session-list"), ["list"], "migration css: the sidebar keeps its list marker plus atoms");
+  assertMarkersAtoms(q2(".list-head"), ["list-head"], "migration css: the sidebar heading row keeps its marker plus atoms");
+  assertAtomsOnly(q2(".list-head h1"), "migration css: the Sessions h1 carries generated title atoms");
+  assertMarkersAtoms(q2(".list-head .count"), ["count"], "migration css: the count badge keeps its marker plus atoms");
+  assertAtomsOnly(q2("#sessions"), "migration css: #sessions carries its list-layout atoms");
+  assertMarkersAtoms(q2("#sessions li.session.selected"), ["session", "selected"], "migration css: the selected session row keeps selected plus atoms");
+  assertMarkersAtoms(qa2("#sessions li.session").find((row) => !row.classList.contains("selected")), ["session"], "migration css: an unselected session row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session-title"), ["session-title"], "migration css: session-title keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session .task"), ["task"], "migration css: the sidebar task keeps its task marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session-meta"), ["session-meta"], "migration css: session-meta keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session .id"), ["id"], "migration css: the session id keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session .status"), ["status", "status-running"], "migration css: a running status badge keeps status/status-running plus atoms");
+  assertMarkersAtoms(q2("#session-list .session .turns"), ["turns"], "migration css: turns keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#session-list .session .cost"), ["cost"], "migration css: cost keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-session"), ["new"], "migration css: New session keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".new-zone"), ["new-zone"], "migration css: new-zone keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools-toggle"), ["tools-toggle"], "migration css: the Tools toggle keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects-toggle"), ["tools-toggle", "projects-toggle"], "migration css: the Projects toggle keeps its two markers plus atoms");
+  assertMarkersAtoms(q2("#proposals-toggle"), ["tools-toggle", "proposals-toggle"], "migration css: the Proposals toggle keeps its two markers plus atoms");
+  assertMarkersAtoms(q2("#disconnect"), ["link"], "migration css: the disconnect link keeps its marker plus atoms");
+
+  assertMarkersAtoms(q2(".detail-host"), ["detail-host"], "migration css: detail-host keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#detail-body"), ["pane"], "migration css: the detail body keeps its pane marker plus scroll atoms");
+  assertMarkersAtoms(q2(".detail-head"), ["detail-head"], "migration css: detail-head keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".detail-title"), ["detail-title"], "migration css: detail-title keeps its marker plus atoms");
+  assertAtomsOnly(q2(".detail-head h2"), "migration css: the detail h2 carries its title atoms");
+  assertMarkersAtoms(q2(".detail-head .session-ref"), ["session-ref"], "migration css: the detail session-ref keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".detail-actions"), ["detail-actions"], "migration css: detail-actions keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#files-toggle"), ["files-toggle"], "migration css: the Files button keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#delete-session"), ["delete"], "migration css: Stop session keeps its delete marker plus atoms");
+  assertMarkersAtoms(q2(".pane .meta.endpoint"), ["meta", "endpoint"], "migration css: the endpoint keeps meta/endpoint markers plus atoms");
+  assertMarkersAtoms(q2(".meta.project-tag"), ["meta", "project-tag"], "migration css: the project tag line keeps meta/project-tag plus atoms");
+  assertMarkersAtoms(q2("#project-tag"), ["project-link"], "migration css: the project link keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".pane .summary"), ["summary"], "migration css: the summary keeps its marker plus atoms");
+  assertAtomsOnly(q2("#timeline"), "migration css: #timeline carries its stack atoms");
+  assertMarkersAtoms(q2("#timeline li.ev"), ["ev", "k-system"], "migration css: a timeline row keeps ev/k-system plus atoms");
+  assertMarkersAtoms(q2("#timeline .seq"), ["seq"], "migration css: the sequence column keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#timeline .kind"), ["kind"], "migration css: the kind column keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#timeline .detail"), ["detail"], "migration css: the detail column keeps its marker plus atoms");
+  assert(
+    classTokens(q2("#timeline .kind")).some((t) => lunaCssAtStart.includes("." + t + "{color:var(--muted)}")),
+    "migration css: the system kind carries its muted colour atom",
+  );
+  assertMarkersAtoms(q2(".say"), ["say"], "migration css: the say bar keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#say-input"), ["say-input"], "migration css: the say input keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#human-attach"), ["human-attach"], "migration css: Attach file keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#human-file-input"), ["human-file-input"], "migration css: the hidden human file input keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#send"), ["send"], "migration css: Send keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#stop"), ["stop"], "migration css: Stop command keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#human-zone"), ["human-zone"], "migration css: the human-file zone keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#human-files"), ["human-file-list"], "migration css: the human-file list keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#human-files .human-file"), ["source-row", "human-file"], "migration css: a human-file row keeps source-row/human-file plus atoms");
+  assertMarkersAtoms(q2("#human-files .human-file .file-meta"), ["file-meta"], "migration css: a human-file meta line keeps its marker plus mono atoms");
+  assertMarkersAtoms(q2("#human-files-hint"), ["hint"], "migration css: the human-files hint keeps its marker plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the detail/sidebar view is in #luna-css");
+
+  // 3. Failure diagnostics + subtasks: the descendant rules are atoms on the rows themselves.
+  detailOverrides.probe = {
+    ...(detailOverrides.probe || {}),
+    diagnostics: {
+      phase: "Failed",
+      exit_code: null,
+      containers: [
+        { name: "agent", state: "terminated", reason: "Error", exit_code: 1, message: "agent command failed" },
+      ],
+      events: [],
+    },
+    subtasks: [{ id: 1, kind: "agent", harness: "plan", at: "agents/agent-1", state: "done" }],
+  };
+  click2(row2("bench"));
+  await wait(160);
+  click2(row2("probe"));
+  await wait(320);
+  assertMarkersAtoms(q2(".failure"), ["failure"], "migration css: the failure box keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".failure .failure-head"), ["notice", "failure-head"], "migration css: the failure headline keeps notice/failure-head plus atoms");
+  assertMarkersAtoms(q2(".failure .subtasks-label"), ["subtasks-label"], "migration css: a subtasks label keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".failure .subtasks"), ["subtasks"], "migration css: a diagnostics list keeps its subtasks marker plus atoms");
+  assertMarkersAtoms(q2(".failure li.subtask.diagnostic"), ["subtask", "diagnostic"], "migration css: a diagnostic row keeps subtask/diagnostic plus failure atoms");
+  assertMarkersAtoms(q2(".failure .hint"), ["hint"], "migration css: the failure hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".pane > .subtasks"), ["subtasks"], "migration css: the subtask list keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".pane li.subtask"), ["subtask"], "migration css: a subtask row keeps its marker plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the failure/subtask view is in #luna-css");
+
+  // 4. New form: attachments, Run commands consent and repository/project source controls.
+  click2(q2("#new-session"));
+  await wait(220);
+  assertMarkersAtoms(q2("#new-form"), ["new-form"], "migration css: the New form keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-task"), ["new-task"], "migration css: the task textarea keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-model"), ["new-model"], "migration css: the model input keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-form .new-actions"), ["new-actions"], "migration css: the new-actions row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#create-session"), ["create"], "migration css: Create keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#cancel-new"), ["cancel"], "migration css: Cancel keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-form .form-hint"), ["hint", "form-hint"], "migration css: the form hint keeps hint/form-hint plus atoms");
+  assertMarkersAtoms(q2(".attach-row"), ["attach-row"], "migration css: the attach row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#attach-files"), ["attach-button"], "migration css: the attach button keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-files"), ["new-files"], "migration css: the file picker keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".attach-hint"), ["attach-hint"], "migration css: the attach hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".shell-toggle"), ["shell-toggle"], "migration css: the shell toggle row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-allow-shell"), ["allow-shell"], "migration css: the Run commands box keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-form .shell-label"), ["shell-label"], "migration css: the Run commands label keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-shell-hint"), ["hint"], "migration css: the shell consent hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-source-hint"), ["hint", "new-source-hint"], "migration css: the single-source hint keeps hint/new-source-hint plus atoms");
+  assertMarkersAtoms(q2(".new-repo-row"), ["new-repo-row"], "migration css: the repo row keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".new-repo-row .new-source-label"), ["new-source-label"], "migration css: the repo label keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-repo-url"), ["new-repo-url"], "migration css: the repo URL input keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-repo-ref"), ["new-repo-ref"], "migration css: the repo ref input keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".new-project-row"), ["new-project-row"], "migration css: the project row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-project"), ["new-project"], "migration css: the project select keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-repo-hint"), ["hint"], "migration css: the repo hint keeps its marker plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the New form is in #luna-css");
+
+  // A staged file chip carries its state marker and atoms (the uploading/uploaded variants are
+  // selected by the same helper and covered by the white-box helper checks).
+  pickFiles([fileOf("notes.md", fileTexts["notes.md"])]);
+  await wait(140);
+  assertMarkersAtoms(q2("#new-files-list"), ["staged-files"], "migration css: the staged list keeps its marker plus atoms");
+  const stagedChip = q2("#new-files-list .staged-file");
+  assertMarkersAtoms(stagedChip, ["staged-file", "state-ready"], "migration css: a staged chip keeps staged-file/state-ready plus atoms");
+  assertMarkersAtoms(q2("#new-files-list .staged-name"), ["staged-name"], "migration css: the chip name keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-files-list .staged-size"), ["staged-size"], "migration css: the chip size keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-files-list .staged-state"), ["staged-state"], "migration css: the chip state keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#new-files-list .staged-remove"), ["staged-remove"], "migration css: the chip Remove keeps its marker plus atoms");
+  assert(
+    classTokens(q2("#new-files-list .staged-state")).some((t) => lunaCssAtStart.includes("." + t + "{color:var(--muted)}")),
+    "migration css: a ready chip's state carries the muted colour atom",
+  );
+  click2(q2("#new-files-list .staged-remove"));
+  await wait(160);
+  click2(q2("#cancel-new"));
+  await wait(160);
+
+  // 5. Files view: header/tabs, Sources (upload + git), Workspace tree + preview, Outputs
+  //    artifacts, Diff, and the Git patch/push actions.
+  click2(q2("#files-toggle"));
+  await wait(420);
+  click2(q2("#files-tab-sources"));
+  await wait(320);
+  assertMarkersAtoms(q2("#files-view"), ["files-view"], "migration css: the Files view keeps its marker plus scroll atoms");
+  assertMarkersAtoms(q2("#files-view .files-head"), ["files-head"], "migration css: the Files head keeps its marker plus atoms");
+  assertAtomsOnly(q2("#files-view .files-head h2"), "migration css: the Files h2 carries its title atoms");
+  assertMarkersAtoms(q2("#files-session"), ["session-ref"], "migration css: the Files session ref keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#files-view .files-actions"), ["files-actions"], "migration css: the Files actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#files-refresh"), ["cancel"], "migration css: Files Refresh keeps its cancel marker plus atoms");
+  assertMarkersAtoms(q2("#files-close"), ["cancel"], "migration css: Files Close keeps its cancel marker plus atoms");
+  assertMarkersAtoms(q2("#git-actions"), ["files-git-actions"], "migration css: the git actions row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#export-patch"), ["download"], "migration css: Download patch keeps its download marker plus atoms");
+  assertMarkersAtoms(q2("#push-branch-input"), ["push-input"], "migration css: the push branch input keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#push-branch"), ["download", "push"], "migration css: Push branch keeps download/push markers plus atoms");
+  assertMarkersAtoms(q2("#files-view .files-tabs"), ["files-tabs"], "migration css: the tab strip keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#files-tab-sources"), ["files-tab", "active"], "migration css: the active tab keeps files-tab/active plus atoms");
+  assertMarkersAtoms(q2("#files-tab-workspace"), ["files-tab"], "migration css: an inactive tab keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#files-body"), ["files-body"], "migration css: the files body keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#sources"), ["file-list"], "migration css: the sources list keeps its marker plus atoms");
+  const sourceRows = qa2("#sources li.source-row");
+  assertMarkersAtoms(sourceRows.find((row) => !row.classList.contains("source-git")), ["source-row"], "migration css: an upload source row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#sources .source-git"), ["source-row", "source-git"], "migration css: a git source row keeps source-row/source-git plus atoms");
+  assertMarkersAtoms(q2("#sources .source-git .file-main"), ["file-main"], "migration css: a source file-main keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#sources .source-git .file-name"), ["file-name"], "migration css: a source file-name keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#sources .source-git .git-url"), ["file-meta", "git-url"], "migration css: the git URL keeps file-meta/git-url plus mono atoms");
+  assertMarkersAtoms(q2("#sources .source-git .git-ref"), ["file-meta", "git-ref"], "migration css: the git ref keeps file-meta/git-ref plus atoms");
+  assertMarkersAtoms(q2("#sources .source-git .git-commit"), ["file-meta", "git-commit"], "migration css: the git commit keeps file-meta/git-commit plus atoms");
+  assertMarkersAtoms(q2("#sources .download"), ["download"], "migration css: a source Download keeps its marker plus atoms");
+
+  // Workspace: directories, files, selection and the preview panel.
+  click2(q2("#files-tab-workspace"));
+  await wait(340);
+  assertMarkersAtoms(q2("#files-tab-workspace"), ["files-tab", "active"], "migration css: the Workspace tab becomes active with atoms");
+  assertMarkersAtoms(q2("#workspace-tree"), ["file-list"], "migration css: the workspace tree keeps its marker plus atoms");
+  assertMarkersAtoms(q2(".workspace-meta"), ["workspace-meta"], "migration css: the workspace meta row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-root"), ["pill"], "migration css: the workspace root pill keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-diff-state"), ["pill"], "migration css: the diff-state pill keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-count"), ["count"], "migration css: the workspace count keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-truncated"), ["hint"], "migration css: the truncated-tree hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-skipped"), ["hint"], "migration css: the skipped hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#workspace-tree .tree-dir"), ["tree-entry", "tree-dir"], "migration css: a directory row keeps tree-entry/tree-dir plus atoms");
+  assertMarkersAtoms(q2("#workspace-tree .tree-dir .file-name"), ["file-name"], "migration css: a directory name keeps its marker plus mono atoms");
+  assertMarkersAtoms(q2("#workspace-tree .tree-file"), ["tree-entry", "tree-file"], "migration css: a file row keeps tree-entry/tree-file plus atoms");
+  assertMarkersAtoms(q2("#workspace-tree .tree-dir .file-kind"), ["file-kind"], "migration css: the DIR kind keeps its marker plus atoms");
+  click2(q2('#workspace-tree [data-path="notes.md"]'));
+  await wait(380);
+  assertMarkersAtoms(q2('#workspace-tree [data-path="notes.md"]'), ["tree-entry", "tree-file", "selected"], "migration css: the selected file row keeps selected plus atoms");
+  assertMarkersAtoms(q2("#preview-panel"), ["preview"], "migration css: the preview panel keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#preview-panel .preview-head"), ["preview-head"], "migration css: the preview head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#preview-title"), ["preview-title"], "migration css: the preview title keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#preview-origin"), ["file-meta"], "migration css: the preview origin keeps file-meta plus atoms");
+  assertMarkersAtoms(q2("#preview-text"), ["preview-text"], "migration css: the text preview keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#preview-panel .preview-actions"), ["preview-actions"], "migration css: the preview actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#preview-download"), ["download"], "migration css: preview Download keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#preview-pin"), ["download"], "migration css: Keep as output keeps its marker plus atoms");
+  click2(q2('#workspace-tree [data-path="outputs/chart.png"]'));
+  await wait(380);
+  assertMarkersAtoms(q2("#preview-image"), ["preview-image"], "migration css: the image preview keeps its marker plus atoms");
+
+  // Outputs: artifacts, meta layout and the preview message.
+  click2(q2("#files-tab-outputs"));
+  await wait(380);
+  assertMarkersAtoms(q2("#outputs-note"), ["hint"], "migration css: the outputs note keeps its hint marker plus atoms");
+  assertMarkersAtoms(q2("#outputs-declared-hint"), ["hint"], "migration css: the declared-artifacts hint keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts"), ["artifact-list"], "migration css: the artifact list keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts .artifact-card"), ["artifact-card"], "migration css: an artifact card keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts .artifact-head"), ["artifact-head"], "migration css: the artifact head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts .artifact-title"), ["artifact-title"], "migration css: the artifact title keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts .artifact-from"), ["artifact-from"], "migration css: the artifact origin badge keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#artifacts .artifact-card .file-meta"), ["file-meta"], "migration css: the artifact meta keeps file-meta plus its full-row atom");
+  assertMarkersAtoms(q2("#artifacts .artifact-actions"), ["artifact-actions"], "migration css: artifact actions keep their marker plus atoms");
+  click2(q2("#artifact-preview-art_report"));
+  await wait(320);
+  assertMarkersAtoms(q2("#preview-text"), ["preview-text"], "migration css: an output artifact preview keeps its text atoms");
+  click2(q2("#artifact-preview-art_chart"));
+  await wait(320);
+  assertMarkersAtoms(q2("#preview-image"), ["preview-image"], "migration css: an image artifact preview keeps its atoms");
+
+  // Diff tab.
+  click2(q2("#files-tab-diff"));
+  await wait(320);
+  assertMarkersAtoms(q2("#diff-text"), ["diff-text"], "migration css: the diff text keeps its marker plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the Files view is in #luna-css");
+  click2(q2("#files-close"));
+  await wait(160);
+
+  // 6. Tool artifacts view.
+  click2(q2("#tools-toggle"));
+  await wait(400);
+  assertMarkersAtoms(q2("#tools-view"), ["tools-view"], "migration css: the Tools view keeps its marker plus scroll atoms");
+  assertMarkersAtoms(q2("#tools-view .tools-head"), ["tools-head"], "migration css: the Tools head keeps its marker plus atoms");
+  assertAtomsOnly(q2("#tools-view .tools-head h2"), "migration css: the Tools h2 carries its title atoms");
+  assertMarkersAtoms(q2("#tools-count"), ["count"], "migration css: the Tools count keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools-refresh"), ["cancel"], "migration css: Tools Refresh keeps cancel plus the head atoms");
+  assertMarkersAtoms(q2("#tools"), ["tools"], "migration css: the tool list keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool"), ["tool"], "migration css: a tool card keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-head"), ["tool-head"], "migration css: the tool head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-name"), ["tool-name"], "migration css: the tool name keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-version"), ["tool-version"], "migration css: the tool version keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-visibility"), ["tool-visibility", "tool-visibility-shared"], "migration css: a shared visibility badge keeps its markers plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-description"), ["tool-description"], "migration css: the tool description keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-server"), ["tool-server"], "migration css: the tool server line keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-digests"), ["tool-digests"], "migration css: the digest row keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-digest"), ["tool-digest"], "migration css: a digest keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-permissions"), ["tool-permissions"], "migration css: permissions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-allowlist"), ["tool-allowlist"], "migration css: the allowlist keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#tools .tool-schema"), ["tool-schema"], "migration css: the schema block keeps its marker plus atoms");
+  assertAtomsOnly(q2("#tools .tool-schema summary"), "migration css: the schema summary carries its click/hover atoms");
+  assertMarkersAtoms(q2("#tools .tool-schema-json"), ["tool-schema-json"], "migration css: the schema JSON keeps its marker plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the Tools view is in #luna-css");
+  click2(q2("#tools-toggle"));
+  await wait(160);
+
+  // 7. Projects view: cards, form fields and the project create/delete buttons.
+  projectsList = [
+    projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs carefully"),
+    projectFixture("prj_2", "Beta", "file:///tmp/b.git", null, ""),
+  ];
+  click2(q2("#projects-toggle"));
+  await wait(380);
+  assertMarkersAtoms(q2("#projects-view"), ["files-view", "projects-view"], "migration css: the Projects view keeps files-view/projects-view plus atoms");
+  assertMarkersAtoms(q2("#projects-view .files-head"), ["files-head"], "migration css: the Projects head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects-view .files-actions"), ["files-actions"], "migration css: the Projects actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#projects-refresh"), ["cancel"], "migration css: Projects Refresh keeps its cancel marker plus atoms");
+  assertMarkersAtoms(q2("#projects"), ["project-list"], "migration css: the project list keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-card"), ["project-card"], "migration css: a project card keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-head"), ["project-head"], "migration css: the project head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-name"), ["project-name"], "migration css: the project name keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-ref"), ["project-ref"], "migration css: the project ref keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-url"), ["file-meta", "project-url"], "migration css: the project URL keeps file-meta/project-url plus atoms");
+  assertMarkersAtoms(q2("#projects .project-instructions"), ["project-instructions"], "migration css: project instructions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-times"), ["project-times"], "migration css: project times keep their marker plus atoms");
+  assertMarkersAtoms(q2("#projects .project-actions"), ["project-actions"], "migration css: project actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#project-use-0"), ["download"], "migration css: Use for new session keeps its download marker plus atoms");
+  assertMarkersAtoms(q2("#project-delete-0"), ["delete"], "migration css: project Delete keeps its delete marker plus atoms");
+  assertMarkersAtoms(q2("#project-form"), ["project-form"], "migration css: the project form keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#project-form .project-form-title"), ["project-form-title"], "migration css: the project form title keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#project-name"), ["project-field"], "migration css: a project field keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#project-instructions"), ["project-field", "project-instructions-input"], "migration css: the project instructions textarea keeps both markers plus atoms");
+  assertMarkersAtoms(q2("#project-form .project-form-actions"), ["project-form-actions"], "migration css: the project form actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#project-save"), ["create"], "migration css: Save project keeps its create marker plus atoms");
+  assertMarkersAtoms(q2("#project-form .hint"), ["hint"], "migration css: the project form hint keeps its marker plus no-margin atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the Projects view is in #luna-css");
+  click2(q2("#projects-close"));
+  await wait(160);
+
+  // 8. Proposals view (the pilot) re-checked with the shared files-head/count/cancel helpers.
+  proposalsList = [proposalFixture()];
+  click2(q2("#proposals-toggle"));
+  await wait(320);
+  assertMarkersAtoms(q2("#proposals-view"), ["files-view", "proposals-view"], "migration css: the Proposals view keeps files-view/proposals-view plus atoms");
+  assertMarkersAtoms(q2("#proposals-view .files-head"), ["files-head"], "migration css: the Proposals head keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#proposals-count"), ["count"], "migration css: the Proposals count keeps its marker plus atoms");
+  assertMarkersAtoms(q2("#proposals-view .files-actions"), ["files-actions"], "migration css: the Proposals actions keep their marker plus atoms");
+  assertMarkersAtoms(q2("#proposals-refresh"), ["cancel"], "migration css: Proposals Refresh keeps its cancel marker plus atoms");
+  assertMarkersAtoms(q2("#proposal-0"), ["proposal-card", "proposal-card-pending"], "migration css: a pending proposal card keeps its markers plus atoms");
+  assertMarkersAtoms(q2("#proposal-grant-0"), ["create", "proposal-grant"], "migration css: Grant keeps create/proposal-grant plus atoms");
+  assertMarkersAtoms(q2("#proposal-reject-0"), ["delete", "proposal-reject"], "migration css: Reject keeps delete/proposal-reject plus atoms");
+  assertAtomsWired(doc2, "migration css: every atom rendered in the Proposals view is in #luna-css");
+
+  // 9. Auth screen (the first DOM is back on the token form after the 401 tests): base/auth
+  //    layout atoms and marker classes on the token card, inputs and buttons.
+  {
+    const authDoc = dom.window.document;
+    const authCss = authDoc.querySelector("style#luna-css")?.textContent ?? "";
+    const tokens = (el) => (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+    const sheetHas = (cls) => authCss.includes("." + cls + "{") || authCss.includes("." + cls + ":");
+    const authOk = (el, markers, label) => {
+      const ts = tokens(el);
+      const first = ts.slice(0, markers.length);
+      const atoms = ts.filter((t) => t.startsWith("_"));
+      assert(
+        el !== null && markers.every((m, i) => first[i] === m) && atoms.length > 0 && atoms.every(sheetHas),
+        label,
+        el === null ? "missing" : "class=" + (el.getAttribute("class") ?? ""),
+      );
+    };
+    authOk(authDoc.querySelector(".auth"), ["auth"], "migration css: the auth card keeps its marker plus atoms");
+    const authH1 = authDoc.querySelector(".auth h1");
+    assert(
+      authH1 !== null && tokens(authH1).length > 0 && tokens(authH1).every((t) => t.startsWith("_") && sheetHas(t)),
+      "migration css: the auth h1 carries generated title atoms",
+      authH1?.getAttribute("class"),
+    );
+    authOk(authDoc.querySelector(".auth .hint"), ["hint"], "migration css: the auth hint keeps its marker plus atoms");
+    authOk(authDoc.querySelector(".auth .row"), ["row"], "migration css: the auth row keeps its marker plus atoms");
+    authOk(authDoc.querySelector("#token-input"), ["token-input"], "migration css: the token input keeps its marker plus atoms");
+    authOk(authDoc.querySelector("#connect"), ["connect"], "migration css: Connect keeps its marker plus atoms");
+    authOk(authDoc.querySelector("#auth-notice"), ["notice"], "migration css: the auth notice keeps its marker plus atoms");
+    const unwired = [...authDoc.querySelectorAll("[class]")].flatMap((el) =>
+      tokens(el).filter((t) => t.startsWith("_") && !sheetHas(t)),
+    );
+    assert(unwired.length === 0, "migration css: every atom rendered on the auth screen is in its #luna-css", unwired.join(","));
+  }
+
+  // 10. Repaint/view switching does not rewrite or duplicate the sheet, and drafts/selection
+  //     survive a round trip through the shared right pane.
+  click2(row2("probe"));
+  await wait(220);
+  type2(q2("#say-input"), "draft across view switches");
+  click2(q2("#tools-toggle"));
+  await wait(260);
+  click2(q2("#tools-toggle"));
+  await wait(220);
+  assert(
+    q2("#say-input")?.value === "draft across view switches" && q2("#sessions li.session.selected .id")?.textContent === "probe",
+    "migration css: the draft and selected session survive switching Tools and back",
+    "draft=" + q2("#say-input")?.value + " selected=" + q2("#sessions li.session.selected .id")?.textContent,
+  );
+  assert(
+    qa2("style#luna-css").length === 1 && q2("style#luna-css")?.textContent === lunaCssAtStart,
+    "migration css: view switching and repaints keep exactly one unchanged #luna-css",
+    "count=" + qa2("style#luna-css").length,
+  );
+  assert(
+    doc2.head.lastElementChild?.id === "luna-css" && qa2("style").length === 2,
+    "migration css: #luna-css stays the last head style beside the one static base style",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+  assertAtomsWired(doc2, "migration css: every atom rendered after the view round trip is in #luna-css");
 }
 
 

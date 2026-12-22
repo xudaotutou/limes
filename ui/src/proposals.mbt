@@ -1076,17 +1076,17 @@ fn proposals_view(app : App) -> DomNode {
   let busy = app.proposal_acting.get() != ""
   let children : Array[DomNode] = []
   children.push(
-    div(class="files-head") <| [
-      h2() <| [
+    div(class=files_head_class()) <| [
+      h2(class=pane_head_title_class()) <| [
         text("Tool proposals"),
       ],
-      span(id="proposals-count", class="count") <| [
+      span(id="proposals-count", class=count_class()) <| [
         text(list.length().to_string()),
       ],
-      div(class="files-actions") <| [
+      div(class=files_actions_class()) <| [
         button(
           id="proposals-refresh",
-          class="cancel",
+          class=cancel_button_class(),
           disabled=loading || busy,
           on=events().click(fn(_) { app.load_proposals() }),
         ) <| [
@@ -1094,7 +1094,7 @@ fn proposals_view(app : App) -> DomNode {
         ],
         button(
           id="proposals-close",
-          class="cancel",
+          class=cancel_button_class(),
           on=events().click(fn(_) { app.show_proposals.set(false) }),
         ) <| [
           text("Close"),

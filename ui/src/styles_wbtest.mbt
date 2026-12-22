@@ -42,14 +42,16 @@ fn wb_check_helper(
   if class_name == "" || class_name.contains("[object") {
     return false
   }
-  let prefix = markers.join(" ")
-  if !class_name.has_prefix(prefix + " ") {
-    return false
-  }
   let tokens = wb_class_tokens(class_name)
-  for marker in markers {
-    if !tokens.contains(marker) {
+  if markers.length() > 0 {
+    let prefix = markers.join(" ")
+    if !class_name.has_prefix(prefix + " ") {
       return false
+    }
+    for marker in markers {
+      if !tokens.contains(marker) {
+        return false
+      }
     }
   }
   let seen : Array[String] = []
