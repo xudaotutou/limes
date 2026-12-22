@@ -250,9 +250,9 @@ mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-i
 - The console reads `$LIMES_HOME/sessions/<id>/` (`LIMES_HOME=/state`); a session Pod writes
   `/state/sessions/<id>/` on its own volume, so both mount the claim with `subPath: sessions`.
 - Human messages/files use the claim root at `/state/human` on the console and read-only
-  `subPath: <session>` at `/human` in the Pod; without `LIMES_LAUNCHER_HUMAN_PVC` messages and
-  human-file attach fail (501 when `human_claim` is missing/mismatched) and the UI disables
-  them ([local-first](../docs/local-first.md#files-and-outputs)).
+  `subPath: <session>` at `/human` in the Pod; without `LIMES_LAUNCHER_HUMAN_PVC` the message API still refuses messages and human-file
+  attach (501 when `human_claim` is missing/mismatched) and the UI disables messaging
+  ([local-first](../docs/local-first.md#files-and-outputs)).
 - File sources need the console seed (`workspaces/<session>/sources/`), the Pod's `/work`
   (`workspaces/<session>` subPath) and the console's `ephemeral/<session>/` on one filesystem
   (ADR 0031); `project.md` is written under `<home>/human/<session>/` and reaches the Pod only

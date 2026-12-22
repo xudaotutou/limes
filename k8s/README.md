@@ -155,12 +155,13 @@ facts. Only the seed and work copy/diff (`workspaces/`, `ephemeral/`) are shared
 The human channel has the opposite shape: the console mounts the claim **root** at
 `/state/human` (no subPath) and writes
 `$LIMES_HOME/human/<session>/{inbox.jsonl,files/<relpath>}`; each session Pod mounts it
-read-only at `/human` with `subPath: <session>`. It must be writable by console uid 1000 and
-readable by session Pods. Human files are **agent-readable** (`0755` dirs, `0644` files, like
+read-only at `/human` with `subPath: <session>`; the host reads `/human/inbox.jsonl`,
+`/human/files/<relpath>` and `/human/project.md`. It must be writable by the console (uid
+1000) and readable by session Pods. Human files are **agent-readable** (`0755` dirs, `0644` files, like
 `inbox.jsonl`): the root bootstrap runs the console as `0:0` while the Pod runs as uid 1000; a
 pre-existing human directory mode is unchanged (not `0700`/`0600`). Messages work only when
 the claim is configured (`LIMES_LAUNCHER_HUMAN_PVC`) and mounted on both sides; otherwise the
-message API refuses and the UI disables messaging while the rest works. Human files need the
+message API still refuses and the UI disables messaging while the rest works. Human files need the
 same: `POST /api/sessions/{id}/human-files` answers 501 when the launch record has no matching
 `human_claim`, and the UI disables attach. They share the source limits
 (`LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_SESSION_SOURCE_BYTES`; no new
@@ -491,7 +492,7 @@ component for a multi-node RWX swap):
   on `limes-console-state` (never RWX/NFS: WAL needs local POSIX storage); the namespace move
   also moves the three storage PVCs (PVs are cluster-scoped).
 - **Namespace.** The base installs into `limes`. Kustomize can move namespaced objects but
-  does not rename a cluster-scoped `Namespace`, so a different name is two steps. Create
+  does not rename a cluster-scoped `Namespace` object, so a different name is two steps. Create
   `k8s/overlays/my-namespace/kustomization.yaml`:
 
   ```yaml
