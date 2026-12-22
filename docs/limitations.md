@@ -31,8 +31,10 @@ mock-tested client are not a property.
 
 - **We pay for async ahead of the capability that needs it.** One root session per process leaves the ABI's
   headline benefit — many instances on one bounded thread pool — unused for concurrent roots. Sub-agents park
-  on that pool; guest-side policy over `execute-stream` (below) is the other user. Cost: ~41 KB of component,
-  ~0.8 MB of host, and a dependency labelled incomplete at adoption (Tier 1 in wasmtime 51; next bullet).
+  on that pool; guest-side policy over `execute-stream` (below) is the other user. Cost at adoption: the
+  component grew 96→184 KB (41.5 KB of that was the async runtime alone; ~253 KB now after the harness split
+  and later additions) and the static host 11.2→12.7 MB (~13 MB now), plus a dependency labelled incomplete
+  at adoption (Tier 1 in wasmtime 51; next bullet).
 - **The async ABI is wasmtime's: Tier 1, but still moving.** Since wasmtime 48, `component-model-async` is a
   **default cargo feature**; the embedder still enables it (`Config::wasm_component_model_async(true)`).
   wasmtime 51.0.2 lists the async proposal as **Tier 1** (fuzzed); *"very incomplete"* now attaches only to

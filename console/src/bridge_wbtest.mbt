@@ -2551,14 +2551,11 @@ fn emitted_manifest_paths(meta : @json.Json) -> Array[String] {
 ///|
 async test "bridge protocol: export plan, overwrite/changed confirmation, atomic writes and traversal refusal" {
   let root = @fs.tmpdir(prefix="limes-bridge-export-")
-  let snap = @core.join_path(root, "snap")
   let save = @core.join_path(root, "save")
   let outside = @core.join_path(root, "outside")
-  bridge_mkdirp(snap)
   bridge_mkdirp(save)
   bridge_mkdirp(outside)
   bridge_mkdirp(@core.join_path(save, "direxists"))
-  bridge_fixture(@core.join_path(snap, "unused.txt"), "snap")
   bridge_fixture(@core.join_path(save, "existing.txt"), "old")
   bridge_fixture(@core.join_path(save, "unchanged.txt"), "keep")
   bridge_fixture(@core.join_path(save, "changed.txt"), "before")
@@ -2572,22 +2569,10 @@ async test "bridge protocol: export plan, overwrite/changed confirmation, atomic
   @fs.symlink(target=outside, @core.join_path(save, "linkdir")) catch {
     _ => ()
   }
-  // First the picker returns the save folder for a snapshot (the baseline), then
-  // the normal snapshot/save pair. The chosen snapshot directory comes from a
-  // control file (rewriting an executable picker in place races with execve).
-  let picker_ctrl = @core.join_path(root, "picker.ctrl")
-  @fs.write_text(picker_ctrl, save) catch {
-    _ => ()
-  }
-  let picker = bridge_write_picker(
-    root,
-    "picker.sh",
-    "case \"$LIMES_HOST_BRIDGE_PURPOSE\" in\n  snapshot) cat " +
-    bridge_sh_quote(picker_ctrl) +
-    " ;;\n  save) printf '%s\\n' " +
-    bridge_sh_quote(save) +
-    " ;;\n  *) exit 1 ;;\nesac",
-  )
+  // The picker returns the save folder for both purposes: the snapshot grant is
+  // rooted there (the baseline for changed-since-snapshot) and the save grant uses
+  // the same destination. No control file is rewritten while the bridge runs.
+  let picker = bridge_picker_for(root, "picker.sh", Some(save), Some(save))
   with_bridge_server(Some(picker), default_bridge_limits(), async fn(
     app,
     port,
@@ -2614,12 +2599,11 @@ async test "bridge protocol: export plan, overwrite/changed confirmation, atomic
     }
     bridge_check(
       bridge_body_text(baseline).contains("\"name\":\"save\""),
-      "baseline snapshot is rooted at the save folder",
+      "baseline snapshot is rooted at the save folder (status " +
+      baseline.status.to_string() +
+      "): " +
+      bridge_body_text(baseline),
     )
-    // Now the picker's snapshot answer is the snap folder; save still answers save.
-    @fs.write_text(picker_ctrl, snap) catch {
-      _ => ()
-    }
     let save_created = bridge_http_call(
       port,
       "POST",
