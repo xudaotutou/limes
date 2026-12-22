@@ -49,7 +49,7 @@ grep -InE 'LIMES_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|api_key|apiKey' $(cat 
 if [ -s "$tmp/key-hits" ]; then
   while IFS= read -r hit; do bad "provider key named outside launcher/setup: $hit"; done < "$tmp/key-hits"
 fi
-section_ok "only launcher/setup name a provider key"
+section_ok "only launcher/setup/provider control plane name a provider key"
 
 # 2. Starting a process (the container runtime, probes, the browser) belongs to the launcher
 #    and the executable's setup/start path. The API, core and session packages must not spawn.

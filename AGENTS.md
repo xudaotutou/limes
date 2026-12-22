@@ -21,8 +21,9 @@ point at a file you can open. Limes v0.20.0, Apache-2.0 ([LICENSE](LICENSE), [NO
   (processes, disk, sockets) plus persistence/metering; the **provider key lives in a gateway
   sidecar** sharing only the agent's network namespace. Neither decides the task.
 - **The console** is a MoonBit control plane on MoonBack 0.9.0 (`console/`): it serves the
-  browser UI, reads session files and starts sessions through its launcher, owns the file store
-  and holds no provider key. It **always runs in a container**
+  browser UI, reads session files and starts sessions through its launcher, owns the file store,
+  the provider registry/credential files, and leases one provider to each session gateway. It
+  **always runs in a container**
   ([ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md)):
   `limes-console setup`/`start`/`down` (Linux) and `tools/limes-launcher up`/`down` (Windows)
   start `limes-console:dev`; single-host sessions go only through the socket launcher
@@ -232,11 +233,20 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   edits. It is memory, not evidence.
 - **The provider key never enters the agent container.** It lives in the gateway sidecar, which
   runs no command and makes no decision.
-- **The console holds no provider key, and only its launcher/setup spawn or name one.**
-  `console/server`, `console/core` and `console/session` neither name a provider key nor spawn
-  a process; only `console/launcher` (launch preflight/argv) and `console/src` (setup reads the
-  key file once; start's browser opener) do. `scripts/check-console-security.sh` is the source
-  gate in `just check`. `setup` writes `provider.key` (0600) in the config dir outside
+- **Provider credentials: the console is the source and lease authority; the gateway holds
+  only a memory lease; the agent never gets the key.** The console owns the provider registry
+  (`LIMES_PROVIDER_CONFIG_FILE`), credential files (`LIMES_PROVIDER_SECRETS_DIR`) and the local
+  `provider.key`; `console/core/provider.mbt` reads a credential only to answer the
+  authenticated internal `POST /internal/provider/lease` (`console/server/mcp_internal.mbt`),
+  which returns one provider's base URL, style and key to that session's gateway. A lease-mode
+  gateway (`LIMES_PROVIDER_LEASE=1`) starts without a provider key and keeps the leased key in
+  memory; the legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path hands the key to the gateway
+  directly for deployments that do not use console leasing. No key is written to `config.json`,
+  `console.db`, audit, logs, argv, the agent env or session records. Only `console/launcher`,
+  `console/src`, `console/core/provider.mbt` and `console/server/mcp_internal.mbt` may name a
+  provider key; only `console/launcher` and `console/src` spawn a process
+  (`console/session`/`console/db` name no key and spawn nothing). `scripts/check-console-security.sh`
+  is the source gate in `just check`. `setup` writes `provider.key` (0600) in the config dir outside
   `$LIMES_HOME` (0700 config dir); a launched agent gets the home read-only, never the key
   directory. P1b's **Git token** is a separate console-side secret
   (`LIMES_GIT_TOKEN`/`LIMES_GIT_TOKEN_FILE`/config-dir `git.token`): only
