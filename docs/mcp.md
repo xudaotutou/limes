@@ -296,7 +296,7 @@ also pins the forge refusal and registry hot-add.
 - **A separated sandbox still breaks networked MCP.** The bridge needs the gateway reachable
   from where the command runs; the current local/Compose/Kiri deployments share the agent's
   network namespace, and a structurally separated sandbox still needs the broker deferred in
-  [limitations](limitations.md#networked-mcp-breaks-once-the-sandbox-is-separated--deferred-until-the-broker).
+  [limitations](limitations.md).
 - **No marketplace, OCI publication or per-session sidecar.** Distribution stays digest-through
   the operator registry or the console's DB-backed proposal store
   ([ADR 0019](adr/0019-oci-artifact-distribution.md)); per-session sidecars remain a future

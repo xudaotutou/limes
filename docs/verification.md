@@ -31,7 +31,7 @@ MoonBit tests (wasm 116, js **84**, native **498**; v0.19.3 was 662 = 116/73/473
 bridge tests and native +25: console/src 72→89, core 60→67, server 66→67), **84** UI js tests,
 **1297** wire assertions, **114** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`, 114 pass), golden **43/43**, and **34** ADRs. The
-container smoke is CI-only (CI `packaging` + release `publish`); it was updated for the P2
+container smoke is Docker/CI-only (not in `just check`; CI `packaging` + release `publish`); it was updated for the P2
 `host_bridge` lifecycle, is not part of `just check`, and was not run in the local loop.
 
 - **Protocol and loop checks**: the kernel fixture's ABI and zero imports, action
@@ -787,7 +787,7 @@ offline and without a GUI:
   1,131 v0.19.3 assertions. Counts: **84** js tests (73 + 11 bridge helper tests) and **1,297**
   wire assertions (1,131 + 166 new; the existing 1,131 stay green); `build/ui/app.js`
   **1,423,796 B** and `build/ui/index.html` stays the 1,831 B base layer.
-- **Container smoke (CI-only).** `tests/console_container_tests.sh` asserts `host_bridge` is
+- **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).** `tests/console_container_tests.sh` asserts `host_bridge` is
   non-null after local `start`, the recorded bridge answers `/health`, the state file is
   `0600` with a live pid and no token, a second `start` replaces the bridge, `down` stops it
   (pid gone, state removed, `/health` unreachable) and removes the container, and

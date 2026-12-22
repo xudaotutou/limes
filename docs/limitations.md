@@ -421,7 +421,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   bootstrap** (`limes-console setup`/`start` creating the console container on
   `limes-console-net`, session containers through the socket launcher, soft stop via Engine
   API kill, and `down`) is covered offline by console package tests with a fake runtime runner
-  and fake Engine exchange, and by the CI-only `tests/console_container_tests.sh` on a Docker
+  and fake Engine exchange, and by the Docker/CI-only `tests/console_container_tests.sh` on a Docker
   runner (it skips cleanly without Docker or the images). It has **not** been run and recorded
   on a real local Docker/Podman host from this tree yet. Still unverified: a real model
   provider over HTTPS (no key was available; the provider was a local HTTP mock), real
@@ -460,7 +460,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   the property is unchanged. **P2 adds no new job or workflow change:** `just bridge-test`
   is inside `just check` (CI `test` + release `verify`), the Node bridge/launcher suite runs
   in CI `test` + release `integration`, and the container smoke's `host_bridge` assertions
-  run in CI `packaging` + release `publish`. The container smoke remains CI-only and was not
+  run in CI `packaging` + release `publish`. The container smoke is Docker/CI-only and was not
   run in this dev container.
 - **The containerized console + socket launcher is the deployment shape, and these are its
   limits.** The console container mounts the runtime socket and can create or remove
@@ -1110,7 +1110,7 @@ deliberate boundaries:
   generalization to `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`:
   Docker and Podman profiles, the Linux `limes-console start` bootstrap, root/non-root
   console-container users, `down`, and soft stop via Engine API `kill` are covered by unit
-  tests with a fake runtime runner/Engine exchange and by the CI-only container smoke, not by
+  tests with a fake runtime runner/Engine exchange and by the Docker/CI-only container smoke, not by
   a recorded live run from this tree. Automatic continuation is a socket-launcher feature
   (exercised only on Kiri): a later message on a finished session replaces the exited
   containers and resumes the same session (verified from a remembered `42` across two turns);

@@ -268,7 +268,7 @@ SHA-256 rules, limits, grants, read/plan/write, path/symlink checks, the picker/
 `start`/`down` lifecycle (fake process runner/state); `console/core` has 7 config/redaction
 tests (67 total); `console/server` has the `/api/host` configured test (67 total);
 `tests/host_bridge_tests.sh` (`just bridge-test`, 382 checks) drives the built binary end to
-end; the container smoke (CI-only) asserts `host_bridge` non-null on local `start`, bridge
+end; the Docker/CI-only container smoke (CI `packaging` + release `publish`) asserts `host_bridge` non-null on local `start`, bridge
 `/health`, state file `0600`, `down` stopping it, and `null` where no bridge. The 43-case
 golden harness is unchanged.
 

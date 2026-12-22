@@ -246,7 +246,7 @@ curl -H "Authorization: Bearer $(kubectl --context kiri -n limes get secret lime
   `--user` `1000:1000`/`0:0`, the hash-chained local audit ledger) and the gateway's HTTPS
   smoke ([verification](verification.md)). The containerized console + socket launcher
   ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)) has since been
-  exercised by the Windows/Kiri socket E2E and by unit tests plus the CI-only
+  exercised by the Windows/Kiri socket E2E and by unit tests plus the Docker/CI-only
   `tests/console_container_tests.sh` Docker smoke, not by a recorded live run on this k3s
   channel. The k3s image-hop/deploy script on this page, real Docker/Podman/Kubernetes
   runtimes, a real provider model over HTTPS, Windows and installers/signed binaries remain

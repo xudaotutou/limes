@@ -102,8 +102,8 @@ the page asks for the token once more after the upgrade. Nothing else in the UI 
 ## What was not renamed: Freehand
 
 **Freehand** is not this project. It is the external research project and paper whose
-findings about harness design the README cites, and it keeps its own name — as it does in
-the benchmark comparison and in ADR 0008. The rename is about this repository, not about the
+findings about harness design Limes builds on (the benchmark comparison and ADR 0008 cite
+them), and it keeps its own name — as it does in those places. The rename is about this repository, not about the
 work it builds on.
 
 ## The historical record

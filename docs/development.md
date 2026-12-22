@@ -16,7 +16,7 @@ requirement is a POSIX `sh` on PATH while a recipe runs (Git Bash on Windows); a
 *inside* an image has no `just` and calls its script directly, which the doc for that gate says.
 
 ```bash
-just check        # build the components + every offline check (~1 min, no key, no network)
+just check        # build the components + every offline check (no key, no network; several minutes)
 just kernel       # MoonBit -> core wasm -> the harness components + the kernel fixture
 just host         # limes for local work (glibc, fast iteration)
 just host-musl    # the static musl binary that ships
@@ -158,7 +158,7 @@ workspace or toolchain failure is the first thing the loop reports. The type che
 `--deny-warn` for all six modules. Two warning classes are silenced where they come from code
 we do not own: `kernel/async-core` silences `deprecated` in its own `moon.pkg` (core 1.0
 renamed `Set::add` -> `insert` and `@ref.new` -> `Ref(x)`; the aliases still compile, and
-the README says not to hand-edit the vendored sources), and the generated FFI packages silence
+`kernel/async-core/README.md` says not to hand-edit the vendored sources), and the generated FFI packages silence
 `unused_async` through `scripts/gen-abi-shim.sh`. No first-party package warns.
 
 A fresh checkout needs network once for the registry dependencies: the UI's pre-1.0 mooncakes
@@ -283,7 +283,8 @@ just ui-test                     # jsdom wire test with a fake bridge server
   tested at four layers: `console/src` package + loopback tests, Node `bridge.test.mjs`, the
   built-binary `tests/host_bridge_tests.sh` (in `just check`), and the UI js/wire tests. The
   container smoke (`tests/console_container_tests.sh`) adds `host_bridge` lifecycle checks;
-  it is CI-only. Keep the Linux and Node walker/protocol rules in step — they are two
+  it is Docker/CI-only (not in `just check`; CI `packaging` + release `publish`). Keep the
+  Linux and Node walker/protocol rules in step — they are two
   implementations of one protocol.
 - **No DB/audit work.** The bridge holds no DB and no console audit rows; Open a folder reuses
   the existing upload/create path (`attach` audit on create) and Save to folder reuses the
@@ -488,12 +489,15 @@ overrides (defaults unchanged); release points it at `:release`.
 --ref <branch>` and `gh workflow run release.yml --ref <branch> -f push=false` (build/test
 only; `push=false` does not publish). `gh run list`/`gh run watch` follow them. The release
 `publish` job only runs after the other three; `push` defaults to true on a dispatch and is
-ignored by `verify`/`artifacts`/`integration`. Timings measured on branch dispatches
-(CI 50981449694, release 50981453671; post-fix dispatch CI 50988068014 / release 50988072082):
-CI `test` **~10m17** (was 1147 s ≈ 19m07), `ui` ~1m44, `integration` ~3m13, `packaging`
-~6m01 (was 428 s); release `verify` ~10m16, `artifacts` ~5m18, `integration` ~3m38, `publish`
-~2m expected; release wall ≈12–14m (was 1088 s ≈ 18m08). The final main/tag run gates a
-release; branch dispatch numbers are measurements, not a claimed tag result.
+ignored by `verify`/`artifacts`/`integration`. Timings measured on the final v0.19.3 branch
+dispatch and release runs (CI 50988068014 / release 50988072082; full table in
+[verification](verification.md)): CI `test` **~10m54** (654 s; was 19m07) on the branch and
+14m10 on the slower main runner, `ui` ~1m53, `integration` ~3m24, `packaging` ~7m17 (was
+428 s); release `verify` ~9m32 (572 s), `artifacts` ~5m27 (327 s), `integration` ~3m53
+(233 s), `publish` 62 s without a push and ~1m47 on a tag (was part of the 1088 s single
+job); release wall ~10m34–10m58 (was 18m08). P2 adds `bridge-test` and the Node bridge tests;
+expect a little more. The final main/tag run gates a release; dispatch numbers are
+measurements, not a claimed tag result.
 
 **Branch/tag protection.** Required-check contexts change: `ci` no longer runs on tags, and
 the release job names are now `verify`, `artifacts`, `integration`, `publish` (CI: `test`,
