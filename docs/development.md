@@ -400,7 +400,7 @@ design tokens + `color-scheme`, the element reset (`*`, `html`/`body`, form cont
 `#app` viewport height and generic `:focus-visible`/`::selection` — 11 selectors / 39
 declarations, no view selector, `@media` or keyframe. The views' **249 top-level immutable
 `@css.Style` values** and **226 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in
-`bridge_styles.mbt`) live in `styles.mbt` (911 lines: shared
+`bridge_styles.mbt`) live in `styles.mbt` (914 lines: shared
 primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
 `shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline,
 failure/subtasks, composer/say, Tools), `files_styles.mbt` (1,389 lines: attachments,
