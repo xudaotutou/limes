@@ -226,13 +226,11 @@ just bridge-test                     # P2: built Linux bridge binary E2E with a 
   `just moon-test` (or `just console-test`). The outer contract is `console/tests/`: 43
   black-box cases over real loopback with fake runtimes and isolated homes, compared in
   golden mode with `console/tests/golden/` — 18 normalised transcripts captured from the Rust
-  oracle before it was removed and 25 recorded from the candidate (the eight earlier candidate
-  cases — `startup/startup_fail_closed` after the single-operator change, the three
-  `local_create*` launcher cases after the local-audit/Kiri `--user` change, the two `tools_*`
-  cases for `GET /api/tools`, `launcher/local_create_idempotent` for the control-plane
-  `request_id`, and `write/messages_idempotent` for the human-channel `request_id` — plus the
-  17 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text); the
-  manifest records each case's `recordedFrom` provenance. `just moon-console-golden` wraps
+  oracle before it was removed and 25 recorded from the candidate: 3 earlier candidate
+  snapshots plus 22 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error
+  text (17 of those previously oracle-captured and 5 earlier candidate snapshots re-recorded
+  again). The manifest records each case's `recordedFrom` provenance; the per-case lineage is
+  in `console/tests/README.md`. `just moon-console-golden` wraps
   that run; `run.sh` defaults to golden mode when no oracle binary is present. CI and release
   run it and `just moon-console-smoke`; neither is part of `just check`. Runtime-protocol
   differences are advisory unless `--strict-runtime-protocol` is given. New or intentionally

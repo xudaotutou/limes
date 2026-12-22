@@ -1,23 +1,14 @@
 # Deploying Limes
 
-One human task is one **container pair** (two containers): the runtime (`limes`, which runs
-the model loop) and the credential gateway (`limes-llm-gateway`, which injects the provider
-credential). The credential is a console lease when provider management is enabled, or the
-legacy directly configured key in standalone profiles. They share a network namespace and
-nothing else. Several tasks are several pairs — the runtime has
-no scheduler, so a deployment is a loop over pairs, not a service with a queue.
+**On this page:** [Unified shape](#the-unified-deployment-shape) · [OpenSandbox](#opensandbox-experimental-provider-profile-real-integration-deferred) · [Tools/toolhost](#tools-and-the-toolhost-image) · [Compose](#compose-one-host-one-session) · [Kubernetes](#kubernetes-one-session-one-pod) · [Console](#the-console-optional) · [Troubleshooting](#troubleshooting)
 
-Two base deployment manifests ship with the repository, plus the provider profiles, the sandbox
-toolchain image and an optional NetworkPolicy. `deploy/compose.yaml` is the single-task
-development/acceptance manifest; the console's own launchers do not apply it — durable
-launches use Kubernetes or the runtime Engine API directly
-([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
+One human task is one **container pair**: the runtime (`limes`, running the model loop) and the credential gateway (`limes-llm-gateway`, injecting the provider credential — a console lease when provider management is enabled, or the legacy configured key in standalone profiles). They share a network namespace and nothing else. Several tasks are several pairs — no scheduler, so a deployment is a loop over pairs, not a queue.
+
+Two base manifests ship with the repository, plus provider profiles, the sandbox toolchain image and an optional NetworkPolicy. `deploy/compose.yaml` is the single-task development/acceptance manifest; console launchers do not apply it — durable launches use Kubernetes or the runtime Engine API directly ([ADR 0012](adr/0012-kiri-socket-first.md#update-2026-12-19-why-the-host-entry-does-not-apply-compose)).
 
 ## The unified deployment shape
 
-Since 2026-12-20 the console runs in a container in **every** deployment shape, and sessions
-are created through a launcher API ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
-The shape is the same from one host to a cluster; only the API the console calls differs:
+Since 2026-12-20 the console runs in a container in **every** deployment shape, and sessions are created through a launcher API ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)). The shape is the same from one host to a cluster; only the API the console calls differs:
 
 ```
 [ single host ]                                       [ Kubernetes cluster ]
@@ -44,64 +35,35 @@ The shape is the same from one host to a cluster; only the API the console calls
 | soft stop | Engine API `kill?signal=SIGUSR1` to the agent container (`limes` is PID 1) | 501; delete the Pod |
 | console image | one image, `limes-console:dev` (`limes-console-kiri:dev` is an optional no-`kubectl` slim build) | the same image |
 
-`deploy/compose.yaml` and `deploy/container/run.sh` are **not** launcher backends and do not
-run the console: Compose is the single-task development/acceptance manifest, and `run.sh` is
-the two-container CLI direct shape. The console's local path is
-[Local-first console](local-first.md); Windows/Kiri is [Console on Windows and Kiri](kiri-local.md).
+`deploy/compose.yaml` and `deploy/container/run.sh` are **not** launcher backends and do not run the console: Compose is the single-task development/acceptance manifest, and `run.sh` is the two-container CLI direct shape. Console paths: [Local-first console](local-first.md); Windows/Kiri: [Console on Windows and Kiri](kiri-local.md).
 
 | file | runs where | verified how |
 |---|---|---|
-| [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: the task completed, its file landed in the host workspace |
-| [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`, and run with `podman play kube`: both containers exited, the summary and the file were read back |
-| [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in: `podman play kube` does not apply NetworkPolicy | not applied here; enforcement is the CNI's (see [Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
-| [`deploy/secret.yaml`](../deploy/secret.yaml) | a template for the provider key (data key `provider-key`) | never committed filled in |
-| [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | a template for the console's `limes-console-token` Secret; create the real one with `kubectl create secret` before applying the console | never applied over a real token |
-| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | the Kustomize install path: the base references the two manifests above (no copy), the overlays set both images and the Magpie endpoint for K3s, and both include the single-node session-storage component (three hostPath PVs/PVCs for session records, usage ledger and human channels, plus the console env/mount patch) | build-validated with `kubectl kustomize` and `kustomize build` here (kustomize v5); not applied to a cluster in this environment |
-| [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | the sandbox toolchain image the OpenSandbox provider runs (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`, no key, no daemon entrypoint | built by `just image-sandbox`; the provider PoC starts it through the lifecycle server |
-| [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml) and [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox as the execution provider (experimental): one host with the lifecycle server and named volumes, and the K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-directory modes) |
+| [`deploy/compose.yaml`](../deploy/compose.yaml) | Docker Compose or `docker-compose` over podman | ran on AlmaLinux 9 + podman 5.8.2: task completed, file landed in the host workspace |
+| [`deploy/kubernetes.yaml`](../deploy/kubernetes.yaml) | Kubernetes, or `podman play kube` without a cluster | schema-validated with `kubeconform -strict`; run with `podman play kube`: both containers exited, summary and file read back |
+| [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) | Kubernetes only, opt-in (`podman play kube` ignores NetworkPolicy) | not applied here; enforcement is the CNI's ([Egress on Kubernetes](#egress-on-kubernetes-opt-in)) |
+| [`deploy/secret.yaml`](../deploy/secret.yaml) | provider-key template (data key `provider-key`) | never committed filled in |
+| [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) | `limes-console-token` template; create the real Secret with `kubectl create secret` before applying the console | never applied over a real token |
+| [`deploy/kustomization.yaml`](../deploy/kustomization.yaml), [`k8s/overlays/`](../k8s/overlays) and [`k8s/components/session-storage-single-node/`](../k8s/components/session-storage-single-node/) | Kustomize install: base references the two manifests (no copy); overlays set images + Magpie endpoint and include the single-node storage component (three hostPath PVs/PVCs + console env/mount patch) | `kubectl kustomize` / `kustomize build` validated (v5); not applied to a cluster here |
+| [`deploy/container/Containerfile.sandbox`](../deploy/container/Containerfile.sandbox) | sandbox toolchain image for the OpenSandbox provider (`limes-sandbox:dev`): Alpine + bash/coreutils, no `limes`/key/daemon entrypoint | built by `just image-sandbox`; the provider PoC starts it via the lifecycle server |
+| [`deploy/opensandbox/compose.yaml`](../deploy/opensandbox/compose.yaml), [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | OpenSandbox provider (experimental): one host with lifecycle server + named volumes; K3s/agent-sandbox shape with PVCs | YAML/TOML validated here only; `scripts/opensandbox-poc.sh` is the no-key real-runtime PoC (named-volume and host-dir modes) |
 
-`just check` re-checks the manifests against the runtime on every run: the key stays in the
-gateway, the handshake is on both sides, capabilities are dropped everywhere — so they cannot
-silently drift. `scripts/check-deploy-state.sh` is the narrow guard for the
-state split described below: it fails if the agent's `LIMES_HOME` moves back under `/work`,
-or if the `/state` mount disappears from either manifest.
+`just check` re-checks the manifests against the runtime: key stays in the gateway, handshake is on both sides, capabilities are dropped everywhere, so they cannot silently drift. `scripts/check-deploy-state.sh` guards the state split: it fails if the agent's `LIMES_HOME` moves back under `/work`, or if the `/state` mount disappears from either manifest.
 
-Neither manifest was applied to a real Kubernetes cluster in this environment; the pod
-manifest was exercised through `podman play kube`, which consumes the same Pod spec.
+Neither manifest was applied to a real Kubernetes cluster here; the Pod manifest was exercised through `podman play kube`, which consumes the same Pod spec.
 
 
 ## The removed split-executor profile
 
-An earlier build shipped `deploy/compose.sandbox.yaml`, a three-service profile (agent +
-gateway + `sandboxd`) where the agent reached a `sandboxd` daemon over a Unix socket in a
-shared volume. That backend, its image role, its smoke script and its test suites were
-**removed**; `LIMES_SANDBOX=uds` is a startup error. The remote split is the OpenSandbox
-provider below (mock-tested; real integration is deferred for now), and the local lightweight
-form is `LIMES_LOCAL_SANDBOX=none|auto|bwrap`
-([limitations](limitations.md), [ADR 0009](adr/0009-execution-sandbox-split.md)).
+An earlier build shipped `deploy/compose.sandbox.yaml`, a three-service profile (agent + gateway + `sandboxd`) where the agent reached a `sandboxd` daemon over a Unix socket in a shared volume. That backend, its image role, smoke script and test suites were **removed**; `LIMES_SANDBOX=uds` is a startup error. The remote split is the OpenSandbox provider below (mock-tested; real integration deferred); the local lightweight form is `LIMES_LOCAL_SANDBOX=none|auto|bwrap` ([limitations](limitations.md), [ADR 0009](adr/0009-execution-sandbox-split.md)).
 
-`deploy/container/Containerfile.sandbox` remains as the sandbox **toolchain image**
-(`limes-sandbox:dev`): Alpine + bash/coreutils, uid 1000, `/work`, no `limes`, no provider
-key and no service entrypoint — the provider injects its own data plane. Build it with
-`just image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
+`deploy/container/Containerfile.sandbox` remains as the sandbox **toolchain image** (`limes-sandbox:dev`): Alpine + bash/coreutils, uid 1000, `/work`, no `limes`, no provider key and no service entrypoint — the provider injects its own data plane. Build with `just image-sandbox` (or `podman build -f deploy/container/Containerfile.sandbox .`).
 
 ## OpenSandbox (experimental provider profile; real integration deferred)
 
-**Not being integrated for now (2026-12-20).** The client, these profiles and
-`scripts/opensandbox-poc.sh` stay in the tree for when a real deployment is wanted, but the
-active execution-sandbox work is the local sandbox (`bwrap` + per-command namespaces); in-house
-Wasm workloads are deferred for a mature open-source runtime (ADR 0028,
-[wasm-provider.md](wasm-provider.md)). Nothing else in this section changed.
+**Not being integrated for now (2026-12-20).** The client, profiles and `scripts/opensandbox-poc.sh` stay for when a real deployment is wanted, but active execution-sandbox work is the local sandbox (`bwrap` + per-command namespaces); in-house Wasm workloads are deferred for a mature open-source runtime (ADR 0028, [wasm-provider.md](wasm-provider.md)). Nothing else in this section changed.
 
-The split-executor shape in this repository is the provider: the executor is
-[OpenSandbox](https://open-sandbox.ai/), an Apache-2.0 sandbox platform whose
-lifecycle server creates one sandbox container per session and whose injected `execd` daemon
-serves commands, background tasks and file transfer. `limes` calls that API
-(`LIMES_SANDBOX=opensandbox`, `OPENSANDBOX_ENDPOINT`), so isolation, process groups,
-deadlines and cleanup belong to the provider — the thin-client/provider SPI is
-[ADR 0009](adr/0009-execution-sandbox-split.md)'s 2026-12-13b revision; the long-form
-evaluation notes were moved out of the repository (the decision and its status live in the ADR
-and [architecture](architecture.md)).
+The split-executor shape is the provider: [OpenSandbox](https://open-sandbox.ai/), an Apache-2.0 sandbox platform whose lifecycle server creates one sandbox container per session and whose injected `execd` serves commands, background tasks and file transfer. `limes` calls that API (`LIMES_SANDBOX=opensandbox`, `OPENSANDBOX_ENDPOINT`); isolation, process groups, deadlines and cleanup belong to the provider (ADR 0009's 2026-12-13b revision; status in [architecture](architecture.md)).
 
 | file | shape |
 |---|---|
@@ -109,49 +71,27 @@ and [architecture](architecture.md)).
 | [`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) | K3s: namespaces, server ConfigMap/Deployment/Service/RBAC, the server-state PVC and the two session-volume PVCs, opt-in NetworkPolicies, the agent-Pod overlay requirements, and a reference `SandboxTemplate` |
 | [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh) | no-key, real-runtime PoC: start the server, create a sandbox with a named volume (or a host directory), `printf OSB-OK`, write/read through the volume, upload/download a file, delete, prove the volume outlives the sandbox, print versions/digests |
 
-The client (`crates/host/src/sandbox_opensandbox.rs`) implements the `pvc`/`_SUBPATH` contract
-below and these profiles wire it up; nothing in this section has been run against a real
-OpenSandbox release from this environment. The PoC script is the gate.
+The client (`crates/host/src/sandbox_opensandbox.rs`) implements the `pvc`/`_SUBPATH` contract below and these profiles wire it up; nothing here has been run against a real OpenSandbox release from this environment. The PoC script is the gate.
 
 ### The volume contract: `host` vs `pvc`
 
-The session's workspace and the `memory/` directory holding `transcript.json` are two optional
-volumes in the create request. Each one has **exactly one** backend, selected by environment:
+The session's workspace and the `memory/` directory holding `transcript.json` are two optional volumes in the create request. Each has **exactly one** backend, selected by environment:
 
 | mount | sandbox path (`mountPath`; workdir is also `cwd`) | platform volume (`pvc`) | host path backend |
 |---|---|---|---|
 | workspace | `OPENSANDBOX_WORKDIR` | `OPENSANDBOX_WORKDIR_PVC` + optional `OPENSANDBOX_WORKDIR_SUBPATH` | `OPENSANDBOX_WORKDIR_HOST` + optional `_SUBPATH` (legacy: `OPENSANDBOX_WORKDIR` alone) |
 | `memory/` | `OPENSANDBOX_MEMORY` | `OPENSANDBOX_MEMORY_PVC` + optional `OPENSANDBOX_MEMORY_SUBPATH` | `OPENSANDBOX_MEMORY_HOST` + optional `_SUBPATH` (legacy: `OPENSANDBOX_MEMORY_DIR`, same path in and out) |
 
-Rules the client enforces (a bad configuration fails the first command with a message naming
-the variable, not at process start, because the sandbox is created lazily):
+Rules the client enforces (a bad configuration fails the first command naming the variable, not at process start, because the sandbox is created lazily):
 
-- exactly one backend per mount: `_PVC` together with a host path (or the legacy
-  `OPENSANDBOX_MEMORY_DIR`) is a configuration error, as is `_PVC` without its mount path;
-- `OPENSANDBOX_WORKDIR` / `OPENSANDBOX_MEMORY` are always **sandbox** paths: absolute, no
-  `.`/`..` components; the host backend's source path comes from `_HOST` (or the legacy
-  variables), and the mount path stays the sandbox path;
-- `_SUBPATH` is relative, non-empty, without `.`/`..`; the volume names sent to the API are
-  the client's fixed `workdir` and `memory`; a claim/volume name must be a DNS label
-  (lowercase letters, digits, `-`; no `.` or `_` — Compose's default
-  `limes-opensandbox_workdir` is therefore invalid as a claim name);
-- `createIfNotExists` is **false** by default: the operator owns the claim/volume. Set
-  `OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS=true` to let the server create a missing one, with
-  optional hints `OPENSANDBOX_PVC_STORAGE`, `OPENSANDBOX_PVC_STORAGE_CLASS`,
-  `OPENSANDBOX_PVC_ACCESS_MODES`, `OPENSANDBOX_PVC_DELETE_ON_TERMINATION` (sent only on that
-  path; setting them without it is an error);
-- `OPENSANDBOX_WORKDIR_READ_ONLY` / `OPENSANDBOX_MEMORY_READ_ONLY` mount either volume
-  read-only (`memory/` must stay writable for `memory.write`, so that one is for a special
-  case, not the default);
-- the sandbox memory **limit** is `OPENSANDBOX_MEMORY_LIMIT` (default `512Mi`), not
-  `OPENSANDBOX_MEMORY`, which is now the memory mount path; `OPENSANDBOX_CPU` stays the CPU
-  limit.
+- exactly one backend per mount: `_PVC` together with a host path (or legacy `OPENSANDBOX_MEMORY_DIR`) is a configuration error, as is `_PVC` without its mount path;
+- `OPENSANDBOX_WORKDIR`/`OPENSANDBOX_MEMORY` are always **sandbox** paths: absolute, no `.`/`..`; the host backend's source path comes from `_HOST` (or legacy variables), and the mount path stays the sandbox path;
+- `_SUBPATH` is relative, non-empty, without `.`/`..`; volume names sent to the API are the client's fixed `workdir` and `memory`; a claim/volume name must be a DNS label (lowercase letters, digits, `-`; no `.`/`_` — Compose's default `limes-opensandbox_workdir` is invalid as a claim name);
+- `createIfNotExists` is **false** by default: the operator owns the claim/volume. `OPENSANDBOX_PVC_CREATE_IF_NOT_EXISTS=true` lets the server create a missing one, with optional hints `OPENSANDBOX_PVC_STORAGE`, `OPENSANDBOX_PVC_STORAGE_CLASS`, `OPENSANDBOX_PVC_ACCESS_MODES`, `OPENSANDBOX_PVC_DELETE_ON_TERMINATION` (sent only on that path; setting them without it is an error);
+- `OPENSANDBOX_WORKDIR_READ_ONLY`/`OPENSANDBOX_MEMORY_READ_ONLY` mount either read-only (`memory/` must stay writable for `memory.write`, so that one is a special case);
+- the sandbox memory **limit** is `OPENSANDBOX_MEMORY_LIMIT` (default `512Mi`), not `OPENSANDBOX_MEMORY` (now the mount path); `OPENSANDBOX_CPU` stays the CPU limit.
 
-What `pvc` buys you: a platform-managed volume mounted at the **same absolute path** in the
-agent and in the sandbox, with no host bind mount. On Docker the claim is a named volume; on
-Kubernetes it is a PVC in the server's workload namespace. That is what keeps the workspace
-and shell editing of `$LIMES_TRANSCRIPT` working across a sandbox recreation, and it removes
-the node-local `hostPath` problem the K8s profile previously had.
+What `pvc` buys: a platform-managed volume at the **same absolute path** in agent and sandbox, no host bind mount. On Docker the claim is a named volume; on Kubernetes a PVC in the server's workload namespace. That keeps the workspace and shell editing of `$LIMES_TRANSCRIPT` working across sandbox recreation and removes the node-local `hostPath` problem.
 
 ### One host: the Compose profile (named volumes)
 
@@ -181,17 +121,11 @@ What the profile creates:
 | `agent` | `LIMES_HOME=/state`, `LIMES_WORKDIR=/work`, `LIMES_TRANSCRIPT=/state/sessions/<id>/memory/transcript.json`; mounts `workdir` at `/work`, `state` at `/state`, `memory` at `/state/sessions/<id>/memory` |
 | `limes-osb-<prefix>-workdir`, `-memory`, `-state` | the volumes the sandbox mounts too; `_WORKDIR_PVC` / `_MEMORY_PVC` name them |
 
-Compose interpolates `${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}` into both the volume names and
-the agent's `OPENSANDBOX_*_PVC`, so they always agree. The names are pinned rather than
-Compose-default because the claim-name pattern rejects `_`. Results live in the named volumes;
-copy them out with a throwaway container, e.g.
-`docker run --rm -v limes-osb-s1-workdir:/w -v "$PWD:/out" alpine cp -a /w/. /out/`.
+Compose interpolates `${OPENSANDBOX_VOLUME_PREFIX:-limes-osb}` into both volume names and the agent's `OPENSANDBOX_*_PVC`, so they agree. Names are pinned (not Compose-default) because the claim-name pattern rejects `_`. Results live in the named volumes; copy out with e.g. `docker run --rm -v limes-osb-s1-workdir:/w -v "$PWD:/out" alpine cp -a /w/. /out/`.
 
 #### Host-path alternative
 
-The legacy backend still works: one host directory, bind-mounted at the same absolute path in
-the agent, and the server's `[storage] allowed_host_paths` (already `/srv/limes` in the
-profile) allows it. Override the agent:
+The legacy backend still works: one host directory bind-mounted at the same absolute path in the agent, allowed by the server's `[storage] allowed_host_paths` (already `/srv/limes` in the profile). Override the agent:
 
 ```yaml
 # /tmp/osb-host-override.yaml
@@ -217,28 +151,13 @@ services:
       - session:/session
 ```
 
-Create and own the host root first (`sudo mkdir -p /srv/limes/work /srv/limes/state`,
-`chown -R 1000:1000 /srv/limes`; on rootless podman the container's uid 1000 is a subuid on
-the host, so either run the agent with `userns_mode: keep-id` or make the mapped uid the
-owner — verify on the target). Compose implementations differ on whether an override's
-`volumes:` list replaces or appends to the base one, so the override lists every bind mount
-the agent needs; if the implementation appends, the unused named-volume mounts are harmless.
+Create and own the host root first (`sudo mkdir -p /srv/limes/work /srv/limes/state`, `chown -R 1000:1000 /srv/limes`; on rootless podman the container's uid 1000 is a subuid on the host, so run the agent with `userns_mode: keep-id` or make the mapped uid owner — verify on the target). Compose implementations differ on whether an override's `volumes:` list replaces or appends; the override lists every bind mount the agent needs, and if it appends the unused named-volume mounts are harmless.
 
-`podman` uses the same files through its Docker-compatible API (`DOCKER_SOCKET` and, if the
-bridge gateway differs, `eip`/`publish_host` in the embedded TOML); Kiri is a Docker Engine API
-runtime and is driven through the `docker` CLI with `DOCKER_CONTEXT`/`docker context use`. The
-`configs: content:` fallback needs a Compose implementation that supports file `content`
-(`docker compose` 2.23+); with an older or `podman-compose` provider, extract the TOML to a
-file and bind-mount it.
+`podman` uses the same files through its Docker-compatible API (`DOCKER_SOCKET` and, if the bridge gateway differs, `eip`/`publish_host` in the embedded TOML); Kiri is a Docker Engine API runtime, driven through the `docker` CLI with `DOCKER_CONTEXT`/`docker context use`. The `configs: content:` fallback needs `docker compose` 2.23+; with older or `podman-compose`, extract the TOML to a file and bind-mount it.
 
 ### Kubernetes: PVC mode
 
-[`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) is the control
-plane plus storage: it defines `opensandbox-state` (the server's SQLite store) and the two
-shared session claims. It assumes, and says so, that the cluster already has the agent-sandbox
-CRDs/controller (`agents.x-k8s.io/v1beta1`, v0.5.0+; or the BatchSandbox controller if you
-switch `workload_provider`), `RuntimeClass` gVisor/Kata installed on every node, a
-StorageClass, and a NetworkPolicy-enforcing CNI (K3s' default flannel does not enforce it).
+[`deploy/opensandbox/kubernetes.yaml`](../deploy/opensandbox/kubernetes.yaml) is the control plane plus storage: it defines `opensandbox-state` (the server's SQLite store) and the two shared session claims. It assumes the cluster already has the agent-sandbox CRDs/controller (`agents.x-k8s.io/v1beta1`, v0.5.0+; or the BatchSandbox controller if you switch `workload_provider`), `RuntimeClass` gVisor/Kata on every node, a StorageClass, and a NetworkPolicy-enforcing CNI (K3s' default flannel does not enforce it).
 
 The claims and the namespace rule:
 
@@ -247,15 +166,7 @@ The claims and the namespace rule:
 | `limes-osb-workdir` | `/work` (`subPath: <session-id>`) | `/work` (`subPath: <session-id>`) |
 | `limes-osb-memory` | `/state/sessions/<session-id>/memory` (`subPath: <session-id>`) | the same path, same `subPath` |
 
-A PVC is namespaced, and the lifecycle server creates its sandbox Pods in
-`[kubernetes].namespace` (`opensandbox`). The agent Pod must therefore run in the **same
-namespace** to mount the same claims: apply the agent Pod (`deploy/kubernetes.yaml` merged
-with the overlay below) in that namespace, e.g. `kubectl -n opensandbox apply -f
-your-agent-pod.yaml`, or start console sessions with `LIMES_LAUNCHER_NAMESPACE=opensandbox`.
-The agent Pod also needs the `app.kubernetes.io/name: limes` label the ingress policy selects
-(the console's launcher sets it; add it to a hand-applied Pod). The claims are operator-owned
-(`createIfNotExists=false`), which is why they are in the manifest rather than created by the
-provider.
+A PVC is namespaced, and the lifecycle server creates sandbox Pods in `[kubernetes].namespace` (`opensandbox`). The agent Pod must run in the **same namespace** to mount the same claims (apply `deploy/kubernetes.yaml` merged with the overlay there, or start sessions with `LIMES_LAUNCHER_NAMESPACE=opensandbox`) and needs the `app.kubernetes.io/name: limes` label the ingress policy selects. Claims are operator-owned (`createIfNotExists=false`), hence in the manifest rather than provider-created.
 
 Required agent-Pod overlay (the manifest does not own the agent Pod; the full snippet is in
 the Kubernetes file's header):
@@ -295,9 +206,7 @@ spec:
     - { name: osb-memory, persistentVolumeClaim: { claimName: limes-osb-memory } }
 ```
 
-`LIMES_WORKDIR=/work` and `LIMES_HOME=/state` stay as they are; only `memory/` is carved out of
-the agent's state volume onto the shared claim. The sandbox create request then carries (the
-client builds it from the environment above):
+`LIMES_WORKDIR=/work` and `LIMES_HOME=/state` stay as they are; only `memory/` is carved out of the agent's state volume onto the shared claim. The sandbox create request then carries (built from the environment above):
 
 ```json
 "volumes": [
@@ -308,65 +217,32 @@ client builds it from the environment above):
 ]
 ```
 
-Access mode and subPath: with `ReadWriteOnce` both Pods must land on the node that owns the
-claim (single-node K3s is the easy case); on a multi-node cluster use a `ReadWriteMany`
-StorageClass, or provision a claim per session and pin `podAffinity`. `subPath` directories
-must exist before the mount; the init container above creates them (some kubelets create
-them, some fail the mount — the init container makes it deterministic). Never mount
-`transcript.json` as a single file: `memory.write` is tmp+rename, so the mount is the
-directory.
+Access mode and subPath: with `ReadWriteOnce` both Pods must land on the node owning the claim (single-node K3s is the easy case); on multi-node use a `ReadWriteMany` StorageClass, or provision a claim per session and pin `podAffinity`. `subPath` directories must exist before mount; the init container creates them (some kubelets do, some fail — the init container makes it deterministic). Never mount `transcript.json` as a single file: `memory.write` is tmp+rename, so mount the directory.
 
-Known limit: the console's `k8s` launcher does not yet pass the `OPENSANDBOX_*` variables or
-mount `osb-workdir`, so a console-launched session still uses the local executor. The
-hand-applied Pod overlay above is the path this profile supports; making the console a
-provider client is later work. The NetworkPolicies select sandbox Pods by the
-`app.kubernetes.io/component: sandbox` label set in the Sandbox CR template — verify the
-provider carries it to the Pod (`kubectl -n opensandbox get pods --show-labels`); if it does
-not, the policies match nothing and are inert rather than breaking the session.
+Known limit: the console's `k8s` launcher does not yet pass `OPENSANDBOX_*` or mount `osb-workdir`, so a console-launched session still uses the local executor. The hand-applied Pod overlay above is the supported path; making the console a provider client is later work. NetworkPolicies select sandbox Pods by the `app.kubernetes.io/component: sandbox` label set in the Sandbox CR template — verify the provider carries it to the Pod (`kubectl -n opensandbox get pods --show-labels`); if not, the policies match nothing and are inert rather than breaking the session.
 
 ### What remains to verify on a target machine
 
-Docker, Podman, K3s and a real OpenSandbox server have not been run for this profile, so
-the following are written down rather than measured (the separate local Kiri 0.3.3 console
-smoke is recorded in [verification](verification.md)):
+Docker, Podman, K3s and a real OpenSandbox server have not been run for this profile, so the following are written down rather than measured (the separate local Kiri 0.3.3 console smoke is in [verification](verification.md)):
 
-- run `just opensandbox-poc` (the script behind it is
-  [`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh)) in both volume modes
-  (`OSB_VOLUME=pvc` and `OSB_VOLUME=host`) on Docker, rootless podman and Kiri; it asserts
-  lifecycle, a mounted-volume write/read, execd SSE, the file round-trip, delete, and that the
-  named volume outlives the sandbox, then prints the image digests to pin;
-- the provider's `pvc` backend on the real release: a named volume is mounted at the requested
-  `mountPath`, `createIfNotExists=false` fails clearly on a missing claim, and `subPath` is
-  honored for a named volume (the K8s agent Pod mounts the same `subPath` itself, so the two
-  must agree);
-- the Compose `volume-init`/uid story on rootless podman (named volume ownership) and the
-  server's `eip`/`publish_host` matching the bridge gateway the agent reaches
-  (`172.17.0.1` for Docker, usually `10.88.0.1` for rootless podman);
-- the Kubernetes path end to end: claims bound in `opensandbox`, agent Pod in the same
-  namespace with the overlay, RWX (or single-node RWO), `subPath` directories, label
-  propagation from the Sandbox CR template to the Pods for the NetworkPolicies, and
-  `[secure_runtime]` gVisor/Kata on the node (the M3a go/no-go in ADR 0009);
-- background tasks, cancellation, `stop_on` patterns, `hang_s` and streaming foreground
-  commands (`execute-stream`) against execd's real SSE/log-cursor behaviour.
+- run `just opensandbox-poc` ([`scripts/opensandbox-poc.sh`](../scripts/opensandbox-poc.sh)) in both volume modes (`OSB_VOLUME=pvc` and `OSB_VOLUME=host`) on Docker, rootless podman and Kiri; it asserts lifecycle, mounted-volume write/read, execd SSE, the file round-trip, delete, and that the named volume outlives the sandbox, then prints image digests to pin;
+- the provider's `pvc` backend on the real release: named volume mounted at `mountPath`, `createIfNotExists=false` fails clearly on a missing claim, `subPath` honored for a named volume (the K8s agent Pod mounts the same `subPath`, so they must agree);
+- Compose `volume-init`/uid on rootless podman and the server's `eip`/`publish_host` matching the bridge gateway the agent reaches (`172.17.0.1` Docker, usually `10.88.0.1` rootless podman);
+- the Kubernetes path end to end: claims bound in `opensandbox`, agent Pod in the same namespace with the overlay, RWX (or single-node RWO), `subPath` dirs, label propagation from Sandbox CR template to Pods for NetworkPolicies, and `[secure_runtime]` gVisor/Kata on the node (the M3a go/no-go in ADR 0009);
+- background tasks, cancellation, `stop_on`, `hang_s` and streaming foreground commands (`execute-stream`) against execd's real SSE/log-cursor behaviour.
 
-The `deploy/opensandbox/` files were **not** run on a real runtime in this environment: YAML
-and TOML are validated, every assumption above is written in the files, and the PoC script is
-the gate before calling this profile supported.
+The `deploy/opensandbox/` files were **not** run on a real runtime here: YAML/TOML are validated, every assumption is written in the files, and the PoC script is the gate before calling this profile supported.
 
 ## Before the containers: what is in the workspace
 
-The workspace is bind-mounted, so every file in it is readable by every command the model
-runs. `deploy/container/run.sh` scans it first with `scripts/workspace-scan.sh`:
+The workspace is bind-mounted, so every file in it is readable by every command the model runs. `deploy/container/run.sh` scans it first with `scripts/workspace-scan.sh`:
 
 ```bash
 just workspace-scan /srv/project     # exit 1 if it finds something
 STRICT=1 WORKDIR=/srv/project ./deploy/container/run.sh "..."   # refuse to start instead
 ```
 
-It reports `.env*`, private keys, `.npmrc`/`.netrc`/`.pgpass`/`.git-credentials`, cloud
-credential files, key material, unix sockets, and tokens embedded in `.git/config` remotes.
-Compose and Kubernetes start containers directly, so there it is the operator's step — run
-the scanner on `WORKDIR` before `docker compose up`, or on the directory you copy in.
+It reports `.env*`, private keys, `.npmrc`/`.netrc`/`.pgpass`/`.git-credentials`, cloud credential files, key material, unix sockets, and tokens embedded in `.git/config` remotes. Compose and Kubernetes start containers directly, so scanning is the operator's step — run the scanner on `WORKDIR` before `docker compose up` or on the directory you copy in.
 
 Prefer a copy over a mount when the directory matters: `cp -a project /tmp/session && WORKDIR=/tmp/session`.
 
@@ -378,54 +254,17 @@ export LIMES_API_KEY=sk-...    # the key never enters the agent container
 export LIMES_MODEL=gpt-4o-mini
 ```
 
-The image has to exist where the runtime looks for it: locally for Compose and
-`podman play kube` (`just image` builds `limes:dev`, which both manifests use by
-default), in a registry or loaded with `kind load docker-image` for a cluster — in that case
-change the two `image:` lines to your tag. The published v0.16.0 image stays under the
-pre-rename GHCR package and is verified under the pre-rename cosign identity; the two
-packages are separate, and [the rename](rename.md) has the mapping.
-`release.yml` publishes `ghcr.io/<repo>:edge` and `:sha-<short>` on every `main` push,
-and `:<version>` / `:latest` on `v*` tags; it also publishes
-`ghcr.io/<repo>-console` with the same tag policy. `deploy/kubernetes.yaml` and
-`deploy/console.yaml` default to those GHCR images; `just image` / `just console-image`
-still build local `limes:dev` / `limes-console:dev` (full, with kubectl) for podman
-workflows. The unified local image is `limes-console:dev`; `just console-image-kiri` builds
-the kubectl-less `limes-console-kiri:dev`, kept as an optional slim image for local
-Kiri/Docker use ([Console on Windows and Kiri](kiri-local.md)).
+The image must exist where the runtime looks: locally for Compose/`podman play kube` (`just image` builds `limes:dev`), or in a registry/`kind load docker-image` for a cluster (change the two `image:` lines). `release.yml` publishes `ghcr.io/<repo>:edge` and `:sha-<short>` on `main`, `:<version>`/`:latest` on `v*` tags, and `ghcr.io/<repo>-console` likewise; `deploy/kubernetes.yaml`/`deploy/console.yaml` default to those GHCR images. `just image`/`just console-image` build local `limes:dev`/`limes-console:dev`; `just console-image-kiri` builds the kubectl-less `limes-console-kiri:dev` slim image ([Console on Windows and Kiri](kiri-local.md)).
 
-Mirroring it: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a
-redistribution — `NOTICE` carries the attribution and the bundled third-party licences (the
-vendored async runtime, which keeps its own Apache-2.0 copy, and wasmtime).
+Mirroring: the project is Apache-2.0, so keep the root `LICENSE` and `NOTICE` with a redistribution — `NOTICE` carries attribution and bundled third-party licences (the vendored async runtime, keeping its own Apache-2.0 copy, and wasmtime).
 
 ## A session that needs version control
 
-The shipping **agent** image has no `git` and no `jj`, so a session that needs local history
-runs a second image. (The **console** image is different: it carries `git` as a control-plane
-dependency for P1b repository sources and push — see below; the agent image still has no git
-and the console runs clone/push itself, never inside the session.) `just image-toolbox` builds `limes:toolbox` (~63 MB, manual only — not part
-of `just image`, `just check` or a release): it is built **from the shipped image**, so the
-runtime, entrypoint, uid and env are identical, with jj 0.48.0 added (static musl, tarball
-pinned by sha256), deliberately **no git**, and `JJ_USER=agent` / `JJ_EMAIL=agent@localhost`
-baked in. The missing git is the boundary, not an oversight: local
-jj operations work (`jj git init --colocate` reads an existing git history with no git
-binary; `status`, `diff`, `log`, `describe`, `new`, `absorb`, `bookmark`, `squash` and `undo`
-are all native), while `clone`/`fetch`/`push` shell out to `git` and fail — no git binary and
-no credential ever go into the sandbox, and publishing stays a platform step after the
-session ([ADR 0007](adr/0007-tools-and-verification.md),
-[operations](operations.md#version-control-in-a-session)).
+The shipping **agent** image has no `git`/`jj`, so a session needing local history runs a second image (the **console** image carries `git` as a P1b control-plane dependency; clone/push run there, never in the session). `just image-toolbox` builds `limes:toolbox` (~63 MB, manual only, not in `just image`/`just check`/release) **from the shipped image** — identical runtime/entrypoint/uid/env — adding jj 0.48.0 (static musl, sha256-pinned), deliberately **no git**, and `JJ_USER=agent`/`JJ_EMAIL=agent@localhost`. Local jj works (`jj git init --colocate` reads existing git history; native `status`/`diff`/`log`/`describe`/`new`/`absorb`/`bookmark`/`squash`/`undo`), while `clone`/`fetch`/`push` shell out to `git` and fail — no git or credential enters the sandbox; publishing is a platform step ([ADR 0007](adr/0007-tools-and-verification.md), [operations](operations.md#version-control-in-a-session)).
 
 ## The code-moonbit builder image
 
-`just image-code-moonbit` builds `limes:code-moonbit`, a Debian (bookworm, glibc) image with
-the MoonBit toolchain under `/opt/moon` plus the same static `limes`/MCP/audit binaries, the
-dynamically linked host gateway artifact (bookworm's glibc/OpenSSL; the musl artifact cannot
-run here) and six harness components. It is also the **builder image for the Wasm tool loop**
-([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): it carries
-`/usr/local/bin/limes-forge` (static; `just forge-static`) and
-`/usr/local/bin/limes-toolhost` (static; `just toolhost-musl`) beside `moon` and `moonrun`,
-so a shell-enabled session with the `forge` grant can build and test a tool artifact. It holds
-no provider/MCP key and no session data. Use it when a session needs the `code-moonbit` profile,
-builds tools, or the workspace does not already carry a MoonBit toolchain:
+`just image-code-moonbit` builds `limes:code-moonbit`: Debian bookworm (glibc), MoonBit under `/opt/moon`, static `limes`/MCP/audit binaries, the glibc gateway artifact (musl cannot run) and six harness components. It is also the **builder image for the Wasm tool loop** ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)): `/usr/local/bin/limes-forge` (`just forge-static`) and `/usr/local/bin/limes-toolhost` (`just toolhost-musl`) beside `moon`/`moonrun`, so a shell-enabled session with the `forge` grant builds/tests a tool. No provider/MCP key or session data. Use it for `code-moonbit`, tool building or a workspace without MoonBit:
 
 ```bash
 MOONBIT_VERSION=latest just image-code-moonbit   # pin a version for a reproducible build
@@ -433,46 +272,22 @@ LIMES_IMAGE=limes:code-moonbit LIMES_TASK="..." WORKDIR=/srv/project \
   docker compose -f deploy/compose.yaml up
 ```
 
-The image is ~490 MB and is not built by `just image`, `just check` or a release. On the
-default `limes:dev` image the profile's prompt checks for `moon` and attempts the official
-installer at runtime; that path can fail offline and its install is session-local — and
-`limes:dev` has neither `limes-forge` nor the MoonBit toolchain.
+The image is ~490 MB and is not built by `just image`, `just check` or a release. On default `limes:dev`, the profile's prompt checks for `moon` and attempts the official installer at runtime; that can fail offline and the install is session-local — and `limes:dev` has neither `limes-forge` nor the MoonBit toolchain.
 
 ## Tools and the toolhost image
 
-The tool plane's loop is closed ([mcp.md](mcp.md#the-tool-loop-closed)): a session builds a
-tool in `limes:code-moonbit`; in Phase 1 model-proposed tool sedimentation (ADR 0033) the
-model proposes it through `limes_control`/`tool.propose`, the console validates it into
-host-owned `<home>/tools/` and `console.db` schema v4, and the operator grants capabilities
-via `/api/tool-proposals` (empty-permission pure-compute tools auto-activate, session scope by
-default). The operator pre-provisions the toolhost **once** with
-`serve --tools-dir <home>/tools/active`, mounting the active directory read-only; it serves
-each active tool at `/mcp/<name>` and hot-reloads, without reading `console.db`. The manual
-path — serve explicit manifests + `limes-toolhost register` — remains for external MCP servers
-and manually served artifacts. Later tool-first sessions call either kind through `limes-mcp`
-→ gateway. The **toolhost service image** is separate from the builder image:
+The tool plane's loop is closed ([mcp.md](mcp.md#the-tool-loop-closed)): a session builds a tool in `limes:code-moonbit`; in Phase 1 (ADR 0033) the model proposes it via `limes_control`/`tool.propose`, the console validates it into `<home>/tools/` and `console.db` v4, and the operator grants capabilities via `/api/tool-proposals` (empty-permission pure-compute tools auto-activate, session scope default). The operator pre-provisions the toolhost **once** with `serve --tools-dir <home>/tools/active`, mounted read-only; active tools hot-reload at `/mcp/<name>` without reading `console.db`. Manual `serve <manifest...>` + `register` remains for external servers/manual artifacts. The **toolhost service image** is separate:
 
-`just image-toolhost` builds `limes-toolhost:dev` (`deploy/container/Containerfile.toolhost`):
-a Debian slim runtime with the static-musl `limes-toolhost` and `moonrun` under
-`/opt/moon/bin`, user `1000:1000`, no compiler, no registry and no provider/MCP key.
-`LIMES_TOOLHOST_IMAGE` overrides the tag. The image's `serve` executes artifacts, so its
-network rule is:
+`just image-toolhost` builds `limes-toolhost:dev` (`deploy/container/Containerfile.toolhost`): Debian slim with static-musl `limes-toolhost` and `moonrun` under `/opt/moon/bin`, user `1000:1000`, no compiler, registry or provider/MCP key. `LIMES_TOOLHOST_IMAGE` overrides the tag. Its `serve` executes artifacts, so:
 
 - a **host process** binds `127.0.0.1:<port>`;
-- a **container** on a private Compose/session network binds `0.0.0.0:<port>` inside that
-  network and must be reachable **only from the gateway** — never publish the port on a public
-  interface. It executes artifacts; keep it on the private network and give it no key/DB.
+- a **container** on a private Compose/session network binds `0.0.0.0:<port>` inside that network and must be reachable **only from the gateway** — never publish the port publicly. It executes artifacts; keep it on the private network with no key/DB.
 
 ### The local socket stack: `limes-console-net`
 
-On one host (Docker, Podman or Kiri), the console and every session container share the
-private network `limes-console-net`, and the console container is reachable on it as
-`limes-console`. Run the operator-managed toolhost on that same network, bind it inside the
-network and register its network name — the gateway resolves it there:
+On one host (Docker, Podman or Kiri), the console and every session container share `limes-console-net`, and the console is reachable as `limes-console`. Run the operator-managed toolhost on that network, bind inside it, and register its network name — the gateway resolves it there:
 
-**Model-proposed (Phase 1): serve the active directory once.** The console materializes active
-DB tools under `<home>/tools/active/<name>/`; mount that directory read-only at the same path
-and pass `--tools-dir`:
+**Model-proposed (Phase 1): serve the active directory once.** The console materializes active DB tools under `<home>/tools/active/<name>/`; mount it read-only at the same path and pass `--tools-dir`:
 
 ```sh
 docker run -d --name limes-toolhost --network limes-console-net \
@@ -482,30 +297,11 @@ docker run -d --name limes-toolhost --network limes-console-net \
 # per-tool URL: http://limes-toolhost:19876/mcp/<name>  (catalog server limes_tool_<name>)
 ```
 
-`LIMES_TOOLHOST_URL` (base, trailing `/` trimmed) makes active DB tools callable; unset leaves
-them `served:false` and not listed. `LIMES_TOOL_AUTO_GLOBAL=1` lets empty-permission tools
-auto-activate shared (default: session); `LIMES_TOOL_PROPOSALS=0` disables `/mcp` proposals and
-`limes_control` while existing DB tools keep serving. `start` forwards those three env names;
-the console self URL for `limes_control` is `LIMES_LAUNCHER_MCP_INTERNAL_URL` and the service
-token is `LIMES_MCP_INTERNAL_TOKEN` (same pair the gateway uses for leases). The toolhost
-scans per request, so activation/replacement/revocation is hot; invalid/duplicate entries are
-skipped with a warning and an unknown `/mcp/<name>` is 404. On K8s, apply
-`deploy/toolhost-k8s.example.yaml` (below) and mount the console state PVC read-only; Phase 1 is
-single-node. The manual manifest-register recipe follows. The console container mounts the
-registry file read-only at `/mcp/registry.json`
-(`LIMES_MCP_CONFIG_FILE`) and, when present, the secrets directory at
-`/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`); `start`/`launcher` mounts them. The
-containerized local stack recipe is
-[local-first](local-first.md#tools-wasm-tool-artifacts). Do not publish the toolhost port
-outside the private network; it executes artifacts.
+`LIMES_TOOLHOST_URL` (trailing `/` trimmed) makes active DB tools callable; unset leaves them `served:false`. `LIMES_TOOL_AUTO_GLOBAL=1` lets empty-permission tools auto-activate shared (default session); `LIMES_TOOL_PROPOSALS=0` disables `/mcp`/`limes_control` while existing DB tools serve. `start` forwards those three; `limes_control` uses `LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN`. The toolhost scans per request (hot activation/revocation), skips invalid/duplicate entries with a warning, and 404s unknown `/mcp/<name>`. On K8s apply `deploy/toolhost-k8s.example.yaml`, mounting the console state PVC read-only. Console mounts `/mcp/registry.json` (`LIMES_MCP_CONFIG_FILE`) and `/mcp/secrets` (`LIMES_MCP_SECRETS_DIR`). Local recipe: [local-first](local-first.md#tools-wasm-tool-artifacts).
 
 ### Compose example
 
-Compose already puts the gateway on the stack's private network (and the agent shares the
-gateway's network namespace), so a toolhost service on the same network is reachable by its
-service name. The raw two-container `deploy/compose.yaml` has no console, so it cannot use
-DB-backed model-proposed tools; for that use the console shape (`deploy/console.yaml` or the
-local `limes-console` stack above). This manual override mounts built artifacts read-only:
+Compose already puts the gateway on the stack's private network (the agent shares the gateway's namespace), so a toolhost on the same network is reachable by service name. Raw `deploy/compose.yaml` has no console, so it cannot use DB-backed model-proposed tools; use the console shape (`deploy/console.yaml` or the local `limes-console` stack) for that. This manual override mounts built artifacts read-only:
 
 ```yaml
 # /tmp/toolhost-overlay.yaml
@@ -530,8 +326,7 @@ TOOLHOST_ARTIFACTS=/srv/tool-artifacts LIMES_IMAGE=limes:code-moonbit \
   docker compose -f deploy/compose.yaml -f /tmp/toolhost-overlay.yaml up
 ```
 
-Register the artifact on the host (the container URL is the Compose service name; the
-gateway resolves it on the stack network):
+Register the artifact on the host (the container URL is the Compose service name; the gateway resolves it on the stack network):
 
 ```bash
 build/toolhost/limes-toolhost register /srv/tool-artifacts/word_count/dist/tool.manifest.json \
@@ -540,45 +335,19 @@ build/toolhost/limes-toolhost register /srv/tool-artifacts/word_count/dist/tool.
   --server word_count --session session-b
 ```
 
-Keep the registry file outside `MCP_CATALOG_DIR` (that directory is mounted into the agent
-as `/mcp`) and outside `LIMES_HOME`; it is operator state, not discovery data. The toolhost
-container runs as uid 1000, so the mounted artifact files must be readable by that uid.
+Keep the registry file outside `MCP_CATALOG_DIR` (mounted into the agent as `/mcp`) and outside `LIMES_HOME`; it is operator state, not discovery data. The toolhost container runs as uid 1000, so mounted artifact files must be readable by that uid.
 
 ### Kubernetes: operator-provisioned toolhost
 
-For the model-proposed path on K8s, [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml)
-is an applyable example (not part of the Kustomize base/overlays): a
-`Deployment/limes-toolhost` + `Service/limes-toolhost` (port 19876) running as uid 1000 with a
-read-only root filesystem, mounting the console's `limes-console-state` PVC **read-only** at
-`/tools/active` and running:
+For the model-proposed path on K8s, [`deploy/toolhost-k8s.example.yaml`](../deploy/toolhost-k8s.example.yaml) is an applyable example (not in the Kustomize base/overlays): `Deployment/limes-toolhost` + `Service/limes-toolhost` (port 19876), uid 1000, read-only root filesystem, mounting the console's `limes-console-state` PVC **read-only** at `/tools/active`, running:
 
 ```sh
 limes-toolhost serve --tools-dir /tools/active --listen 0.0.0.0:19876
 ```
 
-Build/load `limes-toolhost:dev` locally first (`just image-toolhost`; not published to GHCR
-in Phase 1), apply it after the console install, and set the console env
-`LIMES_TOOLHOST_URL=http://limes-toolhost:19876` (plus optional `LIMES_TOOL_AUTO_GLOBAL=1` /
-`LIMES_TOOL_PROPOSALS=0`; `deploy/console.yaml` has commented examples). `limes_control`
-appears with proposals on and `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`;
-the gateway lease that calls it needs the `LIMES_MCP_INTERNAL_TOKEN` Secret. Active DB tools are then served at
-`http://limes-toolhost:19876/mcp/<name>` (catalog server `limes_tool_<name>`). Phase 1 is
-single-node: both Pods mount the RWO `limes-console-state` PVC on the same node. The toolhost
-has no DB, key or compiler and no Secret; keep the Service cluster-internal. Details are in
-[k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
+Build/load `limes-toolhost:dev` locally (`just image-toolhost`; not published to GHCR in Phase 1), apply it after the console, and set console env `LIMES_TOOLHOST_URL=http://limes-toolhost:19876` (plus optional `LIMES_TOOL_AUTO_GLOBAL=1`/`LIMES_TOOL_PROPOSALS=0`; `deploy/console.yaml` has commented examples). `limes_control` appears with proposals on and `LIMES_LAUNCHER_MCP_INTERNAL_URL=http://limes-console:18991`; the gateway lease needs the `LIMES_MCP_INTERNAL_TOKEN` Secret. Active DB tools are at `http://limes-toolhost:19876/mcp/<name>` (catalog `limes_tool_<name>`). Single-node Phase 1 (both Pods mount the RWO `limes-console-state` PVC on one node); the toolhost has no DB, key, compiler or Secret — keep the Service cluster-internal. Details: [k8s/README.md](../k8s/README.md#tool-sedimentation-phase-1-adr-0033).
 
-The `gateway` service needs the console lease/registry path for that registry to be used:
-with the console (`deploy/console.yaml`, below) the console's `LIMES_MCP_CONFIG_FILE` names the
-registry, hot-reloads it, writes the catalogs, and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`
-/ token; the operator then starts sessions through the console. For the containerized local
-stack the toolhost runs on `limes-console-net` and the registry URL is
-`http://limes-toolhost:19876/mcp`; the recipe is in
-[local-first](local-first.md#tools-wasm-tool-artifacts). Plain
-`deploy/compose.yaml` without a console does **not** read the registry: use the Phase 1
-environment path instead — set `LIMES_MCP_<SERVER>_URL=http://toolhost:19876/mcp` on the
-gateway and put the server/tool in the catalog under `MCP_CATALOG_DIR` (see
-[`deploy/mcp/README.md`](../deploy/mcp/README.md)). The registry file written by `register` is
-the same format as the [artifact metadata example](mcp.md#artifact-metadata-and-get-apitools):
+The `gateway` service needs the console lease/registry path: with the console (`deploy/console.yaml`) the console's `LIMES_MCP_CONFIG_FILE` names the registry, writes catalogs and gives the gateway `LIMES_CONSOLE_INTERNAL_URL`/token. Locally the toolhost runs on `limes-console-net` with registry URL `http://limes-toolhost:19876/mcp` ([local-first](local-first.md#tools-wasm-tool-artifacts)). Plain `deploy/compose.yaml` without a console does **not** read the registry: use `LIMES_MCP_<SERVER>_URL=http://toolhost:19876/mcp` plus the server/tool in the catalog under `MCP_CATALOG_DIR` ([`deploy/mcp/README.md`](../deploy/mcp/README.md)). A `register`-written registry matches the [artifact metadata example](mcp.md#artifact-metadata-and-get-apitools):
 
 ```json
 {
@@ -604,21 +373,9 @@ the same format as the [artifact metadata example](mcp.md#artifact-metadata-and-
 }
 ```
 
-The toolhost is operator-managed ([ADR 0018](adr/0018-toolhost-lifecycle.md),
-[ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)): the console records/leases the URL
-and materializes the active directory, but never starts or stops the process. The console
-pre-provisions it once; per-tool restarts/registry edits are not needed for DB tools. With no
-registry, no `LIMES_TOOLHOST_URL` and no control server configured, MCP stays disabled and no
-catalog is written; with the registry unset but a toolhost URL and/or control server
-configured, DB tools/`limes_control` still work. Keep the toolhost off public networks and out
-of the agent's mounts except as needed: it holds no key, DB or compiler, but it executes
-artifacts. `deploy/toolhost-k8s.example.yaml` is the optional K8s Deployment/Service that
-mounts `limes-console-state` read-only at `/tools/active`; it is not part of the Kustomize
-base/overlays (the image is built locally with `just image-toolhost` and loaded into the
-node).
+The toolhost is operator-managed ([ADR 0018](adr/0018-toolhost-lifecycle.md), [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md)): the console records/leases the URL and materializes the active directory, but never starts/stops it. With no registry, no `LIMES_TOOLHOST_URL` and no control server, MCP stays disabled and no catalog is written; with the registry unset but a toolhost URL and/or control server set, DB tools/`limes_control` still work. Keep the toolhost off public networks and out of agent mounts: no key, DB or compiler, but it executes artifacts. `deploy/toolhost-k8s.example.yaml` is the optional K8s Deployment/Service mounting `limes-console-state` read-only at `/tools/active`; not in the Kustomize base/overlays.
 
-In Compose, keep the gateway on the shipped image and give only the agent the toolbox image —
-the minimal override pins one service:
+In Compose, keep the gateway on the shipped image and give only the agent the toolbox image — the minimal override pins one service:
 
 ```bash
 just image image-toolbox
@@ -631,18 +388,13 @@ LIMES_TASK="record your changes with jj as you go" WORKDIR=/srv/project \
   docker compose -f deploy/compose.yaml -f /tmp/toolbox-agent.yaml up
 ```
 
-The workspace is still `WORKDIR` at `/work` and session state is still `/state`. To use the
-toolbox on a tree without starting a session at all:
+The workspace is still `WORKDIR` at `/work` and session state is still `/state`. On a tree without starting a session:
 
 ```bash
 podman run --rm -it --entrypoint /bin/bash -v "$PWD:/work" -w /work limes:toolbox -lc 'jj status'
 ```
 
-Do not add a git binary or a credential to either **agent/sandbox** image to make `push` work:
-the sandbox is a trust boundary, the console owns long-lived credentials (including P1b's Git
-token) and the gateway receives only a per-session lease or legacy key, so publishing is a
-platform step — P1b's person-initiated push from the console's work copy — not a capability
-inside the session.
+Do not add a git binary or credential to either **agent/sandbox** image to make `push` work: the sandbox is a trust boundary, the console owns long-lived credentials (including P1b's Git token), and the gateway receives only a per-session lease or legacy key, so publishing is a platform step — P1b's person-initiated push from the console's work copy — not a capability inside the session.
 
 ## Compose: one host, one session
 
@@ -824,17 +576,7 @@ CNI.
 
 ## The console (optional)
 
-A bare session needs no console, and everything above works without one. The console is what
-turns "one container per session" into something a person can drive: a MoonBit control plane
-on MoonBack 0.9.0 (`console/`) with a JSON API over the sessions on this machine, the browser
-UI as static files, and a launcher that starts the containers or Pods itself. Since
-[ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) the console server always
-runs in a container: on one host the `limes-console setup` / `start` host entry (or
-`tools/limes-launcher` on Windows/Kiri) starts the `limes-console:dev` container, which runs
-`serve` with `LIMES_LAUNCHER=socket`; on Kubernetes the same image runs as the Deployment with
-`LIMES_LAUNCHER=k8s` ([Local-first console](local-first.md),
-[Console on Windows and Kiri](kiri-local.md)). The rest of this section covers the console
-image, the K8s Deployment and their env.
+A bare session needs no console; everything above works without one. The console turns "one container per session" into something a person drives: a MoonBit control plane on MoonBack 0.9.0 (`console/`) with JSON API, static browser UI and a launcher. Since [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) it always runs in a container: `limes-console setup`/`start` (or `tools/limes-launcher` on Windows/Kiri) starts `limes-console:dev` with `LIMES_LAUNCHER=socket`; on Kubernetes the same image is a Deployment (`LIMES_LAUNCHER=k8s`) ([Local-first console](local-first.md), [Console on Windows and Kiri](kiri-local.md)).
 
 ```bash
 export LIMES_CONSOLE_TOKEN="$(openssl rand -hex 32)"   # required; it refuses to start without
@@ -844,73 +586,24 @@ LIMES_LAUNCHER=none \
   limes-console                                          # listens on 127.0.0.1:18991
 ```
 
-That env-driven invocation still works for a read-only or hand-run console; it is what
-`serve` inside the container does. The launcher choices:
+That env-driven invocation still works for a read-only or hand-run console; it is what `serve` inside the container does. Launcher choices:
 
-- **`LIMES_LAUNCHER=none` is the read-only default**: list, read, message, stop — but
-  `POST /api/sessions` answers 501 and says why, so a console without a container runtime is
-  still useful (and the browser shows that sentence verbatim).
-- **`socket`** (the former `kiri-socket` is an alias) is the single-host launcher: it speaks
-  the Docker-compatible Engine API over a Unix socket (`LIMES_LAUNCHER_SOCKET`, default
-  `/var/run/docker.sock`) with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`, and creates the
-  sibling agent + gateway containers on `limes-console-net` with the console reachable as
-  `http://limes-console:18991`. A local launch mounts the console's usage-ledger directory
-  read-write at `/audit` in the gateway container only. That is what `limes-console start` and
-  `tools/limes-launcher up` configure.
-- **`k8s`** creates one Pod per session with `kubectl`; the console Service is the internal
-  lease URL and the toolhost is a separate Service/Pod.
-- **`local` / `kiri` / `docker` / `podman`** are the legacy host-CLI launcher, kept for
-  compatibility and tests; they are not a deployment shape (the console would have to run on
-  the host with the runtime CLI). `serve` with one of these still works.
+- **`LIMES_LAUNCHER=none` is the read-only default**: list, read, message, stop — but `POST /api/sessions` answers 501 with the reason, so a console without a container runtime is still useful (the browser shows that sentence verbatim).
+- **`socket`** (former `kiri-socket` alias) is the single-host launcher: Docker-compatible Engine API over a Unix socket (`LIMES_LAUNCHER_SOCKET`, default `/var/run/docker.sock`) with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`; it creates the sibling agent + gateway containers on `limes-console-net` with the console at `http://limes-console:18991`. A local launch mounts the console's usage-ledger directory read-write at `/audit` in the gateway container only. That is what `limes-console start` and `tools/limes-launcher up` configure.
+- **`k8s`** creates one Pod per session with `kubectl`; the console Service is the internal lease URL and the toolhost a separate Service/Pod.
+- **`local` / `kiri` / `docker` / `podman`** are the legacy host-CLI launcher, kept for compatibility and tests — not a deployment shape (the console would run on the host with the runtime CLI); `serve` with one still works.
 
-All of them need a provider source: the console-owned provider registry/lease
-(`LIMES_PROVIDER_CONFIG_FILE` plus `LIMES_PROVIDER_SECRETS_DIR`, with the internal console
-URL/token) or the legacy `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE` path.
-- **It can own the provider registry and credential files** and leases one provider to each
-  session gateway without putting the key in the agent; it decides nothing from
-  model-written content; the
-  security model is [ADR 0006](adr/0006-console-control-plane.md),
-  [ADR 0010](adr/0010-moonbit-console.md) and
-  [ADR 0011](adr/0011-single-operator-console.md), the options are in
-  [console/README.md](../console/README.md), and the local setup/start flow is in
-  [local-first](local-first.md).
-- **It is single-operator.** `LIMES_CONSOLE_TOKEN` is the only credential and authenticates
-  every `/api/*` request; `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the
-  operator on owner and audit fields. There are no per-user identities, alternate
-  authentication modes, or administrator-only endpoints: the token holder sees every session
-  under the home and may call retention report/prune. Removed authentication-mode variables
-  are ignored; the token is still required.
-- **Kubernetes**: `deploy/console.yaml` is the Namespace, Deployment, Service, ServiceAccount
-  and the minimal Role (create/get/delete Pods in one namespace). It defines no Secret: both
-  `limes-console-token` and `limes-credentials` must already exist (see below). It needs an
-  image that contains the console and `kubectl`; the workspace image does not.
-- The console is **single-replica by design**: `console.db` (launches, `request_id`
-  idempotency, console audit, file-facts metadata) lives on its own volume and is a SQLite
-  WAL database (single writer), so two replicas would have two answers and cannot share one
-  DB. Multi-node/HA is Phase 3 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)
-  (Postgres).
-- **The console image.** `deploy/container/Containerfile.console` is runtime-only: it copies
-  the static MoonBit console (`build/console/limes-console`, built by
-  `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`, and installs
-  `git` (plus `ca-certificates`/`curl`) for P1b repository sources and push — a console
-  control-plane dependency, not a model/agent tool. `Containerfile.console-image` is for hosts
-  without a local static link (Windows/kiri): its Debian builder stage installs the MoonBit
-  toolchain, runs `moon update`, builds the static console through `scripts/mooncc`
-  (gcc `-static`) and copies that binary into the same runtime stage, which also carries
-  `git`; the UI is still the caller's `build/ui`. The image therefore grows by the `git`
-  package; the console is the only image that gets git for clone/push (the agent/sandbox
-  images remain unchanged, and `limes-console-kiri:dev` carries git too for local Kiri). `just console-image` builds
-  `limes-console:dev`; `just console-image-kiri` builds the same console without `kubectl`
-  (`limes-console-kiri:dev`, an optional slim image); `just console-images` builds both from
-  one static console build. `limes-console:dev` is the single image for both local and K8s
-  deployments ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)).
-  `release.yml` runs the console smoke and golden suite, builds the static console,
-  smoke-tests the image, and publishes both images to GHCR.
+All launchers need a provider source: the console-owned provider registry/lease (`LIMES_PROVIDER_CONFIG_FILE` + `LIMES_PROVIDER_SECRETS_DIR`, with internal console URL/token) or the legacy `LIMES_LAUNCHER_KEY_SECRET` / `LIMES_PROVIDER_KEY_FILE` path.
+
+- **Provider registry and credentials.** The console can own the provider registry and credential files and lease one provider to each session gateway without putting the key in the agent; it decides nothing from model-written content. Security: [ADR 0006](adr/0006-console-control-plane.md), [0010](adr/0010-moonbit-console.md), [0011](adr/0011-single-operator-console.md); options: [console/README.md](../console/README.md); setup/start: [local-first](local-first.md).
+- **Single-operator.** `LIMES_CONSOLE_TOKEN` is the only credential and authenticates every `/api/*` request; `LIMES_CONSOLE_TOKEN_USER` (default `operator`) labels the operator on owner/audit fields. No per-user identities, alternate auth modes or admin-only endpoints; the token holder sees every session under the home and may call retention report/prune. Removed auth-mode variables are ignored; the token is still required.
+- **Kubernetes.** `deploy/console.yaml` is the Namespace, Deployment, Service, ServiceAccount and minimal Role (create/get/delete Pods in one namespace). No Secret: both `limes-console-token` and `limes-credentials` must already exist (below). It needs an image with console + `kubectl`; the workspace image lacks it.
+- **Single replica by design.** `console.db` (launches, `request_id` idempotency, console audit, file-facts metadata) is a SQLite WAL DB on its own volume; two replicas would have two answers and cannot share it. Multi-node/HA is Phase 3 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)).
+- **Console image.** `Containerfile.console` is runtime-only: static console (`build/console/limes-console`, `just moon-console-musl`) and `build/ui` into `alpine:3.20` with `kubectl`, plus `git`, `ca-certificates`, `curl` for P1b repo sources/push. `Containerfile.console-image` builds the static console on hosts without a local link (Windows/Kiri) via a Debian MoonBit builder stage (`scripts/mooncc`, gcc `-static`); UI is the caller's `build/ui`. Only the console image gets `git` (agent/sandbox unchanged; `limes-console-kiri:dev` too). `just console-image` builds `limes-console:dev`; `console-image-kiri` omits `kubectl`; `console-images` builds both from one static build. One image serves local and K8s ([ADR 0030](adr/0030-containerized-console-and-socket-launcher.md)); `release.yml` smoke-tests and publishes both to GHCR.
 
 ### Console on Kubernetes
 
-Create the namespace and both Secrets **before** applying `deploy/console.yaml`, and pass the
-same `--context` to every command:
+Create the namespace and both Secrets **before** applying `deploy/console.yaml`, and pass the same `--context` to every command:
 
 ```bash
 # The manifest applies the `limes` Namespace; create it first so the Secrets can exist
@@ -928,143 +621,29 @@ kubectl --context <context> -n limes create secret generic limes-credentials \
 kubectl --context <context> apply -f deploy/console.yaml
 ```
 
-`deploy/console.yaml` defines no Secret object: `kubectl apply -f deploy/console.yaml` cannot
-overwrite a real token. [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml)
-shows `limes-console-token`'s shape, but it is a template — never apply it over an existing
-Secret, because apply would replace the token with the placeholder. Creating the Secrets before
-the apply is the rule: a missing Secret leaves the console Pod or a session Pod in
-`CreateContainerConfigError`.
+`deploy/console.yaml` defines no Secret: `kubectl apply -f deploy/console.yaml` cannot overwrite a real token. [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) shows `limes-console-token`'s shape, but it is a template — never apply it over an existing Secret, which would replace the token with the placeholder. Create Secrets before the apply: a missing Secret leaves the console Pod or a session Pod in `CreateContainerConfigError`.
 
-**P1b Git token (optional).** For private HTTPS remotes, create a third Secret (e.g.
-`limes-git-token`, key `token`) and set it on the console Deployment: either mount it as a
-file (e.g. `/secure/git.token`) and set `LIMES_GIT_TOKEN_FILE=/secure/git.token`, or pass
-`LIMES_GIT_TOKEN` via `secretKeyRef`. The commented examples in `deploy/console.yaml` show
-both, plus the `/secure` mount; the base manifest ships neither, so public clones run
-anonymously. The token is a console-side runtime secret: never in the image, a manifest value,
-`console.db`, a source row or a session Pod env. SSH remotes are not supported (no keys in the
-image); clone/push need console egress to the remote (HTTPS/HTTP, `file://` only for local
-tests).
+**P1b Git token (optional).** For private HTTPS remotes, create a third Secret (e.g. `limes-git-token`, key `token`) and set it on the console Deployment: mount it as a file (e.g. `/secure/git.token`) with `LIMES_GIT_TOKEN_FILE=/secure/git.token`, or pass `LIMES_GIT_TOKEN` via `secretKeyRef`; commented examples are in `deploy/console.yaml`, and the base ships neither so public clones run anonymously. Never put the token in the image, a manifest value, `console.db`, a source row or a session Pod env. SSH remotes are unsupported; clone/push need console egress (HTTPS/HTTP; `file://` local tests).
 
-The launcher's `LIMES_LAUNCHER_API_BASE` and `LIMES_LAUNCHER_API_STYLE` (`openai`, `anthropic`
-or `auto`, lower-case) become each session gateway container's `LIMES_API_BASE` and
-`LIMES_API_STYLE`; they are commented out in the manifest. Both are unset by default and
-passed through verbatim — unset leaves the gateway image's default, and the console invents no
-URL. For Magpie use its in-cluster Service DNS, e.g.
-`http://magpie.<namespace>.svc.cluster.local:<port>/v1` (or `http://magpie:<port>/v1` from a
-Pod in the same namespace), or its outside URL when session Pods can reach it. `127.0.0.1`
-inside a session Pod is that Pod, not the node or your workstation, so it can reach only the
-Pod's own gateway sidecar (`127.0.0.1:18990`), never a Magpie outside the Pod.
+`LIMES_LAUNCHER_API_BASE`/`LIMES_LAUNCHER_API_STYLE` (`openai`, `anthropic` or `auto`, lower-case) become each session gateway's `LIMES_API_BASE`/`LIMES_API_STYLE`; commented out in the manifest, unset by default, passed verbatim — the console invents no URL. For Magpie use its in-cluster Service DNS, e.g. `http://magpie.<namespace>.svc.cluster.local:<port>/v1` (or `http://magpie:<port>/v1` in the same namespace), or an outside URL the Pods reach. `127.0.0.1` inside a session Pod is that Pod; it reaches only its own gateway sidecar (`127.0.0.1:18990`).
 
 ### Kustomize install (K3s and Magpie)
 
-`deploy/kustomization.yaml` is the Kustomize base for the two manifests above — it references
-them, it does not copy them — and `k8s/overlays/` holds the install overlays:
-`magpie-in-cluster` for a Magpie Service in the same cluster and `magpie-external` for a
-public endpoint (a placeholder URL to edit). An overlay sets both images
-(`ghcr.io/xudaotutou/limes:edge` for the runtime, `ghcr.io/xudaotutou/limes-console:edge` for
-the console), the console's `LIMES_LAUNCHER_API_BASE`/`LIMES_LAUNCHER_API_STYLE`, and deletes
-the one-off session Pod, so applying an install does not start (and bill) a sample task. No
-Secret object and no `secretGenerator` is part of either kustomization.
+`deploy/kustomization.yaml` is the Kustomize base for the two manifests above — it references them, not copies — and `k8s/overlays/` holds `magpie-in-cluster` (Magpie Service in the same cluster) and `magpie-external` (public endpoint, placeholder URL to edit). An overlay sets both images (`ghcr.io/xudaotutou/limes:edge` runtime, `ghcr.io/xudaotutou/limes-console:edge` console), `LIMES_LAUNCHER_API_BASE`/`_STYLE`, and deletes the one-off session Pod so an install does not start/bill a sample task. Neither kustomization includes a Secret or `secretGenerator`.
 
-Both overlays also include `k8s/components/session-storage-single-node/`: three static
-hostPath PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`,
-`limes-usage-ledger` → `/var/lib/limes/usage-ledger`, `limes-human-channels` →
-`/var/lib/limes/human-channels`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`)
-and a strategic-merge patch on the console Deployment adding `LIMES_LAUNCHER_STATE_PVC`,
-`LIMES_LAUNCHER_AUDIT_PVC`, `LIMES_LAUNCHER_HUMAN_PVC`,
-`LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, `/state/sessions` (`subPath: sessions`),
-`/state/workspaces` (`subPath: workspaces`) and `/state/ephemeral` (`subPath: ephemeral`)
-mounts of the session-records claim, a `/state/audit` mount and a `/state/human` mount (the
-claim root). Without it, session Pods use `emptyDir`, the console cannot see their records
-after the Pod ends, messages do not work, and file sources are off (`GET /api/host` reports
-`files: false`; uploads and a create with `sources` are refused with 400 and a clear message).
-The **P2 local host bridge** is local-only and does not exist on Kubernetes: `GET /api/host`
-keeps `host_bridge: null`, no manifest/Service/volume/new env is added, and the UI hides
-Open a folder… / Save to folder… there ([k8s/README.md](../k8s/README.md#local-host-bridge-p2)).
-The console's control-plane store and host-only file facts are not on that shared claim:
-`console.db` (+ `-wal`/`-shm`; launches, idempotency, audit, file-facts metadata) and the
-artifact snapshot blobs under `$LIMES_HOME/files/<session>/artifacts/` stay on the console's
-own `/state` PVC (`limes-console-state`, from `deploy/console.yaml`), so the session Pod never
-sees them. Because WAL needs a local POSIX filesystem, `console.db` must not be placed on an
-NFS/SMB/RWX claim; K8s stays single-node for the console DB in Phase 1. The claim names, host
-paths and shape are shared with the validated Kiri single-node design
-(`scripts/kiri-session-storage.ps1`); apply one path, not both.
+Both overlays include `k8s/components/session-storage-single-node/`: three static hostPath PVs/PVCs (`limes-session-records` → `/var/lib/limes/session-records`, `limes-usage-ledger` → `/var/lib/limes/usage-ledger`, `limes-human-channels` → `/var/lib/limes/human-channels`; `ReadWriteMany`, `storageClassName: ""`, reclaim `Retain`) and a console Deployment patch adding the claim env vars (`LIMES_LAUNCHER_STATE_PVC`/`_AUDIT_PVC`/`_HUMAN_PVC`), `LIMES_AUDIT_FILE=/state/audit/usage.jsonl`, and the `/state/{sessions,workspaces,ephemeral,audit,human}` mounts. Without it Pods use `emptyDir`, records vanish, messages fail, and file sources are off (`GET /api/host` reports `files: false`; 400 on uploads/sources). P2 host bridge is absent on K8s (`host_bridge: null`, no new manifest/Service/volume/env; UI hides folder controls). `console.db`, snapshots and `tools/` stay on the console's `limes-console-state` PVC; WAL needs local POSIX FS, so single-node in Phase 1. Details: [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath).
 
 | variable | console mount | session Pod mount | purpose |
 |---|---|---|---|
-| `LIMES_LAUNCHER_STATE_PVC` | claim's `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`) and `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` is `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the shared claim makes **file sources and P1b repository/project seeds** work (`GET /api/host` `files: true`) — the console materializes uploads under `workspaces/<session>/sources/` or clones a repo into `workspaces/<session>/` (including `.git`) and reads the work copy/diff from `ephemeral/<session>/`; `console.db` and snapshot blobs (`files/<session>/artifacts/`) stay on the console's own `limes-console-state` PVC, not on this claim |
+| `LIMES_LAUNCHER_STATE_PVC` | claim `sessions/` at `/state/sessions` (`subPath: sessions`), `workspaces/` at `/state/workspaces` (`subPath: workspaces`), `ephemeral/` at `/state/ephemeral` (`subPath: ephemeral`) | claim at `/state`; `/work` = `workspaces/<session>` (`subPath`, read-only) | session records outlive the Pod and `GET /api/sessions` sees them; the claim makes **file sources and P1b repo/project seeds** work (`files: true`) — console materializes uploads under `workspaces/<session>/sources/` or clones a repo there (incl. `.git`), and reads work copy/diff from `ephemeral/<session>/`; `console.db`/snapshots stay on the console PVC |
 | `LIMES_LAUNCHER_AUDIT_PVC` | claim at `/state/audit` | claim at `/audit` | the gateway's `usage.jsonl` ledger for the spend quota |
-| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages, P1a human files and P1b `project.md`: console writes `<home>/human/<session>/inbox.jsonl`, `<home>/human/<session>/files/<relpath>` and `<home>/human/<session>/project.md`; host reads `/human/inbox.jsonl`, `/human/files/<relpath>` and `/human/project.md`; when this claim is not shared the Pod sees human files/`project.md` only if they exist in its own mount (i.e. `project.md` is not delivered — the session still starts, no separate refusal); `human_files` rows stay in `console.db` on the console's own PVC |
+| `LIMES_LAUNCHER_HUMAN_PVC` | claim root at `/state/human` (no subPath) | same claim read-only at `/human` (`subPath: <session>`) | human messages, P1a files and P1b `project.md`: console writes `<home>/human/<session>/{inbox.jsonl,files/<relpath>,project.md}`; host reads `/human/{inbox.jsonl,files/<relpath>,project.md}`; when not shared the Pod sees neither human files nor `project.md`; `human_files` rows stay in `console.db` |
 
-The human claim must be writable by console uid 1000 and readable by the session Pods.
-Messages and P1a human-file attach work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and
-the claim is mounted on both sides; when it is unset or not mounted, the console's
-message API still refuses, human-file attach is refused (501 when the launch record's
-`human_claim` is missing/mismatched), and the UI disables messaging/human-file attach, while
-the rest of the console keeps working. P1b `project.md` is written unconditionally under
-`<home>/human/<session>/`; it reaches the Pod only when the human claim is shared — without it
-a project session is still created and works, but the agent does not see `project.md` (there is
-no separate refusal; instructions are silently not delivered). Human-file bytes live on this claim at
-`<home>/human/<session>/files/<relpath>`; `human_files` rows are in `console.db` on the
-console's own PVC, so back up the DB and the human claim together. Human-channel directories
-are created `0755` and files `0644` (a pre-existing human directory's mode is preserved) so
-the Pod can read `/human/files/…` as its own uid; `inbox.jsonl` is `0644` for the same reason.
-The Pod's `/human` mount is read-only, the console is the only writer, and human files are not
-secret (readable by anything that can read the claim); `project.md` follows the same
-`0644`/`0755` rules. Declared artifacts (`outputs/artifacts.json`) need no new storage: the
-manifest is read from the workspace copy and snapshot bytes stay under
-`<home>/files/<session>/artifacts/` on the console's own PVC. **P1b repository/project
-sessions** need the shared session-records claim for their seed; `project.md` reaches the Pod
-only when the human claim is also shared (no separate refusal). The console image carries
-`git`, and clone/push need egress to the Git remote plus a token. On K8s use a
-Secret file (`LIMES_GIT_TOKEN_FILE`, e.g. mounted at `/secure/git.token`) or an env
-`LIMES_GIT_TOKEN` sourced from a Secret; `/config/git.token` (`0600`) beside
-`/config/provider.key` is the local-bootstrap path (the K8s console normally gets no provider
-key). Never put the token in a manifest, the DB, a source URL or a session Pod env. **File sources** need
-`LIMES_LAUNCHER_STATE_PVC` **and** the console's `/state/workspaces` + `/state/ephemeral`
-mounts; the session Pod's `/work` is the claim's `workspaces/<session>` subPath (read-only)
-so the seed the console writes is the seed the Pod reads, and the host writes its working
-copy to `ephemeral/<session>/work`. `console.db` (+ `-wal`/`-shm`) and the snapshot blobs
-under `$LIMES_HOME/files/` are on the console's own `limes-console-state` PVC, independent of
-the shared claim; the DB is not on the RWX claim and K8s stays single-node for it in Phase 1.
-`deploy/console.yaml` alone leaves the claim unset and
-file sources off; the component's `console-patch.yaml` is what turns them on. See
-[Files and outputs](local-first.md#files-and-outputs) for the operator flow,
-[Console state store](local-first.md#console-state-store-sqlite-wal) for the DB/WAL/backup
-rules, and [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources) for the mount
-detail.
+**Human claim (`limes-human-channels`).** Writable by console uid 1000, readable by session Pods. Messages and P1a human-file attach work only when `LIMES_LAUNCHER_HUMAN_PVC` is configured and mounted on both sides; unset/not mounted → refused (501 when the launch record's `human_claim` is missing/mismatched), UI disables both. P1b `project.md` is written under `<home>/human/<session>/` but reaches the Pod only when the human claim is shared (otherwise silently not delivered, no separate refusal). Bytes live at `<home>/human/<session>/files/<relpath>`; host reads `/human/files/<relpath>`, `/human/inbox.jsonl` and `/human/project.md`; `human_files` rows are in `console.db` on the console PVC — back up DB and human claim together. Dirs `0755`, files `0644` so the Pod reads `/human/files/…` as its own uid; `/human` is read-only in the Pod; human files are not secret. **File sources** need `LIMES_LAUNCHER_STATE_PVC`, the console's `/state/workspaces` + `/state/ephemeral` mounts and the Pod's `/work` = `workspaces/<session>` (read-only); `console-patch.yaml` turns these on. Git token on K8s: Secret file (`LIMES_GIT_TOKEN_FILE`) or env `LIMES_GIT_TOKEN`; never in a manifest, DB, source URL or Pod env. See [Files and outputs](local-first.md#files-and-outputs), [k8s/README.md](../k8s/README.md#files-and-outputs-file-sources).
 
-**Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`)
-holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v4**), upload staging, the
-file-store snapshot blobs, `tools/candidates/` + `tools/active/`, the MCP catalogs and the
-console's other state. Schema v3 adds nullable `sources.url/ref/commit`,
-`file_sessions.mode='repo'` and the `projects` table; schema v4 adds `tools`, `tool_builds`,
-`capability_grants` and append-only `control_events` (ADR 0033). On the first start after the
-upgrade, the console imports any legacy `launches.jsonl`, `console-audit.jsonl` and
-`files/<session>/{sources,artifacts}.json` into `console.db` once and renames consumed files
-`<name>.imported` (inert; a rename failure is only a warning). A v1 DB migrates to v2 on first
-open with rows preserved (`human_files` added; `artifacts.from` widened to include `declared`);
-a v2 DB migrates to v3 (Git columns, `mode='repo'`, `projects`), and a v3 DB migrates to v4
-(tool tables added; existing tables untouched); a fresh DB ends at v4; an older console
-refuses a newer DB, so take a pre-upgrade backup if you may need to run the old binary. The
-legacy importer is unchanged (it imports only `outputs`/`pinned` rows, never `declared`;
-imported sources get `NULL` Git columns). Back up the DB with SQLite's
-`.backup`/`VACUUM INTO` or stop the console and copy `console.db` **with** `-wal`/`-shm`;
-copying only `console.db` while it runs can lose committed transactions. The DB lives on the
-console's PVC, which is deleted with the namespace/PVC — back it up separately from the
-hostPath session-records and human-channels directories (session records, repo seeds, work
-copies, human-file bytes and `project.md` survive on the node; `console.db` including
-`projects`/Git/tool rows and control events, snapshots, `tools/`, launch/audit history,
-`human_files` rows and file facts do not, and `human_files` rows must be restored with the
-human-channel files or they dangle).
-Pushed branches live in the Git remote (not in any backup); `git.token` is a separate secret. WAL needs
-a local POSIX filesystem; do not move the console's `/state` to an RWX/NFS claim. See
-[ADR 0032](adr/0032-sqlite-wal-control-plane-store.md) and
-[operations](operations.md#console-state-store-sqlite-wal).
+**Console DB, migration and backups.** `limes-console-state` (1Gi in `deploy/console.yaml`) holds `console.db` (SQLite WAL, `0600`, plus `-wal`/`-shm`; **schema v4**), upload staging, snapshot blobs, `tools/candidates/` + `tools/active/`, MCP catalogs and other state. Schema v3 adds Git columns/`mode='repo'`/`projects`; v4 adds the four tool tables and append-only `control_events` (ADR 0033). First start after upgrade imports legacy `launches.jsonl`, `console-audit.jsonl` and `files/<session>/{sources,artifacts}.json` once and renames consumed files `<name>.imported` (inert; rename failure warns). Any older DB migrates to v4 with rows preserved; an older console refuses a newer DB, so back up before upgrading. Back up with `.backup`/`VACUUM INTO` or stop-and-copy DB + `-wal`/`-shm` (never the DB alone while running). `limes-console-state` dies with the namespace/PVC: hostPath session records, repo seeds, work copies, human-file bytes and `project.md` survive; DB rows (`projects`/Git/tool/audits/`human_files`), snapshots/files/`tools/` do not — restore `human_files` rows only with the human channel. Full rules: [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md), [operations](operations.md#console-state-store-sqlite-wal).
 
-The order is: host directories first, then Namespace and both Secrets, then one command. A
-`hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and
-writable (`install -d ... 0777`), or the console starts and sessions fail to write.
+The order is: host directories first, then Namespace and both Secrets, then one command. A `hostPath` volume ignores `fsGroup`; its directories must exist owned by uid/gid 1000 and writable (`install -d ... 0777`), or the console starts and sessions fail to write.
 
 ```bash
 sudo install -d -o 1000 -g 1000 -m 0777 \
@@ -1080,53 +659,11 @@ kubectl --context <context> -n limes create secret generic limes-credentials \
 kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 ```
 
-**Single-node only:** `hostPath` pins all three directories to one node. On a multi-node
-cluster, replace the three PVs/PVCs with a ReadWriteMany backend under the same names
-(`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) and keep the console
-patch's env/mounts, the `subPath: sessions`, `subPath: workspaces` and `subPath: ephemeral`
-shapes and the human channel's claim-root/`subPath: <session>` shape unchanged — file sources
-on multi-node need that RWX claim for the same reason. The host directories stay the same
-three: `workspaces/` and `ephemeral/` are subdirectories of `session-records`. The console's
-own `limes-console-state` PVC (holding `console.db` + snapshots) stays node-local; multi-node
-and HA for the control-plane DB are Phase 3 (Postgres), not a shared WAL file. The human claim
-(`limes-human-channels`) carries `inbox.jsonl`, P1a `files/` and P1b `project.md` and keeps the
-claim-root/`subPath: <session>` shape; `human_files` rows stay in `console.db` on the console
-PVC. P1b repo/project seeds (including `.git`) live on the shared `limes-session-records`
-claim; `projects`/Git source rows stay in `console.db` on the console PVC; declared artifacts
-need no new volume. The console image carries `git`; clone/push need egress from the console
-Pod to the Git remote (HTTPS/HTTP; `file://` only for local/test fixtures) and a token from a
-Secret file/env (or `/config/git.token` beside `provider.key` on the local bootstrap).
-[k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement
-recipe, the host-directory failure mode, and the note that a hostPath is neither a security
-boundary nor a backup.
+**Single-node only:** `hostPath` pins all three directories to one node. On multi-node, replace the three PVs/PVCs with a ReadWriteMany backend under the same names and keep the console patch, `subPath` shapes and the human channel's claim-root/`subPath: <session>` shape. `workspaces/` and `ephemeral/` are subdirectories of `session-records`; `limes-console-state` stays node-local (multi-node/HA DB is Phase 3 Postgres). The human claim carries `inbox.jsonl`, P1a `files/` and P1b `project.md`; `human_files` rows stay in `console.db`; Clone/push need console-Pod egress and a token from a Secret file/env. [k8s/README.md](../k8s/README.md#session-storage-single-node-hostpath) has the replacement recipe and notes a hostPath is neither a security boundary nor a backup.
 
-The in-cluster overlay uses Magpie's Service DNS,
-`http://magpie.limes.svc.cluster.local:3425/v1` (Service `magpie`, port `3425`, namespace
-`limes` — edit those if yours differ); session Pods need no egress for it. The external
-overlay uses `https://magpie.example.com/v1` as a placeholder — apply it with
-`kubectl --context <context> apply -k k8s/overlays/magpie-external` — and documents the
-egress: session Pods need DNS and HTTPS (443) to that public address and a certificate the
-Pod trusts, and when [`deploy/networkpolicy.yaml`](../deploy/networkpolicy.yaml) is applied
-the address must not sit in the private ranges that policy excludes (or add its CIDR to the
-policy's `except` list). `127.0.0.1` is never Magpie: inside a Pod it is that Pod itself (see
-above).
+The in-cluster overlay uses Magpie's Service DNS, `http://magpie.limes.svc.cluster.local:3425/v1` (Service `magpie`, port `3425`, namespace `limes` — edit if yours differ); Pods need no egress for it. The external overlay uses `https://magpie.example.com/v1` as a placeholder — `kubectl --context <context> apply -k k8s/overlays/magpie-external` — and documents egress: DNS + HTTPS (443) to that address, a trusted certificate, and a CIDR outside the private ranges `deploy/networkpolicy.yaml` excludes (or added to `except`).
 
-Override the install by editing the overlay's `kustomization.yaml`: `images[].newTag` /
-`newName`, `LIMES_LAUNCHER_API_BASE`/`_STYLE` in the console patch, or `namespace:` — a
-namespace change also needs the `Namespace` object renamed, and
-[k8s/README.md](../k8s/README.md) has the exact two-step recipe, the image/launcher pairing
-(`LIMES_LAUNCHER_IMAGE` is a string, not an image reference), the egress caveats (the shipped
-NetworkPolicy does not select console-launched Pods) and the removal warning: deleting the
-kustomization deletes the state PVCs (including the console's `limes-console-state`, which
-holds `console.db` with launches/idempotency/audit/file-fact/`human_files` metadata and the
-snapshot blobs `files/<session>/artifacts/`), the three storage PVCs and their PVs, and
-the namespace, but Kubernetes never deletes a `hostPath` directory — the session records
-(including upload seeds, repo seeds/`.git` and working copies), usage ledger and human channels
-(including human-file bytes and `project.md`) survive on the node (copy or snapshot them if
-they matter). Back up `limes-console-state` and the human channel together: the DB (including
-`projects`/Git source rows), launch/audit history, file facts, `human_files` rows and snapshots
-do not survive the namespace deletion, and a DB restored without the human channel leaves
-dangling `human_files` rows. Pushed branches live in the remote, not in any PVC.
+Override the install in the overlay's `kustomization.yaml`: `images[].newTag`/`newName`, `LIMES_LAUNCHER_API_BASE`/`_STYLE`, or `namespace:` (also rename the `Namespace` object; `LIMES_LAUNCHER_IMAGE` is a string, not an image reference; [k8s/README.md](../k8s/README.md) has the two-step recipe and egress caveats). Deleting the kustomization deletes the state PVCs (incl. `limes-console-state`), the three storage PVCs/PVs and the namespace, but never a `hostPath` directory — session records (upload/repo seeds incl. `.git`, work copies), usage ledger and human channels survive on the node. Back up `limes-console-state` and the human channel together: DB rows (`projects`/Git, launches, audit, file facts, `human_files`, snapshots) do not survive namespace deletion.
 
 ## podman, no cluster
 
@@ -1144,34 +681,24 @@ podman logs limes-session-agent
 podman play kube --down deploy/kubernetes.yaml
 ```
 
-Podman needs the key as a Kubernetes `Secret` object, which is why `deploy/secret.yaml`
-exists; `kubectl create secret` is not available without a cluster.
+Podman needs the key as a Kubernetes `Secret` object — hence `deploy/secret.yaml`; `kubectl create secret` is unavailable without a cluster.
 
 ## What a deployment does not give you
 
-- **Command egress is open.** The agent's container has a network so that the gateway (in the
-  same namespace) can reach the provider; a model command can reach the same network. See
-  [limitations](limitations.md) and [ADR 0004](adr/0004-execution-boundary.md). The runtime
-  still has no per-command egress policy; the Pod-level NetworkPolicy above is a manifest an
-  operator opts into, not a runtime guarantee.
-- **The kernel is shared.** This is a container boundary, not a VM boundary.
-- **The workspace is disposable; the session record is not.** In Compose the workspace is a
-  bind mount while `LIMES_HOME` is the `limes_state` named volume; in Kubernetes they are two
-  separate `emptyDir`s. Delete or replace `workspace/` and the record survives, so
-  `limes sessions`, `show`, `ship` and `adopt` keep working. What does not survive is a
-  replaced Pod's `emptyDir`, or a compose `down -v` — move a session with
-  `limes ship` / `limes adopt` rather than with a shared filesystem.
+- **Command egress is open.** The agent container needs a network so the gateway (same namespace) reaches the provider; a model command can reach the same network. See [limitations](limitations.md), [ADR 0004](adr/0004-execution-boundary.md). The runtime has no per-command egress policy; the Pod-level NetworkPolicy is a manifest an operator opts into, not a runtime guarantee.
+- **The kernel is shared.** A container boundary, not a VM boundary.
+- **The workspace is disposable; the session record is not.** In Compose the workspace is a bind mount while `LIMES_HOME` is the `limes_state` named volume; in Kubernetes they are two separate `emptyDir`s. Delete/replace `workspace/` and the record survives, so `limes sessions`, `show`, `ship` and `adopt` keep working. What does not survive is a replaced Pod's `emptyDir`, or a compose `down -v` — move a session with `limes ship`/`limes adopt` rather than a shared filesystem.
 - **No queue and no scheduler.** Four tasks are four pairs; the runtime will not grow one.
 
 ## Troubleshooting
 
 | symptom | cause |
 |---|---|
-| the agent waits ~10 s then exits "no credential gateway at 127.0.0.1:18990" | the gateway container did not start; check its logs |
-| gateway logs `Connection Failed` / `unreachable` and the agent reports a network error | the provider is not reachable from the container network (proxy, DNS, egress policy, or a wrong `LIMES_API_BASE` — it must be reachable from *inside* the deployment, not from your shell) |
-| the stack hangs after the session's summary | the done file never appeared: check that both containers mount the same `/session` volume and have `LIMES_DONE_FILE` / `LIMES_GATEWAY_EXIT_FILE` set to the same path |
-| `Permission denied` writing the workspace | the image runs as uid 1000; `chown 1000 workspace` or mount a volume that allows it |
-| `Permission denied` writing `/state` (Compose) | the fresh named volume is root-owned and the image does not own `/state`; `docker run --rm -v limes_state:/state alpine chown 1000:1000 /state` |
-| session records are gone after `docker compose down` | `down -v` deletes the `limes_state` volume along with the handshake volume; plain `down` keeps it |
-| `the agent component does not match LIMES_AGENT_SHA256` | the image's component is not the one you pinned: check the image tag, or unset the pin |
-| the Pod stays `Running` after the session ends | the gateway is still up — see the done-file row above |
+| the agent waits ~10 s then exits "no credential gateway at 127.0.0.1:18990" | gateway container did not start; check its logs |
+| gateway logs `Connection Failed` / `unreachable`; agent reports a network error | provider not reachable from the container network (proxy, DNS, egress policy) or wrong `LIMES_API_BASE` — must be reachable from *inside* the deployment |
+| stack hangs after the summary | done file never appeared: both containers must share `/session` and set `LIMES_DONE_FILE`/`LIMES_GATEWAY_EXIT_FILE` to the same path |
+| `Permission denied` writing the workspace | image runs as uid 1000; `chown 1000 workspace` or mount a volume that allows it |
+| `Permission denied` writing `/state` (Compose) | fresh named volume is root-owned and the image does not own `/state`; `docker run --rm -v limes_state:/state alpine chown 1000:1000 /state` |
+| session records gone after `docker compose down` | `down -v` deletes the `limes_state` volume and handshake volume; plain `down` keeps them |
+| `the agent component does not match LIMES_AGENT_SHA256` | image component differs from the pin: check the image tag, or unset the pin |
+| Pod stays `Running` after the session ends | gateway still up — see the done-file row |

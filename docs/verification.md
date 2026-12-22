@@ -20,7 +20,9 @@ just moon-console-golden  # console 43-case golden contract suite (CI test + rel
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
-page and `EXPECTED_CHECKS`/`EXPECTED_MOON_TESTS` disagree. The Rust total is published beside
+page and `EXPECTED_CHECKS`/`EXPECTED_MOON_TESTS` disagree; `scripts/check-doc-anchors.py`
+(also run by `docs-check`) resolves every relative Markdown link and `#fragment` against
+the headings of its target across README, AGENTS, docs and component/release READMEs. The Rust total is published beside
 them. Every shell suite prints one `ok` line per check, so the
 split is visible in the output instead of being repeated in prose where it would rot. The
 sections below say what each suite covers, not how many lines it prints.
@@ -581,12 +583,10 @@ container smoke is Docker/CI-only (not in `just check`; CI `packaging` + release
   `console/server`. The 43-case black-box contract harness in `console/tests/` runs the real
   binary over loopback with fake runtimes and isolated homes, in candidate-only golden mode
   against `console/tests/golden/` — 18 normalised transcripts captured from the Rust console
-  before it was removed and 25 recorded from the candidate (the eight earlier candidate cases —
-  `startup/startup_fail_closed` after the single-operator change, the three `local_create*`
-  launcher cases after the local-audit/Kiri `--user` change, the two `tools_*` cases for
-  `GET /api/tools`, `launcher/local_create_idempotent` for the control-plane `request_id`,
-  and `write/messages_idempotent` for the human-channel `request_id` — plus the 17 re-recorded
-  on 2026-12-21 for the DB-backed store and `console.db` error text)
+  before it was removed and 25 recorded from the candidate: 3 earlier candidate snapshots plus
+  22 re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text (17 of those
+  previously oracle-captured and 5 earlier candidate snapshots re-recorded again). The manifest
+  records each case's `recordedFrom`; the per-case lineage is in `console/tests/README.md`
   (`just moon-console-golden` / `console/tests/run.sh --golden`).
   That launcher case also pins `POST /api/sessions` idempotency: a duplicate `request_id`
   returns the original session with `replayed: true` and starts nothing, while a different

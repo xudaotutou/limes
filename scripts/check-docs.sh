@@ -182,6 +182,15 @@ EOF
 fi
 section_ok "no README, deployment doc or manifest claims the session record cannot be rewritten"
 
+# ---- 8. Markdown heading anchors resolve ----------------------------------------------
+section
+if python3 "$ROOT/scripts/check-doc-anchors.py" > "$tmp/anchors" 2>&1; then
+  ok "$(cat "$tmp/anchors")"
+else
+  cat "$tmp/anchors"
+  fails=$((fails + 1))
+fi
+
 # ---- verdict -------------------------------------------------------------------------
 echo
 if [ "$fails" -ne 0 ]; then
