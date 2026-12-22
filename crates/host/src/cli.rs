@@ -33,10 +33,12 @@ fn runtime(allow_subagents: bool) -> Result<Runtime> {
 pub fn usage() -> &'static str {
     "usage: limes <command> [args]
 
-  run [--session <id>] [--task-file <f>] [--allow-subagents] [--resume] <task>
-                                                   run one session (one task);
+  run [--session <id>] [--task-file <f>] [--allow-subagents] [--resume]
+      [--ephemeral [--apply]] <task>               run one session (one task);
                                                    --resume with no task builds a factual
                                                    recovery briefing from the journal;
+                                                   --ephemeral works in a copy and returns a
+                                                   diff, --apply writes it back;
                                                    sub-agents are off unless allowed here
   sessions [--json]                                list sessions under $LIMES_HOME
   show <id>                                        a session's record and result

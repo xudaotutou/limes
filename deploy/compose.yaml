@@ -127,6 +127,11 @@ services:
       LIMES_PRICE_IN: ${LIMES_PRICE_IN:-}
       LIMES_PRICE_OUT: ${LIMES_PRICE_OUT:-}
       LIMES_PRICE_CACHED: ${LIMES_PRICE_CACHED:-}
+      # Optional: pin the component bytes, and name extra harness loops shipped under
+      # /opt/limes (e.g. plan=/opt/limes/limes-harness-plan.component.wasm). Empty = accept
+      # the image's component and only the run's own loop.
+      LIMES_AGENT_SHA256: ${LIMES_AGENT_SHA256:-}
+      LIMES_HARNESSES: ${LIMES_HARNESSES:-}
       LIMES_DONE_FILE: /session/agent.done
     volumes:
       # Everything the model writes lands here, outside the container.

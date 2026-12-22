@@ -554,17 +554,20 @@ and the set is a launch-time list of files, not a registry. The image ships both
 ## Commands
 
 ```
-limes run [--session <id>] [--task-file <f>] [--allow-subagents]
-           [--ephemeral] [--apply] <task>               run one session
+limes run [--session <id>] [--task-file <f>] [--allow-subagents] [--resume]
+           [--ephemeral [--apply]] <task>               run one session (--resume with no task:
+                                                       recovery briefing; --ephemeral works in a
+                                                       copy and returns a diff; --apply writes it)
 limes sessions [--json]                                list sessions
 limes show <id>                                        a session's record and result
+limes journal <id> [--json] [--summary]                durable journal facts / derived read model
 limes ship <id> [file]                                 bundle a session for another node
 limes adopt <file>                                     unpack and verify a bundle
 limes models                                           what the endpoint offers (context, price)
 limes watch [<id>] [--json]                            follow a session's timeline and live command output
-limes say <id> <text>                                  append a line to the human channel
+limes say <id> <text> [--request-id KEY]               append a line to the human channel (KEY makes a retry a no-op)
 limes stop <id>                                        stop the command in flight
-limes prompt                                           the model-facing prompt
+limes prompt [--allow-subagents]                       the model-facing prompt
 limes version                                          driver and component versions
 limes doctor                                           what this process can do
 limes kernel prompt|version|step …                      the kernel test fixture
@@ -601,8 +604,10 @@ Environment, grouped by what it changes. Anything unset keeps the value in the l
 | `LIMES_WORKDIR` | the directory commands run in | `.` |
 | `LIMES_AGENT_COMPONENT` | the component this run starts with | `build/components/limes-agent.component.wasm` |
 | `LIMES_AGENT_SHA256` | pin that component: different bytes refuse to start | unset (accept) |
+| `LIMES_JOURNAL` | durable journal path: absolute, or relative to the session directory | `<session>/journal.jsonl` |
+| `LIMES_MAX_OUTPUT` | per-command output cap in bytes; the command still runs and the returned text carries a truncation marker | `1048576` (1 MiB) |
 | `LIMES_HARNESSES`, `LIMES_HARNESS_NAME` | the extra loops a delegated task may name, and the name of the run's own | unset, `minimal` ([harnesses](#harnesses-what-a-run-may-load-and-what-it-records)) |
-| `LIMES_MAX_COST`, `LIMES_PRICE_IN/OUT/CACHED` | the tree's spend ceiling in USD and the per-1M-token prices that make it real | unset, `0.15/0.60` |
+| `LIMES_MAX_COST`, `LIMES_PRICE_IN/OUT/CACHED` | the tree's spend ceiling in USD and the per-1M-token prices that make it real; reported tokens without a reported cost use the default prices, an estimated call with no `usage` is priced at 0 unless these are set | unset, `0.15/0.60` (reported usage without cost) |
 | `LIMES_MAX_TURNS`, `LIMES_CTX_LIMIT` | the turn ceiling, and a context window override (default: the model's own) | `40`, from the endpoint |
 | `LIMES_MAX_TASKS`, `LIMES_MAX_SUBAGENTS`, `LIMES_MAX_SUBAGENT_DEPTH` | how many background tasks and sub-agents one session may create, and how deep they nest | `8`, `4`, `2` |
 | `LIMES_MAX_COMMAND_TIMEOUT`, `LIMES_ISOLATE_COMMANDS` | an operator cap on a model-chosen timeout, and a force-off for command namespaces | unset, on |
@@ -634,7 +639,8 @@ and `LIMES_LAUNCHER_MCP_INTERNAL_URL` + `LIMES_MCP_INTERNAL_TOKEN` the console-i
 provider leasing and `limes_control`). Locally: URL `http://limes-console:18991` on `limes-console-net`, registry at `/mcp/registry.json`, toolhost on
 that network (`http://limes-toolhost:19876/mcp` for manual manifests; `LIMES_TOOLHOST_URL=http://limes-toolhost:19876` gives DB tools `/mcp/<name>`).
 `LIMES_MCP_SESSION_TOKEN` is the per-session capability token; `LIMES_MCP_CATALOG` is the agent's read-only per-session catalog
-(`/state/mcp/catalogs/<session>.json`, with `/state/mcp/catalog.json` the global default). `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and
+(`/state/mcp/catalogs/<session>.json`, with `/state/mcp/catalog.json` the global default). `LIMES_TOOLHOST_STATE` is the toolhost's persistent idempotency file (or `LIMES_TOOLHOST_STATE_DIR`, which uses `<dir>/idempotency.json`).
+`LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and
 `LIMES_TOOL_PROPOSALS` configure DB tools and proposals (`start` forwards them); `LIMES_TOOL_PROPOSALS=0` removes `limes_control` and `/mcp` proposals
 while existing DB tools serve. The registry hot-reloads on the next MCP-touching request; tool grants/revokes rewrite catalogs and the `--tools-dir`
 toolhost hot-reloads the active directory. See [MCP](mcp.md#model-proposed-tools-adr-0033-phase-1) and

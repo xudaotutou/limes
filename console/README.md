@@ -36,11 +36,17 @@ re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text (1
 | `console/db/` | **sixth package**: SQLite via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), schema v1–v4 + migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources` (Git `url`/`ref`/`commit`)/`human_files`/`artifacts`/`projects` APIs (`artifacts.from` ∈ `outputs`/`pinned`/`declared`; `mode` ∈ `files`/`empty`/`repo`), plus `tools`/`tool_builds`/`capability_grants`/`control_events` (`tools.mbt`); only SQLite caller; statically linked | complete |
 | `console/tests/` | black-box 43-case harness (DB-backed: reads `console.db` for launches/audit; human files, projects, Git, push/patch are not golden cases), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for changes; oracle modes kept) |
 
-Contract state measured 2026-12-21 after the DB-backed re-record: **43/43 golden cases pass** and
-`--strict-runtime-protocol` passes 43/43 (0 advisory diffs; the 12 earlier advisory baselines were refreshed
-in the 22 `console.db` re-records). API, filesystem and semantic checks are strict; future launcher
-preflight/tool-env changes stay advisory unless `--strict-runtime-protocol`. The store holds 43 normalised
-transcripts (18 oracle + 25 candidate), `recordedFrom` per manifest entry; the suite is candidate-only.
+Contract state at v0.20.0: **43/43 golden cases pass** in candidate-only golden mode. Twelve cases carry
+**advisory runtime-protocol diffs only** — the agent env `LIMES_MCP_CATALOG` is now per-session
+(`/state/mcp/catalogs/<session>.json`) while those goldens still record `/mcp/catalog.json`: the eight
+local-launcher cases `local_create`, `local_create_docker`, `local_create_generated_id`,
+`local_create_validation`, `local_create_conflicts`, `local_create_idempotent`, `local_start_failures`,
+`local_delete`, and the four K8s cases `k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`,
+`k8s_create_failure`. `--strict-runtime-protocol` therefore reports 31 passed / 12 failed (runtime-protocol
+only) until those baselines are re-recorded; API, filesystem and semantic checks are strict and pass 43/43.
+The store holds 43 normalised transcripts (18 oracle + 25 candidate), `recordedFrom` per manifest entry;
+the suite is candidate-only; the 12 cases were intentionally not re-recorded for v0.20.0 (ADR 0024 makes
+runtime-protocol differences advisory).
 Package tests at v0.20.0: **436** (src 89, server 67, core 67, launcher 132, session 41, db 40); v0.19.3 was
 411, P2 adding +17 src, +7 core, +1 server. `just moon-test` runs them; `just console-test` for the console
 packages only.
@@ -277,7 +283,7 @@ human files, `project.md`), pushed branches, MCP registry/catalogs, config/keys 
 under `<home>/tools/`; tool rows are DB rows. `session.db`/`usage.db` are Phase 2; Postgres for multi-node/HA
 is Phase 3. Full rules and limits: [local-first](../docs/local-first.md#console-state-store-sqlite-wal),
 [operations](../docs/operations.md#console-state-store-sqlite-wal), [limitations](../docs/limitations.md).
-`just moon-console-musl` proves the static SQLite link (7,454,320 bytes, `not a dynamic executable`, with the
+`just moon-console-musl` proves the static SQLite link (8,702,400 bytes at v0.20.0, `not a dynamic executable`, with the
 expected `unixDlOpen` warning); error text that used to name `launches.jsonl` now names `console.db`.
 
 ## Session files: uploads, sources, artifacts

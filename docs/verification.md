@@ -358,7 +358,7 @@ it was updated for the P2 `host_bridge` lifecycle and was not run in the local l
   bytes and snapshots. `console/db` has no C files or hand-written SQLite bindings: `ffi.mbt`
   has only libc `chmod` (no-op on Windows) and `rename` externs, plus `prepare_next`, `Value`,
   `changes()`, swallowed `Statement::finalize`, preserved SQLite error text. No HTTP
-  status/error text changed. `just moon-console-musl` builds the 7,454,320-byte static binary
+  status/error text changed. `just moon-console-musl` builds the 8,702,400-byte static binary at v0.20.0
   (`not a dynamic executable`); the link emits `libffi.a(sqlite3.o): unixDlOpen: Using
   'dlopen'…` from the extension loader (compiled in, unreachable through the binding API)
   alongside MoonBit core `statx`/`getaddrinfo` warnings. Tradeoffs of the moved-off client:

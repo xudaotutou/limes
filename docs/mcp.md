@@ -101,7 +101,7 @@ modes:
 
 In both modes the manifest permissions become a deny-by-default moonrun policy inside the toolhost; the gateway still owns credentials, and the toolhost holds none, no compiler and no DB.
 
-The toolhost accepts optional MCP field `params.idempotency_key`: `succeeded`/`failed` replays the stored result; `started` returns an unknown outcome and is never auto-retried. `LIMES_TOOLHOST_STATE` names a persistent file when the record must survive a restart.
+The toolhost accepts optional MCP field `params.idempotency_key`: `succeeded`/`failed` replays the stored result; `started` returns an unknown outcome and is never auto-retried. `LIMES_TOOLHOST_STATE` names a persistent file when the record must survive a restart; `LIMES_TOOLHOST_STATE_DIR` instead uses `<dir>/idempotency.json`.
 
 The toolhost has no compiler or provider/MCP key. It verifies `wasmSha256`, caps output at 1 MiB, kills a runaway process group, and accepts `Content-Length` and chunked bodies. The manifest format is `schemas/tool-manifest.v1.json`; `limes-forge` applies the schema, the verifier keeps its own parser, and both assert `tests/fixtures/schemas/tool-manifest/` ([schemas/README.md](../schemas/README.md)). Path `limes-mcp -> gateway -> toolhost` adds no WIT import; `work.execute` stays the model's only entry primitive.
 

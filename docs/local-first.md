@@ -221,7 +221,7 @@ limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD
 The local-only loopback host bridge (P2, [ADR 0034](adr/0034-local-host-bridge.md)). `start` launches it for you; run it directly only for diagnosis
 or tests. It binds `127.0.0.1:<port>` (default `127.0.0.1:0`, ephemeral), requires `LIMES_HOST_BRIDGE_TOKEN` in the environment (64 lower-case hex;
 exit 2 if missing/invalid; never printed or in argv), and optionally writes a `0600` atomic state file `{pid,url,origins,started_at}` (`--state-file`,
-removed on clean SIGTERM). `--allow-origin` lists allowed CORS origins (default: the loopback bridge origin); `--picker CMD` overrides
+removed on clean SIGTERM). `--allow-origin` lists allowed CORS origins (default: `http://127.0.0.1:<port>` and `http://localhost:<port>`); `--picker CMD` overrides
 `LIMES_HOST_BRIDGE_PICKER`; `--listen` accepts `127.0.0.1` only. It prints `limes-host-bridge listening on http://127.0.0.1:<port>` (no token) and
 serves [ADR 0034 §2](adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1) (`/health`, `/grants`, `/grants/{id}`, `/grants/{id}/files`,
 `/grants/{id}/plan`). It never reads `console.db`, the console token or the provider key.
@@ -1132,7 +1132,7 @@ docker run -d --name limes-toolhost --network limes-console-net \
 #   -> register http://limes-toolhost:19876/mcp
 ```
 
-Bound to `0.0.0.0:19876` **inside** the private network and never published (`serve` executes artifacts). `LIMES_TOOLHOST_STATE` persists idempotency
+Bound to `0.0.0.0:19876` **inside** the private network and never published (`serve` executes artifacts). `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) persists idempotency
 records across restarts. A host toolhost on `127.0.0.1` is unreachable from a gateway container; Kubernetes uses a Service/Pod name.
 
 ### 4. Register the artifact (manual path)

@@ -10,16 +10,16 @@
         │
         ├── agent container ────────────────────────────────────────────────────────
         │     │   image: limes:dev (shipped) or limes:toolbox (jj, ADR 0007)
-        │     ├── limes (Rust, static musl, 13.0 MB)          ← boundary 2: system host
+        │     ├── limes (Rust, static musl, ~13 MB)           ← boundary 2: system host
         │     │     embeds wasmtime 51; supplies capabilities, makes no decisions
         │     │     one root session per process; a session tree lives in it
         │     │     several tasks are several deployments (agent + optional sandbox)
         │     │     holds: processes, disk, sockets, budget — and no credential
         │     │     each `bash -lc` runs in its own user+PID namespace (ADR 0004)
         │     │
-        │     ├── limes-agent.component.wasm (MoonBit, 200 KB) ← boundary 3: logic host
+        │     ├── limes-agent.component.wasm (MoonBit, ~250 KB) ← boundary 3: logic host
         │     │     the `minimal` harness: one warm instance per session, the agent brain
-        │     ├── limes-harness-plan.component.wasm (MoonBit, 201 KB)
+        │     ├── limes-harness-plan.component.wasm (MoonBit, ~250 KB)
         │     ├── limes-harness-code/verify/research/code-moonbit.component.wasm
         │           the `plan` harness: the same loop with a different policy
         │           import  work      (execute, execute-until, execute-many, execute-stream: async;
@@ -32,7 +32,7 @@
         │           ↑ the whole agent loop lives in this layer
         │
         └── gateway container, same network namespace as the agent ← boundary 4: credential
-              limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~1.7 MB,
+              limes-llm-gateway (MoonBit, native; dynamic musl in the image, ~2.6 MB,
                                  dlopens libssl.so.3; host/test build is dynamic glibc)
               injects a console provider lease (or the legacy key path); answers on
               127.0.0.1:18990 and forwards to the provider
@@ -103,7 +103,7 @@ The loop and WIT contract keep their shape: the host still serves `work`, implem
 
 ### The meter
 
-`state.usage()` reports real spend — input/output/cached tokens, micro-dollars — as reported; when `usage` is omitted, the host estimates at 4 bytes/token so the ceiling stays enforceable. The guest reads the numbers; the host sets only a ceiling (`state.settings().max-cost-micros`, from `LIMES_MAX_COST`) and refuses another call once reached. `LIMES_PRICE_IN`/`LIMES_PRICE_OUT`/`LIMES_PRICE_CACHED` (USD per 1M tokens) make micro-dollars exactly `tokens × price`.
+`state.usage()` reports real spend — input/output/cached tokens, micro-dollars — as reported. When a provider omits `usage`, the host estimates at 4 bytes/token; an estimate with no `LIMES_PRICE_*` set is priced at 0, so set the price knobs if a ceiling must bind a provider that omits usage (reported tokens with no reported cost use 0.15/0.60 by default). The guest reads the numbers; the host sets only a ceiling (`state.settings().max-cost-micros`, from `LIMES_MAX_COST` in USD) and refuses another call once reached. `LIMES_PRICE_IN`/`LIMES_PRICE_OUT`/`LIMES_PRICE_CACHED` (USD per 1M tokens) make micro-dollars exactly `tokens × price`.
 
 ```bash
 # a run that stops itself at half a millidollar of real, reported usage
@@ -195,7 +195,7 @@ session state root, plus the console-side Projects and Git token:
 
 **Repository sources, Projects, patch and push (P1b).** `git` is a **console control-plane dependency** (`console/launcher/git.mbt`) — not a model tool, Wasm tool or guest import. Console-side token: `LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → sibling `git.token` of `LIMES_PROVIDER_KEY_FILE` (config-dir `git.token` locally) → anonymous; `LIMES_GIT_USERNAME` default `x-access-token`; only the `git` child env sees it (never argv, logs, DB, sources, launch records, gateway or agent env), errors/stderr redacted, `LIMES_GIT_TOKEN[_FILE]` filtered from every session child env. URLs `https`/`http`/`file` only (no SSH, no userinfo); refs branch/tag (shallow) or 7–40 hex commit (full clone). **Projects**: operator-authored `console.db` rows; a project session clones its repo/ref into its seed and writes `project.md` under `<home>/human/<session>/` (human claim when configured); `project_id` is in the launch record, not a DB FK. **Export**: `GET /api/sessions/{id}/export/patch` (`workspace.diff` attachment; 404 before the host writes it; finished session with no changes gets 200 and an empty attachment). **Push** (`POST /api/sessions/{id}/push`): a person action committing staged changes in the disposable work copy and pushing `HEAD:refs/heads/<branch>` (default `limes/<session>`), no force, same token/env/redaction rules and 120 s timeout; seed, diff and source row unchanged. No PR/`gh`, force push, SSH or model push.
 
-**Local host bridge (P2): browser-orchestrated and host-owned, not a mount.** Local host entries ([ADR 0034](adr/0034-local-host-bridge.md)) run a loopback HTTP bridge the **browser calls directly** with a bearer token handed over only by authenticated `GET /api/host`. The console stays read-only and spawn-free (never calls the bridge, opens a host folder or learns a path) and reports only `host_bridge: {"url","token"} | null` — never in `/api/health`, `/api/tools`, DB, audit, logs, URLs or session env. The bridge needs no console token or provider key, reads no `console.db`, writes only person-selected files into it; grants are in memory (max 64, oldest evicted); `<home>/host-bridge.json` (`0600`) holds only `{pid,url,origins,started_at}`. **Open a folder…** snapshots the picked folder under deterministic skip/secret rules (VCS/build dirs, symlinks, non-regular/unreadable entries, secret patterns — no override), confirms, then streams files via `POST /api/uploads`/`PUT …/content` staging as ordinary sources; **Save to folder…** plans, confirms overwrites/changed-since-snapshot and writes atomically preserving relative paths and refusing symlink/traversal; snapshot reads re-verify SHA-256 (`409` if changed). **No host mounts, no live sync, no mid-session source change, no arbitrary path from the browser**, no persisted grant/path/destination; K8s/remote consoles keep `host_bridge: null`.
+**Local host bridge (P2): browser-orchestrated and host-owned, not a mount.** Local host entries ([ADR 0034](adr/0034-local-host-bridge.md)) run a loopback HTTP bridge the **browser calls directly** with a bearer token handed over only by authenticated `GET /api/host`. The console server stays read-only and spawn-free — only the host entry (`console/src`) starts the bridge — and the server never calls it, opens a host folder or learns a path and reports only `host_bridge: {"url","token"} | null` — never in `/api/health`, `/api/tools`, DB, audit, logs, URLs or session env. The bridge needs no console token or provider key, reads no `console.db`, writes only person-selected files into it; grants are in memory (max 64, oldest evicted); `<home>/host-bridge.json` (`0600`) holds only `{pid,url,origins,started_at}`. **Open a folder…** snapshots the picked folder under deterministic skip/secret rules (VCS/build dirs, symlinks, non-regular/unreadable entries, secret patterns — no override), confirms, then streams files via `POST /api/uploads`/`PUT …/content` staging as ordinary sources; **Save to folder…** plans, confirms overwrites/changed-since-snapshot and writes atomically preserving relative paths and refusing symlink/traversal; snapshot reads re-verify SHA-256 (`409` if changed). **No host mounts, no live sync, no mid-session source change, no arbitrary path from the browser**, no persisted grant/path/destination; K8s/remote consoles keep `host_bridge: null`.
 
 **Writes stay behind the console's store modules; the server writes no files or launch/file-fact rows.** File store: `console/launcher/{files,human_files,artifact_manifest,git,tools}.mbt`; structured store: `console/db` (next section). Upload bytes stream from server to launcher via `upload_append`; launch/audit/file-fact/human-file/Git-source writes go through `console/db` from launcher and core. The server's only DB writes are project rows (`/api/projects`) and tool/build/grant/control-event rows (`/mcp`, `/api/tool-proposals`); all other routes read. `check-console-security.sh` allow-lists `console/db` for legacy `.imported` renames. `FileLimits` parse from the console env in the launcher; uploads are the one body bypassing the 64 KiB JSON reader.
 
@@ -229,7 +229,7 @@ The **P2 local host bridge** (local hosts only) sits outside these trust domains
 
 **WAL and durability.** On open: `journal_mode=WAL` (verified; a filesystem refusing WAL is a clear startup error, never a silent fallback), `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, `wal_autocheckpoint=1000`. WAL needs a **local POSIX filesystem**: no NFS/SMB/RWX; Windows/Kiri needs a WSL ext4/Kiri volume, not a DrvFs bind mount. WAL gives concurrent readers with one writer; the console stays single-replica. On K8s the DB is on the console's own `limes-console-state` PVC, so K8s stays single-node in Phase 1; multi-node/HA is Phase 3 (Postgres), not a shared WAL file.
 
-**Ownership and write reach.** `console/db` is the sixth console package and the only SQLite caller, via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), statically linked; it owns schema, migrations, the one-time legacy importer and every DB write. The static musl link (7,454,320 bytes) prints the expected `unixDlOpen` and `statx`/`getaddrinfo` warnings. Tool artifact files are written by `console/launcher/tools.mbt` under `<home>/tools/` (candidates + active; atomic replace; active removed on revoke). The toolhost reads only `<home>/tools/active` and **never reads or writes `console.db`**; the console is the single DB writer. `git` is a console-image control-plane dependency (`console/launcher/git.mbt`), not a package, tool or guest import; the credential boundary is unchanged. See [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md), [console/README.md](../console/README.md).
+**Ownership and write reach.** `console/db` is the sixth console package and the only SQLite caller, via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), statically linked; it owns schema, migrations, the one-time legacy importer and every DB write. The static musl link (8,702,400 bytes at v0.20.0) prints the expected `unixDlOpen` and `statx`/`getaddrinfo` warnings. Tool artifact files are written by `console/launcher/tools.mbt` under `<home>/tools/` (candidates + active; atomic replace; active removed on revoke). The toolhost reads only `<home>/tools/active` and **never reads or writes `console.db`**; the console is the single DB writer. `git` is a console-image control-plane dependency (`console/launcher/git.mbt`), not a package, tool or guest import; the credential boundary is unchanged. See [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md), [console/README.md](../console/README.md).
 
 The DB is host-owned and outside the agent's write reach: locally the agent binds `/state` read-only and only `sessions/<id>/` + `ephemeral/<id>/` read-write; on K8s the DB is on the console's own PVC, never in a session Pod. Session records stay model-writable; the Freehand "host facts are host-owned" rule holds because console facts are in the DB/snapshots, not the agent-writable record.
 
@@ -420,8 +420,8 @@ The CLI does *not* use it for concurrent root sessions: `limes run` is one root 
 | | sync ABI | async ABI (now) |
 |---|---|---|
 | threads for one session | 1 | 9 measured (main + tokio workers = cores) |
-| component | 96 KB | 184 KB (+41.5 KB was the async runtime alone) |
-| static host | 11.2 MB | 12.7 MB |
+| component | 96 KB | ~253 KB (184 KB at async adoption; +41.5 KB was the async runtime alone) |
+| static host | 11.2 MB | ~13 MB |
 | wasmtime feature | `component-model` | `component-model-async` — Tier 1 on wasmtime 51 (fuzzed; a default cargo feature since 48; it was labelled *"very incomplete"* before 50, and that caveat now covers only off-by-default extensions) |
 
 That trade is deliberate and recorded in [ADR 0002](adr/0002-rust-host.md): keep the

@@ -189,7 +189,7 @@ concurrency test does), while the CLI stays one root session per process on purp
 two sessions, each waiting 1.5 s : 1656 ms together   (serial would be >3000 ms)
 host binary                      : 12.0 MB static musl (was 11.2 MB)
 agent component                  : 145 KB at the time of this measurement (was 96 KB; the current
-                                   components are ~200 KB after the harness split)
+                                   components are ~250 KB after the harness split and later additions)
 ```
 
 Stage B (`execute-many`) is implemented too: a reply may carry

@@ -332,9 +332,15 @@ differences are advisory. The three local-create goldens (`launcher/local_create
 `launcher/local_create_docker`, `launcher/local_create_generated_id`) were regenerated
 from the candidate for the local usage-ledger mount and Kiri `--user` contract (below), and
 the console.db re-record on 2026-12-21 refreshed the runtime-protocol baseline of the eight
-local-launcher and four K8s cases in the affected set (see *Current results*); no case
-currently shows a runtime-protocol advisory difference. Future launcher hardening or
-tool-env changes still show up as advisory runtime diffs rather than failing a case.
+local-launcher and four K8s cases in the affected set (see *Current results*). **Since
+v0.20.0 (ADR 0034), the eight local-launcher cases (`local_create`, `local_create_docker`,
+`local_create_generated_id`, `local_create_validation`, `local_create_conflicts`,
+`local_create_idempotent`, `local_start_failures`, `local_delete`) and the four K8s cases
+(`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`, `k8s_create_failure`)
+again carry an advisory runtime-protocol diff**, because the agent catalog env moved to the
+per-session `/state/mcp/catalogs/<session>.json` while those goldens still record
+`/mcp/catalog.json`; the goldens were not re-recorded for v0.20.0. Future launcher hardening
+or tool-env changes still show up as advisory runtime diffs rather than failing a case.
 K8s launch invocations and Pod manifests were compared exactly against the oracle when the
 original goldens were captured; the current candidate-recorded K8s goldens include the
 MCP/tool env diff from those captures.
@@ -417,9 +423,10 @@ golden/
 > refreshed that baseline to the current candidate's MCP/tool env and launcher hardening
 > argv; those runtime diffs were pre-existing and unrelated to the DB change. The four K8s
 > goldens were recorded once more after the harness began normalising the K8s
-> `LIMES_MCP_SESSION_TOKEN` env value to `<TOKEN>`. The current store is 18 `oracle` + 25
-> `candidate`; no case has a runtime-protocol advisory difference against the current
-> candidate.
+> `LIMES_MCP_SESSION_TOKEN` env value to `<TOKEN>`. The store is 18 `oracle` + 25
+> `candidate`; at that re-record no case had a runtime-protocol advisory difference. Since
+> v0.20.0 the per-session `LIMES_MCP_CATALOG` path again produces 12 advisory diffs (see
+> *Current results*).
 
 `manifest.json` lists each registered case by `case` (`group/name`), `group`,
 `description`, `file`, `unix_only`, `expected_divergence` and, where recorded, the
@@ -599,18 +606,20 @@ are listed there).
 | `console/tests/run.sh --golden --candidate-bin build/console/limes-console` / `just moon-console-golden` | **43 passed, 0 failed, 0 errors** |
 | plain `console/tests/run.sh` | same golden run (golden is the default; a stale `target/debug` oracle is ignored) |
 | `--oracle-only` / oracle-vs-candidate parity | not applicable: the in-tree Rust oracle was removed; available only with a supplied `--oracle-bin` |
-| golden mode, `--strict-runtime-protocol` | 43 passed, 0 failed, 0 errors |
+| golden mode, `--strict-runtime-protocol` | 31 passed, 12 failed (runtime-protocol-only diffs: per-session `LIMES_MCP_CATALOG`; see below) |
 
-All 43 cases pass against the current candidate in golden mode, with no runtime-protocol
-advisory differences. The 12 cases that previously reported advisory runtime-protocol
-diffs — the 8 local-launcher cases (`local_create`, `local_create_docker`,
-`local_create_generated_id`, `local_create_validation`, `local_create_conflicts`,
-`local_start_failures`, `local_delete`, `local_status_view`) and the 4 K8s cases
-(`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`, `k8s_create_failure`) —
-were among the 22 re-recorded for `console.db`; because `--record-golden` records the whole
-candidate transcript, those goldens now carry the current candidate's launcher hardening
-and MCP/tool env (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`, `LIMES_TOOL_GRANTS`,
-`LIMES_ALLOW_*`) rather than diffing against the older reference argv. The K8s session
+All 43 cases pass against the current candidate in golden mode. Twelve carry advisory
+runtime-protocol diffs as of v0.20.0: the 8 local-launcher cases (`local_create`,
+`local_create_docker`, `local_create_generated_id`, `local_create_validation`,
+`local_create_conflicts`, `local_create_idempotent`, `local_start_failures`, `local_delete`)
+and the 4 K8s cases (`k8s_create_and_manage`, `k8s_no_human_inline`, `k8s_key_secret`,
+`k8s_create_failure`). They record the older `/mcp/catalog.json` value; the candidate now
+passes `/state/mcp/catalogs/<session>.json` (ADR 0034), so `--strict-runtime-protocol`
+reports 31 passed / 12 failed (runtime-protocol only). The 22 cases re-recorded for
+`console.db` on 2026-12-21 had refreshed these baselines at that time; `--record-golden`
+records the whole candidate transcript, so a future re-record carries the current launcher
+hardening and MCP/tool env (`LIMES_MCP_CATALOG`, `LIMES_MCP_SESSION_TOKEN`,
+`LIMES_TOOL_GRANTS`, `LIMES_ALLOW_*`). The K8s session
 token is normalised to `<TOKEN>` in both argv/env and Pod manifest env entries, so those
 cases are deterministic across runs. `read/tools_artifacts` and `read/tools_empty` were
 recorded from the candidate as well; they are candidate snapshots (manifest

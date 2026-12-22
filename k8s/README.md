@@ -295,6 +295,24 @@ is refused before any session starts; sessions without files work as before. On 
 replace the hostPath PVs with an RWX backend and keep the same claim names and mount/subPath
 shape: file sources need every session Pod to see the console's seed and work copy.
 
+### Session Pod resources and ConfigMaps
+
+The console's `k8s` launcher builds every session Pod with resource requests/limits and optional read-only
+ConfigMap mounts, configured on the **console Deployment** environment (commented examples in
+`deploy/console.yaml`; defaults shown):
+
+| variable | what it sets on session Pods | default |
+|---|---|---|
+| `LIMES_LAUNCHER_CPU_REQUEST`, `LIMES_LAUNCHER_CPU_LIMIT` | CPU request and limit | `250m`, `2` |
+| `LIMES_LAUNCHER_MEMORY_REQUEST`, `LIMES_LAUNCHER_MEMORY_LIMIT` | memory request and limit | `256Mi`, `2Gi` |
+| `LIMES_LAUNCHER_SKILLS_CONFIGMAP` | ConfigMap mounted read-only at `/skills` (skill catalog) | unset (emptyDir) |
+| `LIMES_LAUNCHER_MCP_CONFIGMAP` | ConfigMap mounted read-only at `/mcp` (MCP catalog/registry files) | unset (emptyDir) |
+
+ConfigMap names must be valid lowercase DNS-1123 subdomains; an invalid name is a configuration error. These are
+launcher settings, not session env: the session process only sees the mounted files and its existing
+`LIMES_*` env. The optional operator toolhost (`deploy/toolhost-k8s.example.yaml`) and the local-only host bridge
+are separate; see [Local host bridge (P2)](#local-host-bridge-p2).
+
 ### Local host bridge (P2)
 
 The **P2 local host bridge** ([ADR 0034](../docs/adr/0034-local-host-bridge.md), v0.20.0) is

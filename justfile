@@ -635,7 +635,7 @@ mcp-test: gateway mcp moon-console
 # run one session in the hardened container pair
 run-hardened TASK="": host-musl gateway
     @WORKDIR={{WORKDIR}} TASK="{{TASK}}" SESSION="${SESSION:-}" IMAGE="${IMAGE:-limes:dev}" \
-        sh deploy/container/run.sh "{{TASK}}"
+        bash deploy/container/run.sh "{{TASK}}"
 
 # Run one task with the embedded runtime. WORKDIR is where the agent's commands run.
 # run one task with the embedded runtime

@@ -84,8 +84,8 @@ mock-tested client are not a property.
   remains the remote sandbox/provider boundary ([ADR 0009](adr/0009-execution-sandbox-split.md)).
 - **Shell backgrounding is not a lifecycle.** `nohup cmd &` has no owner; the next sweep takes it. Deliberate:
   `task` is the managed way (handle, log, deadline) — a model that backgrounds with `&` finds it gone.
-- **`limes` is 13.0 MB of Rust** (static musl), the gateway ~1.7 MB of MoonBit per artifact (dynamic: musl in
-  the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~200 KB (ships
+- **`limes` is ~13 MB of Rust** (static musl), the gateway ~2.6 MB of MoonBit per artifact (dynamic: musl in
+  the image, glibc on host; dlopens `libssl.so.3`; image installs `libssl3`), each component ~250 KB (ships
   MoonBit's async runtime).
 - **The transcript is rewritten wholesale every turn.** Fine at these sizes; a very long session would want a
   log-structured format.
@@ -170,7 +170,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     (manual) or `http://limes-toolhost:19876/mcp/<name>` (DB tools), bound `0.0.0.0` inside the private
     network, never published. Each call is one shell + CLI round trip; the typed `tools` sixth import was
     rejected ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) and the five imports
-    stay final. `LIMES_TOOLHOST_STATE` is needed for idempotency records across restarts.
+    stay final. `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) is needed for idempotency records across restarts.
   - **The builder is `limes:code-moonbit` only.** `limes:dev` has no `limes-forge` or MoonBit toolchain; neither
     `limes:code-moonbit` nor the toolhost image is published by `release.yml` (no GHCR tag), so a deployment
     builds or pulls them out of band.
@@ -545,7 +545,7 @@ picker path is unproven live. Limits and boundaries:
     removed 3.55.0 amalgamation/`native.c`/`LICENSE.sqlite`, 10.5 MB / 291,588 lines; dropped
     `SQLITE_DQS=0`/`SQLITE_OMIT_LOAD_EXTENSION`; the static-link `libffi.a(sqlite3.o): unixDlOpen…` warning
     plus MoonBit core `statx`/`getaddrinfo` warnings) are in
-    [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md); the static musl link is 7,454,320 bytes
+    [ADR 0032](adr/0032-sqlite-wal-control-plane-store.md); the static musl link is 8,702,400 bytes at v0.20.0
     (`not a dynamic executable`). `just moon-console-musl` and console images must keep building; future
     migrations are forward-only.
 
