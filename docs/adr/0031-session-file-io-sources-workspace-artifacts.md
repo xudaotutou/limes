@@ -1045,3 +1045,40 @@ zip bundle is future. The UI exposes **Download patch** (bearer fetch → blob d
   a zip artifact bundle, project live/shared checkouts, multi-repo sessions, GitHub App/token
   rotation, and a workspace-files MCP capability remain future. Phase 2 (`session.db`/
   `usage.db`) and Phase 3 (Postgres) are unchanged.
+
+## Update (2026-12-22): P2 host bridge shipped (ADR 0034)
+
+P2 of this ADR — the local-only host bridge in §9 — shipped in **v0.20.0** (2026-12-22). The
+§9 design is implemented and its protocol, limits, picker and lifecycle are fixed in
+[ADR 0034](0034-local-host-bridge.md) (which supersedes the §9 sketch; the design is
+unchanged):
+
+- **`GET /api/host`** keeps `files` and now returns
+  `host_bridge: {"url":"http://127.0.0.1:<port>","token":"<64hex>"}` when the local host entry
+  started a bridge for this console, and `null` otherwise (K8s, remote, `serve` with no bridge
+  env, or a local `start`/`up` whose bridge failed). The bridge URL/token reach the console
+  container only as `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` and are never in
+  `/api/health`, logs, DB, audit, session env or URLs.
+- **Linux `limes-console start`/`down`** and **Windows `tools/limes-launcher up`/`down`** start
+  and stop the loopback bridge (`limes-console bridge` / Node `bridge` child). The browser talks
+  to it directly with a host-entry-minted bearer token; the person chooses folders only through
+  a host-owned native picker (Linux `zenity`/`kdialog` or `LIMES_HOST_BRIDGE_PICKER`; Windows
+  PowerShell `FolderBrowserDialog`). The browser never names a path and receives opaque grants.
+- **Open a folder… / Save to folder…** are browser-orchestrated flows over the existing
+  upload/staging/session/download APIs: snapshot walk with skip/secret rules (no override),
+  SHA-256 manifest and re-verified reads (`409` when changed since snapshot), export `plan`
+  and atomic writes with explicit overwrite/changed-since-snapshot confirmation and
+  path/symlink safety. There are no host mounts and no live folder sync or mid-session source
+  changes.
+- **P0/P0.1/P1a/P1b are unchanged.** Grants are in memory; no folder path or grant is
+  persisted. `console.db` stays schema v4; there is no new console audit action (snapshot
+  uploads use the existing `attach` audit on create, artifact downloads use the existing
+  `artifact_download` audit, and bridge export writes are not console audit rows). The 43-case
+  golden harness is unchanged.
+- **P2 non-goals** (also in [ADR 0034](0034-local-host-bridge.md) and
+  [limitations](../limitations.md#local-host-bridge-p2)): no live sync/mounts, no arbitrary
+  path access, no bridge in K8s or remote consoles, no Git via the bridge, no secret-include
+  override, no zip bundle, no model tool/folder access, no Windows CI picker test, and no
+  folder-path persistence.
+- **P3 connectors**, PR creation/`gh`, SSH remotes, force push, a zip bundle, live project
+  checkouts, multi-repo sessions and a workspace-files MCP capability remain future.

@@ -369,21 +369,39 @@ async fn best_effort_delete_upload(home : String, upload_id : String) -> Unit {
 }
 
 ///|
+/// Whether the local host bridge was configured by the host entry. Both variables must be
+/// present: the config parser refuses a partial pair, and a manually built Config with only
+/// one half stays disabled rather than reporting an unusable bridge.
+fn host_bridge_available(config : @core.Config) -> Bool {
+  config.host_bridge_url.length() > 0 && config.host_bridge_token.length() > 0
+}
+
+///|
 /// `GET /api/host` — what this console can do for the browser's file controls. `files`
-/// is true only when the launcher shares the state root with sessions; the host bridge is
-/// P2 and always null here.
+/// is true only when the launcher shares the state root with sessions; `host_bridge` is
+/// `null` unless the local host entry configured both bridge variables, in which case it is
+/// the loopback origin and bearer token the browser calls directly (ADR 0034). The bridge is
+/// local-only: K8s, remote and read-only consoles keep `null`.
 async fn handle_host(
   state : ServerState,
   req : @moonback.Request,
   res : @moonback.Responder,
 ) -> Result[Unit, ApiError] {
+  let host_bridge = if host_bridge_available(state.config) {
+    Json::object({
+      "url": Json::string(state.config.host_bridge_url),
+      "token": Json::string(state.config.host_bridge_token),
+    })
+  } else {
+    Json::null()
+  }
   send_json_value(
     req,
     res,
     200,
     Json::object({
       "files": json_bool(files_available(state.config)),
-      "host_bridge": Json::null(),
+      "host_bridge": host_bridge,
     }),
   )
   Ok(())

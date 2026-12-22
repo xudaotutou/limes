@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "limes"
-version = "0.19.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "flate2",

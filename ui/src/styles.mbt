@@ -3,7 +3,7 @@
 /// (ADR 0033), and the single generated stylesheet for every view in the console.
 ///
 /// The `@css.Style` values in this package (`styles.mbt`, `shell_styles.mbt`,
-/// `files_styles.mbt`) are declared once at module scope, outside every render callback: they
+/// `files_styles.mbt`, `bridge_styles.mbt`) are declared once at module scope, outside every render callback: they
 /// are immutable, keep no global-registry state, and hash each declaration to a deterministic
 /// atomic class name, so a repaint reuses exactly the same classes. `luna_css()` resolves the
 /// complete sheet with `@css.stylesheet` (including variants that are not active yet);
@@ -720,6 +720,9 @@ fn luna_styles() -> Array[@css.Style] {
     styles.push(style)
   }
   for style in files_styles() {
+    styles.push(style)
+  }
+  for style in bridge_styles() {
     styles.push(style)
   }
   styles

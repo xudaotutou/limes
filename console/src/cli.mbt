@@ -38,6 +38,7 @@ pub(all) enum HelpTopic {
   Setup
   Start
   Down
+  Bridge
 }
 
 ///|
@@ -86,6 +87,25 @@ pub fn StartOptions::default() -> StartOptions {
 
 ///|
 #derive(Eq, Debug)
+pub(all) struct BridgeOptions {
+  mut listen : String
+  mut allow_origins : Array[String]?
+  mut picker : String?
+  mut state_file : String?
+}
+
+///|
+pub fn BridgeOptions::default() -> BridgeOptions {
+  {
+    listen: "127.0.0.1:0",
+    allow_origins: None,
+    picker: None,
+    state_file: None,
+  }
+}
+
+///|
+#derive(Eq, Debug)
 pub(all) struct DownOptions {
   mut config_dir : String?
 }
@@ -102,6 +122,7 @@ pub(all) enum CliAction {
   Setup(SetupOptions)
   Start(StartOptions)
   Down(DownOptions)
+  Bridge(BridgeOptions)
   Help(HelpTopic)
   Version
   UsageError(HelpTopic, String)
@@ -305,6 +326,103 @@ fn parse_start(args : Array[String]) -> CliAction {
 }
 
 ///|
+/// Parse `bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD]
+/// [--state-file FILE]`. The token comes only from LIMES_HOST_BRIDGE_TOKEN; it is
+/// never a flag and never in argv.
+fn parse_bridge(args : Array[String]) -> CliAction {
+  let options = BridgeOptions::default()
+  let mut index = 2
+  while index < args.length() {
+    let arg = args[index]
+    if arg == "--help" || arg == "-h" {
+      return Help(HelpTopic::Bridge)
+    }
+    let mut flag = arg
+    let mut inline_value : String? = None
+    if arg.has_prefix("--") {
+      match arg.split_once("=") {
+        Some((name, value)) => {
+          flag = name.to_owned()
+          inline_value = Some(value.to_owned())
+        }
+        None => ()
+      }
+    }
+    if flag == "--listen" ||
+      flag == "--allow-origin" ||
+      flag == "--picker" ||
+      flag == "--state-file" {
+      let value = match inline_value {
+        Some(inline) => trim_owned(inline)
+        None => {
+          if index + 1 >= args.length() || args[index + 1].has_prefix("-") {
+            return UsageError(HelpTopic::Bridge, "option \{flag} needs a value")
+          }
+          index += 1
+          trim_owned(args[index])
+        }
+      }
+      if value.length() == 0 {
+        return UsageError(
+          HelpTopic::Bridge,
+          "option \{flag} needs a non-empty value",
+        )
+      }
+      match flag {
+        "--listen" =>
+          match @core.ListenAddr::parse(value) {
+            Ok(parsed) =>
+              if parsed.host == "127.0.0.1" {
+                options.listen = parsed.to_string()
+              } else {
+                return UsageError(
+                  HelpTopic::Bridge,
+                  "--listen must bind loopback 127.0.0.1 (for example 127.0.0.1:0); got \{@core.debug_quote(value)}",
+                )
+              }
+            Err(_) =>
+              return UsageError(
+                HelpTopic::Bridge,
+                "--listen is not a socket address: \{@core.debug_quote(value)} (expected 127.0.0.1:0)",
+              )
+          }
+        "--allow-origin" =>
+          match parse_origin_list(value) {
+            Ok(list) =>
+              match options.allow_origins {
+                Some(existing) => {
+                  for item in list {
+                    if !existing.contains(item) {
+                      existing.push(item)
+                    }
+                  }
+                  options.allow_origins = Some(existing)
+                }
+                None => options.allow_origins = Some(list)
+              }
+            Err(error) => return UsageError(HelpTopic::Bridge, error)
+          }
+        "--picker" => options.picker = Some(value)
+        "--state-file" => options.state_file = Some(value)
+        _ => ()
+      }
+    } else if flag.has_prefix("-") {
+      return UsageError(
+        HelpTopic::Bridge,
+        "unknown option \{@core.debug_quote(flag)}",
+      )
+    } else {
+      return UsageError(
+        HelpTopic::Bridge,
+        "unexpected argument \{@core.debug_quote(arg)}",
+      )
+    }
+    index += 1
+  }
+  Bridge(options)
+}
+
+///|
 fn parse_down(args : Array[String]) -> CliAction {
   let options = DownOptions::default()
   let mut index = 2
@@ -391,10 +509,11 @@ fn parse_help(args : Array[String]) -> CliAction {
       "setup" => Help(HelpTopic::Setup)
       "start" => Help(HelpTopic::Start)
       "down" => Help(HelpTopic::Down)
+      "bridge" => Help(HelpTopic::Bridge)
       other =>
         UsageError(
           HelpTopic::General,
-          "unknown help topic \{@core.debug_quote(other)} (try serve, setup, start or down)",
+          "unknown help topic \{@core.debug_quote(other)} (try serve, setup, start, down or bridge)",
         )
     }
   }
@@ -415,6 +534,7 @@ pub fn parse_cli(args : Array[String]) -> CliAction {
     "setup" => parse_setup(args)
     "start" => parse_start(args)
     "down" => parse_down(args)
+    "bridge" => parse_bridge(args)
     other =>
       UsageError(
         HelpTopic::General,
@@ -432,14 +552,16 @@ pub fn version_text() -> String {
 pub fn usage_text(topic : HelpTopic) -> String {
   match topic {
     HelpTopic::General =>
-      "limes-console \{cli_version}: serve needs LIMES_CONSOLE_TOKEN; setup/start/down bootstrap the console container\n\nusage: limes-console [COMMAND] [OPTIONS]\n\nWith no command (or `serve`), run the console from LIMES_* environment variables (the in-container and K8s mode; this is the console image entrypoint). `setup`, `start` and `down` are the Linux host entry that configures and runs the `limes-console` container.\n\ncommands:\n  (none), serve      run from the environment (default); requires LIMES_CONSOLE_TOKEN\n  setup              detect a runtime and socket, check/pull the session and console images, write config.json and provider.key\n  start              start the limes-console container, wait for /api/health, print URL/token, open the browser and block (or --detach)\n  down               stop and remove the owned limes-console container (session containers and state stay)\n  version            print the version (also --version)\n  help [COMMAND]     this help (also --help, -h; COMMAND is serve, setup, start or down)\n\nserve environment:\n  LIMES_CONSOLE_TOKEN       required bearer token for `serve` (no token, no process; never printed or saved)\n  LIMES_CONSOLE_TOKEN_USER  operator label used in owner/audit fields (default operator)\n  LIMES_CONSOLE_LISTEN      listen address (default 127.0.0.1:18991)\n  LIMES_UI_DIST             built UI directory (default build/ui)\n  LIMES_HOME                console home (default ~/.limes)\n  LIMES_LAUNCHER            none|socket|k8s (default none); legacy local|kiri|docker|podman aliases remain for compatibility\n  LIMES_LAUNCHER_PROFILE    kiri|docker|podman runtime profile for the socket launcher\n  LIMES_LAUNCHER_SOCKET     Docker Engine API socket inside the console (default /var/run/docker.sock)\n  LIMES_LAUNCHER_HOST_HOME  host-visible path of the state root mounted at /state\n  LIMES_GIT_TOKEN           Git token for repository sources (console-side only; prefer LIMES_GIT_TOKEN_FILE)\n  LIMES_GIT_TOKEN_FILE      file holding the Git token (read by the launcher, never logged)\n  LIMES_GIT_USERNAME        HTTPS username paired with the Git token (default x-access-token)\n  LIMES_LAUNCHER_MCP_INTERNAL_URL  console self URL for the control MCP server (e.g. http://limes-console:18991)\n  LIMES_TOOLHOST_URL        base URL of the operator toolhost for active DB tools (empty = not served)\n  LIMES_TOOL_AUTO_GLOBAL    1|true|yes|on: auto-activate empty-permission tools as shared (default session)\n  LIMES_TOOL_PROPOSALS      0|false|no|off disables the model-facing tool.propose server (default on)\n\nconfiguration (setup/start/down):\n  config dir         --config-dir DIR or LIMES_CONSOLE_CONFIG_DIR; default $HOME/.config/limes\n                     (Windows %APPDATA%/limes, fallback %USERPROFILE%/.config/limes)\n  home               LIMES_HOME, default ~/.limes; it must not contain the config dir or provider.key\n  git.token          optional Git token file in the config dir (mounted at /config/git.token for repository\n                     sources); start does not forward LIMES_GIT_TOKEN[_FILE] or LIMES_GIT_USERNAME\n  images             session image --image (default limes:dev) and console image --console-image (default limes-console:dev)\n  socket             --socket PATH or LIMES_CONSOLE_SOCKET; else docker /var/run/docker.sock, podman\n                     $XDG_RUNTIME_DIR/podman/podman.sock (root: /run/podman/podman.sock); kiri needs it explicitly\n  UI                 --ui-dist DIR, LIMES_UI_DIST, or build/ui, <exe>/ui, <exe>/../share/limes/ui, <exe>/../ui;\n                     when no host UI is found, setup records /ui (the console image's UI)\n\nRun `limes-console help setup`, `limes-console help start` or `limes-console help down` for command options."
+      "limes-console \{cli_version}: serve needs LIMES_CONSOLE_TOKEN; setup/start/down bootstrap the console container and bridge runs the local host bridge\n\nusage: limes-console [COMMAND] [OPTIONS]\n\nWith no command (or `serve`), run the console from LIMES_* environment variables (the in-container and K8s mode; this is the console image entrypoint). `setup`, `start`, `down` and `bridge` are the Linux host entry that configures and runs the `limes-console` container and its local-only host bridge.\n\ncommands:\n  (none), serve      run from the environment (default); requires LIMES_CONSOLE_TOKEN\n  setup              detect a runtime and socket, check/pull the session and console images, write config.json and provider.key\n  start              start the limes-console container, wait for /api/health, print URL/token, open the browser and block (or --detach); also starts the local host bridge\n  down               stop the local host bridge and stop/remove the owned limes-console container (session containers and state stay)\n  bridge             run the local-only host bridge for folder snapshot and save-to-folder (normally started by `start`)\n  version            print the version (also --version)\n  help [COMMAND]     this help (also --help, -h; COMMAND is serve, setup, start, down or bridge)\n\nserve environment:\n  LIMES_CONSOLE_TOKEN       required bearer token for `serve` (no token, no process; never printed or saved)\n  LIMES_CONSOLE_TOKEN_USER  operator label used in owner/audit fields (default operator)\n  LIMES_CONSOLE_LISTEN      listen address (default 127.0.0.1:18991)\n  LIMES_UI_DIST             built UI directory (default build/ui)\n  LIMES_HOME                console home (default ~/.limes)\n  LIMES_LAUNCHER            none|socket|k8s (default none); legacy local|kiri|docker|podman aliases remain for compatibility\n  LIMES_LAUNCHER_PROFILE    kiri|docker|podman runtime profile for the socket launcher\n  LIMES_LAUNCHER_SOCKET     Docker Engine API socket inside the console (default /var/run/docker.sock)\n  LIMES_LAUNCHER_HOST_HOME  host-visible path of the state root mounted at /state\n  LIMES_GIT_TOKEN           Git token for repository sources (console-side only; prefer LIMES_GIT_TOKEN_FILE)\n  LIMES_GIT_TOKEN_FILE      file holding the Git token (read by the launcher, never logged)\n  LIMES_GIT_USERNAME        HTTPS username paired with the Git token (default x-access-token)\n  LIMES_LAUNCHER_MCP_INTERNAL_URL  console self URL for the control MCP server (e.g. http://limes-console:18991)\n  LIMES_TOOLHOST_URL        base URL of the operator toolhost for active DB tools (empty = not served)\n  LIMES_TOOL_AUTO_GLOBAL    1|true|yes|on: auto-activate empty-permission tools as shared (default session)\n  LIMES_TOOL_PROPOSALS      0|false|no|off disables the model-facing tool.propose server (default on)\n\nconfiguration (setup/start/down):\n  config dir         --config-dir DIR or LIMES_CONSOLE_CONFIG_DIR; default $HOME/.config/limes\n                     (Windows %APPDATA%/limes, fallback %USERPROFILE%/.config/limes)\n  home               LIMES_HOME, default ~/.limes; it must not contain the config dir or provider.key\n  git.token          optional Git token file in the config dir (mounted at /config/git.token for repository\n                     sources); start does not forward LIMES_GIT_TOKEN[_FILE] or LIMES_GIT_USERNAME\n  images             session image --image (default limes:dev) and console image --console-image (default limes-console:dev)\n  socket             --socket PATH or LIMES_CONSOLE_SOCKET; else docker /var/run/docker.sock, podman\n                     $XDG_RUNTIME_DIR/podman/podman.sock (root: /run/podman/podman.sock); kiri needs it explicitly\n  UI                 --ui-dist DIR, LIMES_UI_DIST, or build/ui, <exe>/ui, <exe>/../share/limes/ui, <exe>/../ui;\n                     when no host UI is found, setup records /ui (the console image's UI)\n\nlocal host bridge (start/down/bridge):\n  LIMES_HOST_BRIDGE_PICKER      host-owned picker command for tests/headless (default: zenity, then kdialog); its stdout's\n                                first line is the chosen folder; `cancelled` on non-zero exit or empty output\n  LIMES_HOST_BRIDGE_MAX_FILES   snapshot file limit forwarded to the bridge (default 200)\n  LIMES_HOST_BRIDGE_MAX_BYTES   snapshot total-byte limit forwarded to the bridge (default 134217728)\n  LIMES_HOST_BRIDGE_MAX_FILE_BYTES  per-file limit forwarded to the bridge (default 33554432)\n  The bridge binds 127.0.0.1:<ephemeral> only; its token is minted by `start`, passed to the console container as\n  LIMES_HOST_BRIDGE_TOKEN/LIMES_HOST_BRIDGE_URL and never printed, persisted or put in argv; `down` stops the bridge\n  recorded in <home>/host-bridge.json even when the console container is absent.\n\nRun `limes-console help setup`, `limes-console help start`, `limes-console help down` or `limes-console help bridge` for command options."
     HelpTopic::Serve =>
       "usage: limes-console serve\n\nRun the console from LIMES_* environment variables. This is the default when no command is given, and the behavior is unchanged from the env-driven console. LIMES_CONSOLE_TOKEN is required (no token, no process).\n\nThis is the entrypoint of the console container (`limes-console:dev`). On a Linux host use `setup` and `start` to bootstrap that container; the deprecated host-native path is the legacy `LIMES_LAUNCHER=local|kiri|docker|podman` alias.\n\nrepository sources (Git): read LIMES_GIT_TOKEN, LIMES_GIT_TOKEN_FILE (or config-dir git.token beside provider.key) and LIMES_GIT_USERNAME (default x-access-token); the token is console-side only."
     HelpTopic::Setup =>
       "usage: limes-console setup [OPTIONS]\n\nDetect or select a local container runtime, resolve the runtime socket, check/pull the session image and the console image, discover the built UI, pick the provider key and write config.json + provider.key (never the key itself into config.json). The console runs in the `limes-console` container, so this host does not serve it.\n\noptions:\n  --runtime kiri|docker|podman  explicit runtime; never falls back (default: auto-detect kiri, docker, podman; kiri needs a socket)\n  --image IMG                   session container image (default limes:dev)\n  --console-image IMG           console container image (default limes-console:dev)\n  --socket PATH                 Docker-compatible runtime socket (default: docker /var/run/docker.sock; podman\n                                $XDG_RUNTIME_DIR/podman/podman.sock or /run/podman/podman.sock; kiri: required)\n  --ui-dist DIR                 built UI directory recorded in config.json (optional; defaults to the image's /ui)\n  --listen ADDR                 host listen address for the published console port (default 127.0.0.1:18991)\n  --key-file FILE               read the provider key from FILE (never printed)\n  --config-dir DIR              config directory (default LIMES_CONSOLE_CONFIG_DIR or ~/.config/limes)\n  --no-pull                     do not pull missing images; fail and suggest `just image` / `just console-image`\n  --force                       replace an existing provider.key\n  --help, -h                    show this help\n\nenvironment:\n  LIMES_API_KEY                 provider key fallback (used when no provider.key exists)\n  LIMES_HOME                    console state home, mounted at /state (default ~/.limes)\n  LIMES_UI_DIST                 UI directory fallback\n  LIMES_CONSOLE_CONFIG_DIR      config directory override\n  LIMES_CONSOLE_SOCKET          runtime socket fallback (required for Kiri on Linux)"
     HelpTopic::Start =>
-      "usage: limes-console start [OPTIONS]\n\nBootstrap the console container: read config.json, verify the config directory and provider.key are outside the console state home, require the provider key, preflight the configured runtime, both images and the runtime socket (no fallback, no pull), create or reuse the limes-console-net network, replace an owned limes-console container (never a foreign one), run it with the state/config/socket mounts, wait for /api/health (up to 30s), print URL and token once, open the browser and block until the container exits or SIGINT/SIGTERM (which stops and removes the container it started). With --detach it returns after printing and the container keeps running.\n\noptions:\n  --config-dir DIR  config directory (default LIMES_CONSOLE_CONFIG_DIR or ~/.config/limes)\n  --no-open         do not open the browser (also LIMES_NO_BROWSER=1)\n  --detach          return after printing URL/token; the container keeps running (`limes-console down` removes it)\n  --help, -h        show this help\n\nenvironment:\n  LIMES_HOME                  console state home, mounted at /state; the key and config dir must stay outside it\n  LIMES_NO_BROWSER            set to 1/true/yes/on to skip opening the browser\n  LIMES_CONSOLE_SOCKET        runtime socket when config.json has none (Kiri needs it)\n  LIMES_LAUNCHER_USER         user sessions run as (default: 1000:1000 as root, else the host uid:gid)\n  LIMES_LAUNCHER_SELINUX      auto|on|off; resolved on the host and passed to the console for :z mounts\n  LIMES_LAUNCHER_API_BASE     optional provider base passed to launched sessions\n  LIMES_LAUNCHER_API_STYLE    optional provider wire style (openai|anthropic|auto)\n  LIMES_CONSOLE_TOKEN_USER    operator label forwarded to the console (default operator)\n  LIMES_MAX_SESSIONS_PER_OWNER / LIMES_MAX_SPEND_USD_PER_OWNER  quotas forwarded to the console\n  LIMES_RETENTION_DAYS        retention window forwarded to the console\n  LIMES_MAX_UPLOAD_BYTES      per-file upload/preview limit forwarded to the console (default 33554432)\n  LIMES_MAX_SESSION_SOURCE_BYTES  per-session attached-source total forwarded (default 134217728)\n  LIMES_MAX_SOURCES           attached-source count limit forwarded (default 200)\n  LIMES_MAX_ARTIFACT_BYTES    per-artifact snapshot limit forwarded (default 33554432)\n  LIMES_MAX_ARTIFACTS         artifact count limit forwarded (default 200)\n  LIMES_UPLOAD_TTL_SECONDS    staging-upload time-to-live forwarded (default 3600)\n  LIMES_MAX_PREVIEW_BYTES     inline text/image preview cap forwarded (default 2097152)\n  LIMES_MAX_TREE_ENTRIES / LIMES_MAX_TREE_DEPTH  workspace tree bounds forwarded (2000 / 8)\n  LIMES_MCP_CONFIG_FILE       absolute host path of the MCP registry file, mounted at /mcp/registry.json\n  LIMES_MCP_SECRETS_DIR       host path of the MCP secrets directory, mounted at /mcp/secrets\n  LIMES_TOOLHOST_URL          toolhost base URL forwarded to the console (active DB tools; empty = not served)\n  LIMES_TOOL_AUTO_GLOBAL      1|true|yes|on allows shared auto-activation of pure-compute tools (default off)\n  LIMES_TOOL_PROPOSALS        0|false|no|off disables tool.propose (default on)\n  git.token                   optional Git token file in the config dir (mounted at /config/git.token) for\n                              repository sources; start does not forward LIMES_GIT_TOKEN[_FILE]/LIMES_GIT_USERNAME\n\nThe console container mounts the state home at /state (rw), the config dir at /config (ro) and the runtime socket at /run/runtime.sock (ro); it joins limes-console-net as limes-console and publishes 127.0.0.1:<listen port>:18991.\n"
+      "usage: limes-console start [OPTIONS]\n\nBootstrap the console container: read config.json, verify the config directory and provider.key are outside the console state home, require the provider key, preflight the configured runtime, both images and the runtime socket (no fallback, no pull), create or reuse the limes-console-net network, replace an owned limes-console container (never a foreign one), run it with the state/config/socket mounts, wait for /api/health (up to 30s), print URL and token once, open the browser and block until the container exits or SIGINT/SIGTERM (which stops and removes the container it started). With --detach it returns after printing and the container keeps running.\n\nBefore the container starts, `start` also mints a fresh host-bridge token, stops any bridge recorded in <home>/host-bridge.json and spawns the local host bridge (`bridge`) as a detached/orphan child (127.0.0.1:<ephemeral>, state file <home>/host-bridge.json 0600, origins from the console URL). If the bridge does not become ready within 5s, `start` warns and continues without it (`/api/host` reports host_bridge:null). LIMES_HOST_BRIDGE_URL/TOKEN reach the container only when the bridge started; the token is never printed, logged or written to disk. Without --detach, the bridge is stopped on exit/SIGINT/SIGTERM; with --detach it keeps running for `down`.\n\noptions:\n  --config-dir DIR  config directory (default LIMES_CONSOLE_CONFIG_DIR or ~/.config/limes)\n  --no-open         do not open the browser (also LIMES_NO_BROWSER=1)\n  --detach          return after printing URL/token; the container keeps running (`limes-console down` removes it)\n  --help, -h        show this help\n\nenvironment:\n  LIMES_HOME                  console state home, mounted at /state; the key and config dir must stay outside it\n  LIMES_NO_BROWSER            set to 1/true/yes/on to skip opening the browser\n  LIMES_CONSOLE_SOCKET        runtime socket when config.json has none (Kiri needs it)\n  LIMES_LAUNCHER_USER         user sessions run as (default: 1000:1000 as root, else the host uid:gid)\n  LIMES_LAUNCHER_SELINUX      auto|on|off; resolved on the host and passed to the console for :z mounts\n  LIMES_LAUNCHER_API_BASE     optional provider base passed to launched sessions\n  LIMES_LAUNCHER_API_STYLE    optional provider wire style (openai|anthropic|auto)\n  LIMES_CONSOLE_TOKEN_USER    operator label forwarded to the console (default operator)\n  LIMES_MAX_SESSIONS_PER_OWNER / LIMES_MAX_SPEND_USD_PER_OWNER  quotas forwarded to the console\n  LIMES_RETENTION_DAYS        retention window forwarded to the console\n  LIMES_MAX_UPLOAD_BYTES      per-file upload/preview limit forwarded to the console (default 33554432)\n  LIMES_MAX_SESSION_SOURCE_BYTES  per-session attached-source total forwarded (default 134217728)\n  LIMES_MAX_SOURCES           attached-source count limit forwarded (default 200)\n  LIMES_MAX_ARTIFACT_BYTES    per-artifact snapshot limit forwarded (default 33554432)\n  LIMES_MAX_ARTIFACTS         artifact count limit forwarded (default 200)\n  LIMES_UPLOAD_TTL_SECONDS    staging-upload time-to-live forwarded (default 3600)\n  LIMES_MAX_PREVIEW_BYTES     inline text/image preview cap forwarded (default 2097152)\n  LIMES_MAX_TREE_ENTRIES / LIMES_MAX_TREE_DEPTH  workspace tree bounds forwarded (2000 / 8)\n  LIMES_MCP_CONFIG_FILE       absolute host path of the MCP registry file, mounted at /mcp/registry.json\n  LIMES_MCP_SECRETS_DIR       host path of the MCP secrets directory, mounted at /mcp/secrets\n  LIMES_TOOLHOST_URL          toolhost base URL forwarded to the console (active DB tools; empty = not served)\n  LIMES_TOOL_AUTO_GLOBAL      1|true|yes|on allows shared auto-activation of pure-compute tools (default off)\n  LIMES_TOOL_PROPOSALS        0|false|no|off disables tool.propose (default on)\n  git.token                   optional Git token file in the config dir (mounted at /config/git.token) for\n                              repository sources; start does not forward LIMES_GIT_TOKEN[_FILE]/LIMES_GIT_USERNAME\n  LIMES_HOST_BRIDGE_PICKER    host-owned folder picker command forwarded to the bridge (default: zenity, then kdialog)\n  LIMES_HOST_BRIDGE_MAX_FILES / LIMES_HOST_BRIDGE_MAX_BYTES / LIMES_HOST_BRIDGE_MAX_FILE_BYTES\n                              snapshot limits forwarded to the bridge (200 / 134217728 / 33554432)\n\nThe console container mounts the state home at /state (rw), the config dir at /config (ro) and the runtime socket at /run/runtime.sock (ro); it joins limes-console-net as limes-console and publishes 127.0.0.1:<listen port>:18991.\n"
     HelpTopic::Down =>
-      "usage: limes-console down [OPTIONS]\n\nStop and remove the owned limes-console container (labels app.kubernetes.io/name=limes, limes/console-role=console and limes/console-managed-by=limes-console). A same-named container without those labels is refused and not touched; when no such container exists, down succeeds. Session containers and state files are left untouched.\n\noptions:\n  --config-dir DIR  config directory holding config.json (default LIMES_CONSOLE_CONFIG_DIR or ~/.config/limes)\n  --help, -h        show this help\n"
+      "usage: limes-console down [OPTIONS]\n\nStop the local host bridge recorded in <home>/host-bridge.json (best effort: SIGTERM its pid, remove the state file; a dead or missing bridge is fine), then stop and remove the owned limes-console container (labels app.kubernetes.io/name=limes, limes/console-role=console and limes/console-managed-by=limes-console). The bridge is stopped even when the console container is absent. A same-named container without those labels is refused and not touched; when no such container exists, down succeeds. Session containers and state files are left untouched.\n\noptions:\n  --config-dir DIR  config directory holding config.json (default LIMES_CONSOLE_CONFIG_DIR or ~/.config/limes)\n  --help, -h        show this help\n\nenvironment:\n  LIMES_HOME        console state home; the bridge state is <home>/host-bridge.json (default ~/.limes)\n"
+    HelpTopic::Bridge =>
+      "usage: limes-console bridge [OPTIONS]\n\nRun the local-only host bridge for folder snapshot and save-to-folder (ADR 0034). Normally started and stopped by `start`/`down`; this command is the host-owned entry the host entry spawns. It binds loopback 127.0.0.1 only, requires a bearer token from the environment on every route except GET /health, restricts CORS to the allowed origins, checks the Host header, and exposes a host-owned native folder picker (the browser never names a path). Grants live in memory; snapshots hash and verify files; exports require explicit confirmation for overwrites.\n\noptions:\n  --listen ADDR              listen address, loopback only (default 127.0.0.1:0 = ephemeral port)\n  --allow-origin URL[,URL...]  comma-separated browser origins allowed by CORS (default http://127.0.0.1:<port>,http://localhost:<port>)\n  --picker CMD               host-owned shell command (via /bin/sh -c) whose stdout's first line is the chosen folder;\n                             overrides LIMES_HOST_BRIDGE_PICKER; default auto-detects zenity then kdialog\n  --state-file FILE          write {pid,url,origins,started_at} atomically 0600 after bind and remove it on clean SIGTERM\n  --help, -h                 show this help\n\nenvironment:\n  LIMES_HOST_BRIDGE_TOKEN    required; 64 lower-case hex characters (never a flag, never printed or persisted)\n  LIMES_HOST_BRIDGE_PICKER   host-owned picker command fallback for --picker\n  LIMES_HOST_BRIDGE_MAX_FILES / LIMES_HOST_BRIDGE_MAX_BYTES / LIMES_HOST_BRIDGE_MAX_FILE_BYTES\n                             limits (default 200 files / 134217728 bytes / 33554432 per file); an invalid value is a startup error\n\nThe picker child sees the filtered host environment plus LIMES_HOST_BRIDGE_PURPOSE (snapshot|save). Cancellation (non-zero exit or empty output) answers {\"cancelled\":true}; no picker is 503. The listening line is printed once to stdout without the token."
   }
 }

@@ -35,14 +35,16 @@ Run from the repository root with Windows Node:
 node tools/limes-launcher/limes-launcher.mjs up
 node tools/limes-launcher/limes-launcher.mjs status
 node tools/limes-launcher/limes-launcher.mjs down
+node tools/limes-launcher/limes-launcher.mjs bridge --state-file FILE --allow-origin LIST [--picker CMD]
 node tools/limes-launcher/limes-launcher.mjs --help
 ```
 
 | command | does | exit code |
 |---|---|---|
-| `up` | replaces our console container with a fresh one, waits for `GET /api/health`, prints `URL:` and `Token:` once | 0 healthy; 2 error (a half-started container is removed) |
-| `down` | stops and removes only the console container this launcher owns; session containers and state files stay | 0 removed or already absent; 2 error |
-| `status` | prints whether our console container is running, its container id and URL, and probes health | 0 running; 1 not running or absent; 2 error or a same-named foreign container |
+| `up` | stops a stale bridge, starts a fresh detached host bridge (P2), replaces our console container with a fresh one, waits for `GET /api/health`, prints `URL:` and `Token:` once | 0 healthy; 2 error (a half-started container is removed and the bridge it started is rolled back) |
+| `down` | stops the host bridge recorded in `<state-dir>/host-bridge.json` (even when the console container is already absent), then stops and removes only the console container this launcher owns; session containers and other state files stay | 0 removed or already absent; 2 error |
+| `status` | prints whether our console container is running, its container id and URL, and probes health (output unchanged; no bridge line) | 0 running; 1 not running or absent; 2 error or a same-named foreign container |
+| `bridge` | **internal / host-owned:** run the loopback host bridge that `up` starts detached (P2, [ADR 0034](../../docs/adr/0034-local-host-bridge.md)); token from `LIMES_HOST_BRIDGE_TOKEN`, never argv/logs/state | 0 clean stop; 2 bad token/options or bind error |
 | `--help`, `-h` | prints the flag reference | 0 |
 
 `up` is deliberately **not** idempotent as a no-op: it replaces an existing owned
@@ -65,6 +67,17 @@ saved, so a restart has to rotate it). An already-running session container is u
 | `--socket PATH` | `/mnt/wsl/kiri/sockets/<distro>/docker.sock` | `LIMES_CONSOLE_SOCKET` |
 | `--timeout SECONDS` | `30` | `LIMES_CONSOLE_TIMEOUT` |
 | `--restart POLICY` | `unless-stopped` | `LIMES_CONSOLE_RESTART` |
+| `--state-file FILE` | `up`: `<state-dir>/host-bridge.json` | — (bridge command only) |
+| `--allow-origin LIST` | bridge auto-allows its own loopback origins | — (bridge command only; `up` passes `http://127.0.0.1:<port>,http://localhost:<port>`) |
+| `--picker CMD` | Windows PowerShell `FolderBrowserDialog` | `LIMES_HOST_BRIDGE_PICKER` (bridge command only; `up` passes the host env) |
+
+`--state-file`, `--allow-origin` and `--picker` are valid only with the `bridge` command.
+The `bridge` command takes `LIMES_HOST_BRIDGE_TOKEN` from the environment (required; 64
+lower-case hex), and reads `LIMES_HOST_BRIDGE_MAX_FILES`/`_MAX_BYTES`/`_MAX_FILE_BYTES`
+(defaults 200 / 128 MiB / 32 MiB) and `LIMES_HOST_BRIDGE_PICKER` (host-owned override; tests
+and headless hosts use it instead of the PowerShell dialog). The default picker is a
+PowerShell STA `System.Windows.Forms.FolderBrowserDialog`; its command construction is
+unit-tested and the picker is injectable, so tests need no GUI.
 
 A flag wins over its environment fallback. `--restart` takes `no`, `always`,
 `unless-stopped` or `on-failure[:N]` and is applied to the console container only (see
@@ -102,6 +115,16 @@ to a Windows DrvFs mount under Kiri, which cannot host the console's SQLite WAL 
    pulls**: a missing image is an error naming `--image`.
 4. If a container named `<name>` exists, verifies all three ownership labels. A foreign
    container is refused and not touched. An owned console is stopped and removed first.
+   **Host bridge (P2, before the container):** `up` stops any stale bridge recorded in
+   `<state-dir>/host-bridge.json`, mints a fresh 64-hex bridge token (never printed), spawns
+   this launcher's own `bridge` command as a **detached child** (state file
+   `<state-dir>/host-bridge.json`, `0600`, `{pid,url,origins,started_at}`, no token; env
+   `LIMES_HOST_BRIDGE_TOKEN` + filtered host env including `LIMES_HOST_BRIDGE_PICKER`/limits),
+   waits up to 5 s for the state file and `/health`, and passes `LIMES_HOST_BRIDGE_URL`/
+   `LIMES_HOST_BRIDGE_TOKEN` into the console container only when it came up. Because `up`
+   returns after `/api/health`, the bridge must outlive it; `down` stops it. A bridge failure
+   prints a warning (secrets redacted) and continues without bridge env (`host_bridge: null`);
+   a failed container start rolls back the bridge this `up` started.
 5. Creates the container through the Docker Engine API (via `curl` in WSL, falling back
    to `python3`) and starts it. The create body sets `HostConfig.RestartPolicy` from
    `--restart` (default `unless-stopped`): if the console process exits, the runtime
@@ -150,6 +173,13 @@ provide; the only thing Compose would add for the console container — auto-res
 | `LIMES_LAUNCHER_IMAGE` | the session image (`--session-image`, default `limes:dev`) |
 | `LIMES_LAUNCHER_API_BASE` | optional provider base for launched sessions (`--api-base`, e.g. `http://host.docker.internal:3425/v1`) |
 | `LIMES_LAUNCHER_API_STYLE` | optional wire style (`--api-style`: `openai`, `anthropic`, `auto`) |
+| `LIMES_HOST_BRIDGE_URL` | the local host bridge's loopback URL (`http://127.0.0.1:<port>`), set **only when the bridge started** (P2); read by the console and returned by authenticated `GET /api/host` as `host_bridge.url` |
+| `LIMES_HOST_BRIDGE_TOKEN` | the per-`up` 64-hex bridge token, set **only when the bridge started**; never logged/printed/persisted, never in a URL; returned only by `GET /api/host` as `host_bridge.token` |
+
+Both bridge variables are absent when the bridge could not start, so `GET /api/host` reports
+`host_bridge: null` and the UI hides Open a folder / Save to folder. The bridge child also
+receives the host-side `LIMES_HOST_BRIDGE_PICKER` and `LIMES_HOST_BRIDGE_MAX_*` values
+(`filterHostEnv`), never the console token or provider key.
 
 ### Mounts, user and labels
 
@@ -199,6 +229,11 @@ sources from it.
 
 The state directory is mounted read-write at `/state`. Anything inside it is reachable by
 the console and by the state binds its sessions get; do not put unrelated files in it.
+Since v0.20.0 it also holds the P2 host bridge's `host-bridge.json` (`0600`, `{pid,url,
+origins,started_at}`, never the token, no folder path or grant), written by `up`/`bridge`
+and removed by `down`/clean SIGTERM. A WSL-path `--state-dir` is mapped to its
+`\\wsl.localhost\<distro>\...` form for the Windows Node bridge process; the state file is
+host-side process state, not part of the console's backup set.
 The config directory must stay outside it (enforced), so `provider.key` cannot appear in a
 state bind. For P1b HTTPS Git remotes, **`git.token`** (`0600`) goes beside `provider.key` in
 the config directory: the directory is mounted read-only at `/config`, and the console
@@ -238,7 +273,10 @@ operator label/quota/retention settings and the Phase 1 tool env
 by `up` yet: they are read from the console container's environment, and `up` passes a fixed
 set (see *Environment passed to the console container*). Model-proposed tools/DB serving on
 Windows/Kiri therefore need a hand-run console or K8s `serve` until the launcher forwards
-them; `limes-console start` on Linux does forward the three tool variables.
+them; `limes-console start` on Linux does forward the three tool variables. The P2 bridge is
+separate: its child receives the host-side `LIMES_HOST_BRIDGE_PICKER` and
+`LIMES_HOST_BRIDGE_MAX_*` values, and `up` passes `LIMES_HOST_BRIDGE_URL`/`_TOKEN` into the
+console only when the bridge started (and never into a session).
 
 ## Talking to the Docker API
 
@@ -256,8 +294,18 @@ node --test tools/limes-launcher/test
 ```
 
 The suite is offline: fake Docker clients/WSL runners for the commands and transports, a
-real loopback HTTP server for the health probe, and subprocess checks of `--help`. It does
-not need Kiri, a key or a container. The live Kiri checks are described in
+real loopback HTTP server for the health probe, fake picker dirs and a fake picker for the
+bridge tests, and subprocess checks of `--help`. `test/bridge.test.mjs` covers the bridge
+protocol (CORS/Origin/Host/Bearer, picker cancel/`503`/concurrent `409`, walk/skip/secret
+rules, sorted POSIX paths + SHA-256 manifest, limits, read re-verification, `plan`, atomic
+write/overwrite confirmation, symlink/traversal refusal), the PowerShell picker command
+construction/injection, and state-file handling, with fake pickers, plus a real detached
+`bridge` child smoke on loopback with a scripted picker (`--picker` and the env fallback).
+`test/entry.test.mjs`, `test/cli.test.mjs` and `test/args.test.mjs` cover `up` starting a
+detached bridge / passing env only when healthy / rollback on failure, `down` stopping it
+without a container, and the bridge CLI/env parsing. The suite needs no Kiri, no GUI, no key or container
+(and runs on Linux with a scripted picker; the PowerShell dialog itself is not exercised on a
+Windows runner). The live Kiri checks are described in
 [docs/kiri-local.md](../../docs/kiri-local.md).
 
 Layout:
@@ -265,15 +313,17 @@ Layout:
 | file | role |
 |---|---|
 | `limes-launcher.mjs` | executable entrypoint; `runCli` + exit code |
-| `lib/args.mjs` | parser, defaults, environment fallbacks, `--help` |
-| `lib/cli.mjs` | WSL/socket resolution, path preflight, command dispatch |
+| `lib/args.mjs` | parser, defaults, environment fallbacks, `--help` (incl. `bridge`) |
+| `lib/cli.mjs` | WSL/socket resolution, path preflight, command dispatch, bridge state file / `up`/`down` wiring |
 | `lib/paths.mjs` | Windows/WSL/daemon path mapping and refusal rules |
 | `lib/wsl.mjs` | `wsl.exe --exec`, distro/socket probe, curl/python3 transport |
 | `lib/docker.mjs` | Docker API client, create payload, labels, log demux, redaction |
-| `lib/entry.mjs` | `up`/`down`/`status` orchestration and health wait |
+| `lib/entry.mjs` | `up`/`down`/`status` orchestration, health wait and bridge lifecycle |
+| `lib/bridge.mjs` | P2 host bridge protocol: loopback HTTP, walker/skip/secret/hash, grants, picker (PowerShell/override), plan/write/path checks (pure Node stdlib) |
+| `lib/bridge-main.mjs` | P2 bridge child/lifecycle: `bridge` run, token env, state-file read/write/cleanup, detached spawn, health probe, `up`/`down` start/stop |
 | `lib/probe.mjs` | loopback `/api/health` probe |
 | `lib/errors.mjs` | error types with exit codes |
-| `test/*.test.mjs` | `node --test` suite |
+| `test/*.test.mjs` | `node --test` suite (`bridge.test.mjs`, `entry.test.mjs`, `args.test.mjs`, ...) |
 
 ## Security notes and limits
 
@@ -299,11 +349,28 @@ Layout:
   (default `unless-stopped`, from `--restart`) is the only auto-restart, an
   unhealthy-but-running console is not restarted, and after a reboot or `kiri engine
   restart` run `status` / `up`.
-- **No native folder bridge yet (P2).** `up` does not start a loopback host bridge for
-  folder pick/save; `GET /api/host` reports `host_bridge: null` and local files enter only as
-  uploaded sources through the console API. The P2 bridge in [ADR 0031](../../docs/adr/0031-session-file-io-sources-workspace-artifacts.md)
-  is the planned Windows counterpart of the Linux host entry. File I/O itself (upload,
-  `sources/`, `outputs/`, artifacts, `GET /api/host` `files: true`) works through the socket
-  launcher and the state mount above; see [docs/local-first.md](../../docs/local-first.md#files-and-outputs).
-- Windows only. The entry drives `wsl.exe` and rejects another platform with a clear
-  message. It has no installer or signed binary; run it from the checkout.
+- **Local host bridge (P2, ADR 0034).** `up` starts the loopback host bridge as a detached
+  child and passes its URL/token to the console container; `down` stops it (even when the
+  console container is already gone) and removes `<state-dir>/host-bridge.json`. The browser
+  talks to the bridge directly for **Open a folder…** / **Save to folder…**; the console
+  server stays read-only and never learns a folder path. The bridge is loopback-only with
+  CORS restricted to the console origins, a per-`up` bearer token, a host-owned native picker
+  (PowerShell `FolderBrowserDialog`, or `--picker`/`LIMES_HOST_BRIDGE_PICKER` for tests and
+  headless hosts), the snapshot skip/secret rules (no override), SHA-256 re-verified reads
+  (`409` changed since snapshot), and save `plan` + atomic writes with explicit overwrite/
+  changed-since-snapshot confirmation and symlink/traversal refusal. Grants live in bridge
+  memory (max 64, oldest evicted; a bridge restart drops them); no folder path, grant or token
+  enters `console.db`, audit or logs; `console.db` stays schema v4 and there is no new audit
+  action (bridge export writes are not console audit rows; snapshot uploads use the existing
+  `attach` audit on create and artifact downloads use `artifact_download`). The bridge is not
+  a host mount or live sync, does not work in K8s/remote consoles (`host_bridge: null` there),
+  and does not give the model folder access. See
+  [ADR 0034](../../docs/adr/0034-local-host-bridge.md),
+  [docs/local-first.md](../../docs/local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder)
+  and [docs/operations.md](../../docs/operations.md#local-host-bridge). File I/O itself
+  (upload, `sources/`, `outputs/`, artifacts, `GET /api/host` `files: true`) still works
+  through the socket launcher and the state mount above.
+- Windows only for `up`/`down`/`status`: the entry drives `wsl.exe` and rejects another
+  platform with a clear message. The internal `bridge` command is pure Node and runs on any
+  platform with a host picker (tests run it on Linux with a scripted `LIMES_HOST_BRIDGE_PICKER`).
+  There is no installer or signed binary; run it from the checkout.

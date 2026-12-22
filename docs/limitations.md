@@ -430,15 +430,17 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   not that a new engine version accepts it.
 - **All views use the Luna CSS Style API, but rendering is still unproven and the sheet is
   runtime-generated.** Since v0.19.3 every browser UI view is styled through the Luna CSS
-  Style API (`styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`); `ui/site/index.html` is a
-  **1,831 B** base/token layer only (11 selectors, 39 declarations), with no view selector,
-  `@media` block or keyframe left in the shell. The generated `#luna-css` sheet (8,219 B, 276
-  atomic rules, 19 media blocks) is produced at runtime once before first render, not
-  statically compiled; `luna css compile` (Node 24 build step) is a measured-only option
-  (earlier ~45 KB recovery for the pilot only), and there is no JS minification/code-splitting
-  or further style-runtime trimming. The bundle grew to `build/ui/app.js` **1,248,737 B**
-  (+138,762 B over v0.19.2; +257,304 B over v0.19.1), the cost of the typed Style API for
-  every view. The jsdom wire test proves the DOM, classes, declarations and generated rules,
+  Style API (`styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, plus `bridge_styles.mbt`
+  for the v0.20.0 P2 panels); `ui/site/index.html` is a **1,831 B** base/token layer only
+  (11 selectors, 39 declarations), with no view selector, `@media` block or keyframe left in
+  the shell. The generated `#luna-css` sheet (**8,625 B** / **290 atomic selector rules** /
+  **22 media blocks** at v0.20.0; v0.19.3: 8,219 B / 276 / 19, so P2 adds +406 B / +14
+  rules / +3 media) is produced at runtime once before first render, not statically compiled; `luna css compile` (Node 24 build step) is a measured-only
+  option (earlier ~45 KB recovery for the pilot only), and there is no JS
+  minification/code-splitting or further style-runtime trimming. The bundle grew to
+  `build/ui/app.js` **1,423,796 B** at v0.20.0 (v0.19.3: 1,248,737 B; v0.19.2: 1,109,975 B;
+  v0.19.1: 991,433 B), the cost of the typed Style API for every view plus the P2 views and
+  bridge client. The jsdom wire test proves the DOM, classes, declarations and generated rules,
   not real-browser rendering, layout, focus or a live network stack; a Playwright visual
   pass remains the missing half (item 8 in [roadmap](roadmap.md)). No behaviour, policy or
   data rule depends on the styling refactor; DOM ids, marker classes and copy are unchanged.
@@ -455,7 +457,11 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   notes were measured on branch dispatches and the final main/tag run gates a release. The
   concurrency overlap test uses a 2.5 s command / 4.5 s ceiling margin (queued >5 s,
   overlapping ~3.1–3.3 s; a loaded runner once took 3.26 s against the old 2.6 s ceiling);
-  the property is unchanged.
+  the property is unchanged. **P2 adds no new job or workflow change:** `just bridge-test`
+  is inside `just check` (CI `test` + release `verify`), the Node bridge/launcher suite runs
+  in CI `test` + release `integration`, and the container smoke's `host_bridge` assertions
+  run in CI `packaging` + release `publish`. The container smoke remains CI-only and was not
+  run in this dev container.
 - **The containerized console + socket launcher is the deployment shape, and these are its
   limits.** The console container mounts the runtime socket and can create or remove
   containers with host-level authority; the console token is a root-equivalent bearer
@@ -475,7 +481,7 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
   as the host uid:gid, adding the socket group on Docker/Kiri; Podman `keep-id` and non-1000
   host users are unit-tested, not live-verified. The legacy host-CLI launcher
   (`local`/`kiri`/`docker`/`podman`) stays for compatibility and tests only.
-- **Session file I/O is P0/P0.1/P1a/P1b — uploads, Git repositories, Projects, human files,
+- **Session file I/O is P0/P0.1/P1a/P1b (plus P2's local host bridge below) — uploads, Git repositories, Projects, human files,
   `outputs/`, declared artifacts, pins, patch export/push, host-owned facts — with these
   limits.** Since 2026-12-21
   ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)) a console session can
@@ -582,11 +588,12 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     bytes; the artifact limit is M bytes`; the existing count conflict applies. Declared
     snapshots are still host-owned rows/bytes; the console never treats the manifest as
     instructions or as proof the person kept a file. `outputs/` and pin work without it.
-  - **No host mounts, live sync or native folder picker.** Uploaded files enter only through
-    the console's two-step upload API; a local folder is never bound into a session, and there
-    is no folder snapshot or "Save to folder". That is the P2 host bridge (Linux MoonBit entry,
-    Windows Node launcher); P0's `GET /api/host` reports `host_bridge: null`, and remote/K8s
-    consoles will not get native folder access.
+  - **No host mounts or live sync; local folders are a snapshot, not a mount.** Uploaded files
+    enter through the console's two-step upload API; a local folder is copied in by the P2
+    host bridge's native picker (below) and results are written back only on an explicit save.
+    There is no bind mount, no live folder sync, no mid-session source change and no arbitrary
+    path from the browser; remote/K8s consoles have no bridge (`host_bridge: null`). See
+    [Local host bridge (P2)](#local-host-bridge-p2).
   - **K8s needs the shared session-storage and human claims.** File sources require
     `LIMES_LAUNCHER_STATE_PVC`, the console's `/state/workspaces` + `/state/ephemeral` mounts
     and the session Pod's `/work` from `subPath: workspaces/<session>`; without it the default
@@ -626,9 +633,10 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     is future work, and there is no human-file delete in P1a.
   - **Uploads go through the console.** No multipart parser and no archive extraction: each
     file is one `POST /api/uploads` + one streamed `PUT` with per-file/per-session/count/TTL
-    limits; human files reuse the same staging. Sources accept uploads or one Git repository
-    (P1b); **P2** host bridge and **P3** connectors remain pending, as do SSH remotes, PR
-    creation, force push, a zip bundle, live project checkouts and multi-repo/GitHub App flows.
+    limits; human files reuse the same staging. Sources accept uploads, one Git repository
+    (P1b) or a local folder snapshot through the local-only host bridge (P2); **P3**
+    connectors remain pending, as do SSH remotes, PR creation, force push, a zip bundle, live
+    project checkouts and multi-repo/GitHub App flows.
   - **Single-operator visibility and untrusted input.** Anyone holding the console token can
     read every launch/audit row in `console.db`, every project, Git source row and repo seed,
     and every source, human file, `project.md` and artifact under the home; there are no
@@ -669,9 +677,80 @@ split would close say so, because a plan (and a mock-tested client) is not a pro
     `git_push`/`project_*` audit and persistence after `down`; `git` is in the console image.
     The 43-case golden harness stays 43 cases (human files, Projects, Git and push/patch are
     not golden cases). No live Docker/Podman/Kubernetes run is recorded from this tree yet.
-    **P1b is the last ADR 0031 phase**; P2 host bridge, P3 connectors, PR creation/`gh`, SSH,
-    force push, a zip bundle, live project checkouts and an MCP `record_artifact` call form
-    remain future.
+    **P2** (the local host bridge) shipped in v0.20.0; **P3** connectors, PR creation/`gh`,
+    SSH, force push, a zip bundle, live project checkouts and an MCP `record_artifact` call
+    form remain future.
+
+## Local host bridge (P2)
+
+Since v0.20.0 ([ADR 0034](adr/0034-local-host-bridge.md)) the Linux and Windows host entries
+can start a loopback bridge for **Open a folder…** and **Save to folder…**. It is
+local-only, snapshot-not-sync, and the Windows picker path is unproven live. Limits and
+deliberate boundaries:
+
+- **Local-only.** Only `start`/`up` on a local host start a bridge. K8s, remote consoles and a
+  hand-run `serve` without bridge env have `host_bridge: null`; there is no bridge manifest,
+  Service, pod, volume or new env on Kubernetes, and no native folder picker there. A local
+  Linux host without `zenity`/`kdialog` (or a configured `LIMES_HOST_BRIDGE_PICKER`) gets a
+  clear `503`; uploads, Git and Projects still work. Linux `--listen` accepts `127.0.0.1` only
+  (not `[::1]`), and the bridge limit variables are read by the bridge child: unset/blank uses
+  the defaults, and a value must be an integer `1..2147483647` (`0`/negative/non-integer is a
+  startup error naming the variable). `up`/`down`/`status` stay Windows-only; the internal
+  `bridge` command is pure Node and cross-platform; a WSL-path `--state-dir` maps to
+  `\\wsl.localhost\<distro>\...\host-bridge.json` for the Windows Node child.
+- **Snapshot, not sync.** A folder is copied in once (walk → summary → confirm → upload) and
+  never mounted or watched; editing the folder afterwards does not change the session, and
+  workspace edits do not flow back until the person saves. There is no mid-session source
+  change, no live sync and no host bind mount.
+- **No arbitrary path access.** The browser cannot name a folder; only the host-owned native
+  picker creates an opaque grant (the bridge refuses `path`/`root`/`folder` fields), and
+  snapshot reads/save writes are scoped to that grant. There is no bridge-side directory
+  listing. A direct API caller holding the bridge token can still pick only through the host
+  picker.
+- **No secret-include override.** Secret patterns are always skipped in P2 (there is no
+  "include secrets" flag or confirmation), and skip rules are best-effort hygiene, not a
+  guarantee that a folder is free of sensitive files — the person still chooses what to open.
+  The skipped list is the first 200 entries in byte-sorted order; when more exist,
+  `truncated: true` and the last entry is `{path:"…", kind:"file", reason:"truncated"}`. Export
+  applies the person's explicit selection rather than snapshot skip rules; `..`, absolute
+  paths, symlink targets/parents and — on Windows/Node — `:`/drive prefixes are refused in
+  write paths (snapshot reads allow `:` only for an exact manifest entry); export creates
+  missing parent directories under the destination, and non-ASCII `Content-Disposition`
+  filename characters become `_`.
+- **Changed-since-snapshot is narrow.** It compares a save destination with the baseline of a
+  snapshot grant whose root **is that same destination folder** and that was picked in the
+  same bridge session (the most recent matching snapshot); it is not a general comparison
+  against arbitrary host files. Anything else that exists is still an overwrite requiring
+  confirmation; on Linux a changed-since-snapshot target is listed in both `overwrites` and
+  `changed_since_snapshot`. Snapshot reads re-verify size/SHA-256 and return `409` on change
+  (or when a manifest file was removed or replaced by a symlink); a changed file must be
+  re-picked or removed.
+- **No persisted grants or folder paths.** Grants are in memory (max 64, oldest evicted; a
+  bridge restart drops them and the capability until the next `start`/`up`); no folder path,
+  destination name, grant or bridge token is stored in `console.db`, audit or logs. The `0600`
+  `<home>/host-bridge.json` holds only `{pid,url,origins,started_at}`. `down` is best-effort on
+  the recorded pid: it SIGTERMs that pid and removes the state file without a command-line or
+  pid-reuse check (keep the file in the state root and let `down` manage it). `console.db`
+  stays schema v4 and there is no new audit action: bridge export writes are host-side and
+  **not** console audit rows (snapshot uploads use existing `attach`; artifact downloads use
+  existing `artifact_download`).
+- **No zip/archive, no Git via the bridge, no model access.** No archive bundle or extraction,
+  no Git clone/push through the bridge (Git stays console-side; `.git` is skipped in
+  snapshots), and no model tool, WIT import, prompt injection or model-visible folder
+  path/secret list/destination. The bridge holds no provider or console token and never reads
+  `console.db`.
+- **Windows picker path unverified live.** The Node bridge protocol/walker and detached child
+  are tested on Linux with a scripted picker, and the PowerShell `FolderBrowserDialog` command
+  construction is unit-tested/injectable, but no Windows CI runner or live Windows desktop
+  picker test is recorded from this tree.
+- **Evidence.** `console/src` bridge/picker/walk/grant/start/down tests (in-process loopback
+  protocol with fake picker dirs), `console/core` config/redaction and `console/server`
+  `/api/host` tests, the Node `bridge.test.mjs` + launcher tests, the built Linux bridge
+  binary E2E (`just bridge-test` / `tests/host_bridge_tests.sh`, scripted picker), the
+  container smoke's `host_bridge` lifecycle assertions (`host_bridge` non-null on local
+  `start`, bridge `/health`, state file `0600`, `down` stops/removes; `null` where no bridge),
+  and the UI js/wire Open a folder and Save to folder flows. The 43-case golden harness stays
+  43; no live Windows picker or recorded live Docker run is added.
 
 - **The control-plane store is Phase 1 of ADR 0032 — one SQLite WAL database (`console.db`),
   with these limits.** Since 2026-12-21

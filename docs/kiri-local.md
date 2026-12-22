@@ -198,6 +198,7 @@ anything. A same-named container without those labels is foreign: `up` and `down
 | `LIMES_PROVIDER_KEY_FILE` | `/config/provider.key` |
 | `LIMES_LAUNCHER_IMAGE` | the session image |
 | `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | passed when set (`--api-base`, `--api-style`) |
+| `LIMES_HOST_BRIDGE_URL` / `LIMES_HOST_BRIDGE_TOKEN` | the local host bridge's loopback URL and per-`up` 64-hex token, **only when the P2 bridge started** (never printed/persisted; `GET /api/host` returns them as `host_bridge`; absent → `host_bridge: null`) |
 
 The Windows entry does not yet expose flags for mounting an MCP registry file/secrets
 directory into the console container (the Linux bootstrap does, via `LIMES_MCP_CONFIG_FILE`
@@ -215,8 +216,18 @@ Keep the registry/secrets outside the state directory. Session file I/O itself (
 because the state directory at `/state` holds upload staging, `console.db` (file-facts
 metadata + launches/audit), the snapshot blobs under `files/<session>/artifacts/`, the
 materialized seeds and the session record; the agent's `/state` bind is read-only, so it can
-read them but cannot write them. The native folder bridge is P2 and not started here (`host_bridge: null`) — see
-[Files and outputs](local-first.md#files-and-outputs). The entry also does not set
+read them but cannot write them. Since v0.20.0 **`up` also starts the local-only P2 host
+bridge** ([ADR 0034](adr/0034-local-host-bridge.md)) as a detached child, passes its
+`LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` to the console only when healthy, and
+`down` stops it (even when the console container is absent) and removes
+`<state-dir>/host-bridge.json` (`0600`, `{pid,url,origins,started_at}`, no token). So on
+Windows/Kiri `GET /api/host` reports `host_bridge: {"url","token"}` and the UI offers **Open a
+folder…** / **Save to folder…**; a failed bridge warns and continues with `host_bridge: null`.
+The bridge reads the host-side `LIMES_HOST_BRIDGE_PICKER` (override for tests/headless; default
+is a PowerShell `FolderBrowserDialog`) and `LIMES_HOST_BRIDGE_MAX_*` limits. It is local-only:
+there is no bridge on K8s (`host_bridge: null`). See
+[The local host bridge (P2)](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder).
+The entry also does not set
 `LIMES_AUDIT_FILE`: the console defaults to `<home>/audit/usage.jsonl`
 (`/state/audit/usage.jsonl` inside the container), so the socket launcher mounts
 `<state>/audit` at `/audit` in the gateway only — the same ledger path Linux `start` fixes.
@@ -451,7 +462,8 @@ is not yet a `limes-launcher` flag (see [Run it](#run-it)).
   the console's launcher, which passes the key to the session's gateway sidecar only. The
   config dir must be outside the state dir (enforced).
 - Session containers created through the socket backend keep running when the console is
-  replaced or taken down; `down` only removes the console container. The console container
+  replaced or taken down; `down` stops the P2 host bridge and removes only the console
+  container. The console container
   itself is created with a restart policy (`--restart`, default `unless-stopped`), so the
   runtime restarts it after an exit with the same environment and token; `down`/stop does
   not restart it. **Kiri 0.3.3's Engine API has not been exercised for restart policies**,
@@ -459,6 +471,12 @@ is not yet a `limes-launcher` flag (see [Run it](#run-it)).
   check `status`/`up`. An unhealthy-but-running console is not restarted by the runtime
   (there is no health-based supervisor); `up` probes health at start only. Session
   containers are never auto-restarted.
+- **P2 host bridge on Windows/Kiri.** `up` starts the bridge child and `down` stops it; the
+  Node bridge/protocol/walker tests and the detached-child smoke run on Linux with a scripted
+  picker, and the PowerShell `FolderBrowserDialog` command construction is unit-tested and
+  injectable, but no Windows CI runner or live Windows desktop picker test is recorded from
+  this tree. If the bridge cannot start, `up` warns and continues with `host_bridge: null`;
+  `LIMES_HOST_BRIDGE_PICKER` can substitute a scripted/custom picker.
 - The entry targets Windows and drives `wsl.exe`; it rejects other platforms. It is not
   an installer or signed binary. Only the default distro, the socket/GroupAdd/port paths
   and Kiri 0.3.3 on x86_64 were exercised; other WSL distros, arm64 and other Kiri

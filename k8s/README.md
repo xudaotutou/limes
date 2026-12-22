@@ -339,9 +339,12 @@ the `human_files` table in `console.db`. Human files are written `0644` in `0755
 the root bootstrap; a pre-existing human directory mode is preserved). Limits are shared with
 sources, and on K8s the human-channel claim is required (same as messages).
 
-With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` and the UI
-offers attaching files, the session Files view, and attaching human files to a running
-session. A file session must be created with
+With all three, `GET /api/host` returns `{"files": true, "host_bridge": null}` — the
+`host_bridge` object is present only on a **local** host entry with the P2 bridge running,
+never on Kubernetes ([Local host bridge (P2)](#local-host-bridge-p2)) — and the UI offers
+attaching files, the session Files view, and attaching human files to a running session. It
+does **not** offer Open a folder… / Save to folder… on K8s. A file session must be created
+with
 `allow_shell: true` (sources are read with shell commands; a tool-first session with sources
 is refused with 400 before any Pod is created). Sources are fixed at creation and are not
 injected into the prompt; the agent reads them under `<workdir>/sources/` and deliverables
@@ -363,6 +366,35 @@ with `sources` is refused before any session starts. Sessions without files work
 before. On a multi-node cluster, replace the hostPath PVs with an RWX backend as described
 above and keep the same claim names and mount/subPath shape: file sources need every session
 Pod to see the console's seed and work copy, which RWO or node-local storage cannot do.
+
+### Local host bridge (P2)
+
+The **P2 local host bridge** ([ADR 0034](../docs/adr/0034-local-host-bridge.md), v0.20.0) is
+**local-only** and deliberately has no Kubernetes form:
+
+- **No bridge on K8s.** The bridge is started only by the local host entries (`limes-console
+  start` on Linux, `tools/limes-launcher up` on Windows), which pass
+  `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` into the console container; authenticated
+  `GET /api/host` then returns `host_bridge: {"url","token"}`. On Kubernetes there is no
+  bridge process, no manifest, no Service, no volume and no new env: `GET /api/host` returns
+  `host_bridge: null`, the UI hides **Open a folder…** / **Save to folder…**, and local
+  folders cannot be picked. Uploads, Git repository sources and Projects are unchanged, as
+  are the file-source claims and mounts above.
+- **No bridge env in a manifest.** The bridge token is per-start and loopback-only (a
+  console Pod cannot reach the operator's loopback bridge, and the token must never be baked
+  into a Deployment/Secret); `deploy/console.yaml` carries only a comment documenting this,
+  and `tests/deploy_tests.sh` fails if a Kubernetes/Compose console manifest sets
+  `LIMES_HOST_BRIDGE_URL`/`_TOKEN`. `serve`/K8s stay `host_bridge: null` unless an operator
+  deliberately sets a valid loopback pair (which would still not cross the Pod boundary).
+- **No host mounts or live sync are added.** The local bridge copies a person-picked folder in
+  as ordinary uploads and writes chosen files out on an explicit save; on K8s the only file
+  paths remain uploads, one Git repository/clone or a Project, the shared session-storage
+  claim, the human claim and the console's own `limes-console-state` PVC
+  ([docs/local-first.md](../docs/local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder)).
+- **No DB/audit change.** `console.db` stays schema v4 and the eleven audit actions are
+  unchanged; there is no bridge table, column, migration or Service. The container smoke
+  asserts `host_bridge: null` where no bridge exists (K8s/`serve`) and the local lifecycle
+  only on `start`/`down`.
 
 ### Control-plane database (`console.db`)
 
@@ -525,7 +557,7 @@ Everything an operator edits is in the overlay's `kustomization.yaml` (plus the 
 component for a multi-node RWX swap):
 
 - **Images.** The `images:` block pins `ghcr.io/xudaotutou/limes:edge` (runtime) and
-  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.19.3` or
+  `ghcr.io/xudaotutou/limes-console:edge` (console). Pin a release with `newTag: 0.20.0` or
   `digest: sha256:...`, or use a mirror with `newName`. Keep two values in step: the applied
   console image, and `LIMES_LAUNCHER_IMAGE` in the console patch, which is the string the
   console copies into each session Pod (kustomize's `images:` transformer does not rewrite an

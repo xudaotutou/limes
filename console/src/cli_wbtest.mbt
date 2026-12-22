@@ -367,3 +367,114 @@ test "cli: per-command help documents the flags" {
     "serve help names LIMES_GIT_TOKEN",
   )
 }
+
+///|
+test "cli: bridge defaults, flags and bad options" {
+  match parse_cli(["limes-console", "bridge"]) {
+    CliAction::Bridge(options) => {
+      @debug.assert_eq(options.listen, "127.0.0.1:0")
+      @debug.assert_eq(options.allow_origins, None)
+      @debug.assert_eq(options.picker, None)
+      @debug.assert_eq(options.state_file, None)
+    }
+    _ => fail("bridge must parse")
+  }
+  match
+    parse_cli([
+      "limes-console", "bridge", "--listen=127.0.0.1:0", "--allow-origin", "http://127.0.0.1:18991, http://localhost:18991",
+      "--allow-origin=http://127.0.0.1:18991/", "--picker", "zenity --file-selection --directory",
+      "--state-file", "/tmp/home/host-bridge.json",
+    ]) {
+    CliAction::Bridge(options) => {
+      @debug.assert_eq(options.listen, "127.0.0.1:0")
+      @debug.assert_eq(
+        options.allow_origins,
+        Some(["http://127.0.0.1:18991", "http://localhost:18991"]),
+      )
+      @debug.assert_eq(
+        options.picker,
+        Some("zenity --file-selection --directory"),
+      )
+      @debug.assert_eq(options.state_file, Some("/tmp/home/host-bridge.json"))
+    }
+    _ => fail("bridge flags must parse")
+  }
+  match parse_cli(["limes-console", "bridge", "--help"]) {
+    CliAction::Help(topic) => @debug.assert_eq(topic, HelpTopic::Bridge)
+    _ => fail("bridge --help must show bridge help")
+  }
+  match parse_cli(["limes-console", "help", "bridge"]) {
+    CliAction::Help(topic) => @debug.assert_eq(topic, HelpTopic::Bridge)
+    _ => fail("help bridge must show bridge help")
+  }
+  let bad : Array[Array[String]] = [
+    ["limes-console", "bridge", "--listen", "0.0.0.0:0"],
+    ["limes-console", "bridge", "--listen", "localhost:0"],
+    ["limes-console", "bridge", "--listen", "nope"],
+    ["limes-console", "bridge", "--listen"],
+    ["limes-console", "bridge", "--listen="],
+    ["limes-console", "bridge", "--allow-origin"],
+    ["limes-console", "bridge", "--allow-origin", "ws://host:1"],
+    ["limes-console", "bridge", "--allow-origin", "http://host:1/path"],
+    ["limes-console", "bridge", "--picker"],
+    ["limes-console", "bridge", "--picker="],
+    ["limes-console", "bridge", "--state-file"],
+    ["limes-console", "bridge", "--state-file="],
+    ["limes-console", "bridge", "--bogus"],
+    ["limes-console", "bridge", "extra"],
+  ]
+  for args in bad {
+    match parse_cli(args) {
+      CliAction::UsageError(topic, _) =>
+        @debug.assert_eq(topic, HelpTopic::Bridge)
+      _ => fail("expected a bridge usage error for " + args.join(" "))
+    }
+  }
+}
+
+///|
+test "cli: help and usage name the local host bridge and its environment" {
+  let general = usage_text(HelpTopic::General)
+  bridge_check_cli(general.contains("bridge"), "general help lists bridge")
+  for
+    name in [
+      "LIMES_HOST_BRIDGE_PICKER", "LIMES_HOST_BRIDGE_MAX_FILES", "LIMES_HOST_BRIDGE_MAX_BYTES",
+      "LIMES_HOST_BRIDGE_MAX_FILE_BYTES", "host-bridge.json",
+    ] {
+    bridge_check_cli(general.contains(name), "general help names " + name)
+  }
+  let bridge_help = usage_text(HelpTopic::Bridge)
+  for
+    flag in ["--listen", "--allow-origin", "--picker", "--state-file", "--help"] {
+    bridge_check_cli(bridge_help.contains(flag), "bridge help names " + flag)
+  }
+  for
+    name in [
+      "LIMES_HOST_BRIDGE_TOKEN", "LIMES_HOST_BRIDGE_PICKER", "LIMES_HOST_BRIDGE_PURPOSE",
+      "LIMES_HOST_BRIDGE_MAX_FILES", "LIMES_HOST_BRIDGE_MAX_BYTES", "LIMES_HOST_BRIDGE_MAX_FILE_BYTES",
+      "127.0.0.1",
+    ] {
+    bridge_check_cli(bridge_help.contains(name), "bridge help names " + name)
+  }
+  bridge_check_cli(
+    bridge_help.contains("never printed") &&
+    bridge_help.contains("never a flag"),
+    "bridge help says the token is never printed or in argv",
+  )
+  let start_help = usage_text(HelpTopic::Start)
+  for name in ["host bridge", "LIMES_HOST_BRIDGE_PICKER", "host-bridge.json"] {
+    bridge_check_cli(start_help.contains(name), "start help names " + name)
+  }
+  let down_help = usage_text(HelpTopic::Down)
+  bridge_check_cli(
+    down_help.contains("host-bridge.json") && down_help.contains("bridge"),
+    "down help says it stops the bridge",
+  )
+}
+
+///|
+fn bridge_check_cli(cond : Bool, message : String) -> Unit raise {
+  if !cond {
+    fail(message)
+  }
+}

@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working here. This is a map, not the manual: every statement should
-point at a file you can open. Limes v0.19.3, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+point at a file you can open. Limes v0.20.0, Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
 
 ## What this is
 
@@ -67,18 +67,53 @@ point at a file you can open. Limes v0.19.3, Apache-2.0 ([LICENSE](LICENSE), [NO
   tolerantly and the manifest itself is never an artifact. File sessions are shell sessions
   (`allow_shell: true`), granted by explicit consent — the person ticks **Run commands**;
   attaching files never ticks it, and Create is blocked with a hint until they do (P0.1). The
-  launcher grant is `fsRead: true`, `fsWrite = allow_shell`. There are no host mounts and no
-  live folder sync; P1b was the last ADR 0031 phase — PR creation/`gh`, SSH remotes, force
-  push, a zip artifact bundle, live project checkouts and multi-repo/GitHub App flows remain
-  future, as do the MCP `record_artifact` call form/workspace-files capability, P2 the host
-  bridge and P3 connectors; K8s file/repo/project sources need the shared claim
-  (`LIMES_LAUNCHER_STATE_PVC`). Human-file attach and messages need the human claim
+  launcher grant is `fsRead: true`, `fsWrite = allow_shell`. There are **no host mounts and no
+  live folder sync**; P1b was the last ADR 0031 phase and **P2 (the local-only host bridge)
+  shipped in v0.20.0** (next bullet, [ADR 0034](docs/adr/0034-local-host-bridge.md)) —
+  PR creation/`gh`, SSH remotes, force push, a zip artifact bundle, live project checkouts and
+  multi-repo/GitHub App flows remain future, as do the MCP `record_artifact` call form/
+  workspace-files capability and P3 connectors; K8s file/repo/project sources need the shared
+  claim (`LIMES_LAUNCHER_STATE_PVC`). Human-file attach and messages need the human claim
   (`LIMES_LAUNCHER_HUMAN_PVC`; 501 when the launch record's `human_claim` is
   missing/mismatched). Project instructions are written to `<home>/human/<session>/project.md`
   and reach the Pod only when the human claim is shared — there is no separate refusal;
   without it the session still starts and works, but the agent does not see the file.
   `console.db` and `files/` stay on the console's own `/state` PVC, and `GET /api/host`
-  reports `{"files": <bool>, "host_bridge": null}`.
+  reports `{"files": <bool>, "host_bridge": null}` on K8s/remote (the `host_bridge` object is
+  present only on a local host entry — P2 below).
+- **Local host bridge (P2, 2026-12-22; v0.20.0)**
+  ([ADR 0034](docs/adr/0034-local-host-bridge.md),
+  [v0.20.0 release notes](docs/releases/v0.20.0.md)): the **local-only loopback bridge** that
+  powers **Open a folder…** (New session) and **Save to folder…** (Files view). Linux
+  `limes-console` gains the host-owned `bridge` command and `start`/`down` lifecycle; Windows
+  `tools/limes-launcher` runs the same protocol (Node, standard library) as a detached child
+  because `up` returns after health. Both bind `127.0.0.1:<ephemeral>` with a fresh 64-hex
+  token, a `0600` `<home>/host-bridge.json` (`{pid,url,origins,started_at}`, never the token)
+  and CORS/Origin/Host/Bearer checks; `start`/`up` pass `LIMES_HOST_BRIDGE_URL`/`_TOKEN` to
+  the console container only when the bridge is up, and authenticated `GET /api/host` returns
+  `host_bridge: {"url":"http://127.0.0.1:<port>","token":"<64hex>"}` (`null` on K8s, remote,
+  `serve` without env, or a failed local bridge). **The browser talks to the bridge directly;
+  the console server stays read-only, never calls the bridge, never spawns and never learns a
+  folder path.** `POST /grants` opens a **host-owned native picker** (Linux
+  `zenity`/`kdialog` or `--picker`/`LIMES_HOST_BRIDGE_PICKER`; Windows PowerShell
+  `FolderBrowserDialog`; `503` when no picker exists; `409` one at a time); a `path`/`root`
+  field is refused and the browser only receives an opaque grant, a display name and a
+  summary. Snapshot walk skips VCS/build dirs and **secret patterns (no override)**, never
+  follows symlinks, lists skipped entries, enforces `LIMES_HOST_BRIDGE_MAX_FILES` 200 /
+  `_MAX_BYTES` 128 MiB / `_MAX_FILE_BYTES` 32 MiB (`413` before a grant), and records a
+  SHA-256 manifest; reads re-verify and return `409` when a file changed since snapshot.
+  **Save to folder** calls `plan` (overwrites / changed-since-snapshot / confirmation) and
+  writes atomically with relative paths preserved, symlink/traversal refusal and explicit
+  `confirm=1` for overwrites; export does not apply snapshot skip rules. Grants are in memory
+  (max 64, oldest evicted); **no folder path, grant or token enters `console.db`, audit or
+  logs**; `console.db` stays schema v4 and the eleven audit actions are unchanged (snapshot
+  uploads use existing `attach` on create; artifact downloads use `artifact_download`; bridge
+  export writes are not console audit rows). Freehand: the picker is the person's authority;
+  no model tool/prompt/policy, no model-visible folder path/skipped secrets/destination, no
+  auto-upload/auto-export/auto-overwrite, no host mounts, no live sync, no arbitrary path, no
+  secret-include override, no Git via bridge, no zip, no bridge in K8s/remote, no persisted
+  grants, no Windows CI picker test
+  ([limitations](docs/limitations.md#local-host-bridge-p2)).
 - **Control-plane store: SQLite WAL `console.db` (Phase 1, 2026-12-21)**
   ([ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md)): launches, `request_id`
   idempotency, quota/retention inputs, the console audit trail and file-facts metadata live in
@@ -168,15 +203,15 @@ point at a file you can open. Limes v0.19.3, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `crates/host/` | `limes`: Rust binary embedding wasmtime 51; serves the component's imports, persists sessions, calls the model, meters spend. CLI in `crates/host/src/main.rs` and `crates/host/src/cli.rs`; capability implementations in `crates/host/src/agent_host.rs`; tasks/sub-agents in `crates/host/src/tasks.rs`; the executor seam and provider SPI in `crates/host/src/sandbox.rs`, the OpenSandbox client in `crates/host/src/sandbox_opensandbox.rs`, local bubblewrap planning/probes in `crates/host/src/bwrap.rs`. |
 | `kernel/` | the MoonBit components: `loop/` the one loop implementation (entries in `agent/` for the `minimal` harness and `harnesses/plan/` for the `plan` one), `src/` protocol and prompt, `interface/` the import packages, `wit/` + `wit-agent/` the contracts, `gen/` + `gen-agent/` + `gen-agent-plan/` committed wit-bindgen output, `async-core/` the vendored MoonBit async runtime (own Apache-2.0 headers). |
 | `gateway/` | the credential gateway: a MoonBit module (`gateway/src/main.mbt`, `preferred_target = "native"`) that holds the key, forwards HTTP, runs no command, optionally masks secrets in model requests and restores them in replies (`LIMES_GATEWAY_REDACT`, `gateway/src/redact.mbt`), and appends only its usage ledger. Built twice: `build/gateway/limes-llm-gateway` (dynamic glibc, for the host and `just check`) and `build/gateway/limes-llm-gateway-musl` (dynamic musl, what the Alpine image copies). Its TLS client dlopens `libssl.so.3`, so the image installs `libssl3` and the two artifacts are not interchangeable. [gateway/README.md](gateway/README.md), [ADR 0003](docs/adr/0003-isolation-gateway.md). |
-| `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`), **six packages**: `src/` executable and the host `setup`/`start`/`down` bootstrap plus `serve` (flags and help in `console/src/cli.mbt`), `server/` the only package that imports MoonBack, `core/` config/ids/token authentication/console audit (via `console/db`)/quota/retention, `launcher/` the socket launcher (Engine API; `kiri`/`docker`/`podman` profiles, soft stop) + legacy host-CLI local profiles + K8s Pods + launch records (via `console/db`)/probes + the session file store (`files.mbt`: upload staging, source materialization, workspace tree/read, snapshot blobs, `FileLimits`), **P1a human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumption), the **declared-artifact manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) and **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`; `git` is in the console image, not the agent); `server/` also owns `/api/projects`, `/export/patch`, `/push`, the model-facing `/mcp` control endpoint and `/api/tool-proposals` (Phase 1 tool sedimentation); `session/` the MoonBit session reader, **`db/` the sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 + migrations, legacy importer and the only SQLite calls (`control_db_path`, launches/audit/file-facts/`human_files`/`projects`/Git-source APIs, and the `tools`/`tool_builds`/`capability_grants`/`control_events` APIs in `tools.mbt`); `tests/` the 43-case black-box contract harness (DB-backed) and golden store. `console/server`, `core`, `session` and `db` never name a provider key or spawn a process; only `launcher` and `src` do. `server/` streams upload bytes into `launcher` and reads everything else from launcher/`db`; DB writes go only through `console/db` (allow-listed for the `.imported` renames; there is no vendored SQLite C source to exclude), host file writes stay in `launcher` (including `<home>/tools/` artifacts), no sixth *guest* import. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md), [ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md). |
+| `console/` | the MoonBit console module (`preferred_target = "native"`, MoonBack 0.9.0 + `moonbitlang/x`), **six packages**: `src/` executable and the host `setup`/`start`/`down` bootstrap plus `serve` (flags and help in `console/src/cli.mbt`), **P2 local host bridge** (`bridge.mbt`: loopback protocol, walker/hash, native picker, grants, `bridge` command; start/down lifecycle in `start.mbt`/`bootstrap.mbt`), `server/` the only package that imports MoonBack, `core/` config (incl. `LIMES_HOST_BRIDGE_URL`/`_TOKEN` validation/redaction), ids, token authentication, console audit (via `console/db`)/quota/retention, `launcher/` the socket launcher (Engine API; `kiri`/`docker`/`podman` profiles, soft stop) + legacy host-CLI local profiles + K8s Pods + launch records (via `console/db`)/probes + the session file store (`files.mbt`: upload staging, source materialization, workspace tree/read, snapshot blobs, `FileLimits`), **P1a human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumption), the **declared-artifact manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`) and **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`; `git` is in the console image, not the agent); `server/` also owns `/api/projects`, `/export/patch`, `/push`, the model-facing `/mcp` control endpoint and `/api/tool-proposals` (Phase 1 tool sedimentation); `session/` the MoonBit session reader, **`db/` the sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (SQLite 3.49.1, native+wasm, Apache-2.0; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 + migrations, legacy importer and the only SQLite calls (`control_db_path`, launches/audit/file-facts/`human_files`/`projects`/Git-source APIs, and the `tools`/`tool_builds`/`capability_grants`/`control_events` APIs in `tools.mbt`); `tests/` the 43-case black-box contract harness (DB-backed) and golden store. `console/server`, `core`, `session` and `db` never name a provider key or spawn a process; only `launcher` and `src` do. `server/` streams upload bytes into `launcher` and reads everything else from launcher/`db`; DB writes go only through `console/db` (allow-listed for the `.imported` renames; there is no vendored SQLite C source to exclude), host file writes stay in `launcher` (including `<home>/tools/` artifacts), no sixth *guest* import. [console/README.md](console/README.md), [ADR 0010](docs/adr/0010-moonbit-console.md), [ADR 0030](docs/adr/0030-containerized-console-and-socket-launcher.md), [ADR 0032](docs/adr/0032-sqlite-wal-control-plane-store.md). |
 | `crates/session/` | `limes-session`: the Rust reader of a session directory used by the CLI and `limes watch`. The MoonBit console reads through `console/session`; both are exercised by the golden black-box harness and shared fixtures. |
 | `crates/mcp/`, `crates/audit/` | `limes-mcp` (JSON-RPC client through the gateway, no credential); `limes-audit` (independent verifier for hash-chained ledgers and exec records). |
 | `crates/tool-contract/`, `crates/toolhost/` | the verifier side of the tool plane: the manifest/digest/policy contract and the digest-verifying runner (`limes-toolhost`), which also carries the `register` operator helper and shells out to `moonrun`. It serves either explicit manifests (`serve <manifest...>`, manual/operator path) or a console-materialized directory (`serve --tools-dir <DIR>`, one tool per `/mcp/<name>`, hot reload; Phase 1 model-proposed path) with no DB, compiler or key. Not in the runtime image; it ships in `limes:code-moonbit` and the `limes-toolhost:dev` service image, and the operator runs the toolhost ([ADR 0017](docs/adr/0017-tool-artifacts-and-toolhost.md), [ADR 0018](docs/adr/0018-toolhost-lifecycle.md), [ADR 0029](docs/adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md), [ADR 0033](docs/adr/0033-model-proposed-tool-sedimentation.md)). |
 | `forge/` | the builder side: `limes-forge` as a MoonBit module (`native`): `build` a `.mbtx` through `moon`, digest the source and the Wasm, write `dist/tool.manifest.json`, and `test` the artifact through toolhost. In the `limes:code-moonbit` builder image, not in the runtime image, never holds a credential. ADR 0022 §3, ADR 0029. |
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A and Agent Skills adapters over the console's session API. Holds the console bearer token, no provider key, no loop policy. Not deployed by default. |
 | `schemas/` | the cross-language JSON Schemas: `session-capabilities.v1.json` (operator-granted capabilities) and `tool-manifest.v1.json` (the tool artifact manifest; the schema, not a language's parser, is the truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `just schemas-check`) and applies it to what it writes; the Rust verifier keeps its own parser, and both sides are pinned to `tests/fixtures/schemas/tool-manifest/` (see [schemas/README.md](schemas/README.md)). |
-| `tools/limes-launcher/` | Windows host entry: starts the `limes-console:dev` container through Kiri's WSL Docker socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` (`up`/`down`/`status`); the Linux counterpart is `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). |
-| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console; includes the operator **Proposals** view (`ui/src/proposals.mbt`, v0.19.1; separate from the read-only Tools artifacts panel) and its js/wire tests. CSS (v0.19.3, all views migrated): `ui/site/index.html` is a **1,831 B** base/token layer only (11 selectors / 39 declarations; no view selector, `@media` or keyframe); every view is declared through the **Luna CSS Style API** in `ui/src/styles.mbt` (911 lines: shared primitives + Proposals + `luna_styles()`/`luna_css()`/`install_luna_styles()`), `ui/src/shell_styles.mbt` (1,354 lines) and `ui/src/files_styles.mbt` (1,389 lines) — 225 top-level `@css.Style` values / 199 class helpers, marker classes first + atoms, `.when` variants, one generated `#luna-css` sheet (8,219 B, 276 atomic rules, 19 media blocks); `ui/src/moon.pkg` imports `mizchi/luna/x/css`; `styles_wbtest.mbt` + `styles_migration_wbtest.mbt` (+6 tests) assert the sheet, old-declaration manifest, helper→atom wiring, variants and purity; **73** js tests / **1,131** wire assertions; `build/ui/app.js` 1,248,737 B; no runtime-injected legacy style. |
+| `tools/limes-launcher/` | Windows host entry: starts the `limes-console:dev` container through Kiri's WSL Docker socket with `LIMES_LAUNCHER=socket` + `LIMES_LAUNCHER_PROFILE=kiri` (`up`/`down`/`status`); the Linux counterpart is `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). **P2 host bridge**: `lib/bridge.mjs` (same loopback protocol as the Linux bridge; pure Node stdlib) + `lib/bridge-main.mjs` (internal `bridge` command, token env, state file, detached child/spawn/health, `up`/`down` start/stop), state file `<stateDir>/host-bridge.json` (`0600`, no token), PowerShell `FolderBrowserDialog` picker (injectable; `LIMES_HOST_BRIDGE_PICKER` override), `test/bridge.test.mjs` + `entry`/`args` lifecycle tests. |
+| `ui/` | browser UI: MoonBit + luna, one static ES module served by the console; includes the operator **Proposals** view (`ui/src/proposals.mbt`, v0.19.1; separate from the read-only Tools artifacts panel) and its js/wire tests. **P2** (`ui/src/bridge.mbt`, wired in `main.mbt`/`files.mbt`): `GET /api/host` host-capability parsing, bridge client (CORS bearer token; never the console token), New-session **Open a folder…** (`#open-folder`, `#folder-snapshot`, `#folder-name`/`#folder-summary`/`#folder-skipped`/`#folder-snapshot-confirm`/`#folder-snapshot-cancel`, `#folder-progress`) and Files-view **Save to folder…** (`#files-save-folder`, `#save-folder-panel`, `#save-file-<i>`, `#save-pick-folder`, `#save-destination`, `#save-confirm`, `#save-warning`, `#save-confirm-overwrite`, `#save-refresh`, `#save-cancel`) flows/helpers in `ui/src/`, fake-bridge jsdom tests. CSS (v0.19.3 all views migrated, plus v0.20.0 P2 panels): `ui/site/index.html` is a **1,831 B** base/token layer only (11 selectors / 39 declarations; no view selector, `@media` or keyframe); every view — including P2's snapshot/save panels — is declared through the **Luna CSS Style API** in `ui/src/styles.mbt` (shared primitives + Proposals + `luna_styles()`/`luna_css()`/`install_luna_styles()`), `ui/src/shell_styles.mbt`, `ui/src/files_styles.mbt` and `ui/src/bridge_styles.mbt` (P2: 447 lines, 24 styles / 27 helpers; totals 249 / 226) — marker classes first + atoms, `.when` variants, one generated `#luna-css` sheet (**8,625 B** / **290 atomic selector rules** / **22 media blocks**; v0.19.3: 8,219 B / 276 / 19); `ui/src/moon.pkg` imports `mizchi/luna/x/css`; `styles_wbtest.mbt` (5) + `styles_migration_wbtest.mbt` (6, extended in place with P2 declarations/negative list/28 helper cases/state+media atoms/purity) assert the sheet, old-declaration manifest, helper→atom wiring, variants and purity; **84** js tests / **1,297** wire assertions (v0.19.3: 73/1,131; P2 adds 11 tests / 166 assertions); no runtime-injected legacy style. |
 | `skills/`, `human/` | the read-only skill catalog; the one file a person writes (`inbox.jsonl`, mounted read-only). |
 | `k8s/` | Kustomize install overlays for K3s: `magpie-in-cluster` and `magpie-external`. They reference `deploy/kustomization.yaml` as the base (the base references `deploy/kubernetes.yaml` + `deploy/console.yaml`, no copies), set both GHCR images, the console launcher API base/style, and remove the one-off session Pod. The shared `session-storage-single-node` component adds the hostPath PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`) plus the console env/mounts so session records, the usage ledger and the human channel (messages + P1a human files + P1b `project.md`) outlive the Pod; for session file/repo sources it mounts the session-records claim at `/state/workspaces` and `/state/ephemeral` in the console and sets `LIMES_LAUNCHER_STATE_PVC`, so the session Pod's `/work` is that claim's `workspaces/<session>` subPath (single-node; replace with RWX on multi-node); repo seeds (including `.git`) live there too; `console.db` (+`-wal`/`-shm`; schema v4) and the `files/<session>/artifacts/` snapshot blobs stay on the console's own `limes-console-state` PVC, not the shared claim (WAL needs a local POSIX filesystem, so not on an RWX/NFS claim), while human-file bytes and `project.md` live under `<home>/human/` (on the human claim when configured; the Pod sees them only when the human claim is shared) and `human_files`/`projects`/Git rows live in `console.db`. Secrets are created out of band; file/repo/project sources need the session-records claim — without it they are off; human-file attach and messages need the human claim — without it they are unavailable (501 when the launch record's `human_claim` is missing/mismatched); a project session is still created without the human claim, but its `project.md` never reaches the Pod (no separate refusal). `tools/candidates/` and `tools/active/` and the MCP catalogs also live on `limes-console-state`; the optional operator-provisioned toolhost example (`deploy/toolhost-k8s.example.yaml`) mounts that PVC read-only for `--tools-dir`, and the console env sets `LIMES_TOOLHOST_URL` (plus optional `LIMES_TOOL_AUTO_GLOBAL` / `LIMES_TOOL_PROPOSALS`). The console image carries `git`, and the Git token comes from a Secret file/env on K8s (or `/config/git.token` beside `provider.key` on the local bootstrap), never a manifest/DB/source. See `k8s/README.md`. |
 | `deploy/` | Compose/Kubernetes/ephemeral manifests and, in `deploy/container/`, the images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, the dynamic-musl gateway and components; + `.toolbox`), `Containerfile.code-moonbit` (the **builder image**: Debian bookworm + MoonBit + static `limes-forge` + static `limes-toolhost`; copies the host glibc gateway artifact), `Containerfile.toolhost` (the **toolhost service image**: static `limes-toolhost` + `moonrun` on Debian slim, no compiler, no key; `limes-toolhost:dev`), `Containerfile.console` (runtime-only: static MoonBit console + `build/ui` + curl + `git` for P1b repository sources, plus kubectl unless `WITH_KUBECTL=0`; copies `build/console/limes-console`), `Containerfile.console-image` (builds the static MoonBit console in a builder stage for hosts without a local static link), `Containerfile.sandbox` (the sandbox image the OpenSandbox provider runs: Alpine + toolchain, no `limes`, no key, no daemon entrypoint; `limes-sandbox:dev`), `entry.sh`, hardened two-container `run.sh`. `deploy/opensandbox/` holds the provider profiles (Docker Compose for a single host, Kubernetes with PVC/NetworkPolicy/RuntimeClass notes); `deploy/toolhost-k8s.example.yaml` is the optional Phase 1 operator-provisioned toolhost Deployment/Service that mounts `limes-console-state` read-only for `--tools-dir` (not part of the Kustomize base); the old `deploy/compose.sandbox.yaml` split-executor profile was removed with `sandboxd`. |
@@ -250,6 +285,7 @@ the container entrypoint are the only places that invoke a script directly.
 | `just forge` | `build/forge/limes-forge`, the tool artifact builder (MoonBit); `just tool-test` drives it | moon, a C toolchain |
 | `just forge-static`, `toolhost`, `toolhost-musl` | the static forge binary copied into `limes:code-moonbit`, and the toolhost binary (release / static musl) copied into the builder and toolhost images | moon + static C link; cargo (+ musl target for `toolhost-musl`) |
 | `just tool-test`, `tool-loop-test` | the tool artifact suite (`limes-forge` → `limes-toolhost` → MCP) and the closed-loop E2E suite (build → register → serve → hot add → tool-first call; `tool-loop-test` is in `just check`) | gateway, mcp, console-dev, forge, toolhost, moon/moonrun |
+| `just bridge-test` | P2: built Linux host bridge E2E (`tests/host_bridge_tests.sh`) with a scripted `LIMES_HOST_BRIDGE_PICKER` (in `just check`) | console-dev, curl, python3 |
 | `just image-toolhost` | `limes-toolhost:dev`: static toolhost + `moonrun`, no compiler, no key; `just image-code-moonbit` builds the builder image | podman, `toolhost-musl`, network for the base image |
 | `just ui` / `just ui-check` / `just ui-test` | builds / type-checks the browser bundle, then runs its jsdom wire test | moon (JS target), node + jsdom |
 | `just gateway` | `build/gateway/limes-llm-gateway`, the dynamic-glibc gateway for the host and `just check` | moon (native) + host C toolchain (gcc/ar) |
@@ -437,11 +473,43 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   in URLs, no symlink following, normalized workspace-relative paths. K8s file sources need the
   shared claim (`LIMES_LAUNCHER_STATE_PVC`, console `/state/workspaces` + `/state/ephemeral`,
   Pod `/work` from `workspaces/<session>`), and `GET /api/host` reports `{"files": <bool>,
-  "host_bridge": null}` — no host mounts, live sync or host bridge in P0. Retention prunes only
+  "host_bridge": null}` on K8s/remote — no host mounts and no live sync. (P2's local host
+  bridge is the next invariant.) Retention prunes only
   `ephemeral/`; `DELETE` keeps the files (including human files and repo seeds) and DB rows;
   the eleven audit actions are launch/stop/message/attach/artifact_pin/artifact_download/
   `human_file`/`git_push`/`project_create`/`project_update`/`project_delete`
   ([ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md)).
+- **Local host bridge (P2): local-only, person-picked, browser-orchestrated; the console stays
+  read-only/no-spawn and never learns a host path.** ([ADR 0034](docs/adr/0034-local-host-bridge.md).)
+  The bridge is a loopback HTTP service started by the **local host entry only**
+  (`limes-console start`/`down` on Linux, `tools/limes-launcher up`/`down` on Windows; `bridge`
+  is the host-owned subcommand/child); K8s, remote consoles and `serve` without bridge env
+  report `host_bridge: null` and there is no K8s bridge manifest/Service/volume/new env. The
+  bridge token/URL reach the console container only as `LIMES_HOST_BRIDGE_URL`/`_TOKEN` and
+  are exposed only by authenticated `GET /api/host` as `host_bridge: {"url","token"}` — never
+  in `/api/health`, `/api/tools`, errors, audit, DB rows, launch records, session env, URLs or
+  logs; `console/server`/`core`/`session`/`db` never import an HTTP client for the bridge and
+  never spawn it. **The browser calls the bridge directly**; the bridge never accepts a path
+  from the browser (`POST /grants` refuses `path`/`root`/`folder`): **only the host-owned
+  native picker** creates an opaque grant (Linux `zenity`/`kdialog` or
+  `--picker`/`LIMES_HOST_BRIDGE_PICKER`; Windows PowerShell `FolderBrowserDialog`; `503` no
+  picker, `409` one at a time). Snapshot walk skips VCS/build dirs and **secret patterns with
+  no override**, never follows symlinks, lists skipped entries and enforces
+  `LIMES_HOST_BRIDGE_MAX_FILES`/`_MAX_BYTES`/`_MAX_FILE_BYTES` (200 / 128 MiB / 32 MiB;
+  `413` before a grant); manifest reads re-verify size/SHA-256 (`409` when changed since
+  snapshot). Save-to-folder `plan`s, requires explicit confirmation for overwrites and
+  changed-since-snapshot (a bridge-session snapshot-root fact only), preserves relative paths
+  and refuses symlink/traversal targets. **Grants are in memory (max 64, oldest evicted); no
+  folder path, grant or token enters `console.db`, audit or logs; `<home>/host-bridge.json`
+  (`0600`) holds only `{pid,url,origins,started_at}`.** `console.db` stays schema v4 and there
+  is no new audit action: snapshot uploads use the existing `attach` audit on create, artifact
+  downloads use `artifact_download`, and bridge export writes are host-side and **not** console
+  audit rows. Freehand: the host picker and local folder snapshot are a **person** action; no model
+  tool, prompt, policy, auto-upload/auto-export/auto-overwrite or model-visible folder
+  path/skipped secret/destination; **no host mounts, no live sync, no mid-session source
+  change, no arbitrary path, no secret-include override, no Git via bridge, no zip, no
+  persisted grants, no Windows CI picker test**
+  ([limitations](docs/limitations.md#local-host-bridge-p2)).
 - **Control-plane DB: SQLite WAL `console.db` is host-owned, single-replica, and local-FS only
   (ADR 0032 Phase 1).** Launches, `request_id` idempotency, quota/retention inputs, console
   audit and file-facts/human-file metadata live in `<home>/console.db`
@@ -555,13 +623,45 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   in-flight disable, drafts across refresh, Freehand copy/no auto-grant) and, since
   v0.19.2/v0.19.3, the Luna CSS Style API migration of every view: `styles_wbtest.mbt` (sheet,
   declarations, markers+atoms, variants), `styles_migration_wbtest.mbt` (+6 tests: full
-  old-declaration manifest, helper→atom wiring for shared/shell/Files/Proposals, state
-  variants, purity), and wire assertions for the base layer (`index.html` 1,831 B, 11
+  old-declaration manifest, helper→atom wiring for shared/shell/Files/Proposals and the P2
+  `bridge_styles.mbt` helpers, state variants, purity), and wire assertions for the base layer (`index.html` 1,831 B, 11
   selectors, 39 declarations), exactly one `#luna-css` as the last `<head>` style (8,219 B,
-  276 atomic rules, 19 media blocks), every rendered atom wired per view, marker-plus-atom
-  classes across views, one unchanged sheet across view switching, no runtime-injected
-  legacy style; **73** js tests and **1,131** wire assertions). The golden harness stays 43
+  276 atomic rules, 19 media blocks at v0.19.3; the P2 panels add their rules to the same
+  sheet), every rendered atom wired per view, marker-plus-atom classes across views, one
+  unchanged sheet across view switching, no runtime-injected legacy style; **84** js tests
+  and **1,297** wire assertions (v0.19.3: 73/1,131; P2 adds 11 bridge-helper tests and 166
+  bridge wire assertions, the existing checks stay green)). The golden harness stays 43
   cases.
+- **Local host bridge (P2)** (ADR 0034; v0.20.0): `console/src` tests (17 new; package
+  72→89) cover the bridge command and protocol (in-process loopback server with fake picker
+  dirs: health, CORS/Origin/Host/Bearer, picker cancel/`503`/concurrent `409`, walk with
+  skip/secret rules and no override, symlinks/non-regular/unreadable, sorted POSIX paths +
+  SHA-256 manifest, limits/`413`, path validation, grant operations/eviction, read
+  re-verification/`409` changed-since-snapshot, `plan`, atomic write/overwrite
+  confirmation/symlink refusal), the `bridge` CLI/help/state file, and the
+  `start`/`down`/`--detach`/`--no-open` bootstrap (bridge spawn, env forwarded only when
+  healthy, state-file wait, old-bridge replacement, bridge-failure "continue without
+  bridge", `down` stops it/removes state even without the container); `console/core` tests
+  (67 total; +7) cover both-or-neither `LIMES_HOST_BRIDGE_*` env, loopback URL, 64-hex
+  token, variable-naming errors and token redaction; `console/server` tests (67 total; +1)
+  cover `GET /api/host` (`host_bridge: null` and the `{url,token}` object, auth-before-404,
+  never in `/api/health`); console package total **436** (src 89, server 67, core 67,
+  launcher 132, session 41, db 40). The Node suite (`node --test
+  tools/limes-launcher/test/*.test.mjs`, **114** tests in CI `test` + release `integration`)
+  covers `bridge.test.mjs` (same protocol/walk/read/plan/write/changed-since-snapshot/
+  traversal/limits with a fake picker + a real detached `bridge` child smoke) and
+  `entry`/`args` (bridge spawn/health/rollback, env only when healthy, `down` without
+  container, state file, PowerShell picker command construction/injection).
+  `tests/host_bridge_tests.sh` (`just bridge-test`, **382** checks, in `just check`, so CI
+  `test` + release `verify`) drives the built Linux bridge binary with a scripted
+  `LIMES_HOST_BRIDGE_PICKER`; the container smoke asserts `host_bridge` non-null on local
+  `start`, bridge `/health`, state file `0600`, `down` stops/removes, and `host_bridge: null`
+  where no bridge. UI js tests cover the host-capability/skipped/changed-path/save-candidate/
+  plan-warning/error helpers and P2 panel styles; the wire test's fake bridge covers Open a
+  folder (pick/cancel/error/summary/confirm/uploads/cleanup/consent) and Save to folder
+  (candidates/pick/plan warning/overwrite/changed/success/error, no-bridge facts) plus the
+  existing assertions. No Windows CI runner: the Node bridge runs on Linux with a scripted
+  picker; the PowerShell picker is unit-tested/injectable.
 - **A session record has two readers** (Rust `crates/session` for the terminal, MoonBit
   `console/session` for the console). `tests/fixtures/sessions/` is the shared corpus: one
   session directory per semantic case plus a golden record, and both readers assert it, so a
@@ -722,12 +822,39 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   the write-ownership, human-channel, repo-mode and declared-manifest model;
   [docs/limitations.md](docs/limitations.md) has what P0/P0.1/P1a/P1b do not cover;
   [ADR 0031](docs/adr/0031-session-file-io-sources-workspace-artifacts.md) is accepted (P0.1,
-  P1a and P1b update blocks + durable **Freehand check**; P1b was the last phase, P2 host
-  bridge/P3 connectors and PR/SSH/force/zip remain future); [k8s/README.md](k8s/README.md) has
-  the claim/mount detail (host facts on the console's own PVC; human files/`project.md` on the
-  human claim; repo seeds on the shared claim; console image git + token secret) and
-  [tools/limes-launcher/README.md](tools/limes-launcher/README.md) notes the Windows entry's
-  limit forwarding gap and the P2 bridge.
+  P1a, P1b and P2 update blocks + durable **Freehand check**; P3 connectors and PR/SSH/force/
+  zip remain future); [k8s/README.md](k8s/README.md) has the claim/mount detail (host facts on
+  the console's own PVC; human files/`project.md` on the human claim; repo seeds on the shared
+  claim; console image git + token secret; `host_bridge: null`) and
+  [tools/limes-launcher/README.md](tools/limes-launcher/README.md) documents the Windows P2
+  bridge child, lifecycle/state file, PowerShell picker and its limit-forwarding gap.
+- Local host bridge (P2, 2026-12-22; v0.20.0):
+  [docs/local-first.md](docs/local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder)
+  is the operator guide (Open a folder… flow/summary/skipped/confirm/upload/consent, Save to
+  folder… candidates/plan/overwrite/changed-since-snapshot, native picker
+  `zenity`/`kdialog`/`LIMES_HOST_BRIDGE_PICKER`/PowerShell, skip/secret rules, SHA-256
+  re-verification, limits, bridge env, K8s `null`); [docs/operations.md](docs/operations.md#local-host-bridge)
+  is the service view (lifecycle/state file/pid/`down`, env/config, no DB/audit rows,
+  troubleshooting 503/409, K8s `null`); [docs/architecture.md](docs/architecture.md#session-files-sources-workspace-artifacts)
+  has the browser-orchestrated/read-only-console/no-mount model;
+  [docs/development.md](docs/development.md#local-host-bridge-development-p2) has the file map
+  and how to run bridge tests/picker; [docs/limitations.md](docs/limitations.md#local-host-bridge-p2)
+  has the P2 limits; [docs/verification.md](docs/verification.md#the-local-host-bridge-p2) has
+  the coverage; [docs/releases/v0.20.0.md](docs/releases/v0.20.0.md) is the release notes;
+  [ADR 0034](docs/adr/0034-local-host-bridge.md) is the contract (protocol, picker, limits,
+  grants, plan/write, Freehand check);
+  [console/README.md](console/README.md), [ui/README.md](ui/README.md) and
+  [tools/limes-launcher/README.md](tools/limes-launcher/README.md) document the host/UI pieces.
+- `just docs-check` gates links, page indexing, ADR headers, README version and aggregate
+  counts (`EXPECTED_CHECKS=1825`/`EXPECTED_MOON_TESTS=698`); P2 update note: ADR 0034 is the
+  34th ADR and ADR 0031 carries the P2 update block. v0.20.0 is built on **v0.19.3** (tags
+  run only `release.yml`; all views on the Luna CSS Style API; the P2 panels are
+  `ui/src/bridge_styles.mbt`). v0.20.0 counts: **1825** shell checks (v0.19.3's 1441 + 382
+  bridge-test + 2 deploy; deploy 122, tool-loop 289), **252** Rust tests, **698** MoonBit tests
+  (wasm 116 / js **84** / native **498**; v0.19.3: 116/73/473; console **436** = src 89,
+  server 67, core 67, launcher 132, session 41, db 40), **84** UI js tests, **1,297** wire
+  assertions, **114** Node bridge/launcher tests, golden **43/43**, **34** ADRs; `build/ui/app.js`
+  **1,423,796 B**; version **0.20.0**.
 - SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + Phase 1 tool sedimentation
   schema v4, 2026-12-21): [docs/local-first.md](docs/local-first.md#console-state-store-sqlite-wal)
   and [docs/operations.md](docs/operations.md#console-state-store-sqlite-wal) are the operator

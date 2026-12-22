@@ -26,11 +26,16 @@ void limes_console_install_shutdown_signals(void) {
   SetConsoleCtrlHandler(limes_console_ctrl_handler, TRUE);
 }
 
+int limes_console_process_id(void) {
+  return (int)GetCurrentProcessId();
+}
+
 int limes_console_shutdown_requested(void) {
   return InterlockedCompareExchange(&limes_shutdown_requested_flag, 0, 0) != 0;
 }
 #else
 #include <signal.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t limes_shutdown_requested_flag = 0;
 
@@ -52,5 +57,9 @@ void limes_console_install_shutdown_signals(void) {
 
 int limes_console_shutdown_requested(void) {
   return limes_shutdown_requested_flag != 0;
+}
+
+int limes_console_process_id(void) {
+  return (int)getpid();
 }
 #endif

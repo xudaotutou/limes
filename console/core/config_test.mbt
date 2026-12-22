@@ -788,6 +788,266 @@ test "config: quotas and retention are off by default and parse their variables"
 }
 
 ///|
+test "config: the host bridge is disabled when both variables are unset or empty" {
+  let config = must_ok([(@core.TOKEN_VAR, "t")], None)
+  assert_eq(config.host_bridge_url, "")
+  assert_eq(config.host_bridge_token, "")
+  // Empty and whitespace-only values mean unset, for both halves together.
+  for blank in ["", "  ", "\n\t"] {
+    let config = must_ok(
+      [
+        (@core.TOKEN_VAR, "t"),
+        (@core.HOST_BRIDGE_URL_VAR, blank),
+        (@core.HOST_BRIDGE_TOKEN_VAR, blank),
+      ],
+      None,
+    )
+    assert_eq(config.host_bridge_url, "")
+    assert_eq(config.host_bridge_token, "")
+  }
+  // K8s and the legacy local launcher stay disabled unless both variables are set.
+  let k8s = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "k8s"),
+      (@core.LAUNCHER_KEY_SECRET_VAR, "limes-credentials"),
+    ],
+    None,
+  )
+  assert_eq(k8s.host_bridge_url, "")
+  assert_eq(k8s.host_bridge_token, "")
+  let local = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.LAUNCHER_VAR, "local"),
+      (@core.PROVIDER_KEY_FILE_VAR, "/run/secrets/key"),
+    ],
+    None,
+  )
+  assert_eq(local.host_bridge_url, "")
+  assert_eq(local.host_bridge_token, "")
+}
+
+///|
+test "config: a valid host bridge pair parses, trims and normalizes its origin" {
+  let token = "0123456789abcdef".repeat(4)
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, " http://127.0.0.1:18992 "),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ],
+    None,
+  )
+  assert_eq(config.host_bridge_url, "http://127.0.0.1:18992")
+  assert_eq(config.host_bridge_token, token)
+  // A trailing slash is ignored and a newline dragged along by $(cat token) is trimmed.
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992/"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, " " + token + "\n"),
+    ],
+    None,
+  )
+  assert_eq(config.host_bridge_url, "http://127.0.0.1:18992")
+  assert_eq(config.host_bridge_token, token)
+  // localhost and [::1] are the other allowed loopback origins; the port is preserved.
+  let localhost = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://localhost:18993"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ],
+    None,
+  )
+  assert_eq(localhost.host_bridge_url, "http://localhost:18993")
+  let ipv6 = must_ok(
+    [
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://[::1]:18994/"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ],
+    None,
+  )
+  assert_eq(ipv6.host_bridge_url, "http://[::1]:18994")
+}
+
+///|
+test "config: a partial host bridge pair fails closed naming the missing variable" {
+  let token = "0123456789abcdef".repeat(4)
+  // URL alone: the missing token variable is named.
+  let error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+  ])
+  assert_eq(error.contains(@core.HOST_BRIDGE_TOKEN_VAR), true)
+  assert_eq(error.contains(@core.HOST_BRIDGE_URL_VAR), true)
+  // Token alone: the missing URL variable is named, and the token value is not echoed.
+  let error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.HOST_BRIDGE_TOKEN_VAR, token),
+  ])
+  assert_eq(error.contains(@core.HOST_BRIDGE_URL_VAR), true)
+  assert_eq(error.contains(@core.HOST_BRIDGE_TOKEN_VAR), true)
+  assert_eq(error.contains(token), false)
+  // A blank half counts as absent, so neither variable may be half-configured.
+  for blank in ["", "   "] {
+    let error = must_fail([
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, blank),
+    ])
+    assert_eq(error.contains(@core.HOST_BRIDGE_TOKEN_VAR), true)
+    let error = must_fail([
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, blank),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ])
+    assert_eq(error.contains(@core.HOST_BRIDGE_URL_VAR), true)
+    assert_eq(error.contains(token), false)
+  }
+}
+
+///|
+test "config: the host bridge URL must be a bare http loopback origin" {
+  let token = "0123456789abcdef".repeat(4)
+  for
+    bad in [
+      "https://127.0.0.1:18992", "ftp://127.0.0.1:18992", "127.0.0.1:18992", "HTTP://127.0.0.1:18992",
+      "http://example.com:18992", "http://192.168.1.5:18992", "http://127.0.0.2:18992",
+      "http://0.0.0.0:18992", "http://[::2]:18992", "http://localhost.evil.com:18992",
+      "http://127.0.0.1.evil.com:18992", "http://user:pass@127.0.0.1:18992", "http://user@127.0.0.1:18992",
+      "http://127.0.0.1:18992/path", "http://127.0.0.1:18992/?x=1", "http://127.0.0.1:18992?x=1",
+      "http://127.0.0.1:18992#frag", "http://127.0.0.1:18992//", "http://localhost:18992/extra",
+      "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:0", "http://127.0.0.1:65536",
+      "http://127.0.0.1:abc", "http://[::1]", "http://::1:18992", "http://[::1]:0",
+    ] {
+    let error = must_fail([
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, bad),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ])
+    if !error.contains(@core.HOST_BRIDGE_URL_VAR) {
+      fail("bad URL " + bad + " must name the variable: " + error)
+    }
+    assert_eq(error.contains(token), false)
+  }
+  // A rejected URL never echoes credentials embedded in it.
+  let error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.HOST_BRIDGE_URL_VAR, "http://alice:s3cret-pass@127.0.0.1:18992"),
+    (@core.HOST_BRIDGE_TOKEN_VAR, token),
+  ])
+  assert_eq(error.contains(@core.HOST_BRIDGE_URL_VAR), true)
+  assert_eq(error.contains("s3cret-pass"), false)
+}
+
+///|
+test "config: the host bridge token must be 64 lower-case hex and is never echoed" {
+  let bads = [
+    "0123456789abcdef".repeat(3) + "0123456789abcde",
+    "0123456789abcdef".repeat(4) + "0",
+    "0123456789ABCDEF".repeat(4),
+    "0123456789abcdeg".repeat(4),
+    "0123456789abcde-".repeat(4),
+    "g".repeat(64),
+    "0".repeat(63),
+    "0".repeat(63) + "ü",
+  ]
+  for bad in bads {
+    let error = must_fail([
+      (@core.TOKEN_VAR, "t"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, bad),
+    ])
+    assert_eq(error.contains(@core.HOST_BRIDGE_TOKEN_VAR), true)
+    if error.contains(bad) {
+      fail("the token value must never be echoed in the startup error")
+    }
+  }
+  // The message says what shape is expected, without revealing the value.
+  let error = must_fail([
+    (@core.TOKEN_VAR, "t"),
+    (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+    (@core.HOST_BRIDGE_TOKEN_VAR, "short"),
+  ])
+  assert_eq(error.contains("64 lower-case hexadecimal"), true)
+  assert_eq(error.contains("short"), false)
+}
+
+///|
+test "config: the display never prints the host bridge token" {
+  let token = "fedcba9876543210".repeat(4)
+  let config = must_ok(
+    [
+      (@core.TOKEN_VAR, "s3cret-token"),
+      (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, token),
+    ],
+    None,
+  )
+  let shown = config.to_string()
+  assert_eq(shown.contains(token), false)
+  assert_eq(shown.contains("host_bridge_token: <redacted>"), true)
+  // The loopback origin is not a secret and stays visible for diagnostics.
+  assert_eq(shown.contains("http://127.0.0.1:18992"), true)
+  let disabled = must_ok([(@core.TOKEN_VAR, "t")], None)
+  let shown = disabled.to_string()
+  assert_eq(shown.contains(token), false)
+  assert_eq(shown.contains("host_bridge_token: <redacted>"), true)
+}
+
+///|
+test "config: host bridge variables do not change or leak into other settings" {
+  let bridge_token = "fedcba9876543210".repeat(4)
+  let base = [
+    (@core.TOKEN_VAR, "console-token"),
+    (@core.LAUNCHER_VAR, "k8s"),
+    (@core.LAUNCHER_KEY_SECRET_VAR, "limes-credentials"),
+    (@core.MAX_SESSIONS_VAR, "3"),
+  ]
+  let plain = must_ok(base, None)
+  let bridged = must_ok(
+    base +
+    [
+      (@core.HOST_BRIDGE_URL_VAR, "http://localhost:18992/"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, bridge_token),
+    ],
+    None,
+  )
+  assert_eq(bridged.host_bridge_url, "http://localhost:18992")
+  assert_eq(bridged.host_bridge_token, bridge_token)
+  // The console bearer token, launcher, quota and home are untouched; the bridge token is
+  // not the console token and does not appear in the display.
+  assert_eq(bridged.auth.token, "console-token")
+  assert_eq(bridged.auth.token, plain.auth.token)
+  assert_eq(bridged.auth.token_user, plain.auth.token_user)
+  assert_eq(bridged.launcher.backend is @core.LauncherBackend::K8s, true)
+  assert_eq(bridged.launcher.key_secret, Some("limes-credentials"))
+  assert_eq(bridged.max_sessions_per_owner, 3UL)
+  assert_eq(bridged.max_spend_usd_per_owner, plain.max_spend_usd_per_owner)
+  assert_eq(bridged.home, plain.home)
+  assert_eq(bridged.audit_file, plain.audit_file)
+  assert_eq(bridged.to_string().contains(bridge_token), false)
+  assert_eq(plain.host_bridge_url, "")
+  assert_eq(plain.host_bridge_token, "")
+  // Even when the two tokens are equal, they stay separate fields and the display hides
+  // both.
+  let same = must_ok(
+    [
+      (@core.TOKEN_VAR, bridge_token),
+      (@core.HOST_BRIDGE_URL_VAR, "http://127.0.0.1:18992"),
+      (@core.HOST_BRIDGE_TOKEN_VAR, bridge_token),
+    ],
+    None,
+  )
+  assert_eq(same.auth.token, bridge_token)
+  assert_eq(same.host_bridge_token, bridge_token)
+  assert_eq(same.to_string().contains(bridge_token), false)
+}
+
+///|
 test "config: the display never prints the token" {
   let config = must_ok([(@core.TOKEN_VAR, "s3cret-token")], None)
   let shown = config.to_string()

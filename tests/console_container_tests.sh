@@ -9,7 +9,12 @@
 #               re-executes itself through sudo when invoked non-root) starts the owned
 #               `limes-console` container on `limes-console-net` with alias `limes-console`,
 #               the three console labels, the unified console image, the loopback port, the
-#               state/config/socket/registry mounts and the socket-launcher environment
+#               state/config/socket/registry mounts and the socket-launcher environment.
+#               `start` also starts the local host bridge: `GET /api/host` exposes
+#               `host_bridge: {url,token}` (loopback URL, 64-hex token), the bridge /health
+#               answers, and `<home>/host-bridge.json` is 0600 `{pid,url,origins,started_at}`
+#               with a live pid and no token; a second `start` replaces the bridge. A `serve`
+#               run without bridge env is the explicit `host_bridge:null` case.
 #   API         `GET /api/health` is public; `GET /api/tools` needs the printed token and
 #               answers a tools array
 #   session     `POST /api/sessions` launches an agent + gateway pair through the socket
@@ -49,7 +54,9 @@
 #               `$STATE`, the DB, sources, logs or the agent/gateway env; `down` keeps repo
 #               seeds, the bare remote branches, project rows and `project.md`.
 #   files       session file I/O (ADR 0031/0032 + P1a) on the socket launcher: `GET /api/host`
-#               reports files:true; two-step uploads (a text file and a nested
+#               reports files:true and host_bridge:{url,token} (P2 local bridge; loopback URL,
+#               64-hex token, bridge /health, 0600 state with a live pid and no token);
+#               two-step uploads (a text file and a nested
 #               `docs/note.txt`); a tool-first create with sources is refused (400, no
 #               containers, staging kept); a shell session with both sources materializes
 #               the seed and the host-only file-fact rows in `console.db`, launches with the
@@ -69,8 +76,10 @@
 #               (`from:"pinned"`, idempotent), and a traversal `?path=../../etc/passwd` is
 #               refused. It shares the mock-LLM setup with soft stop and skips with it
 #               (REQUIRE=1 fails instead of skipping).
-#   down        `down` removes only the console container; state, `console.db`, artifact
-#               snapshots and the session directories remain, and a second `down` is a no-op
+#   down        `down` stops the host bridge it started (pid gone, `<home>/host-bridge.json`
+#               removed, bridge /health unreachable) and removes only the console container;
+#               state, `console.db`, artifact snapshots and the session directories remain,
+#               and a second `down` is a no-op
 #
 # Environment:
 #   CONSOLE_BIN     host static console binary (default build/console/limes-console)
@@ -117,6 +126,11 @@ fails=0
 TRACKED_CONTAINERS=""
 MOCK_PID=""
 FWD_PID=""
+SERVE_PID=""
+BRIDGE_PID=""
+BRIDGE_URL=""
+BRIDGE_TOKEN=""
+BRIDGE_STATE=""
 TMP=""
 NET_EXISTED=1
 CONSOLE_TOUCHED=0
@@ -305,6 +319,13 @@ cleanup() {
   fi
   if [ "$NET_EXISTED" = "0" ]; then
     docker network rm "$NETWORK" >/dev/null 2>&1 || true
+  fi
+  # A failed run may leave the host bridge or the no-bridge `serve` process behind (the
+  # normal path stops both explicitly); kill them before the state dir is removed.
+  if [ -n "${SERVE_PID:-}" ]; then kill "$SERVE_PID" 2>/dev/null || true; fi
+  if [ -n "${STATE:-}" ] && [ -f "$STATE/host-bridge.json" ]; then
+    bridge_pid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("pid",""))' "$STATE/host-bridge.json" 2>/dev/null || true)
+    if [ -n "$bridge_pid" ]; then kill "$bridge_pid" 2>/dev/null || true; fi
   fi
   if [ -n "$TMP" ]; then remove_tmp "$TMP"; fi
   return 0
@@ -2068,6 +2089,156 @@ is_terminal_status() { # status
   esac
 }
 
+# Is the value a loopback bridge URL (http://127.0.0.1|localhost|[::1]:<port>)? yes/no.
+is_bridge_url() {
+  python3 - "$1" <<'PY'
+import re
+import sys
+m = re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})", sys.argv[1])
+print("yes" if m and 1 <= int(m.group(2)) <= 65535 else "no")
+PY
+}
+
+# Is the host process alive (not a zombie)? Linux /proc only; the container smoke is Linux.
+pid_alive() {
+  [ -r "/proc/$1/stat" ] || return 1
+  st=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$st" ] && [ "$st" != "Z" ]
+}
+
+# Does no path contain the bridge token? Prints "yes" when absent, "no" when found.
+bridge_token_absent() { # token path...
+  hb_tok=$1
+  shift
+  if grep -r -q -F -- "$hb_tok" "$@" 2>/dev/null; then echo no; else echo yes; fi
+}
+
+# Validate <home>/host-bridge.json against the bridge URL/token and console URL: keys are
+# exactly pid/url/origins/started_at, the pid is a positive int, the URL matches, the origins
+# list includes the console origin (plus the loopback alias), started_at is a recent unix
+# second, and the file carries no token. Prints "yes"/"no".
+bridge_state_ok() { # state-file bridge-url token console-url
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json
+import sys
+import time
+import urllib.parse
+
+path, bridge_url, token, console_url = sys.argv[1:5]
+errs = []
+try:
+    text = open(path, encoding="utf-8").read()
+except Exception as exc:
+    print("no")
+    print("  cannot read state: %s" % exc, file=sys.stderr)
+    sys.exit(0)
+if token in text:
+    errs.append("token appears in the state file")
+try:
+    data = json.loads(text)
+except Exception as exc:
+    print("no")
+    print("  bad JSON: %s" % exc, file=sys.stderr)
+    sys.exit(0)
+if set(data.keys()) != {"pid", "url", "origins", "started_at"}:
+    errs.append("keys are %r" % sorted(data.keys()))
+pid = data.get("pid")
+if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+    errs.append("pid is not a positive integer: %r" % (pid,))
+if data.get("url") != bridge_url:
+    errs.append("url %r != %r" % (data.get("url"), bridge_url))
+origins = data.get("origins")
+if not isinstance(origins, list) or not all(isinstance(o, str) for o in origins):
+    errs.append("origins is not a list of strings: %r" % (origins,))
+else:
+    parsed = urllib.parse.urlsplit(console_url)
+    port = parsed.port
+    want = [console_url, "http://localhost:%s" % port]
+    if parsed.hostname == "127.0.0.1":
+        want.append("http://127.0.0.1:%s" % port)
+    for o in want:
+        if o not in origins:
+            errs.append("origins missing %s" % o)
+started = data.get("started_at")
+if not isinstance(started, int) or isinstance(started, bool) or abs(int(time.time()) - started) > 120:
+    errs.append("started_at is not a recent unix second: %r" % (started,))
+print("yes" if not errs else "no")
+for e in errs:
+    print("  " + e, file=sys.stderr)
+PY
+}
+
+# Assert the local `start` brought up the loopback host bridge, and capture its state in
+# BRIDGE_URL / BRIDGE_TOKEN / BRIDGE_PID / BRIDGE_STATE for later phases. `GET /api/host`
+# must expose host_bridge:{url,token}; the token is 64 lower-case hex and never persisted or
+# printed; the bridge /health answers; <home>/host-bridge.json is 0600 {pid,url,origins,
+# started_at} with a live pid and no token; /api/health never exposes the bridge.
+assert_host_bridge() { # label start-out start-err
+  hb_label=$1
+  hb_out=$2
+  hb_err=$3
+  api GET /api/host
+  check "$hb_label: GET /api/host answers 200" "200" "$API_CODE"
+  if [ "$API_CODE" != "200" ]; then
+    printf 'GET /api/host body: %s\n' "$(head -c 500 "$TMP/api.json" 2>/dev/null || true)" >&2
+    return 1
+  fi
+  check "$hb_label: GET /api/host reports files:true on the socket launcher" "true" "$(api_field files)"
+  check "$hb_label: GET /api/host reports host_bridge as {url,token}" "token,url" \
+    "$(python3 - "$TMP/api.json" <<'PY'
+import json
+import sys
+try:
+    data = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    print("")
+    sys.exit(0)
+hb = data.get("host_bridge")
+print(",".join(sorted(hb.keys())) if isinstance(hb, dict) else "")
+PY
+)"
+  BRIDGE_URL=$(api_field host_bridge.url)
+  BRIDGE_TOKEN=$(api_field host_bridge.token)
+  check "$hb_label: host_bridge.url is a loopback http URL" "yes" "$(is_bridge_url "$BRIDGE_URL")"
+  check "$hb_label: host_bridge.token is 64 lower-case hex" "yes" "$(is_hex "$BRIDGE_TOKEN" 64)"
+  hb_health=$(curl -sS --max-time 10 -o "$TMP/bridge-health.json" -w '%{http_code}' "$BRIDGE_URL/health" 2>/dev/null || true)
+  check "$hb_label: bridge GET /health answers 200 without a token" "200" "$hb_health"
+  check "$hb_label: bridge /health body is the bridge health JSON" '{"ok":true,"service":"limes-host-bridge"}' \
+    "$(tr -d '\r\n' < "$TMP/bridge-health.json" 2>/dev/null || true)"
+  hb_noauth=$(curl -sS --max-time 10 -o "$TMP/bridge-noauth.json" -w '%{http_code}' "$URL/api/host" 2>/dev/null || true)
+  check "$hb_label: GET /api/host without the console token answers 401" "401" "$hb_noauth"
+  check "$hb_label: unauthenticated /api/host does not leak the bridge token" "yes" \
+    "$(bridge_token_absent "$BRIDGE_TOKEN" "$TMP/bridge-noauth.json")"
+  curl -sS --max-time 10 -o "$TMP/hb-health.json" "$URL/api/health" 2>/dev/null || true
+  check "$hb_label: GET /api/health does not expose the bridge token" "yes" \
+    "$(bridge_token_absent "$BRIDGE_TOKEN" "$TMP/hb-health.json")"
+  if grep -q -F '"host_bridge"' "$TMP/hb-health.json" 2>/dev/null; then
+    bad "$hb_label: GET /api/health mentions host_bridge"
+  else
+    ok "$hb_label: GET /api/health mentions no host_bridge"
+  fi
+  BRIDGE_STATE="$STATE/host-bridge.json"
+  check "$hb_label: start wrote <home>/host-bridge.json" "yes" "$([ -f "$BRIDGE_STATE" ] && echo yes || echo no)"
+  check "$hb_label: <home>/host-bridge.json mode is 0600" "600" "$(stat -c %a "$BRIDGE_STATE" 2>/dev/null || echo missing)"
+  BRIDGE_PID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("pid",""))' "$BRIDGE_STATE" 2>/dev/null || true)
+  check "$hb_label: host-bridge.json records a live bridge pid" "yes" "$(pid_alive "$BRIDGE_PID" && echo yes || echo no)"
+  check "$hb_label: host-bridge.json state matches the bridge and console" "yes" \
+    "$(bridge_state_ok "$BRIDGE_STATE" "$BRIDGE_URL" "$BRIDGE_TOKEN" "$URL")"
+  check "$hb_label: bridge token is not in the bridge process command line" "yes" \
+    "$(bridge_token_absent "$BRIDGE_TOKEN" "/proc/$BRIDGE_PID/cmdline")"
+  hb_args=$(docker inspect --format '{{json .Args}}' "$CONSOLE_NAME" 2>/dev/null || true)
+  if printf '%s' "$hb_args" | grep -q -F -- "$BRIDGE_TOKEN" 2>/dev/null; then
+    bad "$hb_label: console container argv contains the bridge token"
+  else
+    ok "$hb_label: console container argv does not contain the bridge token"
+  fi
+  check "$hb_label: host-bridge.json contains no token" "yes" "$(bridge_token_absent "$BRIDGE_TOKEN" "$BRIDGE_STATE")"
+  check "$hb_label: bridge token is not persisted under state/config" "yes" \
+    "$(bridge_token_absent "$BRIDGE_TOKEN" "$STATE" "$CONFIG")"
+  check "$hb_label: start output does not print the bridge token" "yes" \
+    "$(bridge_token_absent "$BRIDGE_TOKEN" "$hb_out" "$hb_err")"
+}
+
 # Is the value a <prefix>_<hex> id of the given hex length? Prints "yes" or "no".
 is_hex_id() { # value prefix hex-length
   case $1 in
@@ -2280,16 +2451,15 @@ files_phase() {
 
   echo "== files: uploads, human file, sources, shell session, workspace, diff, artifacts =="
 
-  # --- /api/host: file sources are available on the socket launcher ---
-  api GET /api/host
-  check "GET /api/host answers 200" "200" "$API_CODE"
-  if [ "$API_CODE" != "200" ]; then
-    printf 'GET /api/host body: %s\n' "$(head -c 500 "$TMP/api.json" 2>/dev/null || true)" >&2
-    bad "GET /api/host reports files:true on the socket launcher"
+  # --- /api/host: local `start` starts the host bridge, so host_bridge is {url,token} (not
+  # null): loopback URL, 64-hex token, reachable /health, 0600 state with a live pid and no
+  # token. The explicit no-bridge case (serve without bridge env -> null) is checked after
+  # `down`; K8s/remote stay null (deploy tests). ---
+  if ! assert_host_bridge "files phase" "$TMP/start2.out" "$TMP/start2.err"; then
+    bad "files phase: GET /api/host did not expose files:true and the host bridge"
     return 0
   fi
   check "GET /api/host reports files:true on the socket launcher" "true" "$(api_field files)"
-  check "GET /api/host reports host_bridge:null (P0 has no host bridge)" "null" "$(api_field host_bridge)"
   [ "$(api_field files)" = "true" ] || return 0
 
   # --- two-step uploads: a small text file and a nested path ---
@@ -3273,6 +3443,13 @@ export CONSOLE_NAME CONSOLE_IMAGE SESSION_IMAGE STATE_REAL CONFIG_REAL SOCKET_RE
 export CONSOLE_TOKEN="$TOKEN" HOST_PORT="$PORT" DUMMY_KEY EXPECTED_API_BASE=""
 run_checks python3 "$TMP/assert.py" console
 
+# `start` also starts the local host bridge (ADR 0034): /api/host exposes it, the bridge
+# /health answers, and <home>/host-bridge.json is 0600 with a live pid and no token.
+if ! assert_host_bridge "first start" "$TMP/start1.out" "$TMP/start1.err"; then
+  bad "first start: /api/host did not expose the host bridge"
+  finish
+fi
+
 api GET /api/tools
 check "GET /api/tools with the printed token answers 200" "200" "$API_CODE"
 if python3 - "$TMP/api.json" <<'PY'
@@ -3462,6 +3639,9 @@ MOCK
     files_skip "the mock LLM forwarder did not answer /v1/models on 127.0.0.1:$FWD_PORT"
   else
     API_BASE="http://$GATEWAY_IP:$FWD_PORT/v1"
+    # Capture the bridge from the first start; the restart must stop and replace it.
+    BRIDGE_PID_OLD=$BRIDGE_PID
+    BRIDGE_URL_OLD=$BRIDGE_URL
     # Restart the owned console so it carries the provider base; start replaces it.
     if ! run_logged "limes-console start (mock LLM base)" "$TMP/start2.out" "$TMP/start2.err" \
       env LIMES_LAUNCHER_API_BASE="$API_BASE" LIMES_LAUNCHER_API_STYLE=openai \
@@ -3477,6 +3657,22 @@ MOCK
     TOKEN=$START_TOKEN
     export CONSOLE_TOKEN="$TOKEN" EXPECTED_API_BASE="$API_BASE"
     run_checks python3 "$TMP/assert.py" console
+
+    # The restarted console also replaced the host bridge: a fresh state file, a new live
+    # pid, a new token, and the old bridge process is gone.
+    if ! assert_host_bridge "restarted console" "$TMP/start2.out" "$TMP/start2.err"; then
+      bad "restarted console: /api/host did not expose the host bridge"
+      finish
+    fi
+    check "restarting the console replaced the bridge process" "yes" \
+      "$([ -n "$BRIDGE_PID_OLD" ] && [ "$BRIDGE_PID" != "$BRIDGE_PID_OLD" ] && echo yes || echo no)"
+    hb_i=0
+    while [ "$hb_i" -lt 50 ] && pid_alive "$BRIDGE_PID_OLD"; do
+      hb_i=$((hb_i + 1))
+      sleep 0.1
+    done
+    check "restarting the console stopped the previous bridge process" "yes" \
+      "$(pid_alive "$BRIDGE_PID_OLD" && echo no || echo yes)"
 
     # `allow_shell` is false by default (tool-first session): the mock's `exec` action needs
     # the grant, otherwise the command is refused and never runs.
@@ -3574,7 +3770,17 @@ if [ "$FILES_SKIPPED" = "1" ] && [ "$FILES_RAN" = "0" ]; then
 fi
 
 # ---------------------------------------------------------------- down -------------------
-echo "== down: only the console container goes; state and sessions remain =="
+echo "== down: only the console container goes; the host bridge stops; state and sessions remain =="
+
+# The bridge from the latest start is still running before `down`; record its pid/url so the
+# stop is checked even when the mock-LLM phases were skipped.
+DOWN_BRIDGE_STATE="$STATE/host-bridge.json"
+DOWN_BRIDGE_PID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("pid",""))' "$DOWN_BRIDGE_STATE" 2>/dev/null || true)
+DOWN_BRIDGE_URL=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("url",""))' "$DOWN_BRIDGE_STATE" 2>/dev/null || true)
+check "the host bridge state file exists before down" "yes" "$([ -f "$DOWN_BRIDGE_STATE" ] && echo yes || echo no)"
+check "the host bridge pid is alive before down" "yes" "$(pid_alive "$DOWN_BRIDGE_PID" && echo yes || echo no)"
+check "the host bridge answers /health before down" "200" \
+  "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$DOWN_BRIDGE_URL/health" 2>/dev/null || true)"
 
 if run_logged "limes-console down" "$TMP/down.out" "$TMP/down.err" \
   "$CONSOLE_BIN" down --config-dir "$CONFIG"; then
@@ -3588,6 +3794,17 @@ if wait_gone "$CONSOLE_NAME"; then
 else
   bad "down removed the console container"
 fi
+# `down` stops the bridge recorded in <home>/host-bridge.json: pid gone, state removed, the
+# loopback port no longer answering. The state root and sessions survive (asserted below).
+down_i=0
+while [ "$down_i" -lt 50 ] && pid_alive "$DOWN_BRIDGE_PID"; do
+  down_i=$((down_i + 1))
+  sleep 0.1
+done
+check "down stopped the host bridge process" "yes" "$(pid_alive "$DOWN_BRIDGE_PID" && echo no || echo yes)"
+check "down removed the host bridge state file" "yes" "$([ ! -e "$DOWN_BRIDGE_STATE" ] && echo yes || echo no)"
+DOWN_BRIDGE_HEALTH=$(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "$DOWN_BRIDGE_URL/health" 2>/dev/null || true)
+check "the host bridge is unreachable after down" "000" "$DOWN_BRIDGE_HEALTH"
 check "down left the state root in place" "yes" "$([ -d "$STATE" ] && echo yes || echo no)"
 check "down left the control-plane database (console.db) in place" "yes" \
   "$([ -f "$STATE/console.db" ] && echo yes || echo no)"
@@ -3648,6 +3865,53 @@ if run_logged "limes-console down (already absent)" "$TMP/down2.out" "$TMP/down2
   ok "a second limes-console down is a no-op and exits 0"
 else
   bad "a second limes-console down is a no-op and exits 0"
+fi
+
+# ---------------------------------------------------------------- serve: no bridge -------
+# The explicit no-bridge case: a host-run `serve` without LIMES_HOST_BRIDGE_* keeps
+# host_bridge:null (K8s/remote consoles do the same; local `start` is the only entry that
+# starts a bridge). The launcher is `none`, so files is false as well.
+echo "== serve without bridge env: /api/host reports host_bridge:null =="
+NO_BRIDGE_TOKEN=serve-no-bridge-operator-token
+NO_BRIDGE_OUT=$TMP/serve-nobridge.out
+env -u LIMES_HOST_BRIDGE_URL -u LIMES_HOST_BRIDGE_TOKEN \
+  LIMES_CONSOLE_TOKEN="$NO_BRIDGE_TOKEN" LIMES_CONSOLE_LISTEN=127.0.0.1:0 \
+  LIMES_LAUNCHER=none "$CONSOLE_BIN" serve >"$NO_BRIDGE_OUT" 2>"$TMP/serve-nobridge.err" &
+SERVE_PID=$!
+NO_BRIDGE_ADDR=""
+nb_i=0
+while [ "$nb_i" -lt 200 ]; do
+  if grep -q 'listening on http://' "$NO_BRIDGE_OUT" 2>/dev/null; then
+    NO_BRIDGE_ADDR=$(sed -n 's/.*listening on http:\/\///p' "$NO_BRIDGE_OUT" | head -1)
+    break
+  fi
+  if ! pid_alive "$SERVE_PID"; then break; fi
+  nb_i=$((nb_i + 1))
+  sleep 0.05
+done
+if [ -n "$NO_BRIDGE_ADDR" ]; then
+  NO_BRIDGE_BASE="http://$NO_BRIDGE_ADDR"
+  ok "serve without bridge env starts on loopback"
+  NB_NOAUTH=$(curl -sS --max-time 10 -o "$TMP/nobridge-noauth.json" -w '%{http_code}' "$NO_BRIDGE_BASE/api/host" 2>/dev/null || true)
+  check "serve without bridge env: GET /api/host without a token answers 401" "401" "$NB_NOAUTH"
+  NB_CODE=$(curl -sS --max-time 10 -o "$TMP/api.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $NO_BRIDGE_TOKEN" "$NO_BRIDGE_BASE/api/host" 2>/dev/null || true)
+  check "serve without bridge env: GET /api/host answers 200" "200" "$NB_CODE"
+  check "serve without bridge env: GET /api/host reports host_bridge:null" "null" "$(api_field host_bridge)"
+  check "serve without bridge env: GET /api/host reports files:false (launcher none)" "false" "$(api_field files)"
+  check "serve without bridge env: no host bridge state file is written" "yes" \
+    "$([ ! -e "$STATE/host-bridge.json" ] && echo yes || echo no)"
+  kill -TERM "$SERVE_PID" 2>/dev/null || true
+  nb_i=0
+  while [ "$nb_i" -lt 100 ] && pid_alive "$SERVE_PID"; do
+    nb_i=$((nb_i + 1))
+    sleep 0.05
+  done
+  wait "$SERVE_PID" 2>/dev/null || true
+  SERVE_PID=""
+else
+  bad "serve without bridge env starts on loopback"
+  cat "$TMP/serve-nobridge.err" 2>/dev/null >&2 || true
 fi
 
 finish

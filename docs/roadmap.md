@@ -247,13 +247,14 @@ rules from that review are the **Freehand check** in
 [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md). The file-facts metadata
 was later moved into `console.db` (next section); snapshot bytes stayed files.
 
-**What remains:** P2 the local-only loopback host bridge for native folder pick and "Save to
-folder" (`GET /api/host` carries `host_bridge: null` until then; it follows model-proposed tool
-sedimentation Phase 1 — see [What is next](#what-is-next)); P3 connectors. No host
-mounts, no live folder sync and no mid-session source changes in P0/P1a/P1b; a tool-first file
-path needs a workspace-files MCP capability with enforced `fsRead`/`fsWrite`, not a typed
-import. **P1a** (human files and model-declared artifacts) and **P1b** (Git sources, Projects,
-patch export and push) shipped the same day, below.
+**What remained after P0:** P2 the local-only loopback host bridge for native folder pick and
+"Save to folder" (shipped later in v0.20.0 — see
+[the P2 section](#v0200--local-host-bridge-p2); `GET /api/host` carries
+`host_bridge: {"url","token"} | null` from then) and P3 connectors. No host mounts, no live
+folder sync and no mid-session source changes in P0/P1a/P1b (or P2); a tool-first file path
+needs a workspace-files MCP capability with enforced `fsRead`/`fsWrite`, not a typed import.
+**P1a** (human files and model-declared artifacts) and **P1b** (Git sources, Projects, patch
+export and push) shipped the same day, below.
 
 
 ## SQLite WAL control-plane store: Phase 1 `console.db` (2026-12-21)
@@ -354,9 +355,10 @@ toolhost or sources rules:
   reads it and declares `outputs/report.md` (`from: "declared"`), plus `human_file` audit and
   persistence. K8s/deploy tests stay 110 (human claim/Console PVC already cover it). No live
   Docker/Podman/Kubernetes run is recorded from this tree yet.
-- **Still pending after P1a:** P1b shipped in the next section; the MCP `record_artifact` call
-  form and a workspace-files capability remain future, as do P2 host bridge, P3 connectors, and
-  Phase 2 `session.db`/`usage.db` and Phase 3 Postgres (below).
+- **Still pending after P1a:** P1b shipped in the next section and P2 (the host bridge) shipped
+  in v0.20.0; the MCP `record_artifact` call form and a workspace-files capability remain
+  future, as do P3 connectors, and Phase 2 `session.db`/`usage.db` and Phase 3 Postgres
+  (below).
 
 ## Git sources, Projects, patch export and push: P1b (2026-12-21)
 
@@ -423,9 +425,10 @@ unchanged.
   a project session with `project.md`, and asserts DB v3, audit rows and persistence after
   `down`; `git` is in the console image. No live Docker/Podman/Kubernetes run is recorded from
   this tree yet.
-- **Still pending:** P2 host bridge (after tool sedimentation Phase 1), P3 connectors; PR
-  creation/`gh`, SSH remotes, force push, a zip artifact bundle, live/shared project checkouts,
-  multi-repo sessions, GitHub App auth and a tool-first workspace-files capability. Phase 2
+- **After P1b:** P2 host bridge shipped in v0.20.0 (see
+  [the P2 section](#v0200--local-host-bridge-p2)); P3 connectors remain; PR creation/`gh`, SSH
+  remotes, force push, a zip artifact bundle, live/shared project checkouts, multi-repo
+  sessions, GitHub App auth and a tool-first workspace-files capability. Phase 2
   `session.db`/`usage.db` and Phase 3 Postgres remain trigger-based, below
   ([What is next](#what-is-next)).
 
@@ -539,9 +542,10 @@ the ADR update is in [ADR 0033](adr/0033-model-proposed-tool-sedimentation.md).
   grant/reject/revoke; the hint states the operator grants capabilities and safety, not whether
   the abstraction is worth keeping. No ranking, recommendation, quality score, auto-grant,
   edit form, bulk approval or auto-selected/injected tool.
-- **Verification.** 1441 shell checks (unchanged), 252 Rust tests and a MoonBit test total of
-  651 (including **62** UI js tests and **862** wire assertions), golden 43, ADRs 33; the
-  existing 714 UI assertions remain green and `build/ui/app.js` builds at 991,433 B. The
+- **Verification.** The shell-check total was unchanged from the previous release; 252 Rust
+  tests and a MoonBit test total of **651** (including **62** UI js tests and **862** wire
+  assertions), golden 43, ADRs 33; the existing 714 UI assertions remain green and
+  `build/ui/app.js` builds at 991,433 B. The
   console 411 breakdown and tool-loop/deploy evidence are in the
   [release notes](releases/v0.19.1.md#verification).
 
@@ -571,10 +575,10 @@ implementation is in [ui/README.md](../ui/README.md) and the CSS architecture in
 - **Freehand unchanged.** Style-only: facts, actions, copy, operator-only scope and the
   no-ranking/no-auto-grant/no-auto-selection boundary are untouched; no new data, capability,
   policy or model-visible change.
-- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, a MoonBit test total of
-  656 (including **67** UI js tests and **910** wire assertions; +5 styles tests / +48 CSS
-  assertions, existing 862 green), golden 43, ADRs 33, tool-loop suite 289, deploy suite 120;
-  backend/DB/API unchanged. Full detail is in the
+- **Verification.** The shell-check total was unchanged from the previous release; 252 Rust
+  tests and a MoonBit test total of **656** (including **67** UI js tests and **910** wire
+  assertions; +5 styles tests / +48 CSS assertions, existing 862 green), golden 43, ADRs 33,
+  tool-loop suite 289, deploy suite 120; backend/DB/API unchanged. Full detail is in the
   [release notes](releases/v0.19.2.md#verification).
 
 **Future, non-blocking frontend follow-ups:** migrate the remaining views (Tools/Files/
@@ -622,46 +626,116 @@ Full notes, timings, coverage map, validation findings, upgrade and verification
 - **Freehand unchanged.** Style-only UI refactor and build/publish plumbing: no new
   capability, data, policy, route, env or DB change; Proposals remains facts plus
   grant/reject/revoke; no model-visible change.
-- **Verification.** 1441 shell checks (unchanged), 252 Rust tests, **662** MoonBit tests
-  (wasm 116, js 73, native 473), UI 73 js tests / 1,131 wire assertions, golden 43, ADRs 33,
-  tool-loop 289, deploy 120; backend/DB/API unchanged (schema v4). Branch dispatch measured;
-  the final main/tag run gates the release. Full detail is in the
-  [release notes](releases/v0.19.3.md#verification).
+- **Verification.** The shell-check total was unchanged from the previous release; 252 Rust
+  tests, a MoonBit test total of **662** (wasm 116, js 73, native 473), UI 73 js tests /
+  1,131 wire assertions, golden 43, ADRs 33, tool-loop 289, deploy 120; backend/DB/API
+  unchanged (schema v4). Branch dispatch measured; the final main/tag run gates the release.
+  Full detail is in the [release notes](releases/v0.19.3.md#verification).
 
 **Future, non-blocking UI/CI follow-ups:** optional static compile/precompile (Node 24), JS
 minification/code-splitting, Playwright visual pass and further style-runtime trimming; update
 branch/tag protection or ruleset required checks for the new job names and optionally tune
 caches further. None gates the current release.
 
+## v0.20.0 — local host bridge (P2)
+
+The 2026-12-22 release ships **P2** of [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
+built on **v0.19.3** (its tags-run-only-`release.yml` CI/release map and all-Luna CSS
+architecture carry forward): the **local-only host bridge** for **Open a folder…** and
+**Save to folder…**, with the implementation contract in
+[ADR 0034](adr/0034-local-host-bridge.md). Full notes, upgrade steps and verification are in
+the [release notes](releases/v0.20.0.md); the operator guide is
+[local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder), the
+service view is [operations](operations.md#local-host-bridge), and the UI is in
+[ui/README.md](../ui/README.md). It is local to the host entries and **does not change the
+session contract**: `console.db` stays schema v4, the eleven audit actions stay, the golden
+harness stays 43 cases, and K8s/remote consoles keep `host_bridge: null`.
+
+- **Loopback bridge in the host entries.** Linux `limes-console` gains `bridge` and
+  `start`/`down` lifecycle; Windows `tools/limes-launcher` gains a detached bridge child
+  (`bridge` command, standard-library Node) because `up` returns after health. Both bind
+  `127.0.0.1:<ephemeral>` with a fresh 64-hex token, per-start state file
+  `<home>/host-bridge.json` (`0600`, `{pid,url,origins,started_at}`, never the token) and
+  CORS/Origin/Host/Bearer checks. `start`/`up` pass `LIMES_HOST_BRIDGE_URL`/`_TOKEN` to the
+  console container only when the bridge came up; `GET /api/host` returns
+  `host_bridge: {"url","token"} | null`, and `/api/health`, logs, DB and audit never carry it.
+  A failed bridge only warns; `down` stops it even when the console container is absent.
+- **Native picker, opaque grants, no browser path.** `POST /grants` opens a host-owned picker
+  (Linux `zenity`/`kdialog` or `--picker`/`LIMES_HOST_BRIDGE_PICKER`; Windows PowerShell
+  `FolderBrowserDialog`); a `path`/`root` field is refused, cancel is a no-op, no picker is
+  `503`, and grants are in-memory (max 64, oldest evicted; a restart drops them). The browser
+  only gets an opaque grant, a display name and a summary — never an absolute path.
+- **Open a folder…** — deterministic walk with the VCS/build and secret skip rules (always
+  skipped, no override; symlinks/non-regular/unreadable listed and never followed), limits
+  (`LIMES_HOST_BRIDGE_MAX_FILES` 200 / `_MAX_BYTES` 128 MiB / `_MAX_FILE_BYTES` 32 MiB; `413`
+  before a grant), SHA-256 manifest, summary + skipped list, explicit **Snapshot N files**
+  confirm, then per-file staging through the existing `POST /api/uploads`/`PUT …/content`
+  path under relative names. Run-commands consent, Create, limits and rollback are unchanged.
+  Reads re-verify size/SHA-256 and return `409` if a file changed since the snapshot.
+- **Save to folder…** — artifacts (default checked) and changed workspace files (default
+  unchecked) → picker destination → bridge `plan` (overwrites / changed-since-snapshot /
+  `requires_confirmation`) → explicit **Overwrite and save** when needed → atomic temp+fsync+
+  rename writes with relative paths preserved. Destination files are never auto-overwritten;
+  symlink/parent/traversal checks apply; export does not apply snapshot skip rules; a `409`
+  re-plans instead of retrying blindly. Artifact bytes are fetched through the existing
+  audited download route; bridge writes are not console audit rows.
+- **P2 panels on the v0.19.3 Luna CSS architecture.** The Open a folder and Save to folder
+  panels are declared through the **Luna CSS Style API** in `ui/src/bridge_styles.mbt`
+  (24 `@css.Style` values / 27 class helpers, included in `bridge_styles()`/`luna_styles()`);
+  `ui/site/index.html` stays the 1,831 B base/token layer only and one generated `#luna-css`
+  sheet covers every view, including the P2 `.save-check` selected variant and 520px rules.
+- **Freehand unchanged.** The bridge adds no model tool, prompt, policy or auto-curation; the
+  person's picker choice is the only authority, folder paths/skipped secrets/destination names
+  never reach the model, and the model sees the same workspace/artifacts/diff. No host mounts,
+  no live sync, no secret-include override, no arbitrary path, no Git via bridge, no zip, no
+  Windows CI picker test and no persisted folder path. See
+  [limitations](limitations.md#local-host-bridge-p2).
+- **Verification.** Coverage is at four layers — `console/src` bridge/picker/walk/grant/start/
+  down tests (72→89), `console/core`+`console/server` `/api/host` tests (60→67, 66→67), Node
+  `bridge.test.mjs` + launcher tests (**114** tests, 114 pass), `tests/host_bridge_tests.sh`
+  (`just bridge-test`, **382** host-bridge assertions, in `just check`, so CI `test` + release
+  `verify`), the container smoke's `host_bridge` lifecycle assertions (CI `packaging` +
+  release `publish`), and the UI js/wire Open a folder / Save to folder flows.
+  **1825** shell checks (v0.19.3's 1441 + 382 bridge-test + 2 deploy; deploy 122, tool-loop
+  289), **252** Rust tests (unchanged), **698** MoonBit tests (wasm 116 / js **84** / native
+  **498**; v0.19.3: 662 = 116/73/473; console total **436**), UI **84** js tests / **1,297**
+  wire assertions (was v0.19.3's **73** / **1,131**; +11 / +166, existing 1,131 green),
+  `build/ui/app.js` **1,423,796 B** (+175,059 B; `index.html` stays 1,831 B), golden **43/43**
+  unchanged, **34** ADRs. Full detail is in the
+  [release notes](releases/v0.20.0.md#verification) and
+  [verification](verification.md#the-local-host-bridge-p2).
+
 ## What is next
 
-The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0, item 1;
-see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)), with the operator
+The **P2 local host bridge shipped** on 2026-12-22 (v0.20.0; see
+[v0.20.0](#v0200--local-host-bridge-p2)), completing the ADR 0031 file story for local
+folders. The **model-proposed tool sedimentation Phase 1 shipped** on 2026-12-22 (v0.19.0,
+item 1; see [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1)), with the operator
 **Proposals** UI following in v0.19.1 (see
 [v0.19.1](#v0191--tool-approvals-ui)), the frontend styling pilot (Luna CSS Style API,
 static page CSS) in v0.19.2 (see
-[v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles)) and the completion
-of that migration plus the CI/release restructuring in v0.19.3 (see
-[v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css)); the **session file
-I/O P0/P0.1/P1a/P1b** and the
-**control-plane SQLite store Phase 1** shipped on 2026-12-21 (v0.18.0, items 10 and 11); and the
-**Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1). The **confirmed
-re-prioritization after v0.19.0/v0.19.1/v0.19.2/v0.19.3** is:
+[v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles)), the completion of
+that migration plus the CI/release restructuring in v0.19.3 (see
+[v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css)) and the **P2 local host bridge**
+in v0.20.0 (see [v0.20.0](#v0200--local-host-bridge-p2)); the **session file
+I/O P0/P0.1/P1a/P1b/P2** and the
+**control-plane SQLite store Phase 1** shipped on 2026-12-21/22 (v0.18.0 and v0.20.0, items
+10 and 11); and the **Wasm tools closed loop shipped its M1** on 2026-12-20 (item 1). The
+**confirmed re-prioritization after v0.19.0/v0.19.1/v0.19.2/v0.19.3/v0.20.0** is:
 
-- **Next main track — P2 host bridge.** The local-only loopback host bridge for native folder
-  pick/snapshot and "Save to folder" follows tool sedimentation Phase 1 (`GET /api/host`
-  carries `host_bridge: null` until then). The workspace-files/executor contract comes later
-  still; P3 connectors and object storage follow the host bridge.
-- **In parallel / prerequisite — security and evidence.** Egress control (item 6),
+- **Next main track — security and evidence.** With the local file story complete through
+  P2, the next main track is the security/evidence stack: egress control (item 6),
   tamper-evident evidence (item 5), a gateway spend ceiling (item 3) and short-lived
-  credentials (item 4) are the precondition for letting capabilities — including proposed
-  tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
+  credentials (item 4). They are the precondition for letting capabilities — including
+  proposed tools — grow. Playwright (item 8), Windows/Kiri parity and a first-party DB
   inspect/backup/prune CLI are smaller items tracked beside them.
+- **Then — P3 connectors and object storage.** Connectors and object storage follow the
+  security/evidence track; the workspace-files/executor contract comes later still.
 - **Frontend follow-ups — future, non-blocking.** All views are migrated to the Luna CSS
-  Style API (pilot in v0.19.2, the remaining views in v0.19.3). What remains is optional:
-  static compile/precompile (Node 24), JS minification/code-splitting, the Playwright visual
-  pass (item 8) and further style-runtime trimming. These are follow-ups, not prerequisites
-  for P2 or the security/evidence track.
+  Style API (pilot in v0.19.2, the remaining views and the P2 panels in v0.19.3/v0.20.0).
+  What remains is optional: static compile/precompile (Node 24), JS minification/
+  code-splitting, the Playwright visual pass (item 8) and further style-runtime trimming.
+  These are follow-ups, not prerequisites for the security/evidence track.
 - **CI/release follow-ups — future, non-blocking.** Update branch/tag protection or ruleset
   required checks for the v0.19.3 job names (`ci` no longer runs on tags); further cache
   tuning and wall-time work are optional. The dev-only images (toolhost, code-moonbit
@@ -684,8 +758,15 @@ re-prioritization after v0.19.0/v0.19.1/v0.19.2/v0.19.3** is:
   automatic tool deactivation, tools baked into the image, OCI signing/marketplace and
   per-session toolhost sidecars.
 
+**P2 is no longer pending.** The host bridge, the local folder snapshot/save flows and their
+lifecycle shipped in v0.20.0; the remaining P2 non-goals (no live sync/mounts, no arbitrary
+path, no bridge in K8s/remote, no Git via bridge, no secret include override, no zip, no model
+folder access, no Windows CI picker test, no folder-path persistence) are deliberate limits,
+not deferred work. The **session file I/O** item is now complete through P2; P3 connectors and
+object storage are the next file-related work after security/evidence.
+
 The **local sandbox** (item 2) remains the active runtime track, and the security stack of
-[ADR 0005](adr/0005-security-posture.md) (items 3–6) still follows. In-house Wasm workloads
+[ADR 0005](adr/0005-security-posture.md) (items 3–6) is the next main track. In-house Wasm workloads
 are deferred for a mature open-source runtime
 ([ADR 0028](adr/0028-wasm-workloads-deferred-adopt-oss.md)), and real OpenSandbox integration
 is deferred ([ADR 0009](adr/0009-execution-sandbox-split.md) update); both are listed under
@@ -794,8 +875,7 @@ and is listed under [Deliberately not built](#deliberately-not-built).
    and the final main/tag run gates each release — green on `v0.15.0` (musl build, `version`,
    `doctor`, an offline session, and the gateway refusing to start without a credential). The
    next tags should keep paying that cost so the path cannot rot.
-10. **Session file I/O after P0 — P1a/P1b shipped; host bridge after tool sedimentation, then
-    connectors.** P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
+10. **Session file I/O — P0/P0.1/P1a/P1b/P2 shipped; P3 connectors next.** P0 shipped 2026-12-21 (see [the history section](#session-file-io-sources-workspace-artifacts-2026-12-21)).
     **P1a** shipped the same day: mid-session human files on `/human/files` and model-declared
     artifacts via the optional `outputs/artifacts.json` manifest (the `record_artifact` path
     realized as a model-written manifest, since the toolhost has no workspace mount), with
@@ -807,15 +887,17 @@ and is listed under [Deliberately not built](#deliberately-not-built).
     [the P1b section](#git-sources-projects-patch-export-and-push-p1b-2026-12-21)). PR
     creation, SSH remotes, force push, a zip bundle, live project checkout and
     multi-repository sessions remain future; an MCP `record_artifact` call form remains future.
-    **P2:** the local-only loopback host bridge in the Linux `limes-console` and Windows
-    `tools/limes-launcher` for native folder pick/snapshot and "Save to folder"; it follows
-    model-proposed tool sedimentation Phase 1 (ADR 0033, implemented) rather than running
-    next. **P3:**
-    connectors and object storage follow the host bridge. The workspace-files/executor contract
-    (a later, operator-installed capability with enforced `fsRead`/`fsWrite`) comes later
-    still. Deliberately not in those phases either: host mounts as the primary UX, live
-    bidirectional sync, a sixth guest import — file sessions stay shell sessions until that
-    capability lands
+    **P2** shipped 2026-12-22 in **v0.20.0**: the local-only loopback host bridge in the Linux
+    `limes-console` and Windows `tools/limes-launcher` for native folder pick/snapshot
+    ("Open a folder…") and "Save to folder…" ([ADR 0034](adr/0034-local-host-bridge.md), see
+    [the P2 section](#v0200--local-host-bridge-p2) and
+    [the release notes](releases/v0.20.0.md)); it is local-only, has no host mounts/live sync,
+    no arbitrary path, no secret include override and no bridge in K8s/remote.
+    **P3:** connectors and object storage are the next file-related work (after the
+    security/evidence track). The workspace-files/executor contract (a later, operator-installed
+    capability with enforced `fsRead`/`fsWrite`) comes later still. Deliberately not in those
+    phases either: host mounts as the primary UX, live bidirectional sync, a sixth guest import
+    — file sessions stay shell sessions until that capability lands
     ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md),
     [limitations](limitations.md)). (For file I/O there is still no extra package; the later
     SQLite work added `console/db` as the deliberate sixth console package — ADR 0032.)
@@ -911,8 +993,8 @@ run, and the selector is conditional on the same measurement.
 - **Host bind mounts as the file UX, or live folder sync.** Rejected as the primary shape: a
   live host directory would break the workspace-under-state-root invariant, is unavailable on
   Kubernetes, needs per-runtime daemon path mapping, has no grant/revocation story, and leaves
-  no diff to review. Local folders enter as an uploaded snapshot (P2 host bridge) and results
-  leave as artifacts/diff ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)).
+  no diff to review. Local folders enter as an uploaded snapshot (P2 host bridge, ADR 0034) and
+  results leave as artifacts/diff ([ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md)).
 - **A credential issuer in the runtime.** Minting tokens is a platform property; the runtime
   consumes what it is given.
 - **A memory compactor.** The model owns its memory; deleting stale context is its decision.

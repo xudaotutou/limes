@@ -10,6 +10,18 @@ type App
 
 type ArtifactInfo
 
+type BridgeGrant
+
+type BridgeInfo
+
+type FolderFile
+
+type FolderGrant
+
+type FolderSkip
+
+type HostCapabilities
+
 type HumanFileInfo
 
 type HumanStaged
@@ -17,6 +29,12 @@ type HumanStaged
 type PreviewState
 
 type ProjectInfo
+
+type SaveCandidate
+
+type SaveFailure
+
+type SavePlan
 
 type SessionDetail
 

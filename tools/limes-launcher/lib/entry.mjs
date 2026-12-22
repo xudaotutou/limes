@@ -1,5 +1,5 @@
-// The three commands. Pure orchestration over an injected Docker client and
-// health probe so the flow can be tested without a daemon or a container.
+// The commands. Pure orchestration over an injected Docker client and health probe
+// so the flow can be tested without a daemon or a container.
 
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleepDefault } from "node:timers/promises";
@@ -16,6 +16,11 @@ import {
   NETWORK_LABELS,
 } from "./docker.mjs";
 import { probeHealth as defaultProbeHealth } from "./probe.mjs";
+import {
+  startHostBridge as defaultStartHostBridge,
+  stopHostBridge as defaultStopHostBridge,
+  BRIDGE_START_TIMEOUT_MS,
+} from "./bridge-main.mjs";
 
 export { CONTAINER_PORT };
 
@@ -24,9 +29,20 @@ export function newToken() {
   return randomBytes(32).toString("hex");
 }
 
-function redactedError(error, token) {
-  const message = redactSecret(error && error.message ? error.message : String(error), token);
+function redactedError(error, token, extraSecrets = []) {
+  let message = error && error.message ? error.message : String(error);
+  for (const secret of [token, ...extraSecrets]) {
+    if (secret) message = redactSecret(message, secret);
+  }
   return new LauncherError(message, { exitCode: error?.exitCode ?? 2, cause: error });
+}
+
+function warningLine(prefix, error, secrets = []) {
+  let message = error && error.message ? error.message : String(error);
+  for (const secret of secrets) {
+    if (secret) message = redactSecret(message, secret);
+  }
+  return `limes-launcher: warning: ${prefix}: ${message}`;
 }
 
 export async function waitForHealthy({
@@ -139,11 +155,27 @@ export async function upCommand(opts) {
     network = DEFAULT_NETWORK,
     restart = CONSOLE_RESTART_DEFAULT,
     mcpInternalToken = newToken(),
+    // P2 host bridge lifecycle. `bridgeStateFile` enables the bridge; when it is
+    // absent (direct unit callers) no bridge is started and no bridge env is sent.
+    bridgeStateFile = null,
+    bridgeEnv = process.env,
+    bridgeToken = null,
+    bridgeTimeoutMs = BRIDGE_START_TIMEOUT_MS,
+    bridgeAllowOrigins = null,
+    startBridge = defaultStartHostBridge,
+    stopBridge = defaultStopHostBridge,
+    spawnBridge = undefined,
+    probeBridgeHealth = undefined,
   } = opts;
   const token = opts.token ?? newToken();
   const probeHealth = opts.probeHealth ?? defaultProbeHealth;
   const sleep = opts.sleep ?? sleepDefault;
   const now = opts.now ?? Date.now;
+
+  const bridge = bridgeStateFile
+    ? { stateFile: bridgeStateFile, token: bridgeToken ?? newToken() }
+    : null;
+  let bridgeStarted = null;
 
   try {
     const imageInfo = await docker.inspectImage(image);
@@ -162,6 +194,65 @@ export async function upCommand(opts) {
           `refusing to replace container "${name}": ${labelProblem}. It is not managed by limes-launcher; choose another --name or remove it yourself.`,
         );
       }
+    }
+
+    // P2: stop any stale bridge from a previous run, then start a fresh detached
+    // bridge before the console container is created. A bridge failure is a warning:
+    // `up` still starts the console without folder access (GET /api/host -> null).
+    if (bridge) {
+      try {
+        const stale = await stopBridge({ stateFile: bridge.stateFile });
+        if (stale?.stopped) {
+          err(`limes-launcher: stopped stale host bridge (pid ${stale.pid})`);
+        } else if (stale?.error) {
+          err(
+            warningLine(
+              "could not stop the stale host bridge",
+              stale.error,
+              [token, bridge.token],
+            ),
+          );
+        }
+      } catch (error) {
+        err(warningLine("could not stop the stale host bridge", error, [token, bridge.token]));
+      }
+
+      const origins =
+        bridgeAllowOrigins ?? [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+      let started;
+      try {
+        started = await startBridge({
+          stateFile: bridge.stateFile,
+          allowOrigins: origins,
+          token: bridge.token,
+          hostEnv: bridgeEnv,
+          spawnBridge,
+          probe: probeBridgeHealth,
+          timeoutMs: bridgeTimeoutMs,
+          sleep,
+          now,
+        });
+      } catch (error) {
+        started = { ok: false, error: error?.message ?? String(error) };
+      }
+      if (started?.ok) {
+        bridgeStarted = {
+          stateFile: bridge.stateFile,
+          pid: started.pid,
+          url: started.url,
+          token: bridge.token,
+        };
+      } else {
+        const detail = started?.error ?? "the host bridge did not start";
+        err(warningLine(
+          "the host bridge could not start; continuing without local folder access",
+          detail,
+          [token, bridge.token],
+        ));
+      }
+    }
+
+    if (existing) {
       err(`limes-launcher: replacing existing console container ${name} (${shortId(existing.Id)})`);
       await removeOwnedConsole(docker, existing, name);
     }
@@ -181,6 +272,8 @@ export async function upCommand(opts) {
       restart,
       mcpInternalToken,
       consoleName: name,
+      hostBridgeUrl: bridgeStarted?.url ?? null,
+      hostBridgeToken: bridgeStarted?.token ?? null,
     });
     const id = await docker.createContainer(name, body);
     err(`limes-launcher: created container ${name} (${shortId(id)})`);
@@ -219,11 +312,59 @@ export async function upCommand(opts) {
     out("The token is shown once and is not written to disk; paste it into the console page.");
     return { id, token, port, url: `http://127.0.0.1:${port}/` };
   } catch (error) {
-    throw redactedError(error, token);
+    // A failed console start rolls back the bridge started for this run; the
+    // previous bridge (if any) was already stopped, so no bridge is left behind.
+    if (bridgeStarted) {
+      try {
+        const result = await stopBridge({ stateFile: bridgeStarted.stateFile });
+        if (result?.error) {
+          err(
+            warningLine(
+              "could not stop the host bridge after a failed start",
+              result.error,
+              [token, bridgeStarted.token],
+            ),
+          );
+        }
+      } catch (stopError) {
+        err(
+          warningLine(
+            "could not stop the host bridge after a failed start",
+            stopError,
+            [token, bridgeStarted.token],
+          ),
+        );
+      }
+      bridgeStarted = null;
+    }
+    throw redactedError(error, token, bridge ? [bridge.token] : []);
   }
 }
 
-export async function downCommand({ docker, name, out }) {
+export async function downCommand({
+  docker,
+  name,
+  out,
+  err = () => {},
+  bridgeStateFile = null,
+  stopBridge = defaultStopHostBridge,
+}) {
+  // P2: stop the host bridge recorded in the state file first, even when the
+  // console container is already absent. A bridge that is already gone is not an
+  // error; `down` still removes the container below.
+  if (bridgeStateFile) {
+    try {
+      const result = await stopBridge({ stateFile: bridgeStateFile });
+      if (result?.stopped) {
+        out(`host bridge: stopped (pid ${result.pid})`);
+      } else if (result?.error) {
+        err(`limes-launcher: warning: could not stop the host bridge: ${result.error}`);
+      }
+    } catch (error) {
+      err(warningLine("could not stop the host bridge", error));
+    }
+  }
+
   const existing = await docker.inspectContainer(name);
   if (!existing) {
     out(`${name}: not running (no such container)`);

@@ -124,19 +124,22 @@ values, and extra arguments are usage errors on stderr with exit status 2.
 usage: limes-console [COMMAND] [OPTIONS]
 
 With no command (or `serve`), run the console from LIMES_* environment variables (the
-in-container and K8s mode; this is the console image entrypoint). `setup`, `start` and
-`down` are the Linux host entry that configures and runs the `limes-console` container.
+in-container and K8s mode; this is the console image entrypoint). `setup`, `start`, `down`
+and `bridge` are the Linux host entry that configures and runs the `limes-console` container
+(local host bridge: P2).
 
 commands:
   (none), serve      run from the environment (default); requires LIMES_CONSOLE_TOKEN
   setup              detect a runtime and socket, check/pull the session and console images,
                      write config.json and provider.key
   start              start the limes-console container, wait for /api/health, print URL/token,
-                     open the browser and block (or --detach)
-  down               stop and remove the owned limes-console container (session containers
-                     and state stay)
+                     open the browser and block (or --detach); also starts the local host bridge
+  down               stop the recorded local host bridge and remove the owned limes-console
+                     container (session containers and state stay)
+  bridge             run the local-only loopback host bridge for folder pick/snapshot/save
+                     (started automatically by start; host-owned, internal)
   version            print the version (also --version)
-  help [COMMAND]     this help (also --help, -h; COMMAND is serve, setup, start or down)
+  help [COMMAND]     this help (also --help, -h; COMMAND is serve, setup, start, down or bridge)
 ```
 
 Value flags accept `--flag value` or `--flag=value`; boolean flags reject a value. The general
@@ -211,6 +214,20 @@ console container so the ledger stays on the mounted state root, and a host
 `LIMES_AUDIT_FILE` is ignored by `start` (a hand-run `serve`, the legacy host-CLI launcher and
 K8s still honour their own `LIMES_AUDIT_FILE`).
 
+**Host bridge (P2).** Before creating the console container, `start` mints a fresh bridge
+token, launches `limes-console bridge` as a detached child (state file
+`<home>/host-bridge.json`, `0600`), waits up to 5 s for that state file and `/health`, and
+passes `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` into the console container only when
+the bridge came up. The token is never printed, persisted or put in argv; `GET /api/host`
+exposes it to the authenticated browser. A bridge that fails to start is a warning and
+`start` continues without it (`host_bridge: null`); foreground `start` stops the bridge it
+started on exit/SIGINT/SIGTERM, `start --detach` leaves it for `down`, and a previous bridge
+recorded in the state file is stopped before a new one starts. `LIMES_HOST_BRIDGE_PICKER` and
+`LIMES_HOST_BRIDGE_MAX_*` are read by the bridge child when set (below); the bridge's own
+`--listen`/`--allow-origin`/`--state-file` are supplied by `start`, and the console origins
+are the published loopback URL(s). The bridge is **local-only**: K8s and remote consoles never
+start one and keep `host_bridge: null`.
+
 | variable | effect on `start` |
 |---|---|
 | `LIMES_HOME` | State home mounted at `/state`; the config dir and key must stay outside it. |
@@ -226,6 +243,8 @@ K8s still honour their own `LIMES_AUDIT_FILE`).
 | `LIMES_MCP_CONFIG_FILE` | Absolute host path of the MCP registry file, mounted read-only at `/mcp/registry.json`. |
 | `LIMES_MCP_SECRETS_DIR` | Host path of the MCP secrets directory, mounted read-only at `/mcp/secrets`. |
 | `LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH` | File-I/O limits, forwarded to the console container when set (see [Files and outputs](#files-and-outputs)). |
+| `LIMES_HOST_BRIDGE_PICKER` | Optional host-owned picker command for the local host bridge (also `--picker` on `bridge`); when unset Linux auto-detects `zenity`/`kdialog`. Read by the bridge child, not passed to the console container. |
+| `LIMES_HOST_BRIDGE_MAX_FILES`, `LIMES_HOST_BRIDGE_MAX_BYTES`, `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` | Optional bridge snapshot limits (defaults 200 / 128 MiB / 32 MiB); read by the bridge child. |
 
 `LIMES_AUDIT_FILE` is **not** forwarded by `start`: the container always gets
 `/state/audit/usage.jsonl` so the ledger stays on the state root. To use a different ledger
@@ -241,8 +260,31 @@ limes-console down [--config-dir DIR]
 Reads `config.json`, stops and removes the `limes-console` container **only when all three
 ownership labels match** (`app.kubernetes.io/name=limes`, `limes/console-role=console`,
 `limes/console-managed-by=limes-console`); a same-named foreign container is refused and not
-touched, and an absent container is a success. Session containers and state files are left
-alone. There is no `status` subcommand on Linux; the Windows/Kiri launcher has one.
+touched, and an absent container is a success. It also stops the local host bridge recorded
+in `<home>/host-bridge.json` (best-effort; it runs even when the console container is already
+absent, and never fails because the bridge is already gone) and removes that state file.
+Session containers and state files are left alone. There is no `status` subcommand on Linux;
+the Windows/Kiri launcher has one.
+
+### `bridge`
+
+```sh
+limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD]
+                     [--state-file FILE]
+```
+
+The local-only loopback host bridge (P2, [ADR 0034](adr/0034-local-host-bridge.md)). `start`
+launches it for you; run it directly only for diagnosis or tests. It binds
+`127.0.0.1:<port>` (default `127.0.0.1:0`, an ephemeral port), requires
+`LIMES_HOST_BRIDGE_TOKEN` in the environment (64 lower-case hex; exit 2 if missing/invalid;
+never printed or passed in argv), and optionally writes a `0600` atomic state file
+`{pid,url,origins,started_at}` (`--state-file`, removed on clean SIGTERM). `--allow-origin`
+lists the console origins allowed by CORS (defaults to the loopback bridge origin);
+`--picker CMD` overrides `LIMES_HOST_BRIDGE_PICKER`; `--listen` accepts `127.0.0.1` only
+(not `[::1]`). It prints `limes-host-bridge listening on http://127.0.0.1:<port>` (no token) and serves
+the protocol in [ADR 0034 §2](adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1)
+(`/health`, `/grants`, `/grants/{id}`, `/grants/{id}/files`, `/grants/{id}/plan`). It never
+reads `console.db`, the console token or the provider key.
 
 ### `serve`, `version`, `help`
 
@@ -251,7 +293,7 @@ limes-console            # same as serve
 limes-console serve      # env-driven; takes no arguments; the console image entrypoint
 limes-console version    # "limes-console 0.1.0"; also --version
 limes-console --help     # general help; also -h and "help"
-limes-console help setup # per-command help: serve, setup, start or down
+limes-console help setup # per-command help: serve, setup, start, down or bridge
 ```
 
 `serve` is the in-container deployment mode: the console image and Kubernetes start it with
@@ -325,31 +367,39 @@ version.
    the start (the image serves `/ui`). Only the configured runtime's command is used.
 2. **Generate the tokens.** A fresh 32-byte console token is rendered as 64 lower-case hex
    characters, plus a fresh `LIMES_MCP_INTERNAL_TOKEN` for the console ↔ gateway service
-   channel. The console token is printed once and never saved to disk; it is not put in the
-   URL, in the console audit trail (`console.db`) or in the UI. It is passed to the console container in its
-   environment. If you pipe stdout somewhere, that stream holds the token — treat it like a
-   credential.
+   channel, and (P2) a fresh 64-hex **host-bridge token**. The console token is printed once
+   and never saved to disk; it is not put in the URL, in the console audit trail
+   (`console.db`) or in the UI. It is passed to the console container in its
+   environment. The bridge token is never printed or persisted either; it is passed only to
+   the bridge child and, when the bridge started, to the console container. If you pipe stdout
+   somewhere, that stream holds the console token — treat it like a credential.
 3. **Ensure the network.** `limes-console-net` is inspected and created if absent (an existing
    network is reused). The console container joins it as `limes-console`; every session pair
    joins the same network.
-4. **Run the console container.** An existing `limes-console` carrying all three labels is
+4. **Start the local host bridge (P2).** Before the container exists, `start` stops any bridge
+   recorded in `<home>/host-bridge.json`, starts `limes-console bridge` as a detached child
+   with the fresh token and the console origins, and waits up to 5 s for the state file and
+   `/health`. A failure prints a warning and continues **without** bridge env
+   (`host_bridge: null`); a failed container start stops the bridge it just started.
+5. **Run the console container.** An existing `limes-console` carrying all three labels is
    replaced first; a same-named container with other labels is foreign and refused untouched.
    The container is started through the runtime CLI as
    `run -d --name limes-console --label … --network limes-console-net --network-alias
    limes-console -p 127.0.0.1:<port>:18991 --user …` with the mounts and environment below.
    The image is `config.console_image`.
-5. **Mounts, user and environment.** See [What the console container gets](#what-the-console-container-gets).
-6. **Wait and print.** It polls `http://127.0.0.1:<port>/api/health` for up to 30 s while
+6. **Mounts, user and environment.** See [What the console container gets](#what-the-console-container-gets).
+7. **Wait and print.** It polls `http://127.0.0.1:<port>/api/health` for up to 30 s while
    checking the container is still running. On failure it prints the container's log tail
-   (token redacted), removes the container it started and exits non-zero. On success it prints
-   `URL: http://127.0.0.1:<port>/` and `Token: <token>` once.
-7. **Block or detach.** By default it then opens the browser (unless `--no-open` or
+   (token redacted), stops any bridge it started, removes the container it started and exits
+   non-zero. On success it prints `URL: http://127.0.0.1:<port>/` and `Token: <token>` once.
+8. **Block or detach.** By default it then opens the browser (unless `--no-open` or
    `LIMES_NO_BROWSER` disables it; the opener gets the base URL only and a filtered
-   environment: no console token, provider key or service token) and blocks until the console
-   container exits or the process gets SIGINT/SIGTERM. On a signal it stops and removes the
-   container it started; a container that exits on its own is reported as an error. With
-   `--detach` it returns after printing (it does **not** open the browser) and the container
-   keeps running; `limes-console down` removes it.
+   environment: no console token, provider key, service token or bridge token) and blocks
+   until the console container exits or the process gets SIGINT/SIGTERM. On a signal it stops
+   and removes the container it started **and stops the bridge it started**; a container that
+   exits on its own is reported as an error (the bridge is stopped too). With `--detach` it
+   returns after printing (it does **not** open the browser); the container and bridge keep
+   running, and `limes-console down` stops both.
 
 ## What the console container gets
 
@@ -377,6 +427,7 @@ with no arguments) with this environment (names and values are the contract, not
 | `LIMES_LAUNCHER_API_BASE`, `LIMES_LAUNCHER_API_STYLE` | passed when set on the host |
 | `LIMES_MCP_CONFIG_FILE` | `/mcp/registry.json` when the host `LIMES_MCP_CONFIG_FILE` is set |
 | `LIMES_MCP_SECRETS_DIR` | `/mcp/secrets` when the host `LIMES_MCP_SECRETS_DIR` is set |
+| `LIMES_HOST_BRIDGE_URL`, `LIMES_HOST_BRIDGE_TOKEN` | P2: the local host bridge's loopback URL and per-`start` 64-hex token, set **only when the bridge started** (never logged/persisted; `GET /api/host` returns them as `host_bridge`; absent → `host_bridge: null`) |
 | `LIMES_MAX_UPLOAD_BYTES`, `LIMES_MAX_SESSION_SOURCE_BYTES`, `LIMES_MAX_SOURCES`, `LIMES_MAX_ARTIFACT_BYTES`, `LIMES_MAX_ARTIFACTS`, `LIMES_UPLOAD_TTL_SECONDS`, `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH` | forwarded when set on the host (file-I/O limits; see [Files and outputs](#files-and-outputs)) |
 
 Mounts:
@@ -541,10 +592,12 @@ The socket launcher uses the same local rules the host-native console did:
 
 ## Files and outputs
 
-A person can choose a session's input (uploaded files, a Git repository, or a **Project**), add
-**human files** to a running one, take deliverables out, export a patch and push a branch — P0,
-P0.1, **P1a** and **P1b** of
-[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md) (2026-12-21). The model is
+A person can choose a session's input (uploaded files, a local folder snapshot, a Git
+repository, or a **Project**), add **human files** to a running one, take deliverables out,
+save chosen files to a local folder, export a patch and push a branch — P0, P0.1, **P1a**,
+**P1b** and **P2** of
+[ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md); the local folder bridge
+shipped in v0.20.0 ([ADR 0034](adr/0034-local-host-bridge.md)). The model is
 **Sources → Workspace → Artifacts**, with human files on the human channel beside them:
 
 - **Sources** — either uploaded files materialized under
@@ -568,7 +621,11 @@ P0.1, **P1a** and **P1b** of
 ### Attach files to a new session
 
 In the New-session form, **Attach files** selects one or more files (multi-select; drag-and-drop
-over the form works when the browser supports it). Each file is staged before submit:
+over the form works when the browser supports it). On a local host with the **host bridge**
+running, **Open a folder…** is the folder alternative (see
+[The local host bridge (P2)](#the-local-host-bridge-p2-open-a-folder--save-to-folder) above):
+it stages the chosen folder's files under their relative names through the same upload API.
+Each file is staged before submit:
 `POST /api/uploads` with `{name, size, sha256?}`, then `PUT /api/uploads/{id}/content` with the
 raw bytes. Upload starts when Create is pressed; the form shows progress ("Uploading… n/N"),
 reuses already-uploaded staged ids on a retry, and lets you remove a file before submit.
@@ -740,6 +797,166 @@ person's push action.
   title explaining why. On success it shows `pushed <branch> at <commit>` and clears the input;
   on failure it keeps the typed branch and shows `could not push the branch (HTTP N): <error>`. There is **no force push, no PR creation/`gh`, no GitHub
   App auth and no push from the model**.
+
+### The local host bridge (P2): Open a folder / Save to folder
+
+**P2** of [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md) shipped in
+v0.20.0 ([ADR 0034](adr/0034-local-host-bridge.md)). On a **local host entry** the console
+gains two actions that copy a person's folder in and write chosen files back out — without
+host mounts and without live sync:
+
+- **Open a folder…** (New session) — pick a local folder in a host-owned native picker,
+  review the summary (including skipped entries), confirm, and the files are staged and
+  attached to the new session as ordinary **sources** under their relative names. Nothing
+  runs until the person ticks **Run commands** and Creates.
+- **Save to folder…** (Files view) — pick artifacts and/or changed workspace files, choose a
+  destination folder in the native picker, review any overwrite / changed-since-snapshot
+  warnings, confirm, and the chosen files are written into that folder with their
+  workspace-relative paths preserved.
+
+The rest of this section is the operator detail; the protocol/limits contract is
+[ADR 0034](adr/0034-local-host-bridge.md), the service view is
+[Operations: Local host bridge](operations.md#local-host-bridge), and the test coverage is
+[Verification](verification.md#the-local-host-bridge-p2).
+
+**Where the bridge runs.** `limes-console start` (Linux) and `tools/limes-launcher up`
+(Windows) start a small loopback HTTP bridge (`127.0.0.1:<ephemeral port>`) in addition to the
+console container and pass `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` into the console
+container. The **browser talks to the bridge directly** with a bearer token; the console
+server never calls the bridge and never learns a folder path. `GET /api/host` reports
+`{"files": <bool>, "host_bridge": null}` when no bridge is running (K8s, remote consoles,
+`serve` without bridge env, or a local start/up whose bridge failed) and
+`{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}` when
+one is. The token is never in `/api/health`, logs, URLs, DB rows, audit, session env or the
+prompt; it lives only in the console container env, the `/api/host` answer and the page's
+memory. The Linux foreground `start` stops the bridge it started on exit; `start --detach`
+leaves it for `down`, and `down` always stops the bridge recorded in
+`<home>/host-bridge.json` (`0600`, `{pid,url,origins,started_at}`, never the token). On
+Windows/Kiri `up` starts the bridge child before the container and returns after `/api/health`
+as before; `down` stops the bridge first, even when the container or Kiri is unavailable, and
+maps a WSL-path `--state-dir` to `\\wsl.localhost\<distro>\...\host-bridge.json` for the
+Windows Node child. `up`/`down`/`status` remain Windows-only; the internal `bridge` command is
+pure Node and cross-platform. `down` is best-effort on the recorded pid: it SIGTERMs that pid
+and removes the state file, without a command-line/pid-reuse check, so keep the file in the
+state root and let `down` manage it.
+
+**Picker (host-owned — the browser cannot name a path).** Every folder choice goes through a
+native picker on the host:
+
+- **Linux:** auto-detects `zenity --file-selection --directory`, then
+  `kdialog --getexistingdirectory`. A headless host (or tests) can set
+  `LIMES_HOST_BRIDGE_PICKER` (or pass `--picker CMD` to `limes-console bridge`) to a host-owned
+  command whose stdout's first line is the chosen directory; it receives
+  `LIMES_HOST_BRIDGE_PURPOSE` (`snapshot`/`save`). With neither picker available the page
+  shows a clear `503` fact naming `zenity`/`kdialog`/`LIMES_HOST_BRIDGE_PICKER`; uploads, Git
+  and Projects still work.
+- **Windows:** the native PowerShell `FolderBrowserDialog` (host-owned; `LIMES_HOST_BRIDGE_PICKER`
+  overrides it for tests/headless).
+- Cancel is a no-op (`{"cancelled":true}`); only one picker may be open at a time (`409`);
+  `POST /grants` refuses any `path`/`root`/`folder` field (`400`). The response carries an
+  opaque grant id, the folder's display `name` and a summary — never an absolute path.
+
+**Open a folder… (New session).** **Open a folder…** (`#open-folder`, marker classes
+`attach-button open-folder`; shown only when `files` is true and a valid `host_bridge` is
+present) opens the picker; the `#folder-snapshot` panel appears only on a grant or a picker
+error. With `files: false` the existing file controls are off (`#new-files-unavailable`);
+with files on but no/invalid bridge the button is hidden and `#open-folder-unavailable`
+states the fact. The panel has `#folder-name`, `#folder-summary` ("N files, X MB; skipped M entries"),
+`#folder-skipped` (path — reason, bounded) and **Snapshot N files**
+(`#folder-snapshot-confirm`, pluralized: "Snapshot 1 file" / "Snapshot 3 files") / Cancel. An
+empty folder shows `#folder-empty` ("The folder is empty") and disables confirm; `#folder-error`
+carries a bridge/picker error. Nothing is uploaded before confirm. On confirm the page reads
+the manifest and each file from the bridge, stages each through the existing
+`POST /api/uploads` → `PUT /api/uploads/{id}/content` under its relative name (sending the
+bridge SHA-256), shows `#folder-progress`, and adds the uploads to the existing staged list.
+Any failure removes the uploads already created, keeps the error, and leaves existing staged
+files alone. From there the existing rules apply unchanged: `allow_shell` is still the
+person's explicit **Run commands** tick, Create stays blocked until ticked, and limits and
+rollback are the console's.
+
+**What a snapshot includes and skips.** The walk is recursive and deterministic (sorted POSIX
+relative paths). It **skips and lists** (never follows):
+
+- VCS/build directories: `.git`, `.hg`, `.svn`, `.jj`, `node_modules`, `target`, `_build`,
+  `.mooncakes`, `__pycache__`, `.venv`, `venv`, `dist` (one entry per skipped directory, not
+  each child).
+- symlinks (`symlink`), non-regular files (`not a regular file`) and unreadable entries
+  (`unreadable`).
+- **secret patterns, always and with no override in P2** (basename, case-insensitive): files
+  starting `.env`, names starting `id_rsa`/`id_ed25519`/`id_ecdsa`/`id_dsa`, suffixes
+  `.pem`/`.key`/`.p12`/`.pfx`, names `credentials`/`credentials.*`, `.netrc`, `.npmrc`,
+  `.git-credentials`, `.pgpass`, `.htpasswd`, `secrets.*`; directories `.ssh`, `.aws`,
+  `.gnupg`, `.kube` (`secret pattern (never snapshotted)`).
+
+The summary lists the first 200 skipped entries in byte-sorted order; when there are more,
+`truncated: true` and the last entry is `{path:"…", kind:"file", reason:"truncated"}`.
+**Limits** mirror the console source defaults: `LIMES_HOST_BRIDGE_MAX_FILES` 200 files,
+`LIMES_HOST_BRIDGE_MAX_BYTES` 134217728 (128 MiB) total and
+`LIMES_HOST_BRIDGE_MAX_FILE_BYTES` 33554432 (32 MiB) per file; exceeding one fails the grant
+with `413` before any bytes move. The three limit variables are read by the bridge child:
+unset/blank uses the defaults, and a value must be an integer `1..2147483647` — `0`, a
+negative or a non-integer is a startup error naming the variable (Linux and Windows/Node
+alike). The console's own `FileLimits` still apply to the uploads.
+
+**Manifest, re-verification and changed-since-snapshot.** The snapshot grant records each
+file's size and SHA-256. A read must name exactly one manifest path and never follows
+symlinks; the bridge **re-hashes** the file and returns
+`409 {"error":"file changed since snapshot: <path>; re-pick the folder"}` when it differs from
+the manifest — a fact, not stale bytes. A manifest file that was removed or replaced by a
+symlink is the same `409` fact (never followed, never read stale). A file edited after the
+snapshot is not uploaded silently: cancel and pick the folder again or remove that file.
+
+**Save to folder… (Files view).** `#files-save-folder` (marker classes `cancel
+files-save-folder`) opens `#save-folder-panel`; with files on but no/invalid bridge the
+button is hidden and `#save-folder-unavailable` states the fact (with `files: false` the
+Files controls are off). Candidates come from
+`GET /api/sessions/{id}/artifacts` (checked by default; per-row id `#save-file-<i>` plus the
+`.save-check` / `.save-candidate-label` marker classes) and changed workspace files parsed
+from `GET /api/sessions/{id}/diff` (default unchecked); artifacts win when a path is in both,
+and with nothing to save a hint says so. **Choose folder…** (`#save-pick-folder`) opens the
+native picker (save purpose) and shows `#save-destination` (`Destination: <name>`, never a
+path); **Save N files** (`#save-confirm`, pluralized: "Save 1 file" / "Save 3 files") is
+enabled once there is a destination and at least one selected file.
+Bytes are fetched from the existing console download endpoints (artifacts from
+`GET /api/sessions/{id}/artifacts/{aid}` — audited `artifact_download`; changed files from
+`GET /api/sessions/{id}/workspace/file?path=…&download=1`; a changed file that is now missing
+(404) is reported as a fact and skipped, and the success notice appends
+`; skipped N file(s) no longer in the workspace`), then the page calls the bridge's `plan`.
+The plan writes nothing and reports `overwrites` and changed-since-snapshot files; on Linux a
+changed-since-snapshot target is in **both** lists. If either list is non-empty the page shows
+`#save-warning` and requires **Overwrite and save** (`#save-confirm-overwrite`). A write is
+one raw `POST /grants/{id}/files?path=…&confirm=0|1` per file, written atomically (temp file
+in the destination dir, fsync, rename), and a missing parent directory under the destination
+is created. A `409` re-plans and shows the warning again rather than retrying blindly;
+failures keep the panel/destination and report which files were written and which failed. On
+success the panel closes and the notice says `Saved N file(s) to <destination name>`; when
+every selected changed file disappeared and nothing was written, the result reads `No files
+were written. Skipped (no longer in the workspace): <path>` (no `#save-error`).
+**Paths are preserved relative to the destination** (for example `outputs/report.md`), and
+export does **not** apply the snapshot skip rules — the person explicitly chose those files.
+
+**Changed-since-snapshot is a bridge-session fact.** It compares a destination file with the
+baseline of a snapshot grant **whose root is that same destination folder** and that was
+picked in the same bridge session (the most recent matching snapshot). It is not a general
+comparison against arbitrary host files, and nothing is persisted: grants are in memory (at
+most 64 live, oldest evicted), a bridge restart drops them, and no folder path, grant,
+destination or token enters `console.db`, audit or logs. A destination file that exists but
+was never snapshotted is still an overwrite and still requires confirmation.
+
+**Limits and safety on write.** Max 200 paths per plan; a relative, normalized path only (no
+`..`, absolute path, backslash, NUL, or — on Windows/Node — `:`/drive prefix); symlink targets
+and symlink/file parents are refused; the destination root must still exist and be a
+directory; a directory target is `409`; one export file is capped at 32 MiB (`413`).
+Zero-byte files are allowed. Snapshot reads allow `:` only when it is exactly a manifest
+entry; non-ASCII characters in a downloaded file's `Content-Disposition` filename become `_`.
+There is no bridge-side directory listing and no way to write outside the picked destination.
+
+**What it does not do.** No host mounts, no live folder sync, no mid-session source changes,
+no arbitrary path access, no secret-include override, no zip/archive bundle, no Git through
+the bridge, no bridge in K8s/remote, no folder-path persistence, and no model access to the
+bridge, folder paths or token. Snapshots are a copy: editing the folder afterwards does not
+change the session, and workspace edits do not flow back until the person saves. See
+[Limitations](limitations.md#local-host-bridge-p2) for the full list.
 
 ### Attach flow
 
@@ -1010,6 +1227,16 @@ environment when set, and `serve`/Kubernetes read them from the console containe
 environment. No `console/core` config field is added. The Windows/Kiri `tools/limes-launcher`
 does not forward operator/quota/retention settings or these limits yet (it passes its own
 arguments and a fixed environment; see [Console on Windows and Kiri](kiri-local.md)).
+
+**Host bridge limits (P2)** are separate and read by the bridge process, not the console:
+`LIMES_HOST_BRIDGE_MAX_FILES` (default `200`), `LIMES_HOST_BRIDGE_MAX_BYTES` (default
+`134217728`, 128 MiB) and `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` (default `33554432`, 32 MiB).
+They bound the snapshot walk (a grant over a limit is `413` before any bytes move) and the
+per-file snapshot read/export write (32 MiB). `LIMES_HOST_BRIDGE_PICKER` selects the
+host-owned picker command. The values are read from the host environment by `limes-console
+bridge` (and by the launcher's bridge child on Windows); `start`/`up` pass the picker and
+limit variables to the bridge child. The console's own `FileLimits` still apply to the
+uploads and downloads that follow, so the stricter of the two applies.
 Workspace downloads are capped at `max(256 MiB, LIMES_MAX_UPLOAD_BYTES)`; source and
 artifact downloads at 512 MiB; the diff read at 16 MiB; a
 relative path has at most 16 segments, 255 bytes per segment and 1024 bytes total.
@@ -1045,7 +1272,7 @@ reads, `POST /api/uploads` allows `POST` only, and `PUT` is allowed only for upl
 | `POST /api/sessions/{id}/artifacts` | Pin `{path, title?}`: 201 `{artifact, created:true}`, 200 `{artifact, created:false}` |
 | `GET /api/sessions/{id}/artifacts/{aid}` | Download an artifact (attachment; GET audited as `artifact_download`, HEAD not audited) |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | Safe preview (415 unsupported, 413 too large; not audited) |
-| `GET /api/host` | `{"files": <bool>, "host_bridge": null}` (P0) |
+| `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, when the local host bridge is running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote/no-env is `null` (P2) |
 
 Validation errors are `400`; missing sessions, sources, artifacts, human files, files, diffs
 and projects are `404`; duplicate/conflict cases (duplicate source names, duplicate human-file
@@ -1064,6 +1291,9 @@ numeric Unix seconds. See
                                       console_audit, file_sessions/sources/artifacts metadata,
                                       human_files metadata, projects, tools/tool_builds/
                                       capability_grants/control_events (host-owned, 0600)
+  host-bridge.json                    local host bridge pid/state (P2; host-owned, 0600,
+                                      {pid,url,origins,started_at}; never the token; no folder
+                                      paths or grants; written by start/up, removed by down)
   tools/candidates/<tl_id>/            proposed tool manifest + entry (host-owned)
   tools/active/<name>/                 materialized active DB tools (toolhost reads read-only)
   launches.jsonl.imported             legacy import input (only after a one-time import)
@@ -1175,27 +1405,41 @@ console's own PVC, the single-node Kustomize install still works unchanged; no e
 needed for it.
 
 The console reports the capability at the authenticated `GET /api/host`:
-`{"files": <bool>, "host_bridge": null}`. `files` is true for the socket launcher and for
-Kubernetes with `LIMES_LAUNCHER_STATE_PVC`; with no claim (the default `deploy/console.yaml`
-manifest) it is false, the UI hides the file controls, and uploads or a create with sources,
-a repository or a project are refused with 400 and a clear message instead of writing a seed
-the Pod cannot see. The legacy local launcher also reports `files: false` and refuses with 400;
-the read-only `LIMES_LAUNCHER=none` console keeps its existing **501** for `POST /api/sessions`
-(its read-only check runs before JSON parsing, so a create with sources is 501 there, not
-400). Repository/project sessions use the same `files` capability and the same shared claim. A
-project's `project.md` is written on the human channel and reaches the Pod only when the human
-claim is shared; without it the session still starts and works, but the agent does not see the
-file (no separate refusal).
-Multi-node clusters need an RWX storage class for the claim; the shipped single-node overlays
-use hostPath and stay single-node. The console container mounts only `/state`, `/config`, the runtime socket and the
-optional MCP registry/secrets — no host workspace or folder is ever mounted into a session, and
-there is no live folder sync.
+`{"files": <bool>, "host_bridge": null}` on Kubernetes (and remote consoles); `files` is true
+for the socket launcher and for Kubernetes with `LIMES_LAUNCHER_STATE_PVC`; with no claim (the
+default `deploy/console.yaml` manifest) it is false, the UI hides the file controls, and
+uploads or a create with sources, a repository or a project are refused with 400 and a clear
+message instead of writing a seed the Pod cannot see. The legacy local launcher also reports
+`files: false` and refuses with 400; the read-only `LIMES_LAUNCHER=none` console keeps its
+existing **501** for `POST /api/sessions` (its read-only check runs before JSON parsing, so a
+create with sources is 501 there, not 400). Repository/project sessions use the same `files`
+capability and the same shared claim. A project's `project.md` is written on the human channel
+and reaches the Pod only when the human claim is shared; without it the session still starts
+and works, but the agent does not see the file (no separate refusal).
 
-### What is not in P0/P1a/P1b
+**`host_bridge` is non-null only on a local host entry.** On Linux `limes-console start` and
+Windows `tools/limes-launcher up`, the host entry starts the local-only host bridge and passes
+`LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` to the console container, so `GET /api/host`
+returns `host_bridge: {"url","token"}` (the URL is loopback `http://127.0.0.1:<port>`).
+Kubernetes, remote consoles and `serve` without a bridge env always return
+`host_bridge: null`; no K8s manifest, Secret, env or volume is added for the bridge (see
+[k8s/README.md](../k8s/README.md#local-host-bridge-p2)).
+The bridge is **not** a host mount or a live sync: a person picks a local folder on a local
+host, its files are copied in as uploads, and results are written back only when the person
+saves. Multi-node clusters need an RWX storage class for the claim; the shipped single-node
+overlays use hostPath and stay single-node. The console container mounts only `/state`,
+`/config`, the runtime socket and the optional MCP registry/secrets — no host workspace or
+folder is ever mounted into a session, and there is no live folder sync.
 
-- **No host mount, live sync or native folder picker.** Local folders enter only as uploaded
-  files (or a repository clone) through the console. The host bridge — native folder pick,
-  snapshot upload and "Save to folder" — is P2; `GET /api/host` returns `host_bridge: null`.
+### What is not in P0/P1a/P1b/P2
+
+- **No host mount, live sync or arbitrary path access.** Local folders enter only through the
+  local host bridge's native picker as an uploaded snapshot (P2), or as uploaded files / one
+  repository clone through the console; the browser cannot name a folder path, and K8s/remote
+  consoles have no bridge (`host_bridge: null`). The bridge is local-only and copies in/out —
+  there is no mount, live sync, mid-session source change or persisted folder path. See
+  [The local host bridge (P2)](#the-local-host-bridge-p2-open-a-folder--save-to-folder) and
+  [Limitations](limitations.md#local-host-bridge-p2).
 - **No connectors** (P3). Sources accept uploads, one Git repository (`https`/`http`/`file`)
   or a project; **SSH remotes**, other schemes, a Git token in the URL and multi-repository or
   mixed upload+repo sessions are refused.
@@ -1767,7 +2011,12 @@ and how the Kubernetes Deployment is configured.
   `LIMES_MAX_PREVIEW_BYTES`, `LIMES_MAX_TREE_ENTRIES`, `LIMES_MAX_TREE_DEPTH`) are read from
   the same environment by `FileLimits`; `GET /api/host` reports the `files` capability (`true`
   for the socket launcher, or Kubernetes with `LIMES_LAUNCHER_STATE_PVC`; false otherwise) with
-  `host_bridge: null`. P1b Git tokens are separate from the provider/MCP secrets:
+  `host_bridge: null`. **Host bridge env (P2):** `LIMES_HOST_BRIDGE_URL` and
+  `LIMES_HOST_BRIDGE_TOKEN` (both or neither; URL must be loopback, token 64 hex) turn the
+  bridge capability on for this console, and `GET /api/host` then reports the
+  `host_bridge: {"url","token"}` object; `start`/`up` set them only when the local bridge came
+  up. K8s and a hand-run `serve` without them stay `null`; no other route exposes them. P1b
+  Git tokens are separate from the provider/MCP secrets:
   `LIMES_GIT_TOKEN` / `LIMES_GIT_TOKEN_FILE` (and `LIMES_GIT_USERNAME`, default
   `x-access-token`) are read from the **console/launcher** environment, with
   `<config>/git.token` (sibling of `provider.key`) as the local default when
@@ -1813,6 +2062,7 @@ Under the state home:
 
 | path | written by | purpose |
 |---|---|---|
+| `host-bridge.json` | the host entry (`start`/`up` startup; `down` removes it) | local host bridge pid/state (P2): `{pid,url,origins,started_at}`, `0600`; never the token, no folder path or grant; the bridge's grants live in its memory only |
 | `sessions/<id>/` | the host (`limes run` / a launcher) | the session record: `meta.json`, `memory/transcript.json`, `human/inbox.jsonl`, `log/tasks/index.jsonl`, `exec.jsonl`, `host.pid`, `.lock` (model-writable as before; no file facts) |
 | `console.db` (+ `-wal`, `-shm`) | the console's `console/db` package (host-owned, `0600`) | SQLite WAL control-plane store (schema v4): `launches` (append-only), `console_audit` (append-only), `file_sessions` (`files`/`empty`/`repo`), `sources` (upload rows; Git rows with `url`/`ref`/`commit`), `projects`, `artifacts` (`from` may be `declared`), `human_files` metadata, `tools`/`tool_builds`/`capability_grants`/append-only `control_events`; the agent can read it read-only on the local `/state` bind, never write it, and cannot see it on K8s; no Git token |
 | `files/<session>/` | the console's launcher (host-owned) | artifact snapshot blobs at `artifacts/<artifact-id>/<relpath>` (plus any legacy `.imported` markers); the agent can read it read-only on the local `/state` bind (not on the K8s shared claim) and never write it |
@@ -1966,6 +2216,8 @@ just moon-test              # kernel, gateway, UI and console package tests
 just console-test           # console packages' tests only
 just moon-console-smoke     # loopback smoke: fail-closed, port 0, auth-before-404, static, body limit, SIGTERM
 just moon-console-golden    # 43-case black-box contract against committed golden transcripts
+just bridge-test            # P2: built Linux bridge binary E2E with a scripted picker (part of just check)
+just ui-test                # jsdom wire test, including Open a folder / Save to folder
 ```
 
 The black-box harness lives in [`console/tests/`](../console/tests/) and drives the real
@@ -1991,11 +2243,18 @@ because the launcher performs the inspect/pull preflight. See the
 
 The socket launcher, the soft-stop `kill?signal=SIGUSR1` request, the `stop_command`
 capability and the `setup`/`start`/`down` container argv/env/mounts/user rules are covered by
-the console package tests with a fake runtime runner and fake Engine exchange. The
-**containerized end-to-end smoke** is `just console-container-test` (`tests/console_container_tests.sh`): Docker/CI-only (needs
+the console package tests with a fake runtime runner and fake Engine exchange. **P2** is
+covered by `console/src` bridge/picker/walk/grant/start/down tests (in-process loopback
+protocol with fake picker dirs), `console/core` config/redaction and `console/server`
+`/api/host` tests, the Node `bridge.test.mjs` + launcher entry tests, the Linux binary E2E
+`just bridge-test` (`tests/host_bridge_tests.sh`, scripted `LIMES_HOST_BRIDGE_PICKER`, in
+`just check`), and the UI js/wire flows. The **containerized end-to-end smoke** is
+`just console-container-test` (`tests/console_container_tests.sh`): Docker/CI-only (needs
 Docker; not in `just check`; skips cleanly when Docker or the images are missing). It runs
 `setup` + `start --detach` on a temp home/config, checks the console container's labels,
-network, env and mounts, calls `/api/health` and `/api/tools`, creates a session and inspects
+network, env and mounts, calls `/api/health` and `/api/tools`, checks the P2 host bridge
+(`host_bridge` non-null on local `start`, bridge `/health`, state file `0600`, `down` stops it
+and removes the state; `host_bridge: null` where no bridge), creates a session and inspects
 the agent/gateway pair on `limes-console-net`, deletes it, and runs `down`. Its **files phase**
 (ADR 0031) uploads a file and a nested name, creates a shell session with `sources` from a
 mock LLM that writes `outputs/report.md`, checks `GET /api/host`, the sources/workspace/diff
@@ -2046,9 +2305,14 @@ a live Docker/Podman/Kubernetes file run is not recorded yet.
 | Legacy `launches.jsonl.imported` / `console-audit.jsonl.imported` / `files/<s>/sources.json.imported` files appear | Expected after the one-time import into `console.db`; they are inert and can be archived/deleted once you have verified the DB. To roll back to the old file-based console, restore a pre-migration backup (or remove the DB and rename the `.imported` files back) with the console stopped. |
 | The toolhost is not reachable (`limes-mcp list` empty or fails) | Run `limes-toolhost:dev` on `limes-console-net` bound to `0.0.0.0:19876` and register `http://limes-toolhost:19876/mcp`; make sure the registry file and secrets dir are mounted into the console container and outside `LIMES_HOME`. A host toolhost on `127.0.0.1` is invisible to a gateway container. |
 | `POST /api/sessions/{id}/stop` returns 501 or 409 | 501 is Kubernetes (soft stop unavailable; use DELETE). 409 on a socket session means the agent container is not running or the session is not live; use `DELETE /api/sessions/{id}` to clean up. |
+| "Open a folder…" / "Choose folder…" fails with `no native folder picker available on this host` (503) | Linux has neither `zenity` nor `kdialog` on the host entry's `PATH`, or a configured `LIMES_HOST_BRIDGE_PICKER` command is missing/failed. Install one of them, or set `LIMES_HOST_BRIDGE_PICKER` (or `--picker CMD` on `limes-console bridge`) to a host-owned command whose first stdout line is the chosen directory. Uploads, Git and Projects still work. |
+| "Open a folder…" / "Save to folder…" is not offered; `GET /api/host` shows `host_bridge: null` | No bridge is running for this console: K8s/remote consoles never have one; on a local host the bridge failed to start, was stopped, or `serve` has no bridge env. Check `limes-console start`/`tools/limes-launcher up` warnings, `<home>/host-bridge.json`, and the bridge `/health`; rerun `start`/`up`. |
+| A snapshot/save returns `409` (`file changed since snapshot` / `file exists` / `a folder picker is already open` / `a directory`) | `file changed since snapshot`: the host file changed after the snapshot; re-pick the folder or remove that file (it is never uploaded stale). `file exists`: an overwrite or changed-since-snapshot write needs explicit confirmation in the UI (or `confirm=1`). `a folder picker is already open`: finish or cancel the other picker dialog. A directory target is refused (rename/remove it on the host). |
+| `start` warns that the host bridge could not start | The console runs normally with `host_bridge: null`; folder pick/save is unavailable until the next `start`/`up`. Check the warning (port/state file/token env), that `LIMES_HOST_BRIDGE_PICKER` names a runnable command if set, and that `<home>` is writable. `setup` is unaffected. |
+| `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` startup error | Both must be set or both empty; the URL must be a loopback `http://127.0.0.1:<port>`/`localhost`/`[::1]` URL and the token 64 lower-case hex. The error names the variable, never the value. `start`/`up` normally set them; fix the env or unset both. |
 
-`limes-console --help`, `limes-console help setup`, `help start` and `help down` print the same
-contract the parser enforces.
+`limes-console --help`, `limes-console help setup`, `help start`, `help down` and `help bridge`
+print the same contract the parser enforces.
 
 ## What this page does not cover
 
@@ -2065,18 +2329,22 @@ contract the parser enforces.
   desktop browser, Windows native, and installers/signed binaries. See
   [limitations](limitations.md) and the [Kiri console deploy guide](kiri-console-deploy.md).
 - **Windows native behaviour.** The Windows branches (paths, `%APPDATA%`, `.exe`/`.cmd`/`.bat`
-  launching, browser `cmd.exe` opener, console control events) are implemented from the plan
-  but have not been exercised on a Windows host here; the Windows/Kiri entry has its own
-  guide ([kiri-local.md](kiri-local.md)).
+  launching, browser `cmd.exe` opener, console control events, the bridge child and the
+  PowerShell `FolderBrowserDialog` picker) are implemented from the plan but have not been
+  exercised on a Windows host here; the Node bridge protocol/walker tests run on Linux with a
+  scripted picker and the PowerShell picker command construction is unit-tested. The
+  Windows/Kiri entry has its own guide ([kiri-local.md](kiri-local.md)).
 - **Kubernetes through setup/start.** Use the env-driven `serve` path and
   `deploy/console.yaml` as described in [deploying](deploy.md#the-console-optional).
 - **Live file I/O on a real runtime.** The upload/sources/artifacts flow, previews, path
   traversal and K8s manifest shapes are covered offline by the console package tests and the
   Docker/CI-only container smoke; a recorded live run on Docker/Podman/Kubernetes is still pending
   (see [limitations](limitations.md)).
-- **Connectors and the native folder bridge.** Git sources, Projects, patch export and push
-  are built (P1b); connectors (P3) and the native folder bridge (P2) are not. See
-  [What is not in P0/P1a/P1b](#what-is-not-in-p0p1ap1b).
+- **Connectors and the host bridge.** Git sources, Projects, patch export and push are built
+  (P1b), and the local host bridge for "Open a folder"/"Save to folder" is built (P2, local
+  hosts only); **P3 connectors** are not built, and the bridge is not a live sync or a host
+  mount. See [What is not in P0/P1a/P1b/P2](#what-is-not-in-p0p1ap1bp2) and
+  [Limitations](limitations.md#local-host-bridge-p2).
 - **Operator label, quotas, retention and audit details.** They are unchanged by the
   local-first commands and documented in [the console](../console/README.md).
 
@@ -2093,3 +2361,5 @@ contract the parser enforces.
   [ADR 0030](adr/0030-containerized-console-and-socket-launcher.md) — the console decisions.
 - [ADR 0031](adr/0031-session-file-io-sources-workspace-artifacts.md) — session file I/O:
   sources, workspace, artifacts, the shell requirement and the K8s shared claim.
+- [ADR 0034](adr/0034-local-host-bridge.md) — P2 local host bridge: protocol, picker, limits
+  and the Open a folder / Save to folder flows.

@@ -91,6 +91,7 @@ table.
 | method(s) | path | behaviour |
 |---|---|---|
 | GET, HEAD | `/api/health` | public `{"ok":true}` |
+| GET, HEAD | `/api/host` | authenticated capability report for the browser's file controls: `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"} \| null}`. `files` is true only when the launcher shares the state root with sessions; `host_bridge` is non-null only when a local host entry passed both `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (ADR 0034), and stays `null` on K8s, remote consoles or with no bridge env. The bridge pair is never in `/api/health`, errors, logs, audit or any other route |
 | GET | `/api/sessions` | all sessions + launch-only rows, newest first |
 | POST | `/api/sessions` | start via launcher; optional `sources` (uploads or one `{kind:"git",url,ref?}`) or `project_id` (one source mode; repo/project need `allow_shell` + files); 201 handle; 501 when no launcher; 400/413/403/409/500 |
 | GET | `/api/sessions/{id}` | meta + summary + owner/backend/capabilities + subtasks (+ endpoint/diagnostics) |
@@ -133,7 +134,12 @@ session header, never the operator bearer token, and is authenticated before met
 The session-file routes (uploads, sources, human files, workspace, diff, artifacts,
 `/export/patch`, `/push`, `/api/host`) keep auth-before-404/405 and their full status contract
 is in [console/README.md](../README.md#session-files-uploads-sources-artifacts) and
-[docs/local-first.md](../../docs/local-first.md#files-and-outputs). P1a's artifact list
+[docs/local-first.md](../../docs/local-first.md#files-and-outputs). `GET /api/host` keeps the
+`files` capability and adds `host_bridge`: `null` on K8s, remote consoles and any console
+without bridge env, or `{"url":"http://127.0.0.1:<port>","token":"<64hex>"}` when the local
+host entry configured both `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (ADR 0034).
+The bridge is local-only; the server never calls it, and the pair is exposed only by this
+authenticated route (never in `/api/health`, errors, logs, audit or another route). P1a's artifact list
 snapshots `outputs/` **and** the optional model-declared `outputs/artifacts.json`
 (`from: "declared"`); human-file bytes are on the human channel (`0755` dirs/`0644` files so
 a different-uid agent can read them; the mount is read-only; not secret) and their rows in

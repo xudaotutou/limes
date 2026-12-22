@@ -110,6 +110,10 @@ fn wb_migrated_declaration_manifest() -> Array[String] {
     "font-size:19px", "grid-template-columns:1fr", "grid-template-rows:minmax(170px,38vh) minmax(0,1fr)",
     "border-right:0", "padding:14px 12px", "padding:14px", "font-size:18px", "grid-template-columns:30px 64px minmax(0,1fr)",
     "max-width:none", "margin:7vh 12px 0", "padding:20px",
+    // P2 host-bridge panels (Open a folder… summary / Save to folder… panel): the rules that
+    // moved from the P2 block in index.html into bridge_styles.mbt.
+     "max-height:120px", "max-height:220px", "background:#241e12", "border:1px solid #5a4a29",
+    "min-height:18px", "gap:3px", "padding:4px 5px", "padding:11px 12px", "flex:1 1 auto",
   ]
 }
 
@@ -139,6 +143,7 @@ test "migration: sheet is deterministic, atomic and carries the full old-CSS dec
       ".diff-", ".push-", ".download", ".workspace-", ".artifact-", ".source-", ".shell-",
       ".form-", ".row", ".list", ".app", ".empty", ".pill", ".summary", ".failure",
       ".subtasks", ".connection", ".endpoint", ".meta", ".git-", ".new-", ".connect",
+      ".snapshot-", ".save-", ".open-folder", ".bridge-",
     ] {
     assert_false(first.contains(marker_selector))
   }
@@ -424,6 +429,35 @@ test "migration: files/Projects/git helpers keep markers first and wire every at
     (project_form_hint_class(), ["hint"]),
     (meta_project_tag_class(), ["meta", "project-tag"]),
     (project_link_class(), ["project-link"]),
+    // P2 host-bridge panels (bridge_styles.mbt).
+    (open_folder_button_class(), ["attach-button", "open-folder"]),
+    (snapshot_panel_class(), ["snapshot-panel"]),
+    (snapshot_head_class(), ["snapshot-head"]),
+    (snapshot_name_class(), ["snapshot-name"]),
+    (snapshot_summary_class(), ["snapshot-summary"]),
+    (snapshot_skipped_class(), ["snapshot-skipped"]),
+    (snapshot_skipped_item_class(), []),
+    (snapshot_actions_class(), ["snapshot-actions"]),
+    (panel_hint_class(), ["hint"]),
+    (snapshot_confirm_class(), ["create"]),
+    (snapshot_cancel_class(), ["cancel"]),
+    (files_save_folder_class(), ["cancel", "files-save-folder"]),
+    (save_folder_panel_class(), ["save-folder-panel"]),
+    (save_panel_head_class(), ["save-panel-head"]),
+    (save_panel_title_class(), ["save-panel-title"]),
+    (save_panel_actions_class(), ["save-panel-actions"]),
+    (save_candidates_class(), ["save-candidates"]),
+    (save_candidate_class(false), ["save-candidate"]),
+    (save_candidate_class(true), ["save-candidate", "selected"]),
+    (save_check_class(), ["save-check"]),
+    (save_candidate_label_class(), ["save-candidate-label"]),
+    (save_candidate_path_class(), ["save-candidate-path"]),
+    (save_dest_row_class(), ["save-dest-row"]),
+    (save_destination_class(), ["save-destination"]),
+    (save_warning_class(), ["save-warning"]),
+    (save_actions_class(), ["save-actions"]),
+    (save_action_create_class(), ["create"]),
+    (save_action_cancel_class(), ["cancel"]),
   ]
   let failures : Array[String] = []
   for pair in cases {
@@ -1120,6 +1154,67 @@ test "migration: state variants select the right atoms and drop the overridden g
   assert_true(
     wb_atom_has(css, tools_head_cancel_class(), ["cancel"], "flex:none"),
   )
+
+  // P2 bridge panels: a checked candidate swaps the hover/background group for accent-soft;
+  // panel hints drop their margin; the Open a folder… button takes the shared attach-button
+  // look with flex:none; the panel action buttons carry the 520 px fill atoms; and the save
+  // panel's actions row takes the full width at 520 px.
+  let candidatePlain = save_candidate_class(false)
+  let candidateSelected = save_candidate_class(true)
+  assert_true(
+    wb_atom_has(
+      css,
+      candidateSelected,
+      ["save-candidate", "selected"],
+      "background:var(--accent-soft)",
+    ),
+  )
+  assert_false(
+    wb_atom_has(
+      css,
+      candidatePlain,
+      ["save-candidate"],
+      "background:var(--accent-soft)",
+    ),
+  )
+  assert_true(
+    wb_atom_has_pseudo(
+      css,
+      candidatePlain,
+      ["save-candidate"],
+      ":hover",
+      "background:var(--panel-2)",
+    ),
+  )
+  assert_true(wb_atom_has(css, panel_hint_class(), ["hint"], "margin:0"))
+  assert_true(
+    wb_atom_has(
+      css,
+      open_folder_button_class(),
+      ["attach-button", "open-folder"],
+      "flex:none",
+    ),
+  )
+  assert_true(
+    wb_atom_has(css, snapshot_confirm_class(), ["create"], "flex:1 1 auto"),
+  )
+  assert_true(
+    wb_atom_has(css, save_action_create_class(), ["create"], "flex:1 1 auto"),
+  )
+  assert_true(
+    wb_atom_has(css, save_action_cancel_class(), ["cancel"], "flex:1 1 auto"),
+  )
+  assert_true(
+    wb_atom_has(
+      css,
+      save_panel_actions_class(),
+      ["save-panel-actions"],
+      "margin-left:0",
+    ),
+  )
+  assert_true(
+    wb_atom_has(css, save_actions_class(), ["save-actions"], "width:100%"),
+  )
 }
 
 ///|
@@ -1145,6 +1240,11 @@ test "migration: helpers are pure, stable and never emit empty or malformed toke
     tree_entry_class(false, true),
     files_tab_class(true),
     project_form_hint_class(),
+    open_folder_button_class(),
+    snapshot_panel_class(),
+    save_candidate_class(true),
+    save_warning_class(),
+    save_action_create_class(),
     proposal_card_class("active"),
     proposal_status_class("pending"),
     proposal_grant_class(),

@@ -19,6 +19,8 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
+import http from "node:http";
+import crypto from "node:crypto";
 
 const here = import.meta.dirname; // ui/test
 const uiDir = path.resolve(here, "..");
@@ -398,13 +400,30 @@ function respond(status, body, binary) {
   };
 }
 
+// The real fetch captured before the console stub: requests to the fake host bridge are
+// forwarded to it so the bridge's HTTP behavior (bearer, CORS, raw bytes) is exercised for real.
+const realFetch = globalThis.fetch.bind(globalThis);
+let bridgeBase = "";
+let hostBridgeInfo = null;
+
 globalThis.fetch = async (url, init = {}) => {
   const method = init.method || "GET";
   calls.push({ url, method, init });
+  const requestedUrl = String(url);
+  if (bridgeBase && requestedUrl.startsWith(bridgeBase)) {
+    // Like a browser, send the console origin on bridge requests so the fake bridge's CORS
+    // allowlist runs; Node's fetch does not enforce CORS, so the server's headers are asserted
+    // directly in the bridge section.
+    const headers = { ...(init.headers || {}) };
+    if (!("Origin" in headers) && !("origin" in headers)) {
+      headers.Origin = "http://127.0.0.1:18991";
+    }
+    return realFetch(requestedUrl, { ...init, headers });
+  }
   if (unauthorized) {
     return respond(401, { error: "missing or invalid bearer token" });
   }
-  const u = String(url);
+  const u = requestedUrl;
   if (failPolls && method === "GET" && u.startsWith("/api/sessions")) {
     throw new Error("simulated console outage");
   }
@@ -591,7 +610,7 @@ globalThis.fetch = async (url, init = {}) => {
     if (hostStatus !== 200) {
       return respond(hostStatus, { error: "host capability unavailable" });
     }
-    return respond(200, { files: hostFiles, host_bridge: null });
+    return respond(200, { files: hostFiles, host_bridge: hostBridgeInfo });
   }
   if (pathOnly === "/api/uploads" && method === "POST") {
     let body = {};
@@ -610,6 +629,8 @@ globalThis.fetch = async (url, init = {}) => {
         size: body.size,
         state: "pending",
         bytes: 0,
+        staged_sha256: body.sha256 || "",
+        content: null,
       });
       return respond(201, {
         upload_id,
@@ -638,8 +659,16 @@ globalThis.fetch = async (url, init = {}) => {
       uploads.delete(id);
       return respond(500, { error: "content refused for " + entry.name });
     }
+    let content = Buffer.alloc(0);
+    if (init.body && typeof init.body.arrayBuffer === "function") {
+      try {
+        content = Buffer.from(await init.body.arrayBuffer());
+      } catch {}
+    }
     entry.bytes =
-      init.body && typeof init.body.size === "number" ? init.body.size : 0;
+      init.body && typeof init.body.size === "number" ? init.body.size : content.length;
+    entry.content = content;
+    entry.sha256 = crypto.createHash("sha256").update(content).digest("hex");
     entry.state = "complete";
     return respond(200, { upload_id: id, name: entry.name, state: "complete" });
   }
@@ -1028,6 +1057,364 @@ globalThis.fetch = async (url, init = {}) => {
   }
   return respond(404, { error: "no such endpoint" });
 };
+
+// ---------------------------------------------------------------------------------------
+// Fake P2 host bridge (ADR 0034): a real Node `http` server on 127.0.0.1:0. The console
+// fetch stub forwards any request whose URL starts with `bridgeBase` to it through the real
+// Node fetch, so the UI's bridge client is exercised over HTTP (bearer header, raw bytes,
+// JSON errors, cancellation). The fake implements the contract's subset the browser uses:
+// CORS + Origin allowlist, `POST /grants`, `GET /grants/{id}`, snapshot file reads (with
+// changed-since-snapshot 409s), `POST /grants/{id}/plan` and `POST /grants/{id}/files` with
+// `confirm=0|1`, forced 409s and injected per-file failures. All state is reset by
+// `resetBridgeState()` from `reset2`.
+// ---------------------------------------------------------------------------------------
+const BRIDGE_TOKEN = "b".repeat(64);
+const BRIDGE_ORIGIN = "http://127.0.0.1:18991";
+const bridgeFiles = new Map([
+  ["docs/plan.txt", Buffer.from("plan line one\nplan line two\n")],
+  ["notes.md", Buffer.from("folder notes\n")],
+]);
+const bridgeManifest = () =>
+  [...bridgeFiles.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+    .map(([p, bytes]) => ({
+      path: p,
+      size: bytes.length,
+      sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+    }));
+let bridgeSnapshotName = "project-notes";
+let bridgeDestinationName = "exports";
+let bridgeSnapshotCancelled = false;
+let bridgeSaveCancelled = false;
+let bridgeSnapshotEmpty = false;
+let bridgeGrantErrorStatus = 0;
+let bridgeGrantErrorBody = { error: "no native folder picker available on this host" };
+let bridgeChangedSnapshotFiles = new Set();
+let bridgeDestinationFiles = new Map();
+let bridgeForce409Paths = new Set();
+let bridgeFailPaths = new Map();
+let bridgeGrants = new Map();
+let bridgeGrantSeq = 0;
+let bridgeRequests = [];
+let bridgeFilesRead = [];
+let bridgeWrites = [];
+let bridgeWriteAttempts = [];
+let bridgeCorsOk = false;
+
+function resetBridgeState() {
+  bridgeSnapshotName = "project-notes";
+  bridgeDestinationName = "exports";
+  bridgeSnapshotCancelled = false;
+  bridgeSaveCancelled = false;
+  bridgeSnapshotEmpty = false;
+  bridgeGrantErrorStatus = 0;
+  bridgeGrantErrorBody = { error: "no native folder picker available on this host" };
+  bridgeChangedSnapshotFiles = new Set();
+  bridgeDestinationFiles = new Map();
+  bridgeForce409Paths = new Set();
+  bridgeFailPaths = new Map();
+  bridgeGrants = new Map();
+  bridgeGrantSeq = 0;
+  bridgeRequests = [];
+  bridgeFilesRead = [];
+  bridgeWrites = [];
+  bridgeWriteAttempts = [];
+  bridgeCorsOk = false;
+}
+
+async function handleBridgeRequest(req, res, body) {
+  const parsed = new URL(req.url, "http://127.0.0.1");
+  const pathname = parsed.pathname;
+  const query = parsed.searchParams;
+  const origin = req.headers.origin;
+  const originAllowed =
+    origin === BRIDGE_ORIGIN || origin === "http://localhost:18991";
+  bridgeRequests.push({
+    method: req.method,
+    path: pathname,
+    query: Object.fromEntries(query.entries()),
+    headers: req.headers,
+    body,
+    origin,
+  });
+  const baseHeaders = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (originAllowed) {
+    baseHeaders["Access-Control-Allow-Origin"] = origin;
+    baseHeaders["Vary"] = "Origin";
+    bridgeCorsOk = true;
+  }
+  const json = (status, payload, extra = {}) => {
+    res.writeHead(status, {
+      ...baseHeaders,
+      "Content-Type": "application/json",
+      ...extra,
+    });
+    res.end(JSON.stringify(payload));
+  };
+  const raw = (status, buffer, filename) => {
+    res.writeHead(status, {
+      ...baseHeaders,
+      "Content-Type": "application/octet-stream",
+      "Content-Length": buffer.length,
+      "Content-Disposition": 'attachment; filename="' + filename + '"',
+    });
+    res.end(buffer);
+  };
+  if (req.method === "OPTIONS") {
+    if (!originAllowed) {
+      json(403, { error: "origin not allowed" });
+      return;
+    }
+    res.writeHead(204, {
+      "Access-Control-Allow-Origin": origin,
+      Vary: "Origin",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "authorization, content-type",
+      "Access-Control-Max-Age": "600",
+      "Cache-Control": "no-store",
+    });
+    res.end();
+    return;
+  }
+  if (origin !== undefined && !originAllowed) {
+    json(403, { error: "origin not allowed" });
+    return;
+  }
+  if (pathname !== "/health") {
+    if (req.headers.authorization !== "Bearer " + BRIDGE_TOKEN) {
+      json(
+        401,
+        { error: "missing or invalid bearer token" },
+        { "WWW-Authenticate": "Bearer" },
+      );
+      return;
+    }
+  }
+  let jsonBody = {};
+  try {
+    jsonBody = JSON.parse(body.toString("utf8") || "{}");
+  } catch {}
+  if (pathname === "/health" && req.method === "GET") {
+    json(200, { ok: true, service: "limes-host-bridge" });
+    return;
+  }
+  if (pathname === "/grants" && req.method === "POST") {
+    if (jsonBody.path || jsonBody.root || jsonBody.folder) {
+      json(400, {
+        error: "the bridge chooses folders only through the host picker",
+      });
+      return;
+    }
+    if (jsonBody.purpose !== "snapshot" && jsonBody.purpose !== "save") {
+      json(400, { error: "invalid purpose" });
+      return;
+    }
+    if (bridgeGrantErrorStatus) {
+      json(bridgeGrantErrorStatus, bridgeGrantErrorBody);
+      return;
+    }
+    if (jsonBody.purpose === "snapshot" && bridgeSnapshotCancelled) {
+      json(200, { cancelled: true });
+      return;
+    }
+    if (jsonBody.purpose === "save" && bridgeSaveCancelled) {
+      json(200, { cancelled: true });
+      return;
+    }
+    const id =
+      (jsonBody.purpose === "snapshot" ? "snap_" : "save_") +
+      String(++bridgeGrantSeq).padStart(2, "0");
+    if (jsonBody.purpose === "snapshot") {
+      const manifest = bridgeSnapshotEmpty ? [] : bridgeManifest();
+      const skipped = bridgeSnapshotEmpty
+        ? []
+        : [
+            {
+              path: ".env",
+              kind: "file",
+              reason: "secret pattern (never snapshotted)",
+            },
+            {
+              path: "node_modules",
+              kind: "dir",
+              reason: "skipped build directory",
+            },
+          ];
+      bridgeGrants.set(id, {
+        purpose: "snapshot",
+        name: bridgeSnapshotName,
+        manifest,
+        skipped,
+      });
+      json(200, {
+        grant_id: id,
+        name: bridgeSnapshotName,
+        purpose: "snapshot",
+        summary: {
+          files: manifest.length,
+          bytes: manifest.reduce((n, row) => n + row.size, 0),
+          skipped,
+          truncated: false,
+        },
+      });
+      return;
+    }
+    bridgeGrants.set(id, {
+      purpose: "save",
+      name: bridgeDestinationName,
+      manifest: [],
+      skipped: [],
+    });
+    json(200, {
+      grant_id: id,
+      name: bridgeDestinationName,
+      purpose: "save",
+      summary: {},
+    });
+    return;
+  }
+  const grantMatch = pathname.match(/^\/grants\/([^/]+)$/);
+  if (grantMatch && req.method === "GET") {
+    const grant = bridgeGrants.get(grantMatch[1]);
+    if (!grant) {
+      json(404, { error: "no such grant" });
+      return;
+    }
+    if (grant.purpose === "snapshot") {
+      json(200, {
+        grant_id: grantMatch[1],
+        name: grant.name,
+        purpose: "snapshot",
+        summary: {
+          files: grant.manifest.length,
+          bytes: grant.manifest.reduce((n, row) => n + row.size, 0),
+          skipped: grant.skipped,
+          truncated: false,
+        },
+        files: grant.manifest,
+      });
+    } else {
+      json(200, {
+        grant_id: grantMatch[1],
+        name: grant.name,
+        purpose: "save",
+        summary: {},
+      });
+    }
+    return;
+  }
+  const filesMatch = pathname.match(/^\/grants\/([^/]+)\/files$/);
+  if (filesMatch) {
+    const grant = bridgeGrants.get(filesMatch[1]);
+    if (!grant) {
+      json(404, { error: "no such grant" });
+      return;
+    }
+    const rel = query.get("path") ?? "";
+    if (grant.purpose === "snapshot") {
+      if (req.method !== "GET") {
+        json(405, { error: "method not allowed" }, { Allow: "GET" });
+        return;
+      }
+      const row = grant.manifest.find((file) => file.path === rel);
+      if (!row) {
+        json(404, { error: "no such manifest file: " + rel });
+        return;
+      }
+      if (bridgeChangedSnapshotFiles.has(rel)) {
+        json(409, {
+          error: "file changed since snapshot: " + rel + "; re-pick the folder",
+        });
+        return;
+      }
+      bridgeFilesRead.push(rel);
+      raw(200, bridgeFiles.get(rel), rel.split("/").pop());
+      return;
+    }
+    if (req.method !== "POST") {
+      json(405, { error: "method not allowed" }, { Allow: "POST" });
+      return;
+    }
+    const confirm = query.get("confirm") === "1";
+    if (
+      !rel ||
+      rel.startsWith("/") ||
+      rel.includes("..") ||
+      rel.includes("\\")
+    ) {
+      json(400, { error: "invalid path" });
+      return;
+    }
+    bridgeWriteAttempts.push({ path: rel, confirm, bytes: body });
+    if (bridgeForce409Paths.has(rel) && !confirm) {
+      bridgeForce409Paths.delete(rel);
+      bridgeDestinationFiles.set(rel, Buffer.from("appeared before write"));
+      json(409, {
+        error: "file exists: " + rel + "; set confirm=1 to overwrite",
+        conflicts: [rel],
+        changed_since_snapshot: [],
+      });
+      return;
+    }
+    const existing = bridgeDestinationFiles.get(rel);
+    const changed =
+      existing !== undefined && bridgeChangedSnapshotFiles.has(rel);
+    if (existing !== undefined && !confirm) {
+      json(409, {
+        error: "file exists: " + rel + "; set confirm=1 to overwrite",
+        conflicts: [rel],
+        changed_since_snapshot: changed ? [rel] : [],
+      });
+      return;
+    }
+    if (bridgeFailPaths.has(rel)) {
+      const failure = bridgeFailPaths.get(rel);
+      json(failure.status, { error: failure.error });
+      return;
+    }
+    bridgeDestinationFiles.set(rel, Buffer.from(body));
+    bridgeWrites.push({ path: rel, confirm, bytes: Buffer.from(body) });
+    json(200, {
+      path: rel,
+      bytes: body.length,
+      overwritten: existing !== undefined,
+    });
+    return;
+  }
+  const planMatch = pathname.match(/^\/grants\/([^/]+)\/plan$/);
+  if (planMatch && req.method === "POST") {
+    const grant = bridgeGrants.get(planMatch[1]);
+    if (!grant) {
+      json(404, { error: "no such grant" });
+      return;
+    }
+    if (grant.purpose !== "save") {
+      json(409, { error: "plan is for save grants only" });
+      return;
+    }
+    const paths = Array.isArray(jsonBody.paths) ? jsonBody.paths : [];
+    const rows = paths.map((p) => {
+      const exists = bridgeDestinationFiles.has(p);
+      const changed = exists && bridgeChangedSnapshotFiles.has(p);
+      return { path: p, exists, changed_since_snapshot: changed };
+    });
+    const overwrites = rows.filter((row) => row.exists).map((row) => row.path);
+    const changed = rows
+      .filter((row) => row.changed_since_snapshot)
+      .map((row) => row.path);
+    json(200, {
+      files: rows,
+      overwrites,
+      changed_since_snapshot: changed,
+      requires_confirmation: overwrites.length > 0 || changed.length > 0,
+    });
+    return;
+  }
+  json(404, { error: "not found" });
+}
 
 // ---------------------------------------------------------------------------------------
 // A DOM and the globals the compiled module reads: `document`, `sessionStorage`,
@@ -2096,6 +2483,8 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   detailOverrides = overrides;
   hostFiles = options.hostFiles === undefined ? true : options.hostFiles;
   hostStatus = options.hostStatus === undefined ? 200 : options.hostStatus;
+  hostBridgeInfo = options.hostBridge === undefined ? null : options.hostBridge;
+  resetBridgeState();
   uploads.clear();
   uploadFailNames.clear();
   putFailNames.clear();
@@ -5990,6 +6379,965 @@ assert(q2("#proposal-grant-0")?.disabled === false, "proposals poll: the action 
   );
   assertAtomsWired(doc2, "migration css: every atom rendered after the view round trip is in #luna-css");
 }
+
+
+// ---------------------------------------------------------------------------------------
+// P2 local host bridge (ADR 0034): Open a folder… (New session) and Save to folder…
+// (Files view). The fake bridge is a real Node http server; the console fetch stub forwards
+// bridge URLs to it through the real Node fetch. `reset2` resets the bridge state and installs
+// `hostBridgeInfo` in the fake `/api/host` (null unless `hostBridge` is passed).
+// ---------------------------------------------------------------------------------------
+const bridgeServer = http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    handleBridgeRequest(req, res, Buffer.concat(chunks)).catch((error) => {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "fake bridge error: " + error.message }));
+    });
+  });
+});
+await new Promise((resolve) => bridgeServer.listen(0, "127.0.0.1", resolve));
+bridgeBase = `http://127.0.0.1:${bridgeServer.address().port}`;
+const bridgeFixture = () => ({ url: bridgeBase, token: BRIDGE_TOKEN });
+const saveDiff =
+  "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-a\n+b\n" +
+  "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-a\n+b\n" +
+  "diff --git a/outputs/report.md b/outputs/report.md\n--- a/outputs/report.md\n+++ b/outputs/report.md\n@@ -1 +1 @@\n-a\n+b\n";
+const setCheck2 = (element, checked) => {
+  const el = typeof element === "string" ? q2(element) : element;
+  el.checked = checked;
+  el.dispatchEvent(new dom2.window.Event("change", { bubbles: true }));
+};
+const savePaths = () =>
+  qa2("#save-candidates .save-candidate").map((li) => li.getAttribute("data-path"));
+const saveKinds = () =>
+  qa2("#save-candidates .save-candidate").map((li) => li.getAttribute("data-kind"));
+const saveChecked = () =>
+  qa2("#save-candidates .save-check").map((el) => (el.checked ? "1" : "0")).join("");
+const bridgePosts = (pathname) =>
+  bridgeRequests.filter((r) => r.method === "POST" && r.path === pathname);
+const bridgeGrantPosts = (purpose) =>
+  bridgePosts("/grants").filter((r) => {
+    try {
+      return JSON.parse(r.body.toString("utf8") || "{}").purpose === purpose;
+    } catch {
+      return false;
+    }
+  });
+const bridgeWriteAttemptsTo = () =>
+  bridgeRequests.filter((r) => r.method === "POST" && /^\/grants\/[^/]+\/files$/.test(r.path));
+const waitFor = async (predicate, timeout = 5000, step = 25) => {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (predicate()) {
+      return true;
+    }
+    await wait(step);
+  }
+  return false;
+};
+// Open the Files view on `filed` and the Save-to-folder panel. `setup` runs after reset2 and
+// before the Files requests, so a test can seed a diff/destination/change set.
+async function openSaveFolder(options = {}) {
+  await reset2(
+    [probeBase(), benchBase(), filedBase()],
+    options.overrides || {},
+    { hostBridge: bridgeFixture() },
+  );
+  diffBySession.filed = options.diff === undefined ? defaultDiff() : options.diff;
+  if (options.setup) {
+    options.setup();
+  }
+  click2(row2("filed"));
+  await wait(180);
+  click2(q2("#files-toggle"));
+  await wait(320);
+  assert(q2("#files-save-folder") !== null, "save folder: the Files view has Save to folder…");
+  click2(q2("#files-save-folder"));
+  await waitFor(() => q2("#save-candidates") !== null || q2("#save-empty") !== null);
+  await wait(100);
+}
+async function openSnapshotFolder(options = {}) {
+  await reset2(
+    [probeBase(), benchBase(), filedBase()],
+    options.overrides || {},
+    { hostBridge: bridgeFixture() },
+  );
+  click2(q2("#new-session"));
+  await wait(120);
+  if (options.setup) {
+    options.setup();
+  }
+  return q2("#open-folder");
+}
+
+// B0. The fake bridge is a real HTTP server: CORS preflight + Origin allowlist + bearer auth,
+// and the UI's own bridge calls carry the Origin header and get CORS headers back.
+{
+  const pre = await realFetch(bridgeBase + "/grants", {
+    method: "OPTIONS",
+    headers: { Origin: BRIDGE_ORIGIN },
+  });
+  assert(
+    pre.status === 204 &&
+      pre.headers.get("access-control-allow-origin") === BRIDGE_ORIGIN &&
+      (pre.headers.get("access-control-allow-methods") ?? "").includes("POST") &&
+      (pre.headers.get("access-control-allow-headers") ?? "").includes("authorization"),
+    "bridge http: OPTIONS preflight returns 204 with CORS allow headers",
+    "status=" + pre.status + " origin=" + pre.headers.get("access-control-allow-origin"),
+  );
+  const preBad = await realFetch(bridgeBase + "/health", {
+    method: "OPTIONS",
+    headers: { Origin: "http://evil.example" },
+  });
+  assert(
+    preBad.status === 403 && preBad.headers.get("access-control-allow-origin") === null,
+    "bridge http: a disallowed Origin is refused without CORS headers",
+  );
+  const unauth = await realFetch(bridgeBase + "/grants", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: BRIDGE_ORIGIN },
+    body: JSON.stringify({ purpose: "save" }),
+  });
+  assert(
+    unauth.status === 401 && unauth.headers.get("www-authenticate") === "Bearer",
+    "bridge http: missing bearer token is 401 with WWW-Authenticate",
+    "status=" + unauth.status,
+  );
+}
+
+// B1. No bridge (host_bridge:null, the K8s/remote/older-console case) hides both folder
+// controls, shows the fact, and never calls a bridge. A malformed host_bridge object is treated
+// as no bridge with the invalid-bridge fact (and is never contacted).
+await reset2([probeBase(), benchBase(), filedBase()]);
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(320);
+assert(q2("#files-save-folder") === null, "bridge gating: no bridge hides Save to folder");
+assert(
+  (q2("#save-folder-unavailable")?.textContent ?? "").includes("not available"),
+  "bridge gating: the Files view shows the no-bridge fact",
+  q2("#save-folder-unavailable")?.textContent,
+);
+click2(q2("#new-session"));
+await wait(120);
+assert(q2("#open-folder") === null, "bridge gating: no bridge hides Open a folder");
+assert(
+  (q2("#open-folder-unavailable")?.textContent ?? "").includes("not available"),
+  "bridge gating: the New form shows the no-bridge fact",
+  q2("#open-folder-unavailable")?.textContent,
+);
+assert(
+  bridgeRequests.length === 0 && q2("#folder-snapshot") === null,
+  "bridge gating: no bridge request is made on connect or form open",
+  "requests=" + bridgeRequests.length,
+);
+click2(q2("#cancel-new"));
+await wait(80);
+
+await reset2([probeBase(), benchBase(), filedBase()], {}, {
+  hostBridge: { url: "https://127.0.0.1:9", token: "not-a-loopback-bridge" },
+});
+click2(row2("probe"));
+await wait(160);
+click2(q2("#files-toggle"));
+await wait(320);
+assert(q2("#files-save-folder") === null, "invalid bridge: Save to folder is hidden");
+assert(
+  (q2("#save-folder-unavailable")?.textContent ?? "").includes("invalid local host bridge"),
+  "invalid bridge: the Files view shows the invalid-bridge fact",
+  q2("#save-folder-unavailable")?.textContent,
+);
+click2(q2("#new-session"));
+await wait(120);
+assert(q2("#open-folder") === null, "invalid bridge: Open a folder is hidden");
+assert(
+  (q2("#open-folder-unavailable")?.textContent ?? "").includes("invalid local host bridge"),
+  "invalid bridge: the New form shows the invalid-bridge fact",
+);
+assert(bridgeRequests.length === 0, "invalid bridge: the bridge is never contacted");
+click2(q2("#cancel-new"));
+await wait(80);
+
+// B2. Open a folder: picker cancel, picker 503 fact, summary with skipped entries (no upload
+// or file read before confirm), confirm uploads every manifest file through the staging API
+// with its SHA-256 and bytes, appends chips without a Run-commands tick, and Create then
+// reuses the uploaded ids while uploading only the browser-picked file.
+{
+  const openButton = await openSnapshotFolder();
+  assert(openButton !== null, "open folder: the control exists when the bridge is present");
+  assert(openButton?.textContent === "Open a folder…", "open folder: the button label", openButton?.textContent);
+  pickFiles([fileOf("local.txt", "local draft\n")]);
+  await wait(80);
+  assert(chipNames().join(",") === "local.txt", "open folder: a browser-picked chip is staged first");
+
+  // Picker cancel: no change and no error.
+  bridgeSnapshotCancelled = true;
+  let mark = bridgeRequests.length;
+  let callMark = calls.length;
+  click2(q2("#open-folder"));
+  await waitFor(() => bridgeRequests.length > mark);
+  await wait(140);
+  assert(q2("#folder-snapshot") === null, "open folder cancel: no summary panel");
+  assert((q2("#folder-error")?.textContent ?? "") === "", "open folder cancel: no error");
+  assert((q2("#notice")?.textContent ?? "") === "", "open folder cancel: no notice");
+  assert(
+    bridgeFilesRead.length === 0 && uploadPosts(callMark).length === 0 && uploadPuts(callMark).length === 0,
+    "open folder cancel: nothing is read or uploaded",
+  );
+
+  // Picker failure (503, no native picker): a fact in the panel and notice, still no uploads.
+  bridgeSnapshotCancelled = false;
+  bridgeGrantErrorStatus = 503;
+  callMark = calls.length;
+  click2(q2("#open-folder"));
+  await waitFor(() => (q2("#folder-error")?.textContent ?? "").length > 0);
+  await wait(100);
+  assert(
+    (q2("#folder-error")?.textContent ?? "").includes("could not open the folder picker") &&
+      (q2("#folder-error")?.textContent ?? "").includes("no native folder picker available"),
+    "open folder error: the picker 503 is a fact in #folder-error",
+    q2("#folder-error")?.textContent,
+  );
+  assert(
+    q2("#folder-snapshot") !== null && q2("#folder-snapshot-confirm") === null,
+    "open folder error: the panel shows the error without a confirm action",
+  );
+  assert(
+    uploadPosts(callMark).length === 0 && bridgeFilesRead.length === 0,
+    "open folder error: nothing is read or uploaded",
+  );
+  click2(q2("#folder-snapshot-cancel"));
+  await wait(100);
+  assert(q2("#folder-snapshot") === null, "open folder cancel: closes the error panel");
+  assert((q2("#notice")?.textContent ?? "") === "", "open folder cancel: clears the picker error notice");
+
+  // Summary: the grant's name, counts and skipped list; Freehand copy; no upload yet.
+  bridgeGrantErrorStatus = 0;
+  const grantMark = bridgeRequests.length;
+  const summaryCallMark = calls.length;
+  click2(q2("#open-folder"));
+  await waitFor(() => q2("#folder-snapshot") !== null);
+  await wait(100);
+  assert(q2("#folder-name")?.textContent === "project-notes", "open folder summary: the folder name is shown", q2("#folder-name")?.textContent);
+  assert(
+    (q2("#folder-summary")?.textContent ?? "").includes("2 files") &&
+      (q2("#folder-summary")?.textContent ?? "").includes("skipped 2 entries"),
+    "open folder summary: counts and skipped entries are shown",
+    q2("#folder-summary")?.textContent,
+  );
+  const skippedText = q2("#folder-skipped")?.textContent ?? "";
+  assert(
+    skippedText.includes(".env") &&
+      skippedText.includes("secret pattern (never snapshotted)") &&
+      skippedText.includes("node_modules") &&
+      skippedText.includes("skipped build directory"),
+    "open folder summary: skipped paths and reasons are listed",
+    skippedText,
+  );
+  assert(q2("#folder-snapshot-confirm")?.textContent === "Snapshot 2 files", "open folder summary: the confirm label names the count", q2("#folder-snapshot-confirm")?.textContent);
+  assert(q2("#folder-snapshot-confirm")?.disabled === false, "open folder summary: confirm is enabled");
+  assert(
+    (q2("#folder-snapshot")?.textContent ?? "").includes("nothing is run automatically") &&
+      (q2("#folder-snapshot")?.textContent ?? "").includes("sources"),
+    "open folder summary: Freehand copy says the folder is sources and nothing runs automatically",
+  );
+  assert(
+    uploadPosts(summaryCallMark).length === 0 &&
+      uploadPuts(summaryCallMark).length === 0 &&
+      bridgeFilesRead.length === 0 &&
+      !bridgeRequests.slice(grantMark).some((r) => r.method === "GET" && /^\/grants\/[^/]+$/.test(r.path)),
+    "open folder summary: no manifest read, file read or upload happens before confirm",
+  );
+  const snapGrantReq = bridgeGrantPosts("snapshot").slice(-1)[0];
+  assert(
+    snapGrantReq &&
+      snapGrantReq.headers.authorization === "Bearer " + BRIDGE_TOKEN &&
+      !JSON.stringify(snapGrantReq.headers).includes("devtoken") &&
+      !snapGrantReq.body.toString("utf8").includes("devtoken"),
+    "open folder: the grant request carries the bridge token and never the console token",
+  );
+  assert(
+    !String(snapGrantReq?.headers.host ?? "").includes("devtoken") &&
+      !String(snapGrantReq?.headers.authorization ?? "").includes("devtoken"),
+    "open folder: no bridge request carries the console token",
+  );
+
+  // Confirm: read the manifest + each file, stage each with {name,size,sha256}, PUT bytes.
+  const confirmMark = calls.length;
+  click2(q2("#folder-snapshot-confirm"));
+  await waitFor(() => q2("#folder-snapshot") === null && chipNames().length === 3, 6000);
+  await wait(160);
+  assert(bridgeFilesRead.join(",") === "docs/plan.txt,notes.md", "open folder confirm: files are read in manifest order", bridgeFilesRead.join(","));
+  assert(chipNames().join(",") === "local.txt,docs/plan.txt,notes.md", "open folder confirm: snapshot files append to the staged list as relative paths", chipNames().join(","));
+  assert(chipStates().join(",") === "ready,uploaded,uploaded", "open folder confirm: snapshot chips are uploaded and the existing chip is kept", chipStates().join(","));
+  assert(q2("#folder-progress") === null && q2("#folder-error") === null, "open folder confirm: the panel and progress are cleared on success");
+  const snapPosts = uploadPosts(confirmMark);
+  const snapPuts = uploadPuts(confirmMark);
+  assert(snapPosts.length === 2 && snapPuts.length === 2, "open folder confirm: each file is staged and PUT", "posts=" + snapPosts.length + " puts=" + snapPuts.length);
+  const manifest = bridgeManifest();
+  const stagedByName = new Map();
+  for (const entry of uploads.values()) {
+    stagedByName.set(entry.name, entry);
+  }
+  for (const row of manifest) {
+    const staging = snapPosts
+      .map((call) => JSON.parse(call.init.body))
+      .find((body) => body.name === row.path);
+    assert(
+      staging && staging.size === row.size && staging.sha256 === row.sha256,
+      "open folder confirm: POST /api/uploads carries name, size and the manifest sha256 for " + row.path,
+      JSON.stringify(staging ?? null),
+    );
+    const entry = stagedByName.get(row.path);
+    assert(
+      entry &&
+        entry.state === "complete" &&
+        entry.staged_sha256 === row.sha256 &&
+        entry.sha256 === row.sha256 &&
+        Buffer.compare(entry.content, bridgeFiles.get(row.path)) === 0,
+      "open folder confirm: the console received the bridge bytes and sha256 for " + row.path,
+      entry ? "staged=" + entry.staged_sha256 + " actual=" + entry.sha256 + " bytes=" + entry.content?.length : "missing",
+    );
+  }
+  assert(
+    snapPuts.every((call) => call.init.headers?.Authorization === "Bearer devtoken" && call.init.headers?.["Content-Type"] === "application/octet-stream"),
+    "open folder confirm: PUT carries the console token and octet-stream",
+  );
+  assert(q2("#new-allow-shell")?.checked === false, "open folder confirm: Run commands is never ticked automatically");
+  assert(q2("#create-session")?.disabled === true, "open folder confirm: Create stays blocked until Run commands is ticked");
+  assert(
+    !(q2("#app")?.textContent ?? "").includes(BRIDGE_TOKEN),
+    "open folder: the bridge token is never rendered in the DOM",
+  );
+  assert(
+    !calls
+      .filter((call) => String(call.url).startsWith("/api/"))
+      .some(
+        (call) =>
+          String(call.url).includes(BRIDGE_TOKEN) ||
+          JSON.stringify(call.init?.headers ?? {}).includes(BRIDGE_TOKEN) ||
+          (typeof call.init?.body === "string" && call.init.body.includes(BRIDGE_TOKEN)),
+      ),
+    "open folder: the bridge token is never sent to the console",
+  );
+  assert(
+    bridgeRequests.every(
+      (req) =>
+        req.headers.authorization === "Bearer " + BRIDGE_TOKEN &&
+        !JSON.stringify(req.headers).includes("devtoken") &&
+        !req.body.toString("utf8").includes("devtoken"),
+    ) && bridgeCorsOk,
+    "open folder: every bridge request is bearer-authenticated and origin-allowed, and never carries the console token",
+  );
+
+  // Consent + Create: unchanged flow; only the browser-picked chip uploads now, the snapshot
+  // ids are reused in chip order.
+  setCheck2(q2("#new-allow-shell"), true);
+  await wait(80);
+  assert(q2("#create-session")?.disabled === false, "open folder consent: ticking Run commands enables Create");
+  type2(q2("#new-task"), "use the folder");
+  const createMark = calls.length;
+  click2(q2("#create-session"));
+  await waitFor(() => q2("#new-task") === null, 6000);
+  await wait(120);
+  const createPosts = uploadPosts(createMark);
+  const created = sessionPosts(createMark);
+  const createdBody = JSON.parse(created[0]?.init?.body ?? "{}");
+  assert(
+    createPosts.length === 1 && JSON.parse(createPosts[0].init.body).name === "local.txt",
+    "open folder create: only the browser-picked file is uploaded at Create time",
+    JSON.stringify(createPosts.map((call) => JSON.parse(call.init.body))),
+  );
+  assert(
+    created.length === 1 &&
+      createdBody.task === "use the folder" &&
+      createdBody.allow_shell === true &&
+      Array.isArray(createdBody.sources) &&
+      createdBody.sources.length === 3 &&
+      createdBody.sources[0]?.upload_id === "up_03" &&
+      createdBody.sources[1]?.upload_id === "up_01" &&
+      createdBody.sources[2]?.upload_id === "up_02",
+    "open folder create: sources are the three staged ids in chip order with allow_shell:true",
+    JSON.stringify(createdBody),
+  );
+  assert(row2("fresh")?.classList.contains("selected") === true, "open folder create: the new session is selected");
+  assert(q2("#notice")?.textContent === "started fresh", "open folder create: the start confirmation is shown", q2("#notice")?.textContent);
+}
+
+// B3. Empty folder: summary + disabled confirm + "The folder is empty"; nothing is read.
+{
+  await openSnapshotFolder({ setup: () => { bridgeSnapshotEmpty = true; } });
+  click2(q2("#open-folder"));
+  await waitFor(() => q2("#folder-snapshot") !== null);
+  await wait(100);
+  assert(
+    (q2("#folder-summary")?.textContent ?? "").includes("0 files"),
+    "open folder empty: the summary shows 0 files",
+    q2("#folder-summary")?.textContent,
+  );
+  assert(q2("#folder-empty")?.textContent === "The folder is empty", "open folder empty: the panel says the folder is empty");
+  assert(q2("#folder-snapshot-confirm")?.disabled === true, "open folder empty: confirm is disabled");
+  assert(q2("#folder-snapshot-confirm")?.textContent === "Snapshot 0 files", "open folder empty: the confirm label shows 0");
+  const emptyMark = calls.length;
+  click2(q2("#folder-snapshot-confirm"));
+  await wait(150);
+  assert(bridgeFilesRead.length === 0 && uploadPosts(emptyMark).length === 0, "open folder empty: nothing is read or uploaded");
+  click2(q2("#folder-snapshot-cancel"));
+  await wait(80);
+}
+
+// B4. Snapshot failure cleanup: a failed PUT deletes the uploads already staged, keeps the
+// existing staged chips, keeps the grant/summary for a retry, and never adds a chip; the retry
+// succeeds. A file changed since the snapshot is a 409 fact and also cleans up.
+{
+  await openSnapshotFolder();
+  pickFiles([fileOf("keep.txt", "keep me\n")]);
+  await wait(80);
+  click2(q2("#open-folder"));
+  await waitFor(() => q2("#folder-snapshot") !== null);
+  await wait(80);
+  putFailNames.add("notes.md");
+  const failMark = calls.length;
+  click2(q2("#folder-snapshot-confirm"));
+  await waitFor(() => (q2("#folder-error")?.textContent ?? "").length > 0, 6000);
+  await waitFor(() => uploads.size === 0, 3000);
+  await wait(120);
+  assert(
+    (q2("#folder-error")?.textContent ?? "").includes("could not upload notes.md") &&
+      (q2("#folder-error")?.textContent ?? "").includes("HTTP 500") &&
+      (q2("#folder-error")?.textContent ?? "").includes("content refused for notes.md"),
+    "snapshot failure: the error names the file, status and console sentence",
+    q2("#folder-error")?.textContent,
+  );
+  assert(chipNames().join(",") === "keep.txt", "snapshot failure: existing staged chips are preserved and no snapshot chip is added", chipNames().join(","));
+  assert(q2("#folder-snapshot") !== null && q2("#folder-snapshot-confirm")?.disabled === false, "snapshot failure: the summary stays and confirm is usable again");
+  assert(bridgeGrants.size === 1, "snapshot failure: the bridge grant remains for the retry");
+  const deleteCalls = calls.filter((call) => call.method === "DELETE" && String(call.url).startsWith("/api/uploads/"));
+  assert(
+    deleteCalls.some((call) => call.url === "/api/uploads/up_01") && deleteCalls.some((call) => call.url === "/api/uploads/up_02"),
+    "snapshot failure: already-created uploads are deleted best-effort",
+    JSON.stringify(deleteCalls.map((call) => call.url)),
+  );
+  assert(sessionPosts(failMark).length === 0, "snapshot failure: no session is created");
+  // Retry the same grant: it succeeds without a new picker grant.
+  click2(q2("#folder-snapshot-confirm"));
+  await waitFor(() => q2("#folder-snapshot") === null && chipNames().length === 3, 6000);
+  await wait(120);
+  assert(bridgeGrants.size === 1, "snapshot retry: the same bridge grant is reused");
+  assert(chipNames().join(",") === "keep.txt,docs/plan.txt,notes.md", "snapshot retry: chips are appended in manifest order", chipNames().join(","));
+  click2(q2("#cancel-new"));
+  await waitFor(() => uploads.size === 0, 3000);
+  await wait(80);
+  assert(q2("#new-session") !== null, "snapshot retry: cancelling the form closes it and drops its staging");
+}
+{
+  await openSnapshotFolder();
+  bridgeChangedSnapshotFiles.add("notes.md");
+  click2(q2("#open-folder"));
+  await waitFor(() => q2("#folder-snapshot") !== null);
+  await wait(80);
+  click2(q2("#folder-snapshot-confirm"));
+  await waitFor(() => (q2("#folder-error")?.textContent ?? "").length > 0, 6000);
+  await waitFor(() => uploads.size === 0, 3000);
+  await wait(120);
+  assert(
+    (q2("#folder-error")?.textContent ?? "").includes("file changed since snapshot: notes.md") &&
+      (q2("#folder-error")?.textContent ?? "").includes("re-pick the folder"),
+    "snapshot changed file: the bridge's 409 sentence is a fact",
+    q2("#folder-error")?.textContent,
+  );
+  assert(chipNames().length === 0 && uploads.size === 0, "snapshot changed file: earlier uploads are cleaned up and no chip is added");
+  assert(q2("#folder-snapshot") !== null, "snapshot changed file: the summary stays for a retry/re-pick");
+  click2(q2("#folder-snapshot-cancel"));
+  await wait(80);
+}
+
+// B5. Save to folder: candidates (artifacts checked, changed unchecked, deduped), picker
+// cancel/error/grant, background-poll preservation, and cancel forgetting the destination.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    overrides: { filed: { running: true, status: "running" } },
+  });
+  assert(
+    q2("#save-folder-panel") !== null && q2("#save-panel-title")?.textContent === "Save to folder",
+    "save folder: the inline panel is open with its title",
+  );
+  assert(
+    savePaths().join(",") === "outputs/report.md,outputs/chart.png,outputs/archive.bin,notes.md,src/app.py",
+    "save folder candidates: artifacts first then changed files, deduped by path",
+    savePaths().join(","),
+  );
+  assert(
+    saveKinds().join(",") === "artifact,artifact,artifact,changed,changed",
+    "save folder candidates: artifact/changed kinds are marked",
+    saveKinds().join(","),
+  );
+  assert(saveChecked() === "11100", "save folder candidates: artifacts checked, changed unchecked", saveChecked());
+  assert(
+    (q2('label[for="save-file-0"]')?.textContent ?? "").includes("outputs/report.md") &&
+      (q2('label[for="save-file-0"]')?.textContent ?? "").includes("artifact"),
+    "save folder candidates: the artifact label includes its path and kind",
+    q2('label[for="save-file-0"]')?.textContent,
+  );
+  assert(
+    (q2('label[for="save-file-3"]')?.textContent ?? "").includes("notes.md") &&
+      (q2('label[for="save-file-3"]')?.textContent ?? "").includes("changed file"),
+    "save folder candidates: the changed-file label includes its path and kind",
+    q2('label[for="save-file-3"]')?.textContent,
+  );
+  assert(q2("#save-destination")?.textContent === "No folder chosen yet.", "save folder: no destination yet", q2("#save-destination")?.textContent);
+  assert(q2("#save-confirm")?.disabled === true, "save folder: Save is disabled until a destination is chosen");
+  assert(q2("#save-confirm")?.textContent === "Save 3 files", "save folder: the confirm label counts the checked files", q2("#save-confirm")?.textContent);
+  assert(q2("#save-confirm-overwrite") === null && q2("#save-warning") === null, "save folder: no overwrite warning before a plan");
+  assert(
+    bridgeWriteAttempts.length === 0 && bridgeWrites.length === 0 && bridgePosts("/grants").length === 0,
+    "save folder: opening the panel plans and writes nothing",
+  );
+  assert(
+    !q2("#save-candidates")?.textContent.includes("[object Object]") && !q2("#app")?.textContent.includes(BRIDGE_TOKEN),
+    "save folder: no object artefacts and no bridge token in the DOM",
+  );
+
+  // Picker cancel: no change, no error.
+  bridgeSaveCancelled = true;
+  const cancelMark = bridgeRequests.length;
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => bridgeRequests.length > cancelMark);
+  await wait(120);
+  assert(q2("#save-destination")?.textContent === "No folder chosen yet.", "save picker cancel: the destination is unchanged");
+  assert((q2("#save-error")?.textContent ?? "") === "", "save picker cancel: no error is shown");
+  bridgeSaveCancelled = false;
+
+  // Picker error 503: a fact, destination unchanged, no auto write.
+  bridgeGrantErrorStatus = 503;
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-error")?.textContent ?? "").length > 0);
+  await wait(80);
+  assert(
+    (q2("#save-error")?.textContent ?? "").includes("could not open the folder picker") &&
+      (q2("#save-error")?.textContent ?? "").includes("no native folder picker available"),
+    "save picker error: the 503 is a fact in #save-error",
+    q2("#save-error")?.textContent,
+  );
+  assert(q2("#save-destination")?.textContent === "No folder chosen yet.", "save picker error: the destination is unchanged");
+  bridgeGrantErrorStatus = 0;
+
+  // Successful grant: the destination name appears and Save becomes usable.
+  const pickMark = bridgeRequests.length;
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  assert(q2("#save-destination")?.textContent === "Destination: exports", "save picker: the destination name is shown", q2("#save-destination")?.textContent);
+  assert(q2("#save-error") === null, "save picker: the previous picker error is cleared");
+  assert(q2("#save-confirm")?.disabled === false, "save picker: Save is enabled with a destination and checked files");
+  const saveGrantReq = bridgeGrantPosts("save").slice(-1)[0];
+  assert(
+    saveGrantReq &&
+      saveGrantReq.headers.authorization === "Bearer " + BRIDGE_TOKEN &&
+      JSON.parse(saveGrantReq.body.toString("utf8") || "{}").purpose === "save" &&
+      !JSON.stringify(saveGrantReq.headers).includes("devtoken"),
+    "save picker: POST /grants {purpose:'save'} carries only the bridge token",
+  );
+  assert(bridgeWriteAttempts.length === 0 && bridgeWrites.length === 0, "save picker: choosing a destination writes nothing");
+
+  // Background polling must preserve the checks and the destination.
+  setCheck2(q2("#save-file-2"), false);
+  await wait(60);
+  setCheck2(q2("#save-file-3"), true);
+  await wait(80);
+  assert(saveChecked() === "11010", "save folder: toggling checkboxes updates the selection", saveChecked());
+  assert(q2("#save-confirm")?.textContent === "Save 3 files", "save folder: the label follows the checked count", q2("#save-confirm")?.textContent);
+  await wait(1800);
+  assert(
+    q2("#save-folder-panel") !== null &&
+      q2("#save-destination")?.textContent === "Destination: exports" &&
+      saveChecked() === "11010",
+    "save folder: background polling preserves the panel, destination and checkbox choices",
+    "checked=" + saveChecked() + " dest=" + q2("#save-destination")?.textContent,
+  );
+
+  // Cancel closes the panel and forgets the destination/grant; reopening starts fresh.
+  click2(q2("#save-cancel"));
+  await wait(100);
+  assert(q2("#save-folder-panel") === null, "save cancel: the panel closes");
+  click2(q2("#files-save-folder"));
+  await waitFor(() => q2("#save-folder-panel") !== null);
+  await wait(80);
+  assert(q2("#save-destination")?.textContent === "No folder chosen yet.", "save cancel: the destination is forgotten on reopen");
+  assert(saveChecked() === "11100", "save cancel: the checks reset to artifact-checked defaults on reopen", saveChecked());
+  assert(bridgeWriteAttempts.length === 0 && bridgeWrites.length === 0, "save cancel: nothing is written");
+  click2(q2("#save-cancel"));
+  await wait(80);
+}
+
+// B6. Save with no conflicts: fetch artifact bytes from the console, plan, write with
+// confirm=0, preserve relative paths and bytes, close on success with the exact notice.
+{
+  await openSaveFolder({ diff: saveDiff });
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  assert(bridgeWrites.length === 0 && bridgeWriteAttempts.length === 0, "save success: nothing is written before Save is pressed");
+  const saveMark = calls.length;
+  click2(q2("#save-confirm"));
+  await waitFor(() => q2("#save-folder-panel") === null, 6000);
+  await wait(140);
+  assert(bridgeWrites.length === 3, "save success: one write per selected artifact", "writes=" + bridgeWrites.length);
+  assert(
+    bridgeWrites.map((write) => write.path).join(",") === "outputs/report.md,outputs/chart.png,outputs/archive.bin",
+    "save success: workspace-relative paths and order are preserved under the destination",
+    bridgeWrites.map((write) => write.path).join(","),
+  );
+  assert(bridgeWrites.every((write) => write.confirm === false), "save success: no-conflict writes use confirm=0");
+  assert(
+    Buffer.compare(bridgeDestinationFiles.get("outputs/report.md"), Buffer.from(fileTexts["outputs/report.md"])) === 0 &&
+      Buffer.compare(bridgeDestinationFiles.get("outputs/chart.png"), Buffer.from(chartBytes)) === 0 &&
+      Buffer.compare(bridgeDestinationFiles.get("outputs/archive.bin"), Buffer.from(fileTexts["outputs/archive.bin"])) === 0,
+    "save success: the destination received the console bytes verbatim",
+  );
+  const planReq = bridgePosts("/grants/save_01/plan");
+  assert(
+    planReq.length === 1 &&
+      JSON.parse(planReq[0].body.toString("utf8") || "{}").paths.join(",") === "outputs/report.md,outputs/chart.png,outputs/archive.bin",
+    "save success: plan receives the selected paths in order",
+    planReq.length ? planReq[0].body.toString("utf8") : "no plan",
+  );
+  const artifactGets = calls
+    .slice(saveMark)
+    .filter((call) => call.method === "GET" && /^\/api\/sessions\/filed\/artifacts\/art_/.test(String(call.url)));
+  assert(artifactGets.length === 3, "save success: bytes come from the console artifact download endpoint", "gets=" + artifactGets.length);
+  assert(q2("#notice")?.textContent === "Saved 3 file(s) to exports", "save success: the exact confirmation notice is shown", q2("#notice")?.textContent);
+  assert(q2("#notice")?.classList.contains("ok") === true, "save success: the notice is a confirming colour");
+  assert(q2("#files-view") !== null, "save success: the Files view stays open");
+  assert(
+    !(q2("#app")?.textContent ?? "").includes(BRIDGE_TOKEN) &&
+      !calls
+        .filter((call) => String(call.url).startsWith("/api/"))
+        .some(
+          (call) =>
+            String(call.url).includes(BRIDGE_TOKEN) ||
+            JSON.stringify(call.init?.headers ?? {}).includes(BRIDGE_TOKEN) ||
+            (typeof call.init?.body === "string" && call.init.body.includes(BRIDGE_TOKEN)),
+        ),
+    "save success: the bridge token never appears in the DOM or a console request",
+  );
+  assert(
+    bridgeRequests.every(
+      (req) =>
+        req.headers.authorization === "Bearer " + BRIDGE_TOKEN &&
+        !JSON.stringify(req.headers).includes("devtoken") &&
+        !req.body.toString("utf8").includes("devtoken"),
+    ) && bridgeCorsOk,
+    "save success: every bridge request uses the bridge bearer and never the console token",
+  );
+}
+
+// B7. Overwrite warning: an existing destination requires the explicit Overwrite and save;
+// nothing is written or overwritten before that click, then confirm=1 writes the new bytes.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    setup: () => {
+      bridgeDestinationFiles.set("outputs/report.md", Buffer.from("old report"));
+    },
+  });
+  // Select only outputs/report.md.
+  setCheck2(q2("#save-file-1"), false);
+  await wait(50);
+  setCheck2(q2("#save-file-2"), false);
+  await wait(60);
+  assert(q2("#save-confirm")?.textContent === "Save 1 file", "overwrite: the label counts one selected file", q2("#save-confirm")?.textContent);
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  click2(q2("#save-confirm"));
+  await waitFor(() => q2("#save-confirm-overwrite") !== null, 5000);
+  await wait(120);
+  assert(bridgeWrites.length === 0 && bridgeWriteAttempts.length === 0, "overwrite: nothing is written while awaiting confirmation");
+  assert(bridgeDestinationFiles.get("outputs/report.md").toString() === "old report", "overwrite: the existing file is untouched before confirmation");
+  assert(
+    (q2("#save-warning")?.textContent ?? "").includes("Overwrite: outputs/report.md"),
+    "overwrite: the warning names the overwritten path as a fact",
+    q2("#save-warning")?.textContent,
+  );
+  assert(q2("#save-confirm-overwrite")?.textContent === "Overwrite and save", "overwrite: the explicit confirmation button is shown", q2("#save-confirm-overwrite")?.textContent);
+  assert(q2("#save-confirm")?.disabled === true, "overwrite: the normal Save is disabled while the warning is pending");
+  assert(q2("#save-folder-panel") !== null && q2("#save-destination")?.textContent === "Destination: exports", "overwrite: the panel and destination stay open");
+  assert((q2("#notice")?.textContent ?? "") === "", "overwrite: no success notice before confirmation");
+  click2(q2("#save-confirm-overwrite"));
+  await waitFor(() => q2("#save-folder-panel") === null, 6000);
+  await wait(140);
+  assert(
+    bridgeWrites.length === 1 && bridgeWrites[0].confirm === true && bridgeWrites[0].path === "outputs/report.md",
+    "overwrite: the explicit confirmation writes with confirm=1",
+    JSON.stringify(bridgeWrites.map((write) => ({ path: write.path, confirm: write.confirm }))),
+  );
+  assert(Buffer.compare(bridgeDestinationFiles.get("outputs/report.md"), Buffer.from(fileTexts["outputs/report.md"])) === 0, "overwrite: the destination now holds the new bytes");
+  assert(q2("#notice")?.textContent === "Saved 1 file(s) to exports", "overwrite: the success notice is shown", q2("#notice")?.textContent);
+}
+
+// B8. Changed since snapshot: the plan's changed-since-snapshot fact joins the warning and
+// also requires explicit confirmation; confirm=1 writes the new bytes.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    setup: () => {
+      bridgeDestinationFiles.set("notes.md", Buffer.from("old destination notes"));
+      bridgeChangedSnapshotFiles.add("notes.md");
+    },
+  });
+  for (const selector of ["#save-file-0", "#save-file-1", "#save-file-2"]) {
+    setCheck2(q2(selector), false);
+    await wait(50);
+  }
+  setCheck2(q2("#save-file-3"), true);
+  await wait(80);
+  assert(saveChecked() === "00010", "changed-since: only the changed file notes.md is selected", saveChecked());
+  assert(q2("#save-confirm")?.textContent === "Save 1 file", "changed-since: the label counts one selected file");
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  click2(q2("#save-confirm"));
+  await waitFor(() => q2("#save-confirm-overwrite") !== null, 5000);
+  await wait(120);
+  const warning = q2("#save-warning")?.textContent ?? "";
+  assert(
+    warning.includes("Overwrite: notes.md") && warning.includes("Changed since snapshot: notes.md"),
+    "changed-since: the warning lists both the overwrite and the changed-since-snapshot facts",
+    warning,
+  );
+  assert(bridgeWrites.length === 0, "changed-since: nothing is written before confirmation");
+  assert(bridgeDestinationFiles.get("notes.md").toString() === "old destination notes", "changed-since: the destination file is untouched before confirmation");
+  click2(q2("#save-confirm-overwrite"));
+  await waitFor(() => q2("#save-folder-panel") === null, 6000);
+  await wait(140);
+  assert(
+    bridgeWrites.length === 1 && bridgeWrites[0].confirm === true && bridgeWrites[0].path === "notes.md",
+    "changed-since: the confirmation writes with confirm=1",
+    JSON.stringify(bridgeWrites.map((write) => ({ path: write.path, confirm: write.confirm }))),
+  );
+  assert(Buffer.compare(bridgeDestinationFiles.get("notes.md"), Buffer.from(fileTexts["notes.md"])) === 0, "changed-since: the destination now holds the workspace file's bytes");
+  assert(q2("#notice")?.textContent === "Saved 1 file(s) to exports", "changed-since: the success notice is shown", q2("#notice")?.textContent);
+}
+
+// B9. A 409 at write time (the target appeared between plan and write): the browser stops,
+// re-plans, shows the warning, reports partial facts, and never retries without a click.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    setup: () => {
+      bridgeForce409Paths.add("outputs/report.md");
+    },
+  });
+  setCheck2(q2("#save-file-1"), false);
+  await wait(50);
+  setCheck2(q2("#save-file-2"), false);
+  await wait(60);
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  click2(q2("#save-confirm"));
+  await waitFor(() => q2("#save-confirm-overwrite") !== null, 6000);
+  await wait(160);
+  assert(bridgeWriteAttempts.length === 1 && bridgeWriteAttempts[0].confirm === false, "409: no automatic retry after the conflict", "attempts=" + bridgeWriteAttempts.length);
+  assert(bridgeWrites.length === 0, "409: the conflicting write is not counted as written");
+  assert(
+    (q2("#save-warning")?.textContent ?? "").includes("Overwrite: outputs/report.md"),
+    "409: re-planning shows the overwrite warning for the conflicting path",
+    q2("#save-warning")?.textContent,
+  );
+  const err409 = q2("#save-error")?.textContent ?? "";
+  assert(
+    err409.includes("Failed: outputs/report.md") && err409.includes("file exists: outputs/report.md"),
+    "409: the failure fact names the path and the bridge's conflict sentence",
+    err409,
+  );
+  assert((q2("#save-result")?.textContent ?? "").includes("No files were written."), "409: the result reports that nothing was written", q2("#save-result")?.textContent);
+  const plans = bridgePosts("/grants/save_01/plan");
+  assert(plans.length >= 2, "409: the browser re-planned after the conflict", "plans=" + plans.length);
+  assert(q2("#save-folder-panel") !== null && q2("#save-destination")?.textContent === "Destination: exports", "409: the panel and destination stay open");
+  assert((q2("#notice")?.textContent ?? "") === "", "409: no success notice before the explicit confirmation");
+  click2(q2("#save-confirm-overwrite"));
+  await waitFor(() => q2("#save-folder-panel") === null, 6000);
+  await wait(140);
+  assert(
+    bridgeWriteAttempts.length === 2 && bridgeWriteAttempts[1].confirm === true && bridgeWrites.length === 1 && bridgeWrites[0].confirm === true,
+    "409: Overwrite and save retries with confirm=1 and succeeds",
+    "attempts=" + bridgeWriteAttempts.length + " writes=" + bridgeWrites.length,
+  );
+  assert(Buffer.compare(bridgeDestinationFiles.get("outputs/report.md"), Buffer.from(fileTexts["outputs/report.md"])) === 0, "409: the destination holds the overwritten bytes");
+  assert(q2("#notice")?.textContent === "Saved 1 file(s) to exports", "409: the success notice is shown after the overwrite", q2("#notice")?.textContent);
+}
+
+// B10. Partial failure: the first file is written, the second fails; the panel stays open with
+// the destination, the written and failed files are reported, and there is no success notice.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    setup: () => {
+      bridgeFailPaths.set("outputs/chart.png", {
+        status: 500,
+        error: "simulated write failure: outputs/chart.png",
+      });
+    },
+  });
+  setCheck2(q2("#save-file-2"), false);
+  await wait(60);
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  click2(q2("#save-confirm"));
+  await waitFor(() => (q2("#save-error")?.textContent ?? "").length > 0, 6000);
+  await wait(140);
+  assert(
+    bridgeWrites.length === 1 && bridgeWrites[0].path === "outputs/report.md" && bridgeWrites[0].confirm === false,
+    "partial failure: the successful file is written",
+    JSON.stringify(bridgeWrites.map((write) => write.path)),
+  );
+  assert(
+    bridgeWriteAttempts.length === 2 && bridgeWriteAttempts[1].path === "outputs/chart.png",
+    "partial failure: the failed file was attempted after the successful one",
+    JSON.stringify(bridgeWriteAttempts.map((attempt) => attempt.path)),
+  );
+  assert(q2("#save-folder-panel") !== null, "partial failure: the panel stays open");
+  assert(q2("#save-destination")?.textContent === "Destination: exports", "partial failure: the destination is kept");
+  assert(
+    (q2("#save-result")?.textContent ?? "").includes("Written: outputs/report.md"),
+    "partial failure: the result names the written file",
+    q2("#save-result")?.textContent,
+  );
+  const partialErr = q2("#save-error")?.textContent ?? "";
+  assert(
+    partialErr.includes("Failed: outputs/chart.png") && partialErr.includes("simulated write failure: outputs/chart.png"),
+    "partial failure: the error names the failed file and the bridge's sentence",
+    partialErr,
+  );
+  assert((q2("#notice")?.textContent ?? "") === "", "partial failure: no success notice is shown");
+  assert(q2("#save-confirm")?.disabled === false, "partial failure: Save is usable again for a retry");
+  assert(q2("#files-view") !== null, "partial failure: the Files view stays open");
+  assert(
+    bridgeDestinationFiles.has("outputs/report.md") && !bridgeDestinationFiles.has("outputs/chart.png"),
+    "partial failure: only the successful file reached the destination",
+  );
+}
+
+// B11. A changed workspace file that has since been deleted (404 on the download) is skipped
+// with a fact; when nothing remains there is no plan or write and the panel stays open.
+{
+  await openSaveFolder({
+    diff: saveDiff,
+    setup: () => {
+      workspaceBySession.filed.entries = workspaceBySession.filed.entries.filter(
+        (entry) => entry.path !== "notes.md",
+      );
+    },
+  });
+  for (const selector of ["#save-file-0", "#save-file-1", "#save-file-2"]) {
+    setCheck2(q2(selector), false);
+    await wait(50);
+  }
+  setCheck2(q2("#save-file-3"), true);
+  await wait(80);
+  click2(q2("#save-pick-folder"));
+  await waitFor(() => (q2("#save-destination")?.textContent ?? "").includes("exports"));
+  await wait(80);
+  click2(q2("#save-confirm"));
+  await waitFor(() => (q2("#save-result")?.textContent ?? "").length > 0, 5000);
+  await wait(140);
+  const skipResult = q2("#save-result")?.textContent ?? "";
+  assert(
+    skipResult.includes("Skipped (no longer in the workspace): notes.md") &&
+      skipResult.includes("No files were written."),
+    "deleted changed file: the skip is a fact in #save-result and nothing was written",
+    skipResult,
+  );
+  assert(q2("#save-error") === null, "deleted changed file: a skip is a fact, not an error");
+  assert(
+    bridgeWriteAttempts.length === 0 && bridgeWrites.length === 0 && bridgePosts("/grants/save_01/plan").length === 0,
+    "deleted changed file: no plan or write is sent for the skipped file",
+  );
+  assert(q2("#save-folder-panel") !== null && q2("#save-destination")?.textContent === "Destination: exports", "deleted changed file: the panel and destination stay open");
+  assert((q2("#notice")?.textContent ?? "") === "", "deleted changed file: no success notice");
+}
+
+// B12. P2 panels are styled by the Luna CSS Style API, not by hand-written view CSS in
+// index.html: the served page stays the v0.19.3 base/token layer, the P2 rules are generated
+// atoms in the single #luna-css sheet, and the P2 DOM keeps its marker classes first plus
+// wired atoms (including the snapshot panel and the selected candidate state).
+{
+  const servedHtml2 = fs.readFileSync(htmlPath, "utf8");
+  const lunaCssNow = q2("style#luna-css")?.textContent ?? "";
+  const tokensOf = (el) =>
+    (el?.getAttribute("class") ?? "").split(/\s+/).filter(Boolean);
+  const inSheet = (token) =>
+    lunaCssNow.includes("." + token + "{") || lunaCssNow.includes("." + token + ":");
+  const atomWired = (el, markers) => {
+    const tokens = tokensOf(el);
+    const missing = markers.filter((marker) => !tokens.includes(marker));
+    const atoms = tokens.filter((token) => token.startsWith("_"));
+    const unwired = atoms.filter((token) => !inSheet(token));
+    return el !== null && missing.length === 0 && atoms.length > 0 && unwired.length === 0;
+  };
+  const p2StaticSelectors = [".open-folder{", ".snapshot-panel{", ".snapshot-skipped{", ".save-folder-panel{", ".save-candidates{", ".save-warning{", ".save-actions{"];
+  const p2Decls = ["max-height:120px", "max-height:220px", "background:#241e12", "border:1px solid #5a4a29", "min-height:18px", "accent-color:var(--accent)", "border-radius:9px", "flex:1 1 auto"];
+  assert(
+    p2StaticSelectors.every((selector) => !servedHtml2.includes(selector)) &&
+      !servedHtml2.includes("[object Object]") && q2("style#luna-css") !== null &&
+      p2Decls.every((decl) => lunaCssNow.includes(decl)) &&
+      /@media\(max-width:520px\)\{\._/.test(lunaCssNow) &&
+      !lunaCssNow.includes("[object") && !lunaCssNow.includes("undefined"),
+    "migration css: P2 panel CSS is generated atoms in #luna-css (P2 rules and 520px atoms), not hand-written in index.html",
+    "static=" + p2StaticSelectors.filter((selector) => servedHtml2.includes(selector)).join(",") +
+      " missingDecls=" + p2Decls.filter((decl) => !lunaCssNow.includes(decl)).join(","),
+  );
+  const saveChecks =
+    atomWired(q2("#save-folder-panel"), ["save-folder-panel"]) &&
+    atomWired(q2("#save-candidates"), ["save-candidates"]) &&
+    atomWired(q2("#save-file-0"), ["save-check"]) &&
+    atomWired(q2('label[for="save-file-0"]'), ["save-candidate-label"]) &&
+    atomWired(q2("#save-candidates li.selected"), ["save-candidate", "selected"]) &&
+    atomWired(q2("#save-result"), ["hint"]) &&
+    tokensOf(q2("#save-result")).some((token) => token.startsWith("_") && lunaCssNow.includes("." + token + "{margin:0}"));
+  click2(q2("#new-session"));
+  await wait(140);
+  click2(q2("#open-folder"));
+  await waitFor(() => q2("#folder-snapshot") !== null, 4000);
+  await wait(100);
+  const snapshotChecks =
+    atomWired(q2("#open-folder"), ["attach-button", "open-folder"]) &&
+    tokensOf(q2("#open-folder")).some((token) => token.startsWith("_") && lunaCssNow.includes("." + token + "{flex:none}")) &&
+    atomWired(q2("#folder-snapshot"), ["snapshot-panel"]) &&
+    atomWired(q2("#folder-name"), ["snapshot-name"]) &&
+    atomWired(q2("#folder-summary"), ["snapshot-summary"]) &&
+    atomWired(q2("#folder-skipped"), ["snapshot-skipped"]) &&
+    atomWired(q2("#folder-skipped li"), []) &&
+    atomWired(q2("#folder-freehand"), ["hint"]) &&
+    atomWired(q2("#folder-snapshot-confirm"), ["create"]) &&
+    atomWired(q2("#folder-snapshot-cancel"), ["cancel"]);
+  assert(
+    saveChecks && snapshotChecks,
+    "migration css: the P2 snapshot/save panels keep their marker classes first plus wired P2 atoms (selected candidate, panel hints, actions)",
+    "panel=" + (q2("#folder-snapshot")?.getAttribute("class") ?? "") + " confirm=" + (q2("#folder-snapshot-confirm")?.getAttribute("class") ?? "") + " save=" + saveChecks,
+  );
+  click2(q2("#folder-snapshot-cancel"));
+  await wait(80);
+  click2(q2("#cancel-new"));
+  await wait(80);
+  assert(
+    !(q2("#app")?.textContent ?? "").includes("[object Object]") &&
+      qa2("style").length === 2 && doc2.querySelector("style#files-styles") === null &&
+      doc2.head.lastElementChild?.id === "luna-css",
+    "migration css: P2 panels inject no extra stylesheet, keep one #luna-css and render no [object Object]",
+    qa2("style").map((s) => s.id || "(static)").join(","),
+  );
+}
+
+await new Promise((resolve) => bridgeServer.close(resolve));
+
 
 
 out("");

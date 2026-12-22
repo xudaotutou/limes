@@ -14,10 +14,14 @@ and limits. The decision record is [ADR 0010](../docs/adr/0010-moonbit-console.m
 Feature-complete: the API (including the P0/P0.1/P1a/P1b session file surface, Projects, patch
 export and person-initiated push, the Phase 1 model-proposed tool control/operator API), the
 SQLite WAL control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4,
-`console.db`), the containerized `setup`/`start`/`down` host bootstrap, the env-driven
-`serve` and the golden black-box contract are implemented, and `just console*` / the console
-Containerfiles build this module. The console image carries `git` for P1b repository sources
-(a console control-plane dependency, never an agent tool).
+`console.db`), the containerized `setup`/`start`/`down` host bootstrap with the **P2 local
+host bridge** (`bridge` command and lifecycle; `/api/host` `host_bridge` capability), the
+env-driven `serve` and the golden black-box contract are implemented, and `just console*` /
+the console Containerfiles build this module. The console image carries `git` for P1b
+repository sources (a console control-plane dependency, never an agent tool). The **P2 host
+bridge** is host-side: the console server only validates/redacts `LIMES_HOST_BRIDGE_URL`/
+`_TOKEN` and reports `host_bridge` at `GET /api/host`; it never calls the bridge, spawns it or
+learns a folder path (see [Local host bridge (P2)](#local-host-bridge-p2)).
 The 43-case contract runs against a checked-in golden store: 18 transcripts captured from the
 Rust console before it was removed, plus 25 recorded from the MoonBit candidate — the eight
 earlier candidate cases (`startup/startup_fail_closed` after the single-operator change, the
@@ -34,9 +38,9 @@ that console.
 
 | package | owns | state |
 |---|---|---|
-| `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve` | complete |
-| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch` and `/push`, `/api/host`) and `projects.mbt` (`/api/projects` CRUD); the model-facing `/mcp` control endpoint (`tool.propose`) and operator `/api/tool-proposals` routes (Phase 1 tool sedimentation) — reads from launcher/`db`, streams bytes into launcher, writes no files; DB writes go through `console/db` and artifact files through `console/launcher/tools.mbt` | complete |
-| `console/core/` | config (incl. `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`), ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention, MCP registry + effective control/catalog helpers (registry + DB active tools + `limes_control`, per-session catalogs) | complete |
+| `console/src/` | executable: CLI parsing and help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` bootstrap, banner, listener, signals, env-driven `serve`; **P2 local host bridge** (`bridge.mbt`: loopback HTTP protocol, deterministic walker + skip/secret rules, SHA-256 manifest, native picker, in-memory grants, save plan/atomic write, path/symlink checks, `bridge` command) and bridge start/down lifecycle (mint token, detached child, state file `<home>/host-bridge.json`, health wait, `--detach`, cleanup) | complete |
+| `console/server/` | **the only package that imports MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; session-file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch` and `/push`, `/api/host` with `files` + `host_bridge: {"url","token"} | null`) and `projects.mbt` (`/api/projects` CRUD); the model-facing `/mcp` control endpoint (`tool.propose`) and operator `/api/tool-proposals` routes (Phase 1 tool sedimentation) — reads from launcher/`db`, streams bytes into launcher, writes no files; DB writes go through `console/db` and artifact files through `console/launcher/tools.mbt`; never calls the P2 host bridge, never spawns it, never learns a folder path | complete |
+| `console/core/` | config (incl. `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL`, `LIMES_TOOL_PROPOSALS`; P2 `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` with both-or-neither/loopback/64-hex validation and redacted Debug), ids, token authentication, console audit (via `console/db`: `console_audit`), quota, retention, MCP registry + effective control/catalog helpers (registry + DB active tools + `limes_control`, per-session catalogs) | complete |
 | `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI local profiles, K8s, launch records and file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **session file store** (`files.mbt`: `FileLimits`, path normalization, upload staging, source materialization/rollback, workspace tree/read/preview, diff read, snapshot blobs, artifact snapshot/pin/preview/download, declared-manifest snapshot), **human files** (`human_files.mbt`: attach/list, running-session/conflict/limit checks, staging consumed on success, `0644` human-channel blobs in `0755` dirs readable by the agent), the **manifest reader** (`artifact_manifest.mbt`: `outputs/artifacts.json`), **P1b Git** (`git.mbt`: token resolution/redaction, URL/ref/branch validation, clone, push, project materialization/`project.md`), and **Phase 1 tool artifacts** (`tools.mbt`: manifest/path/digest validation, `permissions_empty`, quotas, candidate store, atomic active materialization/removal) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
 | `console/db/` | **sixth package**: calls SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`, declared 0.22.7 and resolved 0.22.11), schema v1/v2/v3/v4 + migrations, one-time legacy importer, `launches`/`console_audit`/`file_sessions`/`sources` (incl. Git `url`/`ref`/`commit`)/`human_files`/`artifacts`/`projects` APIs (`artifacts.from` ∈ `outputs`/`pinned`/`declared`, `mode` ∈ `files`/`empty`/`repo`), plus Phase 1 `tools`/`tool_builds`/`capability_grants`/`control_events` APIs (`tools.mbt`); the only package that calls SQLite; statically linked into the console binary | complete |
@@ -52,8 +56,11 @@ captured from the Rust oracle before it was removed and 25 recorded from the Moo
 candidate (the eight earlier candidate cases plus the 17 oracle-captured cases re-recorded on
 2026-12-21 for the DB-backed store and `console.db` error text), with `recordedFrom`
 provenance per case in the manifest; the suite runs in candidate-only golden mode. Package
-tests: core 60, session 41, launcher 132, server 66, src 72, db 40 (411 total); `just moon-test` runs them
-(with the rest of the workspace), or `just console-test` for the console packages only.
+tests at v0.20.0: **436** total (src 89, server 67, core 67, launcher 132, session 41, db 40).
+v0.19.3 was 411 (src 72, server 66, core 60, launcher 132, session 41, db 40); P2 adds +17
+`console/src` bridge protocol/lifecycle/CLI tests, +7 `console/core` config/redaction tests
+and +1 `console/server` `/api/host` test. `just moon-test` runs them (with the rest of the
+workspace), or `just console-test` for the console packages only.
 
 ## Build and test
 
@@ -130,17 +137,23 @@ shape; Kubernetes runs the same `limes-console:dev` image as a Deployment with
   and prints `URL: http://127.0.0.1:<port>/` and `Token: <token>`. Unless `--detach`, it then
   opens the browser unless `--no-open`/`LIMES_NO_BROWSER=1` and blocks (SIGINT/SIGTERM stops
   and removes the container it started; the container exiting on its own is an error).
-  `--detach` returns after printing without opening the browser. Operator settings are
+  `--detach` returns after printing without opening the browser. **P2:** `start` also mints a
+  bridge token, starts the local host bridge (state file `<home>/host-bridge.json`), waits for
+  it and passes `LIMES_HOST_BRIDGE_URL`/`_TOKEN` into the container when healthy; a bridge
+  failure warns and continues with `host_bridge: null`. Foreground `start` stops the bridge it
+  started on exit; `--detach` leaves it for `down`. Operator settings are
   forwarded when set: `LIMES_CONSOLE_TOKEN_USER`, `LIMES_MAX_SESSIONS_PER_OWNER`,
   `LIMES_MAX_SPEND_USD_PER_OWNER` and `LIMES_RETENTION_DAYS`, plus
   `LIMES_TOOLHOST_URL`, `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` when set; the
   audit file is fixed to `/state/audit/usage.jsonl` inside the container (a host
   `LIMES_AUDIT_FILE` is ignored by `start`), and `serve` (hand-run or K8s) still honours its
   env's `LIMES_AUDIT_FILE`.
-- `limes-console down [--config-dir DIR]` reads `config.json`, stops and removes the owned
-  `limes-console` container, refuses a foreign one, and treats an absent container as ok;
-  session containers and state files are untouched. There is no `status` subcommand on
-  Linux; the Windows/Kiri launcher has one.
+- `limes-console down [--config-dir DIR]` reads `config.json`, stops the local host bridge
+  recorded in `<home>/host-bridge.json` (best-effort; also when the container is already
+  absent) and removes that state file, then stops and removes the owned `limes-console`
+  container, refuses a foreign one, and treats an absent container as ok; session containers
+  and state files are untouched. There is no `status` subcommand on Linux; the Windows/Kiri
+  launcher has one.
 - `limes-console serve` (and the default with no command) is the in-container, env-driven
   mode: `LIMES_CONSOLE_TOKEN` is required; `LIMES_CONSOLE_TOKEN_USER` (default `operator`)
   labels the operator; `LIMES_LAUNCHER=socket` (with `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`,
@@ -170,6 +183,94 @@ name remains accepted as an alias for `socket`.
 
 Every flag and error is documented in [docs/local-first.md](../docs/local-first.md). The
 command contract is the help text in `console/src/cli.mbt`.
+
+## Local host bridge (P2)
+
+Since v0.20.0 (**P2** of [ADR 0031](../docs/adr/0031-session-file-io-sources-workspace-artifacts.md);
+protocol, limits and picker in [ADR 0034](../docs/adr/0034-local-host-bridge.md)) the Linux
+host entry ships a **local-only loopback host bridge** for **Open a folder…** and **Save to
+folder…**. The operator guide is
+[local-first](../docs/local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder);
+the service view is [operations](../docs/operations.md#local-host-bridge); the Windows
+counterpart is `tools/limes-launcher` (`lib/bridge.mjs`).
+
+**What the console does — and does not do.** The console server is **read-only** with respect
+to the bridge: it never calls it, never spawns it, never lists a host folder and never learns
+a folder path. It only (a) validates two env values at startup, (b) reports them to the
+authenticated browser at `GET /api/host`, and (c) continues to serve the existing upload,
+session, artifact and workspace routes the browser uses. The token is never put in
+`/api/health`, logs, errors, audit, DB rows, launch records, session env or catalogs; the
+console token is never sent to the bridge.
+
+**Env and validation (`console/core/config.mbt`).** `LIMES_HOST_BRIDGE_URL` and
+`LIMES_HOST_BRIDGE_TOKEN` are both unset/empty (bridge off) or both set (on). `start`/`up`
+mint a fresh token (32 random bytes → 64 lower-case hex), pass both values into the console
+container only when the bridge came up, and never print/persist the token. A partial pair, a
+URL that is not `http://` loopback (`127.0.0.1`/`localhost`/`[::1]`), or an empty/non-hex token
+is a startup error **naming the variable** (never the value); `Config` Debug output redacts
+the token. `host_bridge_url`/`host_bridge_token` are the only new config fields; existing
+fields are unchanged, and `start` forwards the two env names only when enabled.
+
+**`GET /api/host`.** Authenticated (`GET,HEAD` only, auth-before-404 as before); keeps
+`files` and adds `host_bridge`:
+
+```json
+{"files": true, "host_bridge": {"url": "http://127.0.0.1:41234", "token": "<64 hex>"}}
+{"files": true, "host_bridge": null}
+```
+
+`host_bridge` is `null` when both env vars are unset/empty — K8s, remote consoles, a
+hand-run `serve`, or a local `start`/`up` whose bridge failed to start. It is never in
+`/api/health` or any other route. The UI calls the bridge directly at `url` with
+`Authorization: Bearer <token>` (CORS is restricted by the bridge to the console origins
+`start`/`up` pass).
+
+**Linux `bridge` command and lifecycle (`console/src`).**
+
+```sh
+limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD]
+                     [--state-file FILE]
+```
+
+- Binds `127.0.0.1:<port>` only (default `127.0.0.1:0`, ephemeral), requires
+  `LIMES_HOST_BRIDGE_TOKEN` (64 lower-case hex; exit 2 if missing/invalid; never printed or
+  in argv), writes an optional `0600` atomic state file
+  `{pid,url,origins,started_at}` (never the token), prints
+  `limes-host-bridge listening on http://127.0.0.1:<port>`, and removes the state file on
+  clean SIGTERM. `--picker CMD` overrides `LIMES_HOST_BRIDGE_PICKER`; Linux auto-detects
+  `zenity --file-selection --directory` then `kdialog --getexistingdirectory`; a custom picker
+  runs as a host-owned command (`/bin/sh -c`, filtered env + `LIMES_HOST_BRIDGE_PURPOSE`), its
+  first stdout line is the chosen directory, cancel is a non-zero/empty result, and a missing
+  picker is `503`. It serves the protocol in
+  [ADR 0034 §2](../docs/adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1):
+  `GET /health` (public), `POST /grants`, `GET /grants/{id}`,
+  `GET /grants/{id}/files?path=…`, `POST /grants/{id}/plan` (save only) and
+  `POST /grants/{id}/files?path=…&confirm=0|1` (save only).
+- `start` stops any bridge recorded in `<home>/host-bridge.json`, mints the token, launches
+  `bridge` as a detached child, waits up to 5 s for the state file and `/health`, and passes
+  `LIMES_HOST_BRIDGE_URL`/`_TOKEN` only when healthy; a failure warns and continues without
+  bridge env (`host_bridge: null`). Foreground `start` stops the bridge it started on
+  exit/SIGINT/SIGTERM; `--detach` leaves it for `down`. `down` stops the recorded bridge
+  (best-effort, even when the console container is absent) and removes the state file;
+  session containers and state are untouched. `setup` and `serve` are unchanged.
+- **No DB or audit work.** Grants live in bridge memory (max 64, oldest evicted; ids 32 hex;
+  restart drops them); the bridge reads no `console.db`, writes no audit row and holds no
+  console/provider token. `console.db` stays schema v4; the eleven `console_audit` actions are
+  unchanged. Open a folder enters through the existing upload/create path (`attach` audit on
+  Create; staging uploads are unaudited); Save to folder fetches artifacts through the
+  existing `GET /api/sessions/{id}/artifacts/{aid}` (`artifact_download` audit) and changed
+  files through the workspace download route (unaudited); bridge writes into the chosen folder
+  are not console audit rows.
+
+**Tests.** `console/src` bridge tests (17 new tests; package total 72→89) cover the protocol
+over an in-process loopback `@http.Server` with fake picker dirs, the walker/skip/secret/
+SHA-256 rules, limits, grants, read/plan/write, path/symlink checks, the picker/CLI, and
+`start`/`down` lifecycle (fake process runner/state); `console/core` has 7 config/redaction
+tests (67 total); `console/server` has the `/api/host` configured test (67 total);
+`tests/host_bridge_tests.sh` (`just bridge-test`, 382 checks) drives the built binary end to
+end; the container smoke (CI-only) asserts `host_bridge` non-null on local `start`, bridge
+`/health`, state file `0600`, `down` stopping it, and `null` where no bridge. The 43-case
+golden harness is unchanged.
 
 ## Control-plane store: `console.db`
 
@@ -400,9 +501,12 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
   `size` and `LIMES_MAX_UPLOAD_BYTES` (413), verifies the hash on finish, and rejects an
   already-complete upload with 409. `POST /api/uploads` and `POST /api/sessions` still use
   the JSON reader.
-- **Capability gate.** `GET /api/host` returns `{"files": <bool>, "host_bridge": null}`;
-  `files` is true for the `socket` launcher and for `k8s` with `LIMES_LAUNCHER_STATE_PVC`,
-  false for `none`, legacy local or K8s without the claim. When `files` is false, uploads are
+- **Capability gate.** `GET /api/host` returns `{"files": <bool>, "host_bridge": null}` on
+  K8s/remote/no bridge env, or `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`
+  when the local host entry started the P2 bridge (`start`/`up`); `host_bridge` is never in
+  `/api/health` or any other route. `files` is true for the `socket` launcher and for `k8s`
+  with `LIMES_LAUNCHER_STATE_PVC`, false for `none`, legacy local or K8s without the claim.
+  When `files` is false, uploads are
   refused with 400 (capability message naming the missing shared state root/claim). A create
   with `sources` or `project_id` is refused with 400 on K8s without the claim and on the
   legacy local launcher, but the read-only `none` launcher keeps its existing **501**
@@ -468,7 +572,7 @@ bytes remain files, human-file bytes and `project.md` stay on the human channel,
 | `POST /api/sessions/{id}/artifacts` | pin `{path, title?}`; 201 `{artifact, created:true}` / 200 `{artifact, created:false}`; audits `artifact_pin` |
 | `GET /api/sessions/{id}/artifacts/{aid}` | attachment; GET audits `artifact_download` (ok true/false), HEAD does not audit |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | safe preview; 415/413 |
-| `GET /api/host` | `{"files": <bool>, "host_bridge": null}` |
+| `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, with the local host bridge running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote stays `null` |
 
 The operator guide for the flow, limits and views is
 [docs/local-first.md#files-and-outputs](../docs/local-first.md#files-and-outputs); the
@@ -693,8 +797,9 @@ See [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1) and
   human claim (501 when the launch record's `human_claim` is missing/mismatched); `project.md`
   is written under `<home>/human/` and reaches the Pod only when that claim is shared (a
   project session still starts without it, but the agent does not see the file; no separate
-  refusal); `GET /api/host` reports `files` and `host_bridge: null` (P2 bridge, P3 connectors
-  pending).
+  refusal); `GET /api/host` reports `files` and `host_bridge: {"url","token"} | null` (the
+  object on a local host with the P2 bridge running, `null` on K8s/remote/no bridge env; P3
+  connectors pending). See [Local host bridge (P2)](#local-host-bridge-p2).
 - **P1a human files and declared artifacts (ADR 0031 P1a update).** Human files are a separate
   data class: `human_files` rows in `console.db` and bytes on the human channel
   (`human/<session>/files/`, dirs `0755`/files `0644` so a different-uid agent can read them;
@@ -804,12 +909,15 @@ MoonBit adapter owns the current behaviour, and the golden transcripts pin the c
   patch/push flows; the Docker/CI-only `tests/console_container_tests.sh` has a files phase
   asserting the DB rows/blobs, the human file, the declared artifact, the bare-repo session,
   patch export, push and the project session/`project.md`. A live Docker/Podman/Kubernetes
-  file run has not been recorded from this tree. Not in P0/P1a/P1b: host mounts, live folder
-  sync, the native folder bridge (P2, `GET /api/host` returns `host_bridge: null`), PR
-  creation/`gh`, SSH remotes, force push, a zip artifact bundle, live project checkouts,
-  multi-repo/GitHub App flows (future), connectors (P3), mid-session source changes,
-  rich/PDF previews, human-file delete/rename/overwrite, and automated pruning of
-  sources/artifacts (retention prunes only `ephemeral/`). Session records under
+  file run has not been recorded from this tree. **P2** adds the local-only host bridge
+  (`bridge.mbt` + `start`/`down`; see [Local host bridge (P2)](#local-host-bridge-p2)); the
+  bridge is local-only, copies in/out and is not a mount or live sync. Not in P0/P1a/P1b/P2:
+  host mounts, live folder sync, arbitrary browser path access, a secret-include override,
+  a bridge in K8s/remote (`host_bridge: null` there), Git via bridge, a zip bundle, model
+  folder access, persisted grants/paths, PR creation/`gh`, SSH remotes, force push, live
+  project checkouts, multi-repo/GitHub App flows (future), connectors (P3), mid-session
+  source changes, rich/PDF previews, human-file delete/rename/overwrite, and automated
+  pruning of sources/artifacts (retention prunes only `ephemeral/`). Session records under
   `sessions/<id>/` remain model-writable as before; the file facts and human files do not.
   Windows/Kiri `tools/limes-launcher` does not forward the file-limit env vars yet. See
   [docs/limitations.md](../docs/limitations.md).

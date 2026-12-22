@@ -970,4 +970,31 @@ else
   bad "k8s README: missing the operator-built toolhost image, read-only mount, internal URL/token pair, reserved names or schema v4"
 fi
 
+# ---- console: the local host bridge stays local-only (K8s keeps host_bridge:null) -----
+# P2 (ADR 0034): the bridge is started only by the local host entries (`limes-console start`
+# on Linux, tools/limes-launcher `up` on Windows), which pass LIMES_HOST_BRIDGE_URL/_TOKEN
+# to the console container; K8s/remote consoles have no bridge and GET /api/host returns
+# host_bridge:null. The token is per-start and loopback-only, so no manifest may enable these
+# variables (documented comments in deploy/console.yaml are fine).
+bridge_env_hits=""
+for f in "$CONSOLE" "$K8S" "$KIRI_CONSOLE_PATCH" "$K8S_CONSOLE_PATCH" "$COMPOSE"; do
+  [ -f "$f" ] || continue
+  if grep -nE 'LIMES_HOST_BRIDGE_(URL|TOKEN)' "$f" | grep -vE '^[0-9]+:[[:space:]]*#' >/dev/null 2>&1; then
+    bridge_env_hits="$bridge_env_hits $(basename "$f")"
+  fi
+done
+if [ -z "$bridge_env_hits" ]; then
+  ok "deploy: no Kubernetes/Compose console manifest sets LIMES_HOST_BRIDGE_URL/_TOKEN (host bridge is local-only)"
+else
+  bad "deploy: manifests enable the local-only host bridge env:$bridge_env_hits"
+fi
+if grep -qF 'LIMES_HOST_BRIDGE_URL' "$CONSOLE" &&
+   grep -qF 'LIMES_HOST_BRIDGE_TOKEN' "$CONSOLE" &&
+   grep -qF 'host_bridge:null' "$CONSOLE" &&
+   grep -qF 'Local host bridge (P2' "$CONSOLE"; then
+  ok "console: deploy/console.yaml documents the local-only host bridge (K8s keeps host_bridge:null)"
+else
+  bad "console: deploy/console.yaml no longer documents the local-only host bridge"
+fi
+
 if [ "$fails" -eq 0 ]; then echo "all deploy checks passed"; else echo "$fails deploy check(s) failed"; exit 1; fi

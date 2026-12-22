@@ -664,6 +664,17 @@ pub const PROVIDER_CONFIG_FILE_VAR : String = "LIMES_PROVIDER_CONFIG_FILE"
 pub const PROVIDER_SECRETS_DIR_VAR : String = "LIMES_PROVIDER_SECRETS_DIR"
 
 ///|
+/// Local-only host bridge base URL (`http://127.0.0.1:<port>`). Set together with
+/// `LIMES_HOST_BRIDGE_TOKEN` by the local host entry; unset or empty leaves the bridge
+/// disabled (K8s, remote and read-only consoles keep `host_bridge: null`).
+pub const HOST_BRIDGE_URL_VAR : String = "LIMES_HOST_BRIDGE_URL"
+
+///|
+/// Local-only host bridge bearer token (64 lower-case hex). The console hands it to the
+/// browser only through authenticated `GET /api/host`; never logged or printed.
+pub const HOST_BRIDGE_TOKEN_VAR : String = "LIMES_HOST_BRIDGE_TOKEN"
+
+///|
 pub(all) struct Config {
   /// $LIMES_HOME: sessions live at <home>/sessions/<id>.
   mut home : String
@@ -703,12 +714,16 @@ pub(all) struct Config {
   mut provider_config_file : String
   /// Directory of per-provider LLM credential files; never mounted into an agent.
   mut provider_secrets_dir : String
+  /// Local host bridge origin (`LIMES_HOST_BRIDGE_URL`); empty = bridge disabled.
+  mut host_bridge_url : String
+  /// Local host bridge bearer token (`LIMES_HOST_BRIDGE_TOKEN`); never logged or printed.
+  mut host_bridge_token : String
 }
 
 ///|
 /// Redacted display: every secret is replaced before printing.
 pub impl Show for Config with fn to_string(self : Config) -> String {
-  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, toolhost_url: \{debug_quote(self.toolhost_url)}, tool_auto_global: \{self.tool_auto_global}, tool_proposals: \{self.tool_proposals}, console_self_url: \{debug_quote(self.console_self_url)}, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)} }"
+  "Config { home: \{debug_quote(self.home)}, auth: \{self.auth.to_string()}, listen: \{self.listen.to_string()}, ui_dist: \{debug_quote(self.ui_dist)}, launcher: \{self.launcher.backend.as_str()}, max_sessions_per_owner: \{self.max_sessions_per_owner}, max_spend_usd_per_owner: \{self.max_spend_usd_per_owner}, retention_days: \{self.retention_days}, audit_file: \{debug_quote(self.audit_file)}, mcp_config_file: \{debug_quote(self.mcp_config_file)}, mcp_secrets_dir: \{debug_quote(self.mcp_secrets_dir)}, mcp_internal_token: <redacted>, toolhost_url: \{debug_quote(self.toolhost_url)}, tool_auto_global: \{self.tool_auto_global}, tool_proposals: \{self.tool_proposals}, console_self_url: \{debug_quote(self.console_self_url)}, provider_config_file: \{debug_quote(self.provider_config_file)}, provider_secrets_dir: \{debug_quote(self.provider_secrets_dir)}, host_bridge_url: \{debug_quote(self.host_bridge_url)}, host_bridge_token: <redacted> }"
 }
 
 ///|
@@ -827,6 +842,10 @@ pub fn Config::from_source(
   let provider_secrets_dir = non_empty(get(PROVIDER_SECRETS_DIR_VAR)).unwrap_or(
     "",
   )
+  let (host_bridge_url, host_bridge_token) = match read_host_bridge(get) {
+    Ok(pair) => pair
+    Err(error) => return Err(error)
+  }
   Ok({
     home: resolved_home,
     auth,
@@ -846,6 +865,8 @@ pub fn Config::from_source(
     console_self_url,
     provider_config_file,
     provider_secrets_dir,
+    host_bridge_url,
+    host_bridge_token,
   })
 }
 
@@ -857,6 +878,125 @@ fn strip_trailing_slashes(value : String) -> String {
     trimmed = trimmed[:trimmed.length() - 1].to_owned()
   }
   trimmed
+}
+
+///|
+/// The local host bridge pair from the environment: both unset/empty is off (`("", "")`),
+/// one of them alone is a refusal naming the missing variable, and a set pair must be an
+/// `http://` loopback origin plus a 64 lower-case hex token. Error messages name the
+/// offending variable and never echo the token value.
+fn read_host_bridge(
+  get : (String) -> String?,
+) -> Result[(String, String), String] {
+  let url = non_empty(get(HOST_BRIDGE_URL_VAR))
+  let token = non_empty(get(HOST_BRIDGE_TOKEN_VAR))
+  match (url, token) {
+    (None, None) => Ok(("", ""))
+    (Some(_), None) =>
+      Err(
+        "\{HOST_BRIDGE_URL_VAR} is set but \{HOST_BRIDGE_TOKEN_VAR} is unset or empty. Set both \{HOST_BRIDGE_URL_VAR} and \{HOST_BRIDGE_TOKEN_VAR} to enable the local host bridge, or unset both to disable it.",
+      )
+    (None, Some(_)) =>
+      Err(
+        "\{HOST_BRIDGE_TOKEN_VAR} is set but \{HOST_BRIDGE_URL_VAR} is unset or empty. Set both \{HOST_BRIDGE_URL_VAR} and \{HOST_BRIDGE_TOKEN_VAR} to enable the local host bridge, or unset both to disable it.",
+      )
+    (Some(url), Some(token)) => {
+      let origin = match validate_host_bridge_url(url) {
+        Ok(origin) => origin
+        Err(error) => return Err(error)
+      }
+      if !host_bridge_token_valid(token) {
+        return Err(
+          "\{HOST_BRIDGE_TOKEN_VAR} must be exactly 64 lower-case hexadecimal characters (32 random bytes, for example `openssl rand -hex 32`). The token value is never echoed in errors.",
+        )
+      }
+      Ok((origin, token))
+    }
+  }
+}
+
+///|
+/// Validate and normalize a host bridge origin. Only `http://` loopback origins are
+/// accepted (`127.0.0.1`, `localhost` or `[::1]`, with an explicit port 1-65535); https,
+/// non-loopback hosts, credentials, a path, a query or a fragment are refused. A single
+/// trailing slash is ignored so the returned value is always a bare origin.
+fn validate_host_bridge_url(raw : String) -> Result[String, String] {
+  let example = "for example http://127.0.0.1:18992"
+  let text = non_empty(Some(raw)).unwrap_or("")
+  if !text.has_prefix("http://") {
+    return Err(
+      "\{HOST_BRIDGE_URL_VAR} must be a plain `http://` loopback origin (\{example}); https and other schemes are refused, and the local host bridge only listens on loopback.",
+    )
+  }
+  let rest = text[7:].to_owned()
+  if rest.contains("@") {
+    return Err(
+      "\{HOST_BRIDGE_URL_VAR} must not contain credentials (userinfo): use a bare `http://` loopback origin (\{example}).",
+    )
+  }
+  let mut cut = rest.length()
+  for separator in ["/", "?", "#"] {
+    match rest.find(separator) {
+      Some(index) => if index < cut { cut = index }
+      None => ()
+    }
+  }
+  let authority = rest[:cut].to_owned()
+  let suffix = rest[cut:].to_owned()
+  if suffix.length() > 0 && suffix != "/" {
+    return Err(
+      "\{HOST_BRIDGE_URL_VAR} must be a bare origin with no path, query or fragment (\{example}); only a trailing slash is ignored.",
+    )
+  }
+  let (host, port_text) = if authority.has_prefix("[") {
+    match authority.find("]") {
+      Some(close) => {
+        let host = authority[:close + 1].to_owned()
+        let after = authority[close + 1:].to_owned()
+        if !after.has_prefix(":") {
+          return Err(host_bridge_url_host_message(example))
+        }
+        (host, after[1:].to_owned())
+      }
+      None => return Err(host_bridge_url_host_message(example))
+    }
+  } else {
+    match authority.rev_split_once(":") {
+      Some((host, port)) => (host.to_owned(), port.to_owned())
+      None => return Err(host_bridge_url_host_message(example))
+    }
+  }
+  if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+    return Err(host_bridge_url_host_message(example))
+  }
+  let port = match parse_port(port_text) {
+    Some(port) if port != 0 => port
+    _ =>
+      return Err(
+        "\{HOST_BRIDGE_URL_VAR} must include an explicit port 1-65535 (\{example}).",
+      )
+  }
+  Ok("http://" + host + ":" + port.to_string())
+}
+
+///|
+fn host_bridge_url_host_message(example : String) -> String {
+  "\{HOST_BRIDGE_URL_VAR} must name a loopback host (127.0.0.1, localhost or [::1]) with an explicit port 1-65535 (\{example}); the local host bridge only listens on loopback."
+}
+
+///|
+/// Whether a token is exactly 64 lower-case hexadecimal characters (32 random bytes).
+fn host_bridge_token_valid(token : String) -> Bool {
+  if token.length() != 64 {
+    return false
+  }
+  for char in token.iter() {
+    let hex = (char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')
+    if !hex {
+      return false
+    }
+  }
+  true
 }
 
 ///|

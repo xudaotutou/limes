@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { CONSOLE_LABELS } from "../lib/docker.mjs";
 
 export function consoleLabels(extra = {}) {
@@ -135,3 +137,95 @@ export function collector() {
 }
 
 export const TOKEN = "a1".repeat(32);
+
+// In-memory stand-in for the detached P2 host bridge used by up/down tests: it
+// records the spawn/stop calls and writes/removes a real state file so
+// startHostBridge's state + health wait path is exercised without spawning a child.
+export class FakeBridge {
+  constructor({
+    stateFile,
+    token = "b2".repeat(32),
+    port = 34567,
+    healthy = true,
+    spawnError = null,
+    stopError = null,
+  } = {}) {
+    this.stateFile = stateFile;
+    this.token = token;
+    this.port = port;
+    this.healthy = healthy;
+    this.spawnError = spawnError;
+    this.stopError = stopError;
+    this.running = false;
+    this.pid = 4242;
+    this.calls = [];
+    this.childKilled = false;
+    this.spawned = null;
+  }
+
+  names() {
+    return this.calls.map((call) => call.name);
+  }
+
+  writeState({ pid = this.pid } = {}) {
+    fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+    fs.writeFileSync(
+      this.stateFile,
+      JSON.stringify({
+        pid,
+        url: `http://127.0.0.1:${this.port}`,
+        origins: this.spawned?.allowOrigins ?? [],
+        started_at: 1766370000,
+      }) + "\n",
+      { mode: 0o600 },
+    );
+  }
+
+  spawn = async (spec) => {
+    this.calls.push({ name: "spawn", args: [spec] });
+    if (this.spawnError) {
+      return { pid: null, child: null, error: this.spawnError };
+    }
+    this.spawned = spec;
+    this.running = true;
+    this.writeState();
+    const child = {
+      kill: () => {
+        this.childKilled = true;
+        this.running = false;
+      },
+    };
+    return { pid: this.pid, child, error: null };
+  };
+
+  probe = async (port, timeoutMs) => {
+    this.calls.push({ name: "probe", args: [port, timeoutMs] });
+    return this.healthy ? { ok: true } : { ok: false, error: "ECONNREFUSED" };
+  };
+
+  stop = async ({ stateFile }) => {
+    this.calls.push({ name: "stop", args: [stateFile] });
+    if (this.stopError) throw this.stopError;
+    const wasRunning = this.running;
+    this.running = false;
+    try {
+      fs.unlinkSync(stateFile);
+    } catch {
+      // Already gone.
+    }
+    return wasRunning ? { stopped: true, pid: this.pid } : { stopped: false, reason: "absent" };
+  };
+}
+
+// Options passed to runCli as `deps.bridge`; the state file is a real temp path so
+// tests never write a Windows-looking path on Linux.
+export function bridgeDeps(fake) {
+  return {
+    stateFile: fake.stateFile,
+    token: fake.token,
+    spawn: fake.spawn,
+    probe: fake.probe,
+    stop: fake.stop,
+    timeoutMs: 2000,
+  };
+}

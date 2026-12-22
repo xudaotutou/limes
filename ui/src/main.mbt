@@ -209,9 +209,41 @@ struct App {
   creating : @resource.Signal[Bool]
   /// `GET /api/host` capability: `host_files` is whether this console can serve session file
   /// sources; `host_loaded` says the first answer arrived (before that, files are treated as
-  /// off so no file endpoint is ever called speculatively).
+  /// off so no file endpoint is ever called speculatively). P2 adds `host_bridge` (the loopback
+  /// bridge URL/token, kept in memory only) and `host_bridge_note` (the fact shown when the
+  /// console has no usable bridge); neither the URL nor the token is ever rendered.
   host_files : @resource.Signal[Bool]
   host_loaded : @resource.Signal[Bool]
+  host_bridge : @resource.Signal[BridgeInfo?]
+  host_bridge_note : @resource.Signal[String]
+  /// P2 Open a folder… (New form): the snapshot grant being confirmed, in-flight flags, the
+  /// progress/error lines, and a sequence number that invalidates late picker/upload callbacks.
+  folder_grant : @resource.Signal[FolderGrant?]
+  folder_busy : @resource.Signal[Bool]
+  folder_uploading : @resource.Signal[Bool]
+  folder_progress : @resource.Signal[String]
+  folder_error : @resource.Signal[String]
+  folder_seq : Ref[Int32]
+  /// P2 Save to folder… (Files view): whether the inline panel is open, its candidates (with
+  /// the person's checkbox state), the destination grant, overwrite warning/confirmation state,
+  /// result/error facts, and the candidate-loading accumulators. `save_seq` drops late answers
+  /// after a cancel/close/session switch.
+  save_open : @resource.Signal[Bool]
+  save_candidates : @resource.Signal[Array[SaveCandidate]]
+  save_loading : @resource.Signal[Bool]
+  save_picking : @resource.Signal[Bool]
+  save_busy : @resource.Signal[Bool]
+  save_grant : @resource.Signal[BridgeGrant?]
+  save_destination : @resource.Signal[String]
+  save_warning : @resource.Signal[String]
+  save_force : @resource.Signal[Bool]
+  save_error : @resource.Signal[String]
+  save_result : @resource.Signal[String]
+  save_seq : Ref[Int32]
+  save_load_pending : Ref[Int32]
+  save_load_artifacts : Ref[Array[ArtifactInfo]]
+  save_load_changed : Ref[Array[String]]
+  save_load_error : Ref[String]
   /// Files picked in the New form (uploaded on Create), the "Uploading… n/N" line, and the
   /// explicit "Run commands" choice. Attaching files never ticks or locks the checkbox; the
   /// person must tick it before a file session can be created, and removing the last file
@@ -1067,6 +1099,10 @@ fn App::disconnect(self : App) -> Unit {
   self.reset_proposals_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
+  self.host_bridge.set(None)
+  self.host_bridge_note.set("")
+  self.reset_folder_snapshot()
+  self.reset_save_folder()
   self.set_connection(false)
   self.clear_notice()
 }
@@ -1099,6 +1135,10 @@ fn App::reject_token(self : App) -> Unit {
   self.reset_proposals_state()
   self.host_files.set(false)
   self.host_loaded.set(false)
+  self.host_bridge.set(None)
+  self.host_bridge_note.set("")
+  self.reset_folder_snapshot()
+  self.reset_save_folder()
   self.set_connection(false)
   self.notice.set("invalid or expired token — connect again")
 }
@@ -1685,6 +1725,7 @@ fn App::open_new(self : App) -> Unit {
   self.upload_progress.set("")
   self.new_allow_shell.set(false)
   self.creating.set(false)
+  self.reset_folder_snapshot()
   self.new_open.set(true)
   // The Project select is filled from the projects loaded on connect and refreshed by the
   // Projects view (open, Refresh, create/delete); opening the form itself makes no request, so
@@ -1696,7 +1737,7 @@ fn App::open_new(self : App) -> Unit {
 /// Close the form without starting anything. Any staging this form reserved is dropped
 /// best-effort (the server also sweeps it by TTL).
 fn App::cancel_new(self : App) -> Unit {
-  if self.creating.get() {
+  if self.creating.get() || self.folder_uploading.get() {
     return
   }
   for item in self.staged.get() {
@@ -1721,6 +1762,10 @@ fn App::cancel_new(self : App) -> Unit {
 fn App::create_new(self : App) -> Unit {
   let token = self.token.get()
   if token == "" || self.creating.get() {
+    return
+  }
+  if self.folder_busy.get() {
+    self.notice.set("Wait for the folder picker/snapshot to finish.")
     return
   }
   let task = self.new_task.val.trim().to_owned()
@@ -2384,11 +2429,14 @@ fn new_session_zone(app : App) -> DomNode {
       has_source,
       app.new_allow_shell.get(),
     )
-    let create_disabled = creating || shell_blocked || mixed
+    let folder_busy = app.folder_busy.get()
+    let create_disabled = creating || shell_blocked || mixed || folder_busy
     let create_title = if mixed {
       mixed_sources_error()
     } else if shell_blocked {
       source_shell_consent_error(mode)
+    } else if folder_busy {
+      "Wait for the folder picker/snapshot to finish"
     } else {
       ""
     }
@@ -2450,7 +2498,7 @@ fn new_session_zone(app : App) -> DomNode {
         button(
           id="cancel-new",
           class=cancel_button_class(),
-          disabled=creating,
+          disabled=creating || app.folder_uploading.get(),
           on=events().click(fn(_) { app.cancel_new() }),
         ) <| [
           text("Cancel"),
@@ -3389,6 +3437,30 @@ fn main {
         creating: signal(false),
         host_files: signal(false),
         host_loaded: signal(false),
+        host_bridge: signal(None),
+        host_bridge_note: signal(""),
+        folder_grant: signal(None),
+        folder_busy: signal(false),
+        folder_uploading: signal(false),
+        folder_progress: signal(""),
+        folder_error: signal(""),
+        folder_seq: Ref(0),
+        save_open: signal(false),
+        save_candidates: signal([]),
+        save_loading: signal(false),
+        save_picking: signal(false),
+        save_busy: signal(false),
+        save_grant: signal(None),
+        save_destination: signal(""),
+        save_warning: signal(""),
+        save_force: signal(false),
+        save_error: signal(""),
+        save_result: signal(""),
+        save_seq: Ref(0),
+        save_load_pending: Ref(0),
+        save_load_artifacts: Ref([]),
+        save_load_changed: Ref([]),
+        save_load_error: Ref(""),
         staged: signal([]),
         upload_progress: signal(""),
         new_allow_shell: signal(false),

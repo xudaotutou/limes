@@ -183,6 +183,11 @@ async fn main {
         Ok(_) => ()
         Err(error) => exit_with_error(error)
       }
+    CliAction::Bridge(options) =>
+      match run_bridge_command(options) {
+        Ok(_) => ()
+        Err(error) => exit_with_error(error)
+      }
     CliAction::Help(topic) => print_line(usage_text(topic)) catch { _ => () }
     CliAction::Version => print_line(version_text()) catch { _ => () }
     CliAction::UsageError(topic, message) => {

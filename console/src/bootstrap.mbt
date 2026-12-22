@@ -159,7 +159,7 @@ pub async fn run_program_default(
 /// `-e NAME` only, from the runner's child environment (which `filtered_env` does not
 /// inherit from this process).
 pub fn console_secret_env_names() -> Array[String] {
-  ["LIMES_CONSOLE_TOKEN", "LIMES_MCP_INTERNAL_TOKEN"]
+  ["LIMES_CONSOLE_TOKEN", "LIMES_MCP_INTERNAL_TOKEN", "LIMES_HOST_BRIDGE_TOKEN"]
 }
 
 ///|
@@ -300,6 +300,10 @@ pub(all) struct ConsoleEnvInput {
   mcp_secrets_mounted : Bool
   api_base : String?
   api_style : String?
+  /// The local host bridge URL/token; both `None` unless the bridge started. The
+  /// token is forwarded by name (never argv) like the console/MCP tokens.
+  host_bridge_url : String?
+  host_bridge_token : String?
 }
 
 ///|
@@ -342,6 +346,15 @@ pub fn console_container_env(
   }
   if input.mcp_secrets_mounted {
     env.push((console_mcp_secrets_dir_var, console_mcp_secrets_target))
+  }
+  // The local-only host bridge reaches the console container only when `start`
+  // actually brought the bridge up; both halves are required.
+  match (input.host_bridge_url, input.host_bridge_token) {
+    (Some(url), Some(token)) =>
+      for pair in bridge_container_env_pairs(url, token) {
+        env.push(pair)
+      }
+    _ => ()
   }
   env
 }
@@ -1051,6 +1064,8 @@ async fn prepare_start_with(
     mcp_secrets_mounted: mcp_secrets is Some(_),
     api_base,
     api_style,
+    host_bridge_url: None,
+    host_bridge_token: None,
   })
   // Operator labelling, quotas, retention and the file-I/O limits stay
   // environment-driven: the console container is a separate process, so the safe
@@ -1370,8 +1385,12 @@ async fn run_down(options : DownOptions) -> Result[Unit, String] {
   let get = fn(name : String) -> String? { @env.get_env_var(name) }
   let platform = @launcher.host_platform()
   let cwd = current_working_dir()
+  // Stop the local host bridge recorded in <home>/host-bridge.json first (best
+  // effort, even when the console container is absent), then remove the container.
   let outcome = match
-    down_with(options, get, cwd, platform, run_program_default) {
+    down_all_with(
+      options, get, cwd, platform, run_program_default, run_program_default,
+    ) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
@@ -1419,10 +1438,25 @@ async fn run_start(options : StartOptions) -> Result[Unit, String] {
     Ok(value) => value
     Err(error) => return Err(error)
   }
+  // Before the console container exists: mint a fresh bridge token and bring up
+  // the local host bridge. A bridge failure is a warning and continuation without
+  // it; the console container gets LIMES_HOST_BRIDGE_URL/TOKEN only when it started.
+  let executable = current_executable_path(cwd, get, platform)
+  let (prepared, bridge) = match
+    start_bridge_for_start(
+      prepared, get, executable, spawn_bridge_orphan, probe_bridge_health, run_program_default,
+    ) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
   let started = match
     start_container_with(prepared, run_program_default, probe_health_curl) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      // A failed start must not leave its bridge behind (detach was never reached).
+      stop_bridge_for_start(bridge, run_program_default)
+      return Err(error)
+    }
   }
   for line in start_success_lines(started.port, prepared.token, options.detach) {
     print_line(line) catch {
@@ -1437,10 +1471,12 @@ async fn run_start(options : StartOptions) -> Result[Unit, String] {
       _ => ()
     }
   }
-  match
-    wait_for_console_with(prepared, run_program_default, fn() -> Bool {
-      limes_console_shutdown_requested() != 0
-    }) {
+  let wait_result = wait_for_console_with(prepared, run_program_default, fn() -> Bool {
+    limes_console_shutdown_requested() != 0
+  })
+  // Foreground start stops the bridge it started on exit/SIGINT/SIGTERM.
+  finish_start_bridge(options.detach, bridge, run_program_default)
+  match wait_result {
     Ok(_) => {
       print_line("limes-console: stopped") catch {
         _ => ()

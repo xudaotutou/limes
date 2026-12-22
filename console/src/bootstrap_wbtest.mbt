@@ -81,6 +81,8 @@ fn run_spec(
     mcp_secrets_mounted: mcp_secrets is Some(_),
     api_base: None,
     api_style: None,
+    host_bridge_url: None,
+    host_bridge_token: None,
   })
   ConsoleRunSpec::{
     command: "/usr/bin/docker",
@@ -116,6 +118,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
     mcp_secrets_mounted: true,
     api_base: Some("http://host.docker.internal:3425/v1"),
     api_style: Some("openai"),
+    host_bridge_url: None,
+    host_bridge_token: None,
   })
   let map = env_map_of(env)
   @debug.assert_eq(map.get("LIMES_HOME"), Some("/state"))
@@ -164,6 +168,8 @@ test "bootstrap: container env is the contract list with socket launcher and lea
       mcp_secrets_mounted: false,
       api_base: None,
       api_style: None,
+      host_bridge_url: None,
+      host_bridge_token: None,
     }),
   )
   @debug.assert_eq(minimal.get("LIMES_LAUNCHER_PROFILE"), Some("kiri"))

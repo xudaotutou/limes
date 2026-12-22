@@ -153,3 +153,86 @@ test("parseCli: numeric and name validation", () => {
   }
   assert.equal(parseCli(["up", "--name", "limes_console.1"], winDeps).options.name, "limes_console.1");
 });
+
+test("parseCli: bridge command options, validation and help", () => {
+  const parsed = parseCli(
+    [
+      "bridge",
+      "--state-file", "C:\\state\\host-bridge.json",
+      "--allow-origin", "http://127.0.0.1:18991,http://localhost:18991",
+      "--picker", "sh picker.sh",
+    ],
+    winDeps,
+  );
+  assert.equal(parsed.help, false);
+  assert.equal(parsed.command, "bridge");
+  assert.deepEqual(parsed.options, {
+    stateFile: "C:\\state\\host-bridge.json",
+    allowOrigins: ["http://127.0.0.1:18991", "http://localhost:18991"],
+    picker: "sh picker.sh",
+  });
+
+  const minimal = parseCli(["bridge"], winDeps);
+  assert.deepEqual(minimal.options, { stateFile: null, allowOrigins: [], picker: null });
+
+  // Repeated --allow-origin flags are merged; origins normalize (no trailing slash).
+  const repeated = parseCli(
+    [
+      "bridge",
+      "--allow-origin", "http://127.0.0.1:1/",
+      "--allow-origin", "http://localhost:1",
+    ],
+    winDeps,
+  );
+  assert.deepEqual(repeated.options.allowOrigins, ["http://127.0.0.1:1", "http://localhost:1"]);
+
+  // The bridge subcommand reads none of the up/down/status environment, so a bad
+  // up-only env value does not break it; it also runs on non-Windows hosts.
+  const fromEnv = parseCli(["bridge"], {
+    env: { LIMES_CONSOLE_PORT: "not-a-port", LIMES_LAUNCHER_API_BASE: "bad", LIMES_HOME: "E:\\x" },
+    homedir: "C:\\Users\\tester",
+    platform: "win32",
+  });
+  assert.equal(fromEnv.command, "bridge");
+  assert.deepEqual(fromEnv.options, { stateFile: null, allowOrigins: [], picker: null });
+  assert.equal(parseCli(["bridge"], { env: {}, homedir: "/home/x", platform: "linux" }).command, "bridge");
+
+  assert.throws(
+    () => parseCli(["bridge", "--allow-origin", "http://example.test/path"], winDeps),
+    (e) => e instanceof UsageError && /--allow-origin/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["bridge", "--allow-origin", "not-an-origin"], winDeps),
+    (e) => e instanceof UsageError && /--allow-origin/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["bridge", "--allow-origin", ""], winDeps),
+    (e) => e instanceof UsageError && /--allow-origin/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["bridge", "--state-file", ""], winDeps),
+    (e) => e instanceof UsageError && /--state-file/.test(e.message),
+  );
+  assert.throws(
+    () => parseCli(["bridge", "--picker", ""], winDeps),
+    (e) => e instanceof UsageError && /--picker/.test(e.message),
+  );
+
+  // Bridge-only flags are refused on the operator commands.
+  for (const argv of [
+    ["up", "--picker", "x"],
+    ["up", "--state-file", "x"],
+    ["up", "--allow-origin", "http://127.0.0.1:1"],
+    ["down", "--state-file", "x"],
+  ]) {
+    assert.throws(
+      () => parseCli(argv, winDeps),
+      (e) => e instanceof UsageError && /only valid with the bridge command/.test(e.message),
+      argv.join(" "),
+    );
+  }
+
+  assert.match(USAGE, /bridge --state-file FILE --allow-origin LIST/);
+  assert.match(USAGE, /LIMES_HOST_BRIDGE_URL, LIMES_HOST_BRIDGE_TOKEN/);
+  assert.match(USAGE, /LIMES_HOST_BRIDGE_PICKER/);
+});

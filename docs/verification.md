@@ -4,17 +4,19 @@ Everything in the suites below is offline: no network, no model API, no containe
 separately recorded real-runtime evidence is at the end.
 
 ```bash
-just check   # 1441 shell checks + 252 Rust tests + 662 MoonBit tests, all offline
+just check   # 1825 shell checks + 252 Rust tests + 698 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # console provider registry + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
 just tool-test  # builder -> manifest -> digest -> toolhost -> MCP
 just tool-loop-test  # closed loop: build -> register -> serve -> hot add -> tool-first call
+just bridge-test  # P2: built Linux host bridge E2E with a scripted picker (in just check)
 just ui-test   # build the browser bundle and run its jsdom wire test (CI ui + release artifacts; needs node + jsdom)
 just edge-test   # optional OpenAI/Anthropic, ACP, A2A and skills adapters
 just moon-console-smoke   # console loopback smoke (CI test + release verify)
 just moon-console-golden  # console 43-case golden contract suite (CI test + release verify)
 # Docker only (not in just check): just console-container-test  (CI packaging + release publish; tests/console_container_tests.sh)
+# Node bridge + launcher tests: node --test tools/limes-launcher/test/*.test.mjs (CI test + release integration)
 ```
 
 The shell and MoonBit totals are gated here: `scripts/check-docs.sh` fails if README, this
@@ -22,6 +24,15 @@ page and `EXPECTED_CHECKS`/`EXPECTED_MOON_TESTS` disagree. The Rust total is pub
 them. Every shell suite prints one `ok` line per check, so the
 split is visible in the output instead of being repeated in prose where it would rot. The
 sections below say what each suite covers, not how many lines it prints.
+
+**v0.20.0 totals:** **1825** shell checks (`just check`; v0.19.3's 1441 + 382 `bridge-test`
++ 2 deploy = 1825, deploy 122, tool-loop 289), **252** Rust tests (unchanged), **698**
+MoonBit tests (wasm 116, js **84**, native **498**; v0.19.3 was 662 = 116/73/473, so +11 UI
+bridge tests and native +25: console/src 72→89, core 60→67, server 66→67), **84** UI js tests,
+**1297** wire assertions, **114** Node bridge/launcher tests (`node --test
+tools/limes-launcher/test/*.test.mjs`, 114 pass), golden **43/43**, and **34** ADRs. The
+container smoke is CI-only (CI `packaging` + release `publish`); it was updated for the P2
+`host_bridge` lifecycle, is not part of `just check`, and was not run in the local loop.
 
 - **Protocol and loop checks**: the kernel fixture's ABI and zero imports, action
   validation and clamping, the `exec` stop/hang/stream fields (`stop_on` as a string or a
@@ -414,8 +425,9 @@ sections below say what each suite covers, not how many lines it prints.
   file run on Docker/Podman/Kubernetes; PDF/Office previews (download-only by design); PR
   creation/`gh`, SSH remotes, force push, a zip artifact bundle, live project checkouts and
   multi-repo/GitHub App flows (future); the MCP `record_artifact` call form (P1a realizes it as
-  the `outputs/artifacts.json` manifest); a tool-first workspace-files capability; the host
-  bridge and connectors (P2/P3); no human-file delete/overwrite exists in P1a.
+  the `outputs/artifacts.json` manifest); a tool-first workspace-files capability; P3
+  connectors; no human-file delete/overwrite exists in P1a. The **P2 host bridge** is covered in
+  [The local host bridge (P2)](#the-local-host-bridge-p2); the 43-case golden harness stays 43 cases.
 
 - **The SQLite control-plane store (Phase 1 + P1a/P1b schema v2/v3 + tool sedimentation v4: `console.db`)** ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)):
   the `console/db` package tests run through `moonbit-community/sqlite3@0.2.5` (Apache-2.0;
@@ -509,15 +521,19 @@ sections below say what each suite covers, not how many lines it prints.
   `stream` fields, their canonical shape and their typed errors), the prompt the model sees, and
   the wire/format helpers; the UI's js-target tests cover the JSON parsers and formatters behind
   the console page, the Proposals view's pure helpers (status/served/validation/time text,
-  permission display, scope choices and action bodies) and the v0.19.3 Luna CSS Style API /
-  full-migration assertions (`styles_wbtest.mbt`, `styles_migration_wbtest.mbt`; needs node);
-  the standalone
+  permission display, scope choices and action bodies), the v0.19.3 Luna CSS Style API /
+  full-migration assertions (`styles_wbtest.mbt`, `styles_migration_wbtest.mbt`; needs node)
+  and, since v0.20.0, the P2 host-capability parsing, Open a folder summary/upload and Save
+  to folder candidate/plan/warning helpers (`bridge_wbtest.mbt`); the standalone
   `gateway/src/main.mbt` runs its tests on the native target: request/response shapes, routes,
   the ledger line and config; the console
   module's native package tests (`console/src`, `core`, `session`, `launcher`, `server`,
-  `db`) cover the API, token authentication, session reader, launcher, the SQLite store and
-  the containerized bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
-  first. Offline and key-free like everything else here.
+  `db`) cover the API, token authentication, session reader, launcher, the SQLite store,
+  the P2 host bridge (console/src 89, core 67, server 67; **436** console package tests in
+  all) and the containerized bootstrap CLI logic (below). They run before the shell suites,
+  so a broken workspace fails first. Offline and key-free like everything else here.
+  **v0.20.0 MoonBit totals: 698** = wasm 116 + js **84** (v0.19.3: 73, +11 P2 bridge tests) +
+  native **498** (v0.19.3: 473; console 411→436, including the gateway's 54).
 - **LLM provider management**: `tests/provider_lease_tests.sh` starts a real console with
   a provider registry and secret file, a real gateway with no provider key and a mock
   upstream. It checks that the gateway leases the provider, injects the console-owned key,
@@ -605,25 +621,35 @@ sections below say what each suite covers, not how many lines it prints.
   vs unserved facts, in-flight disabling of all card controls/Refresh with the button labels
   (`Granting…`/`Rejecting…`/`Revoking…`), drafts surviving Refresh/list reloads and
   background-poll preservation, and the Freehand copy (no recommendation/ranking/auto-grant;
-  no tool selected or injected). The test count is **73** js package tests and **1,131** wire
-  assertions; the existing checks remain green (904 prior labels unchanged and 6 retargeted to
-  the base/generated split).
-- **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete)** (`ui/src/styles.mbt`,
-  `ui/src/shell_styles.mbt`, `ui/src/files_styles.mbt`, `ui/src/styles_wbtest.mbt`,
+  no tool selected or injected). The test count is **84** js package tests and **1,297** wire
+  assertions (v0.19.3: 73 / 1,131; v0.20.0 adds 11 P2 bridge-helper tests and 166 bridge wire
+  assertions). The existing checks remain green (904 prior labels unchanged and 6 retargeted
+  to the base/generated split at v0.19.3).
+- **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
+  (`ui/src/styles.mbt`, `ui/src/shell_styles.mbt`, `ui/src/files_styles.mbt`,
+  `ui/src/bridge_styles.mbt`, `ui/src/styles_wbtest.mbt`,
   `ui/src/styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`): the 5
   `styles_wbtest.mbt` tests cover the deterministic generated sheet
   (`@css.stylesheet(luna_styles())`), declarations (layout/border/status-colour/hover/
   focus-visible/disabled/placeholder/`@media`), marker-first + atoms, variant selection and
   class stability. The 6 `styles_migration_wbtest.mbt` tests assert the full old-declaration
-  manifest, helper→atom wiring for shared/shell/Files/Proposals, state variants selecting the
-  right atoms and dropping the overridden group, and helper purity/stability. The 221 new
+  manifest, helper→atom wiring for shared/shell/Files/Proposals and the v0.20.0 P2 panel
+  helpers (`bridge_styles.mbt`; P2 declarations in the migrated manifest, P2 marker selectors
+  in the atomic-only negative list, 28 P2 helper cases, P2 state/media atoms and purity), state
+  variants selecting the right atoms and dropping the overridden group, and helper
+  purity/stability. The 221 new
   wire assertions (v0.19.3; the 910 prior already included the 48 v0.19.2 pilot assertions)
   cover the base layer (`index.html` 1,831 B: 11 selectors, 39 declarations), exactly one
   `#luna-css` as the last `<head>` style
-  with generated rules (8,219 B, 276 atomic rules, 19 media blocks), every rendered atom wired
-  per view, marker-plus-atom classes across the views, one unchanged `#luna-css` across view
-  switching/repaints, and no runtime-injected legacy style. Full detail is in the
-  [v0.19.3 release notes](releases/v0.19.3.md#verification); the v0.19.2 pilot is
+  with generated rules (8,219 B, 276 atomic selector rules, 19 media blocks at v0.19.3), every
+  rendered atom wired per view, marker-plus-atom classes across the views, one unchanged
+  `#luna-css` across view switching/repaints, and no runtime-injected legacy style. P2's Open
+  a folder / Save to folder panels are on the same Luna Style API (`bridge_styles.mbt`,
+  447 lines / 24 styles / 27 helpers, included in `bridge_styles()`/`luna_styles()`; the sheet
+  is **8,625 B** / **290 atomic selector rules** / **22 media blocks**, +406 B / +14 / +3 over
+  v0.19.3) and add 166 wire assertions (total 1,297). Full detail is in the
+  [v0.19.3 release notes](releases/v0.19.3.md#verification) and
+  [v0.20.0 release notes](releases/v0.20.0.md#verification); the v0.19.2 pilot is
   historical in its [release notes](releases/v0.19.2.md#verification).
 - Plus the Rust integration tests (`cargo test -p limes --test concurrency`): two sessions in
   one process overlap (2.5 s commands at a 4.5 s ceiling; queued would be >5 s, overlapping
@@ -711,6 +737,64 @@ workflow this is the `publish` job after `verify`/`artifacts`/`integration`), an
 with podman 5.8.2 — `version`, `doctor`, a scripted session, a background task, a keyless
 session through the gateway, and the hardened flag set. The current image was later run on
 AlmaLinux 9 with Kiri 0.3.3; that evidence follows.
+
+## The local host bridge (P2)
+
+The bridge ([ADR 0034](adr/0034-local-host-bridge.md), v0.20.0) is tested at four layers, all
+offline and without a GUI:
+
+- **`console/src` (Linux bridge + lifecycle).** Package tests cover the picker result/cancel/
+  `503`/concurrent-`409`, snapshot walk with the skip and secret rules (no override),
+  symlinks/non-regular/unreadable entries, sorted POSIX paths, SHA-256 manifest, limits
+  (`413` before a grant), path validation, CORS/Origin/Host/Bearer checks, grant operations
+  (in-memory, 64/oldest-evicted, snapshot/save purposes), read re-verification (`409` on
+  change), `plan` (`overwrites`/`changed_since_snapshot`/`requires_confirmation`), atomic
+  write/overwrite confirmation/path+symlink refusal, and the `bridge` CLI/help/state-file
+  rules; an in-process `@http.Server` loopback suite drives the protocol with fake picker
+  dirs; `start`/`down`/`--detach`/`--no-open` bootstrap tests cover spawning the bridge,
+  env forwarding only when it is up, state-file wait, old-bridge replacement, bridge-fatal
+  "continue without bridge", `down` stopping it and removing state even when the container
+  is absent, and CLI parsing.
+- **`console/core` + `console/server` (`/api/host`).** Config tests cover both-or-neither
+  env, loopback URL validation, 64-hex token validation, variable-naming errors and token
+  redaction; server tests cover `GET /api/host` with `host_bridge: null` (unset/K8s) and
+  the `{"url","token"}` object when configured, auth-before-404, and that `/api/health`
+  never carries it. Counts: `console/core` **67** tests and `console/server` **67** tests
+  (134 combined; +7 config and +1 `/api/host` tests).
+- **Node bridge + launcher (`tools/limes-launcher`).** `bridge.test.mjs` covers the same
+  protocol rules (CORS/auth/Host/picker/invalid path/grant/walk/read/plan/write/
+  changed-since-snapshot/limits/traversal) with a fake picker, plus a real detached
+  `bridge` child smoke on loopback with a scripted picker command; `entry.test.mjs`/`args`
+  tests cover `up` spawning/awaiting/rolling back the bridge, env passed to the console
+  only when healthy, `down` stopping the bridge without a container, state-file handling
+  and PowerShell picker command construction/injection. Counts: **114** tests, **114** pass
+  (`node --test tools/limes-launcher/test/*.test.mjs`; the seven existing files plus
+  `bridge.test.mjs`).
+- **Built Linux binary E2E (`tests/host_bridge_tests.sh`, `just bridge-test`, in `just
+  check`).** Drives the real `limes-console bridge` with a scripted
+  `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
+  changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
+  refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge assertions (part of
+  the **1825** shell checks in `just check`).
+- **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
+  (`{files, host_bridge}` with `null`/missing backwards compatibility), skipped summary,
+  changed-path parsing, save candidates, plan/warning text and bridge error mapping; the
+  jsdom wire test drives a fake bridge server for **Open a folder** (pick, cancelled,
+  error, summary/skipped, confirm, manifest+file uploads, cleanup on failure, Run-commands
+  consent unchanged) and **Save to folder** (candidates, destination, plan warning,
+  overwrite confirmation, changed-since-snapshot, success/error, no-bridge hides the controls
+  and shows the `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing
+  1,131 v0.19.3 assertions. Counts: **84** js tests (73 + 11 bridge helper tests) and **1,297**
+  wire assertions (1,131 + 166 new; the existing 1,131 stay green); `build/ui/app.js`
+  **1,423,796 B** and `build/ui/index.html` stays the 1,831 B base layer.
+- **Container smoke (CI-only).** `tests/console_container_tests.sh` asserts `host_bridge` is
+  non-null after local `start`, the recorded bridge answers `/health`, the state file is
+  `0600` with a live pid and no token, a second `start` replaces the bridge, `down` stops it
+  (pid gone, state removed, `/health` unreachable) and removes the container, and
+  `host_bridge` is null where no bridge exists (`serve`/K8s). Golden harness: **43/43
+  unchanged**. No Windows CI runner: the Node bridge/protocol tests run on Linux with a
+  scripted picker, and the PowerShell picker itself is injectable/unit-tested, not exercised
+  on Windows.
 
 ## Real-runtime evidence (not part of `just check`)
 

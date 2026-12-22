@@ -4,13 +4,17 @@ import {
   "limes/console/server",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
   "moonbitlang/core/async/io",
   "moonbitlang/core/async/process",
   "moonbitlang/core/async/signal",
+  "moonbitlang/core/async/socket",
   "moonbitlang/core/async/stdio",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "moonbitlang/x/crypto",
 }
 
 import {
@@ -25,9 +29,11 @@ options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/http",
     "moonbitlang/core/async/io",
     "moonbitlang/core/async/process",
     "moonbitlang/core/async/signal",
+    "moonbitlang/core/async/socket",
     "moonbitlang/core/async/stdio",
   ],
   "native-stub": [ "shutdown.c" ],

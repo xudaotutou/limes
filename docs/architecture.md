@@ -274,12 +274,12 @@ process lives in the `limes-console:dev` container.
 
 | where | what runs / lives | does not |
 |---|---|---|
-| host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down` on Linux, `tools/limes-launcher` on Windows/Kiri), state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server |
-| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the control-plane store `console.db` (SQLite WAL, schema v4: launches, audit, file-facts metadata, tools/builds/grants/control events) through `console/db`, the file store under `/state` (upload staging, `files/<session>/` snapshot blobs, `tools/candidates/` + `tools/active/`) through `console/launcher`, and the MCP catalogs (`mcp/catalog.json`, per-session `mcp/catalogs/<session>.json`) | run commands, read a session's transcript as model memory, or hold the agent's key; it owns the provider registry and leases one provider to a gateway |
+| host machine | container runtime daemon (Docker, Podman or Kiri), the host entry (`limes-console setup`/`start`/`down`/`bridge` on Linux, `tools/limes-launcher up`/`down`/`status`/`bridge` on Windows/Kiri), the **local-only host bridge** (P2) and its `host-bridge.json` state file, state home (`$LIMES_HOME`), config dir (`provider.key`, registry, secrets), the runtime socket | run the console server, an agent or a gateway; `start` is a bootstrap, not a server. The bridge runs host-side, reaches only the person-picked folder, and never reads `console.db` or holds the console/provider token |
+| console container | `limes-console serve` + static UI, on `limes-console-net` as `limes-console`; `/state` read-write, `/config` read-only, `/run/runtime.sock` read-only; reaches the toolhost on the private network; owns the control-plane store `console.db` (SQLite WAL, schema v4: launches, audit, file-facts metadata, tools/builds/grants/control events) through `console/db`, the file store under `/state` (upload staging, `files/<session>/` snapshot blobs, `tools/candidates/` + `tools/active/`) through `console/launcher`, and the MCP catalogs (`mcp/catalog.json`, per-session `mcp/catalogs/<session>.json`) | run commands, read a session's transcript as model memory, hold the agent's key, **call the host bridge, spawn a process, mount a host folder or learn a host folder path** (P2: the browser talks to the bridge; the console only advertises the URL/token via authenticated `GET /api/host`); it owns the provider registry and leases one provider to a gateway |
 | session agent container/Pod | `limes` + the agent component + the model's commands; no provider key | read the console's `/config`, the gateway's lease, or the usage ledger |
 | session gateway container (same network namespace as the agent) | `limes-llm-gateway`; leases the provider/MCP credential from the console (`http://limes-console:18991` on the socket path); writes only its usage ledger (`/audit`) | run a command or read the transcript/workspace |
 | operator-managed toolhost (optional) | `limes-toolhost:dev` on `limes-console-net`; manual mode (`serve <manifest...>`) serves artifacts at `/mcp`; directory mode (`serve --tools-dir <home>/tools/active`) serves the console-materialized active set at `/mcp/<name>` and hot-reloads. It pre-provisioned once by the operator; reads only that directory | hold a key, compiler or DB; read/write `console.db`; be published on a public interface |
-| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod (`deploy/toolhost-k8s.example.yaml` optional; mounts the console state PVC read-only for `--tools-dir`), console Service as the internal lease URL; with `LIMES_LAUNCHER_STATE_PVC` the console and Pods share the session-storage claim (`/state/workspaces` + `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`); `console.db`, snapshot blobs, `tools/` and catalogs stay on the console's own `limes-console-state` PVC, not the shared claim | run the console on a node's host process; without the claim, file sources are off; the DB and the toolhost's RWO mount are single-node/single-replica in Phase 1 |
+| Kubernetes | `limes-console:dev` as a Deployment (`LIMES_LAUNCHER=k8s`), one Pod per session (agent + gateway), the toolhost as a separate Service/Pod (`deploy/toolhost-k8s.example.yaml` optional; mounts the console state PVC read-only for `--tools-dir`), console Service as the internal lease URL; with `LIMES_LAUNCHER_STATE_PVC` the console and Pods share the session-storage claim (`/state/workspaces` + `/state/ephemeral`; Pod `/work` from `subPath: workspaces/<session>`); `console.db`, snapshot blobs, `tools/` and catalogs stay on the console's own `limes-console-state` PVC, not the shared claim | run the console on a node's host process; without the claim, file sources are off; the DB and the toolhost's RWO mount are single-node/single-replica in Phase 1; **no host bridge** (`host_bridge: null`) and no local folder picker |
 | legacy host-CLI launcher | `serve` with `LIMES_LAUNCHER=local\|kiri\|docker\|podman`: the console process launches containers through the runtime CLI on the host | be a deployment shape; kept for compatibility and tests |
 
 **The launcher seam** is "create session containers/Pods through an API". A single host uses
@@ -402,6 +402,35 @@ changes in the disposable work copy and pushes `HEAD:refs/heads/<branch>` (defau
 the seed, diff and source row are unchanged. No PR creation, `gh`, force push, SSH or model
 push exists.
 
+**Local host bridge (P2): browser-orchestrated and host-owned, not a mount.** The local host
+entries ([ADR 0034](adr/0034-local-host-bridge.md); Linux `console/src` `bridge`/`start`/`down`,
+Windows `tools/limes-launcher` `bridge` child and `up`/`down`) run a small loopback HTTP bridge
+that the **browser calls directly** with a bearer token handed to it only by authenticated
+`GET /api/host`. The console server stays read-only and spawn-free: it never calls the bridge,
+never opens a host folder and never learns a folder path; it only reports
+`host_bridge: {"url","token"} | null` (the token lives in the console container env and the
+page's memory, never in `/api/health`, `/api/tools`, DB, audit, logs, URLs or session env).
+The bridge never needs the console token or provider key, reads no `console.db` and writes
+only the files the person selected into the folder the person picked; its grants are in
+memory (max 64, oldest evicted) and `<home>/host-bridge.json` (`0600`) holds only
+`{pid,url,origins,started_at}`, written by the host entry and removed by `down` (the Windows
+bridge is a detached Node child because `up` returns after `/api/health`). **Open a folder…**
+walks the picked folder with the deterministic skip/secret rules (VCS/build dirs, symlinks,
+non-regular/unreadable entries and secret patterns are skipped; no override), hashes each
+file, shows the summary and requires confirmation, then streams each file through the existing
+`POST /api/uploads`/`PUT …/content` staging path so the session is created with ordinary
+sources under `sources/`; **Save to folder…** fetches chosen artifacts/changed files through
+the existing console download routes, asks the bridge for a `plan` (overwrites and
+changed-since-snapshot facts), requires explicit confirmation and writes atomically into the
+picked destination with relative paths preserved and symlink/traversal checks. Snapshot reads
+re-verify SHA-256 and return `409` if the host file changed. There are **no host mounts, no
+live sync, no mid-session source changes and no arbitrary path from the browser**, and no
+grant, folder path or destination is persisted; K8s/remote consoles have no bridge and keep
+`host_bridge: null`. The bridge's writes into the host folder are not console audit rows;
+snapshot uploads use the existing `attach` audit on create and artifact fetches use the
+existing `artifact_download` audit. See [local-first](local-first.md#the-local-host-bridge-p2-open-a-folder--save-to-folder)
+and [operations](operations.md#local-host-bridge).
+
 **Writes stay behind the console's store modules; the server writes no files and no
 launch/file-fact rows.** The file store is `console/launcher/files.mbt` with `human_files.mbt`,
 `artifact_manifest.mbt` and `git.mbt` in the launcher package; the structured control-plane
@@ -440,9 +469,10 @@ commands** explicitly and Create is blocked with a hint until they do (P0.1). A 
 session cannot read sources or `/human/files/…` through the five imports (no file read) and a
 create with sources is refused; human files are only reachable by a shell session. The
 launcher's grant records `fsRead: true` and `fsWrite = allow_shell`
-([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update). There is no host mount, no live
-folder sync and no native folder bridge in P0/P1a (P2); `GET /api/host` reports
-`{"files": <bool>, "host_bridge": null}` (it covers sources, artifacts and human files).
+([ADR 0017](adr/0017-tool-artifacts-and-toolhost.md) update). There is no host mount and no
+live folder sync; P2's local host bridge (above) copies a person-picked folder in as uploads
+and writes chosen files out on an explicit save, never as a mount. `GET /api/host` reports
+`host_bridge: {"url","token"} | null` (it covers sources, artifacts and human files).
 
 **Kubernetes.** A console Pod and a session Pod see different volumes unless they share the
 session-storage claim. With `LIMES_LAUNCHER_STATE_PVC` set, the console mounts the claim at
@@ -486,6 +516,14 @@ The split is by **trust domain and writer**, not by convenience:
 | **session record** | `sessions/<id>/` | the session process (`limes`); the agent may write its own record | still files in Phase 1; the model owns its transcript, and two readers (`crates/session`, `console/session`) already share this layout; Phase 2 is `session.db` |
 | **gateway ledger** | `audit/usage.jsonl` | the gateway, hash-chained | separate evidence chain outside the agent; Phase 2 is `usage.db` |
 | **file blobs / human side / MCP** | `files/<id>/artifacts/`, `uploads/`, `workspaces/` (including a repo seed and `.git`), `ephemeral/`, `human/` (including `human/files/` and `project.md`), `tools/candidates/` + `tools/active/` (tool artifact bytes), MCP registry + catalogs (global and per-session), config/keys (including `git.token`) | console launcher (`files.mbt`/`tools.mbt`) / host / operator / gateway as before; the toolhost reads `tools/active` read-only and never writes it | bytes belong in files; the human channel is written by the console/host and read-only to the agent; MCP is an operator-edited registry merged with DB-backed active tools + `limes_control` into an agent-read derived catalog; secrets (`provider.key`, MCP secrets, `git.token`) are never in a DB or a session |
+
+The **P2 local host bridge** (local hosts only) sits outside these trust domains: its grants
+live in bridge memory and `<home>/host-bridge.json` (`0600`) is host-side process state holding
+only `{pid,url,origins,started_at}` — no token, folder path, grant or destination; it is not
+in `console.db`, audit, a backup domain or the agent's reach, and it never carries a console
+token or provider key. It writes only the files the person selected into the folder the person
+picked (see [Session files](#session-files-sources-workspace-artifacts)). K8s/remote consoles
+never start one.
 
 `console.db` holds: `meta` (migration flags), `launches` (exact `record_json` plus indexed
 `ts`/`session`/`request_id`; append-only triggers; `project_id?` in the record), `console_audit`

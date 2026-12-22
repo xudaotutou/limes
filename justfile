@@ -318,6 +318,12 @@ tool-loop-test: gateway mcp console-dev forge
     cargo build -p limes-toolhost
     @CONSOLE=_build/native/debug/build/limes/console/src/src.exe GATEWAY={{GATEWAY}} MCP=target/release/limes-mcp TOOLHOST=target/debug/limes-toolhost FORGE={{FORGE}} sh tests/tool_loop_tests.sh
 
+# P2 local host bridge end to end: the Linux `limes-console bridge` binary with a scripted
+# folder picker (no GUI, loopback only): CORS/token/Host, snapshot walk/read, save plan/write,
+# overwrite and changed-since-snapshot confirmations, path safety, state file/SIGTERM.
+bridge-test: console-dev
+    @CONSOLE=_build/native/debug/build/limes/console/src/src.exe sh tests/host_bridge_tests.sh
+
 # Docker smoke of the containerized console + socket launcher (`limes-console setup` /
 # `start --detach`, the console container, a session through the socket launcher, soft stop via
 # Engine API SIGUSR1, `down`). Needs a Docker host and the images already built
@@ -369,6 +375,7 @@ check: kernel gateway audit mcp
     @just journal-test
     @just tool-test
     @just tool-loop-test
+    @just bridge-test
     @just audit-test
     @sh scripts/check_imports.sh
     @sh scripts/check-console-security.sh

@@ -3,6 +3,7 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { UsageError } from "./errors.mjs";
+import { parseOriginList } from "./bridge.mjs";
 import {
   CONSOLE_IMAGE_DEFAULT,
   CONSOLE_RESTART_DEFAULT,
@@ -12,7 +13,7 @@ import {
   parseRestartPolicy,
 } from "./docker.mjs";
 
-export const COMMANDS = ["up", "down", "status"];
+export const COMMANDS = ["up", "down", "status", "bridge"];
 
 const USAGE_LINES = [
   "limes-launcher: run the Limes console on Windows through Kiri's WSL Docker socket",
@@ -21,14 +22,18 @@ const USAGE_LINES = [
   "  node tools/limes-launcher/limes-launcher.mjs up [options]",
   "  node tools/limes-launcher/limes-launcher.mjs down [options]",
   "  node tools/limes-launcher/limes-launcher.mjs status [options]",
+  "  node tools/limes-launcher/limes-launcher.mjs bridge --state-file FILE --allow-origin LIST [--picker CMD]",
   "  node tools/limes-launcher/limes-launcher.mjs --help",
   "",
   "Commands:",
   "  up      replace our console container with a fresh one, wait for /api/health,",
-  "          then print its URL and a one-time token (a fresh token every time)",
-  "  down    stop and remove only the console container this launcher owns;",
-  "          session containers and the state files are left untouched",
+  "          then print its URL and a one-time token (a fresh token every time);",
+  "          also starts the detached loopback host bridge for local folders",
+  "  down    stop the host bridge and remove only the console container this",
+  "          launcher owns; session containers and the other state files are left untouched",
   "  status  print whether the console container is running",
+  "  bridge  internal: run the loopback host bridge that 'up' starts detached for local",
+  "          folder snapshot/save; the token comes from LIMES_HOST_BRIDGE_TOKEN, never argv",
   "",
   "Options:",
   "  --image IMAGE          console image (default: " + CONSOLE_IMAGE_DEFAULT + "; env LIMES_CONSOLE_IMAGE);",
@@ -52,6 +57,11 @@ const USAGE_LINES = [
   "  --timeout SECONDS      how long 'up' waits for /api/health (default: 30; env LIMES_CONSOLE_TIMEOUT)",
   "  --restart POLICY       restart policy for the console container: no, always, unless-stopped or",
   "                         on-failure[:N] (default: " + CONSOLE_RESTART_DEFAULT + "; env LIMES_CONSOLE_RESTART)",
+  "  --state-file FILE      (bridge) write {pid,url,origins,started_at} here (0600); removed on clean SIGTERM",
+  "  --allow-origin LIST    (bridge) comma-separated browser origins allowed to call the bridge",
+  "                         (default: http://127.0.0.1:<port> and http://localhost:<port>)",
+  "  --picker CMD           (bridge) host-owned folder picker command for tests/headless",
+  "                         (env LIMES_HOST_BRIDGE_PICKER; default: PowerShell folder dialog)",
   "  -h, --help             show this help",
   "",
   "Paths may be absolute Windows paths (C:\\..., E:\\...), paths in the selected WSL",
@@ -65,6 +75,10 @@ const USAGE_LINES = [
   "  LIMES_LAUNCHER_HOST_HOME=<daemon-visible state dir>, LIMES_PROVIDER_KEY_FILE=/config/provider.key,",
   "  LIMES_LAUNCHER_IMAGE=<session image>.",
   "  Optional: LIMES_LAUNCHER_API_BASE, LIMES_LAUNCHER_API_STYLE.",
+  "  When the host bridge starts: LIMES_HOST_BRIDGE_URL, LIMES_HOST_BRIDGE_TOKEN (fresh per 'up',",
+  "  never printed; both unset when the bridge could not start, so GET /api/host reports null).",
+  "  Host-side bridge environment forwarded: LIMES_HOST_BRIDGE_PICKER,",
+  "  LIMES_HOST_BRIDGE_MAX_FILES, LIMES_HOST_BRIDGE_MAX_BYTES, LIMES_HOST_BRIDGE_MAX_FILE_BYTES.",
   "",
   "Exit codes:",
   "  up: 0 running and healthy; 2 error (a failed start is rolled back)",
@@ -145,6 +159,9 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
         socket: { type: "string" },
         timeout: { type: "string" },
         restart: { type: "string" },
+        "state-file": { type: "string" },
+        "allow-origin": { type: "string", multiple: true },
+        picker: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -155,16 +172,46 @@ export function parseCli(argv, { env = {}, homedir, platform = process.platform 
 
   const command = parsed.positionals[0];
   if (command === undefined) {
-    throw new UsageError("missing command (expected: up, down or status). Run with --help for usage.");
+    throw new UsageError("missing command (expected: up, down, status or bridge). Run with --help for usage.");
   }
   if (parsed.positionals.length > 1) {
-    throw new UsageError(`unexpected argument ${JSON.stringify(parsed.positionals[1])}; one command only (up, down or status).`);
+    throw new UsageError(`unexpected argument ${JSON.stringify(parsed.positionals[1])}; one command only (up, down, status or bridge).`);
   }
   if (!COMMANDS.includes(command)) {
-    throw new UsageError(`unknown command ${JSON.stringify(command)}; expected up, down or status.`);
+    throw new UsageError(`unknown command ${JSON.stringify(command)}; expected up, down, status or bridge.`);
   }
 
   const values = parsed.values;
+
+  // The bridge subcommand is the detached child `up` starts; it has its own small
+  // option set and deliberately reads no up/down/status environment.
+  if (command === "bridge") {
+    const stateFile =
+      values["state-file"] !== undefined ? mustNonEmpty(values["state-file"], "state-file") : null;
+    let allowOrigins = [];
+    if (values["allow-origin"] !== undefined) {
+      try {
+        allowOrigins = parseOriginList(values["allow-origin"]);
+      } catch (error) {
+        throw new UsageError(`--allow-origin: ${error.message}.`);
+      }
+      if (allowOrigins.length === 0) {
+        throw new UsageError("--allow-origin must be a comma-separated list of http(s) origins.");
+      }
+    }
+    const picker = values.picker !== undefined ? mustNonEmpty(values.picker, "picker") : null;
+    return { help: false, command: "bridge", options: { stateFile, allowOrigins, picker } };
+  }
+
+  if (
+    values["state-file"] !== undefined ||
+    values["allow-origin"] !== undefined ||
+    values.picker !== undefined
+  ) {
+    throw new UsageError(
+      "--state-file, --allow-origin and --picker are only valid with the bridge command.",
+    );
+  }
   const name =
     values.name !== undefined
       ? mustNonEmpty(values.name, "name")

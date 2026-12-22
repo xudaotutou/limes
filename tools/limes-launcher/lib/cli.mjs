@@ -8,6 +8,11 @@ import { WslHost } from "./wsl.mjs";
 import { DEFAULT_NETWORK, DockerClient } from "./docker.mjs";
 import { upCommand, downCommand, statusCommand } from "./entry.mjs";
 import {
+  bridgeStateFileFor,
+  runBridgeCommand,
+  stopHostBridge as defaultStopHostBridge,
+} from "./bridge-main.mjs";
+import {
   assertSafeDirectory,
   assertSeparateDirectories,
   daemonPathForWslPath,
@@ -135,6 +140,18 @@ export async function runCli(argv, deps = {}) {
     out(USAGE);
     return 0;
   }
+  // The bridge subcommand is the loopback folder bridge that `up` starts detached. It
+  // is pure Node and cross-platform, so it does not require Windows or WSL/Kiri.
+  if (parsed.command === "bridge") {
+    return await runBridgeCommand(parsed.options, {
+      env,
+      out,
+      err,
+      platform,
+      pickerSpawn: deps.pickerSpawn,
+      pickerTimeoutMs: deps.pickerTimeoutMs,
+    });
+  }
   if (platform !== "win32") {
     err(
       "limes-launcher: this host entry targets Windows: it drives Kiri through wsl.exe. Run it with Windows Node.js from the repository checkout.",
@@ -143,16 +160,69 @@ export async function runCli(argv, deps = {}) {
   }
 
   const options = parsed.options;
+  const bridgeDeps = deps.bridge ?? {};
   try {
     const wslHost = deps.wslHost ?? new WslHost();
+
+    // P2: `down` stops the host bridge recorded in the state file first, even when the
+    // console container (or Kiri/WSL itself) is unavailable. For a Windows drive, UNC or
+    // POSIX `--state-dir` the state path needs no Kiri lookup; a WSL-path state dir uses
+    // `--wsl-distro`/`WSL_DISTRO_NAME` when present, otherwise it is resolved after Kiri.
+    if (parsed.command === "down") {
+      const distroHint = options.wslDistro ?? (env.WSL_DISTRO_NAME || null);
+      const wslStateDir = /^\/(?!\/)/.test(options.stateDir);
+      let bridgeStateFile = bridgeDeps.stateFile ?? null;
+      if (!bridgeStateFile && (!wslStateDir || distroHint)) {
+        bridgeStateFile = bridgeStateFileFor(options.stateDir, {
+          distro: distroHint,
+          platform,
+        });
+      }
+      let preStopped = false;
+      if (bridgeStateFile) {
+        preStopped = true;
+        const stopBridge = bridgeDeps.stop ?? defaultStopHostBridge;
+        try {
+          const result = await stopBridge({ stateFile: bridgeStateFile });
+          if (result?.stopped) {
+            out(`host bridge: stopped (pid ${result.pid})`);
+          } else if (result?.error) {
+            err(`limes-launcher: warning: could not stop the host bridge: ${result.error}`);
+          }
+        } catch (error) {
+          err(`limes-launcher: warning: could not stop the host bridge: ${error?.message ?? error}`);
+        }
+      }
+      const kiri = await wslHost.resolveKiri({ distro: options.wslDistro, socket: options.socket });
+      const docker =
+        deps.docker ??
+        new DockerClient(await wslHost.createDockerTransport(kiri.distro, kiri.socketPath));
+      const remainingStateFile = preStopped
+        ? null
+        : (bridgeStateFile ?? bridgeStateFileFor(options.stateDir, { distro: kiri.distro, platform }));
+      return await downCommand({
+        docker,
+        name: options.name,
+        out,
+        err,
+        bridgeStateFile: remainingStateFile,
+        stopBridge: bridgeDeps.stop,
+      });
+    }
+
     const kiri = await wslHost.resolveKiri({ distro: options.wslDistro, socket: options.socket });
     const docker =
       deps.docker ??
       new DockerClient(await wslHost.createDockerTransport(kiri.distro, kiri.socketPath));
 
-    if (parsed.command === "down") {
-      return await downCommand({ docker, name: options.name, out });
-    }
+    // P2: the host bridge state file lives beside the console state. Tests may inject
+    // `deps.bridge.stateFile` (so they never write at a Windows-looking path on Linux);
+    // otherwise it is `<stateDir>/host-bridge.json` on the host side.
+    const bridgeStateFile =
+      bridgeDeps.stateFile ??
+      bridgeStateFileFor(options.stateDir, { distro: kiri.distro, platform });
+    const stopBridge = bridgeDeps.stop;
+
     if (parsed.command === "status") {
       return await statusCommand({
         docker,
@@ -184,6 +254,13 @@ export async function runCli(argv, deps = {}) {
       probeHealth: deps.probeHealth,
       sleep: deps.sleep,
       now: deps.now,
+      bridgeStateFile,
+      bridgeEnv: bridgeDeps.env ?? env,
+      bridgeToken: bridgeDeps.token,
+      bridgeTimeoutMs: bridgeDeps.timeoutMs,
+      spawnBridge: bridgeDeps.spawn,
+      probeBridgeHealth: bridgeDeps.probe,
+      stopBridge,
     });
     return 0;
   } catch (error) {

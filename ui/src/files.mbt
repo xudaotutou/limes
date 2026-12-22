@@ -320,12 +320,21 @@ fn artifact_from_text(from : String) -> String {
 
 ///|
 /// `POST /api/uploads` body: the relative name and the exact byte size the two-step upload will
-/// send. The optional `sha256` is left to the server in P0 (it records the digest on finish).
-fn new_upload_body(name : String, size : Double) -> String {
+/// send. A browser-picked file has no digest yet, so `sha256` is omitted there and the server
+/// records the digest on finish; a bridge snapshot already knows the manifest SHA-256 and sends
+/// it so the console verifies what was staged (`{name,size,sha256}`).
+fn new_upload_body(
+  name : String,
+  size : Double,
+  sha256~ : String = "",
+) -> String {
   let entries : Array[(String, Json)] = [
     ("name", Json::string(name)),
     ("size", Json::number(size)),
   ]
+  if sha256 != "" {
+    entries.push(("sha256", Json::string(sha256)))
+  }
   Json::object(Map::Map(entries)).stringify()
 }
 
@@ -565,10 +574,14 @@ fn put_file(
 // ---------------------------------------------------------------------------------------
 
 ///|
-/// `GET /api/host` — whether this console can serve session file sources. Fetched on connect
-/// (and on every list load/retry). Anything other than `200 {files: true}` — a 404 from an older
-/// console, a 500, or an unreachable console — leaves file sources off, and no file endpoint is
-/// called while they are off.
+/// `GET /api/host` — whether this console can serve session file sources, plus the P2 local
+/// host bridge capability (`host_bridge: {"url","token"} | null`). Fetched on connect (and on
+/// every list load/retry); nothing calls the bridge on connect — the bridge is only exercised
+/// by an explicit Open a folder / Save to folder action. Anything other than `200 {files: true}`
+/// — a 404 from an older console, a 500, or an unreachable console — leaves file sources off,
+/// and no file endpoint is called while they are off. A missing/null `host_bridge` is the
+/// normal no-bridge state (K8s/remote, or an older console); a malformed bridge object is
+/// treated as no bridge and its invalid-bridge fact is shown where folder actions would be.
 fn App::load_host(self : App) -> Unit {
   let token = self.token.get()
   if token == "" {
@@ -587,19 +600,53 @@ fn App::load_host(self : App) -> Unit {
         self.reject_token()
         return
       }
-      if status == 200 {
-        self.host_files.set(parse_host_files(body))
-      } else {
-        self.host_files.set(false)
+      let had_bridge = match self.host_bridge.get() {
+        Some(_) => true
+        None => false
       }
-      self.host_loaded.set(true)
+      let capabilities = if status == 200 {
+        parse_host_capabilities(body)
+      } else {
+        { files: false, bridge: None, bridge_error: "", }
+      }
+      let has_bridge = match capabilities.bridge {
+        Some(_) => true
+        None => false
+      }
+      let note = if !capabilities.files {
+        ""
+      } else if capabilities.bridge_error != "" {
+        capabilities.bridge_error
+      } else if has_bridge {
+        ""
+      } else {
+        bridge_unavailable_text()
+      }
+      @resource.batch(fn() {
+        self.host_files.set(capabilities.files)
+        self.host_bridge.set(capabilities.bridge)
+        self.host_bridge_note.set(note)
+        // A capability that disappeared (a reconnect to a K8s console, or a lost bridge) closes
+        // any open local-folder UI so a stale panel cannot outlive the capability.
+        if !capabilities.files || (had_bridge && !has_bridge) {
+          self.reset_folder_snapshot()
+          self.reset_save_folder()
+        }
+        self.host_loaded.set(true)
+      })
     },
     fn(_message) {
       if self.token.get() != token {
         return
       }
-      self.host_files.set(false)
-      self.host_loaded.set(true)
+      @resource.batch(fn() {
+        self.host_files.set(false)
+        self.host_bridge.set(None)
+        self.host_bridge_note.set("")
+        self.reset_folder_snapshot()
+        self.reset_save_folder()
+        self.host_loaded.set(true)
+      })
     },
   )
 }
@@ -756,6 +803,7 @@ fn App::clear_new_form(self : App) -> Unit {
   self.upload_progress.set("")
   self.new_allow_shell.set(false)
   self.creating.set(false)
+  self.reset_folder_snapshot()
 }
 
 ///|
@@ -1016,6 +1064,9 @@ fn App::reset_preview(self : App) -> Unit {
 /// loaded data is kept until the next open, which reloads from scratch.
 fn App::close_files(self : App) -> Unit {
   self.reset_preview()
+  // Closing the Files view also forgets any open Save-to-folder panel, its destination grant
+  // and its drafts (the same "cancel forgets" rule), and invalidates its late callbacks.
+  self.reset_save_folder()
   self.show_files.set(false)
   self.files_session.set("")
   self.files_error.set("")
@@ -1037,6 +1088,7 @@ fn App::clear_files_data(self : App) -> Unit {
   self.files_error.set("")
   self.files_loading.set(false)
   self.files_tab_user.val = false
+  self.reset_save_folder()
   self.reset_git_actions()
 }
 
@@ -1857,31 +1909,76 @@ fn files_attach_zone(app : App) -> Array[DomNode] {
       ],
     )
   } else {
-    parts.push(
-      div(class=attach_row_class()) <| [
-        label(for_="new-files", id="attach-files", class=attach_button_class()) <| [
-          text("Attach files"),
-        ],
-        input(
-          id="new-files",
-          class=new_files_class(),
-          type_="file",
-          dyn_attrs=[
-            ("multiple", attr_static("multiple")),
-            ("aria-label", attr_static("Attach files to the new session")),
-          ],
-          on=events().change(fn(ev) {
-            let files : Array[@js.Any] = @core.array_from(
-              ev.target().as_any()._get("files"),
-            )
-            app.add_files(files)
-          }),
-        ),
-        span(class=attach_hint_class()) <| [
-          text("or drop files on this form"),
-        ],
+    let attach_children : Array[DomNode] = [
+      label(for_="new-files", id="attach-files", class=attach_button_class()) <| [
+        text("Attach files"),
       ],
-    )
+      input(
+        id="new-files",
+        class=new_files_class(),
+        type_="file",
+        dyn_attrs=[
+          ("multiple", attr_static("multiple")),
+          ("aria-label", attr_static("Attach files to the new session")),
+        ],
+        on=events().change(fn(ev) {
+          let files : Array[@js.Any] = @core.array_from(
+            ev.target().as_any()._get("files"),
+          )
+          app.add_files(files)
+        }),
+      ),
+      span(class=attach_hint_class()) <| [
+        text("or drop files on this form"),
+      ],
+    ]
+    // P2: Open a folder… only exists when the console reports a usable local host bridge.
+    // With no bridge the control is absent and the one-line bridge fact takes its place.
+    match app.host_bridge.get() {
+      Some(_) => {
+        let folder_busy = app.folder_busy.get()
+        let creating = app.creating.get()
+        attach_children.push(
+          button(
+            id="open-folder",
+            class=open_folder_button_class(),
+            disabled=folder_busy || creating,
+            dyn_attrs=[
+              (
+                "title",
+                attr_static(
+                  if folder_busy {
+                    "Waiting for the folder picker…"
+                  } else {
+                    "Pick a local folder on this host and copy its files into the session as sources (nothing runs automatically)"
+                  },
+                ),
+              ),
+            ],
+            on=events().click(fn(_) { app.open_folder_snapshot() }),
+          ) <| [
+            text("Open a folder…"),
+          ],
+        )
+      }
+      None => ()
+    }
+    parts.push(div(class=attach_row_class()) <| attach_children)
+    match app.host_bridge.get() {
+      Some(_) => ()
+      None => {
+        let note = app.host_bridge_note.get()
+        let fact = if note != "" { note } else { bridge_unavailable_text() }
+        parts.push(
+          p(id="open-folder-unavailable", class=hint_class()) <| [
+            text(fact),
+          ],
+        )
+      }
+    }
+    if folder_panel_visible(app) {
+      parts.push(folder_snapshot_panel(app))
+    }
   }
   if files_attached {
     let rows : Array[DomNode] = []
@@ -2459,7 +2556,53 @@ fn preview_panel(app : App) -> DomNode {
 fn files_view(app : App) -> DomNode {
   let selected = app.selected.get()
   let tab = app.files_tab.get()
+  let bridge_present = match app.host_bridge.get() {
+    Some(_) => true
+    None => false
+  }
   let children : Array[DomNode] = []
+  let action_children : Array[DomNode] = []
+  // P2: Save to folder… exists only when the console reports a usable local host bridge; with
+  // no bridge the control is hidden and the bridge fact is shown below the header instead.
+  if bridge_present {
+    action_children.push(
+      button(
+        id="files-save-folder",
+        class=files_save_folder_class(),
+        disabled=app.save_busy.get() || app.save_picking.get(),
+        dyn_attrs=[
+          (
+            "title",
+            attr_static(
+              "Copy selected artifacts and changed workspace files to a folder on this host",
+            ),
+          ),
+        ],
+        on=events().click(fn(_) { app.open_save_folder() }),
+      ) <| [
+        text("Save to folder…"),
+      ],
+    )
+  }
+  action_children.push(
+    button(
+      id="files-refresh",
+      class=cancel_button_class(),
+      disabled=app.files_loading.get(),
+      on=events().click(fn(_) { app.refresh_files() }),
+    ) <| [
+      text("Refresh"),
+    ],
+  )
+  action_children.push(
+    button(
+      id="files-close",
+      class=cancel_button_class(),
+      on=events().click(fn(_) { app.close_files() }),
+    ) <| [
+      text("Close"),
+    ],
+  )
   children.push(
     div(class=files_head_class()) <| [
       h2(class=pane_head_title_class()) <| [
@@ -2468,26 +2611,22 @@ fn files_view(app : App) -> DomNode {
       span(id="files-session", class=session_ref_class()) <| [
         text(selected),
       ],
-      div(class=files_actions_class()) <| [
-        button(
-          id="files-refresh",
-          class=cancel_button_class(),
-          disabled=app.files_loading.get(),
-          on=events().click(fn(_) { app.refresh_files() }),
-        ) <| [
-          text("Refresh"),
-        ],
-        button(
-          id="files-close",
-          class=cancel_button_class(),
-          on=events().click(fn(_) { app.close_files() }),
-        ) <| [
-          text("Close"),
-        ],
-      ],
+      div(class=files_actions_class()) <| action_children,
     ],
   )
   children.push(git_actions_row(app))
+  if !bridge_present {
+    let note = app.host_bridge_note.get()
+    let fact = if note != "" { note } else { bridge_unavailable_text() }
+    children.push(
+      p(id="save-folder-unavailable", class=hint_class()) <| [
+        text(fact),
+      ],
+    )
+  }
+  if app.save_open.get() && bridge_present {
+    children.push(save_folder_panel(app))
+  }
   children.push(
     div(class=files_tabs_class()) <| [
       files_tab_button(app, "sources", "Sources"),

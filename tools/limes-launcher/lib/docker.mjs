@@ -63,7 +63,12 @@ export function buildConsoleEnv({
   network = DEFAULT_NETWORK,
   mcpInternalToken = null,
   consoleName = CONTAINER_NAME_DEFAULT,
+  hostBridgeUrl = null,
+  hostBridgeToken = null,
 }) {
+  if ((hostBridgeUrl && !hostBridgeToken) || (!hostBridgeUrl && hostBridgeToken)) {
+    throw new LauncherError("host bridge URL and token must be provided together");
+  }
   const env = [
     "LIMES_HOME=/state",
     "LIMES_UI_DIST=/ui",
@@ -83,6 +88,12 @@ export function buildConsoleEnv({
   if (mcpInternalToken) env.push("LIMES_MCP_INTERNAL_TOKEN=" + mcpInternalToken);
   if (apiBase) env.push("LIMES_LAUNCHER_API_BASE=" + apiBase);
   if (apiStyle) env.push("LIMES_LAUNCHER_API_STYLE=" + apiStyle);
+  // P2 local host bridge: both are present only when the bridge started; the console
+  // reads them at startup and exposes them solely through authenticated GET /api/host.
+  if (hostBridgeUrl && hostBridgeToken) {
+    env.push("LIMES_HOST_BRIDGE_URL=" + hostBridgeUrl);
+    env.push("LIMES_HOST_BRIDGE_TOKEN=" + hostBridgeToken);
+  }
   return env;
 }
 
@@ -102,6 +113,8 @@ export function buildCreateBody({
   mcpInternalToken = null,
   consoleName = CONTAINER_NAME_DEFAULT,
   restart = CONSOLE_RESTART_DEFAULT,
+  hostBridgeUrl = null,
+  hostBridgeToken = null,
 }) {
   if (!Number.isInteger(socketGid) || socketGid < 0) {
     throw new LauncherError(`invalid Docker socket group id: ${socketGid}`);
@@ -118,6 +131,8 @@ export function buildCreateBody({
       network,
       mcpInternalToken,
       consoleName,
+      hostBridgeUrl,
+      hostBridgeToken,
     }),
     Labels: { ...CONSOLE_LABELS },
     NetworkingConfig: {

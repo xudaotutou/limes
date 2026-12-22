@@ -12,6 +12,32 @@ pub const CONFIG_VERSION : Int32 = 1
 
 pub fn basename_for(String, String) -> String
 
+pub fn bridge_container_env_pairs(String, String) -> Array[(String, String)]
+
+pub let bridge_default_max_bytes : Int32
+
+pub let bridge_default_max_file_bytes : Int32
+
+pub let bridge_default_max_files : Int32
+
+pub let bridge_max_grants : Int32
+
+pub let bridge_max_json_body : Int32
+
+pub let bridge_max_plan_paths : Int32
+
+pub let bridge_max_skipped : Int32
+
+pub let bridge_picker_timeout_ms : Int32
+
+pub let bridge_ready_timeout_ms : Int32
+
+pub let bridge_service_name : String
+
+pub let bridge_state_file_name : String
+
+pub let bridge_stop_wait_ms : Int32
+
 pub fn browser_command(String, String) -> (String, Array[String])
 
 pub fn choose_provider_key(String?, String?, String?, Bool) -> Result[SelectedKey, String]
@@ -84,7 +110,13 @@ pub let console_ui_target : String
 
 pub async fn container_logs_tail(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String, Array[String]) -> String
 
+pub async fn current_executable_path(String, (String) -> String?, String) -> String
+
 pub async fn current_working_dir() -> String
+
+pub fn default_bridge_limits() -> BridgeLimits
+
+pub fn default_bridge_origins(Int32) -> Array[String]
 
 pub let default_console_identity : ConsoleIdentity
 
@@ -98,6 +130,8 @@ pub async fn detect_console_identity(async (String, Array[String], Map[String, S
 
 pub async fn discover_ui_dist(String, String, String?, String?, String) -> Result[String, String]
 
+pub async fn down_all_with(DownOptions, (String) -> String?, String, String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], bridge_wait_ms? : Int32) -> Result[DownOutcome, String]
+
 pub async fn ensure_config_dir(String) -> Result[Unit, String]
 
 pub async fn ensure_console_network(async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], String, String) -> Result[Unit, String]
@@ -106,13 +140,31 @@ pub async fn executable_dir(String, String, (String) -> String?, String) -> Stri
 
 pub async fn find_command_path(String, String, String, (String) -> String?, String) -> String?
 
+pub async fn finish_start_bridge(Bool, BridgeRunning?, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Unit
+
 pub fn generate_console_token() -> Result[String, String]
 
 pub fn health_body_ok(String) -> Bool
 
 pub fn hex_lowercase_bytes(Bytes) -> String
 
+pub let host_bridge_max_bytes_var : String
+
+pub let host_bridge_max_file_bytes_var : String
+
+pub let host_bridge_max_files_var : String
+
+pub let host_bridge_picker_var : String
+
+pub let host_bridge_purpose_var : String
+
+pub let host_bridge_token_var : String
+
+pub let host_bridge_url_var : String
+
 pub fn is_absolute_path(String, String) -> Bool
+
+pub fn is_bridge_token_valid(String) -> Bool
 
 pub fn is_same_path(String, String, String) -> Bool
 
@@ -132,17 +184,27 @@ pub async fn open_browser(String) -> Unit
 
 pub fn parent_path_for(String, String) -> String?
 
+pub fn parse_bridge_limits((String) -> String?) -> Result[BridgeLimits, String]
+
+pub fn parse_bridge_state(String) -> Result[BridgeState, String]
+
 pub fn parse_cli(Array[String]) -> CliAction
 
 pub fn parse_config_json(String, String) -> Result[ConsoleConfig, String]
+
+pub fn parse_origin_list(String) -> Result[Array[String], String]
 
 pub fn path_has_separator(String, String) -> Bool
 
 pub fn path_within(String, String, String) -> Bool
 
+pub async fn probe_bridge_health(String) -> Bool
+
 pub async fn probe_health_curl(Int32) -> Bool
 
 pub fn provider_key_path(String, String) -> String
+
+pub async fn read_bridge_state(String) -> Result[BridgeState?, String]
 
 pub async fn read_socket_gid(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Result[String, String]
 
@@ -160,6 +222,8 @@ pub async fn resolve_path(String, String) -> String
 
 pub async fn resolve_path_for(String, String, String) -> String
 
+pub async fn run_bridge_command(BridgeOptions) -> Result[Unit, String]
+
 pub async fn run_program_default(String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]
 
 pub let runtime_order : Array[String]
@@ -170,11 +234,21 @@ pub fn sep_for(String) -> String
 
 pub fn should_open_browser(Bool, String?) -> Bool
 
+pub async fn spawn_bridge_orphan(String, Array[String], Map[String, String]) -> Result[Int32, String]
+
+pub async fn start_bridge_for_start(StartPrepared, (String) -> String?, String, async (String, Array[String], Map[String, String]) -> Result[Int32, String], async (String) -> Bool, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], timeout_ms? : Int32, poll_ms? : Int32) -> Result[(StartPrepared, BridgeRunning?), String]
+
+pub async fn start_bridge_with(BridgePlan, String, async (String, Array[String], Map[String, String]) -> Result[Int32, String], async (String) -> Bool, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], timeout_ms? : Int32, poll_ms? : Int32) -> Result[BridgeRunning, String]
+
 pub let start_health_timeout_ms : Int32
 
 pub let start_poll_interval_ms : Int32
 
 pub fn start_success_lines(Int32, String, Bool) -> Array[String]
+
+pub async fn stop_bridge_at(String, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String], wait_ms? : Int32) -> Unit
+
+pub async fn stop_bridge_for_start(BridgeRunning?, async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]) -> Unit
 
 pub fn usage_text(HelpTopic) -> String
 
@@ -182,15 +256,57 @@ pub fn validate_config_layout(String, String, String, String) -> Result[Unit, St
 
 pub fn version_text() -> String
 
+pub async fn write_bridge_state(String, BridgeState) -> Result[Unit, String]
+
 // Errors
 
 // Types and methods
+type BodyReadError
+
+type BridgeApp
+
+type BridgeGrant
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BridgeLimits {
+  max_files : Int32
+  max_bytes : Int32
+  max_file_bytes : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BridgeOptions {
+  mut listen : String
+  mut allow_origins : Array[String]?
+  mut picker : String?
+  mut state_file : String?
+}
+pub fn BridgeOptions::default() -> Self
+
+type BridgePlan
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BridgeRunning {
+  pid : Int32
+  url : String
+  state_file : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BridgeState {
+  pid : Int32
+  url : String
+  origins : Array[String]
+  started_at : Int64
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum CliAction {
   Serve
   Setup(SetupOptions)
   Start(StartOptions)
   Down(DownOptions)
+  Bridge(BridgeOptions)
   Help(HelpTopic)
   Version
   UsageError(HelpTopic, String)
@@ -223,6 +339,8 @@ pub(all) struct ConsoleEnvInput {
   mcp_secrets_mounted : Bool
   api_base : String?
   api_style : String?
+  host_bridge_url : String?
+  host_bridge_token : String?
 }
 
 #derive(Eq, @debug.Debug)
@@ -276,6 +394,7 @@ pub(all) enum HelpTopic {
   Setup
   Start
   Down
+  Bridge
 }
 
 #derive(Eq, @debug.Debug)
@@ -286,6 +405,10 @@ pub(all) enum KeySource {
 }
 pub fn KeySource::as_str(Self) -> String
 
+type PickerOutcome
+
+type ProbeError
+
 #derive(Eq, @debug.Debug)
 pub(all) struct RunningConsole {
   name : String
@@ -295,6 +418,9 @@ pub(all) struct RunningConsole {
 
 #derive(Eq, @debug.Debug)
 type RuntimeChoice
+
+#derive(Eq, @debug.Debug)
+type SaveGrantData
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SelectedKey {
@@ -338,6 +464,23 @@ pub(all) struct SetupSummary {
 pub fn SetupSummary::to_text(Self) -> String
 
 #derive(Eq, @debug.Debug)
+type SkippedEntry
+
+#derive(Eq, @debug.Debug)
+type SnapshotFile
+
+#derive(Eq, @debug.Debug)
+type SnapshotGrantData
+
+type SnapshotReadError
+
+#derive(Eq, @debug.Debug)
+type SnapshotSummary
+
+#derive(Eq, @debug.Debug)
+type SnapshotWalk
+
+#derive(Eq, @debug.Debug)
 pub(all) struct StartOptions {
   mut config_dir : String?
   mut no_open : Bool
@@ -360,7 +503,15 @@ pub(all) struct StartPrepared {
   env : Array[(String, String)]
 }
 
+type TargetState
+
+type WalkFailure
+
 // Type aliases
+pub type BridgeSpawner = async (String, Array[String], Map[String, String]) -> Result[Int32, String]
+
+pub type PickerRunner = async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]
+
 pub type ProgramRunner = async (String, Array[String], Map[String, String], Int32?) -> Result[@launcher.CommandOutput, String]
 
 // Traits

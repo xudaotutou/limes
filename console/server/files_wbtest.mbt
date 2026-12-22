@@ -23,8 +23,44 @@ fn files_unlock() -> Unit {
 }
 
 ///|
+/// The host bridge token used by the `/api/host` tests: 64 lower-case hex characters.
+const BRIDGE_TOKEN : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+///|
+/// The loopback origin the host entry passes as `LIMES_HOST_BRIDGE_URL`.
+const BRIDGE_URL : String = "http://127.0.0.1:18992"
+
+///|
 fn files_socket_config(home : String, key_file : String) -> @core.Config {
   config_socket(home, key_file, "docker")
+}
+
+///|
+/// A socket-launcher config (so `files` is true) with the local host bridge pair read from
+/// its two environment variables, as the local host entry passes them.
+fn files_bridge_config(
+  home : String,
+  key_file : String,
+  url : String,
+  bridge_token : String,
+) -> @core.Config {
+  let get = fn(name : String) -> String? {
+    match name {
+      "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
+      "LIMES_UI_DIST" => Some(home + "/ui-dist")
+      "LIMES_LAUNCHER" => Some("socket")
+      "LIMES_LAUNCHER_PROFILE" => Some("docker")
+      "LIMES_PROVIDER_KEY_FILE" => Some(key_file)
+      "LIMES_LAUNCHER_HOST_HOME" => Some(home)
+      "LIMES_HOST_BRIDGE_URL" => Some(url)
+      "LIMES_HOST_BRIDGE_TOKEN" => Some(bridge_token)
+      _ => None
+    }
+  }
+  match @core.Config::from_source(get, Some(home)) {
+    Ok(config) => config
+    Err(error) => abort("config: " + error)
+  }
 }
 
 ///|
@@ -478,6 +514,112 @@ async test "GET /api/host reports files=true only for socket or k8s with a state
       assert_eq(begin.status, 201, msg=begin.body)
     },
   )
+  @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "GET /api/host reports the host bridge only when configured, and never leaks it" {
+  let home = new_home("limes-console-files-bridge")
+  let key_file = home + "/provider.key"
+  @fs.write_text(key_file, "test-key\n")
+  let token = Some(TOKEN)
+  let bridge_json = "{\"url\":\"" +
+    BRIDGE_URL +
+    "\",\"token\":\"" +
+    BRIDGE_TOKEN +
+    "\"}"
+  let config = files_bridge_config(home, key_file, BRIDGE_URL, BRIDGE_TOKEN)
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    // Authenticated GET: files stays true and the bridge object carries the exact origin
+    // and token, in that order.
+    let response = request_ok(port, "GET", "/api/host", token, None, None)
+    assert_eq(response.status, 200, msg=response.body)
+    assert_eq(header_of(response, "content-type"), "application/json")
+    let expected = "{\"files\":true,\"host_bridge\":" + bridge_json + "}"
+    assert_eq(response.body, expected)
+    let body = as_object(parse_json(response.body))
+    assert_eq(field_bool(body, "files"), true)
+    let bridge = as_object(
+      match body.get("host_bridge") {
+        Some(value) => value
+        None => abort("missing host_bridge")
+      },
+    )
+    assert_eq(field_string(bridge, "url"), BRIDGE_URL)
+    assert_eq(field_string(bridge, "token"), BRIDGE_TOKEN)
+
+    // HEAD keeps the status and has no body.
+    let head = request_ok(port, "HEAD", "/api/host", token, None, None)
+    assert_eq(head.status, 200)
+    assert_eq(head.body, "")
+
+    // Auth is still required, and the bridge token is not accepted as the console token.
+    for bad_auth in [None, Some("nope"), Some(BRIDGE_TOKEN)] {
+      let unauth = request_ok(port, "GET", "/api/host", bad_auth, None, None)
+      assert_eq(unauth.status, 401)
+      assert_eq(header_of(unauth, "www-authenticate"), "Bearer")
+      assert_eq(unauth.body.contains(BRIDGE_TOKEN), false)
+      assert_eq(unauth.body.contains(BRIDGE_URL), false)
+    }
+
+    // Wrong verbs stay 405 with Allow: GET,HEAD and an empty body.
+    for verb in ["POST", "PUT", "DELETE"] {
+      let wrong = request_ok(port, verb, "/api/host", token, None, None)
+      assert_eq(wrong.status, 405, msg=verb)
+      assert_eq(header_of(wrong, "allow"), "GET,HEAD")
+      assert_eq(wrong.body, "")
+    }
+
+    // The bridge appears only in /api/host: not in /api/health, other route bodies, or
+    // 404/405 errors.
+    let health = request_ok(port, "GET", "/api/health", None, None, None)
+    assert_eq(health.status, 200)
+    assert_eq(health.body, "{\"ok\":true}")
+    assert_eq(health.body.contains(BRIDGE_TOKEN), false)
+    assert_eq(health.body.contains(BRIDGE_URL), false)
+    let sessions = request_ok(port, "GET", "/api/sessions", token, None, None)
+    assert_eq(sessions.status, 200, msg=sessions.body)
+    assert_eq(sessions.body.contains(BRIDGE_TOKEN), false)
+    assert_eq(sessions.body.contains(BRIDGE_URL), false)
+    let missing = request_ok(
+      port,
+      "GET",
+      "/api/sessions/nope",
+      token,
+      None,
+      None,
+    )
+    assert_eq(missing.status, 404)
+    assert_eq(missing.body.contains(BRIDGE_TOKEN), false)
+    assert_eq(missing.body.contains(BRIDGE_URL), false)
+    let no_route = request_ok(port, "GET", "/api/host/", token, None, None)
+    assert_eq(no_route.status, 404)
+    assert_eq(no_route.body.contains(BRIDGE_TOKEN), false)
+    assert_eq(no_route.body.contains(BRIDGE_URL), false)
+  })
+
+  // The bridge does not change `files`: the read-only config reports files=false and still
+  // exposes the bridge pair.
+  let read_only = config_token(home)
+  read_only.host_bridge_url = BRIDGE_URL
+  read_only.host_bridge_token = BRIDGE_TOKEN
+  with_configured_app(read_only, @launcher.Launcher::Noop, port => {
+    let response = request_ok(port, "GET", "/api/host", token, None, None)
+    assert_eq(response.status, 200, msg=response.body)
+    assert_eq(
+      response.body,
+      "{\"files\":false,\"host_bridge\":" + bridge_json + "}",
+    )
+  })
+
+  // A manually built half pair stays disabled instead of exposing an unusable bridge.
+  let partial = config_token(home)
+  partial.host_bridge_url = BRIDGE_URL
+  with_configured_app(partial, @launcher.Launcher::Noop, port => {
+    let response = request_ok(port, "GET", "/api/host", token, None, None)
+    assert_eq(response.status, 200, msg=response.body)
+    assert_eq(response.body, "{\"files\":false,\"host_bridge\":null}")
+  })
   @fs.remove(home, recursive=true, allow_missing=true)
 }
 

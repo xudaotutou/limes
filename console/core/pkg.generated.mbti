@@ -66,6 +66,10 @@ pub const EPHEMERAL_DIR : String = "ephemeral"
 
 pub const HOME_VAR : String = "LIMES_HOME"
 
+pub const HOST_BRIDGE_TOKEN_VAR : String = "LIMES_HOST_BRIDGE_TOKEN"
+
+pub const HOST_BRIDGE_URL_VAR : String = "LIMES_HOST_BRIDGE_URL"
+
 pub const LAUNCHER_API_BASE_VAR : String = "LIMES_LAUNCHER_API_BASE"
 
 pub const LAUNCHER_API_STYLE_VAR : String = "LIMES_LAUNCHER_API_STYLE"
@@ -279,6 +283,8 @@ pub(all) struct Config {
   mut console_self_url : String
   mut provider_config_file : String
   mut provider_secrets_dir : String
+  mut host_bridge_url : String
+  mut host_bridge_token : String
 }
 pub fn Config::from_env() -> Result[Self, String]
 pub fn Config::from_source((String) -> String?, String?) -> Result[Self, String]

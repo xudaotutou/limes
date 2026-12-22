@@ -978,6 +978,9 @@ mounts of the session-records claim, a `/state/audit` mount and a `/state/human`
 claim root). Without it, session Pods use `emptyDir`, the console cannot see their records
 after the Pod ends, messages do not work, and file sources are off (`GET /api/host` reports
 `files: false`; uploads and a create with `sources` are refused with 400 and a clear message).
+The **P2 local host bridge** is local-only and does not exist on Kubernetes: `GET /api/host`
+keeps `host_bridge: null`, no manifest/Service/volume/new env is added, and the UI hides
+Open a folder… / Save to folder… there ([k8s/README.md](../k8s/README.md#local-host-bridge-p2)).
 The console's control-plane store and host-only file facts are not on that shared claim:
 `console.db` (+ `-wal`/`-shm`; launches, idempotency, audit, file-facts metadata) and the
 artifact snapshot blobs under `$LIMES_HOME/files/<session>/artifacts/` stay on the console's

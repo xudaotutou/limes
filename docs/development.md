@@ -203,11 +203,12 @@ just console-test                    # run the console packages' tests only
 just moon-console                    # build/console/limes-console (alias: just console)
 just moon-console-smoke              # real loopback smoke of that binary
 just moon-console-golden             # contract harness against console/tests/golden/
+just bridge-test                     # P2: built Linux bridge binary E2E with a scripted picker
 ```
 
 - **The CLI contract is the help text.** `console/src/cli.mbt` defines the commands and flags
-  (`serve`, `setup`, `start`, `down`, `version`, `help`); its `--help` output is what the
-  deployment scripts and docs rely on. The operator guide is
+  (`serve`, `setup`, `start`, `down`, `bridge`, `version`, `help`); its `--help` output is what
+  the deployment scripts and docs rely on. The operator guide is
   [docs/local-first.md](local-first.md).
 - **One MoonBack contact point.** Only `console/server` imports
   `moonbitlang/moonback`; `console/src`, `core`, `launcher`, `session` and `db` stay
@@ -243,6 +244,55 @@ just moon-console-golden             # contract harness against console/tests/go
 - **The goldens are regenerated only deliberately.** `console/tests/run.sh --write-golden`
   needs an externally supplied Rust oracle binary (`--oracle-bin`) and rewrites
   `console/tests/golden/`; review the diff like a contract change.
+
+### Local host bridge development (P2)
+
+The P2 host bridge ([ADR 0034](../docs/adr/0034-local-host-bridge.md)) is a loopback HTTP
+service the **browser** calls directly; the console server never calls it and stays
+read-only/no-spawn. Its Linux implementation lives in `console/src/bridge.mbt` (protocol,
+walker/hash, grants, picker, `bridge` CLI) and is started/stopped by the `start`/`down`
+bootstrap in `console/src/start.mbt`/`bootstrap.mbt`; the Node counterpart is
+`tools/limes-launcher/lib/bridge.mjs` (protocol/walker/picker) plus
+`lib/bridge-main.mjs` (`bridge` child, token env, state file, detached spawn, health probe,
+`up`/`down` start/stop) wired through `lib/entry.mjs`/`lib/cli.mjs`/`lib/args.mjs` (state file
+`<state-dir>/host-bridge.json`, `0600`, `{pid,url,origins,started_at}`, no token). The UI's
+bridge client and Open a folder / Save to folder views live in `ui/src/` (host capabilities
+from `GET /api/host`, bridge fetch with the bridge token, summary/skipped/confirm,
+candidates/plan/warning); the token never goes to the console and the console token never
+goes to the bridge.
+
+How to run the bridge tests and picker without a desktop:
+
+```bash
+just bridge-test                 # built Linux bridge binary + scripted LIMES_HOST_BRIDGE_PICKER
+moon test console/src            # bridge protocol/lifecycle/picker/CLI unit + loopback tests
+node --test tools/limes-launcher/test/*.test.mjs   # Node bridge + launcher lifecycle tests
+just ui-test                     # jsdom wire test with a fake bridge server
+```
+
+- **Headless picker.** Set `LIMES_HOST_BRIDGE_PICKER` (or `--picker CMD`) to a host-owned
+  command whose stdout's first line is the chosen directory; the bridge passes
+  `LIMES_HOST_BRIDGE_PURPOSE` (`snapshot`/`save`). The test suites use a scripted picker so no
+  GUI or `zenity`/`kdialog` is needed. On a real Linux desktop, install `zenity` or `kdialog`
+  (auto-detected) or set the override; Windows uses PowerShell `FolderBrowserDialog` (injectable
+  in tests, not exercised on a Windows runner).
+- **Where the rules live.** Skip/secret lists, limit defaults (`LIMES_HOST_BRIDGE_MAX_FILES`
+  200, `LIMES_HOST_BRIDGE_MAX_BYTES` 128 MiB, `LIMES_HOST_BRIDGE_MAX_FILE_BYTES` 32 MiB),
+  changed-since-snapshot and the path/symlink checks are specified in
+  [ADR 0034 §2](../docs/adr/0034-local-host-bridge.md#2-browser--bridge-protocol-v1) and
+  tested at four layers: `console/src` package + loopback tests, Node `bridge.test.mjs`, the
+  built-binary `tests/host_bridge_tests.sh` (in `just check`), and the UI js/wire tests. The
+  container smoke (`tests/console_container_tests.sh`) adds `host_bridge` lifecycle checks;
+  it is CI-only. Keep the Linux and Node walker/protocol rules in step — they are two
+  implementations of one protocol.
+- **No DB/audit work.** The bridge holds no DB and no console audit rows; Open a folder reuses
+  the existing upload/create path (`attach` audit on create) and Save to folder reuses the
+  existing artifact download (`artifact_download`). Do not add a table, migration or audit
+  action for P2; grants are in memory and no folder path is persisted.
+- **Console env.** `LIMES_HOST_BRIDGE_URL`/`LIMES_HOST_BRIDGE_TOKEN` are validated in
+  `console/core/config.mbt` (both or neither, loopback URL, 64-hex token, redacted Debug);
+  `GET /api/host` reports `host_bridge` only there. `start`/`up` forward them only when the
+  bridge is healthy; a bridge failure warns and continues (`host_bridge: null`).
 
 ## Tool-loop development
 
@@ -332,22 +382,33 @@ just tool-loop-test  # end-to-end: manual build -> register -> serve -> hot add 
 The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to
 one ES module plus the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns the app
 state and view wiring, `ui/src/proposals.mbt` is the operator **Proposals** view and
-`ui/src/files.mbt` the file/Projects views; the CSS modules are `ui/src/styles.mbt`,
-`ui/src/shell_styles.mbt` and `ui/src/files_styles.mbt`. `just ui` builds `build/ui/app.js`
-and copies `ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks the
-module and `just ui-test` runs the jsdom wire test (`node ui/test/wire.test.mjs`) after the
-build.
+`ui/src/files.mbt` the file/Projects views; P2 adds the **Open a folder…** (New session) and
+**Save to folder…** (Files view) panels: `ui/src/bridge.mbt` holds the bridge client (host
+capability from `GET /api/host`, bearer bridge fetch, summaries/candidates/plan/warnings) and
+the panels, wired in `main.mbt`/`files.mbt`; its styles are the Luna CSS Style API module
+`ui/src/bridge_styles.mbt` (included in `luna_styles()`/`luna_css()`), so `ui/site/index.html`
+stays the base/token layer only. The other CSS modules are `ui/src/styles.mbt` (shared +
+Proposals + sheet), `ui/src/shell_styles.mbt` and `ui/src/files_styles.mbt`. js helpers are
+whitebox-tested in `ui/src/bridge_wbtest.mbt`, and the wire coverage is in
+`ui/test/wire.test.mjs` (a fake bridge HTTP server; no-bridge shows the fact instead of the
+controls). `just ui` builds `build/ui/app.js` and copies `ui/site/index.html` to
+`build/ui/index.html`; `just ui-check` type-checks the module and `just ui-test` runs the
+jsdom wire test (`node ui/test/wire.test.mjs`) after the build.
 
 **CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (completing the
 v0.19.2 Proposals pilot). `ui/site/index.html` is a **1,831 B** base/token layer only: `:root`
 design tokens + `color-scheme`, the element reset (`*`, `html`/`body`, form controls, `ul`),
 `#app` viewport height and generic `:focus-visible`/`::selection` — 11 selectors / 39
-declarations, no view selector, `@media` or keyframe. The views' **225 top-level immutable
-`@css.Style` values** and **199 class helpers** live in `styles.mbt` (911 lines: shared
+declarations, no view selector, `@media` or keyframe. The views' **249 top-level immutable
+`@css.Style` values** and **226 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in
+`bridge_styles.mbt`) live in `styles.mbt` (911 lines: shared
 primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
 `shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline,
-failure/subtasks, composer/say, Tools) and `files_styles.mbt` (1,389 lines: attachments,
-Files, human files, git, Projects/project form). Helpers keep the existing marker classes
+failure/subtasks, composer/say, Tools), `files_styles.mbt` (1,389 lines: attachments,
+Files, human files, git, Projects/project form) and — since v0.20.0 — `bridge_styles.mbt`
+(447 lines; the P2 **Open a folder…** summary and **Save to folder…** panels, 24 styles /
+27 class helpers, included in `bridge_styles()`/`luna_styles()` so the base-only `index.html`
+is byte-identical to v0.19.3's). Helpers keep the existing marker classes
 first and append generated atomic classes; state/attribute variants use `.when`; hover,
 focus-visible, disabled, placeholder and media queries stay in the Style API; descendant and
 compound rules become per-element atoms. `luna_css()` resolves
@@ -357,18 +418,32 @@ registry, `with_vars`, inline style, `files_css()` or `files-styles` runtime inj
 `ui/src/moon.pkg` imports `mizchi/luna/x/css`; the pinned `mizchi/luna@0.26.2` supports the
 typed Style API while the linked upstream CSS page documents the older string API.
 **Mapping:** 271 unique old declarations / 252 old rule blocks → 239 in the generated sheet
-+ 39 in the base layer (7 overlap, 0 unaccounted); 245 old selectors mapped. The generated
-`#luna-css` is **8,219 B** (276 atomic rules; 19 media blocks: 11 at 900px, 8 at 520px).
++ 39 in the base layer (7 overlap, 0 unaccounted); 245 old selectors mapped (v0.19.3). At
+v0.19.3 the generated `#luna-css` was **8,219 B** (276 atomic selector rules; 19 media
+blocks: 11 at 900px, 8 at 520px); v0.20.0 adds the P2 panel rules in `bridge_styles.mbt` and
+measures **8,625 B** (+406 B), **290 atomic selector rules** (+14, counting `._hash` incl.
+`:hover`/`:focus-visible`/`:disabled` and media atoms; 258 plain base `{` rules) and **22
+media blocks** (+3: P2 520px action-fill flex, save-panel-actions width+margin, save-actions
+width). The P2 DOM keeps its marker classes (`.snapshot-panel`, `.save-folder-panel`,
+`.save-candidate`, ...; `#open-folder` = `attach-button open-folder`, `#files-save-folder` =
+`cancel files-save-folder`) and the helpers append atoms exactly like the other views.
 **Tests:** `styles_wbtest.mbt` covers the sheet/declarations/markers+atoms/variants;
-`styles_migration_wbtest.mbt` (+6 tests) asserts the full old-declaration manifest,
-helper→atom wiring for shared/shell/Files/Proposals, state variants and purity;
-`ui/test/wire.test.mjs` (1,131 assertions) asserts the base layer, wired atoms per view and
-one unchanged `#luna-css`; totals are **73** js tests / **1,131** wire assertions. See
+`styles_migration_wbtest.mbt` (still 6 tests, extended in place) asserts the full
+old-declaration manifest, helper→atom wiring for shared/shell/Files/Proposals and the P2
+`bridge_styles.mbt` helpers (P2 declarations added to the migrated manifest, P2 marker
+selectors in the atomic-only negative list, 28 P2 helper cases, P2 state/media atoms, P2
+helpers in the purity list), state variants and purity;
+`bridge_wbtest.mbt` (+11 tests) covers the P2 helpers; `ui/test/wire.test.mjs` (**1,297**
+assertions) asserts the base layer, wired atoms per view (including the P2 panels), the
+fake-bridge flows and one unchanged `#luna-css`; totals are **84** js tests / **1,297** wire
+assertions (v0.19.3: 73 / 1,131). See
 [ui/README.md](../ui/README.md#css-architecture-v0193) for the architecture and migration
-guidance. **Bundle tradeoff:** `build/ui/app.js` is 1,248,737 B (+138,762 B over v0.19.2;
-+257,304 B over v0.19.1) while `index.html` shrank 23,201 → 1,831 B. The optional
+guidance. **Bundle tradeoff:** `build/ui/app.js` is 1,423,796 B at v0.20.0 (+175,059 B over
+v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
+while `index.html` stays the 1,831 B base layer. The optional
 static-compile/minify/Playwright follow-ups and the measurements are in the
-[v0.19.3 release notes](releases/v0.19.3.md#tradeoffs-and-measurements).
+[v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements) and
+[v0.20.0](releases/v0.20.0.md#verification) release notes.
 
 ## CI and release workflows
 
@@ -400,7 +475,10 @@ release `verify`. Console smoke/golden: `test` + `verify`. UI bundle + jsdom wir
 `ui` + release `artifacts` (the UI js package tests run in `just moon-test` inside `test` /
 `verify`). Rust integration/edge/launcher: CI `integration`/`test` + release `integration`.
 Images + container smoke: CI `packaging` (dev images) + release `publish` (`:release`
-images). **Main/PR CI only:** the dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`
+images). **P2 additions:** `bridge-test` is part of `just check`, so it runs in CI `test` +
+release `verify`; the Node bridge/launcher suite runs in CI `test` + release `integration`;
+the container smoke's `host_bridge` lifecycle assertions run in CI `packaging` + release
+`publish`. **Main/PR CI only:** the dev-only images (`limes-toolhost:dev`, `limes:code-moonbit`
 builder), the Kiri-slim console variant and `just bindings`. A tag relies on main CI at the
 same commit for those; release does not build or publish the builder/toolhost images.
 `just console-container-test` honours `CONSOLE_BIN`, `CONSOLE_IMAGE` and `SESSION_IMAGE`
@@ -458,7 +536,9 @@ crates/host/src/kernel_host.rs     drives the kernel test fixture
 crates/host/src/sessions.rs        session layout, meta.json, the per-session flock
 crates/host/tests/concurrency.rs   regression: sessions overlap, one owner per session
 crates/session/                    the Rust session reader (CLI + limes watch)
-console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt)
+console/src/                       executable + Linux host setup/start/down bootstrap + serve (CLI: cli.mbt);
+                                   P2 local host bridge (`bridge.mbt`: loopback protocol, walker/hash,
+                                   picker, grants, `bridge` command) and bridge start/down lifecycle
 console/server/                    the only MoonBack importer: routes, middleware, static, bodies,
                                    session-file handlers (`files.mbt`: upload streaming, workspace,
                                    sources, diff, artifacts, P1a `/human-files`, `/api/host`; reads
@@ -491,16 +571,25 @@ console/db/                        sixth console package: SQLite through
                                    SQLite; statically linked; ADR 0032/ADR 0033
 console/session/                   MoonBit session reader for the console
 console/tests/                     black-box contract harness, fake runtimes, golden store (P1a
-                                   human files/declared manifest and P1b Git/Projects/push/patch are
-                                   covered by package/UI/smoke tests, not the 43 golden cases)
+                                   human files/declared manifest, P1b Git/Projects/push/patch and
+                                   P2 host bridge are covered by package/UI/smoke tests, not the
+                                   43 golden cases)
+tools/limes-launcher/              Windows/Kiri host entry (Node, standard library only): `up`/`down`/
+                                   `status`, `bridge` child (`lib/bridge.mjs`), detached bridge
+                                   lifecycle/state file, PowerShell `FolderBrowserDialog` picker
+                                   (injectable/override), `test/*.test.mjs`
 edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic, ACP, A2A, skills
 ui/                                 the browser UI: MoonBit + luna, one static ES module; the
                                     operator Proposals view is `ui/src/proposals.mbt` (helpers in
                                     `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`);
-                                    CSS: base/token layer only in `ui/site/index.html` (1,831 B) plus
-                                    every view on the Luna CSS Style API in `ui/src/styles.mbt`
-                                    (shared + Proposals), `shell_styles.mbt` and `files_styles.mbt`
-                                    (`styles_wbtest.mbt`, `styles_migration_wbtest.mbt`), with
+                                    P2 Open a folder / Save to folder views + bridge client in
+                                    `ui/src/bridge.mbt` (helpers in `bridge_wbtest.mbt`; fake-bridge
+                                    wire coverage); CSS: base/token layer only in
+                                    `ui/site/index.html` (1,831 B) plus every view on the Luna CSS
+                                    Style API in `ui/src/styles.mbt` (shared + Proposals),
+                                    `shell_styles.mbt`, `files_styles.mbt` and
+                                    `bridge_styles.mbt` (`styles_wbtest.mbt`,
+                                    `styles_migration_wbtest.mbt`), with
                                     `mizchi/luna/x/css` imported in `ui/src/moon.pkg`
 crates/mcp/                         limes-mcp: JSON-RPC through the gateway, no credential here
 crates/audit/                       limes-audit: verify, summarize, export, seal a chained file
@@ -526,7 +615,9 @@ build/forge/                      limes-forge (`just forge`, `just forge-static`
 build/toolhost/                   limes-toolhost (`just toolhost`, `just toolhost-musl`)
 tests/                            offline checks + mock OpenAI endpoint and mock provider;
                                   `tool_artifact_tests.sh` and `tool_loop_tests.sh` cover the
-                                  tool plane (the latter runs in `just check`)
+                                  tool plane (the latter runs in `just check`); P2
+                                  `host_bridge_tests.sh` (`just bridge-test`, in `just check`)
+                                  drives the built Linux bridge binary with a scripted picker
 deploy/                           Compose, Kubernetes, the console, and the ephemeral override
 deploy/container/Containerfile    Alpine + static limes + dynamic-musl gateway + libssl3 +
                                   mcp + audit + components

@@ -476,6 +476,15 @@ spec:
             # Map /skills and /mcp read-only in session Pods from ConfigMaps when they exist.
             # - { name: LIMES_LAUNCHER_SKILLS_CONFIGMAP, value: "limes-skills" }
             # - { name: LIMES_LAUNCHER_MCP_CONFIGMAP, value: "limes-mcp" }
+            # Local host bridge (P2, ADR 0034): local-only, never configured on Kubernetes.
+            # Only the local host entries start the loopback bridge and pass
+            # LIMES_HOST_BRIDGE_URL + LIMES_HOST_BRIDGE_TOKEN into the console container
+            # (`limes-console start` on Linux, `tools/limes-launcher up` on Windows);
+            # authenticated GET /api/host then returns host_bridge:{"url","token"} for the
+            # browser. K8s/remote consoles have no bridge and keep host_bridge:null; there
+            # is no bridge manifest, Service or volume, and these two variables must not
+            # be set here (the token is per-start and loopback-only). The console server
+            # never calls the bridge and never learns a host folder path.
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
