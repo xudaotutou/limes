@@ -54,6 +54,13 @@ using @element {
   render_to,
   events,
   attr_static,
+  attr_dynamic,
+  attr_dynamic_bool,
+  attr_dynamic_opt,
+  text_dyn,
+  show,
+  for_each,
+  type AttrValue,
   type DomNode,
 }
 

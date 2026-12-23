@@ -1023,12 +1023,14 @@ fn App::open_provider_add(self : App) -> Unit {
 fn App::open_provider_edit(self : App, name : String) -> Unit {
   for provider in self.providers.get() {
     if provider.name == name {
-      self.provider_editing.set(name)
+      // Set the drafts before the editing signal: the form's dynamic value getters read
+      // that signal, so they must see the new provider's drafts when it fires.
       self.provider_name.val = provider.name
       self.provider_base.val = provider.base_url
       self.provider_style.val = provider_style_value(provider.style)
       self.provider_key.val = ""
       self.provider_make_default.set(false)
+      self.provider_editing.set(name)
       self.provider_form_open.set(true)
       self.focus_after.val = "provider-base-url"
       return
@@ -1323,7 +1325,7 @@ fn App::open_mcp_add(self : App) -> Unit {
 fn App::open_mcp_edit(self : App, name : String) -> Unit {
   for server in self.mcp_servers.get() {
     if server.name == name {
-      self.mcp_editing.set(name)
+      // Drafts first, then the signals that drive the form's dynamic getters.
       self.mcp_name.val = server.name
       self.mcp_url.val = server.url
       self.mcp_auth_header.val = server.auth_header
@@ -1331,6 +1333,7 @@ fn App::open_mcp_edit(self : App, name : String) -> Unit {
       self.mcp_tools.val = mcp_tools_text_value(server.tools)
       self.mcp_sessions_text.val = mcp_sessions_text_value(server.sessions)
       self.mcp_enabled.set(server.enabled)
+      self.mcp_editing.set(name)
       self.mcp_form_open.set(true)
       self.focus_after.val = "mcp-url"
       return
@@ -1580,20 +1583,23 @@ fn App::import_skills(self : App) -> Unit {
       if self.token.get() != token {
         return
       }
-      self.skills_acting.set("")
       if status == 401 {
+        self.skills_acting.set("")
         self.reject_token()
         return
       }
       if status == 201 || status == 200 {
         let imported = parse_imported_names(reply)
+        // Clear the drafts before the acting signal: the field getters read that signal.
         self.skill_url.val = ""
         self.skill_ref.val = ""
         self.skill_name.val = ""
+        self.skills_acting.set("")
         self.say(imported_skills_text(imported), ok=true)
         self.load_skills()
         return
       }
+      self.skills_acting.set("")
       self.say(registry_error_text("import skills", status, reply))
     },
     fn(message) {
@@ -1793,54 +1799,39 @@ fn App::toolhost_action(self : App, action : String) -> Unit {
 
 ///|
 /// The provider wire-style row: a labelled `<select>` with `auto`, `openai` and `anthropic`
-/// (plus an unknown stored style so editing never rewrites it). The change handler sits on the
-/// row wrapper because change events bubble; a repaint rebuilds the selection from the draft.
-fn provider_style_row(app : App, disabled : Bool) -> DomNode {
-  let current = app.provider_style.val
-  let options : Array[DomNode] = []
-  for style in provider_style_options(current) {
-    let attrs = [("value", attr_static(style))]
-    if style == current {
-      attrs.push(("selected", attr_static("selected")))
-    }
-    options.push(jsx("option", attrs, [text(style)]))
-  }
-  let attrs = [
-    ("id", attr_static("provider-style")),
-    ("className", attr_static(registry_field_class())),
-    ("aria-label", attr_static("Wire style")),
-  ]
-  if disabled {
-    attrs.push(("disabled", attr_static("true")))
-  }
-  div(
-    class=registry_check_row_class(),
-    on=events().change(fn(ev) {
-      app.provider_style.val = ev.target().as_any()._get("value").to_string()
-    }),
-  ) <| [
-    label(for_="provider-style", class=registry_check_label_class()) <| [
-      text("Wire style"),
-    ],
-    jsx("select", attrs, options),
-  ]
+/// (plus an unknown stored style so editing never rewrites it). The selected value follows
+/// the editing signal + the style Ref, so switching which provider is edited re-prefills it.
+fn provider_style_row(app : App) -> DomNode {
+  form_select_row(
+    "provider-style",
+    "Wire style",
+    fn() {
+      let _ = app.provider_editing.get()
+      provider_style_options(app.provider_style.val)
+    },
+    fn() {
+      let _ = app.provider_editing.get()
+      app.provider_style.val
+    },
+    fn() { app.provider_acting.get() == "save" },
+    fn(value) { app.provider_style.val = value },
+  )
 }
 
 ///|
 /// One provider card: name, default/disabled badges, base URL, style, credential state (never
 /// the value) and Edit / Set default / Delete actions. The default provider's Set default
-/// button is disabled; all actions disable while a provider request is in flight.
+/// button is disabled; all actions disable while a provider request is in flight. Each
+/// reactive read is inside a text/attribute callback so the card stays in place.
 fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
-  let acting = app.provider_acting.get()
-  let busy = acting != "" || app.providers_loading.get()
-  let deleting = acting == "delete:" + provider.name
-  let defaulting = acting == "default:" + provider.name
-  let children : Array[DomNode] = []
-  let head : Array[DomNode] = [
-    span(class=registry_name_class()) <| [
-      text(provider.name),
-    ],
-  ]
+  let busy = fn() {
+    app.provider_acting.get() != "" || app.providers_loading.get()
+  }
+  let deleting = fn() { app.provider_acting.get() == "delete:" + provider.name }
+  let defaulting = fn() {
+    app.provider_acting.get() == "default:" + provider.name
+  }
+  let head : Array[DomNode] = []
   if provider.is_default {
     head.push(
       span(
@@ -1861,13 +1852,11 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
       ],
     )
   }
-  children.push(div(class=registry_head_class()) <| head)
-  children.push(
+  let children : Array[DomNode] = [
+    card_head(provider.name, head),
     span(id="provider-url-" + index.to_string(), class=registry_url_class()) <| [
       text(provider.base_url),
     ],
-  )
-  children.push(
     div(class=registry_facts_class()) <| [
       span(
         id="provider-style-" + index.to_string(),
@@ -1882,296 +1871,234 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
         text(provider_credential_text(provider.has_credential)),
       ],
     ],
-  )
-  children.push(
     div(class=registry_actions_class()) <| [
-      button(
-        id="provider-edit-" + index.to_string(),
-        class=download_button_class(),
-        disabled=busy,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static("Edit this provider's base URL, wire style or API key"),
-          ),
-        ],
-        on=events().click(fn(_) { app.open_provider_edit(provider.name) }),
-      ) <| [
-        text("Edit"),
-      ],
-      button(
-        id="provider-default-action-" + index.to_string(),
-        class=download_button_class(),
-        disabled=busy || provider.is_default,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              if provider.is_default {
-                "This provider is already the default"
-              } else {
-                "Make this provider the default for sessions without an override"
-              },
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.set_default_provider(provider.name) }),
-      ) <| [
-        text(if defaulting { "Setting…" } else { "Set default" }),
-      ],
-      button(
-        id="provider-delete-" + index.to_string(),
-        class=delete_button_class(),
-        disabled=busy,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              "Delete this provider and its stored credential reference",
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.delete_provider(provider.name) }),
-      ) <| [
-        text(if deleting { "Deleting…" } else { "Delete" }),
-      ],
-    ],
-  )
-  li(
-    id="provider-" + index.to_string(),
-    class=registry_card_class(provider.is_default),
-    dyn_attrs=[
-      ("data-name", attr_static(provider.name)),
-      (
-        "data-default",
-        attr_static(if provider.is_default { "true" } else { "false" }),
+      action_button(
+        "provider-edit-" + index.to_string(),
+        download_button_class(),
+        fn() { "Edit" },
+        busy,
+        fn() { app.open_provider_edit(provider.name) },
+        title=fn() { "Edit this provider's base URL, wire style or API key" },
+      ),
+      action_button(
+        "provider-default-action-" + index.to_string(),
+        download_button_class(),
+        fn() { action_label(defaulting(), "Set default", "Setting…") },
+        fn() { busy() || provider.is_default },
+        fn() { app.set_default_provider(provider.name) },
+        title=fn() {
+          if provider.is_default {
+            "This provider is already the default"
+          } else {
+            "Make this provider the default for sessions without an override"
+          }
+        },
+      ),
+      action_button(
+        "provider-delete-" + index.to_string(),
+        delete_button_class(),
+        fn() { action_label(deleting(), "Delete", "Deleting…") },
+        busy,
+        fn() { app.delete_provider(provider.name) },
+        title=fn() {
+          "Delete this provider and its stored credential reference"
+        },
       ),
     ],
-  ) <| children
+  ]
+  list_card(
+    "provider-" + index.to_string(),
+    registry_card_class(provider.is_default),
+    provider.name,
+    [("data-default", if provider.is_default { "true" } else { "false" })],
+    children,
+  )
 }
 
 ///|
 /// The provider add/edit form. Editing prefills name (disabled), base URL and style; the API
 /// key field is always empty and write-only (blank on edit keeps the stored key; a new value
 /// rotates it). Adding offers "Make default". Save/Cancel disable while a request is in flight.
+/// Values read the editing signal + the draft Refs, so an edit switch re-prefills while
+/// typing does not repaint.
 fn provider_form(app : App) -> DomNode {
-  let editing = app.provider_editing.get()
-  let is_edit = editing != ""
-  let saving = app.provider_acting.get() == "save"
-  let busy = app.provider_acting.get() != "" || app.providers_loading.get()
-  let title = if is_edit { "Edit provider" } else { "Add provider" }
-  let key_placeholder = if is_edit {
-    "Leave blank to keep the current key"
-  } else {
-    "API key (optional; stored write-only)"
+  let is_edit = fn() { app.provider_editing.get() != "" }
+  let saving = fn() { app.provider_acting.get() == "save" }
+  let busy = fn() {
+    app.provider_acting.get() != "" || app.providers_loading.get()
   }
-  let key_hint = if is_edit {
-    "The stored API key is never shown. Leave the key blank to keep it; enter a new value to replace it."
-  } else {
-    "The API key is write-only: the console stores it and never returns or displays it."
+  let key_placeholder = fn() {
+    if is_edit() {
+      "Leave blank to keep the current key"
+    } else {
+      "API key (optional; stored write-only)"
+    }
   }
-  let checked = app.provider_make_default.get()
-  let save_label = if saving {
-    "Saving…"
-  } else if is_edit {
-    "Save changes"
-  } else {
-    "Add provider"
+  let key_hint = fn() {
+    if is_edit() {
+      "The stored API key is never shown. Leave the key blank to keep it; enter a new value to replace it."
+    } else {
+      "The API key is write-only: the console stores it and never returns or displays it."
+    }
   }
   let children : Array[DomNode] = [
-    p(id="provider-form-title", class=registry_form_title_class()) <| [
-      text(title),
-    ],
-    input(
-      id="provider-name",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="Provider name (e.g. magpie)",
-      value=app.provider_name.val,
-      disabled=is_edit || saving,
-      dyn_attrs=[("aria-label", attr_static("Provider name"))],
-      on=events().input(fn(ev) {
-        app.provider_name.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_title("provider-form-title", fn() {
+      if is_edit() {
+        "Edit provider"
+      } else {
+        "Add provider"
+      }
+    }),
+    form_field(
+      "provider-name",
+      "text",
+      fn() { "Provider name (e.g. magpie)" },
+      fn() {
+        let _ = app.provider_editing.get()
+        app.provider_name.val
+      },
+      fn() { is_edit() || saving() },
+      "Provider name",
+      fn(value) { app.provider_name.val = value },
     ),
-    input(
-      id="provider-base-url",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="https://api.example.com/v1",
-      value=app.provider_base.val,
-      disabled=saving,
-      dyn_attrs=[("aria-label", attr_static("Provider base URL"))],
-      on=events().input(fn(ev) {
-        app.provider_base.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "provider-base-url",
+      "text",
+      fn() { "https://api.example.com/v1" },
+      fn() {
+        let _ = app.provider_editing.get()
+        app.provider_base.val
+      },
+      saving,
+      "Provider base URL",
+      fn(value) { app.provider_base.val = value },
     ),
-    provider_style_row(app, saving),
-    input(
-      id="provider-api-key",
-      class=registry_field_class(),
-      type_="password",
-      placeholder=key_placeholder,
-      value=app.provider_key.val,
-      disabled=saving,
-      dyn_attrs=[
-        ("aria-label", attr_static("API key (write-only)")),
-        ("autocomplete", attr_static("off")),
-      ],
-      on=events().input(fn(ev) {
-        app.provider_key.val = ev.target().as_any()._get("value").to_string()
-      }),
+    provider_style_row(app),
+    form_field(
+      "provider-api-key",
+      "password",
+      key_placeholder,
+      fn() {
+        let _ = app.provider_editing.get()
+        app.provider_key.val
+      },
+      saving,
+      "API key (write-only)",
+      fn(value) { app.provider_key.val = value },
+      autocomplete="off",
     ),
+    show(fn() { !is_edit() }, fn() {
+      form_checkbox_row(
+        "provider-make-default",
+        fn() { app.provider_make_default.get() },
+        saving,
+        "Make default",
+        "Make default",
+        fn(value) { app.provider_make_default.set(value) },
+      )
+    }),
+    form_actions([
+      action_button(
+        "provider-save",
+        create_button_class(),
+        fn() {
+          if saving() {
+            "Saving…"
+          } else if is_edit() {
+            "Save changes"
+          } else {
+            "Add provider"
+          }
+        },
+        busy,
+        fn() { app.save_provider() },
+      ),
+      action_button(
+        "provider-cancel",
+        cancel_button_class(),
+        fn() { "Cancel" },
+        saving,
+        fn() { app.close_provider_form() },
+      ),
+    ]),
+    form_hint("provider-key-hint", key_hint),
   ]
-  if !is_edit {
-    children.push(
-      div(class=registry_check_row_class()) <| [
-        input(
-          id="provider-make-default",
-          class=registry_check_class(),
-          type_="checkbox",
-          checked~,
-          disabled=saving,
-          dyn_attrs=[("aria-label", attr_static("Make default"))],
-          on=events().change(fn(ev) {
-            let value = ev.target().as_any()._get("checked").to_string()
-            app.provider_make_default.set(value == "true")
-          }),
-        ),
-        label(for_="provider-make-default", class=registry_check_label_class()) <| [
-          text("Make default"),
-        ],
-      ],
-    )
-  }
-  children.push(
-    div(class=registry_form_actions_class()) <| [
-      button(
-        id="provider-save",
-        class=create_button_class(),
-        disabled=busy,
-        on=events().click(fn(_) { app.save_provider() }),
-      ) <| [
-        text(save_label),
-      ],
-      button(
-        id="provider-cancel",
-        class=cancel_button_class(),
-        disabled=saving,
-        on=events().click(fn(_) { app.close_provider_form() }),
-      ) <| [
-        text("Cancel"),
-      ],
-    ],
-  )
-  children.push(
-    p(id="provider-key-hint", class=registry_form_hint_class()) <| [
-      text(key_hint),
-    ],
-  )
-  div(id="provider-form", class=registry_form_class()) <| children
+  form_shell("provider-form", children)
 }
 
 ///|
 /// The right pane's Providers view: header (count, Add provider, Refresh, Close), the
 /// write-only hint, loading/empty/error/list states and the add/edit form. The session list,
-/// notice and connection banner stay around it.
+/// notice and connection banner stay around it. Lists and forms are separate reactive
+/// regions, so registry signal changes update them in place instead of replacing the view.
 fn providers_view(app : App) -> DomNode {
-  let list = app.providers.get()
-  let loading = app.providers_loading.get()
-  let loaded = app.providers_loaded.get()
-  let error = app.providers_error.get()
-  let acting = app.provider_acting.get()
-  let form_open = app.provider_form_open.get()
-  let busy = acting != "" || loading
-  let children : Array[DomNode] = []
-  let actions : Array[DomNode] = []
-  if !form_open {
-    actions.push(
-      button(
-        id="provider-add",
-        class=create_button_class(),
-        disabled=busy,
-        on=events().click(fn(_) { app.open_provider_add() }),
-      ) <| [
-        text("Add provider"),
-      ],
-    )
-  }
-  actions.push(
-    button(
-      id="providers-refresh",
-      class=cancel_button_class(),
-      disabled=loading || acting != "",
-      on=events().click(fn(_) { app.load_providers() }),
-    ) <| [
-      text("Refresh"),
-    ],
-  )
-  actions.push(
-    button(
-      id="providers-close",
-      class=cancel_button_class(),
-      on=events().click(fn(_) { app.show_providers.set(false) }),
-    ) <| [
-      text("Close"),
-    ],
-  )
-  children.push(
-    div(class=files_head_class()) <| [
-      h2(class=pane_head_title_class()) <| [
-        text("Providers"),
-      ],
-      span(id="providers-count", class=count_class()) <| [
-        text(list.length().to_string()),
-      ],
-      div(class=files_actions_class()) <| actions,
-    ],
-  )
-  children.push(
+  let list = fn() { app.providers.get() }
+  let loading = fn() { app.providers_loading.get() }
+  let loaded = fn() { app.providers_loaded.get() }
+  let error = fn() { app.providers_error.get() }
+  let acting = fn() { app.provider_acting.get() }
+  let form_open = fn() { app.provider_form_open.get() }
+  let busy = fn() { acting() != "" || loading() }
+  let has_rows = fn() { list().length() > 0 }
+  let actions : Array[DomNode] = [
+    show(fn() { !form_open() }, fn() {
+      action_button(
+        "provider-add",
+        create_button_class(),
+        fn() { "Add provider" },
+        busy,
+        fn() { app.open_provider_add() },
+      )
+    }),
+    action_button(
+      "providers-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      fn() { loading() || acting() != "" },
+      fn() { app.load_providers() },
+    ),
+    action_button(
+      "providers-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_providers.set(false) },
+    ),
+  ]
+  let children : Array[DomNode] = [
+    pane_header(
+      "Providers",
+      "providers-count",
+      fn() { list().length().to_string() },
+      actions,
+    ),
     p(id="providers-hint", class=registry_hint_class()) <| [
       text(
         "Providers are the model endpoints sessions can use; each session's gateway leases the default provider (or a per-session override). API keys are write-only: the console stores them and never shows them again.",
       ),
     ],
-  )
-  if error != "" {
-    children.push(
-      p(id="providers-error", class=registry_notice_class()) <| [
-        text(error),
-      ],
-    )
-  } else if loading && list.length() == 0 {
-    children.push(
-      p(id="providers-loading", class=registry_hint_class()) <| [
-        text("Loading providers…"),
-      ],
-    )
-  } else if loaded && list.length() == 0 {
-    children.push(
-      p(id="providers-empty", class=registry_hint_class()) <| [
-        text(
-          "No providers yet. Add one below; without a provider, sessions cannot lease a model endpoint.",
-        ),
-      ],
-    )
-  } else if loaded {
-    let rows : Array[DomNode] = []
-    for i, provider in list {
-      rows.push(provider_card(app, i, provider))
-    }
-    children.push(ul(id="providers", class=registry_list_class()) <| rows)
-  } else {
-    children.push(
-      p(id="providers-loading", class=registry_hint_class()) <| [
-        text("Loading providers…"),
-      ],
-    )
-  }
-  if form_open {
-    children.push(provider_form(app))
-  }
-  section(id="providers-view", class=registry_view_class("providers-view")) <| children
+    error_hint("providers-error", error),
+    state_hint(
+      "providers-loading",
+      fn() { error() == "" && (!loaded() || (loading() && !has_rows())) },
+      fn() { "Loading providers…" },
+    ),
+    state_hint(
+      "providers-empty",
+      fn() { error() == "" && loaded() && !has_rows() },
+      fn() {
+        "No providers yet. Add one below; without a provider, sessions cannot lease a model endpoint."
+      },
+    ),
+    registry_list(
+      "providers",
+      fn() { error() == "" && loaded() && has_rows() },
+      list,
+      fn(provider, index) { provider_card(app, index, provider) },
+    ),
+    show(form_open, fn() { provider_form(app) }),
+  ]
+  pane_frame("providers-view", registry_view_class("providers-view"), children)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2183,38 +2110,21 @@ fn providers_view(app : App) -> DomNode {
 /// the value), tool count (with the stored tool names in the title), session allowlist and
 /// Edit/Delete actions. An empty tool list is a valid stored server ("no tools").
 fn mcp_card(app : App, index : Int32, server : McpServerInfo) -> DomNode {
-  let acting = app.mcp_acting.get()
-  let busy = acting != "" || app.mcp_loading.get()
-  let deleting = acting == "delete:" + server.name
-  let children : Array[DomNode] = []
-  let head : Array[DomNode] = [
-    span(class=registry_name_class()) <| [
-      text(server.name),
-    ],
-  ]
-  head.push(
-    span(
-      id="mcp-enabled-" + index.to_string(),
-      class=registry_badge_class(if server.enabled { "ok" } else { "muted" }),
-    ) <| [
-      text(if server.enabled { "enabled" } else { "disabled" }),
-    ],
-  )
-  children.push(div(class=registry_head_class()) <| head)
-  children.push(
+  let busy = fn() { app.mcp_acting.get() != "" || app.mcp_loading.get() }
+  let deleting = fn() { app.mcp_acting.get() == "delete:" + server.name }
+  let tool_title = mcp_tool_names(server.tools)
+  let children : Array[DomNode] = [
+    card_head(server.name, [
+      span(
+        id="mcp-enabled-" + index.to_string(),
+        class=registry_badge_class(if server.enabled { "ok" } else { "muted" }),
+      ) <| [
+        text(if server.enabled { "enabled" } else { "disabled" }),
+      ],
+    ]),
     span(id="mcp-url-" + index.to_string(), class=registry_url_class()) <| [
       text(server.url),
     ],
-  )
-  let tool_title = mcp_tool_names(server.tools)
-  let tool_fact = span(
-    id="mcp-tools-count-" + index.to_string(),
-    class=registry_fact_class(),
-    dyn_attrs=[("title", attr_static(tool_title))],
-  ) <| [
-    text(mcp_tools_count_text(server.tools.length())),
-  ]
-  children.push(
     div(class=registry_facts_class()) <| [
       span(
         id="mcp-auth-header-" + index.to_string(),
@@ -2228,325 +2138,261 @@ fn mcp_card(app : App, index : Int32, server : McpServerInfo) -> DomNode {
       ) <| [
         text(mcp_credential_text(server.has_credential)),
       ],
-      tool_fact,
+      span(
+        id="mcp-tools-count-" + index.to_string(),
+        class=registry_fact_class(),
+        dyn_attrs=[("title", attr_static(tool_title))],
+      ) <| [
+        text(mcp_tools_count_text(server.tools.length())),
+      ],
       span(id="mcp-sessions-" + index.to_string(), class=registry_fact_class()) <| [
         text(mcp_sessions_text(server.sessions)),
       ],
     ],
-  )
-  children.push(
     div(class=registry_actions_class()) <| [
-      button(
-        id="mcp-edit-" + index.to_string(),
-        class=download_button_class(),
-        disabled=busy,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              "Edit this MCP server's URL, auth, tools, allowlist, enabled state or token",
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.open_mcp_edit(server.name) }),
-      ) <| [
-        text("Edit"),
-      ],
-      button(
-        id="mcp-delete-" + index.to_string(),
-        class=delete_button_class(),
-        disabled=busy,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              "Delete this MCP server and its stored credential reference",
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.delete_mcp(server.name) }),
-      ) <| [
-        text(if deleting { "Deleting…" } else { "Delete" }),
-      ],
-    ],
-  )
-  li(
-    id="mcp-" + index.to_string(),
-    class=registry_card_class(false),
-    dyn_attrs=[
-      ("data-name", attr_static(server.name)),
-      (
-        "data-enabled",
-        attr_static(if server.enabled { "true" } else { "false" }),
+      action_button(
+        "mcp-edit-" + index.to_string(),
+        download_button_class(),
+        fn() { "Edit" },
+        busy,
+        fn() { app.open_mcp_edit(server.name) },
+        title=fn() {
+          "Edit this MCP server's URL, auth, tools, allowlist, enabled state or token"
+        },
+      ),
+      action_button(
+        "mcp-delete-" + index.to_string(),
+        delete_button_class(),
+        fn() { action_label(deleting(), "Delete", "Deleting…") },
+        busy,
+        fn() { app.delete_mcp(server.name) },
+        title=fn() {
+          "Delete this MCP server and its stored credential reference"
+        },
       ),
     ],
-  ) <| children
+  ]
+  list_card(
+    "mcp-" + index.to_string(),
+    registry_card_class(false),
+    server.name,
+    [("data-enabled", if server.enabled { "true" } else { "false" })],
+    children,
+  )
 }
 
 ///|
 /// The MCP add/edit form: name (disabled on edit), URL, auth header (default `authorization`,
 /// blank = public), write-only token/credential, optional tools JSON, optional sessions
 /// allowlist (comma list, blank = all), enabled checkbox. Editing prefills everything except
-/// the credential, which is never read back.
+/// the credential, which is never read back. Values read the editing signal + the draft Refs.
 fn mcp_form(app : App) -> DomNode {
-  let editing = app.mcp_editing.get()
-  let is_edit = editing != ""
-  let saving = app.mcp_acting.get() == "save"
-  let busy = app.mcp_acting.get() != "" || app.mcp_loading.get()
-  let title = if is_edit { "Edit MCP server" } else { "Add MCP server" }
-  let key_placeholder = if is_edit {
-    "Leave blank to keep the current token"
-  } else {
-    "Token / credential (optional; stored write-only)"
+  let is_edit = fn() { app.mcp_editing.get() != "" }
+  let saving = fn() { app.mcp_acting.get() == "save" }
+  let busy = fn() { app.mcp_acting.get() != "" || app.mcp_loading.get() }
+  let key_placeholder = fn() {
+    if is_edit() {
+      "Leave blank to keep the current token"
+    } else {
+      "Token / credential (optional; stored write-only)"
+    }
   }
-  let key_hint = if is_edit {
-    "The stored token is never shown. Leave it blank to keep it; enter a new value to replace it."
-  } else {
-    "The token is write-only: the console stores it and never returns or displays it."
-  }
-  let checked = app.mcp_enabled.get()
-  let save_label = if saving {
-    "Saving…"
-  } else if is_edit {
-    "Save changes"
-  } else {
-    "Add MCP server"
+  let key_hint = fn() {
+    if is_edit() {
+      "The stored token is never shown. Leave it blank to keep it; enter a new value to replace it."
+    } else {
+      "The token is write-only: the console stores it and never returns or displays it."
+    }
   }
   let children : Array[DomNode] = [
-    p(id="mcp-form-title", class=registry_form_title_class()) <| [
-      text(title),
-    ],
-    input(
-      id="mcp-name",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="Server name (e.g. search)",
-      value=app.mcp_name.val,
-      disabled=is_edit || saving,
-      dyn_attrs=[("aria-label", attr_static("MCP server name"))],
-      on=events().input(fn(ev) {
-        app.mcp_name.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_title("mcp-form-title", fn() {
+      if is_edit() {
+        "Edit MCP server"
+      } else {
+        "Add MCP server"
+      }
+    }),
+    form_field(
+      "mcp-name",
+      "text",
+      fn() { "Server name (e.g. search)" },
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_name.val
+      },
+      fn() { is_edit() || saving() },
+      "MCP server name",
+      fn(value) { app.mcp_name.val = value },
     ),
-    input(
-      id="mcp-url",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="https://mcp.example.com/mcp",
-      value=app.mcp_url.val,
-      disabled=saving,
-      dyn_attrs=[("aria-label", attr_static("MCP server URL"))],
-      on=events().input(fn(ev) {
-        app.mcp_url.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "mcp-url",
+      "text",
+      fn() { "https://mcp.example.com/mcp" },
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_url.val
+      },
+      saving,
+      "MCP server URL",
+      fn(value) { app.mcp_url.val = value },
     ),
-    input(
-      id="mcp-auth-header",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="authorization (blank = public, no auth header)",
-      value=app.mcp_auth_header.val,
-      disabled=saving,
-      dyn_attrs=[("aria-label", attr_static("MCP auth header"))],
-      on=events().input(fn(ev) {
-        app.mcp_auth_header.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "mcp-auth-header",
+      "text",
+      fn() { "authorization (blank = public, no auth header)" },
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_auth_header.val
+      },
+      saving,
+      "MCP auth header",
+      fn(value) { app.mcp_auth_header.val = value },
     ),
-    input(
-      id="mcp-api-key",
-      class=registry_field_class(),
-      type_="password",
-      placeholder=key_placeholder,
-      value=app.mcp_key.val,
-      disabled=saving,
-      dyn_attrs=[
-        ("aria-label", attr_static("MCP token / credential (write-only)")),
-        ("autocomplete", attr_static("off")),
-      ],
-      on=events().input(fn(ev) {
-        app.mcp_key.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "mcp-api-key",
+      "password",
+      key_placeholder,
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_key.val
+      },
+      saving,
+      "MCP token / credential (write-only)",
+      fn(value) { app.mcp_key.val = value },
+      autocomplete="off",
     ),
-    textarea(
-      id="mcp-tools",
-      class=registry_textarea_class(),
-      placeholder="Tools JSON (optional): [{\"name\": \"search\", \"description\": \"...\"}] — leave blank to store the server with no tools",
-      disabled=saving,
-      dyn_attrs=[("aria-label", attr_static("MCP tools JSON (optional)"))],
-      on=events().input(fn(ev) {
-        app.mcp_tools.val = ev.target().as_any()._get("value").to_string()
-      }),
-    ) <| [
-      text(app.mcp_tools.val),
-    ],
-    input(
-      id="mcp-sessions",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="Sessions allowlist (optional): comma-separated session ids; blank = all sessions",
-      value=app.mcp_sessions_text.val,
-      disabled=saving,
-      dyn_attrs=[
-        ("aria-label", attr_static("MCP sessions allowlist (optional)")),
-      ],
-      on=events().input(fn(ev) {
-        app.mcp_sessions_text.val = ev
-          .target()
-          .as_any()
-          ._get("value")
-          .to_string()
-      }),
+    form_textarea(
+      "mcp-tools",
+      "Tools JSON (optional): [{\"name\": \"search\", \"description\": \"...\"}] — leave blank to store the server with no tools",
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_tools.val
+      },
+      saving,
+      "MCP tools JSON (optional)",
+      fn(value) { app.mcp_tools.val = value },
     ),
-    div(class=registry_check_row_class()) <| [
-      input(
-        id="mcp-enabled",
-        class=registry_check_class(),
-        type_="checkbox",
-        checked~,
-        disabled=saving,
-        dyn_attrs=[("aria-label", attr_static("Enabled"))],
-        on=events().change(fn(ev) {
-          let value = ev.target().as_any()._get("checked").to_string()
-          app.mcp_enabled.set(value == "true")
-        }),
+    form_field(
+      "mcp-sessions",
+      "text",
+      fn() {
+        "Sessions allowlist (optional): comma-separated session ids; blank = all sessions"
+      },
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_sessions_text.val
+      },
+      saving,
+      "MCP sessions allowlist (optional)",
+      fn(value) { app.mcp_sessions_text.val = value },
+    ),
+    form_checkbox_row(
+      "mcp-enabled",
+      fn() { app.mcp_enabled.get() },
+      saving,
+      "Enabled",
+      "Enabled",
+      fn(value) { app.mcp_enabled.set(value) },
+    ),
+    form_actions([
+      action_button(
+        "mcp-save",
+        create_button_class(),
+        fn() {
+          if saving() {
+            "Saving…"
+          } else if is_edit() {
+            "Save changes"
+          } else {
+            "Add MCP server"
+          }
+        },
+        busy,
+        fn() { app.save_mcp() },
       ),
-      label(for_="mcp-enabled", class=registry_check_label_class()) <| [
-        text("Enabled"),
-      ],
-    ],
-    div(class=registry_form_actions_class()) <| [
-      button(
-        id="mcp-save",
-        class=create_button_class(),
-        disabled=busy,
-        on=events().click(fn(_) { app.save_mcp() }),
-      ) <| [
-        text(save_label),
-      ],
-      button(
-        id="mcp-cancel",
-        class=cancel_button_class(),
-        disabled=saving,
-        on=events().click(fn(_) { app.close_mcp_form() }),
-      ) <| [
-        text("Cancel"),
-      ],
-    ],
+      action_button(
+        "mcp-cancel",
+        cancel_button_class(),
+        fn() { "Cancel" },
+        saving,
+        fn() { app.close_mcp_form() },
+      ),
+    ]),
+    form_hint("mcp-key-hint", key_hint),
+    form_hint("mcp-tools-hint", fn() {
+      "Adding a server stores it without any network probe. Tools may be left empty and supplied later; a re-edit replaces the stored list. Blank allowlist allows every session."
+    }),
   ]
-  children.push(
-    p(id="mcp-key-hint", class=registry_form_hint_class()) <| [
-      text(key_hint),
-    ],
-  )
-  children.push(
-    p(id="mcp-tools-hint", class=registry_form_hint_class()) <| [
-      text(
-        "Adding a server stores it without any network probe. Tools may be left empty and supplied later; a re-edit replaces the stored list. Blank allowlist allows every session.",
-      ),
-    ],
-  )
-  div(id="mcp-form", class=registry_form_class()) <| children
+  form_shell("mcp-form", children)
 }
 
 ///|
 /// The right pane's MCP view: header (count, Add server, Refresh, Close), hint,
-/// loading/empty/error/list states and the add/edit form.
+/// loading/empty/error/list states and the add/edit form, each a stable reactive region.
 fn mcp_view(app : App) -> DomNode {
-  let list = app.mcp_servers.get()
-  let loading = app.mcp_loading.get()
-  let loaded = app.mcp_loaded.get()
-  let error = app.mcp_error.get()
-  let acting = app.mcp_acting.get()
-  let form_open = app.mcp_form_open.get()
-  let busy = acting != "" || loading
-  let children : Array[DomNode] = []
-  let actions : Array[DomNode] = []
-  if !form_open {
-    actions.push(
-      button(
-        id="mcp-add",
-        class=create_button_class(),
-        disabled=busy,
-        on=events().click(fn(_) { app.open_mcp_add() }),
-      ) <| [
-        text("Add MCP server"),
-      ],
-    )
-  }
-  actions.push(
-    button(
-      id="mcp-refresh",
-      class=cancel_button_class(),
-      disabled=loading || acting != "",
-      on=events().click(fn(_) { app.load_mcp() }),
-    ) <| [
-      text("Refresh"),
-    ],
-  )
-  actions.push(
-    button(
-      id="mcp-close",
-      class=cancel_button_class(),
-      on=events().click(fn(_) { app.show_mcp.set(false) }),
-    ) <| [
-      text("Close"),
-    ],
-  )
-  children.push(
-    div(class=files_head_class()) <| [
-      h2(class=pane_head_title_class()) <| [
-        text("MCP servers"),
-      ],
-      span(id="mcp-count", class=count_class()) <| [
-        text(list.length().to_string()),
-      ],
-      div(class=files_actions_class()) <| actions,
-    ],
-  )
-  children.push(
+  let list = fn() { app.mcp_servers.get() }
+  let loading = fn() { app.mcp_loading.get() }
+  let loaded = fn() { app.mcp_loaded.get() }
+  let error = fn() { app.mcp_error.get() }
+  let acting = fn() { app.mcp_acting.get() }
+  let form_open = fn() { app.mcp_form_open.get() }
+  let busy = fn() { acting() != "" || loading() }
+  let has_rows = fn() { list().length() > 0 }
+  let actions : Array[DomNode] = [
+    show(fn() { !form_open() }, fn() {
+      action_button(
+        "mcp-add",
+        create_button_class(),
+        fn() { "Add MCP server" },
+        busy,
+        fn() { app.open_mcp_add() },
+      )
+    }),
+    action_button(
+      "mcp-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      fn() { loading() || acting() != "" },
+      fn() { app.load_mcp() },
+    ),
+    action_button(
+      "mcp-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_mcp.set(false) },
+    ),
+  ]
+  let children : Array[DomNode] = [
+    pane_header(
+      "MCP servers",
+      "mcp-count",
+      fn() { list().length().to_string() },
+      actions,
+    ),
     p(id="mcp-hint", class=registry_hint_class()) <| [
       text(
         "MCP servers are the external tool servers sessions may call. Adding one stores its URL, auth header, optional tool list and optional session allowlist without a network probe; tokens are write-only and never shown again.",
       ),
     ],
-  )
-  if error != "" {
-    children.push(
-      p(id="mcp-error", class=registry_notice_class()) <| [
-        text(error),
-      ],
-    )
-  } else if loading && list.length() == 0 {
-    children.push(
-      p(id="mcp-loading", class=registry_hint_class()) <| [
-        text("Loading MCP servers…"),
-      ],
-    )
-  } else if loaded && list.length() == 0 {
-    children.push(
-      p(id="mcp-empty", class=registry_hint_class()) <| [
-        text(
-          "No MCP servers yet. Add one below (with or without a tool list) to make its tools available to sessions.",
-        ),
-      ],
-    )
-  } else if loaded {
-    let rows : Array[DomNode] = []
-    for i, server in list {
-      rows.push(mcp_card(app, i, server))
-    }
-    children.push(ul(id="mcp-servers", class=registry_list_class()) <| rows)
-  } else {
-    children.push(
-      p(id="mcp-loading", class=registry_hint_class()) <| [
-        text("Loading MCP servers…"),
-      ],
-    )
-  }
-  if form_open {
-    children.push(mcp_form(app))
-  }
-  section(id="mcp-view", class=registry_view_class("mcp-view")) <| children
+    error_hint("mcp-error", error),
+    state_hint(
+      "mcp-loading",
+      fn() { error() == "" && (!loaded() || (loading() && !has_rows())) },
+      fn() { "Loading MCP servers…" },
+    ),
+    state_hint("mcp-empty", fn() { error() == "" && loaded() && !has_rows() }, fn() {
+      "No MCP servers yet. Add one below (with or without a tool list) to make its tools available to sessions."
+    }),
+    registry_list(
+      "mcp-servers",
+      fn() { error() == "" && loaded() && has_rows() },
+      list,
+      fn(server, index) { mcp_card(app, index, server) },
+    ),
+    show(form_open, fn() { mcp_form(app) }),
+  ]
+  pane_frame("mcp-view", registry_view_class("mcp-view"), children)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2557,15 +2403,9 @@ fn mcp_view(app : App) -> DomNode {
 /// One skill card: name, disabled badge (when applicable), description/excerpt, source fact
 /// (`git <url> [@ ref]`), short commit with the full 40-hex commit in the title, and Delete.
 fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
-  let acting = app.skills_acting.get()
-  let busy = acting != "" || app.skills_loading.get()
-  let deleting = acting == "delete:" + skill.name
-  let children : Array[DomNode] = []
-  let head : Array[DomNode] = [
-    span(class=registry_name_class()) <| [
-      text(skill.name),
-    ],
-  ]
+  let busy = fn() { app.skills_acting.get() != "" || app.skills_loading.get() }
+  let deleting = fn() { app.skills_acting.get() == "delete:" + skill.name }
+  let head : Array[DomNode] = []
   if !skill.enabled {
     head.push(
       span(class=registry_badge_class("muted")) <| [
@@ -2573,16 +2413,14 @@ fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
       ],
     )
   }
-  children.push(div(class=registry_head_class()) <| head)
-  children.push(
+  let children : Array[DomNode] = [
+    card_head(skill.name, head),
     p(
       id="skill-description-" + index.to_string(),
       class=registry_description_class(),
     ) <| [
       text(skill_description_text(skill.description)),
     ],
-  )
-  children.push(
     div(class=registry_facts_class()) <| [
       span(id="skill-source-" + index.to_string(), class=registry_fact_class()) <| [
         text(skill_source_text(skill)),
@@ -2595,191 +2433,153 @@ fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
         text(skill_commit_text(skill.commit)),
       ],
     ],
-  )
-  children.push(
     div(class=registry_actions_class()) <| [
-      button(
-        id="skill-delete-" + index.to_string(),
-        class=delete_button_class(),
-        disabled=busy,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              "Delete this skill record and its directory under <home>/skills/",
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.delete_skill(skill.name) }),
-      ) <| [
-        text(if deleting { "Deleting…" } else { "Delete" }),
-      ],
+      action_button(
+        "skill-delete-" + index.to_string(),
+        delete_button_class(),
+        fn() { action_label(deleting(), "Delete", "Deleting…") },
+        busy,
+        fn() { app.delete_skill(skill.name) },
+        title=fn() {
+          "Delete this skill record and its directory under <home>/skills/"
+        },
+      ),
     ],
+  ]
+  list_card(
+    "skill-" + index.to_string(),
+    registry_card_class(false),
+    skill.name,
+    [],
+    children,
   )
-  li(
-    id="skill-" + index.to_string(),
-    class=registry_card_class(false),
-    dyn_attrs=[("data-name", attr_static(skill.name))],
-  ) <| children
 }
 
 ///|
 /// The Git import form: repository URL (required), optional ref and optional skill name. It
 /// stays visible beside the list; while an import runs the button reads "Importing…" and the
-/// view says cloning may take a few seconds.
+/// view says cloning may take a few seconds. The value getters read the acting signal + the
+/// Refs, so a successful import clears the fields in place.
 fn skill_import_form(app : App) -> DomNode {
-  let acting = app.skills_acting.get()
-  let importing = acting == "import"
-  let busy = acting != "" || app.skills_loading.get()
-  div(id="skill-import-form", class=registry_form_class()) <| [
-    p(class=registry_form_title_class()) <| [
-      text("Import skills from Git"),
-    ],
-    input(
-      id="skill-url",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="https://host/owner/skills-repo.git",
-      value=app.skill_url.val,
-      disabled=importing,
-      dyn_attrs=[("aria-label", attr_static("Skills repository URL"))],
-      on=events().input(fn(ev) {
-        app.skill_url.val = ev.target().as_any()._get("value").to_string()
-      }),
+  let importing = fn() { app.skills_acting.get() == "import" }
+  let busy = fn() { app.skills_acting.get() != "" || app.skills_loading.get() }
+  form_shell("skill-import-form", [
+    form_title("", fn() { "Import skills from Git" }),
+    form_field(
+      "skill-url",
+      "text",
+      fn() { "https://host/owner/skills-repo.git" },
+      fn() {
+        let _ = app.skills_acting.get()
+        app.skill_url.val
+      },
+      importing,
+      "Skills repository URL",
+      fn(value) { app.skill_url.val = value },
     ),
-    input(
-      id="skill-ref",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="Branch, tag, or commit (optional)",
-      value=app.skill_ref.val,
-      disabled=importing,
-      dyn_attrs=[
-        ("aria-label", attr_static("Skills repository ref (optional)")),
-      ],
-      on=events().input(fn(ev) {
-        app.skill_ref.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "skill-ref",
+      "text",
+      fn() { "Branch, tag, or commit (optional)" },
+      fn() {
+        let _ = app.skills_acting.get()
+        app.skill_ref.val
+      },
+      importing,
+      "Skills repository ref (optional)",
+      fn(value) { app.skill_ref.val = value },
     ),
-    input(
-      id="skill-name",
-      class=registry_field_class(),
-      type_="text",
-      placeholder="Only import this skill name (optional)",
-      value=app.skill_name.val,
-      disabled=importing,
-      dyn_attrs=[("aria-label", attr_static("Skill name filter (optional)"))],
-      on=events().input(fn(ev) {
-        app.skill_name.val = ev.target().as_any()._get("value").to_string()
-      }),
+    form_field(
+      "skill-name",
+      "text",
+      fn() { "Only import this skill name (optional)" },
+      fn() {
+        let _ = app.skills_acting.get()
+        app.skill_name.val
+      },
+      importing,
+      "Skill name filter (optional)",
+      fn(value) { app.skill_name.val = value },
     ),
-    div(class=registry_form_actions_class()) <| [
-      button(
-        id="skill-import",
-        class=create_button_class(),
-        disabled=busy,
-        on=events().click(fn(_) { app.import_skills() }),
-      ) <| [
-        text(if importing { "Importing…" } else { "Import skills" }),
-      ],
-    ],
-    p(class=registry_form_hint_class()) <| [
-      text(
-        "The console clones the repository, validates each skill directory (SKILL.md with a name and description) and copies it under its skill store. Skills are mounted read-only at /skills in every session; the model sees only the derived index and nothing is selected automatically.",
+    form_actions([
+      action_button(
+        "skill-import",
+        create_button_class(),
+        fn() { action_label(importing(), "Import skills", "Importing…") },
+        busy,
+        fn() { app.import_skills() },
       ),
-    ],
-  ]
+    ]),
+    form_hint("", fn() {
+      "The console clones the repository, validates each skill directory (SKILL.md with a name and description) and copies it under its skill store. Skills are mounted read-only at /skills in every session; the model sees only the derived index and nothing is selected automatically."
+    }),
+  ])
 }
 
 ///|
 /// The right pane's Skills view: header (count, Refresh, Close), the Freehand hint, the Git
-/// import form, importing/loading/empty/error/list states and the skill cards.
+/// import form, importing/loading/empty/error/list states and the skill cards. Each state is a
+/// separate reactive region so a refresh updates the list in place.
 fn skills_view(app : App) -> DomNode {
-  let list = app.skills.get()
-  let loading = app.skills_loading.get()
-  let loaded = app.skills_loaded.get()
-  let error = app.skills_error.get()
-  let acting = app.skills_acting.get()
-  let importing = acting == "import"
-  let children : Array[DomNode] = []
-  children.push(
-    div(class=files_head_class()) <| [
-      h2(class=pane_head_title_class()) <| [
-        text("Skills"),
-      ],
-      span(id="skills-count", class=count_class()) <| [
-        text(list.length().to_string()),
-      ],
-      div(class=files_actions_class()) <| [
-        button(
-          id="skills-refresh",
-          class=cancel_button_class(),
-          disabled=loading || acting != "",
-          on=events().click(fn(_) { app.load_skills() }),
-        ) <| [
-          text("Refresh"),
-        ],
-        button(
-          id="skills-close",
-          class=cancel_button_class(),
-          on=events().click(fn(_) { app.show_skills.set(false) }),
-        ) <| [
-          text("Close"),
-        ],
-      ],
-    ],
-  )
-  children.push(
+  let list = fn() { app.skills.get() }
+  let loading = fn() { app.skills_loading.get() }
+  let loaded = fn() { app.skills_loaded.get() }
+  let error = fn() { app.skills_error.get() }
+  let acting = fn() { app.skills_acting.get() }
+  let has_rows = fn() { list().length() > 0 }
+  let actions : Array[DomNode] = [
+    action_button(
+      "skills-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      fn() { loading() || acting() != "" },
+      fn() { app.load_skills() },
+    ),
+    action_button(
+      "skills-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_skills.set(false) },
+    ),
+  ]
+  let children : Array[DomNode] = [
+    pane_header(
+      "Skills",
+      "skills-count",
+      fn() { list().length().to_string() },
+      actions,
+    ),
     p(id="skills-hint", class=registry_hint_class()) <| [
       text(
         "Skills are imported from Git by you, stored by the console and mounted read-only at /skills in every session. The host indexes them per run; the prompt only points at that index, so the model reads a skill only when it decides it needs one.",
       ),
     ],
-  )
-  children.push(skill_import_form(app))
-  if importing {
-    children.push(
-      p(id="skills-importing", class=registry_hint_class()) <| [
-        text(
-          "Cloning and importing skills from Git… this can take a few seconds.",
-        ),
-      ],
-    )
-  }
-  if error != "" {
-    children.push(
-      p(id="skills-error", class=registry_notice_class()) <| [
-        text(error),
-      ],
-    )
-  } else if loading && list.length() == 0 {
-    children.push(
-      p(id="skills-loading", class=registry_hint_class()) <| [
-        text("Loading skills…"),
-      ],
-    )
-  } else if loaded && list.length() == 0 {
-    children.push(
-      p(id="skills-empty", class=registry_hint_class()) <| [
-        text(
-          "No skills imported yet. Import them from a Git repository above; skills stay read-only to sessions.",
-        ),
-      ],
-    )
-  } else if loaded {
-    let rows : Array[DomNode] = []
-    for i, skill in list {
-      rows.push(skill_card(app, i, skill))
-    }
-    children.push(ul(id="skills", class=registry_list_class()) <| rows)
-  } else {
-    children.push(
-      p(id="skills-loading", class=registry_hint_class()) <| [
-        text("Loading skills…"),
-      ],
-    )
-  }
-  section(id="skills-view", class=registry_view_class("skills-view")) <| children
+    skill_import_form(app),
+    state_hint("skills-importing", fn() { acting() == "import" }, fn() {
+      "Cloning and importing skills from Git… this can take a few seconds."
+    }),
+    error_hint("skills-error", error),
+    state_hint(
+      "skills-loading",
+      fn() { error() == "" && (!loaded() || (loading() && !has_rows())) },
+      fn() { "Loading skills…" },
+    ),
+    state_hint(
+      "skills-empty",
+      fn() { error() == "" && loaded() && !has_rows() },
+      fn() {
+        "No skills imported yet. Import them from a Git repository above; skills stay read-only to sessions."
+      },
+    ),
+    registry_list(
+      "skills",
+      fn() { error() == "" && loaded() && has_rows() },
+      list,
+      fn(skill, index) { skill_card(app, index, skill) },
+    ),
+  ]
+  pane_frame("skills-view", registry_view_class("skills-view"), children)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2790,136 +2590,139 @@ fn skills_view(app : App) -> DomNode {
 /// The right pane's Toolhost view: the console-managed toolhost's facts (mode, URL, image,
 /// status, detail) and Start / Stop / Restart. Start and Stop disable when the state makes
 /// them meaningless; an external toolhost (`LIMES_TOOLHOST_URL`) disables all three because
-/// the console does not manage it. The detail sentence is always shown as text.
+/// the console does not manage it. The detail sentence is always shown as text. Every read of
+/// the status signal happens inside a text/attribute/show callback.
 fn toolhost_view(app : App) -> DomNode {
-  let info = app.toolhost.get()
-  let loading = app.toolhost_loading.get()
-  let loaded = app.toolhost_loaded.get()
-  let error = app.toolhost_error.get()
-  let acting = app.toolhost_acting.get()
-  let busy = acting != "" || loading
-  let children : Array[DomNode] = []
-  children.push(
-    div(class=files_head_class()) <| [
-      h2(class=pane_head_title_class()) <| [
-        text("Toolhost"),
-      ],
-      div(class=files_actions_class()) <| [
-        button(
-          id="toolhost-refresh",
-          class=cancel_button_class(),
-          disabled=loading || acting != "",
-          on=events().click(fn(_) { app.load_toolhost() }),
-        ) <| [
-          text("Refresh"),
-        ],
-        button(
-          id="toolhost-close",
-          class=cancel_button_class(),
-          on=events().click(fn(_) { app.show_toolhost.set(false) }),
-        ) <| [
-          text("Close"),
-        ],
-      ],
-    ],
-  )
-  children.push(
+  let info = fn() { app.toolhost.get() }
+  let loading = fn() { app.toolhost_loading.get() }
+  let loaded = fn() { app.toolhost_loaded.get() }
+  let error = fn() { app.toolhost_error.get() }
+  let acting = fn() { app.toolhost_acting.get() }
+  let busy = fn() { acting() != "" || loading() }
+  let status = fn() {
+    match info() {
+      Some(value) => value.status
+      None => ""
+    }
+  }
+  let tone = fn() {
+    match info() {
+      Some(value) => toolhost_status_tone(value.status)
+      None => ""
+    }
+  }
+  let mode = fn() {
+    match info() {
+      Some(value) => value.mode
+      None => ""
+    }
+  }
+  let url = fn() {
+    match info() {
+      Some(value) => value.url
+      None => ""
+    }
+  }
+  let image = fn() {
+    match info() {
+      Some(value) => value.image
+      None => ""
+    }
+  }
+  let detail = fn() {
+    match info() {
+      Some(value) => value.detail
+      None => ""
+    }
+  }
+  let actions : Array[DomNode] = [
+    action_button(
+      "toolhost-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      fn() { loading() || acting() != "" },
+      fn() { app.load_toolhost() },
+    ),
+    action_button(
+      "toolhost-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_toolhost.set(false) },
+    ),
+  ]
+  let children : Array[DomNode] = [
+    pane_header("Toolhost", "", fn() { "" }, actions),
     p(id="toolhost-hint", class=registry_hint_class()) <| [
       text(
         "The console manages the local toolhost container that serves active tool artifacts (model-proposed tools and DB tools) at /mcp/<name>. Active tools are served only while it runs. LIMES_TOOLHOST_URL points at an external toolhost the console does not start or stop.",
       ),
     ],
-  )
-  if error != "" {
-    children.push(
-      p(id="toolhost-error", class=registry_notice_class()) <| [
-        text(error),
-      ],
-    )
-  }
-  match info {
-    Some(value) => {
-      let status = toolhost_status_text(value.status)
-      let tone = toolhost_status_tone(value.status)
-      children.push(
-        div(class=registry_facts_class()) <| [
-          span(
-            id="toolhost-status",
-            class=registry_badge_class(tone),
-            dyn_attrs=[("data-status", attr_static(value.status))],
-          ) <| [
-            text(status),
-          ],
-          span(id="toolhost-mode", class=registry_fact_class()) <| [
-            text("mode: " + toolhost_mode_text(value.mode)),
-          ],
-          span(id="toolhost-url", class=registry_fact_class()) <| [
-            text(toolhost_url_text(value.url)),
-          ],
-          span(id="toolhost-image", class=registry_fact_class()) <| [
-            text(toolhost_image_text(value.image)),
-          ],
+    error_hint("toolhost-error", error),
+    show(fn() { info() is Some(_) }, fn() {
+      div(class=registry_facts_class()) <| [
+        span(
+          id="toolhost-status",
+          dyn_class=fn() { registry_badge_class(tone()) },
+          dyn_attrs=[("data-status", attr_dynamic(status))],
+        ) <| [
+          text_dyn(fn() { toolhost_status_text(status()) }),
         ],
-      )
-      if value.detail != "" {
-        children.push(
-          p(id="toolhost-detail", class=registry_detail_class()) <| [
-            text(value.detail),
-          ],
-        )
-      }
-    }
-    None =>
-      if loading {
-        children.push(
-          p(id="toolhost-loading", class=registry_hint_class()) <| [
-            text("Loading toolhost status…"),
-          ],
-        )
-      } else if error == "" && loaded {
-        children.push(
-          p(id="toolhost-empty", class=registry_hint_class()) <| [
-            text("No toolhost status was reported."),
-          ],
-        )
-      } else if error == "" {
-        children.push(
-          p(id="toolhost-loading", class=registry_hint_class()) <| [
-            text("Loading toolhost status…"),
-          ],
-        )
-      }
-  }
-  children.push(
+        span(id="toolhost-mode", class=registry_fact_class()) <| [
+          text_dyn(fn() { "mode: " + toolhost_mode_text(mode()) }),
+        ],
+        span(id="toolhost-url", class=registry_fact_class()) <| [
+          text_dyn(fn() { toolhost_url_text(url()) }),
+        ],
+        span(id="toolhost-image", class=registry_fact_class()) <| [
+          text_dyn(fn() { toolhost_image_text(image()) }),
+        ],
+      ]
+    }),
+    show(fn() { detail() != "" }, fn() {
+      p(id="toolhost-detail", class=registry_detail_class()) <| [
+        text_dyn(detail),
+      ]
+    }),
+    state_hint("toolhost-loading", fn() { info() is None && loading() }, fn() {
+      "Loading toolhost status…"
+    }),
+    state_hint(
+      "toolhost-empty",
+      fn() { info() is None && error() == "" && loaded() },
+      fn() { "No toolhost status was reported." },
+    ),
+    state_hint(
+      "toolhost-loading",
+      fn() { info() is None && error() == "" && !loaded() },
+      fn() { "Loading toolhost status…" },
+    ),
     div(id="toolhost-actions", class=registry_actions_spaced_class()) <| [
-      button(
-        id="toolhost-start",
-        class=create_button_class(),
-        disabled=!toolhost_can_start(info, busy),
-        dyn_attrs=[("title", attr_static(toolhost_start_title(info, busy)))],
-        on=events().click(fn(_) { app.toolhost_action("start") }),
-      ) <| [
-        text(if acting == "start" { "Starting…" } else { "Start" }),
-      ],
-      button(
-        id="toolhost-stop",
-        class=delete_button_class(),
-        disabled=!toolhost_can_stop(info, busy),
-        dyn_attrs=[("title", attr_static(toolhost_stop_title(info, busy)))],
-        on=events().click(fn(_) { app.toolhost_action("stop") }),
-      ) <| [
-        text(if acting == "stop" { "Stopping…" } else { "Stop" }),
-      ],
-      button(
-        id="toolhost-restart",
-        class=download_button_class(),
-        disabled=!toolhost_can_restart(info, busy),
-        dyn_attrs=[("title", attr_static(toolhost_restart_title(info, busy)))],
-        on=events().click(fn(_) { app.toolhost_action("restart") }),
-      ) <| [
-        text(if acting == "restart" { "Restarting…" } else { "Restart" }),
-      ],
+      action_button(
+        "toolhost-start",
+        create_button_class(),
+        fn() { action_label(acting() == "start", "Start", "Starting…") },
+        fn() { !toolhost_can_start(info(), busy()) },
+        fn() { app.toolhost_action("start") },
+        title=fn() { toolhost_start_title(info(), busy()) },
+      ),
+      action_button(
+        "toolhost-stop",
+        delete_button_class(),
+        fn() { action_label(acting() == "stop", "Stop", "Stopping…") },
+        fn() { !toolhost_can_stop(info(), busy()) },
+        fn() { app.toolhost_action("stop") },
+        title=fn() { toolhost_stop_title(info(), busy()) },
+      ),
+      action_button(
+        "toolhost-restart",
+        download_button_class(),
+        fn() { action_label(acting() == "restart", "Restart", "Restarting…") },
+        fn() { !toolhost_can_restart(info(), busy()) },
+        fn() { app.toolhost_action("restart") },
+        title=fn() { toolhost_restart_title(info(), busy()) },
+      ),
     ],
-  )
-  section(id="toolhost-view", class=registry_view_class("toolhost-view")) <| children
+  ]
+  pane_frame("toolhost-view", registry_view_class("toolhost-view"), children)
 }

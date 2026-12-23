@@ -9412,6 +9412,202 @@ assert(
   );
 }
 
+// --- H. Fine-grained registry views: registry signal changes update in place -----------------
+
+// The legacy views still render through the root effect, but the four registry views are
+// built once per open and their data/loading/error/list regions are reactive nodes. A
+// registry signal change must therefore keep the `#*-view` root element (same DOM object)
+// while updating its dynamic text, attributes and error lines in place.
+const waitForRelease = async (getter) => {
+  for (let i = 0; i < 50 && typeof getter() !== "function"; i += 1) await wait(20);
+};
+const releaseAndWait = async (getter) => {
+  await waitForRelease(getter);
+  getter()();
+  await wait(280);
+};
+
+providersList = [providerFixture("alpha", { is_default: true, has_credential: true })];
+providersStatus = 200;
+click2(q2("#providers-toggle"));
+await wait(260);
+const providersRoot = q2("#providers-view");
+assert(
+  providersRoot !== null && q2("#providers-count")?.textContent === "1",
+  "in-place providers: the view opens with the fake provider",
+);
+providersList = [
+  providerFixture("alpha", { is_default: true, has_credential: true }),
+  providerFixture("beta"),
+];
+deferNextProvidersGet = true;
+click2(q2("#providers-refresh"));
+await waitForRelease(() => releaseProvidersGet);
+assert(
+  q2("#providers-view") === providersRoot &&
+    q2("#providers-refresh")?.disabled === true &&
+    q2("#providers-count")?.textContent === "1",
+  "in-place providers: a deferred Refresh sets loading and disables Refresh without replacing #providers-view",
+);
+await releaseAndWait(() => releaseProvidersGet);
+assert(
+  q2("#providers-view") === providersRoot &&
+    q2("#providers-count")?.textContent === "2" &&
+    qa2("#providers .registry-card").length === 2,
+  "in-place providers: the refreshed list and count update inside the same #providers-view root",
+  "same=" + (q2("#providers-view") === providersRoot) +
+    " count=" + q2("#providers-count")?.textContent +
+    " cards=" + qa2("#providers .registry-card").length +
+    " html=" + (q2("#providers-view")?.textContent ?? "").slice(0, 160),
+);
+providersStatus = 500;
+click2(q2("#providers-refresh"));
+await wait(240);
+assert(
+  q2("#providers-view") === providersRoot &&
+    q2("#providers-error") !== null &&
+    (q2("#providers-error")?.textContent ?? "").includes("providers unavailable") &&
+    q2("#providers-empty") === null &&
+    q2("#providers") === null,
+  "in-place providers: the error line updates inside the same root and replaces the list/empty regions",
+  "same=" + (q2("#providers-view") === providersRoot) +
+    " err=" + (q2("#providers-error")?.textContent ?? "<none>") +
+    " list=" + (q2("#providers") !== null) +
+    " empty=" + (q2("#providers-empty") !== null) +
+    " html=" + (q2("#providers-view")?.textContent ?? "").slice(0, 200),
+);
+providersStatus = 200;
+providersList = [
+  providerFixture("alpha", {
+    is_default: true,
+    has_credential: true,
+    style: "openai",
+    base_url: "https://alpha.example/v1",
+  }),
+  providerFixture("beta", {
+    style: "anthropic",
+    base_url: "https://beta.example/v1",
+  }),
+];
+click2(q2("#providers-refresh"));
+await wait(260);
+click2(q2("#provider-edit-0"));
+await wait(100);
+assert(
+  q2("#provider-form") !== null &&
+    q2("#provider-name")?.value === "alpha" &&
+    q2("#provider-base-url")?.value === "https://alpha.example/v1" &&
+    q2("#provider-style")?.value === "openai",
+  "in-place providers: editing the first card prefills its name/base/style",
+);
+click2(q2("#provider-edit-1"));
+await wait(100);
+assert(
+  q2("#provider-form") !== null &&
+    q2("#provider-form-title")?.textContent === "Edit provider" &&
+    q2("#provider-name")?.value === "beta" &&
+    q2("#provider-base-url")?.value === "https://beta.example/v1" &&
+    q2("#provider-style")?.value === "anthropic" &&
+    q2("#provider-api-key")?.value === "" &&
+    (q2("#provider-api-key")?.getAttribute("placeholder") ?? "").includes("Leave blank to keep"),
+  "in-place providers: editing another card while the form is open re-prefills it without closing the form",
+);
+click2(q2("#provider-cancel"));
+await wait(100);
+
+mcpServersList = [mcpFixture("search")];
+mcpStatus = 200;
+click2(q2("#mcp-toggle"));
+await wait(260);
+const mcpRoot = q2("#mcp-view");
+mcpServersList = [mcpFixture("search"), mcpFixture("stored", { enabled: false })];
+deferNextMcpGet = true;
+click2(q2("#mcp-refresh"));
+await waitForRelease(() => releaseMcpGet);
+assert(
+  q2("#mcp-view") === mcpRoot &&
+    q2("#mcp-refresh")?.disabled === true &&
+    q2("#mcp-edit-0")?.disabled === true,
+  "in-place mcp: loading disables Refresh and the existing card actions without replacing #mcp-view",
+);
+await releaseAndWait(() => releaseMcpGet);
+assert(
+  q2("#mcp-view") === mcpRoot &&
+    q2("#mcp-count")?.textContent === "2" &&
+    qa2("#mcp-servers .registry-card").length === 2 &&
+    q2("#mcp-edit-0")?.disabled === false,
+  "in-place mcp: the refreshed count/cards and re-enabled card actions stay inside the same root",
+  "same=" + (q2("#mcp-view") === mcpRoot) +
+    " count=" + q2("#mcp-count")?.textContent +
+    " cards=" + qa2("#mcp-servers .registry-card").length +
+    " edit=" + q2("#mcp-edit-0")?.disabled +
+    " html=" + (q2("#mcp-view")?.textContent ?? "").slice(0, 160),
+);
+
+skillsList = [skillFixture("analytics")];
+skillsStatus = 200;
+click2(q2("#skills-toggle"));
+await wait(260);
+const skillsRoot = q2("#skills-view");
+skillsList = [skillFixture("analytics"), skillFixture("triage")];
+deferNextSkillsGet = true;
+click2(q2("#skills-refresh"));
+await waitForRelease(() => releaseSkillsGet);
+assert(
+  q2("#skills-view") === skillsRoot &&
+    q2("#skills-refresh")?.disabled === true &&
+    q2("#skill-import")?.disabled === true,
+  "in-place skills: loading disables Refresh and the always-visible import button without replacing #skills-view",
+);
+await releaseAndWait(() => releaseSkillsGet);
+assert(
+  q2("#skills-view") === skillsRoot &&
+    q2("#skills-count")?.textContent === "2" &&
+    qa2("#skills .registry-card").length === 2 &&
+    q2("#skill-import")?.disabled === false,
+  "in-place skills: the refreshed count/cards and re-enabled import button stay inside the same root",
+  "same=" + (q2("#skills-view") === skillsRoot) +
+    " count=" + q2("#skills-count")?.textContent +
+    " cards=" + qa2("#skills .registry-card").length +
+    " import=" + q2("#skill-import")?.disabled +
+    " html=" + (q2("#skills-view")?.textContent ?? "").slice(0, 160),
+);
+
+toolhostState = managedToolhost("stopped");
+toolhostGetStatus = 200;
+click2(q2("#toolhost-toggle"));
+await wait(260);
+const toolhostRoot = q2("#toolhost-view");
+assert(
+  q2("#toolhost-status")?.textContent === "stopped" &&
+    q2("#toolhost-start")?.disabled === false &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === false,
+  "in-place toolhost: the stopped state enables Start/Restart and disables Stop",
+);
+toolhostState = managedToolhost("running", "container limes-toolhost is running");
+deferNextToolhostGet = true;
+click2(q2("#toolhost-refresh"));
+await waitForRelease(() => releaseToolhostGet);
+assert(
+  q2("#toolhost-view") === toolhostRoot &&
+    q2("#toolhost-refresh")?.disabled === true &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === true &&
+    q2("#toolhost-restart")?.disabled === true,
+  "in-place toolhost: loading disables all three actions without replacing #toolhost-view",
+);
+await releaseAndWait(() => releaseToolhostGet);
+assert(
+  q2("#toolhost-view") === toolhostRoot &&
+    q2("#toolhost-status")?.textContent === "running" &&
+    q2("#toolhost-status")?.classList.contains("registry-badge-ok") === true &&
+    q2("#toolhost-start")?.disabled === true &&
+    q2("#toolhost-stop")?.disabled === false &&
+    q2("#toolhost-restart")?.disabled === false,
+  "in-place toolhost: the refreshed status badge class/text and action disabled states update inside the same root",
+);
+
 await new Promise((resolve) => bridgeServer.close(resolve));
 
 
