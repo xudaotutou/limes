@@ -428,7 +428,7 @@ directory or a launch row) before serving file routes; snapshotting `outputs/` a
   `human_file`, `git_push`, `project_create`, `project_update`, `project_delete`, plus the thirteen ADR 0035 person registry actions
   `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`,
   `toolhost_start`/`stop`/`restart`; each records the acting person and success, never file bytes, secret values, instructions or tokens. Registry rows
-  use an empty session (a per-session provider override uses the session id).
+  use an empty session (a per-session provider override uses the session id); read/set/clear it with `GET,PUT /api/sessions/{id}/provider` or the session detail control.
   `human_file` records `ok: false` for a failed attach after auth/scope; `git_push` likewise for a failed push; project create/update/delete record `ok:
   false` on a failed store step or missing id after body validation (validation refusals are not audited). Source downloads, previews, `GET
   …/human-files`, `GET/HEAD …/export/patch` and `GET /api/projects[/{id}]` are not audited. **P2 adds no audit action:** Open a folder enters through
@@ -527,7 +527,7 @@ be restored together. A DB restored without the secret store leaves providers/MC
 snapshots, `tools/` and catalogs on `limes-console-state`; human bytes/`project.md` on `limes-human-channels`; repo seeds/session records on the
 shared claim. Pushed branches live in the remote; `git.token` is a separate secret.
 
-**Retention, quotas and deletion.** Quotas and retention inputs come from `launches`; the audit view from `console_audit`. Retention prunes only
+**Retention, quotas and deletion.** Quotas and retention inputs come from `launches`; the audit view from `console_audit`. The **Retention** view shows the report (`GET /api/retention`) and runs the two-step confirmed prune (`POST /api/retention/prune`); the same endpoints are the automation path. Retention prunes only
 `ephemeral/`. `DELETE /api/sessions/{id}` removes containers/Pods and keeps files and DB rows; `DELETE /api/projects/{id}` removes only the project
 row; staging is TTL-swept; sources, repo seeds, artifacts and human files are not pruned. Tool proposals/builds/grants/control events are not pruned
 in Phase 1 (reject/revoke keeps rows and candidate artifacts; revoke removes the active directory); quotas cap 200 live and 64 pending. Automated DB

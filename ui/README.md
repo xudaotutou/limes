@@ -497,7 +497,8 @@ CSS build step:
     covers them and `ui/site/index.html` stays byte-identical to the v0.19.3 base layer.
   - `ui/src/registries_styles.mbt` (v0.21.0, 284 lines, 11 styles / 25 helpers) — ADR 0035
     registry cards, facts rows, tone badges (accent/ok/danger/warn), the detail sentence, the
-    toolhost action row and the four sidebar toggles; `registries_styles()` is in `luna_styles()`
+    toolhost action row and the six sidebar toggles (Secrets/Retention reuse these styles);
+    `registries_styles()` is in `luna_styles()`
     and its helpers reuse the Projects card/form and shared button style values with registry
     markers (`registry-form`, `registry-field`, `registry-card`, `registry-badge`, ...).
     The top comment of `styles.mbt` lists the five modules; there is no registry or P2 CSS in
@@ -550,7 +551,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,723,981 B** (current): the ADR 0035 registries — four views, forms/actions, parsing,
+  → **1,723,981 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -703,8 +704,8 @@ npm install --prefix /tmp/domtest jsdom
 - **Fine-grained shell: one mount, no whole-page `render_to`.** The page is built once at
   startup (`mount_app` → one `render_to(app.el, shell(app))`); there is no root effect and no
   later `render_to`. The four phases (token/auth, loading, error, main) and the right-pane
-  choices (session detail vs Tools/Files/Projects/Proposals/Providers/MCP/Skills/Toolhost) are
-  `show` regions, so switching a phase or a pane mounts/unmounts only that subtree. Every
+  choices (session detail vs Tools/Files/Projects/Proposals/Providers/MCP/Skills/Toolhost/
+  Secrets/Retention) are `show` regions, so switching a phase or a pane mounts/unmounts only that subtree. Every
   remaining region — auth form, sidebar count/list/New button/toggles, the New form (task and
   model Ref drafts, source mode, staged files, repository/project inputs and select, Run
   commands, inline notice, Open-a-folder grant/snapshot panel), session detail header and

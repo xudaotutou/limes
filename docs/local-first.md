@@ -86,7 +86,7 @@ just image-toolhost                                 # optional but recommended: 
 `setup` picks the runtime, socket and session/console images, checks whether the toolhost image exists (it never pulls it and a missing image is
 only a warning), creates the config directory and its `0700` `secrets/` store, writes `config.json`, and prints a summary plus the next command. It
 **never asks for or writes a provider key**: after `start`, paste the token into the page and add providers, MCP servers, skills and secrets in the
-**Providers**, **MCP**, **Skills** and **Toolhost** views. `start` re-checks config/runtime/socket/images, creates or reuses `limes-console-net`,
+**Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets** and **Retention** views. `start` re-checks config/runtime/socket/images, creates or reuses `limes-console-net`,
 starts the container with its mounts, waits for `GET /api/health`, prints the URL and a fresh token once, opens the browser and blocks. The console
 starts the managed `limes-toolhost` container itself when its image is present and reports real status in the **Toolhost** view (a missing image
 shows `failed` with a build hint; the console still runs). Ctrl-C/`SIGTERM` stops and removes the container it started; `--detach` prints the
@@ -97,8 +97,7 @@ stops working; `--no-open`/`LIMES_NO_BROWSER=1` skip the browser. With `build/co
 
 The console is the source of truth for what sessions may use. Nothing here needs a host file edit or a console restart; every change is a
 person action recorded in `console_audit` and takes effect for subsequent leases/catalogs (existing sessions pick up catalog changes on their next
-MCP-touching request). The browser views live in the sidebar beside **Tools** and **Proposals**; the same operations are plain JSON APIs under the
-person bearer token.
+MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets**, **Retention** — live in the sidebar beside **Tools** and **Proposals**, and the session detail carries the per-session provider read/set/clear control; the same operations are plain JSON APIs under the person bearer token.
 
 - **Providers** (`Providers` view; `GET/POST /api/providers`, `PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/default`,
   `GET,PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
@@ -976,7 +975,7 @@ human bytes and `project.md` on the human channel; session records stay model-wr
 
 `DELETE /api/sessions/{id}` removes containers/Pods and keeps the files (seed including a repo and `.git`, snapshots, human files, `project.md`) and
 DB rows; `DELETE /api/projects/{id}` deletes only the project row (existing sessions keep their repo, seed, `project_id` and `project.md`; remote
-branches untouched). **Retention prunes only `ephemeral/`** — sources, artifacts, human files and project files are not pruned; upload staging is
+branches untouched). The **Retention** view shows the report (`GET /api/retention`) and runs the two-step confirmed prune (`POST /api/retention/prune`). **Retention prunes only `ephemeral/`** — sources, artifacts, human files and project files are not pruned; upload staging is
 TTL-swept or deleted via `DELETE /api/uploads/{id}`. Automated pruning and human-file delete are future work. Back up `console.db` (`.backup`/`VACUUM
 INTO`, or stop and copy DB + `-wal`/`-shm`), `files/`, `workspaces/`, `human/` and `sessions/`; on K8s: the console's own `/state` PVC, the human
 claim (`limes-human-channels`) and the shared session-records claim. Pushed branches and `git.token` are separate; a `human_files` row without bytes

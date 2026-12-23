@@ -21,17 +21,17 @@ console control-plane dependency, never an agent tool). The P2 bridge is host-si
 validates/redacts `LIMES_HOST_BRIDGE_URL`/`_TOKEN` and reports `host_bridge` at `GET /api/host`; it never
 calls or spawns it or learns a folder path (see [Local host bridge (P2)](#local-host-bridge-p2)).
 
-The 43-case contract runs against a checked-in golden store: 18 transcripts captured from the Rust console
-before removal and 25 recorded from the MoonBit candidate — 3 earlier candidate snapshots plus the 22 cases
-re-recorded on 2026-12-21 for the DB-backed store and `console.db` error text (17 of those previously oracle;
-5 of the earlier candidate cases were re-recorded too). The manifest records each case's `recordedFrom`;
-`--record-golden` (explicit case selection) records new or changed cases from the candidate
-([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)). Nothing depends on the Rust console.
+The 43-case contract runs against a checked-in golden store: **all 43 cases are candidate-recorded** as of
+ADR 0035 (the 18 originally oracle-captured and 25 candidate-recorded cases were re-recorded from the MoonBit
+candidate; the store holds 0 oracle captures), and `--strict-runtime-protocol` passes 43/43 with 0 advisory
+diffs. The manifest records each case's `recordedFrom`; `--record-golden` (explicit case selection) records
+new or changed cases from the candidate ([ADR 0024](../docs/adr/0024-candidate-recorded-goldens.md)). Nothing
+depends on the Rust console.
 
 | package | owns | state |
 |---|---|---|
 | `console/src/` | executable: CLI/help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` (no `provider.key`; creates the secret dir; mounts `/config/secrets`; `down` best-effort stops the owned `limes-toolhost`), banner, listener, signals, env-driven `serve`; **P2 bridge** (`bridge.mbt`) and lifecycle | complete |
-| `console/server/` | **only package importing MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch`/`/push`, `/api/host`) and `projects.mbt` (`/api/projects`); `/mcp` (`tool.propose`) and `/api/tool-proposals`; ADR 0035 person APIs (`registries.mbt`: `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`); reads from launcher/`db`, streams bytes into launcher, writes no files; DB rows via `console/db`, artifact/secret/skill/toolhost work via `console/launcher/{tools,secrets,skills,toolhost}.mbt`; never calls/spawns the P2 bridge or learns a path | complete |
+| `console/server/` | **only package importing MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch`/`/push`, `/api/host`) and `projects.mbt` (`/api/projects`); `/mcp` (`tool.propose`) and `/api/tool-proposals`; ADR 0035 person APIs (`registries.mbt`: `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`; `GET,PUT /api/sessions/{id}/provider`); reads from launcher/`db`, streams bytes into launcher, writes no files; DB rows via `console/db`, artifact/secret/skill/toolhost work via `console/launcher/{tools,secrets,skills,toolhost}.mbt`; never calls/spawns the P2 bridge or learns a path | complete |
 | `console/core/` | config (incl. `LIMES_PERSON_LABEL`, `LIMES_CONSOLE_SECRETS_DIR`, `LIMES_TOOLHOST_*`, `LIMES_TOOL_*`; P2 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` both-or-neither/loopback/64-hex validation, redacted Debug), ids, token auth, console audit (24 actions, via `console/db`), quota, retention, DB-backed provider/MCP control over DB rows + the secret store, effective control/catalog helpers | complete |
 | `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI profiles, K8s, launch records/file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **file store** (`files.mbt`), **human files** (`human_files.mbt`), **manifest reader** (`artifact_manifest.mbt`), **P1b Git** (`git.mbt`), **Phase 1 tool artifacts** (`tools.mbt`), ADR 0035 **secret store** (`secrets.mbt`: write/read/delete `<secrets_dir>/<sec_…>`, 0600/0700), **Git-imported skills** (`skills.mbt`: clone, `SKILL.md` validation, safe copy, delete, manifest digest) and **managed local toolhost** (`toolhost.mbt`: inspect/start/stop/restart the owned `limes-toolhost` container, labels, external/unsupported modes) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
@@ -603,8 +603,9 @@ Active tools are materialized to `<home>/tools/active/<name>/` (or removed on re
 catalogs are `<home>/mcp/catalogs/<session>.json`, and the global file stays the default. The console starts
 the managed toolhost itself and reports status at `GET /api/toolhost` / the **Toolhost** view; the toolhost
 never reads `console.db`. Reserved names `limes_control`/`limes_tool_*` are rejected on person-created
-`mcp_servers` rows. **Proposals** (v0.19.1) is the person capability UI; **MCP**, **Skills**, **Providers**
-and **Toolhost** are the ADR 0035 views. There is no auto-capture/counter/implicit `reusable`, auto-deopt,
+`mcp_servers` rows. **Proposals** (v0.19.1) is the person capability UI; **Providers**, **MCP**,
+**Secrets**, **Skills**, **Toolhost** and **Retention** are the ADR 0035/retention views, and the
+session detail carries the per-session provider control (`GET,PUT /api/sessions/{id}/provider`). There is no auto-capture/counter/implicit `reusable`, auto-deopt,
 executor routing, workspace tools, partial narrowing, `value_ref` broker or MCP server discovery; the manual
 `serve <manifest...>` path remains for external artifacts, and `limes-toolhost register` is a manifest-verifying
 helper whose registry file is no longer a console input. See

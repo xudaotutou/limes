@@ -197,9 +197,10 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     files is not supported. No multi-user/RBAC; `LIMES_PERSON_LABEL` is attribution only.
   - **Secrets are write-only and single-store.** `GET /api/secrets` returns metadata + fingerprint, never a
     value; there is no reveal, rotation history, versioning or automatic cleanup of secrets orphaned by a
-    credential change (the person deletes them; a referenced secret refuses deletion with 409). The UI has no
-    raw secret-list/delete view; rotate by typing a new value in the provider/MCP form. The DB and secret
-    store must be backed up and protected together: a DB restored without the store leaves providers/MCP
+    credential change. The **Secrets** view lists metadata, creates write-only values and deletes unreferenced
+    ones (a referenced secret refuses deletion with 409); provider/MCP forms use the shared credential modes
+    `keep`/`new`/`existing`/`clear`, so rotation can store a new value or point at an existing secret, but there
+    is still no reveal or history. The DB and secret store must be backed up and protected together: a DB restored without the store leaves providers/MCP
     servers without credentials (lease failures are clear, not silent). There is no encryption at rest beyond
     file permissions (`0600` files, `0700` dir) and the console token is still the only gate.
   - **MCP servers are stored, not discovered.** Adding a server stores URL/auth/tools (tools may be `[]`)
@@ -326,14 +327,15 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   channel, a desktop browser opener, Windows, installers/signed binaries.
 - **All views use the Luna CSS Style API, but rendering is still unproven and the sheet is runtime-generated.**
   `ui/site/index.html` is a **1,831 B** base/token layer only (11 selectors, 39 declarations), with no view
-  selector, `@media` block or keyframe in the shell; views (incl. P2 panels and the v0.21.0 registry views)
-  use the API in `styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt` and
-  `registries_styles.mbt`. The generated `#luna-css` sheet (v0.20.0: **8,625 B** / **290 atomic selector
-  rules** / **22 media blocks**; v0.21.0 adds the registry module and its wire assertions, re-measured with
-  the final UI totals) is produced at runtime once before first render, not statically compiled; `luna css
-  compile` (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and
-  there is no JS minification/code-splitting or further style-runtime trimming. `build/ui/app.js` was
-  **1,723,981 B** at v0.21.0 (v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
+  selector, `@media` block or keyframe in the shell; views (incl. P2 panels, the v0.21.0 registry/Secrets/
+  Retention views and the session provider control) use the API in `styles.mbt`, `shell_styles.mbt`,
+  `files_styles.mbt`, `bridge_styles.mbt` and `registries_styles.mbt` (five modules, 260 styles / 251 helpers).
+  The generated `#luna-css` sheet at v0.21.0 is **8,678 B** / **291 atomic selector rules** / **22 media
+  blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
+  (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
+  JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,723,981 B** at v0.21.0 (v0.20.0:
+  1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
 

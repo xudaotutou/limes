@@ -54,7 +54,9 @@ out of this iteration** and are the platform follow-up.
 - **Then — P3 connectors and object storage**; the workspace-files/executor contract comes
   later still.
 - **Frontend follow-ups — future, non-blocking.** All views — including the v0.21.0
-  **Providers / MCP / Skills / Toolhost** views — are on the Luna CSS Style API; optional:
+  **Providers / MCP / Skills / Toolhost / Secrets / Retention** views and the session provider
+  control — are on the Luna CSS Style API, mounted once and updated fine-grained through
+  `ui/src/components.mbt`; optional:
   static compile/precompile (Node 24), JS minification/code-splitting, Playwright (item 8)
   and further style-runtime trimming.
 - **CI/release follow-ups — future, non-blocking.** Update branch/tag protection or ruleset
@@ -795,11 +797,18 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   local gateway always leases; `serve` starts without a provider and lease requests fail
   clearly until one is configured. Legacy gateway env keys stay only for console-less
   Compose/manual gateway deployments.
-- **Person APIs and views.** **Providers**, **MCP**, **Skills** and **Toolhost** views beside
-  **Proposals** (person capability consent; no ranking/auto-grant); APIs `/api/providers`,
-  `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost` with CRUD/default/
-  per-session override/allowlists. MCP servers may be stored with `tools: []` (the person
-  supplies the list; no console-side discovery probe); credentials are write-only in forms.
+- **Person APIs and views.** **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets** and
+  **Retention** views beside **Proposals** (person capability consent; no ranking/auto-grant);
+  APIs `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`,
+  `/api/retention` with CRUD/default/per-session override (`GET,PUT
+  /api/sessions/{id}/provider`)/allowlists. MCP servers may be stored with `tools: []` (the
+  person supplies the list; no console-side discovery probe); provider/MCP forms share the
+  credential modes `keep`/`new`/`existing`/`clear` (write-only values, metadata-only secret
+  picker and Secrets view), and the provider form exposes `enabled`/`api_tags`/
+  `anthropic_version`. The shell is mounted once and updated fine-grained via
+  `ui/src/components.mbt` (no root whole-page `render_to`); the session detail carries the
+  provider read/set/clear control. The post-release UI/API follow-ups landed on main after the
+  v0.21.0 tag; see [release notes](releases/v0.21.0.md#post-release-follow-ups-on-main).
   Effective MCP control is DB servers + active DB tools + `limes_control`; catalogs remain
   derived files; `/api/tools` stays the read-only artifact view; `/api/tool-proposals` keeps
   DB tools.

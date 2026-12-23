@@ -102,7 +102,8 @@ just image && just console-image && just image-toolhost   # limes:dev, limes-con
 ```
 
 `setup` no longer asks for or writes a provider key: the person adds providers, MCP servers,
-skills and secrets in the console's **Providers**, **MCP**, **Skills** and **Toolhost** views.
+skills and secrets in the console's **Providers**, **MCP**, **Secrets**, **Skills** and
+**Toolhost** views (plus the **Retention** view for prune reports).
 `start` blocks by default (`--detach` leaves it running for `down`); the bridge for **Open a
 folder…** / **Save to folder…** starts automatically on a local host (`limes-console bridge` is
 the host-owned subcommand). `setup` probes **kiri, docker, podman** in order; an explicit
@@ -228,7 +229,7 @@ and never learns a folder path. See
 | control plane | containerized MoonBit console (six packages incl. `console/db`); socket/K8s/legacy launchers; SQLite WAL `console.db` schema v5 (v1–v4 tables plus person-managed providers, MCP servers, skills, secret metadata and toolhost singleton) with one-time legacy import; single-person auth (`LIMES_PERSON_LABEL`); session list/timeline/composer; model/loop and subtask display; **Providers**, **MCP**, **Skills**, **Toolhost**, **Secrets**, **Retention** views over `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`, `/api/retention` (per-session provider override in session detail; write-only credentials, metadata-only secret list/delete, provider `enabled`/`api_tags`/`anthropic_version`); per-session catalogs; read-only `GET /api/tools`, `/api/tool-proposals` and `/mcp` |
 | files & host bridge | P0/P0.1/P1a/P1b/P2 of ADR 0031: uploaded sources, `outputs/` and pinned artifacts, declared `outputs/artifacts.json`, human files on `/human/files`, Git repository sources, Projects/`project.md`, patch export, person-initiated push, explicit **Run commands** consent, and the local-only host bridge (**Open a folder…**, **Save to folder…**); no PR/`gh`, SSH, force push, zip bundle, live checkout, host mounts or live sync; P3 connectors pending |
 | tools | Wasm tool loop closed: `limes-forge` builder, manifest/digest verification, model-proposed `tool.propose` + capability grants, **Proposals** UI, directory-serving toolhost, `limes-mcp` bridge, manual `register`/external MCP path; no typed `tools` import, no auto-capture/deopt/executor routing/workspace tools; Phase 2 capability v2/partial grants/secret broker/versioning pending |
-| UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; Proposals, P2 folder panels and the v0.21.0 Providers / MCP / Skills / Toolhost views included |
+| UI | MoonBit + luna single ES module; all views on the Luna CSS **Style API** with a 1,831 B base/token page layer and one generated `#luna-css` sheet; mounted once and updated fine-grained through shared reactive components (`ui/src/components.mbt`; no root whole-page `render_to`); Proposals, P2 folder panels, and the v0.21.0 Providers / MCP / Skills / Toolhost / Secrets / Retention views plus the session provider control included |
 | evidence | hash-chained gateway `usage.jsonl` and per-session `exec.jsonl`; independent `limes-audit`; `meta.json` and transcripts are convenience/memory, not evidence |
 | deploy | Alpine runtime + console images, dedicated toolhost image (`ghcr.io/xudaotutou/limes-toolhost`; local `limes-toolhost:dev`), Compose/K8s/OpenSandbox profiles, builder image, Kiri/Windows host entry; CI/release in four parallel jobs each, with tags running only `release.yml`; K8s toolhost lifecycle/skills out of scope this iteration |
 
@@ -255,12 +256,12 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 
 | doc | what it covers |
 |---|---|
-| [Local-first console](docs/local-first.md) | build/run the containerized console, socket launcher, config/secrets, person-managed Providers/MCP/Skills/Toolhost, state layout, files/outputs, the P2 host bridge, tools and troubleshooting |
+| [Local-first console](docs/local-first.md) | build/run the containerized console, socket launcher, config/secrets, person-managed Providers/MCP/Skills/Toolhost/Secrets/Retention views, state layout, files/outputs, the P2 host bridge, tools and troubleshooting |
 | [Deploying](docs/deploy.md) | Compose, Kubernetes, OpenSandbox profiles, toolbox, builder/toolhost/console images |
 | [Operations](docs/operations.md) | day-2 operation: sessions, moving them, files/outputs, host bridge, `console.db`, gateway, tool loop, commands |
 | [MCP](docs/mcp.md) | external and Wasm tool artifacts, DB-managed MCP servers/catalogs, write-only credentials, model-proposed tools, console-managed toolhost, `limes-mcp` |
 | [The console](console/README.md) | MoonBit control plane, API, schema v5 registries/secret store, file store and write ownership, auth, launcher backends |
-| [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, Proposals view, P2 folder flows, Providers/MCP/Skills/Toolhost views, tests |
+| [The browser UI](ui/README.md) | token bootstrap, build, CSS architecture, fine-grained components, Proposals view, P2 folder flows, Providers/MCP/Skills/Toolhost/Secrets/Retention views, tests |
 | [The gateway](gateway/README.md) | the credential sidecar, provider/MCP leases, its two build artifacts, TLS/libc notes, HTTPS smoke |
 | [Console on Windows and Kiri](docs/kiri-local.md) | `tools/limes-launcher`, Kiri socket/paths, limits |
 | [Console on kiri (k3s)](docs/kiri-console-deploy.md) | building/importing the console image into a local k3s and the single-node storage caveat |

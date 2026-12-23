@@ -30,7 +30,7 @@ below say what each suite covers, not how many lines it prints.
 **v0.21.0 totals:** **1884** shell checks (`just check`; ADR 0035 adds provider/secret/MCP/
 skill/registry/toolhost assertions across `provider_lease_tests.sh` 19, `mcp_console_tests.sh`
 55, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
-**252** Rust tests, **757** MoonBit tests (wasm 116, js **111**, native **530**; console **468**
+**252** Rust tests, **757** MoonBit tests on main (wasm 116, js **111**, native **530**; console **468**
 = src 88, server 73, core 71, launcher 149, session 41, db 46), **111** UI js tests, **1562**
 wire assertions, **125** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **35** ADRs. The managed toolhost
@@ -513,13 +513,17 @@ v5) and were not run in the local loop.
   in-flight disabling of controls/Refresh with button labels (`Granting…`/`Rejecting…`/
   `Revoking…`), drafts surviving Refresh/list reloads and background-poll preservation, and the
   Freehand copy (no recommendation/ranking/auto-grant; no tool selected or injected). The
-  v0.21.0 **Providers / MCP / Skills / Toolhost** views are covered by `registries_wbtest.mbt`
-  (parsers, request bodies, toolhost button rules) and `wire.test.mjs` (write-only credential
-  forms, optional mcp tools list, skill import/delete, toolhost status/actions, 401 handling,
-  view switching). Counts: **106** js package tests (84 + 15 `registries_wbtest.mbt` + 2
-  `components_wbtest.mbt` + 5 `shell_wbtest.mbt`), **1,519** wire assertions (1,297 + 172
+  v0.21.0 **Providers / MCP / Skills / Toolhost / Secrets / Retention** views and the session
+  provider control are covered by `registries_wbtest.mbt` (17 tests: parsers, request bodies,
+  credential modes, provider api-tags/version, secrets/session-provider helpers, toolhost
+  button rules), `retention_wbtest.mbt` (3), `components_wbtest.mbt` (2) and `wire.test.mjs`
+  (write-only credential forms, stored-secret picker, optional mcp tools list, skill
+  import/delete, toolhost status/actions, Secrets list/create/delete/409, session provider
+  read/save/clear, Retention report/confirm/prune, 401 handling, view switching). Counts:
+  **111** js package tests (84 + 17 `registries_wbtest.mbt` + 2 `components_wbtest.mbt` + 5
+  `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,562** wire assertions (1,297 + 172
   registry + 13 registry in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12
-  shell assertions; existing 1,297 green).
+  session-shell + 43 Secrets/Retention/provider-gap assertions; existing 1,297 green).
 - **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
   (`ui/src/styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`,
   `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`; v0.21.0 adds a

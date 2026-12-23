@@ -296,30 +296,35 @@ just tool-loop-test  # end-to-end: build -> person MCP server + write-only secre
 ## UI and CSS development
 
 The browser UI is the `ui/` MoonBit module (`preferred_target = "js"`), compiled with luna to one ES module plus
-the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns app state and view wiring,
-`ui/src/proposals.mbt` is the person **Proposals** view, `ui/src/registries.mbt` the ADR 0035
-**Providers / MCP / Skills / Toolhost** views (styles in `registries_styles.mbt`), and `ui/src/files.mbt` the
-file/Projects views; P2 adds **Open a folder…** (New session) and **Save to folder…** (Files view) panels:
+the static page shell (`ui/site/index.html`). `ui/src/main.mbt` owns app state and shell wiring, mounted **once**
+(`mount_app` → one `render_to`); every later update is fine-grained through the shared reactive components in
+`ui/src/components.mbt` (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`), with no root whole-page
+`render_to`. `ui/src/proposals.mbt` is the person **Proposals** view, `ui/src/registries.mbt` the ADR 0035
+**Providers / MCP / Skills / Toolhost** views plus **Secrets**, the shared provider/MCP credential modes and
+the session provider control, and `ui/src/retention.mbt` the **Retention** view; `ui/src/files.mbt` is the
+file/Projects view; P2 adds **Open a folder…** (New session) and **Save to folder…** (Files view) panels:
 `ui/src/bridge.mbt` holds the bridge client and panels, wired in `main.mbt`/`files.mbt`, with styles in
 `ui/src/bridge_styles.mbt` (included in `luna_styles()`/`luna_css()`), so `ui/site/index.html` stays the
-base/token layer. js helpers are whitebox-tested
-in `ui/src/bridge_wbtest.mbt`; wire coverage is `ui/test/wire.test.mjs`. `just ui` builds `build/ui/app.js` and
-copies `ui/site/index.html` to `build/ui/index.html`; `just ui-check` type-checks and `just ui-test` runs the jsdom
-wire test (`node ui/test/wire.test.mjs`) after the build.
+base/token layer. js helpers are whitebox-tested in `ui/src/*_wbtest.mbt`; wire coverage is
+`ui/test/wire.test.mjs`. `just ui` builds `build/ui/app.js` and copies `ui/site/index.html` to
+`build/ui/index.html`; `just ui-check` type-checks and `just ui-test` runs the jsdom wire test
+(`node ui/test/wire.test.mjs`) after the build.
 
 **CSS architecture (v0.19.3).** Every view is on the **Luna CSS Style API** (v0.19.2 Proposals pilot).
 `ui/site/index.html` is a **1,831 B** base/token layer only: `:root` design tokens + `color-scheme`, the element
 reset (`*`, `html`/`body`, form controls, `ul`), `#app` viewport height and generic `:focus-visible`/`::selection`
-— 11 selectors / 39 declarations, no view selector, `@media` or keyframe. The views' **249 top-level immutable
-`@css.Style` values** and **226 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in `bridge_styles.mbt`) live
-in `styles.mbt` (914 lines: shared primitives, Proposals, `luna_styles()`/`luna_css()`/`install_luna_styles()`),
-`shell_styles.mbt` (1,354 lines: page layout, auth, sidebar/New, detail, timeline, failure/subtasks, composer/say,
-Tools), `files_styles.mbt` (1,389 lines: attachments, Files, human files, git, Projects/project form), — since
-v0.20.0 — `bridge_styles.mbt` (447 lines; the P2 **Open a folder…** summary and **Save to folder…** panels, 24
-styles / 27 class helpers) and — since v0.21.0 — `registries_styles.mbt` (the Providers/MCP/Skills/Toolhost
-views), all included in `luna_styles()` so the base-only `index.html` stays byte-identical. The style counts and
-sheet sizes below are v0.20.0 measurements; v0.21.0 adds the registry module and its wire tests, re-measured
-with the final UI totals. Helpers keep marker classes first and append generated atomic classes;
+— 11 selectors / 39 declarations, no view selector, `@media` or keyframe. The views' **260 top-level immutable
+`@css.Style` values** and **251 class helpers** (v0.19.3: 225 / 199; P2 adds 24 / 27 in `bridge_styles.mbt`;
+ADR 0035 adds 11 / 25 in `registries_styles.mbt`) live in `styles.mbt` (917 lines: shared primitives, Proposals,
+`luna_styles()`/`luna_css()`/`install_luna_styles()`), `shell_styles.mbt` (1,354 lines: page layout, auth,
+sidebar/New, detail, timeline, failure/subtasks, composer/say, Tools), `files_styles.mbt` (1,389 lines:
+attachments, Files, human files, git, Projects/project form), — since v0.20.0 — `bridge_styles.mbt` (447 lines;
+the P2 **Open a folder…** summary and **Save to folder…** panels, 24 styles / 27 class helpers) and — since
+v0.21.0 — `registries_styles.mbt` (284 lines; the Providers/MCP/Skills/Toolhost and Secrets views, 11 styles /
+25 helpers; Retention reuses shared styles), all included in `luna_styles()` so the base-only `index.html` stays
+byte-identical. The generated `#luna-css` sheet at v0.21.0 is **8,678 B** /
+**291 atomic selector rules** (260 plain + 31 pseudo/state atoms) / **22 media blocks**. Helpers keep marker
+classes first and append generated atomic classes;
 state/attribute variants use `.when`; hover, focus-visible, disabled, placeholder and media queries stay in the
 Style API; descendant and compound rules become per-element atoms. `luna_css()` resolves
 `@css.stylesheet(luna_styles())` over all styles and `install_luna_styles()` injects `<style id="luna-css">` once
@@ -480,9 +485,11 @@ edge/                              optional MoonBit ASGI edge: OpenAI/Anthropic,
 ui/                                 the browser UI: MoonBit + luna, one static ES module; the
                                     person Proposals view is `ui/src/proposals.mbt` (helpers in
                                     `proposals_wbtest.mbt`; wire coverage in `ui/test/wire.test.mjs`);
-                                    ADR 0035 Providers/MCP/Skills/Toolhost views are
-                                    `ui/src/registries.mbt` (+ `registries_styles.mbt`; helpers in
-                                    `registries_wbtest.mbt`); P2 Open a folder / Save to folder
+                                    ADR 0035 Providers/MCP/Skills/Toolhost/Secrets views and the
+                                    session provider control are `ui/src/registries.mbt`
+                                    (+ `registries_styles.mbt`; helpers in `registries_wbtest.mbt`);
+                                    Retention is `ui/src/retention.mbt`; the shared fine-grained
+                                    components are `ui/src/components.mbt`; P2 Open a folder / Save to folder
                                     views + bridge client in `ui/src/bridge.mbt` (helpers in
                                     `bridge_wbtest.mbt`; fake-bridge wire coverage); CSS:
                                     base/token layer only in `ui/site/index.html` (1,831 B) plus
