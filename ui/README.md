@@ -11,7 +11,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,605,588 B release (~1.61 MB)
+build/ui/app.js       one ES module, no imports, 1,588,168 B release (~1.59 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -472,12 +472,14 @@ CSS build step:
 ### Tradeoff and test coverage
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
-  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → **1,605,588 B** (current):
-  the ADR 0035 registries — four views, forms/actions, parsing, write-only credential bodies
-  and `registries_styles.mbt` — added **+177,685 B** over v0.20.0; the shared reactive
-  components + fine-grained registry rendering added **+12,074 B**; the Proposals/Tools
-  migration reuses those helpers and nets **−7,967 B** against the registry-only bundle. `build/ui/index.html` stays
-  the **1,831 B** base/token layer;
+  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → **1,588,168 B**
+  (current): the ADR 0035 registries — four views, forms/actions, parsing, write-only
+  credential bodies and `registries_styles.mbt` — added **+177,685 B** over v0.20.0; the
+  shared reactive components + fine-grained registry rendering added **+12,074 B**; the
+  Proposals/Tools migration reuses those helpers and nets **−7,967 B** against the
+  registry-only bundle; the Files/Projects migration (stable frames, `for_each` lists,
+  preview and Save-to-folder panels, project form/cards, source/git/push actions) nets
+  **−17,420 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -492,16 +494,18 @@ CSS build step:
   `ui/src/bridge_wbtest.mbt` (+11 js tests) covers P2 helpers; `ui/src/registries_wbtest.mbt`
   (+15 js tests, v0.21.0) covers the ADR 0035 parsers, labels, write-only credential bodies,
   MCP tools-JSON validation, allowlist splitting, skill source/commit text, toolhost
-  status/action/result decisions and error text; `ui/src/components_wbtest.mbt` (+1 js test)
-  covers the pure `action_label` wording. `ui/test/wire.test.mjs` (+221 assertions at
+  status/action/result decisions and error text; `ui/src/components_wbtest.mbt` (+2 js tests)
+  covers the pure `action_label` and `aria_bool` wording. `ui/test/wire.test.mjs` (+221 assertions at
   v0.19.3; 904 old labels unchanged, 6 retargeted to the base/generated split) checks
   base-layer selectors/declarations, one `#luna-css` as the last `<head>` style with generated
   rules, every rendered atom wired per view, marker+atoms across views, and one unchanged sheet
   across view switching/repaints; no runtime-injected legacy style. P2 added 166 wire
   assertions (1,131 → 1,297); v0.21.0 adds **185** registry wire assertions (172 registry +
   13 fine-grained in-place/edit-switch assertions; 1,297 → **1,482**); the Proposals/Tools
-  migration adds **12** in-place assertions (1,482 → **1,494**).
-  Totals: **100** js tests and **1,494** wire assertions (v0.19.3: 73 / 1,131).
+  migration adds **12** in-place assertions (1,482 → **1,494**); the Files/Projects migration
+  adds **13** in-place assertions for the same-root Files frame, tabs, preview, save panel and
+  Projects list/form (1,494 → **1,507**).
+  Totals: **101** js tests and **1,507** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -527,9 +531,10 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,494** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,507** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
-fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place): the token form
+fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
+fine-grained Files/Projects in-place): the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)
@@ -566,9 +571,9 @@ status/served/validation/time text, permission display, scope choices, action bo
 [Tradeoff and test coverage](#tradeoff-and-test-coverage)), `src/bridge_wbtest.mbt` (P2
 helpers), `src/registries_wbtest.mbt` (ADR 0035 parsers, request bodies, MCP tools-JSON
 validation, toolhost decisions, error text) and `src/components_wbtest.mbt` (the pure
-`action_label` wording). They run offline with the UI's **100** js-target MoonBit tests in
-`just moon-test` (and `moon test -p limes/ui/src`; v0.19.3: 73, +11 P2 bridge, +15 registry
-helpers, +1 component helper).
+`action_label`/`aria_bool` wording). They run offline with the UI's **101** js-target MoonBit
+tests in `just moon-test` (and `moon test -p limes/ui/src`; v0.19.3: 73, +11 P2 bridge, +15
+registry helpers, +2 component helpers).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -593,20 +598,25 @@ npm install --prefix /tmp/domtest jsdom
   `async`); the `http` module takes a plain `Map` of headers and returns a `Response` with
   `status`/`ok`/`text()`. Every request is one async call whose continuation sets signals — no
   state machine in rendering; both paths end in global `fetch`, which the test stubs.
-- **Root effect for the legacy views; fine-grained Proposals, Tools artifacts and registry
-  views.** The root effect still renders the session/main shell (token/connection, session
-  list/selection/detail/events, notices, view-selection flags, and P2 host-bridge capability,
-  snapshot/save panel state and the in-memory grant/destination) as one `render_to` tree. For
-  the four ADR 0035 views, Proposals and the Tools artifacts panel it reads only the
-  view-selection signals (`show_providers`, `show_mcp`, `show_skills`, `show_toolhost`,
-  `show_proposals`, `show_tools`); their lists, forms, acting, loading, error and count state
-  is read inside `for_each` / `show` / `text_dyn` / `attr_dynamic*` callbacks and updates in
-  place, keeping the same `#providers-view` / `#mcp-view` / `#skills-view` / `#toolhost-view`
-  / `#proposals-view` / `#tools-view` element. The sidebar `Tools` label is a `reactive_text`
-  node too, so a tools load/refresh patches the label in place. Because the shared `notice`
-  and the other legacy signals are still root-read, an action that calls `say` (a successful
-  proposal action, for example) or a background poll that changes legacy state still repaints
-  the shell; registry/tools/proposal data-only changes do not. Registry form drafts are Refs
+- **Root effect for the legacy views; fine-grained Proposals, Tools artifacts, registry,
+  Files and Projects views.** The root effect still renders the session/main shell
+  (token/connection, session list/selection/detail/events, notices, view-selection flags, and
+  P2 host-bridge capability, snapshot state and the in-memory grant) as one `render_to` tree.
+  For the four ADR 0035 views, Proposals, the Tools artifacts panel, Files and Projects it
+  reads only the view-selection signals (`show_providers`, `show_mcp`, `show_skills`,
+  `show_toolhost`, `show_proposals`, `show_tools`, `show_files`, `show_projects`); their
+  lists, forms, acting, loading, error, tabs, count, preview, workspace, save-panel and
+  push state is read inside `for_each` / `show` / `text_dyn` / `attr_dynamic*` callbacks and
+  updates in place, keeping the same `#providers-view` / `#mcp-view` / `#skills-view` /
+  `#toolhost-view` / `#proposals-view` / `#tools-view` / `#files-view` / `#projects-view`
+  element. The sidebar `Tools` label is a `reactive_text` node too, so a tools load/refresh
+  patches the label in place. Because the shared `notice` and the other legacy signals are
+  still root-read, an action that calls `say` (a successful proposal or project action, for
+  example) or a background poll that changes legacy state still repaints the shell;
+  registry/tools/proposal/files/projects data-only changes do not. The detail branch still
+  reads the projects list for a session's project tag (left for the root-shell migration),
+  and the New form's project select still reads projects while the New form is open.
+  Registry form drafts are Refs
   (typing does not repaint); the write-only key Refs are cleared when the form closes and
   never rendered; dynamic values read the editing signal + Ref so switching the edited card
   re-prefills the form without disturbing typing. Proposal drafts are keyed by proposal id,
@@ -624,8 +634,9 @@ npm install --prefix /tmp/domtest jsdom
   Proposals has no polling and no action on open; only `Refresh` (or a successful action)
   reloads it. The registry views load on every open/Refresh and after each successful action;
   none polls. `tools_loaded` caches a reopen; a failed load stays retryable on every view.
-- **Registry components.** `ui/src/components.mbt` holds the shared reactive pieces the
-  four registry views, Proposals and the Tools artifacts panel use: the pane frame/header
+- **Shared reactive components.** `ui/src/components.mbt` holds the shared reactive pieces
+  the four registry views, Proposals, the Tools artifacts panel, Files and Projects use: the
+  pane frame/header
   (`pane_frame`, `pane_header` with a static title, dynamic count via `text_dyn` and dynamic
   action buttons), `action_button` (dynamic label, disabled/title attributes), `dynamic_hint`
   / `error_hint` / `state_hint` (`show` + `text_dyn` for notice/error/loading/empty),
@@ -636,8 +647,11 @@ npm install --prefix /tmp/domtest jsdom
   ids. `reactive_text` wraps `text_dyn` in `untracked` for its construction-time read, so a
   count/label built while the root effect runs subscribes only the text node, not the root.
   The remaining legacy views (auth/session shell, session detail/composer/list, New form,
-  Files, Projects, bridge, human files and the other legacy panels) still use the
-  root-effect whole-page render and can move to these helpers incrementally.
+  human files, the P2 Open-a-folder snapshot flow/panel read by the New form and the other
+  bridge state) still use the root-effect whole-page render and can move to these helpers
+  incrementally. The Files/Projects migration also uses the generic `tab_button`/`tab_row`
+  helpers, the optional marker-class parameters on form/state helpers and `action_button`'s
+  optional `aria_label`/static `data_attrs`.
 - **Styles.** `ui/site/index.html` is a base/token layer only (1,831 B, 11 selectors); all
   view CSS is declared in
   `ui/src/{styles,shell_styles,files_styles,bridge_styles,registries_styles}.mbt` and emitted

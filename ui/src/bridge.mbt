@@ -2396,232 +2396,213 @@ fn folder_snapshot_panel(app : App) -> DomNode {
 /// The Save-to-folder panel: candidate checkboxes (artifacts first, then changed files), the
 /// destination chooser and line, overwrite/changed warning, result/error facts, and the
 /// Save / Overwrite and save / Cancel actions. Every value is rendered as text.
+fn save_candidate_row(
+  app : App,
+  index : Int32,
+  candidate : SaveCandidate,
+  interactive_disabled : () -> Bool,
+) -> DomNode {
+  let kind_text = if candidate.kind == "artifact" {
+    "artifact"
+  } else {
+    "changed file"
+  }
+  li(
+    class=save_candidate_class(candidate.checked),
+    dyn_attrs=[
+      ("data-path", attr_static(candidate.path)),
+      ("data-kind", attr_static(candidate.kind)),
+    ],
+  ) <| [
+    input(
+      id="save-file-" + index.to_string(),
+      class=save_check_class(),
+      type_="checkbox",
+      checked=candidate.checked,
+      dyn_attrs=[
+        ("disabled", attr_dynamic_bool(interactive_disabled)),
+        ("aria-label", attr_static("Save " + candidate.path)),
+      ],
+      on=events().change(fn(ev) {
+        let value = ev.target().as_any()._get("checked").to_string()
+        app.set_save_candidate(index, value == "true")
+      }),
+    ),
+    label(
+      for_="save-file-" + index.to_string(),
+      class=save_candidate_label_class(),
+    ) <| [
+      span(class=save_candidate_path_class()) <| [
+        text(candidate.path),
+      ],
+      span(class=file_kind_class()) <| [
+        text(kind_text),
+      ],
+    ],
+  ]
+}
+
+///|
+/// The Files view's Save-to-folder panel. Its candidates, checks, destination, overwrite
+/// warning/result/error and button states are reactive, so a candidate toggle, picker answer or
+/// plan result patches the same `#save-folder-panel` in place.
 fn save_folder_panel(app : App) -> DomNode {
-  let bridge_present = match app.host_bridge.get() {
-    Some(_) => true
-    None => false
+  let bridge_present = fn() {
+    match app.host_bridge.get() {
+      Some(_) => true
+      None => false
+    }
   }
-  let candidates = app.save_candidates.get()
-  let selected = selected_save_paths(candidates)
-  let selected_count = selected.length()
-  let loading = app.save_loading.get()
-  let picking = app.save_picking.get()
-  let busy = app.save_busy.get()
-  let interactive_disabled = busy || picking
-  let destination = app.save_destination.get()
-  let has_destination = match app.save_grant.get() {
-    Some(_) => true
-    None => false
+  let candidates = fn() { app.save_candidates.get() }
+  let selected_count = fn() { selected_save_paths(candidates()).length() }
+  let loading = fn() { app.save_loading.get() }
+  let picking = fn() { app.save_picking.get() }
+  let busy = fn() { app.save_busy.get() }
+  let interactive_disabled = fn() { busy() || picking() }
+  let destination = fn() { app.save_destination.get() }
+  let has_destination = fn() {
+    match app.save_grant.get() {
+      Some(_) => true
+      None => false
+    }
   }
-  let warning = app.save_warning.get()
-  let force = app.save_force.get()
-  let error = app.save_error.get()
-  let result = app.save_result.get()
-  let children : Array[DomNode] = []
-  children.push(
+  let warning = fn() { app.save_warning.get() }
+  let force = fn() { app.save_force.get() }
+  let error = fn() { app.save_error.get() }
+  let result = fn() { app.save_result.get() }
+  let save_disabled = fn() {
+    interactive_disabled() ||
+    !has_destination() ||
+    selected_count() == 0 ||
+    loading() ||
+    force()
+  }
+  let save_title = fn() {
+    if !has_destination() {
+      "Choose a destination folder first"
+    } else if selected_count() == 0 {
+      "Select at least one file"
+    } else if loading() {
+      "Loading files…"
+    } else if force() {
+      "Confirm the overwrite warning first"
+    } else {
+      "Save the selected files to the destination folder"
+    }
+  }
+  let children : Array[DomNode] = [
     div(class=save_panel_head_class()) <| [
       span(id="save-panel-title", class=save_panel_title_class()) <| [
         text("Save to folder"),
       ],
       div(class=save_panel_actions_class()) <| [
-        button(
-          id="save-refresh",
-          class=cancel_button_class(),
-          disabled=interactive_disabled || loading || !bridge_present,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static("Reload artifacts and changed workspace files"),
-            ),
-          ],
-          on=events().click(fn(_) { app.refresh_save_candidates() }),
-        ) <| [
-          text("Refresh"),
-        ],
-        button(
-          id="save-pick-folder",
-          class=cancel_button_class(),
-          disabled=interactive_disabled || !bridge_present,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static(
-                "Choose the destination folder on this host with the native picker",
-              ),
-            ),
-          ],
-          on=events().click(fn(_) { app.pick_save_folder() }),
-        ) <| [
-          text("Choose folder…"),
-        ],
+        action_button(
+          "save-refresh",
+          cancel_button_class(),
+          fn() { "Refresh" },
+          fn() { interactive_disabled() || loading() || !bridge_present() },
+          fn() { app.refresh_save_candidates() },
+          title=fn() { "Reload artifacts and changed workspace files" },
+        ),
+        action_button(
+          "save-pick-folder",
+          cancel_button_class(),
+          fn() { "Choose folder…" },
+          fn() { interactive_disabled() || !bridge_present() },
+          fn() { app.pick_save_folder() },
+          title=fn() {
+            "Choose the destination folder on this host with the native picker"
+          },
+        ),
       ],
     ],
-  )
-  children.push(
     p(id="save-freehand", class=panel_hint_class()) <| [
       text(save_freehand_text()),
     ],
-  )
-  if loading && candidates.length() == 0 {
-    children.push(
-      p(id="save-loading", class=panel_hint_class()) <| [
-        text("Loading artifacts and changed files…"),
-      ],
-    )
-  } else if candidates.length() == 0 {
-    children.push(
-      p(id="save-empty", class=panel_hint_class()) <| [
-        text(
-          "Nothing to save yet — pin or produce an artifact, or change workspace files.",
-        ),
-      ],
-    )
-  } else {
-    let rows : Array[DomNode] = []
-    for i, candidate in candidates {
-      let checked = candidate.checked
-      let kind_text = if candidate.kind == "artifact" {
-        "artifact"
-      } else {
-        "changed file"
-      }
-      rows.push(
-        li(
-          class=save_candidate_class(checked),
-          dyn_attrs=[
-            ("data-path", attr_static(candidate.path)),
-            ("data-kind", attr_static(candidate.kind)),
-          ],
-        ) <| [
-          input(
-            id="save-file-" + i.to_string(),
-            class=save_check_class(),
-            type_="checkbox",
-            checked~,
-            disabled=interactive_disabled,
-            dyn_attrs=[("aria-label", attr_static("Save " + candidate.path))],
-            on=events().change(fn(ev) {
-              let value = ev.target().as_any()._get("checked").to_string()
-              app.set_save_candidate(i, value == "true")
-            }),
-          ),
-          label(
-            for_="save-file-" + i.to_string(),
-            class=save_candidate_label_class(),
-          ) <| [
-            span(class=save_candidate_path_class()) <| [
-              text(candidate.path),
-            ],
-            span(class=file_kind_class()) <| [
-              text(kind_text),
-            ],
-          ],
-        ],
-      )
-    }
-    children.push(
-      ul(id="save-candidates", class=save_candidates_class()) <| rows,
-    )
-  }
-  children.push(
+    state_hint(
+      "save-loading",
+      fn() { loading() && candidates().length() == 0 },
+      fn() { "Loading artifacts and changed files…" },
+      class_=panel_hint_class(),
+    ),
+    state_hint(
+      "save-empty",
+      fn() { candidates().length() == 0 && !loading() },
+      fn() {
+        "Nothing to save yet — pin or produce an artifact, or change workspace files."
+      },
+      class_=panel_hint_class(),
+    ),
+    card_list(
+      "save-candidates",
+      save_candidates_class(),
+      fn() { candidates().length() > 0 },
+      candidates,
+      fn(candidate, index) {
+        save_candidate_row(app, index, candidate, interactive_disabled)
+      },
+    ),
     div(class=save_dest_row_class()) <| [
       span(id="save-destination", class=save_destination_class()) <| [
-        text(save_destination_text(destination)),
+        reactive_text(fn() { save_destination_text(destination()) }),
       ],
-      if picking {
+      show(picking, fn() {
         span(class=panel_hint_class()) <| [
           text("Waiting for the folder picker…"),
         ]
-      } else {
-        text("")
-      },
+      }),
     ],
-  )
-  if warning != "" {
-    children.push(
-      p(id="save-warning", class=save_warning_class()) <| [
-        text(warning),
-      ],
-    )
-  }
-  if result != "" {
-    children.push(
-      p(id="save-result", class=panel_hint_class()) <| [
-        text(result),
-      ],
-    )
-  }
-  if error != "" {
-    children.push(
-      p(id="save-error", class=notice_class(false)) <| [
-        text(error),
-      ],
-    )
-  }
-  let save_disabled = interactive_disabled ||
-    !has_destination ||
-    selected_count == 0 ||
-    loading ||
-    force
-  let actions : Array[DomNode] = []
-  actions.push(
-    button(
-      id="save-confirm",
-      class=save_action_create_class(),
-      disabled=save_disabled,
-      dyn_attrs=[
-        (
-          "title",
-          attr_static(
-            if !has_destination {
-              "Choose a destination folder first"
-            } else if selected_count == 0 {
-              "Select at least one file"
-            } else if loading {
-              "Loading files…"
-            } else if force {
-              "Confirm the overwrite warning first"
-            } else {
-              "Save the selected files to the destination folder"
-            },
-          ),
-        ),
-      ],
-      on=events().click(fn(_) { app.save_run(false) }),
-    ) <| [
-      text(save_confirm_label(selected_count)),
+    dynamic_hint(
+      "save-warning",
+      save_warning_class(),
+      fn() { warning() != "" },
+      warning,
+    ),
+    dynamic_hint(
+      "save-result",
+      panel_hint_class(),
+      fn() { result() != "" },
+      result,
+    ),
+    dynamic_hint(
+      "save-error",
+      notice_class(false),
+      fn() { error() != "" },
+      error,
+    ),
+    div(class=save_actions_class()) <| [
+      action_button(
+        "save-confirm",
+        save_action_create_class(),
+        fn() { save_confirm_label(selected_count()) },
+        save_disabled,
+        fn() { app.save_run(false) },
+        title=save_title,
+      ),
+      show(force, fn() {
+        action_button(
+          "save-confirm-overwrite",
+          save_action_create_class(),
+          fn() { "Overwrite and save" },
+          fn() {
+            interactive_disabled() ||
+            !has_destination() ||
+            selected_count() == 0
+          },
+          fn() { app.save_run(true) },
+          title=fn() {
+            "Write the selected files, overwriting the existing targets"
+          },
+        )
+      }),
+      action_button(
+        "save-cancel",
+        save_action_cancel_class(),
+        fn() { "Cancel" },
+        busy,
+        fn() { app.cancel_save_folder() },
+      ),
     ],
-  )
-  if force {
-    actions.push(
-      button(
-        id="save-confirm-overwrite",
-        class=save_action_create_class(),
-        disabled=interactive_disabled || !has_destination || selected_count == 0,
-        dyn_attrs=[
-          (
-            "title",
-            attr_static(
-              "Write the selected files, overwriting the existing targets",
-            ),
-          ),
-        ],
-        on=events().click(fn(_) { app.save_run(true) }),
-      ) <| [
-        text("Overwrite and save"),
-      ],
-    )
-  }
-  actions.push(
-    button(
-      id="save-cancel",
-      class=save_action_cancel_class(),
-      disabled=busy,
-      on=events().click(fn(_) { app.cancel_save_folder() }),
-    ) <| [
-      text("Cancel"),
-    ],
-  )
-  children.push(div(class=save_actions_class()) <| actions)
+  ]
   div(id="save-folder-panel", class=save_folder_panel_class()) <| children
 }

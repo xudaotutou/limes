@@ -60,6 +60,7 @@ using @element {
   text_dyn,
   show,
   for_each,
+  fragment,
   type AttrValue,
   type DomNode,
 }

@@ -78,6 +78,8 @@ fn action_button(
   disabled : () -> Bool,
   on_click : () -> Unit,
   title~ : () -> String = fn() { "" },
+  aria_label~ : String = "",
+  data_attrs~ : Array[(String, String)] = [],
 ) -> DomNode {
   let dyn_attrs : Array[(String, AttrValue)] = [
     ("disabled", attr_dynamic_bool(disabled)),
@@ -93,6 +95,12 @@ fn action_button(
       }),
     ),
   ]
+  if aria_label != "" {
+    dyn_attrs.push(("aria-label", attr_static(aria_label)))
+  }
+  for pair in data_attrs {
+    dyn_attrs.push((pair.0, attr_static(pair.1)))
+  }
   button(id~, class=class_, on=events().click(fn(_) { on_click() }), dyn_attrs~) <| [
     reactive_text(label),
   ]
@@ -116,8 +124,12 @@ fn dynamic_hint(
 
 ///|
 /// The view's error line: shown while the error text is non-empty.
-fn error_hint(id : String, message : () -> String) -> DomNode {
-  dynamic_hint(id, registry_notice_class(), fn() { message() != "" }, message)
+fn error_hint(
+  id : String,
+  message : () -> String,
+  class_~ : String = registry_notice_class(),
+) -> DomNode {
+  dynamic_hint(id, class_, fn() { message() != "" }, message)
 }
 
 ///|
@@ -126,8 +138,9 @@ fn state_hint(
   id : String,
   when : () -> Bool,
   message : () -> String,
+  class_~ : String = registry_hint_class(),
 ) -> DomNode {
-  dynamic_hint(id, registry_hint_class(), when, message)
+  dynamic_hint(id, class_, when, message)
 }
 
 ///|
@@ -194,13 +207,17 @@ fn card_head(name : String, badges : Array[DomNode]) -> DomNode {
 
 ///|
 /// A registry form title. An empty id leaves the title without an id (the Skills import form).
-fn form_title(id : String, message : () -> String) -> DomNode {
+fn form_title(
+  id : String,
+  message : () -> String,
+  class_~ : String = registry_form_title_class(),
+) -> DomNode {
   if id == "" {
-    p(class=registry_form_title_class()) <| [
+    p(class=class_) <| [
       reactive_text(message),
     ]
   } else {
-    p(id~, class=registry_form_title_class()) <| [
+    p(id~, class=class_) <| [
       reactive_text(message),
     ]
   }
@@ -208,8 +225,12 @@ fn form_title(id : String, message : () -> String) -> DomNode {
 
 ///|
 /// A registry form's `div` shell.
-fn form_shell(id : String, children : Array[DomNode]) -> DomNode {
-  div(id~, class=registry_form_class()) <| children
+fn form_shell(
+  id : String,
+  children : Array[DomNode],
+  class_~ : String = registry_form_class(),
+) -> DomNode {
+  div(id~, class=class_) <| children
 }
 
 ///|
@@ -225,6 +246,7 @@ fn form_field(
   aria_label : String,
   on_input : (String) -> Unit,
   autocomplete~ : String = "",
+  class_~ : String = registry_field_class(),
 ) -> DomNode {
   let dyn_attrs : Array[(String, AttrValue)] = [
     ("value", attr_dynamic(value)),
@@ -237,7 +259,7 @@ fn form_field(
   }
   input(
     id~,
-    class=registry_field_class(),
+    class=class_,
     type_~,
     on=events().input(fn(ev) {
       on_input(ev.target().as_any()._get("value").to_string())
@@ -256,10 +278,11 @@ fn form_textarea(
   disabled : () -> Bool,
   aria_label : String,
   on_input : (String) -> Unit,
+  class_~ : String = registry_textarea_class(),
 ) -> DomNode {
   textarea(
     id~,
-    class=registry_textarea_class(),
+    class=class_,
     placeholder~,
     on=events().input(fn(ev) {
       on_input(ev.target().as_any()._get("value").to_string())
@@ -352,20 +375,68 @@ fn form_select_row(
 
 ///|
 /// The form action row (Save/Cancel or Import).
-fn form_actions(children : Array[DomNode]) -> DomNode {
-  div(class=registry_form_actions_class()) <| children
+fn form_actions(
+  children : Array[DomNode],
+  class_~ : String = registry_form_actions_class(),
+) -> DomNode {
+  div(class=class_) <| children
 }
 
 ///|
 /// A form hint line with a reactive text and an id ("" for the id-less Skills import hint).
-fn form_hint(id : String, message : () -> String) -> DomNode {
+fn form_hint(
+  id : String,
+  message : () -> String,
+  class_~ : String = registry_form_hint_class(),
+) -> DomNode {
   if id == "" {
-    p(class=registry_form_hint_class()) <| [
+    p(class=class_) <| [
       reactive_text(message),
     ]
   } else {
-    p(id~, class=registry_form_hint_class()) <| [
+    p(id~, class=class_) <| [
       reactive_text(message),
     ]
   }
+}
+
+///|
+/// The string value used by boolean ARIA attributes (`"true"`/`"false"`). Kept pure so the
+/// tabs helper and the tests share one wording rule.
+fn aria_bool(value : Bool) -> String {
+  if value {
+    "true"
+  } else {
+    "false"
+  }
+}
+
+///|
+/// One tab button: the active state drives its class, `aria-selected` and `aria-current`
+/// dynamically, so switching tabs updates the same button in place.
+fn tab_button(
+  id : String,
+  label : String,
+  active : () -> Bool,
+  class_ : (Bool) -> String,
+  on_click : () -> Unit,
+) -> DomNode {
+  button(
+    id~,
+    dyn_class=fn() { class_(active()) },
+    dyn_attrs=[
+      ("role", attr_static("tab")),
+      ("aria-selected", attr_dynamic(fn() { aria_bool(active()) })),
+      ("aria-current", attr_dynamic(fn() { aria_bool(active()) })),
+    ],
+    on=events().click(fn(_) { on_click() }),
+  ) <| [
+    text(label),
+  ]
+}
+
+///|
+/// A tab row: the existing `files-tabs` marker class plus the generic tab buttons.
+fn tab_row(class_ : String, tabs : Array[DomNode]) -> DomNode {
+  div(class=class_) <| tabs
 }

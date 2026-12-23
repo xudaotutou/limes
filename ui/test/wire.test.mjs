@@ -225,6 +225,8 @@ let releaseToolsGet = null;
 const UNAVAILABLE_FILES =
   "File sources are not available on this console; Kubernetes needs shared session storage.";
 let hostFiles = true;
+let deferNextSourcesGet = false;
+let releaseSourcesGet = null;
 let hostStatus = 200;
 const uploads = new Map();
 let uploadSeq = 0;
@@ -255,6 +257,8 @@ let projectCreateStatus = 201;
 let projectCreateError = { error: "invalid project" };
 let projectDeleteStatus = 204;
 let projectDeleteError = { error: "could not delete the project" };
+let deferNextProjectPost = false;
+let releaseProjectPost = null;
 const patchBySession = {};
 let pushStatus = 200;
 let pushError = { error: "push failed for branch" };
@@ -1274,21 +1278,30 @@ globalThis.fetch = async (url, init = {}) => {
     try {
       body = JSON.parse(init.body ?? "{}");
     } catch {}
-    if (projectCreateStatus !== 201) {
-      return respond(projectCreateStatus, projectCreateError);
-    }
-    projectSeq += 1;
-    const project = {
-      id: "prj_" + String(projectSeq).padStart(2, "0"),
-      name: body.name ?? "",
-      repo_url: body.repo_url ?? "",
-      ref: body.ref ?? null,
-      instructions: body.instructions ?? "",
-      created_at: 1797812000 + projectSeq,
-      updated_at: 1797812000 + projectSeq,
+    const reply = () => {
+      if (projectCreateStatus !== 201) {
+        return respond(projectCreateStatus, projectCreateError);
+      }
+      projectSeq += 1;
+      const project = {
+        id: "prj_" + String(projectSeq).padStart(2, "0"),
+        name: body.name ?? "",
+        repo_url: body.repo_url ?? "",
+        ref: body.ref ?? null,
+        instructions: body.instructions ?? "",
+        created_at: 1797812000 + projectSeq,
+        updated_at: 1797812000 + projectSeq,
+      };
+      projectsList.push(project);
+      return respond(201, { project });
     };
-    projectsList.push(project);
-    return respond(201, { project });
+    if (deferNextProjectPost) {
+      deferNextProjectPost = false;
+      return await new Promise((resolve) => {
+        releaseProjectPost = () => resolve(reply());
+      });
+    }
+    return reply();
   }
   const projectItem = pathOnly.match(/^\/api\/projects\/([^/]+)$/);
   if (projectItem) {
@@ -1408,7 +1421,15 @@ globalThis.fetch = async (url, init = {}) => {
     const id = decodeURIComponent(sessionFile[1]);
     const kind = sessionFile[2];
     if (kind === "sources" && method === "GET") {
-      return respond(200, { session: id, sources: sourcesBySession[id] ?? [] });
+      const reply = () =>
+        respond(200, { session: id, sources: sourcesBySession[id] ?? [] });
+      if (deferNextSourcesGet) {
+        deferNextSourcesGet = false;
+        return await new Promise((resolve) => {
+          releaseSourcesGet = () => resolve(reply());
+        });
+      }
+      return reply();
     }
     if (kind === "workspace" && method === "GET") {
       const tree = workspaceBySession[id];
@@ -2984,6 +3005,10 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   projectsStatus = 200;
   deferNextProjectsGet = false;
   releaseProjectsGet = null;
+  deferNextProjectPost = false;
+  releaseProjectPost = null;
+  deferNextSourcesGet = false;
+  releaseSourcesGet = null;
   projectCreateStatus = 201;
   projectCreateError = { error: "invalid project" };
   projectDeleteStatus = 204;
@@ -9812,6 +9837,212 @@ assert(
   "in-place tools: the unsupported state updates inside the same root and drops the label count",
   "same=" + (q2("#tools-view") === toolsRoot) +
     " label=" + q2("#tools-toggle")?.textContent,
+);
+
+// --- J. Fine-grained Files and Projects views: updates stay inside the same root -------------
+
+// Files: the view is built once per open. A deferred initial Sources load shows the loading
+// state in the frame, a deferred Refresh keeps the old list while loading, a tab switch changes
+// the tab class/aria and body in place, picking a preview updates the preview panel and tree
+// selection in place, and the Save-to-folder panel opens/changes inside the same root.
+await reset2(
+  [probeBase(), benchBase(), filedBase()],
+  { filed: { running: false, status: "done", summary: "done" } },
+  { hostBridge: bridgeFixture() },
+);
+deferNextSourcesGet = true;
+click2(row2("filed"));
+await wait(120);
+click2(q2("#files-toggle"));
+await wait(120);
+const filesRoot = q2("#files-view");
+assert(
+  filesRoot !== null &&
+    q2("#sources-loading") !== null &&
+    q2("#sources") === null &&
+    q2("#files-refresh")?.disabled === true,
+  "in-place files: a deferred initial Sources load shows loading inside #files-view",
+  "root=" + (filesRoot !== null) +
+    " loading=" + (q2("#sources-loading") !== null) +
+    " refresh=" + q2("#files-refresh")?.disabled,
+);
+const sourcesTab = q2("#files-tab-sources");
+await releaseAndWait(() => releaseSourcesGet);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2("#sources-loading") === null &&
+    qa2("#sources .source-row").length === 2 &&
+    q2("#files-tab-sources") === sourcesTab &&
+    q2("#files-tab-sources")?.classList.contains("active") === true &&
+    q2("#files-tab-sources")?.getAttribute("aria-selected") === "true",
+  "in-place files: the Sources answer fills the list inside the same root and tab",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " rows=" + qa2("#sources .source-row").length +
+    " tab=" + (q2("#files-tab-sources") === sourcesTab),
+);
+sourcesBySession.filed = [
+  ...sourcesBySession.filed,
+  {
+    ...sourcesBySession.filed[0],
+    id: "src_c",
+    title: "third.txt",
+    path: "sources/third.txt",
+  },
+];
+deferNextSourcesGet = true;
+click2(q2("#files-refresh"));
+await waitForRelease(() => releaseSourcesGet);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2("#files-refresh")?.disabled === true &&
+    qa2("#sources .source-row").length === 2,
+  "in-place files: a deferred Refresh disables Refresh and keeps the old rows without replacing #files-view",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " refresh=" + q2("#files-refresh")?.disabled +
+    " rows=" + qa2("#sources .source-row").length,
+);
+await releaseAndWait(() => releaseSourcesGet);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2("#files-refresh")?.disabled === false &&
+    qa2("#sources .source-row").length === 3,
+  "in-place files: the refreshed rows update inside the same #files-view root",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " rows=" + qa2("#sources .source-row").length,
+);
+click2(q2("#files-tab-workspace"));
+await wait(260);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2("#files-tab-sources") === sourcesTab &&
+    q2("#files-tab-sources")?.classList.contains("active") === false &&
+    q2("#files-tab-sources")?.getAttribute("aria-selected") === "false" &&
+    q2("#files-tab-sources")?.getAttribute("aria-current") === "false" &&
+    q2("#files-tab-workspace")?.classList.contains("active") === true &&
+    q2("#files-tab-workspace")?.getAttribute("aria-selected") === "true" &&
+    q2("#workspace-tree") !== null &&
+    q2("#sources") === null,
+  "in-place files: switching tabs updates the same tab buttons/classes/aria and body inside the same root",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " srcActive=" + q2("#files-tab-sources")?.classList.contains("active") +
+    " wsActive=" + q2("#files-tab-workspace")?.classList.contains("active"),
+);
+const notesRow = q2('#workspace-tree [data-path="notes.md"]');
+click2(notesRow);
+await wait(220);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2('#workspace-tree [data-path="notes.md"]') === notesRow &&
+    q2('#workspace-tree [data-path="notes.md"]')?.classList.contains("selected") === true &&
+    q2('#workspace-tree [data-path="notes.md"]')?.getAttribute("aria-current") === "true" &&
+    q2("#preview-title")?.textContent === "notes.md" &&
+    q2("#preview-origin")?.textContent === "workspace" &&
+    q2("#preview-text") !== null,
+  "in-place files: picking a workspace file updates the tree row class/aria and preview inside the same root",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " row=" + (q2('#workspace-tree [data-path="notes.md"]') === notesRow) +
+    " title=" + q2("#preview-title")?.textContent,
+);
+click2(q2("#files-save-folder"));
+await waitFor(() => q2("#save-candidates") !== null || q2("#save-empty") !== null);
+await wait(80);
+const savePanel = q2("#save-folder-panel");
+const saveLabelBefore = q2("#save-confirm")?.textContent ?? "";
+assert(
+  q2("#files-view") === filesRoot &&
+    savePanel !== null &&
+    q2("#save-confirm")?.textContent === "Save 3 files",
+  "in-place files: Save to folder opens its panel inside the same root with the checked artifacts",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " panel=" + (savePanel !== null) +
+    " label=" + q2("#save-confirm")?.textContent,
+);
+setCheck2(q2("#save-file-0"), false);
+await wait(80);
+assert(
+  q2("#files-view") === filesRoot &&
+    q2("#save-folder-panel") === savePanel &&
+    q2("#save-confirm")?.textContent === "Save 2 files" &&
+    saveLabelBefore === "Save 3 files" &&
+    qa2("#save-candidates .save-candidate")[0]?.classList.contains("selected") === false,
+  "in-place files: toggling a save candidate updates its class and the confirm count inside the same panel/root",
+  "same=" + (q2("#files-view") === filesRoot) +
+    " panel=" + (q2("#save-folder-panel") === savePanel) +
+    " label=" + q2("#save-confirm")?.textContent,
+);
+
+// Projects: the frame survives a deferred Refresh (loading), the refreshed count/cards, and an
+// in-flight create that keeps the typed form values and updates the Save button in place.
+await reset2([probeBase(), benchBase()]);
+projectsList = [projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs")];
+click2(q2("#projects-toggle"));
+await wait(260);
+const projectsRoot = q2("#projects-view");
+assert(
+  projectsRoot !== null &&
+    q2("#projects-count")?.textContent === "1" &&
+    qa2("#projects .project-card").length === 1,
+  "in-place projects: the view opens with the saved project",
+  "count=" + q2("#projects-count")?.textContent,
+);
+projectsList = [
+  projectFixture("prj_1", "Alpha", "https://example.com/o/a.git", "main", "Read the docs"),
+  projectFixture("prj_2", "Beta", "file:///tmp/b.git", null, ""),
+];
+deferNextProjectsGet = true;
+click2(q2("#projects-refresh"));
+await waitForRelease(() => releaseProjectsGet);
+assert(
+  q2("#projects-view") === projectsRoot &&
+    q2("#projects-refresh")?.disabled === true &&
+    q2("#projects-count")?.textContent === "1" &&
+    qa2("#projects .project-card").length === 1,
+  "in-place projects: a deferred Refresh disables Refresh and keeps the old list without replacing #projects-view",
+  "same=" + (q2("#projects-view") === projectsRoot) +
+    " refresh=" + q2("#projects-refresh")?.disabled +
+    " count=" + q2("#projects-count")?.textContent,
+);
+await releaseAndWait(() => releaseProjectsGet);
+assert(
+  q2("#projects-view") === projectsRoot &&
+    q2("#projects-count")?.textContent === "2" &&
+    qa2("#projects .project-card").length === 2 &&
+    q2("#projects-refresh")?.disabled === false,
+  "in-place projects: the refreshed count/cards update inside the same #projects-view root",
+  "same=" + (q2("#projects-view") === projectsRoot) +
+    " count=" + q2("#projects-count")?.textContent +
+    " cards=" + qa2("#projects .project-card").length,
+);
+type2(q2("#project-name"), "Gamma");
+type2(q2("#project-url"), "https://example.com/o/g.git");
+type2(q2("#project-ref"), "dev");
+type2(q2("#project-instructions"), "Do gamma");
+deferNextProjectPost = true;
+click2(q2("#project-save"));
+await waitForRelease(() => releaseProjectPost);
+assert(
+  q2("#projects-view") === projectsRoot &&
+    q2("#project-save")?.disabled === true &&
+    q2("#project-save")?.textContent === "Saving…" &&
+    q2("#project-name")?.value === "Gamma" &&
+    q2("#project-url")?.value === "https://example.com/o/g.git" &&
+    q2("#project-ref")?.value === "dev" &&
+    q2("#project-instructions")?.value === "Do gamma",
+  "in-place projects: an in-flight create disables and relabels Save while keeping the typed values",
+  "same=" + (q2("#projects-view") === projectsRoot) +
+    " save=" + q2("#project-save")?.textContent +
+    " name=" + q2("#project-name")?.value,
+);
+await releaseAndWait(() => releaseProjectPost);
+assert(
+  q2("#project-name")?.value === "" &&
+    q2("#project-url")?.value === "" &&
+    q2("#project-ref")?.value === "" &&
+    q2("#project-instructions")?.value === "" &&
+    qa2("#projects .project-card").length === 3,
+  "in-place projects: a successful create clears the form and reloads the list",
+  "cards=" + qa2("#projects .project-card").length +
+    " name=" + q2("#project-name")?.value,
 );
 
 await new Promise((resolve) => bridgeServer.close(resolve));
