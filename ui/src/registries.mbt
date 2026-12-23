@@ -40,9 +40,24 @@ struct ProviderInfo {
   name : String
   base_url : String
   style : String
+  api_tags : Array[String]
+  /// The Anthropic version header, `""` when the API sent `null`/nothing.
+  anthropic_version : String
   has_credential : Bool
   is_default : Bool
   enabled : Bool
+}
+
+///|
+/// One row of `GET /api/secrets`: metadata only. The value is write-only and never part of
+/// any response; `fingerprint` is the sha256 digest the console shows instead.
+struct SecretInfo {
+  id : String
+  kind : String
+  label : String
+  fingerprint : String
+  created_at : String
+  updated_at : String
 }
 
 ///|
@@ -128,11 +143,31 @@ fn parse_providers(body : String) -> Array[ProviderInfo] {
       name,
       base_url: json_string(row, "base_url"),
       style: json_string(row, "style"),
+      api_tags: parse_provider_tags(row),
+      anthropic_version: json_string(row, "anthropic_version"),
       has_credential: json_bool(row, "has_credential"),
       is_default: json_bool(row, "is_default") ||
       (name != "" && name == default_name),
       enabled: json_bool_or(row, "enabled", true),
     })
+  }
+  out
+}
+
+///|
+/// The stored `api_tags` array of a provider row: non-empty strings in order; a missing,
+/// null or mistyped field is the empty list.
+fn parse_provider_tags(row : Json) -> Array[String] {
+  let out : Array[String] = []
+  match json_field(row, "api_tags") {
+    Array(items) =>
+      for item in items {
+        match item {
+          String(tag) => if tag.trim() != "" { out.push(tag) }
+          _ => ()
+        }
+      }
+    _ => ()
   }
   out
 }
@@ -454,6 +489,229 @@ fn mcp_tools_text_value(tools : Array[Json]) -> String {
 }
 
 ///|
+/// The provider card's `api_tags` fact.
+fn provider_tags_text(tags : Array[String]) -> String {
+  if tags.length() == 0 {
+    "api tags: none"
+  } else {
+    "api tags: " + tags.join(", ")
+  }
+}
+
+///|
+/// The provider card's `anthropic_version` fact.
+fn provider_anthropic_version_text(version : String) -> String {
+  if version == "" {
+    "anthropic version: not set"
+  } else {
+    "anthropic version: " + version
+  }
+}
+
+///|
+/// The message for a malformed api-tags field.
+fn api_tags_error_text() -> String {
+  "api_tags must be a comma-separated list of tags or a JSON array of non-empty strings (at most 32)"
+}
+
+///|
+/// Parse the provider form's api-tags text: a comma-separated list (`fast, long-context`) or
+/// a JSON array of non-empty strings (`["fast","long-context"]`). Blank is the empty list.
+fn parse_api_tags_text(text : String) -> Result[Array[String], String] {
+  let trimmed = text.trim().to_owned()
+  if trimmed == "" {
+    return Ok([])
+  }
+  let out : Array[String] = []
+  if trimmed.has_prefix("[") || trimmed.has_prefix("{") {
+    let parsed : Json = @json.parse(trimmed) catch {
+      _ => return Err(api_tags_error_text())
+    }
+    match parsed {
+      Array(items) =>
+        for item in items {
+          match item {
+            String(value) => {
+              let tag = value.trim().to_owned()
+              if tag == "" {
+                return Err(api_tags_error_text())
+              }
+              out.push(tag)
+            }
+            _ => return Err(api_tags_error_text())
+          }
+        }
+      _ => return Err(api_tags_error_text())
+    }
+  } else {
+    for part in trimmed.split(",") {
+      let tag = part.trim().to_owned()
+      if tag != "" {
+        out.push(tag)
+      }
+    }
+  }
+  if out.length() > 32 {
+    return Err(api_tags_error_text())
+  }
+  Ok(out)
+}
+
+///|
+/// The edit-form prefill for api tags: the comma-separated form (blank when none).
+fn provider_tags_text_value(tags : Array[String]) -> String {
+  tags.join(", ")
+}
+
+///|
+/// `GET /api/secrets` — `{secrets: [...]}` (a bare array is tolerated). Metadata only; the
+/// console never sends a value.
+fn parse_secrets(body : String) -> Array[SecretInfo] {
+  let out : Array[SecretInfo] = []
+  let data = parse_json(body)
+  for row in list_rows(data, "secrets") {
+    out.push({
+      id: json_string(row, "id"),
+      kind: json_string(row, "kind"),
+      label: json_string(row, "label"),
+      fingerprint: json_string(row, "fingerprint"),
+      created_at: time_field_text(row, "created_at"),
+      updated_at: time_field_text(row, "updated_at"),
+    })
+  }
+  out
+}
+
+///|
+/// The id of the secret a `POST /api/secrets` response created (`{secret: {id, ...}}`), for
+/// the success notice; empty when the response did not carry one.
+fn parse_created_secret_id(body : String) -> String {
+  let data = parse_json(body)
+  match json_field(data, "secret") {
+    Object(_) => json_string(json_field(data, "secret"), "id")
+    _ => ""
+  }
+}
+
+///|
+/// The short fingerprint shown on a secret selector option (the full fingerprint stays on the
+/// Secrets card).
+fn secret_short_fingerprint(fingerprint : String) -> String {
+  if fingerprint.length() > 12 {
+    fingerprint[:12].to_owned() + "…"
+  } else {
+    fingerprint
+  }
+}
+
+///|
+/// One secret selector option label: metadata only (never a value). The id is included so two
+/// secrets with the same label stay distinguishable.
+fn secret_option_label(secret : SecretInfo) -> String {
+  let named = if secret.label == "" {
+    secret.id
+  } else {
+    secret.label + " (" + secret.id + ")"
+  }
+  named +
+  " · " +
+  secret.kind +
+  " · " +
+  secret_short_fingerprint(secret.fingerprint)
+}
+
+///|
+/// The options of a stored-secret `<select>`: a placeholder/empty-state first, then each
+/// secret by id with its metadata label.
+fn secret_select_options(
+  secrets : Array[SecretInfo],
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = [
+    (
+      "",
+      if secrets.length() == 0 {
+        "No stored secrets yet — create one in the Secrets view"
+      } else {
+        "Select a stored secret"
+      },
+    ),
+  ]
+  for secret in secrets {
+    out.push((secret.id, secret_option_label(secret)))
+  }
+  out
+}
+
+///|
+/// The credential selectors' options: on add only entering a new value or referencing an
+/// existing secret; on edit keeping the current credential is the default, and clearing is
+/// offered only when the provider/server actually has a stored credential.
+fn credential_mode_options(
+  is_edit : Bool,
+  has_credential : Bool,
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  if is_edit {
+    out.push(("keep", "Keep current credential (leave the key blank)"))
+  }
+  out.push(("new", "Enter a new key / token"))
+  out.push(("existing", "Use an existing secret (GET /api/secrets)"))
+  if is_edit && has_credential {
+    out.push(("clear", "Clear the stored credential"))
+  }
+  out
+}
+
+///|
+/// The mutually-exclusive credential fields for a provider/MCP create/update body:
+/// `credential: {label, value}` (inline), `credential_ref: "sec_..."` (existing secret),
+/// `credential: null` (clear), or no field (keep / none). The first matching mode wins; the
+/// caller has already validated the mode with `credential_validation_error`.
+fn credential_body_fields(
+  mode : String,
+  key : String,
+  secret_id : String,
+  label : String,
+) -> Array[(String, Json)] {
+  let out : Array[(String, Json)] = []
+  let trimmed_key = key.trim().to_owned()
+  if mode == "clear" {
+    out.push(("credential", Json::null()))
+  } else if mode == "existing" {
+    if secret_id != "" {
+      out.push(("credential_ref", Json::string(secret_id)))
+    }
+  } else if trimmed_key != "" {
+    out.push(("credential", credential_json(label, trimmed_key)))
+  }
+  out
+}
+
+///|
+/// Validate the credential-mode choice before any request is sent. `mode == "new"` on an edit
+/// requires a typed value (the default edit mode is `keep`, which keeps a blank field as
+/// "keep the stored credential"); `existing` requires a selected secret id; `clear` is only
+/// meaningful for an edit of something that has a credential. Empty string means valid.
+fn credential_validation_error(
+  mode : String,
+  key : String,
+  secret_id : String,
+  is_edit : Bool,
+  has_credential : Bool,
+  noun : String,
+) -> String {
+  if mode == "new" && is_edit && key.trim() == "" {
+    "Enter a new " + noun + ", or choose Keep current credential."
+  } else if mode == "existing" && secret_id == "" {
+    "Select an existing secret, or choose another credential option."
+  } else if mode == "clear" && (!is_edit || !has_credential) {
+    "There is no stored " + noun + " to clear."
+  } else {
+    ""
+  }
+}
+
+///|
 /// A write-only credential object for a provider/MCP create or update request. The value is
 /// sent to the console and never read back; `label` is the metadata label the console stores
 /// with the secret.
@@ -466,23 +724,42 @@ fn credential_json(label : String, value : String) -> Json {
 }
 
 ///|
-/// `POST /api/providers` body: `{name, base_url, style, credential?, make_default?}`. The
-/// credential is included only when the person typed a value (write-only); `make_default` only
-/// when ticked.
+/// `POST /api/providers` body: `{name, base_url, style, api_tags, enabled, anthropic_version?,
+/// credential?, make_default?}`. A blank anthropic version is omitted on create (use `null` on
+/// update to clear); the credential is the one mutually-exclusive field chosen by the form
+/// (`credential`/`credential_ref`/omitted/`credential: null`); `make_default` only when ticked.
 fn provider_create_body(
   name : String,
   base_url : String,
   style : String,
   api_key : String,
   make_default : Bool,
+  enabled~ : Bool = true,
+  api_tags~ : Array[String] = [],
+  anthropic_version~ : String = "",
+  credential_mode~ : String = "auto",
+  secret_id~ : String = "",
 ) -> String {
   let entries : Array[(String, Json)] = [
     ("name", Json::string(name)),
     ("base_url", Json::string(base_url)),
     ("style", Json::string(style)),
   ]
-  if api_key != "" {
-    entries.push(("credential", credential_json("API key", api_key)))
+  let tag_rows : Array[Json] = []
+  for tag in api_tags {
+    tag_rows.push(Json::string(tag))
+  }
+  entries.push(("api_tags", Json::array(tag_rows)))
+  entries.push(("enabled", Json::boolean(enabled)))
+  let version = anthropic_version.trim().to_owned()
+  if version != "" {
+    entries.push(("anthropic_version", Json::string(version)))
+  }
+  for
+    pair in credential_body_fields(
+      credential_mode, api_key, secret_id, "API key",
+    ) {
+    entries.push(pair)
   }
   if make_default {
     entries.push(("make_default", Json::boolean(true)))
@@ -491,19 +768,45 @@ fn provider_create_body(
 }
 
 ///|
-/// `PUT /api/providers/{name}` body: `{base_url, style, credential?}`. A blank key field omits
-/// `credential`, which the console reads as "keep the stored key"; a non-blank value rotates it.
+/// `PUT /api/providers/{name}` body: `{base_url, style, api_tags, enabled, anthropic_version,
+/// credential?}`. A blank anthropic-version field is sent as `null` to clear it; the
+/// credential follows the form's mutually-exclusive choice.
 fn provider_update_body(
   base_url : String,
   style : String,
   api_key : String,
+  enabled~ : Bool = true,
+  api_tags~ : Array[String] = [],
+  anthropic_version~ : String = "",
+  credential_mode~ : String = "auto",
+  secret_id~ : String = "",
 ) -> String {
   let entries : Array[(String, Json)] = [
     ("base_url", Json::string(base_url)),
     ("style", Json::string(style)),
   ]
-  if api_key != "" {
-    entries.push(("credential", credential_json("API key", api_key)))
+  let tag_rows : Array[Json] = []
+  for tag in api_tags {
+    tag_rows.push(Json::string(tag))
+  }
+  entries.push(("api_tags", Json::array(tag_rows)))
+  entries.push(("enabled", Json::boolean(enabled)))
+  let version = anthropic_version.trim().to_owned()
+  entries.push(
+    (
+      "anthropic_version",
+      if version == "" {
+        Json::null()
+      } else {
+        Json::string(version)
+      },
+    ),
+  )
+  for
+    pair in credential_body_fields(
+      credential_mode, api_key, secret_id, "API key",
+    ) {
+    entries.push(pair)
   }
   Json::object(Map::Map(entries)).stringify()
 }
@@ -534,6 +837,8 @@ fn mcp_body(
   tools : Json,
   sessions : Array[String],
   enabled : Bool,
+  credential_mode~ : String = "auto",
+  secret_id~ : String = "",
 ) -> String {
   let entries : Array[(String, Json)] = []
   match name {
@@ -545,8 +850,11 @@ fn mcp_body(
   entries.push(("tools", tools))
   entries.push(("sessions", mcp_sessions_json(sessions)))
   entries.push(("enabled", Json::boolean(enabled)))
-  if api_key != "" {
-    entries.push(("credential", credential_json("Token / credential", api_key)))
+  for
+    pair in credential_body_fields(
+      credential_mode, api_key, secret_id, "Token / credential",
+    ) {
+    entries.push(pair)
   }
   Json::object(Map::Map(entries)).stringify()
 }
@@ -561,8 +869,20 @@ fn mcp_create_body(
   tools : Json,
   sessions : Array[String],
   enabled : Bool,
+  credential_mode~ : String = "auto",
+  secret_id~ : String = "",
 ) -> String {
-  mcp_body(Some(name), url, auth_header, api_key, tools, sessions, enabled)
+  mcp_body(
+    Some(name),
+    url,
+    auth_header,
+    api_key,
+    tools,
+    sessions,
+    enabled,
+    credential_mode~,
+    secret_id~,
+  )
 }
 
 ///|
@@ -575,8 +895,20 @@ fn mcp_update_body(
   tools : Json,
   sessions : Array[String],
   enabled : Bool,
+  credential_mode~ : String = "auto",
+  secret_id~ : String = "",
 ) -> String {
-  mcp_body(None, url, auth_header, api_key, tools, sessions, enabled)
+  mcp_body(
+    None,
+    url,
+    auth_header,
+    api_key,
+    tools,
+    sessions,
+    enabled,
+    credential_mode~,
+    secret_id~,
+  )
 }
 
 ///|
@@ -878,6 +1210,9 @@ fn App::close_registry_views(self : App) -> Unit {
   self.show_mcp.set(false)
   self.show_skills.set(false)
   self.show_toolhost.set(false)
+  self.show_secrets.set(false)
+  self.show_retention.set(false)
+  self.reset_retention_confirm()
 }
 
 ///|
@@ -897,6 +1232,12 @@ fn App::reset_registries_state(self : App) -> Unit {
   self.provider_style.val = "auto"
   self.provider_key.val = ""
   self.provider_make_default.set(false)
+  self.provider_enabled.set(true)
+  self.provider_api_tags.val = ""
+  self.provider_anthropic_version.val = ""
+  self.provider_cred_mode.set("new")
+  self.provider_secret_id.set("")
+  self.provider_editing_has_credential.set(false)
   self.mcp_servers.set([])
   self.mcp_loaded.set(false)
   self.mcp_loading.set(false)
@@ -911,6 +1252,9 @@ fn App::reset_registries_state(self : App) -> Unit {
   self.mcp_tools.val = ""
   self.mcp_sessions_text.val = ""
   self.mcp_enabled.set(true)
+  self.mcp_cred_mode.set("new")
+  self.mcp_secret_id.set("")
+  self.mcp_editing_has_credential.set(false)
   self.skills.set([])
   self.skills_loaded.set(false)
   self.skills_loading.set(false)
@@ -924,6 +1268,10 @@ fn App::reset_registries_state(self : App) -> Unit {
   self.toolhost_loading.set(false)
   self.toolhost_error.set("")
   self.toolhost_acting.set("")
+  self.reset_secrets_state()
+  self.reset_retention_state()
+  self.reset_session_provider()
+  self.reset_session_provider_choices()
 }
 
 // --- providers ---------------------------------------------------------------------------
@@ -937,6 +1285,12 @@ fn App::clear_provider_form(self : App) -> Unit {
   self.provider_style.val = "auto"
   self.provider_key.val = ""
   self.provider_make_default.set(false)
+  self.provider_enabled.set(true)
+  self.provider_api_tags.val = ""
+  self.provider_anthropic_version.val = ""
+  self.provider_cred_mode.set("new")
+  self.provider_secret_id.set("")
+  self.provider_editing_has_credential.set(false)
 }
 
 ///|
@@ -1013,6 +1367,8 @@ fn App::load_providers(self : App) -> Unit {
 fn App::open_provider_add(self : App) -> Unit {
   self.clear_provider_form()
   self.provider_style.val = "auto"
+  self.provider_cred_mode.set("new")
+  self.provider_enabled.set(true)
   self.provider_form_open.set(true)
   self.request_focus("provider-name")
 }
@@ -1030,6 +1386,12 @@ fn App::open_provider_edit(self : App, name : String) -> Unit {
       self.provider_style.val = provider_style_value(provider.style)
       self.provider_key.val = ""
       self.provider_make_default.set(false)
+      self.provider_enabled.set(provider.enabled)
+      self.provider_api_tags.val = provider_tags_text_value(provider.api_tags)
+      self.provider_anthropic_version.val = provider.anthropic_version
+      self.provider_secret_id.set("")
+      self.provider_editing_has_credential.set(provider.has_credential)
+      self.provider_cred_mode.set("keep")
       self.provider_editing.set(name)
       self.provider_form_open.set(true)
       self.request_focus("provider-base-url")
@@ -1061,6 +1423,29 @@ fn App::save_provider(self : App) -> Unit {
   let base_url = self.provider_base.val.trim().to_owned()
   let style = self.provider_style.val.trim().to_owned()
   let key = self.provider_key.val.trim().to_owned()
+  let cred_mode = self.provider_cred_mode.get()
+  let secret_id = self.provider_secret_id.get()
+  let enabled = self.provider_enabled.get()
+  let tags = match parse_api_tags_text(self.provider_api_tags.val) {
+    Ok(value) => value
+    Err(message) => {
+      self.say(message)
+      return
+    }
+  }
+  let anthropic_version = self.provider_anthropic_version.val.trim().to_owned()
+  let credential_error = credential_validation_error(
+    cred_mode,
+    key,
+    secret_id,
+    is_edit,
+    self.provider_editing_has_credential.get(),
+    "API key",
+  )
+  if credential_error != "" {
+    self.say(credential_error)
+    return
+  }
   if !is_edit && name == "" {
     self.say("Provider name is required.")
     return
@@ -1076,7 +1461,16 @@ fn App::save_provider(self : App) -> Unit {
     "/api/providers"
   }
   let payload = if is_edit {
-    provider_update_body(base_url, style, key)
+    provider_update_body(
+      base_url,
+      style,
+      key,
+      enabled~,
+      api_tags=tags,
+      anthropic_version~,
+      credential_mode=cred_mode,
+      secret_id~,
+    )
   } else {
     provider_create_body(
       name,
@@ -1084,6 +1478,11 @@ fn App::save_provider(self : App) -> Unit {
       style,
       key,
       self.provider_make_default.get(),
+      enabled~,
+      api_tags=tags,
+      anthropic_version~,
+      credential_mode=cred_mode,
+      secret_id~,
     )
   }
   let label = if is_edit { editing } else { name }
@@ -1113,6 +1512,10 @@ fn App::save_provider(self : App) -> Unit {
           (if is_edit { "updated" } else { "added" }),
           ok=true,
         )
+        self.session_provider_choices_loaded.set(false)
+        if self.selected.get() != "" {
+          self.load_session_provider_choices()
+        }
         self.load_providers()
         return
       }
@@ -1157,6 +1560,10 @@ fn App::delete_provider(self : App, name : String) -> Unit {
           self.clear_provider_form()
         }
         self.say("provider \"" + name + "\" deleted", ok=true)
+        self.session_provider_choices_loaded.set(false)
+        if self.selected.get() != "" {
+          self.load_session_provider_choices()
+        }
         self.load_providers()
         return
       }
@@ -1242,6 +1649,9 @@ fn App::clear_mcp_form(self : App) -> Unit {
   self.mcp_tools.val = ""
   self.mcp_sessions_text.val = ""
   self.mcp_enabled.set(true)
+  self.mcp_cred_mode.set("new")
+  self.mcp_secret_id.set("")
+  self.mcp_editing_has_credential.set(false)
 }
 
 ///|
@@ -1315,6 +1725,7 @@ fn App::load_mcp(self : App) -> Unit {
 /// no tools (a server can be stored before discovery), no allowlist (all sessions), enabled.
 fn App::open_mcp_add(self : App) -> Unit {
   self.clear_mcp_form()
+  self.mcp_cred_mode.set("new")
   self.mcp_form_open.set(true)
   self.request_focus("mcp-name")
 }
@@ -1333,6 +1744,9 @@ fn App::open_mcp_edit(self : App, name : String) -> Unit {
       self.mcp_tools.val = mcp_tools_text_value(server.tools)
       self.mcp_sessions_text.val = mcp_sessions_text_value(server.sessions)
       self.mcp_enabled.set(server.enabled)
+      self.mcp_secret_id.set("")
+      self.mcp_editing_has_credential.set(server.has_credential)
+      self.mcp_cred_mode.set("keep")
       self.mcp_editing.set(name)
       self.mcp_form_open.set(true)
       self.request_focus("mcp-url")
@@ -1366,6 +1780,20 @@ fn App::save_mcp(self : App) -> Unit {
   let url = self.mcp_url.val.trim().to_owned()
   let auth_header = self.mcp_auth_header.val.trim().to_owned()
   let key = self.mcp_key.val.trim().to_owned()
+  let cred_mode = self.mcp_cred_mode.get()
+  let secret_id = self.mcp_secret_id.get()
+  let credential_error = credential_validation_error(
+    cred_mode,
+    key,
+    secret_id,
+    is_edit,
+    self.mcp_editing_has_credential.get(),
+    "token",
+  )
+  if credential_error != "" {
+    self.say(credential_error)
+    return
+  }
   if !is_edit && name == "" {
     self.say("MCP server name is required.")
     return
@@ -1390,9 +1818,28 @@ fn App::save_mcp(self : App) -> Unit {
     "/api/mcp-servers"
   }
   let payload = if is_edit {
-    mcp_update_body(url, auth_header, key, tools, sessions, enabled)
+    mcp_update_body(
+      url,
+      auth_header,
+      key,
+      tools,
+      sessions,
+      enabled,
+      credential_mode=cred_mode,
+      secret_id~,
+    )
   } else {
-    mcp_create_body(name, url, auth_header, key, tools, sessions, enabled)
+    mcp_create_body(
+      name,
+      url,
+      auth_header,
+      key,
+      tools,
+      sessions,
+      enabled,
+      credential_mode=cred_mode,
+      secret_id~,
+    )
   }
   let label = if is_edit { editing } else { name }
   self.mcp_acting.set("save")
@@ -1870,6 +2317,15 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
       ) <| [
         text(provider_credential_text(provider.has_credential)),
       ],
+      span(id="provider-tags-" + index.to_string(), class=registry_fact_class()) <| [
+        text(provider_tags_text(provider.api_tags)),
+      ],
+      span(
+        id="provider-anthropic-version-" + index.to_string(),
+        class=registry_fact_class(),
+      ) <| [
+        text(provider_anthropic_version_text(provider.anthropic_version)),
+      ],
     ],
     div(class=registry_actions_class()) <| [
       action_button(
@@ -1910,17 +2366,62 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
     "provider-" + index.to_string(),
     registry_card_class(provider.is_default),
     provider.name,
-    [("data-default", if provider.is_default { "true" } else { "false" })],
+    [
+      ("data-default", if provider.is_default { "true" } else { "false" }),
+      ("data-enabled", if provider.enabled { "true" } else { "false" }),
+    ],
     children,
   )
 }
 
 ///|
-/// The provider add/edit form. Editing prefills name (disabled), base URL and style; the API
-/// key field is always empty and write-only (blank on edit keeps the stored key; a new value
-/// rotates it). Adding offers "Make default". Save/Cancel disable while a request is in flight.
-/// Values read the editing signal + the draft Refs, so an edit switch re-prefills while
-/// typing does not repaint.
+/// The credential-mode selector shared by the provider and MCP forms (keep / new / existing /
+/// clear, as applicable). Choosing `existing` triggers a fresh `GET /api/secrets` through the
+/// caller's `on_change`.
+fn credential_mode_row(
+  id : String,
+  is_edit : () -> Bool,
+  has_credential : () -> Bool,
+  mode : () -> String,
+  disabled : () -> Bool,
+  on_change : (String) -> Unit,
+) -> DomNode {
+  form_select_labeled_row(
+    id,
+    "Credential",
+    fn() { credential_mode_options(is_edit(), has_credential()) },
+    mode,
+    disabled,
+    on_change,
+  )
+}
+
+///|
+/// The stored-secret selector shared by the provider and MCP forms. Options come from the
+/// shared `GET /api/secrets` metadata list; the value (never sent by the API) is not shown.
+fn stored_secret_row(
+  app : App,
+  id : String,
+  secret_id : () -> String,
+  disabled : () -> Bool,
+  on_change : (String) -> Unit,
+) -> DomNode {
+  form_select_labeled_row(
+    id,
+    "Stored secret",
+    fn() { secret_select_options(app.secrets.get()) },
+    secret_id,
+    fn() { disabled() || app.secrets_loading.get() },
+    on_change,
+  )
+}
+
+///|
+/// The provider add/edit form. Editing prefills name (disabled), base URL, style, api tags,
+/// anthropic version and enabled; the API key field is always empty and write-only. Adding
+/// offers "Make default". Save/Cancel disable while a request is in flight. Values read the
+/// editing signal + the draft Refs, so an edit switch re-prefills while typing does not
+/// repaint.
 fn provider_form(app : App) -> DomNode {
   let is_edit = fn() { app.provider_editing.get() != "" }
   let saving = fn() { app.provider_acting.get() == "save" }
@@ -1974,18 +2475,88 @@ fn provider_form(app : App) -> DomNode {
       fn(value) { app.provider_base.val = value },
     ),
     provider_style_row(app),
+    credential_mode_row(
+      "provider-cred-mode",
+      is_edit,
+      fn() { app.provider_editing_has_credential.get() },
+      fn() { app.provider_cred_mode.get() },
+      saving,
+      fn(value) {
+        app.provider_cred_mode.set(value)
+        if value == "existing" {
+          app.load_secrets()
+        }
+      },
+    ),
+    show(
+      fn() {
+        let mode = app.provider_cred_mode.get()
+        mode == "new" || mode == "keep"
+      },
+      fn() {
+        form_field(
+          "provider-api-key",
+          "password",
+          key_placeholder,
+          fn() {
+            let _ = app.provider_editing.get()
+            app.provider_key.val
+          },
+          saving,
+          "API key (write-only)",
+          fn(value) { app.provider_key.val = value },
+          autocomplete="off",
+        )
+      },
+    ),
+    show(fn() { app.provider_cred_mode.get() == "existing" }, fn() {
+      fragment([
+        stored_secret_row(
+          app,
+          "provider-secret",
+          fn() { app.provider_secret_id.get() },
+          saving,
+          fn(value) { app.provider_secret_id.set(value) },
+        ),
+        state_hint(
+          "provider-secret-loading",
+          fn() { app.secrets_loading.get() },
+          fn() { "Loading secrets…" },
+        ),
+        error_hint("provider-secret-error", fn() { app.secrets_error.get() }),
+      ])
+    }),
+    form_checkbox_row(
+      "provider-enabled",
+      fn() { app.provider_enabled.get() },
+      saving,
+      "Enabled",
+      "Enabled",
+      fn(value) { app.provider_enabled.set(value) },
+    ),
     form_field(
-      "provider-api-key",
-      "password",
-      key_placeholder,
+      "provider-api-tags",
+      "text",
+      fn() { "fast, long-context (or [\"fast\",\"long-context\"])" },
       fn() {
         let _ = app.provider_editing.get()
-        app.provider_key.val
+        app.provider_api_tags.val
       },
       saving,
-      "API key (write-only)",
-      fn(value) { app.provider_key.val = value },
-      autocomplete="off",
+      "Provider API tags (optional)",
+      fn(value) { app.provider_api_tags.val = value },
+    ),
+    form_field(
+      "provider-anthropic-version",
+      "text",
+      fn() { "Anthropic version header (optional; blank clears on edit)" },
+      fn() {
+        let _ = app.provider_editing.get()
+        app.provider_anthropic_version.val
+      },
+      saving,
+      "Provider Anthropic version (optional)",
+      fn(value) { app.provider_anthropic_version.val = value },
     ),
     show(fn() { !is_edit() }, fn() {
       form_checkbox_row(
@@ -2248,19 +2819,55 @@ fn mcp_form(app : App) -> DomNode {
       "MCP auth header",
       fn(value) { app.mcp_auth_header.val = value },
     ),
-    form_field(
-      "mcp-api-key",
-      "password",
-      key_placeholder,
-      fn() {
-        let _ = app.mcp_editing.get()
-        app.mcp_key.val
-      },
+    credential_mode_row(
+      "mcp-cred-mode",
+      is_edit,
+      fn() { app.mcp_editing_has_credential.get() },
+      fn() { app.mcp_cred_mode.get() },
       saving,
-      "MCP token / credential (write-only)",
-      fn(value) { app.mcp_key.val = value },
-      autocomplete="off",
+      fn(value) {
+        app.mcp_cred_mode.set(value)
+        if value == "existing" {
+          app.load_secrets()
+        }
+      },
     ),
+    show(
+      fn() {
+        let mode = app.mcp_cred_mode.get()
+        mode == "new" || mode == "keep"
+      },
+      fn() {
+        form_field(
+          "mcp-api-key",
+          "password",
+          key_placeholder,
+          fn() {
+            let _ = app.mcp_editing.get()
+            app.mcp_key.val
+          },
+          saving,
+          "MCP token / credential (write-only)",
+          fn(value) { app.mcp_key.val = value },
+          autocomplete="off",
+        )
+      },
+    ),
+    show(fn() { app.mcp_cred_mode.get() == "existing" }, fn() {
+      fragment([
+        stored_secret_row(
+          app,
+          "mcp-secret",
+          fn() { app.mcp_secret_id.get() },
+          saving,
+          fn(value) { app.mcp_secret_id.set(value) },
+        ),
+        state_hint("mcp-secret-loading", fn() { app.secrets_loading.get() }, fn() {
+          "Loading secrets…"
+        }),
+        error_hint("mcp-secret-error", fn() { app.secrets_error.get() }),
+      ])
+    }),
     form_textarea(
       "mcp-tools",
       "Tools JSON (optional): [{\"name\": \"search\", \"description\": \"...\"}] — leave blank to store the server with no tools",
@@ -2725,4 +3332,757 @@ fn toolhost_view(app : App) -> DomNode {
     ],
   ]
   pane_frame("toolhost-view", registry_view_class("toolhost-view"), children)
+}
+
+// ---------------------------------------------------------------------------------------
+// Secrets view (write-only metadata) and the shared stored-secret selectors
+// ---------------------------------------------------------------------------------------
+
+///|
+/// `POST /api/secrets` body: `{kind, label, value}`. The value is write-only: the request
+/// carries it once and the page never reads or renders it again.
+fn secret_create_body(kind : String, label : String, value : String) -> String {
+  let entries : Array[(String, Json)] = [
+    ("kind", Json::string(kind)),
+    ("label", Json::string(label)),
+    ("value", Json::string(value)),
+  ]
+  Json::object(Map::Map(entries)).stringify()
+}
+
+///|
+/// The secret card's label fact.
+fn secret_label_text(label : String) -> String {
+  if label == "" {
+    "label: —"
+  } else {
+    "label: " + label
+  }
+}
+
+///|
+/// The secret card's timestamps: only the values the API sent, so an older console that omits
+/// them does not invent a date.
+fn secret_times_text(created_at : String, updated_at : String) -> String {
+  let parts : Array[String] = []
+  if created_at != "" {
+    parts.push("created " + created_at)
+  }
+  if updated_at != "" {
+    parts.push("updated " + updated_at)
+  }
+  parts.join(" · ")
+}
+
+///|
+/// Forget the secrets list, view state and the write-only create form (disconnect / 401).
+fn App::reset_secrets_state(self : App) -> Unit {
+  self.show_secrets.set(false)
+  self.secrets.set([])
+  self.secrets_loaded.set(false)
+  self.secrets_loading.set(false)
+  self.secrets_error.set("")
+  self.secrets_acting.set("")
+  self.secret_kind.val = ""
+  self.secret_label.val = ""
+  self.secret_value.val = ""
+}
+
+///|
+/// Open the Secrets view and load `GET /api/secrets`.
+fn App::open_secrets(self : App) -> Unit {
+  self.close_files()
+  self.show_tools.set(false)
+  self.show_projects.set(false)
+  self.show_proposals.set(false)
+  self.close_registry_views()
+  self.show_secrets.set(true)
+  self.secrets_error.set("")
+  self.load_secrets()
+}
+
+///|
+/// The sidebar's Secrets button.
+fn App::toggle_secrets(self : App) -> Unit {
+  if self.show_secrets.get() {
+    self.show_secrets.set(false)
+    return
+  }
+  self.open_secrets()
+}
+
+///|
+/// `GET /api/secrets` — the metadata list (never values). Shared by the Secrets view and the
+/// provider/MCP "use an existing secret" selectors; a 401 returns to the token form and any
+/// other failure is shown in the caller's error line (Refresh retries).
+fn App::load_secrets(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.secrets_loading.get() {
+    return
+  }
+  self.secrets_loading.set(true)
+  self.secrets_error.set("")
+  request(
+    "GET",
+    "/api/secrets",
+    token,
+    None,
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.secrets_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        self.secrets.set(parse_secrets(reply))
+        self.secrets_loaded.set(true)
+        self.secrets_error.set("")
+        return
+      }
+      self.secrets_error.set(registry_error_text("load secrets", status, reply))
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.secrets_loading.set(false)
+      self.secrets_error.set(registry_network_text("load secrets", message))
+    },
+  )
+}
+
+///|
+/// `POST /api/secrets {kind, label, value}` — store a write-only secret. Success clears the
+/// form (including the value draft), announces the created id and reloads the metadata list;
+/// a refusal keeps the typed fields and shows the console sentence. The value is never
+/// rendered back.
+fn App::create_secret(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.secrets_acting.get() != "" {
+    return
+  }
+  let kind = self.secret_kind.val.trim().to_owned()
+  let label = self.secret_label.val.trim().to_owned()
+  let value = self.secret_value.val
+  if kind == "" {
+    self.say("Secret kind is required.")
+    return
+  }
+  if value.trim() == "" {
+    self.say("Secret value is required.")
+    return
+  }
+  self.secrets_acting.set("save")
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/secrets",
+    token,
+    Some(secret_create_body(kind, label, value)),
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      if status == 401 {
+        self.secrets_acting.set("")
+        self.reject_token()
+        return
+      }
+      if status == 201 || status == 200 {
+        let id = parse_created_secret_id(reply)
+        // Clear the drafts (including the value) before the acting signal the getters read.
+        self.secret_kind.val = ""
+        self.secret_label.val = ""
+        self.secret_value.val = ""
+        self.secrets_acting.set("")
+        self.say(
+          if id == "" {
+            "secret created"
+          } else {
+            "secret \"" + id + "\" created"
+          },
+          ok=true,
+        )
+        self.load_secrets()
+        return
+      }
+      self.secrets_acting.set("")
+      self.say(registry_error_text("create the secret", status, reply))
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.secrets_acting.set("")
+      self.say(registry_network_text("create the secret", message))
+    },
+  )
+}
+
+///|
+/// `DELETE /api/secrets/{id}` — remove an unreferenced secret and reload the list. A `409`
+/// (still referenced by a provider/MCP server) shows the console's sentence and keeps the
+/// card, so the person sees exactly what references it.
+fn App::delete_secret(self : App, id : String) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.secrets_acting.get() != "" {
+    return
+  }
+  self.secrets_acting.set("delete:" + id)
+  self.clear_notice()
+  request(
+    "DELETE",
+    "/api/secrets/" + encode_component(id),
+    token,
+    None,
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.secrets_acting.set("")
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 204 || status == 200 {
+        self.say("secret \"" + id + "\" deleted", ok=true)
+        self.load_secrets()
+        return
+      }
+      self.say(
+        registry_error_text("delete secret \"" + id + "\"", status, reply),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.secrets_acting.set("")
+      self.say(registry_network_text("delete secret \"" + id + "\"", message))
+    },
+  )
+}
+
+///|
+/// One secret card: id, kind, label, full fingerprint, timestamps (metadata only — no value)
+/// and Delete. A delete refusal (notably 409 while referenced) keeps the card.
+fn secret_card(app : App, index : Int32, secret : SecretInfo) -> DomNode {
+  let busy = fn() {
+    app.secrets_acting.get() != "" || app.secrets_loading.get()
+  }
+  let deleting = fn() { app.secrets_acting.get() == "delete:" + secret.id }
+  let children : Array[DomNode] = [
+    card_head(secret.id, [
+      span(class=registry_badge_class("muted")) <| [
+        text(if secret.kind == "" { "secret" } else { secret.kind }),
+      ],
+    ]),
+    div(class=registry_facts_class()) <| [
+      span(id="secret-id-" + index.to_string(), class=registry_fact_class()) <| [
+        text("id: " + secret.id),
+      ],
+      span(id="secret-kind-" + index.to_string(), class=registry_fact_class()) <| [
+        text("kind: " + (if secret.kind == "" { "—" } else { secret.kind })),
+      ],
+      span(id="secret-label-" + index.to_string(), class=registry_fact_class()) <| [
+        text(secret_label_text(secret.label)),
+      ],
+      span(
+        id="secret-fingerprint-" + index.to_string(),
+        class=registry_fact_class(),
+        dyn_attrs=[("title", attr_static(secret.fingerprint))],
+      ) <| [
+        text(
+          "fingerprint: " +
+          (if secret.fingerprint == "" { "—" } else { secret.fingerprint }),
+        ),
+      ],
+      span(id="secret-times-" + index.to_string(), class=registry_fact_class()) <| [
+        text(secret_times_text(secret.created_at, secret.updated_at)),
+      ],
+    ],
+    div(class=registry_actions_class()) <| [
+      action_button(
+        "secret-delete-" + index.to_string(),
+        delete_button_class(),
+        fn() { action_label(deleting(), "Delete", "Deleting…") },
+        busy,
+        fn() { app.delete_secret(secret.id) },
+        title=fn() {
+          "Delete this secret; a secret still referenced by a provider or MCP server is refused"
+        },
+      ),
+    ],
+  ]
+  list_card(
+    "secret-" + index.to_string(),
+    registry_card_class(false),
+    secret.id,
+    [],
+    children,
+  )
+}
+
+///|
+/// The right pane's Secrets view: header (count, Refresh, Close), the write-only hint, the
+/// create form and the metadata list with loading/empty/error states. Every value is
+/// write-only; nothing here renders a secret value.
+fn secrets_view(app : App) -> DomNode {
+  let list = fn() { app.secrets.get() }
+  let loading = fn() { app.secrets_loading.get() }
+  let loaded = fn() { app.secrets_loaded.get() }
+  let error = fn() { app.secrets_error.get() }
+  let acting = fn() { app.secrets_acting.get() }
+  let busy = fn() { acting() != "" || loading() }
+  let saving = fn() { acting() == "save" }
+  let has_rows = fn() { list().length() > 0 }
+  let actions : Array[DomNode] = [
+    action_button(
+      "secrets-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      fn() { loading() || acting() != "" },
+      fn() { app.load_secrets() },
+    ),
+    action_button(
+      "secrets-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_secrets.set(false) },
+    ),
+  ]
+  let form : Array[DomNode] = [
+    form_title("secret-form-title", fn() { "Add secret" }),
+    form_field(
+      "secret-kind",
+      "text",
+      fn() { "Kind (e.g. git-token, provider-api-key)" },
+      fn() {
+        let _ = app.secrets_acting.get()
+        app.secret_kind.val
+      },
+      saving,
+      "Secret kind",
+      fn(value) { app.secret_kind.val = value },
+    ),
+    form_field(
+      "secret-label",
+      "text",
+      fn() { "Label (optional; shown in the list)" },
+      fn() {
+        let _ = app.secrets_acting.get()
+        app.secret_label.val
+      },
+      saving,
+      "Secret label (optional)",
+      fn(value) { app.secret_label.val = value },
+    ),
+    form_field(
+      "secret-value",
+      "password",
+      fn() { "Secret value (write-only; never shown again)" },
+      fn() {
+        let _ = app.secrets_acting.get()
+        app.secret_value.val
+      },
+      saving,
+      "Secret value (write-only)",
+      fn(value) { app.secret_value.val = value },
+      autocomplete="off",
+    ),
+    form_actions([
+      action_button(
+        "secret-save",
+        create_button_class(),
+        fn() { action_label(saving(), "Add secret", "Saving…") },
+        busy,
+        fn() { app.create_secret() },
+      ),
+    ]),
+    form_hint("secret-key-hint", fn() {
+      "The value is write-only: the console stores it and only ever returns metadata (id, kind, label, fingerprint, timestamps). Providers and MCP servers can reference a stored secret by id."
+    }),
+  ]
+  let children : Array[DomNode] = [
+    pane_header(
+      "Secrets",
+      "secrets-count",
+      fn() { list().length().to_string() },
+      actions,
+    ),
+    p(id="secrets-hint", class=registry_hint_class()) <| [
+      text(
+        "Secrets are the write-only credential values providers and MCP servers lease. This view manages their metadata; values are never returned or displayed. Deleting a secret still referenced by a provider or MCP server is refused by the console.",
+      ),
+    ],
+    form_shell("secret-form", form),
+    error_hint("secrets-error", error),
+    state_hint(
+      "secrets-loading",
+      fn() { error() == "" && (!loaded() || (loading() && !has_rows())) },
+      fn() { "Loading secrets…" },
+    ),
+    state_hint(
+      "secrets-empty",
+      fn() { error() == "" && loaded() && !has_rows() },
+      fn() {
+        "No secrets yet. Add one below, or let a provider/MCP form create one from a typed key."
+      },
+    ),
+    registry_list(
+      "secrets",
+      fn() { error() == "" && loaded() && has_rows() },
+      list,
+      fn(secret, index) { secret_card(app, index, secret) },
+    ),
+  ]
+  pane_frame("secrets-view", registry_view_class("secrets-view"), children)
+}
+
+// ---------------------------------------------------------------------------------------
+// Session provider override (session detail's compact Provider control)
+// ---------------------------------------------------------------------------------------
+
+///|
+/// The `PUT /api/sessions/{id}/provider` body: `{provider: "<name>"}` or `{provider: null}`.
+fn session_provider_body(provider : String?) -> String {
+  let value = match provider {
+    Some(name) => Json::string(name)
+    None => Json::null()
+  }
+  Json::object(Map::Map([("provider", value)])).stringify()
+}
+
+///|
+/// The override select's options: "Use default" (`""`) plus every provider name.
+fn session_provider_options(names : Array[String]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = [("", "Use default")]
+  for name in names {
+    if name != "" {
+      out.push((name, name))
+    }
+  }
+  out
+}
+
+///|
+/// The current-override fact in the detail control: default or the named provider; while the
+/// first read is in flight it says so instead of guessing.
+fn session_provider_current_text(loaded : Bool, provider : String) -> String {
+  if !loaded {
+    "Provider: loading…"
+  } else if provider == "" {
+    "Provider: default"
+  } else {
+    "Provider: " + provider
+  }
+}
+
+///|
+/// Reset the selected session's override read/action state (selection change, cleared
+/// session, disconnect). The cached provider names are separate and survive selection changes.
+fn App::reset_session_provider(self : App) -> Unit {
+  self.session_provider.set("")
+  self.session_provider_loaded.set(false)
+  self.session_provider_loading.set(false)
+  self.session_provider_error.set("")
+  self.session_provider_draft.set("")
+  self.session_provider_acting.set("")
+}
+
+///|
+/// Forget the cached provider names (disconnect / token rejection).
+fn App::reset_session_provider_choices(self : App) -> Unit {
+  self.session_provider_choices.set([])
+  self.session_provider_choices_loaded.set(false)
+  self.session_provider_choices_loading.set(false)
+  self.session_provider_choices_error.set("")
+}
+
+///|
+/// `GET /api/sessions/{id}/provider` — the session's current override (`provider` is a name or
+/// null). Loaded when the selection changes, never from a poll; a late answer for a previous
+/// selection is dropped.
+fn App::load_session_provider(self : App, id : String) -> Unit {
+  let token = self.token.get()
+  if token == "" || id == "" || self.session_provider_loading.get() {
+    return
+  }
+  self.session_provider_loading.set(true)
+  self.session_provider_error.set("")
+  request(
+    "GET",
+    "/api/sessions/" + encode_component(id) + "/provider",
+    token,
+    None,
+    fn(status, reply) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let provider = json_string(parse_json(reply), "provider")
+        self.session_provider.set(provider)
+        self.session_provider_draft.set(provider)
+        self.session_provider_loaded.set(true)
+        self.session_provider_error.set("")
+        return
+      }
+      self.session_provider_error.set(
+        registry_error_text("load the session provider", status, reply),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_loading.set(false)
+      self.session_provider_error.set(
+        registry_network_text("load the session provider", message),
+      )
+    },
+  )
+}
+
+///|
+/// `GET /api/providers` for the detail select's names. Cached across selections; provider
+/// registry changes invalidate the cache, and it is refreshed when the session selection
+/// changes or a provider action invalidates it. Empty list on failure is not cached.
+fn App::load_session_provider_choices(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" ||
+    self.session_provider_choices_loading.get() ||
+    self.session_provider_choices_loaded.get() {
+    return
+  }
+  self.session_provider_choices_loading.set(true)
+  self.session_provider_choices_error.set("")
+  request(
+    "GET",
+    "/api/providers",
+    token,
+    None,
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.session_provider_choices_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let names : Array[String] = []
+        for provider in parse_providers(reply) {
+          if provider.name != "" {
+            names.push(provider.name)
+          }
+        }
+        self.session_provider_choices.set(names)
+        self.session_provider_choices_loaded.set(true)
+        self.session_provider_choices_error.set("")
+        return
+      }
+      self.session_provider_choices_error.set(
+        registry_error_text("load providers", status, reply),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.session_provider_choices_loading.set(false)
+      self.session_provider_choices_error.set(
+        registry_network_text("load providers", message),
+      )
+    },
+  )
+}
+
+///|
+/// Save the detail control's selected provider through `PUT /api/sessions/{id}/provider`
+/// `{provider: name}`. Success applies the returned override in place; the selected session
+/// changing mid-flight drops the answer.
+fn App::save_session_provider(self : App) -> Unit {
+  let token = self.token.get()
+  let id = self.selected.get()
+  if token == "" || id == "" || self.session_provider_acting.get() != "" {
+    return
+  }
+  let name = self.session_provider_draft.get().trim().to_owned()
+  if name == "" {
+    self.say(
+      "Choose a provider to override, or use Clear to remove the override.",
+    )
+    return
+  }
+  self.session_provider_acting.set("save")
+  self.clear_notice()
+  request(
+    "PUT",
+    "/api/sessions/" + encode_component(id) + "/provider",
+    token,
+    Some(session_provider_body(Some(name))),
+    fn(status, reply) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_acting.set("")
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let applied = json_string(parse_json(reply), "provider")
+        let value = if applied == "" { name } else { applied }
+        self.session_provider.set(value)
+        self.session_provider_draft.set(value)
+        self.session_provider_loaded.set(true)
+        self.session_provider_error.set("")
+        self.say("session provider set to \"" + value + "\"", ok=true)
+        return
+      }
+      self.say(registry_error_text("set the session provider", status, reply))
+    },
+    fn(message) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_acting.set("")
+      self.say(registry_network_text("set the session provider", message))
+    },
+  )
+}
+
+///|
+/// Clear the selected session's override through `PUT /api/sessions/{id}/provider`
+/// `{provider: null}` so the session leases the default provider again. Success updates the
+/// control in place.
+fn App::clear_session_provider(self : App) -> Unit {
+  let token = self.token.get()
+  let id = self.selected.get()
+  if token == "" || id == "" || self.session_provider_acting.get() != "" {
+    return
+  }
+  self.session_provider_acting.set("clear")
+  self.clear_notice()
+  request(
+    "PUT",
+    "/api/sessions/" + encode_component(id) + "/provider",
+    token,
+    Some(session_provider_body(None)),
+    fn(status, reply) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_acting.set("")
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        self.session_provider.set("")
+        self.session_provider_draft.set("")
+        self.session_provider_loaded.set(true)
+        self.session_provider_error.set("")
+        self.say(
+          "session provider cleared (uses the default provider)",
+          ok=true,
+        )
+        return
+      }
+      self.say(registry_error_text("clear the session provider", status, reply))
+    },
+    fn(message) {
+      if self.token.get() != token || self.selected.get() != id {
+        return
+      }
+      self.session_provider_acting.set("")
+      self.say(registry_network_text("clear the session provider", message))
+    },
+  )
+}
+
+///|
+/// The compact Provider control near the detail meta: current override fact, a select
+/// ("Use default" + providers), Save and Clear, with loading/error/acting states. Every
+/// dynamic read is inside a text/show/disabled callback so facts polls patch it in place.
+fn session_provider_control(app : App) -> DomNode {
+  let loaded = fn() { app.session_provider_loaded.get() }
+  let loading = fn() { app.session_provider_loading.get() }
+  let error = fn() { app.session_provider_error.get() }
+  let current = fn() { app.session_provider.get() }
+  let draft = fn() { app.session_provider_draft.get() }
+  let acting = fn() { app.session_provider_acting.get() }
+  let choices = fn() { app.session_provider_choices.get() }
+  let choices_loading = fn() { app.session_provider_choices_loading.get() }
+  let choices_error = fn() { app.session_provider_choices_error.get() }
+  let busy = fn() { acting() != "" || loading() || !loaded() }
+  let saving = fn() { acting() == "save" }
+  let clearing = fn() { acting() == "clear" }
+  div(id="session-provider-control", class=registry_facts_class()) <| [
+    span(id="session-provider-current", class=registry_fact_class()) <| [
+      reactive_text(fn() { session_provider_current_text(loaded(), current()) }),
+    ],
+    form_select_labeled_row(
+      "session-provider",
+      "Provider",
+      fn() { session_provider_options(choices()) },
+      draft,
+      busy,
+      fn(value) { app.session_provider_draft.set(value) },
+    ),
+    action_button(
+      "session-provider-save",
+      download_button_class(),
+      fn() { action_label(saving(), "Save", "Saving…") },
+      fn() { busy() || draft().trim() == "" },
+      fn() { app.save_session_provider() },
+      title=fn() {
+        if draft().trim() == "" {
+          "Choose a provider (or select Use default and Clear)"
+        } else {
+          "Override this session's provider with \"" + draft() + "\""
+        }
+      },
+    ),
+    action_button(
+      "session-provider-clear",
+      cancel_button_class(),
+      fn() { action_label(clearing(), "Clear", "Clearing…") },
+      busy,
+      fn() { app.clear_session_provider() },
+      title=fn() {
+        "Remove the session's provider override and use the default provider"
+      },
+    ),
+    show(fn() { loading() && !loaded() }, fn() {
+      p(id="session-provider-loading", class=view_hint_class()) <| [
+        text("Loading session provider…"),
+      ]
+    }),
+    show(fn() { error() != "" }, fn() {
+      p(id="session-provider-error", class=notice_class(false)) <| [
+        reactive_text(error),
+      ]
+    }),
+    show(fn() { choices_loading() && !loaded() }, fn() {
+      p(id="session-provider-choices-loading", class=view_hint_class()) <| [
+        text("Loading providers…"),
+      ]
+    }),
+    show(fn() { choices_error() != "" }, fn() {
+      p(id="session-provider-choices-error", class=notice_class(false)) <| [
+        reactive_text(choices_error),
+      ]
+    }),
+  ]
 }

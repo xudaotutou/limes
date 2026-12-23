@@ -453,6 +453,52 @@ fn form_select_row(
 }
 
 ///|
+/// One labelled `<select>` row whose options carry a separate value and display label (used
+/// for the credential mode and the stored-secret selector). The options getter may add/remove
+/// entries (for example after a secrets refresh) and the value closure picks the selected one.
+fn form_select_labeled_row(
+  id : String,
+  label_text : String,
+  options : () -> Array[(String, String)],
+  value : () -> String,
+  disabled : () -> Bool,
+  on_change : (String) -> Unit,
+) -> DomNode {
+  div(
+    class=registry_check_row_class(),
+    on=events().change(fn(ev) {
+      on_change(ev.target().as_any()._get("value").to_string())
+    }),
+  ) <| [
+    label(for_=id, class=registry_check_label_class()) <| [
+      text(label_text),
+    ],
+    jsx(
+      "select",
+      [
+        ("id", attr_static(id)),
+        ("class", attr_static(registry_field_class())),
+        ("aria-label", attr_static(label_text)),
+        ("disabled", attr_dynamic_bool(disabled)),
+        ("value", attr_dynamic(value)),
+      ],
+      [
+        for_each(options, fn(option, _) {
+          jsx(
+            "option",
+            [
+              ("value", attr_static(option.0)),
+              ("selected", attr_dynamic_bool(fn() { value() == option.0 })),
+            ],
+            [text(option.1)],
+          )
+        }),
+      ],
+    ),
+  ]
+}
+
+///|
 /// The form action row (Save/Cancel or Import).
 fn form_actions(
   children : Array[DomNode],

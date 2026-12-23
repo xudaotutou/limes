@@ -375,6 +375,72 @@ let releaseToolhostGet = null;
 let deferNextToolhostPost = false;
 let releaseToolhostPost = null;
 let failRegistryNetwork = null; // a URL prefix that throws once (simulated network outage)
+
+// Secrets (write-only metadata): the fake stores no value, only what the API returns.
+const secretFixture = (id, overrides = {}) => ({
+  id,
+  kind: "provider-api-key",
+  label: "",
+  fingerprint: "f".repeat(64),
+  created_at: 1797812000,
+  updated_at: 1797812000,
+  ...overrides,
+});
+let secretsList = [];
+let secretSeq = 0;
+let secretsStatus = 200;
+let secretCreateStatus = 0; // 0 = normal (201)
+let secretCreateError = { error: "secret create refused" };
+let secretDeleteStatus = 0; // 0 = normal (204)
+let secretDeleteError = { error: "secret delete refused" };
+let deferNextSecretsGet = false;
+let releaseSecretsGet = null;
+let deferNextSecretCreate = false;
+let releaseSecretCreate = null;
+
+// Per-session provider overrides: the fake answers GET/PUT /api/sessions/{id}/provider.
+const sessionProviderOverrides = {};
+let sessionProviderStatus = 200;
+let sessionProviderPutStatus = 0;
+let sessionProviderPutError = { error: "session provider refused" };
+let deferNextSessionProviderGet = false;
+let releaseSessionProviderGet = null;
+let deferNextSessionProviderPut = false;
+let releaseSessionProviderPut = null;
+
+// Retention report/prune: candidates are pruned out of `retentionReport` by a successful POST.
+const retentionFixtureReport = (overrides = {}) => ({
+  candidates: [
+    {
+      session: "probe",
+      path: "ephemeral/probe/work",
+      last_modified: 1797800000,
+      age_days: 15,
+      bytes: 2048,
+    },
+    {
+      session: "bench",
+      path: "ephemeral/bench/work",
+      last_modified: 1797790000,
+      age_days: 16,
+      bytes: 512,
+    },
+  ],
+  cutoff: 1797810000,
+  days: 14,
+  enabled: true,
+  root: "/state/ephemeral",
+  ...overrides,
+});
+let retentionReport = retentionFixtureReport();
+let retentionGetStatus = 200;
+let retentionPruneStatus = 0;
+let retentionPruneError = { error: "prune refused" };
+let retentionNextPruneResult = null;
+let deferNextRetentionGet = false;
+let releaseRetentionGet = null;
+let deferNextRetentionPrune = false;
+let releaseRetentionPrune = null;
 const chartBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 const fileTexts = {
   "notes.md": "# Notes\n<script>alert('x')</script>\nhello\n",
@@ -669,6 +735,59 @@ globalThis.fetch = async (url, init = {}) => {
     }
     return respond(200, detail);
   }
+  const sessionProviderMatch = u.match(/^\/api\/sessions\/([^/]+)\/provider$/);
+  if (sessionProviderMatch) {
+    const id = decodeURIComponent(sessionProviderMatch[1]);
+    if (method === "GET") {
+      const reply = () => {
+        if (sessionProviderStatus !== 200) {
+          return respond(sessionProviderStatus, { error: "session provider unavailable" });
+        }
+        const provider = Object.prototype.hasOwnProperty.call(sessionProviderOverrides, id)
+          ? sessionProviderOverrides[id] ?? null
+          : null;
+        return respond(200, { session: id, provider });
+      };
+      if (deferNextSessionProviderGet) {
+        deferNextSessionProviderGet = false;
+        return await new Promise((resolve) => {
+          releaseSessionProviderGet = () => resolve(reply());
+        });
+      }
+      return reply();
+    }
+    if (method === "PUT") {
+      let body = {};
+      try {
+        body = JSON.parse(init.body ?? "{}");
+      } catch {}
+      const reply = () => {
+        if (sessionProviderPutStatus !== 0) {
+          return respond(sessionProviderPutStatus, sessionProviderPutError);
+        }
+        const requested = body.provider;
+        if (requested === null || requested === undefined) {
+          sessionProviderOverrides[id] = null;
+          return respond(200, { session: id, provider: null });
+        }
+        if (typeof requested !== "string" || requested.trim() === "") {
+          return respond(400, { error: "session provider must be a provider name or null" });
+        }
+        if (!providersList.some((p) => p.name === requested)) {
+          return respond(404, { error: `no provider named "${requested}"` });
+        }
+        sessionProviderOverrides[id] = requested;
+        return respond(200, { session: id, provider: requested });
+      };
+      if (deferNextSessionProviderPut) {
+        deferNextSessionProviderPut = false;
+        return await new Promise((resolve) => {
+          releaseSessionProviderPut = () => resolve(reply());
+        });
+      }
+      return reply();
+    }
+  }
   const match = u.match(/^\/api\/sessions\/([^/]+)\/(events|messages|stop)(\?since=(-?\d+))?$/);
   if (match) {
     const id = decodeURIComponent(match[1]);
@@ -931,7 +1050,10 @@ globalThis.fetch = async (url, init = {}) => {
         style: body.style ?? "auto",
         api_tags: Array.isArray(body.api_tags) ? body.api_tags : [],
         anthropic_version: body.anthropic_version ?? null,
-        has_credential: Boolean(body.credential && body.credential.value),
+        has_credential: Boolean(
+          (body.credential && body.credential.value) || body.credential_ref,
+        ),
+        credential_ref: body.credential_ref ?? null,
         is_default: makeDefault,
         enabled: body.enabled !== false,
         created_at: 1797812000 + providerSeq,
@@ -983,9 +1105,21 @@ globalThis.fetch = async (url, init = {}) => {
         if (Object.prototype.hasOwnProperty.call(body, "credential")) {
           if (body.credential === null) {
             row.has_credential = false;
+            row.credential_ref = null;
           } else if (body.credential && body.credential.value) {
             row.has_credential = true;
+            row.credential_ref = null;
           }
+        }
+        if (Object.prototype.hasOwnProperty.call(body, "credential_ref")) {
+          row.has_credential = Boolean(body.credential_ref);
+          row.credential_ref = body.credential_ref ?? null;
+        }
+        if (body.api_tags !== undefined) {
+          row.api_tags = Array.isArray(body.api_tags) ? body.api_tags : [];
+        }
+        if (Object.prototype.hasOwnProperty.call(body, "anthropic_version")) {
+          row.anthropic_version = body.anthropic_version ?? null;
         }
         if (body.enabled !== undefined) row.enabled = body.enabled === true;
         if (body.make_default === true) {
@@ -1064,7 +1198,10 @@ globalThis.fetch = async (url, init = {}) => {
         url: body.url,
         auth_header:
           body.auth_header === undefined ? "authorization" : body.auth_header,
-        has_credential: Boolean(body.credential && body.credential.value),
+        has_credential: Boolean(
+          (body.credential && body.credential.value) || body.credential_ref,
+        ),
+        credential_ref: body.credential_ref ?? null,
         tools: Array.isArray(body.tools) ? body.tools : [],
         artifact: body.artifact ?? null,
         enabled: body.enabled !== false,
@@ -1125,9 +1262,15 @@ globalThis.fetch = async (url, init = {}) => {
       if (Object.prototype.hasOwnProperty.call(body, "credential")) {
         if (body.credential === null) {
           row.has_credential = false;
+          row.credential_ref = null;
         } else if (body.credential && body.credential.value) {
           row.has_credential = true;
+          row.credential_ref = null;
         }
+      }
+      if (Object.prototype.hasOwnProperty.call(body, "credential_ref")) {
+        row.has_credential = Boolean(body.credential_ref);
+        row.credential_ref = body.credential_ref ?? null;
       }
       row.updated_at += 1;
       return respond(200, { server: row });
@@ -1252,6 +1395,130 @@ globalThis.fetch = async (url, init = {}) => {
       deferNextToolhostPost = false;
       return await new Promise((resolve) => {
         releaseToolhostPost = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  // Secrets: GET /api/secrets, POST /api/secrets, DELETE /api/secrets/{id}.
+  if (pathOnly === "/api/secrets" && method === "GET") {
+    const reply = () => {
+      if (secretsStatus !== 200) {
+        return respond(secretsStatus, { error: "secrets unavailable" });
+      }
+      return respond(200, { secrets: secretsList });
+    };
+    if (deferNextSecretsGet) {
+      deferNextSecretsGet = false;
+      return await new Promise((resolve) => {
+        releaseSecretsGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  if (pathOnly === "/api/secrets" && method === "POST") {
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    const reply = () => {
+      if (secretCreateStatus !== 0) {
+        return respond(secretCreateStatus, secretCreateError);
+      }
+      if (!body.kind || !String(body.kind).trim()) {
+        return respond(400, { error: 'secret "kind" is required' });
+      }
+      if (typeof body.value !== "string" || body.value.trim() === "") {
+        return respond(400, { error: 'secret "value" is required' });
+      }
+      secretSeq += 1;
+      const id = "sec_" + secretSeq.toString(16).padStart(24, "0");
+      const secret = secretFixture(id, {
+        kind: body.kind,
+        label: body.label ?? "",
+        fingerprint: crypto.createHash("sha256").update(body.value).digest("hex"),
+        created_at: 1797812000 + secretSeq,
+        updated_at: 1797812000 + secretSeq,
+      });
+      secretsList.push(secret);
+      return respond(201, { secret });
+    };
+    if (deferNextSecretCreate) {
+      deferNextSecretCreate = false;
+      return await new Promise((resolve) => {
+        releaseSecretCreate = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  const secretItem = pathOnly.match(/^\/api\/secrets\/([^/]+)$/);
+  if (secretItem && method === "DELETE") {
+    const id = decodeURIComponent(secretItem[1]);
+    if (secretDeleteStatus !== 0) {
+      return respond(secretDeleteStatus, secretDeleteError);
+    }
+    const index = secretsList.findIndex((s) => s.id === id);
+    if (index < 0) {
+      return respond(404, { error: `no secret with id "${id}"` });
+    }
+    const refs = [
+      ...providersList.filter((p) => p.credential_ref === id).map((p) => `provider "${p.name}"`),
+      ...mcpServersList.filter((m) => m.credential_ref === id).map((m) => `MCP server "${m.name}"`),
+    ];
+    if (refs.length > 0) {
+      return respond(409, {
+        error:
+          `secret "${id}" is still referenced by ${refs.join(", ")}; ` +
+          "remove or change those credentials first",
+      });
+    }
+    secretsList.splice(index, 1);
+    return respond(204, "");
+  }
+  // Retention: GET /api/retention, POST /api/retention/prune.
+  if (pathOnly === "/api/retention" && method === "GET") {
+    const reply = () => {
+      if (retentionGetStatus !== 200) {
+        return respond(retentionGetStatus, { error: "retention unavailable" });
+      }
+      return respond(200, retentionReport);
+    };
+    if (deferNextRetentionGet) {
+      deferNextRetentionGet = false;
+      return await new Promise((resolve) => {
+        releaseRetentionGet = () => resolve(reply());
+      });
+    }
+    return reply();
+  }
+  if (pathOnly === "/api/retention/prune" && method === "POST") {
+    const reply = () => {
+      if (retentionPruneStatus !== 0) {
+        return respond(retentionPruneStatus, retentionPruneError);
+      }
+      const before = retentionReport;
+      let result;
+      if (retentionNextPruneResult) {
+        result = retentionNextPruneResult;
+        retentionNextPruneResult = null;
+      } else {
+        const bytes = before.candidates.reduce((total, c) => total + (c.bytes ?? 0), 0);
+        result = {
+          bytes_freed: bytes,
+          cutoff: before.cutoff,
+          days: before.days,
+          errors: [],
+          removed: before.candidates.map((c) => c.path),
+        };
+      }
+      if (result.errors.length === 0) {
+        retentionReport = { ...before, candidates: [] };
+      }
+      return respond(200, result);
+    };
+    if (deferNextRetentionPrune) {
+      deferNextRetentionPrune = false;
+      return await new Promise((resolve) => {
+        releaseRetentionPrune = () => resolve(reply());
       });
     }
     return reply();
@@ -3076,6 +3343,36 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   deferNextToolhostPost = false;
   releaseToolhostPost = null;
   failRegistryNetwork = null;
+  secretsList = [];
+  secretSeq = 0;
+  secretsStatus = 200;
+  secretCreateStatus = 0;
+  secretCreateError = { error: "secret create refused" };
+  secretDeleteStatus = 0;
+  secretDeleteError = { error: "secret delete refused" };
+  deferNextSecretsGet = false;
+  releaseSecretsGet = null;
+  deferNextSecretCreate = false;
+  releaseSecretCreate = null;
+  for (const key of Object.keys(sessionProviderOverrides)) {
+    delete sessionProviderOverrides[key];
+  }
+  sessionProviderStatus = 200;
+  sessionProviderPutStatus = 0;
+  sessionProviderPutError = { error: "session provider refused" };
+  deferNextSessionProviderGet = false;
+  releaseSessionProviderGet = null;
+  deferNextSessionProviderPut = false;
+  releaseSessionProviderPut = null;
+  retentionReport = retentionFixtureReport();
+  retentionGetStatus = 200;
+  retentionPruneStatus = 0;
+  retentionPruneError = { error: "prune refused" };
+  retentionNextPruneResult = null;
+  deferNextRetentionGet = false;
+  releaseRetentionGet = null;
+  deferNextRetentionPrune = false;
+  releaseRetentionPrune = null;
   pinSeq = 0;
   sourcesBySession = defaultSources();
   workspaceBySession = defaultWorkspace();
@@ -10216,6 +10513,730 @@ assert(
   q2(".app") !== null && q2(".auth") === null,
   "in-place auth: reconnecting remounts the main shell and unmounts the auth panel",
 );
+
+// =======================================================================================
+// UI feature completion: provider fields + shared credential modes, Secrets view, session
+// provider override and Retention view. The fakes above serve the widened contracts.
+// =======================================================================================
+
+// --- E. Providers: api_tags/anthropic_version/enabled, credential modes, shared secret picker ---
+
+await reset2([probeBase(), benchBase()]);
+providersList = [
+  providerFixture("magpie", {
+    is_default: true,
+    has_credential: true,
+    style: "openai",
+    api_tags: ["fast", "long-context"],
+    anthropic_version: "2023-06-01",
+    enabled: true,
+  }),
+  providerFixture("claude", {
+    style: "anthropic",
+    has_credential: false,
+    api_tags: [],
+    anthropic_version: null,
+    enabled: false,
+  }),
+];
+click2(q2("#providers-toggle"));
+await wait(260);
+assert(
+  q2("#provider-tags-0")?.textContent === "api tags: fast, long-context" &&
+    q2("#provider-anthropic-version-0")?.textContent ===
+      "anthropic version: 2023-06-01" &&
+    q2("#provider-0")?.getAttribute("data-enabled") === "true" &&
+    q2("#provider-1")?.getAttribute("data-enabled") === "false" &&
+    q2("#provider-disabled-1")?.textContent === "disabled" &&
+    q2("#provider-tags-1")?.textContent === "api tags: none" &&
+    q2("#provider-anthropic-version-1")?.textContent ===
+      "anthropic version: not set",
+  "providers completion: cards display api_tags, anthropic_version and enabled state",
+);
+
+// Add: enabled, comma/JSON api_tags and anthropic_version are parsed and sent; the default
+// credential mode is a new (write-only) key.
+click2(q2("#provider-add"));
+await wait(80);
+assert(
+  q2("#provider-enabled")?.checked === true &&
+    q2("#provider-cred-mode")?.value === "new" &&
+    [...qa2("#provider-cred-mode option")].map((o) => o.value).join(",") ===
+      "new,existing" &&
+    q2("#provider-api-tags")?.value === "" &&
+    q2("#provider-anthropic-version")?.value === "" &&
+    q2("#provider-api-key") !== null &&
+    q2("#provider-secret") === null,
+  "providers form: the new fields open with enabled ticked, credential mode new and no stored-secret picker",
+);
+type2(q2("#provider-name"), "tagged");
+type2(q2("#provider-base-url"), "https://tagged.example/v1");
+type2(q2("#provider-api-key"), "sk-tagged");
+type2(q2("#provider-api-tags"), '["fast", "long-context"]');
+type2(q2("#provider-anthropic-version"), "2024-01-01");
+setCheckbox(q2("#provider-enabled"), false);
+const providerCompleteSaveMark = calls.length;
+click2(q2("#provider-save"));
+await wait(300);
+const providerCompleteBody = callBody(
+  callsFor(providerCompleteSaveMark, "POST", "/api/providers")[0],
+);
+assert(
+  providerCompleteBody?.api_tags?.join(",") === "fast,long-context" &&
+    providerCompleteBody?.anthropic_version === "2024-01-01" &&
+    providerCompleteBody?.enabled === false &&
+    providerCompleteBody?.credential?.value === "sk-tagged" &&
+    !bodyHasKey(providerCompleteBody, "api_key"),
+  "providers add completion: POST carries api_tags, anthropic_version, enabled and the write-only credential",
+  JSON.stringify(providerCompleteBody),
+);
+{
+  const taggedIndex = cardIndex("#providers .registry-card", "tagged");
+  assert(
+    taggedIndex >= 0 &&
+      q2("#provider-tags-" + taggedIndex)?.textContent ===
+        "api tags: fast, long-context" &&
+      q2("#provider-anthropic-version-" + taggedIndex)?.textContent ===
+        "anthropic version: 2024-01-01" &&
+      q2("#provider-" + taggedIndex)?.getAttribute("data-enabled") === "false" &&
+      q2("#provider-disabled-" + taggedIndex)?.textContent === "disabled",
+    "providers add completion: the reloaded card shows the stored tags/version and disabled badge",
+  );
+}
+
+// Invalid api_tags: validated client-side; nothing is sent and the form stays.
+click2(q2("#provider-add"));
+await wait(80);
+type2(q2("#provider-name"), "bad-tags");
+type2(q2("#provider-base-url"), "https://bad.example/v1");
+type2(q2("#provider-api-tags"), '["ok", 5]');
+const providerBadTagsMark = calls.length;
+click2(q2("#provider-save"));
+await wait(120);
+assert(
+  callsFor(providerBadTagsMark, "POST", "/api/providers").length === 0 &&
+    noticeText().startsWith("api_tags must be") &&
+    !noticeIsOk() &&
+    q2("#provider-form") !== null &&
+    q2("#provider-api-tags")?.value === '["ok", 5]',
+  "providers tags validation: a malformed JSON tag list shows the sentence, sends nothing and keeps the form",
+  noticeText(),
+);
+click2(q2("#provider-cancel"));
+await wait(80);
+
+// Edit magpie: prefilled tags/version/enabled; comma tags round-trip, a blank anthropic version
+// clears with null, and a blank key keeps the stored credential.
+{
+  const magpieIdx = cardIndex("#providers .registry-card", "magpie");
+  click2(q2("#provider-edit-" + magpieIdx));
+  await wait(100);
+  assert(
+    q2("#provider-api-tags")?.value === "fast, long-context" &&
+      q2("#provider-anthropic-version")?.value === "2023-06-01" &&
+      q2("#provider-enabled")?.checked === true &&
+      q2("#provider-cred-mode")?.value === "keep" &&
+      [...qa2("#provider-cred-mode option")].map((o) => o.value).join(",") ===
+        "keep,new,existing,clear",
+    "providers edit completion: tags/version/enabled and the keep/new/existing/clear modes prefill",
+  );
+  type2(q2("#provider-api-tags"), "a, b");
+  type2(q2("#provider-anthropic-version"), "");
+  const providerEditFieldsMark = calls.length;
+  click2(q2("#provider-save"));
+  await wait(300);
+  const editBody = callBody(
+    callsFor(providerEditFieldsMark, "PUT", "/api/providers/magpie")[0],
+  );
+  assert(
+    editBody?.api_tags?.join(",") === "a,b" &&
+      bodyHasKey(editBody, "anthropic_version") &&
+      editBody?.anthropic_version === null &&
+      editBody?.enabled === true &&
+      !bodyHasKey(editBody, "credential") &&
+      !bodyHasKey(editBody, "credential_ref") &&
+      !bodyHasKey(editBody, "name"),
+    "providers edit completion: blank anthropic_version clears with null, tags/enabled are sent and a blank key omits credential",
+    JSON.stringify(editBody),
+  );
+  const afterEditIdx = cardIndex("#providers .registry-card", "magpie");
+  assert(
+    q2("#provider-tags-" + afterEditIdx)?.textContent === "api tags: a, b" &&
+      q2("#provider-anthropic-version-" + afterEditIdx)?.textContent ===
+        "anthropic version: not set",
+    "providers edit completion: the reloaded card reflects the new tags and cleared version",
+  );
+}
+
+// Credential mode "existing": loads GET /api/secrets, selects by id, sends credential_ref only.
+const sharedSecretId = "sec_000000000000000000000001";
+secretsList = [
+  secretFixture(sharedSecretId, { kind: "provider-api-key", label: "shared" }),
+];
+{
+  const magpieIdx = cardIndex("#providers .registry-card", "magpie");
+  click2(q2("#provider-edit-" + magpieIdx));
+  await wait(100);
+  const existingSecretMark = calls.length;
+  setSelect(q2("#provider-cred-mode"), "existing");
+  await wait(260);
+  assert(
+    callsFor(existingSecretMark, "GET", "/api/secrets").length === 1 &&
+      q2("#provider-secret") !== null &&
+      q2("#provider-api-key") === null &&
+      [...qa2("#provider-secret option")].some(
+        (o) => o.value === sharedSecretId && o.textContent.includes("shared"),
+      ),
+    "providers credential existing: choosing it loads GET /api/secrets and offers the stored secret by id",
+  );
+  setSelect(q2("#provider-secret"), sharedSecretId);
+  const providerRefMark = calls.length;
+  click2(q2("#provider-save"));
+  await wait(300);
+  const refBody = callBody(
+    callsFor(providerRefMark, "PUT", "/api/providers/magpie")[0],
+  );
+  assert(
+    refBody?.credential_ref === sharedSecretId &&
+      !bodyHasKey(refBody, "credential") &&
+      !bodyHasKey(refBody, "api_key"),
+    "providers credential existing: PUT sends credential_ref only (mutually exclusive with credential)",
+    JSON.stringify(refBody),
+  );
+  const refIdx = cardIndex("#providers .registry-card", "magpie");
+  assert(
+    q2("#provider-credential-" + refIdx)?.textContent === "API key: set" &&
+      !(q2("#providers-view")?.textContent ?? "").includes(sharedSecretId),
+    "providers credential existing: the card shows only has_credential, never the secret id or value",
+  );
+}
+
+// Clear: only offered when a credential is stored; PUT sends credential: null.
+{
+  const magpieIdx = cardIndex("#providers .registry-card", "magpie");
+  click2(q2("#provider-edit-" + magpieIdx));
+  await wait(100);
+  setSelect(q2("#provider-cred-mode"), "clear");
+  await wait(60);
+  assert(
+    q2("#provider-api-key") === null && q2("#provider-secret") === null,
+    "providers credential clear: neither the key field nor the secret picker is shown",
+  );
+  const providerClearMark = calls.length;
+  click2(q2("#provider-save"));
+  await wait(300);
+  const clearBody = callBody(
+    callsFor(providerClearMark, "PUT", "/api/providers/magpie")[0],
+  );
+  assert(
+    bodyHasKey(clearBody, "credential") &&
+      clearBody?.credential === null &&
+      !bodyHasKey(clearBody, "credential_ref") &&
+      q2("#provider-credential-" + cardIndex("#providers .registry-card", "magpie"))
+        ?.textContent === "API key: not set",
+    "providers credential clear: PUT sends credential null and the reloaded card is not set",
+    JSON.stringify(clearBody),
+  );
+  // Editing a provider with no stored credential omits the clear option.
+  const claudeIdx = cardIndex("#providers .registry-card", "claude");
+  click2(q2("#provider-edit-" + claudeIdx));
+  await wait(100);
+  assert(
+    ![...qa2("#provider-cred-mode option")].some((o) => o.value === "clear"),
+    "providers credential clear: the option is absent when has_credential is false",
+  );
+  click2(q2("#provider-cancel"));
+  await wait(80);
+}
+
+// MCP shares the same credential-mode UI (existing secret and clear).
+click2(q2("#providers-close"));
+await wait(100);
+mcpServersList = [mcpFixture("search", { has_credential: true })];
+click2(q2("#mcp-toggle"));
+await wait(260);
+click2(q2("#mcp-edit-0"));
+await wait(100);
+setSelect(q2("#mcp-cred-mode"), "existing");
+await wait(260);
+assert(
+  q2("#mcp-secret") !== null &&
+    q2("#mcp-api-key") === null &&
+    [...qa2("#mcp-secret option")].some((o) => o.value === sharedSecretId),
+  "mcp credential existing: the shared picker loads the same stored secrets",
+);
+setSelect(q2("#mcp-secret"), sharedSecretId);
+const mcpRefMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(300);
+const mcpRefBody = callBody(
+  callsFor(mcpRefMark, "PUT", "/api/mcp-servers/search")[0],
+);
+assert(
+  mcpRefBody?.credential_ref === sharedSecretId &&
+    !bodyHasKey(mcpRefBody, "credential"),
+  "mcp credential existing: PUT sends credential_ref only",
+  JSON.stringify(mcpRefBody),
+);
+click2(q2("#mcp-edit-0"));
+await wait(100);
+setSelect(q2("#mcp-cred-mode"), "clear");
+await wait(60);
+const mcpClearMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(300);
+const mcpClearBody = callBody(
+  callsFor(mcpClearMark, "PUT", "/api/mcp-servers/search")[0],
+);
+assert(
+  bodyHasKey(mcpClearBody, "credential") &&
+    mcpClearBody?.credential === null &&
+    !bodyHasKey(mcpClearBody, "credential_ref"),
+  "mcp credential clear: PUT sends credential null",
+  JSON.stringify(mcpClearBody),
+);
+click2(q2("#mcp-close"));
+await wait(100);
+
+// --- F. Secrets view: metadata list, write-only create, delete, 409 reference refusal ------
+
+await reset2([probeBase(), benchBase()]);
+const secretsOpenMark = calls.length;
+click2(q2("#secrets-toggle"));
+await wait(260);
+assert(
+  q2("#secrets-view") !== null &&
+    q2("#secrets-toggle")?.getAttribute("aria-pressed") === "true" &&
+    callsFor(secretsOpenMark, "GET", "/api/secrets").length === 1 &&
+    callsFor(secretsOpenMark, "GET", "/api/secrets")[0]?.init?.headers
+      ?.Authorization === "Bearer devtoken" &&
+    callsFor(secretsOpenMark, "GET", "/api/providers").length === 0,
+  "secrets: the toggle opens #secrets-view with exactly one authenticated GET /api/secrets",
+);
+assert(
+  q2("#secrets-count")?.textContent === "0" &&
+    q2("#secrets-empty") !== null &&
+    q2("#secrets-refresh") !== null &&
+    q2("#secrets-close") !== null &&
+    q2("#secret-kind") !== null &&
+    q2("#secret-label") !== null &&
+    q2("#secret-value")?.getAttribute("type") === "password" &&
+    q2("#secret-save") !== null &&
+    (q2("#secret-key-hint")?.textContent ?? "").includes("write-only"),
+  "secrets empty: count 0, empty fact, Refresh/Close and the write-only create form",
+);
+const secretsRoot = q2("#secrets-view");
+type2(q2("#secret-kind"), "git-token");
+type2(q2("#secret-label"), "repo");
+type2(q2("#secret-value"), "tok-super-secret");
+const secretCreateMark = calls.length;
+click2(q2("#secret-save"));
+await wait(320);
+const secretCreateCall = callsFor(secretCreateMark, "POST", "/api/secrets")[0];
+const secretCreateBody = callBody(secretCreateCall);
+assert(
+  secretCreateCall !== undefined &&
+    sameJson(secretCreateBody, {
+      kind: "git-token",
+      label: "repo",
+      value: "tok-super-secret",
+    }),
+  "secrets create: POST body is exactly {kind,label,value} with the write-only value",
+  JSON.stringify(secretCreateBody),
+);
+assert(
+  q2("#secrets-view") === secretsRoot &&
+    q2("#secret-value")?.value === "" &&
+    q2("#secret-kind")?.value === "" &&
+    q2("#secrets-count")?.textContent === "1" &&
+    q2("#secrets-empty") === null &&
+    q2("#secret-0") !== null &&
+    q2("#secret-kind-0")?.textContent === "kind: git-token" &&
+    q2("#secret-label-0")?.textContent === "label: repo" &&
+    (q2("#secret-fingerprint-0")?.textContent ?? "").startsWith("fingerprint: ") &&
+    (q2("#secret-fingerprint-0")?.textContent ?? "").length > 40 &&
+    (q2("#secret-times-0")?.textContent ?? "").includes("created ") &&
+    noticeText().startsWith('secret "sec_') &&
+    noticeText().endsWith('" created') &&
+    noticeIsOk() &&
+    !(q2(".app")?.textContent ?? "").includes("tok-super-secret"),
+  "secrets create: the same view updates keyed by id, clears the value field and never renders the value",
+  noticeText(),
+);
+const createdSecretId = q2("#secret-0")?.getAttribute("data-name") ?? "";
+// Referenced secret: DELETE -> 409; the console sentence is shown and the card stays.
+providersList = [
+  providerFixture("uses-secret", {
+    has_credential: true,
+    credential_ref: createdSecretId,
+  }),
+];
+const secretRefDeleteMark = calls.length;
+click2(q2("#secret-delete-0"));
+await wait(320);
+const secretRefDeleteCall = callsFor(
+  secretRefDeleteMark,
+  "DELETE",
+  "/api/secrets/" + createdSecretId,
+)[0];
+assert(
+  secretRefDeleteCall !== undefined &&
+    noticeText().includes("is still referenced by provider") &&
+    noticeText().includes("HTTP 409") &&
+    !noticeIsOk() &&
+    q2("#secret-0") !== null &&
+    q2("#secrets-count")?.textContent === "1",
+  "secrets delete referenced: the 409 sentence names the reference and the card stays",
+  noticeText(),
+);
+// Unreferenced: DELETE -> 204, in-place removal and reloaded empty state.
+providersList = [];
+const secretDeleteMark = calls.length;
+click2(q2("#secret-delete-0"));
+await wait(320);
+assert(
+  callsFor(secretDeleteMark, "DELETE", "/api/secrets/" + createdSecretId).length ===
+    1 &&
+    q2("#secrets-view") === secretsRoot &&
+    q2("#secret-0") === null &&
+    q2("#secrets-count")?.textContent === "0" &&
+    q2("#secrets-empty") !== null &&
+    noticeText() === 'secret "' + createdSecretId + '" deleted' &&
+    noticeIsOk(),
+  "secrets delete: DELETE removes the card in the same view, shows the empty state and an ok notice",
+  noticeText(),
+);
+// Load error line and Refresh recovery.
+secretsStatus = 500;
+click2(q2("#secrets-refresh"));
+await wait(240);
+assert(
+  q2("#secrets-error")?.textContent ===
+    "could not load secrets (HTTP 500): secrets unavailable" &&
+    q2("#secrets") === null,
+  "secrets load error: a 500 shows the console sentence instead of a stale list",
+  q2("#secrets-error")?.textContent,
+);
+secretsStatus = 200;
+click2(q2("#secrets-refresh"));
+await wait(240);
+assert(
+  q2("#secrets-error") === null &&
+    q2("#secrets-empty") !== null &&
+    q2("#secrets-view") === secretsRoot,
+  "secrets load error: Refresh recovers in the same view after the failure",
+);
+click2(q2("#secrets-close"));
+await wait(80);
+
+// --- G. Session provider override in the detail pane ---------------------------------------
+
+await reset2([probeBase(), benchBase()]);
+providersList = [
+  providerFixture("magpie", { is_default: true }),
+  providerFixture("claude"),
+];
+sessionProviderOverrides.probe = "claude";
+const sessionProviderMark = calls.length;
+click2(row2("probe"));
+await wait(320);
+assert(
+  callsFor(sessionProviderMark, "GET", "/api/sessions/probe/provider").length === 1 &&
+    callsFor(sessionProviderMark, "GET", "/api/providers").length === 1 &&
+    q2("#session-provider-control") !== null &&
+    q2("#session-provider-current")?.textContent === "Provider: claude" &&
+    q2("#session-provider")?.value === "claude" &&
+    [...qa2("#session-provider option")].map((o) => o.value).join(",") ===
+      ",magpie,claude" &&
+    q2("#session-provider-save") !== null &&
+    q2("#session-provider-clear") !== null,
+  "session provider: selecting a session reads GET /provider and GET /providers and shows the current override",
+  JSON.stringify({
+    providerGets: callsFor(sessionProviderMark, "GET", "/api/sessions/probe/provider").length,
+    providerListGets: callsFor(sessionProviderMark, "GET", "/api/providers").length,
+    current: q2("#session-provider-current")?.textContent,
+    value: q2("#session-provider")?.value,
+    options: [...qa2("#session-provider option")].map((o) => o.value).join(","),
+    hasControl: q2("#session-provider-control") !== null,
+  }),
+);
+const sessionProviderControl = q2("#session-provider-control");
+setSelect(q2("#session-provider"), "magpie");
+const sessionProviderSaveMark = calls.length;
+click2(q2("#session-provider-save"));
+await wait(260);
+const sessionProviderSaveCall = callsFor(
+  sessionProviderSaveMark,
+  "PUT",
+  "/api/sessions/probe/provider",
+)[0];
+assert(
+  sameJson(callBody(sessionProviderSaveCall), { provider: "magpie" }) &&
+    sessionProviderSaveCall?.init?.headers?.Authorization === "Bearer devtoken" &&
+    q2("#session-provider-control") === sessionProviderControl &&
+    q2("#session-provider-current")?.textContent === "Provider: magpie" &&
+    q2("#session-provider")?.value === "magpie" &&
+    noticeText() === 'session provider set to "magpie"' &&
+    noticeIsOk(),
+  "session provider save: PUT {provider: name} updates the same control in place with an ok notice",
+  JSON.stringify({
+    body: callBody(sessionProviderSaveCall),
+    sameControl: q2("#session-provider-control") === sessionProviderControl,
+    current: q2("#session-provider-current")?.textContent,
+    value: q2("#session-provider")?.value,
+    notice: noticeText(),
+  }),
+);
+const sessionProviderClearMark = calls.length;
+click2(q2("#session-provider-clear"));
+await wait(260);
+const sessionProviderClearCall = callsFor(
+  sessionProviderClearMark,
+  "PUT",
+  "/api/sessions/probe/provider",
+)[0];
+assert(
+  sameJson(callBody(sessionProviderClearCall), { provider: null }) &&
+    q2("#session-provider-control") === sessionProviderControl &&
+    q2("#session-provider-current")?.textContent === "Provider: default" &&
+    q2("#session-provider")?.value === "" &&
+    noticeText() === "session provider cleared (uses the default provider)" &&
+    noticeIsOk(),
+  "session provider clear: PUT {provider: null} updates the same control to the default",
+  JSON.stringify({
+    body: callBody(sessionProviderClearCall),
+    sameControl: q2("#session-provider-control") === sessionProviderControl,
+    current: q2("#session-provider-current")?.textContent,
+    value: q2("#session-provider")?.value,
+    notice: noticeText(),
+  }),
+);
+// Provider names are cached across selections; each selection still reads its own override.
+const providerGetsBeforeBench = calls
+  .slice(sessionProviderMark)
+  .filter((call) => call.method === "GET" && call.url === "/api/providers").length;
+const sessionProviderBenchMark = calls.length;
+click2(row2("bench"));
+await wait(320);
+assert(
+  callsFor(sessionProviderBenchMark, "GET", "/api/sessions/bench/provider").length ===
+    1 &&
+    calls
+      .slice(sessionProviderMark)
+      .filter((call) => call.method === "GET" && call.url === "/api/providers").length ===
+      providerGetsBeforeBench &&
+    q2("#session-provider-current")?.textContent === "Provider: default" &&
+    q2("#session-provider")?.value === "",
+  "session provider: the provider names are cached across selections while each selection reads its override",
+);
+// Action refusal: the console sentence is shown and the old override stays.
+setSelect(q2("#session-provider"), "magpie");
+sessionProviderPutStatus = 500;
+sessionProviderPutError = { error: "override store busy" };
+const sessionProviderErrMark = calls.length;
+click2(q2("#session-provider-save"));
+await wait(260);
+assert(
+  callsFor(sessionProviderErrMark, "PUT", "/api/sessions/bench/provider").length === 1 &&
+    noticeText() ===
+      "could not set the session provider (HTTP 500): override store busy" &&
+    !noticeIsOk() &&
+    q2("#session-provider-current")?.textContent === "Provider: default",
+  "session provider error: a refusal shows the console sentence and keeps the current override",
+  noticeText(),
+);
+sessionProviderPutStatus = 0;
+sessionProviderPutError = { error: "session provider refused" };
+// Loading state: a deferred GET disables the control and says it is loading.
+await reset2([probeBase()]);
+deferNextSessionProviderGet = true;
+click2(row2("probe"));
+await wait(100);
+assert(
+  q2("#session-provider-loading") !== null &&
+    q2("#session-provider")?.disabled === true &&
+    q2("#session-provider-save")?.disabled === true &&
+    q2("#session-provider-clear")?.disabled === true &&
+    typeof releaseSessionProviderGet === "function",
+  "session provider loading: the control disables and shows the loading line until the override read lands",
+);
+releaseSessionProviderGet();
+await wait(260);
+assert(
+  q2("#session-provider-loading") === null &&
+    q2("#session-provider")?.disabled === false &&
+    q2("#session-provider-current")?.textContent === "Provider: default",
+  "session provider loading: the override read fills the control in place",
+  JSON.stringify({
+    loading: q2("#session-provider-loading")?.textContent,
+    disabled: q2("#session-provider")?.disabled,
+    current: q2("#session-provider-current")?.textContent,
+  }),
+);
+
+// --- H. Retention view: report, two-step prune, result/errors, disabled state --------------
+
+await reset2([probeBase(), benchBase()]);
+const retentionOpenMark = calls.length;
+click2(q2("#retention-toggle"));
+await wait(280);
+assert(
+  q2("#retention-view") !== null &&
+    q2("#retention-toggle")?.getAttribute("aria-pressed") === "true" &&
+    callsFor(retentionOpenMark, "GET", "/api/retention").length === 1 &&
+    callsFor(retentionOpenMark, "GET", "/api/retention")[0]?.init?.headers
+      ?.Authorization === "Bearer devtoken",
+  "retention: the toggle opens #retention-view with one authenticated GET /api/retention",
+);
+assert(
+  q2("#retention-count")?.textContent === "2" &&
+    q2("#retention-days")?.textContent === "days: 14" &&
+    q2("#retention-enabled")?.textContent === "enabled: yes" &&
+    (q2("#retention-cutoff")?.textContent ?? "").startsWith("cutoff: 20") &&
+    q2("#retention-root")?.textContent === "root: /state/ephemeral" &&
+    qa2("#retention-candidates .registry-card").length === 2 &&
+    q2("#retention-session-0")?.textContent === "session: probe" &&
+    q2("#retention-path-0")?.textContent === "ephemeral/probe/work" &&
+    q2("#retention-age-0")?.textContent === "age: 15 days" &&
+    q2("#retention-bytes-0")?.textContent === "bytes: 2.0 KB" &&
+    (q2("#retention-modified-0")?.textContent ?? "").startsWith("modified: 20") &&
+    q2("#retention-prune")?.disabled === false &&
+    q2("#retention-prune")?.textContent === "Prune expired data",
+  "retention report: summary facts and the for_each candidates render with a usable Prune button",
+);
+const retentionRoot = q2("#retention-view");
+// First click only arms the confirmation; it sends no POST.
+const retentionPruneMark = calls.length;
+click2(q2("#retention-prune"));
+await wait(100);
+assert(
+  callsFor(retentionPruneMark, "POST", "/api/retention/prune").length === 0 &&
+    q2("#retention-prune")?.textContent === "Confirm prune…" &&
+    q2("#retention-prune")?.disabled === false,
+  "retention prune: the first click only asks Confirm prune… and sends nothing",
+);
+deferNextRetentionPrune = true;
+click2(q2("#retention-prune"));
+await wait(100);
+assert(
+  callsFor(retentionPruneMark, "POST", "/api/retention/prune").length === 1 &&
+    q2("#retention-prune")?.textContent === "Pruning…" &&
+    q2("#retention-prune")?.disabled === true &&
+    typeof releaseRetentionPrune === "function",
+  "retention prune: the second click POSTs once, disables the button and reads Pruning…",
+);
+releaseRetentionPrune();
+await wait(340);
+assert(
+  q2("#retention-view") === retentionRoot &&
+    q2("#retention-result") !== null &&
+    q2("#retention-result-summary")?.textContent ===
+      "removed 2 item(s), freed 2.5 KB" &&
+    q2("#retention-removed")?.textContent ===
+      "removed: ephemeral/probe/work, ephemeral/bench/work" &&
+    q2("#retention-errors")?.textContent === "errors: none" &&
+    q2("#retention-count")?.textContent === "0" &&
+    q2("#retention-empty") !== null &&
+    q2("#retention-candidates") === null &&
+    noticeText() === "retention prune removed 2 item(s), freed 2.5 KB" &&
+    noticeIsOk(),
+  "retention prune result: the same view shows removed names/bytes, reloads the report and empties the list",
+  noticeText(),
+);
+// Loading state with a deferred GET.
+await reset2([probeBase(), benchBase()]);
+deferNextRetentionGet = true;
+click2(q2("#retention-toggle"));
+await wait(100);
+assert(
+  q2("#retention-loading") !== null &&
+    q2("#retention-prune")?.disabled === true &&
+    typeof releaseRetentionGet === "function",
+  "retention loading: a deferred report shows the loading line and disables Prune",
+);
+releaseRetentionGet();
+await wait(260);
+assert(
+  q2("#retention-loading") === null &&
+    q2("#retention-prune")?.disabled === false &&
+    q2("#retention-count")?.textContent === "2",
+  "retention loading: the deferred report fills the same view",
+);
+click2(q2("#retention-close"));
+await wait(80);
+// Disabled retention: Prune is disabled and sends nothing.
+await reset2([probeBase(), benchBase()]);
+retentionReport = retentionFixtureReport({
+  enabled: false,
+  days: 0,
+  candidates: [],
+});
+click2(q2("#retention-toggle"));
+await wait(260);
+const retentionDisabledMark = calls.length;
+click2(q2("#retention-prune"));
+await wait(100);
+assert(
+  q2("#retention-enabled")?.textContent === "enabled: no (retention is off)" &&
+    q2("#retention-days")?.textContent === "days: 0" &&
+    q2("#retention-empty") !== null &&
+    q2("#retention-prune")?.disabled === true &&
+    (q2("#retention-prune")?.getAttribute("title") ?? "").includes(
+      "Retention is disabled",
+    ) &&
+    callsFor(retentionDisabledMark, "POST", "/api/retention/prune").length === 0,
+  "retention disabled: enabled=false shows the off fact, disables Prune and the click sends nothing",
+);
+click2(q2("#retention-close"));
+await wait(80);
+// Prune result with per-entry errors: error notice, result/errors facts, report not emptied.
+await reset2([probeBase(), benchBase()]);
+click2(q2("#retention-toggle"));
+await wait(260);
+retentionNextPruneResult = {
+  bytes_freed: 0,
+  cutoff: 1797810000,
+  days: 14,
+  errors: ["could not remove ephemeral/probe/work: permission denied"],
+  removed: [],
+};
+click2(q2("#retention-prune"));
+await wait(80);
+click2(q2("#retention-prune"));
+await wait(320);
+assert(
+  q2("#retention-result-summary")?.textContent === "removed 0 item(s), freed 0 B" &&
+    q2("#retention-removed")?.textContent === "removed: none" &&
+    (q2("#retention-errors")?.textContent ?? "").includes(
+      "permission denied",
+    ) &&
+    q2("#retention-candidates") !== null &&
+    q2("#retention-count")?.textContent === "2" &&
+    noticeText().startsWith("retention prune finished with errors:") &&
+    !noticeIsOk(),
+  "retention prune errors: the result names the errors, announces an error and keeps the unremoved report",
+  noticeText(),
+);
+// Load error line and recovery.
+retentionGetStatus = 500;
+click2(q2("#retention-refresh"));
+await wait(240);
+assert(
+  q2("#retention-error")?.textContent ===
+    "could not load retention (HTTP 500): retention unavailable" &&
+    q2("#retention-candidates") !== null,
+  "retention load error: a failed Refresh shows the console sentence and keeps the last report",
+  q2("#retention-error")?.textContent,
+);
+retentionGetStatus = 200;
+click2(q2("#retention-refresh"));
+await wait(240);
+assert(
+  q2("#retention-error") === null && q2("#retention-count")?.textContent === "2",
+  "retention load error: Refresh recovers the report in place",
+);
+click2(q2("#retention-close"));
+await wait(80);
 
 await new Promise((resolve) => bridgeServer.close(resolve));
 

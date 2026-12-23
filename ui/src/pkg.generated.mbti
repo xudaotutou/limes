@@ -34,11 +34,19 @@ type ProjectInfo
 
 type ProviderInfo
 
+type RetentionCandidate
+
+type RetentionPruneResult
+
+type RetentionReport
+
 type SaveCandidate
 
 type SaveFailure
 
 type SavePlan
+
+type SecretInfo
 
 type SessionDetail
 

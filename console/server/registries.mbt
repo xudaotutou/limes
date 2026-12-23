@@ -1045,6 +1045,25 @@ async fn handle_session_provider(
     Ok(_) => ()
     Err(error) => return Err(api_error(400, error.message()))
   }
+  if req.meth is @http.Get {
+    match @db.get_session_provider(state.config.home, session_id) {
+      Ok(provider) =>
+        send_json_value(
+          req,
+          res,
+          200,
+          Json::object({
+            "session": Json::string(session_id),
+            "provider": json_opt_string(provider),
+          }),
+        )
+      Err(error) =>
+        return Err(
+          api_error(500, "could not read the session provider: " + error),
+        )
+    }
+    return Ok(())
+  }
   let fields = match registry_json_object(req, "a session provider override") {
     Ok(value) => value
     Err(error) => return Err(error)

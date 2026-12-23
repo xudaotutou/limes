@@ -333,7 +333,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   the final UI totals) is produced at runtime once before first render, not statically compiled; `luna css
   compile` (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and
   there is no JS minification/code-splitting or further style-runtime trimming. `build/ui/app.js` was
-  **1,619,592 B** at v0.21.0 (v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
+  **1,723,981 B** at v0.21.0 (v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
 

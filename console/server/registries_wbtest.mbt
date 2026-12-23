@@ -357,6 +357,13 @@ async test "providers API: CRUD, default, session override, write-only credentia
       None,
     )
     assert_eq(default_missing.status, 404)
+    let override_none = reg_json(
+      port, "GET", "/api/sessions/sess-1/provider", token, "",
+    )
+    assert_eq(override_none.status, 200, msg=override_none.body)
+    let override_none_obj = as_object(parse_json(override_none.body))
+    assert_eq(field_string(override_none_obj, "session"), "sess-1")
+    assert_eq(field_is_null(override_none_obj, "provider"), true)
     let override = reg_json(
       port, "PUT", "/api/sessions/sess-1/provider", token, "{\"provider\":\"p1\"}",
     )
@@ -364,6 +371,14 @@ async test "providers API: CRUD, default, session override, write-only credentia
     let override_obj = as_object(parse_json(override.body))
     assert_eq(field_string(override_obj, "session"), "sess-1")
     assert_eq(field_string(override_obj, "provider"), "p1")
+    let override_get = reg_json(
+      port, "GET", "/api/sessions/sess-1/provider", token, "",
+    )
+    assert_eq(override_get.status, 200, msg=override_get.body)
+    assert_eq(
+      field_string(as_object(parse_json(override_get.body)), "provider"),
+      "p1",
+    )
     let override_bad = reg_json(
       port, "PUT", "/api/sessions/sess-1/provider", token, "{\"provider\":\"nope\"}",
     )

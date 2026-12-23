@@ -220,7 +220,7 @@ fn match_session_route(raw_id : String, suffix : String) -> RouteMatch? {
       raw_sid: "",
       raw_aid: "",
       raw_tail: "",
-      allow: "PUT",
+      allow: "GET,PUT",
     })
   }
   // /sources/{sid}/content — the id is one segment, still percent-encoded here.

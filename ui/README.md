@@ -4,14 +4,15 @@ The browser front end of the console control plane: a session list (with start a
 session), a live timeline, a message box and a stop-command button, a read-only Tool artifacts
 panel, the person **Proposals** view for model-proposed tools (ADR 0033 Phase 1, v0.19.1),
 the **P2 host-bridge** flows **Open a folder…** (New session) and **Save to folder…** (Files
-view, v0.20.0), and — since v0.21.0 — the person-managed **Providers**, **MCP**, **Skills** and
-**Toolhost** views (ADR 0035), compiled from MoonBit with
+view, v0.20.0), and — since v0.21.0 — the person-managed **Providers**, **MCP**, **Secrets**,
+**Skills**, **Toolhost** and **Retention** views (ADR 0035 plus the console's retention
+report/prune), compiled from MoonBit with
 [luna.mbt](https://github.com/mizchi/luna) to **one self-contained ES module**. No Node, no
 bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,619,592 B release (~1.62 MB)
+build/ui/app.js       one ES module, no imports, 1,723,981 B release (~1.72 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -41,10 +42,13 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `POST /api/tool-proposals/{id}/grant` `{"scope":"session"\|"shared"}` | **Grant capabilities** on a pending proposal (the view sends the selected scope explicitly) |
 | `POST /api/tool-proposals/{id}/reject` `{"reason":"…"}` or `{}` | **Reject** a pending proposal (a non-blank reason is trimmed and sent; otherwise `{}`) |
 | `POST /api/tool-proposals/{id}/revoke` `{}` | **Revoke** an active tool |
-| `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/write-only key rotation), delete, set default; the secret is sent only as `credential: {label, value}` and only `has_credential` is returned |
-| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}` | the **MCP** view: list, add (possibly with `tools: []`, no discovery probe), edit (URL/auth header/write-only token/tools JSON/allowlist/enabled), delete |
+| `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/api tags/anthropic version/enabled and the shared credential modes), delete, set default; the credential is one of `credential: {label, value}`, `credential_ref: "sec_..."`, `credential: null` (clear) or omitted (keep), and only `has_credential` is returned |
+| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}` | the **MCP** view: list, add (possibly with `tools: []`, no discovery probe), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete |
+| `GET /api/secrets`, `POST /api/secrets`, `DELETE /api/secrets/{id}` | the **Secrets** view: metadata list (never values), create `{kind, label, value}` (write-only), delete; a referenced secret answers `409` and the sentence is shown |
 | `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}` | the **Skills** view: list imported skills, import from Git (`{url, ref?, name?}`), delete |
 | `GET /api/toolhost`, `POST /api/toolhost/start\|stop\|restart` | the **Toolhost** view: managed/external status (`mode`, `url`, `image`, `status`, `detail`) and Start/Stop/Restart (no body) |
+| `GET /api/sessions/{id}/provider`, `PUT /api/sessions/{id}/provider` `{"provider":"…"\|null}` | the detail pane's compact **Provider** control: read the session's override (`{session, provider}`), save a named provider or clear to the default (`{provider: null}`) |
+| `GET /api/retention`, `POST /api/retention/prune` | the **Retention** view: candidates/facts (`{candidates, cutoff, days, enabled, root}`) and the confirmed prune (`{bytes_freed, cutoff, days, errors, removed}`) |
 | `GET /api/host` | the capability report: `{files, host_bridge}`; **host_bridge** is `null` or `{url, token}`. The UI calls the bridge at `url` only when both `files` and `host_bridge` are present |
 | `POST /api/uploads`, `PUT /api/uploads/{id}/content` | existing staging, reused by **Open a folder…** for each snapshot file under its relative name (bridge SHA-256 sent), then the existing `POST /api/sessions` create with `sources` |
 | `GET /api/sessions/{id}/artifacts`, `GET …/artifacts/{aid}`, `GET …/workspace/file?path=…&download=1`, `GET …/diff` | existing download/diff routes, reused by **Save to folder…** to fetch chosen bytes and list changed workspace files |
@@ -105,6 +109,19 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   removing the row, so a session the API still lists stays selected with its derived status
   (e.g. `stopped`); only when the refreshed list no longer contains it are selection and
   polling cleared. The detail's `backend` and `capabilities` gate the three actions.
+- **Session provider override.** Near the detail meta the compact **Provider** control
+  (`#session-provider-control`) shows the current override in `#session-provider-current`
+  ("Provider: default" or "Provider: <name>"), a `#session-provider` select ("Use default" plus
+  the provider names from `GET /api/providers`), **Save** (`#session-provider-save`) and
+  **Clear** (`#session-provider-clear`). Selecting a session reads
+  `GET /api/sessions/{id}/provider` (where the control is not loaded yet it says it is loading
+  in `#session-provider-loading`/`#session-provider-choices-loading`; errors appear in
+  `#session-provider-error`/`#session-provider-choices-error`); the provider names are cached
+  across selections and invalidated by provider changes, never fetched by a poll. **Save** sends
+  `PUT {provider: "<name>"}` (the selected name; disabled when "Use default" is selected) and
+  **Clear** sends `PUT {provider: null}`; success updates the same control in place with an ok
+  notice, a console refusal keeps the old override and shows its sentence, and a `401` returns
+  to the token form.
 - **Tool artifacts.** The sidebar's **Tools** button (after the session list, before the token
   link) swaps the right pane, keeping the session list and connection/notice lines, for a
   read-only `GET /api/tools` view: one card per registered artifact in registry order (name,
@@ -242,44 +259,58 @@ no `[object Object]` in rendered text.
 
 ## Person-managed registries (ADR 0035, v0.21.0)
 
-Since v0.21.0 the sidebar has four more toggles after **Proposals** — **Providers**, **MCP**,
-**Skills** and **Toolhost** (`#providers-toggle`, `#mcp-toggle`, `#skills-toggle`,
-`#toolhost-toggle`) — each opening its own right-pane view (`#providers-view`, `#mcp-view`,
-`#skills-view`, `#toolhost-view`) that shares the pane with Tools/Files/Projects/Proposals. The
-session list, notice and connection banner stay around every view; selecting a session or
-opening any other view closes the registry view (`select`, `toggle_tools`, `toggle_files`,
-`open_projects`, `open_proposals` and the four open functions all close the others); Refresh is
-explicit (no polling). Each view is loaded on open; the four registry state groups reset on
-"Use a different token" / `401`. The four views are person-facing copies of the ADR 0035
-registries; Proposals/`Tools`/`Files`/`Projects` are unchanged apart from the person wording and
-the served hint ("Not served: start the toolhost from the Toolhost view").
+Since v0.21.0 the sidebar has six more toggles after **Proposals** — **Providers**, **MCP**,
+**Skills**, **Toolhost**, **Secrets** and **Retention** (`#providers-toggle`, `#mcp-toggle`,
+`#skills-toggle`, `#toolhost-toggle`, `#secrets-toggle`, `#retention-toggle`) — each opening its
+own right-pane view (`#providers-view`, `#mcp-view`, `#skills-view`, `#toolhost-view`,
+`#secrets-view`, `#retention-view`) that shares the pane with Tools/Files/Projects/Proposals.
+The session list, notice and connection banner stay around every view; selecting a session or
+opening any other view closes the person views (`select`, `toggle_tools`, `toggle_files`,
+`open_projects`, `open_proposals` and the open functions all close the others); Refresh is
+explicit (no polling). Each view is loaded on open; the six view state groups and the detail
+provider control reset on "Use a different token" / `401`. The views are person-facing copies
+of the ADR 0035 registries plus the console's secrets and retention APIs;
+Proposals/`Tools`/`Files`/`Projects` are unchanged apart from the person wording and the served
+hint ("Not served: start the toolhost from the Toolhost view").
 
-**Write-only credentials.** The provider (`#provider-api-key`, "API key") and MCP
-(`#mcp-api-key`, "Token / credential") forms use password inputs. A typed value is sent as
-`credential: {label, value}` on `POST`/`PUT` and never prefilled, read back, rendered, logged,
-stored in the page or kept in a cleared field; the API only ever answers `has_credential`, shown
-as "API key: set"/"not set" and "credential: set"/"not set". On edit the key field is always
-blank: blank omits `credential` (the console keeps the stored key), a new value rotates it.
-There is no raw secret list or clear-key control here; `GET/POST/DELETE /api/secrets` stays an
-API for the backend/advanced use and inline-created secrets are not listed in the page. A `401`
+**Write-only credentials and credential modes.** The provider (`#provider-api-key`, "API
+key") and MCP (`#mcp-api-key`, "Token / credential") forms use password inputs, and both share
+a **Credential** `<select>` (`#provider-cred-mode` / `#mcp-cred-mode`). On add it offers
+entering a new key/token (default) or using an existing secret; on edit it adds **Keep current
+credential** (the default; a blank key omits the credential, a typed key replaces it), **Enter
+a new key / token**, **Use an existing secret**, and **Clear the stored credential** only when
+`has_credential` is true. Choosing an existing secret loads `GET /api/secrets` and shows a
+stored-secret `<select>` (`#provider-secret` / `#mcp-secret`) whose options are metadata only
+(id, kind, label, short fingerprint); the bodies are mutually exclusive: a typed value is
+`credential: {label, value}`, an existing secret is `credential_ref: "sec_..."`, clear is
+`credential: null`, and keep/none omits both. A credential value is never prefilled, read back,
+rendered, logged, stored in the page or kept in a cleared field; the API only ever answers
+`has_credential`, shown as "API key: set"/"not set" and "credential: set"/"not set". A `401`
 from any registry load or action drops the token and returns to the token form; other non-2xx
 show the console's `{"error": …}` sentence; a failed list load shows the view's error line and
 Refresh retries; a network failure is reported as `could not <what>: …` and is retryable.
 
 **Providers (`#providers-view`).** Header: count, **Add provider** (`#provider-add`), **Refresh**
 (`#providers-refresh`), **Close** (`#providers-close`); hint; empty/loading/error states. One
-`registry-card` per provider (`#provider-<i>`, `data-name`, `data-default`): name, `default`
-badge (`#provider-default-<i>`, only on the default provider), optional `disabled` badge, base
-URL (`#provider-url-<i>`), `style: auto|openai|anthropic` (`#provider-style-<i>`), credential
-fact (`#provider-credential-<i>`) and **Edit** (`#provider-edit-<i>`), **Set default**
-(`#provider-default-action-<i>`; disabled on the current default) and **Delete**
-(`#provider-delete-<i>`). Add/edit form (`#provider-form`): name (disabled on edit), base URL,
-wire-style `<select>` (`auto`/`openai`/`anthropic`, preserving an unknown stored style as an
-extra option), write-only API key, and **Make default** only when adding; Save/Cancel. Add posts
-`{name, base_url, style, credential?, make_default?}` to `POST /api/providers`; edit sends
-`{base_url, style, credential?}` to `PUT /api/providers/{name}` (blank key omitted = keep; the
-body never carries `api_key`/`name`); Set default is `POST /api/providers/{name}/default` with
-no body; Delete is `DELETE /api/providers/{name}`. Success clears the form, announces
+`registry-card` per provider (`#provider-<i>`, `data-name`, `data-default`, `data-enabled`):
+name, `default` badge (`#provider-default-<i>`, only on the default provider), optional
+`disabled` badge, base URL (`#provider-url-<i>`), `style: auto|openai|anthropic`
+(`#provider-style-<i>`), credential fact (`#provider-credential-<i>`), api tags
+(`#provider-tags-<i>`: `api tags: none` or the comma-joined tags), anthropic version
+(`#provider-anthropic-version-<i>`: `anthropic version: not set` or the value) and **Edit**
+(`#provider-edit-<i>`), **Set default** (`#provider-default-action-<i>`; disabled on the current
+default) and **Delete** (`#provider-delete-<i>`). Add/edit form (`#provider-form`): name
+(disabled on edit), base URL, wire-style `<select>` (`auto`/`openai`/`anthropic`, preserving an
+unknown stored style as an extra option), credential mode and its key/secret fields, **Enabled**
+(`#provider-enabled`), api tags (`#provider-api-tags`: comma-separated or a JSON array; invalid
+input shows `api_tags must be …` and sends nothing), optionally **Anthropic version**
+(`#provider-anthropic-version`; blank omits it on add and sends `null` on edit to clear), and
+**Make default** only when adding; Save/Cancel. Add posts `{name, base_url, style, api_tags,
+enabled, anthropic_version?, credential?, make_default?}` to `POST /api/providers`; edit sends
+`{base_url, style, api_tags, enabled, anthropic_version, credential?}` to
+`PUT /api/providers/{name}` (blank key omitted = keep; the body never carries `api_key`/`name`);
+Set default is `POST /api/providers/{name}/default` with no body; Delete is
+`DELETE /api/providers/{name}`. Success clears the form, announces
 (`provider "x" added|updated|deleted`, `provider "x" is now the default`) and reloads the list;
 a refusal (e.g. `409` duplicate) keeps the form values and shows the console sentence. An
 in-flight save shows "Saving…", disables Save/Cancel/fields; card actions disable while a
@@ -293,21 +324,39 @@ blank), credential fact (`#mcp-credential-<i>`), tool count (`#mcp-tools-count-<
 "1 tool" / "N tools", with the stored tool names as the title) and allowlist
 (`#mcp-sessions-<i>`: "all sessions" or "sessions: a, b"), plus **Edit** (`#mcp-edit-<i>`) and
 **Delete** (`#mcp-delete-<i>`). Add/edit form (`#mcp-form`): name (disabled on edit), URL, auth
-header (prefilled `authorization`; clearing it is sent as `""` = public), write-only
-token/credential, optional **tools JSON** textarea (`#mcp-tools`), optional **sessions
-allowlist** (`#mcp-sessions`, comma-separated; blank = all sessions), **Enabled** checkbox
-(`#mcp-enabled`). The tools textarea is validated client-side before any request: blank means
-`tools: []` (a server stored before discovery — no network probe is made on add), otherwise it
-must parse as a JSON array of objects each with a non-empty `name`; a bad list shows `tools must
-be a JSON array of objects, each with a non-empty "name" (or leave the box blank)` and sends
-nothing, keeping the form. The allowlist is trimmed/deduped; an empty list is sent as
-`sessions: null` (all sessions). Add posts `{name, url, auth_header, tools, sessions, enabled,
-credential?}` to `POST /api/mcp-servers`; edit sends the same fields without `name` to
-`PUT /api/mcp-servers/{name}` (every editable field is sent; blank token omitted = keep). Add
-shows "Saving…" while in flight; success clears the form, announces `MCP server "x"
-added|updated|deleted` and reloads; `400` (reserved `limes_control`/`limes_tool_*`, bad URL),
-`409` (duplicate) and `404` sentences are shown with the form kept. `DELETE /api/mcp-servers/{name}`
-removes it.
+header (prefilled `authorization`; clearing it is sent as `""` = public), the shared credential
+mode and key/secret fields (`#mcp-cred-mode`, `#mcp-api-key`/`#mcp-secret`), optional **tools
+JSON** textarea (`#mcp-tools`), optional **sessions allowlist** (`#mcp-sessions`,
+comma-separated; blank = all sessions), **Enabled** checkbox (`#mcp-enabled`). The tools textarea
+is validated client-side before any request: blank means `tools: []` (a server stored before
+discovery — no network probe is made on add), otherwise it must parse as a JSON array of
+objects each with a non-empty `name`; a bad list shows `tools must be a JSON array of objects,
+each with a non-empty "name" (or leave the box blank)` and sends nothing, keeping the form. The
+allowlist is trimmed/deduped; an empty list is sent as `sessions: null` (all sessions). Add posts
+`{name, url, auth_header, tools, sessions, enabled, credential?}` to `POST /api/mcp-servers`;
+edit sends the same fields without `name` (and the same credential mode outcomes:
+`credential`/`credential_ref`/omitted/`credential: null`) to `PUT /api/mcp-servers/{name}` (every
+editable field is sent). Add shows "Saving…" while in flight; success clears the form, announces
+`MCP server "x" added|updated|deleted` and reloads; `400` (reserved
+`limes_control`/`limes_tool_*`, bad URL), `409` (duplicate) and `404` sentences are shown with
+the form kept. `DELETE /api/mcp-servers/{name}` removes it.
+
+**Secrets (`#secrets-view`).** Header: count (`#secrets-count`), **Refresh**
+(`#secrets-refresh`), **Close** (`#secrets-close`); hint (`#secrets-hint`); loading/empty/error
+states (`#secrets-loading`, `#secrets-empty`, `#secrets-error`). The create form
+(`#secret-form`) has **Kind** (`#secret-kind`), optional **Label** (`#secret-label`) and a
+write-only password **Value** (`#secret-value`), **Add secret** (`#secret-save`) and the
+write-only hint (`#secret-key-hint`); `POST /api/secrets {kind, label, value}` stores it, clears
+the form (including the value draft), announces `secret "sec_…" created` and reloads the
+metadata list. One `registry-card` per secret (`#secret-<i>`, `data-name` = id): id
+(`#secret-id-<i>`), kind badge and `#secret-kind-<i>`, label (`#secret-label-<i>`; `label: —`
+when empty), full fingerprint (`#secret-fingerprint-<i>`, with the full value in the title),
+timestamps (`#secret-times-<i>`, only API-sent values) and **Delete**
+(`#secret-delete-<i>` → `DELETE /api/secrets/{id}`). A `204` announces `secret "sec_…" deleted`
+and reloads the list; a referenced secret's `409` shows the console's sentence (naming the
+referencing provider/MCP server) and keeps the card. `GET /api/secrets` is shared with the
+provider/MCP stored-secret picker; the value is never returned by the API and is never
+rendered, prefilled, logged or kept in a cleared field.
 
 **Skills (`#skills-view`).** Header: count, **Refresh** (`#skills-refresh`), **Close**
 (`#skills-close`). Git import form (`#skill-import-form`): repository URL (`#skill-url`,
@@ -346,12 +395,38 @@ shown; `200` running/stopped/starting announces `toolhost is running` / `toolhos
 errors show the console sentence and re-enable the buttons; a failed Refresh keeps the last
 known status and shows `#toolhost-error`.
 
-**Freehand.** All four views are person actions on console-owned state: the page shows real
-registry state and the console's errors, forwards explicit add/edit/delete/import/start/stop/
-restart requests, and adds no ranking, recommendation, auto-registration, auto-discovery,
-auto-selection, auto-grant or hidden policy; the model never sees secret values or these forms.
-Marker classes (`registry-*`, `provider-*`, `mcp-*`, `skill-*`, `toolhost-*`, the four
-`*-view`/`*-toggle` classes) stay in the DOM; `index.html` stays the base/token layer only.
+**Retention (`#retention-view`).** Header: candidate count (`#retention-count`), **Prune
+expired data** (`#retention-prune`), **Refresh** (`#retention-refresh`), **Close**
+(`#retention-close`); hint (`#retention-hint`); `GET /api/retention` on open/Refresh. The
+summary shows `#retention-days` (`days: N`), `#retention-enabled` (`enabled: yes` / `enabled:
+no (retention is off)`), `#retention-cutoff` (the UTC boundary or `—`) and `#retention-root`.
+Candidates are `for_each` `registry-card`s (`#retention-candidate-<i>`, `data-session`,
+`data-path`) with the path (`#retention-path-<i>`), session (`#retention-session-<i>`), age days
+(`#retention-age-<i>`), bytes (`#retention-bytes-<i>`, shared size formatting) and last
+modified (`#retention-modified-<i>`); `#retention-empty` says there is nothing expired, while
+`#retention-loading`/`#retention-error` cover the report load. **Prune** is disabled while the
+report is loading/absent, while a request is in flight and when `enabled` is false (title
+explains the reason); the first click only asks *"Confirm prune…"* and a second click within
+3 s sends `POST /api/retention/prune` (no body), after which the button reads *"Pruning…"*.
+The result block `#retention-result` shows the summary (`#retention-result-summary`: removed
+count and freed bytes), the sweep's cutoff/days (`#retention-result-policy`), removed names
+(`#retention-removed`) and per-entry errors (`#retention-errors`); a clean result is an ok
+notice and reloads the report in place, while errors are announced as an error and keep the
+unremoved candidates. Prune removes only expired ephemeral data; session records, human files
+and sources are never removed. It is a token-holder action and never runs automatically or on
+a poll.
+
+**Freehand.** All six views and the detail Provider control are person actions on console-owned
+state: the page shows real registry/secret/retention state and the console's errors, forwards
+explicit add/edit/delete/import/start/stop/restart/provider-override/prune requests, and adds no
+ranking, recommendation, auto-registration, auto-discovery, auto-selection, auto-grant,
+automatic prune or hidden policy; the model never sees secret values or these forms. Secret
+values are never displayed; the Secrets view and stored-secret picker show metadata only.
+Marker classes (`registry-*`, `provider-*`, `mcp-*`, `secret-*`, `skill-*`, `toolhost-*`,
+`retention-*`, `session-provider-*`, the `*-view`/`*-toggle` classes) stay in the DOM;
+`index.html` stays the base/token layer only. K8s toolhost lifecycle and skill delivery remain
+out of scope (toolhost reports `external`/`unsupported` there), as do secret value display and
+non-ephemeral retention.
 
 ## Token bootstrap
 
@@ -475,14 +550,17 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,619,592 B** (current): the ADR 0035 registries — four views, forms/actions, parsing,
+  → **1,723,981 B** (current): the ADR 0035 registries — four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
   against the registry-only bundle; the Files/Projects migration (stable frames, `for_each`
   lists, preview and Save-to-folder panels, project form/cards, source/git/push actions) nets
   **−17,420 B**; the final shell migration (session/auth/New form/human files/Open-a-folder
-  panel as fine-grained regions, no root effect) adds **+31,424 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
+  panel as fine-grained regions, no root effect) adds **+31,424 B**; the feature-completion
+  pass (provider api tags/anthropic version/enabled and shared credential modes, the Secrets
+  view and stored-secret picker, the detail session-provider control and the Retention view)
+  adds **+104,389 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -495,10 +573,13 @@ CSS build step:
   (P2 declarations/markers, 28 P2 helper cases, P2 state/media atoms and purity),
   state variants dropping the overridden group, and helper purity/stability.
   `ui/src/bridge_wbtest.mbt` (+11 js tests) covers P2 helpers; `ui/src/registries_wbtest.mbt`
-  (+15 js tests, v0.21.0) covers the ADR 0035 parsers, labels, write-only credential bodies,
+  (+15 js tests at v0.21.0, +2 for provider api-tag/credential-mode bodies and secrets/session
+  provider helpers) covers the ADR 0035 parsers, labels, write-only credential bodies,
   MCP tools-JSON validation, allowlist splitting, skill source/commit text, toolhost
-  status/action/result decisions and error text; `ui/src/components_wbtest.mbt` (+2 js tests)
-  covers the pure `action_label` and `aria_bool` wording. `ui/test/wire.test.mjs` (+221 assertions at
+  status/action/result decisions and error text; `ui/src/retention_wbtest.mbt` (+3 js tests)
+  covers the retention report/prune parsers and summary/notice text;
+  `ui/src/components_wbtest.mbt` (+2 js tests) covers the pure `action_label` and `aria_bool`
+  wording. `ui/test/wire.test.mjs` (+221 assertions at
   v0.19.3; 904 old labels unchanged, 6 retargeted to the base/generated split) checks
   base-layer selectors/declarations, one `#luna-css` as the last `<head>` style with generated
   rules, every rendered atom wired per view, marker+atoms across views, and one unchanged sheet
@@ -510,8 +591,12 @@ CSS build step:
   Projects list/form (1,494 → **1,507**); the final shell migration adds **12** in-place shell
   assertions (stable session row, `#detail-body`, timeline row, notice, connection banner,
   composer and auth panel identities plus dynamic text/class/disabled and phase remount;
-  1,507 → **1,519**).
-  Totals: **106** js tests and **1,519** wire assertions (v0.19.3: 73 / 1,131).
+  1,507 → **1,519**); the feature-completion pass adds **43** wire assertions for provider
+  api_tags/anthropic_version/enabled and credential modes (provider + MCP), the Secrets view
+  (list/create/delete/409/in-place), the detail session-provider control (read/save/clear/cache/
+  loading/error) and the Retention view (report/disabled/confirm/prune/result/errors/in-place);
+  1,519 → **1,562**.
+  Totals: **111** js tests and **1,562** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -537,10 +622,11 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,519** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,562** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
-fine-grained Files/Projects in-place + 12 final in-place shell assertions): the token form
+fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion
+assertions): the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)
@@ -564,7 +650,13 @@ delete/refusal/load errors; Toolhost stopped/running/starting/failed/external st
 Stop/Restart, in-flight labels, soft failure as error, external override disabled, GET/POST/
 network errors; action-level and view-level 401 returning to the token form; no secret value
 or `[object Object]` rendered; registry markers + atoms wired in the single `#luna-css`, base
-`index.html` unchanged), the CSS architecture (base selectors/declarations, one `#luna-css` as
+`index.html` unchanged), the provider completion fields and shared credential modes (existing
+secret picker from `GET /api/secrets`, clear, mutually-exclusive bodies; plus MCP), the
+**Secrets** view (metadata list, write-only create, delete, referenced-secret 409, in-place
+list updates and load errors), the detail **Provider** override (GET display, Save/Clear PUT
+bodies, cached provider names, loading/error states) and the **Retention** view (report facts
+and candidates, disabled state, two-step confirmation and POST, result/errors, in-place
+refresh), the CSS architecture (base selectors/declarations, one `#luna-css` as
 the last `<head>` style with generated atomic rules, marker+atom classes across views, every
 rendered atom wired per view, one unchanged sheet across view switching/updates, no
 runtime-injected legacy style), and the fake-bridge Open a folder / Save to folder flows. The
@@ -576,11 +668,14 @@ status/served/validation/time text, permission display, scope choices, action bo
 `src/styles_wbtest.mbt`, `src/styles_migration_wbtest.mbt` (see
 [Tradeoff and test coverage](#tradeoff-and-test-coverage)), `src/bridge_wbtest.mbt` (P2
 helpers), `src/registries_wbtest.mbt` (ADR 0035 parsers, request bodies, MCP tools-JSON
-validation, toolhost decisions, error text) and `src/components_wbtest.mbt` (the pure
-`action_label`/`aria_bool` wording) and `src/shell_wbtest.mbt` (+5 js tests: session/timeline
-key lookup, meta/subtask/hint formatting, project select lookup/labels). They run offline with
-the UI's **106** js-target MoonBit tests in `just moon-test` (and `moon test -p limes/ui/src`;
-v0.19.3: 73, +11 P2 bridge, +15 registry helpers, +2 component helpers, +5 shell helpers).
+validation, toolhost decisions, error text, provider api tags/credential modes, secrets and
+session-provider helpers), `src/retention_wbtest.mbt` (retention report/prune parsers and text)
+and `src/components_wbtest.mbt` (the pure `action_label`/`aria_bool` wording) and
+`src/shell_wbtest.mbt` (+5 js tests: session/timeline key lookup, meta/subtask/hint formatting,
+project select lookup/labels). They run offline with the UI's **111** js-target MoonBit tests in
+`just moon-test` (and `moon test -p limes/ui/src`; v0.19.3: 73, +11 P2 bridge, +15 registry
+helpers, +2 component helpers, +5 shell helpers, +2 completed provider/secrets/session-provider
+helpers, +3 retention helpers).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -637,12 +732,16 @@ npm install --prefix /tmp/domtest jsdom
   static ES module with no code-splitting, minification or Playwright visual pass (jsdom
   proves the DOM, not layout).
 - **Lazy metadata.** `connect()` never calls `/api/tools`, `/api/tool-proposals`, `/api/providers`,
-  `/api/mcp-servers`, `/api/skills` or `/api/toolhost`; the first opening of each view does.
-  Proposals has no polling and no action on open; only `Refresh` (or a successful action)
-  reloads it. The registry views load on every open/Refresh and after each successful action;
-  none polls. `tools_loaded` caches a reopen; a failed load stays retryable on every view.
+  `/api/mcp-servers`, `/api/skills`, `/api/toolhost`, `/api/secrets` or `/api/retention`; the
+  first opening of each view does. Proposals has no polling and no action on open; only
+  `Refresh` (or a successful action) reloads it. The registry/Secrets/Retention views load on
+  every open/Refresh and after each successful action; none polls. `tools_loaded` caches a
+  reopen; a failed load stays retryable on every view. Selecting a session reads
+  `GET /api/sessions/{id}/provider` and (once per connection, cached across selections and
+  invalidated by provider changes) `GET /api/providers` for the detail control; neither is
+  fetched by a poll.
 - **Shared reactive components.** `ui/src/components.mbt` holds the shared reactive pieces
-  the four registry views, Proposals, the Tools artifacts panel, Files and Projects use: the
+  the person-facing views, Proposals, the Tools artifacts panel, Files and Projects use: the
   pane frame/header
   (`pane_frame`, `pane_header` with a static title, dynamic count via `text_dyn` and dynamic
   action buttons), `action_button` (static class, dynamic label, disabled/title attributes),
@@ -652,8 +751,10 @@ npm install --prefix /tmp/domtest jsdom
   notice/error/loading/empty), `card_list` (`show` + `for_each` with a caller-chosen list
   class; `registry_list` wraps it with the registry marker class), card shells (`list_card`,
   `card_head`), and form helpers (`form_title`, `form_field`, `form_textarea`,
-  `form_checkbox_row` / generic `checkbox_row`, `form_select_row`, `form_actions`,
-  `form_hint`, `form_shell`). They keep the existing marker classes and DOM ids.
+  `form_checkbox_row` / generic `checkbox_row`, `form_select_row`,
+  `form_select_labeled_row` (value/label option pairs for the credential mode and stored-secret
+  selectors), `form_actions`, `form_hint`, `form_shell`). They keep the existing marker classes
+  and DOM ids.
   `reactive_text` wraps `text_dyn` in `untracked` for its construction-time read, so a
   count/label built inside a view subscribes only the text node, not the view's root. The
   session shell, detail, New form, human files and Open-a-folder panel now use the same
@@ -665,10 +766,11 @@ npm install --prefix /tmp/domtest jsdom
   `ui/src/{styles,shell_styles,files_styles,bridge_styles,registries_styles}.mbt` and emitted
   as one generated `<style id="luna-css">` injected before first render (no `files_css()` or
   other runtime-injected legacy style; see [CSS architecture](#css-architecture-v0193)).
-  Proposals code/state/helpers live in `ui/src/proposals.mbt`; the ADR 0035 registries
-  (Providers/MCP/Skills/Toolhost state, actions, views and pure parsers/bodies) live in
-  `ui/src/registries.mbt`, with the shared reactive view pieces in `ui/src/components.mbt`;
-  all are wired in `ui/src/main.mbt`. Tools and Proposals read JSON
+  Proposals code/state/helpers live in `ui/src/proposals.mbt`; the ADR 0035 registries and
+  the Secrets view/session-provider control (Providers/MCP/Skills/Toolhost/Secrets state,
+  actions, views and pure parsers/bodies) live in `ui/src/registries.mbt`; the Retention view
+  and its parsers live in `ui/src/retention.mbt`; the shared reactive view pieces are in
+  `ui/src/components.mbt`; all are wired in `ui/src/main.mbt`. Tools and Proposals read JSON
   with the same hand-rolled helpers as session rows (no serialization dependency);
   `inputSchema`/`permissions` stay `Json` and render with `stringify()`, and `short_digest`,
   `allowlist_text`, `tools_label` are pure whitebox-tested helpers. Proposals scope and

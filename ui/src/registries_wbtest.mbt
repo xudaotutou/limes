@@ -26,11 +26,15 @@ test "providers: parser reads rows, tolerates defaults and derives is_default fr
   assert_eq(list[0].name, "magpie")
   assert_eq(list[0].base_url, "https://magpie.example/v1")
   assert_eq(list[0].style, "openai")
+  assert_eq(list[0].api_tags.join(","), "fast")
+  assert_eq(list[0].anthropic_version, "")
   assert_true(list[0].has_credential)
   assert_true(list[0].is_default)
   assert_true(list[0].enabled)
   assert_eq(list[1].name, "claude")
   assert_eq(list[1].style, "anthropic")
+  assert_eq(list[1].api_tags.length(), 0)
+  assert_eq(list[1].anthropic_version, "")
   assert_false(list[1].has_credential)
   // A missing is_default is derived from the top-level default; a missing enabled means enabled.
   assert_true(list[1].is_default == false)
@@ -119,6 +123,224 @@ test "providers: style options, labels and credential facts" {
   assert_eq(provider_style_text("openai"), "openai")
   assert_eq(provider_credential_text(true), "API key: set")
   assert_eq(provider_credential_text(false), "API key: not set")
+}
+
+///|
+test "providers: api tags, credential modes and completed create/update bodies" {
+  assert_eq(parse_api_tags_text("").unwrap().join(","), "")
+  assert_eq(
+    parse_api_tags_text("fast, long-context").unwrap().join(","),
+    "fast,long-context",
+  )
+  assert_eq(
+    parse_api_tags_text(" fast , , long ").unwrap().join(","),
+    "fast,long",
+  )
+  assert_eq(
+    parse_api_tags_text("[\"fast\",\"long\"]").unwrap().join(","),
+    "fast,long",
+  )
+  let expected = api_tags_error_text()
+  assert_eq(parse_api_tags_text("{not json").unwrap_err(), expected)
+  assert_eq(parse_api_tags_text("[\"ok\", 5]").unwrap_err(), expected)
+  assert_eq(parse_api_tags_text("[\"\"]").unwrap_err(), expected)
+  let too_many : Array[String] = []
+  for i in 0..<33 {
+    too_many.push("t" + i.to_string())
+  }
+  assert_eq(parse_api_tags_text(too_many.join(",")).unwrap_err(), expected)
+  assert_eq(provider_tags_text_value(["fast", "long"]), "fast, long")
+  assert_eq(provider_tags_text([]), "api tags: none")
+  assert_eq(provider_tags_text(["fast", "long"]), "api tags: fast, long")
+  assert_eq(provider_anthropic_version_text(""), "anthropic version: not set")
+  assert_eq(
+    provider_anthropic_version_text("2023-06-01"),
+    "anthropic version: 2023-06-01",
+  )
+  // Credential choices: add offers new/existing; edit adds keep and (only with a stored
+  // credential) clear.
+  let add_modes = credential_mode_options(false, false)
+  assert_eq(add_modes.length(), 2)
+  assert_eq(add_modes[0].0, "new")
+  assert_eq(add_modes[1].0, "existing")
+  let edit_modes = credential_mode_options(true, true)
+  assert_eq(edit_modes.length(), 4)
+  assert_eq(edit_modes[0].0, "keep")
+  assert_eq(edit_modes[3].0, "clear")
+  assert_eq(credential_mode_options(true, false).length(), 3)
+  // The four mutually-exclusive credential outcomes.
+  assert_eq(credential_body_fields("keep", "", "", "API key").length(), 0)
+  let inline = parse_json(
+    Json::object(
+      Map::Map([
+        (
+          "credential",
+          credential_body_fields("keep", "sk-1", "", "API key")[0].1,
+        ),
+      ]),
+    ).stringify(),
+  )
+  assert_eq(json_string(json_field(inline, "credential"), "value"), "sk-1")
+  let keyword = credential_body_fields("new", " sk-2 ", "", "API key")
+  assert_eq(json_string(keyword[0].1, "value"), "sk-2")
+  let reference_fields = credential_body_fields(
+    "existing", "sk-ignored", "sec_000000000000000000000001", "API key",
+  )
+  assert_eq(reference_fields.length(), 1)
+  assert_eq(reference_fields[0].0, "credential_ref")
+  assert_eq(
+    reference_fields[0].1.stringify(),
+    "\"sec_000000000000000000000001\"",
+  )
+  let cleared = credential_body_fields("clear", "sk-ignored", "", "API key")
+  assert_eq(cleared.length(), 1)
+  assert_eq(cleared[0].0, "credential")
+  assert_eq(cleared[0].1.stringify(), "null")
+  // Validation only rejects the cases the form promises to catch.
+  assert_eq(
+    credential_validation_error("keep", "", "", true, true, "API key"),
+    "",
+  )
+  assert_eq(
+    credential_validation_error("keep", "", "", false, false, "API key"),
+    "",
+  )
+  assert_true(
+    credential_validation_error("new", "", "", true, true, "API key").contains(
+      "Enter a new API key",
+    ),
+  )
+  assert_true(
+    credential_validation_error("existing", "", "", true, true, "API key").contains(
+      "Select an existing secret",
+    ),
+  )
+  assert_true(
+    credential_validation_error("clear", "", "", false, false, "API key").contains(
+      "no stored",
+    ),
+  )
+  // Create: tags/enabled/anthropic_version/credential_ref round-trip; blank anthropic omitted.
+  let created = provider_create_body(
+    "tagged",
+    "https://tagged.example/v1",
+    "openai",
+    "",
+    false,
+    enabled=false,
+    api_tags=["fast", "long-context"],
+    anthropic_version="2023-06-01",
+    credential_mode="existing",
+    secret_id="sec_000000000000000000000001",
+  )
+  let created_data = parse_json(created)
+  assert_false(json_bool(created_data, "enabled"))
+  assert_eq(
+    json_field(created_data, "api_tags").stringify(),
+    "[\"fast\",\"long-context\"]",
+  )
+  assert_eq(json_string(created_data, "anthropic_version"), "2023-06-01")
+  assert_eq(
+    json_string(created_data, "credential_ref"),
+    "sec_000000000000000000000001",
+  )
+  assert_false(created.contains("\"credential\""))
+  assert_false(created.contains("make_default"))
+  let plain = provider_create_body(
+    "plain", "https://plain.example/v1", "auto", "", false,
+  )
+  assert_false(plain.contains("anthropic_version"))
+  // Update: a blank anthropic version clears with null; tags/enabled are sent; clear uses null.
+  let updated = provider_update_body(
+    "https://tagged.example/v1",
+    "anthropic",
+    "",
+    enabled=false,
+    api_tags=["a", "b"],
+    anthropic_version="",
+    credential_mode="clear",
+  )
+  let updated_data = parse_json(updated)
+  assert_false(json_bool(updated_data, "enabled"))
+  assert_eq(json_field(updated_data, "api_tags").stringify(), "[\"a\",\"b\"]")
+  assert_eq(json_field(updated_data, "anthropic_version"), Json::null())
+  assert_eq(json_field(updated_data, "credential"), Json::null())
+  assert_false(updated.contains("credential_ref"))
+  assert_false(updated.contains("name"))
+  let updated_version = parse_json(
+    provider_update_body(
+      "https://tagged.example/v1",
+      "openai",
+      "",
+      anthropic_version="2024-01-01",
+    ),
+  )
+  assert_eq(json_string(updated_version, "anthropic_version"), "2024-01-01")
+}
+
+///|
+test "secrets: metadata parser, labels, create body and session provider helpers" {
+  let body = "{\"secrets\":[" +
+    "{\"id\":\"sec_000000000000000000000001\",\"kind\":\"provider-api-key\"," +
+    "\"label\":\"shared\",\"fingerprint\":\"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"," +
+    "\"created_at\":1797812000,\"updated_at\":1797812060}," +
+    "{\"id\":\"sec_000000000000000000000002\",\"kind\":\"git-token\",\"label\":\"\"}]}"
+  let rows = parse_secrets(body)
+  assert_eq(rows.length(), 2)
+  assert_eq(rows[0].id, "sec_000000000000000000000001")
+  assert_eq(rows[0].kind, "provider-api-key")
+  assert_eq(rows[0].label, "shared")
+  assert_eq(rows[0].fingerprint.length(), 64)
+  assert_true(rows[0].created_at != "")
+  assert_true(rows[0].updated_at != "")
+  assert_eq(rows[1].label, "")
+  assert_eq(rows[1].created_at, "")
+  assert_eq(parse_secrets("{}").length(), 0)
+  assert_eq(parse_secrets("not json").length(), 0)
+  assert_eq(
+    parse_created_secret_id(
+      "{\"secret\":{\"id\":\"sec_000000000000000000000003\"}}",
+    ),
+    "sec_000000000000000000000003",
+  )
+  assert_eq(parse_created_secret_id("{}"), "")
+  // Option labels carry metadata only, and include the id so equal labels stay distinct.
+  let label = secret_option_label(rows[0])
+  assert_true(label.contains("shared"))
+  assert_true(label.contains("sec_000000000000000000000001"))
+  assert_true(label.contains("provider-api-key"))
+  assert_true(label.contains("abcdef012345"))
+  assert_false(label.contains("value"))
+  let options = secret_select_options(rows)
+  assert_eq(options.length(), 3)
+  assert_eq(options[0].0, "")
+  assert_eq(options[1].0, "sec_000000000000000000000001")
+  assert_true(secret_select_options([])[0].1.contains("No stored secrets"))
+  assert_eq(secret_label_text(""), "label: —")
+  assert_eq(secret_label_text("shared"), "label: shared")
+  assert_eq(secret_times_text("", ""), "")
+  assert_eq(secret_times_text("c", ""), "created c")
+  assert_true(secret_times_text("c", "u").contains("created c"))
+  assert_true(secret_times_text("c", "u").contains("updated u"))
+  // Create body carries the write-only value once and no unexpected field.
+  let created = secret_create_body("git-token", "repo", "tok-secret")
+  let data = parse_json(created)
+  assert_eq(json_string(data, "kind"), "git-token")
+  assert_eq(json_string(data, "label"), "repo")
+  assert_eq(json_string(data, "value"), "tok-secret")
+  assert_false(created.contains("fingerprint"))
+  // Session provider bodies and labels.
+  assert_eq(session_provider_body(Some("magpie")), "{\"provider\":\"magpie\"}")
+  assert_eq(session_provider_body(None), "{\"provider\":null}")
+  let opts = session_provider_options(["magpie", "", "claude"])
+  assert_eq(opts.length(), 3)
+  assert_eq(opts[0].0, "")
+  assert_eq(opts[0].1, "Use default")
+  assert_eq(opts[1].0, "magpie")
+  assert_eq(opts[2].0, "claude")
+  assert_eq(session_provider_current_text(true, ""), "Provider: default")
+  assert_eq(session_provider_current_text(true, "magpie"), "Provider: magpie")
+  assert_true(session_provider_current_text(false, "").contains("loading"))
 }
 
 // ---------------------------------------------------------------------------------------

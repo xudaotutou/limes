@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1884 shell checks + 252 Rust tests + 752 MoonBit tests, all offline
+just check   # 1884 shell checks + 252 Rust tests + 757 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -30,8 +30,8 @@ below say what each suite covers, not how many lines it prints.
 **v0.21.0 totals:** **1884** shell checks (`just check`; ADR 0035 adds provider/secret/MCP/
 skill/registry/toolhost assertions across `provider_lease_tests.sh` 19, `mcp_console_tests.sh`
 55, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
-**252** Rust tests, **752** MoonBit tests (wasm 116, js **106**, native **530**; console **468**
-= src 88, server 73, core 71, launcher 149, session 41, db 46), **106** UI js tests, **1519**
+**252** Rust tests, **757** MoonBit tests (wasm 116, js **111**, native **530**; console **468**
+= src 88, server 73, core 71, launcher 149, session 41, db 46), **111** UI js tests, **1562**
 wire assertions, **125** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **35** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
@@ -435,7 +435,7 @@ v5) and were not run in the local loop.
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **v0.21.0 MoonBit totals: 752** = wasm 116 + js **106** + native **530** (console **468** =
+  **v0.21.0 MoonBit totals: 757** = wasm 116 + js **111** + native **530** (console **468** =
   src 88, server 73, core 71, launcher 149, session 41, db 46; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net).
@@ -541,8 +541,9 @@ v5) and were not run in the local loop.
   media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
   `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
   the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
-  wire assertions total **1,519** (1,297 + 172 registry + 13 registry in-place/edit-switch +
-  12 Proposals/Tools + 13 Files/Projects + 12 session-shell assertions).
+  wire assertions total **1,562** (1,297 + 172 registry + 13 registry in-place/edit-switch +
+  12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
+  assertions).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
   [v0.20.0](releases/v0.20.0.md#verification) notes; v0.19.2 pilot in
   [its notes](releases/v0.19.2.md#verification).
@@ -670,11 +671,11 @@ offline and without a GUI:
   **Save to folder** (candidates, destination, plan warning, overwrite confirmation,
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
-  assertions. Counts at v0.21.0: **106** js tests (84 + 15 registry + 2 component + 5 session-shell
-  helpers), **1,519** wire assertions (1,297 + 172 registry + 13 registry in-place/edit-switch
-  + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell; existing 1,297 green);
-  `build/ui/app.js` **1,619,592 B** (+195,796 over v0.20.0), `build/ui/index.html` stays the
-  1,831 B base layer.
+  assertions. Counts at v0.21.0: **111** js tests (84 + 17 registry + 2 component + 5 session-shell
+  + 3 retention helpers), **1,562** wire assertions (1,297 + 172 registry + 13 registry
+  in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
+  Secrets/Retention/provider-gap; existing 1,297 green); `build/ui/app.js` **1,723,981 B**
+  (+300,185 over v0.20.0), `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**
   `tests/console_container_tests.sh` asserts `host_bridge` is non-null after local `start`, the
   bridge answers `/health`, the state file is `0600` with a live pid and no token, a second

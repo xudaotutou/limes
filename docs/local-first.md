@@ -101,8 +101,8 @@ MCP-touching request). The browser views live in the sidebar beside **Tools** an
 person bearer token.
 
 - **Providers** (`Providers` view; `GET/POST /api/providers`, `PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/default`,
-  `PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
-  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may override the provider for its gateway. Credentials are **write-only**: the form sends
+  `GET,PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
+  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may read, override or clear its provider for its gateway. Credentials are **write-only**: the form sends
   `credential: {label?, value}` (or you reference an existing `credential_ref: "sec_…"`); the API only ever answers `has_credential`. The secret
   value lives in the console secret store, never in `console.db`.
 - **MCP servers** (`MCP` view; `GET/POST /api/mcp-servers`, `PUT/DELETE /api/mcp-servers/{name}`). A server stores `{name, url, auth_header?,
@@ -915,7 +915,7 @@ allowed only for upload content.
 | `GET /api/sessions/{id}/artifacts/{aid}` | Download an artifact (attachment; GET audited as `artifact_download`, HEAD not audited) |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | Safe preview (415 unsupported, 413 too large; not audited) |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, when the local host bridge is running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote/no-env is `null` (P2) |
-| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `PUT /api/sessions/{id}/provider` | Person provider registry: list/create (201)/update/delete (204)/set default/per-session override; inline `credential:{label?,value}` or `credential_ref`, mutually exclusive; never returns a secret; audits `provider_create`/`update`/`delete` |
+| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | Person provider registry: list/create (201)/update/delete (204)/set default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref`, mutually exclusive; never returns a secret; audits `provider_create`/`update`/`delete` |
 | `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | Person MCP server registry: `tools` optional/`[]` allowed, optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; reserved names refused; no network probe; audits `mcp_server_create`/`update`/`delete` |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |

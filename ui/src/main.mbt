@@ -328,6 +328,12 @@ struct App {
   provider_style : Ref[String]
   provider_key : Ref[String]
   provider_make_default : @resource.Signal[Bool]
+  provider_enabled : @resource.Signal[Bool]
+  provider_api_tags : Ref[String]
+  provider_anthropic_version : Ref[String]
+  provider_cred_mode : @resource.Signal[String]
+  provider_secret_id : @resource.Signal[String]
+  provider_editing_has_credential : @resource.Signal[Bool]
   show_mcp : @resource.Signal[Bool]
   mcp_servers : @resource.Signal[Array[McpServerInfo]]
   mcp_loaded : @resource.Signal[Bool]
@@ -343,6 +349,9 @@ struct App {
   mcp_tools : Ref[String]
   mcp_sessions_text : Ref[String]
   mcp_enabled : @resource.Signal[Bool]
+  mcp_cred_mode : @resource.Signal[String]
+  mcp_secret_id : @resource.Signal[String]
+  mcp_editing_has_credential : @resource.Signal[Bool]
   show_skills : @resource.Signal[Bool]
   skills : @resource.Signal[Array[SkillInfo]]
   skills_loaded : @resource.Signal[Bool]
@@ -358,6 +367,40 @@ struct App {
   toolhost_loading : @resource.Signal[Bool]
   toolhost_error : @resource.Signal[String]
   toolhost_acting : @resource.Signal[String]
+  /// Secrets view (write-only metadata): the shared list is also what the provider and MCP
+  /// credential selectors read. The value draft is write-only and is never rendered back.
+  show_secrets : @resource.Signal[Bool]
+  secrets : @resource.Signal[Array[SecretInfo]]
+  secrets_loaded : @resource.Signal[Bool]
+  secrets_loading : @resource.Signal[Bool]
+  secrets_error : @resource.Signal[String]
+  secrets_acting : @resource.Signal[String]
+  secret_kind : Ref[String]
+  secret_label : Ref[String]
+  secret_value : Ref[String]
+  /// Retention view: what the next sweep would remove and the (confirmed) prune action.
+  show_retention : @resource.Signal[Bool]
+  retention_report : @resource.Signal[RetentionReport?]
+  retention_loaded : @resource.Signal[Bool]
+  retention_loading : @resource.Signal[Bool]
+  retention_error : @resource.Signal[String]
+  retention_acting : @resource.Signal[Bool]
+  retention_result : @resource.Signal[RetentionPruneResult?]
+  retention_confirm : @resource.Signal[Bool]
+  retention_timer : Ref[@js.Timer?]
+  /// The selected session's provider override (GET/PUT /api/sessions/{id}/provider) and the
+  /// cached provider names the compact detail control offers. Loaded on selection, never in a
+  /// poll; a provider registry change invalidates the cached names.
+  session_provider : @resource.Signal[String]
+  session_provider_loaded : @resource.Signal[Bool]
+  session_provider_loading : @resource.Signal[Bool]
+  session_provider_error : @resource.Signal[String]
+  session_provider_draft : @resource.Signal[String]
+  session_provider_acting : @resource.Signal[String]
+  session_provider_choices : @resource.Signal[Array[String]]
+  session_provider_choices_loaded : @resource.Signal[Bool]
+  session_provider_choices_loading : @resource.Signal[Bool]
+  session_provider_choices_error : @resource.Signal[String]
   /// P1b repo actions in the Files view: the optional push branch draft and in-flight flags.
   push_branch : Ref[String]
   pushing : @resource.Signal[Bool]
@@ -1359,6 +1402,7 @@ fn App::clear_selection(self : App) -> Unit {
   self.close_files()
   self.clear_files_data()
   self.reset_human_state()
+  self.reset_session_provider()
   self.selected.set("")
   self.events.set([])
   self.detail.set("idle")
@@ -1399,6 +1443,7 @@ fn App::select(self : App, id : String) -> Unit {
   self.show_projects.set(false)
   self.show_proposals.set(false)
   self.close_registry_views()
+  self.reset_session_provider()
   // The Files view belongs to the previous session: close it and forget its data, so a late
   // answer for the old id cannot appear under the new selection.
   self.close_files()
@@ -1415,6 +1460,8 @@ fn App::select(self : App, id : String) -> Unit {
   self.load_facts()
   self.load_human_files(id)
   self.load_events()
+  self.load_session_provider(id)
+  self.load_session_provider_choices()
   self.start_polling()
 }
 
@@ -3051,6 +3098,7 @@ fn selected_detail(app : App) -> DomNode {
       ]
     }),
     show(has_meta, fn() { meta_section(app) }),
+    session_provider_control(app),
     show(fn() { detail() == "loading" && timeline().length() == 0 }, fn() {
       p(class=view_hint_class()) <| [
         text("Loading events…"),
@@ -3570,7 +3618,42 @@ fn main_view(app : App) -> DomNode {
         !app.show_providers.get() &&
         !app.show_mcp.get() &&
         !app.show_skills.get() &&
-        !app.show_toolhost.get()
+        !app.show_toolhost.get() &&
+        app.show_secrets.get()
+      },
+      fn() { secrets_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        !app.show_mcp.get() &&
+        !app.show_skills.get() &&
+        !app.show_toolhost.get() &&
+        !app.show_secrets.get() &&
+        app.show_retention.get()
+      },
+      fn() { retention_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        !app.show_mcp.get() &&
+        !app.show_skills.get() &&
+        !app.show_toolhost.get() &&
+        !app.show_secrets.get() &&
+        !app.show_retention.get()
       },
       fn() { session_pane(app) },
     ),
@@ -3648,6 +3731,20 @@ fn main_view(app : App) -> DomNode {
         fn() { app.show_toolhost.get() },
         fn() { "Toolhost" },
         fn() { app.toggle_toolhost() },
+      ),
+      toggle_button(
+        "secrets-toggle",
+        fn(pressed) { registry_toggle_class("secrets-toggle", pressed) },
+        fn() { app.show_secrets.get() },
+        fn() { "Secrets" },
+        fn() { app.toggle_secrets() },
+      ),
+      toggle_button(
+        "retention-toggle",
+        fn(pressed) { registry_toggle_class("retention-toggle", pressed) },
+        fn() { app.show_retention.get() },
+        fn() { "Retention" },
+        fn() { app.toggle_retention() },
       ),
       button(
         id="disconnect",
@@ -3847,6 +3944,12 @@ fn main {
         provider_style: Ref("auto"),
         provider_key: Ref(""),
         provider_make_default: signal(false),
+        provider_enabled: signal(true),
+        provider_api_tags: Ref(""),
+        provider_anthropic_version: Ref(""),
+        provider_cred_mode: signal("new"),
+        provider_secret_id: signal(""),
+        provider_editing_has_credential: signal(false),
         show_mcp: signal(false),
         mcp_servers: signal([]),
         mcp_loaded: signal(false),
@@ -3862,6 +3965,9 @@ fn main {
         mcp_tools: Ref(""),
         mcp_sessions_text: Ref(""),
         mcp_enabled: signal(true),
+        mcp_cred_mode: signal("new"),
+        mcp_secret_id: signal(""),
+        mcp_editing_has_credential: signal(false),
         show_skills: signal(false),
         skills: signal([]),
         skills_loaded: signal(false),
@@ -3877,6 +3983,34 @@ fn main {
         toolhost_loading: signal(false),
         toolhost_error: signal(""),
         toolhost_acting: signal(""),
+        show_secrets: signal(false),
+        secrets: signal([]),
+        secrets_loaded: signal(false),
+        secrets_loading: signal(false),
+        secrets_error: signal(""),
+        secrets_acting: signal(""),
+        secret_kind: Ref(""),
+        secret_label: Ref(""),
+        secret_value: Ref(""),
+        show_retention: signal(false),
+        retention_report: signal(None),
+        retention_loaded: signal(false),
+        retention_loading: signal(false),
+        retention_error: signal(""),
+        retention_acting: signal(false),
+        retention_result: signal(None),
+        retention_confirm: signal(false),
+        retention_timer: Ref(None),
+        session_provider: signal(""),
+        session_provider_loaded: signal(false),
+        session_provider_loading: signal(false),
+        session_provider_error: signal(""),
+        session_provider_draft: signal(""),
+        session_provider_acting: signal(""),
+        session_provider_choices: signal([]),
+        session_provider_choices_loaded: signal(false),
+        session_provider_choices_loading: signal(false),
+        session_provider_choices_error: signal(""),
         push_branch: Ref(""),
         pushing: signal(false),
         patch_exporting: signal(false),
