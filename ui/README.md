@@ -11,7 +11,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,588,168 B release (~1.59 MB)
+build/ui/app.js       one ES module, no imports, 1,619,592 B release (~1.62 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -77,21 +77,23 @@ refusal is shown in the console's own words rather than as a generic HTTP error:
 the deployment is read-only (`LIMES_LAUNCHER=none`; the New form stays open so the task can be
 edited and retried elsewhere), while `400`/`403`/`409`/`404` show the server's `{"error":…}`
 sentence. Stop session asks first: the button turns into *"Confirm stop session?"* and only a
-second click within 3 s sends the request (a repaint, not `window.confirm`).
+second click within 3 s sends the request (a state change, not `window.confirm`).
 
 ## Live UI behaviour
 
 - **Refresh without reload.** The sidebar refreshes every 5 s (new sessions, status, turns,
   spend), the open session's facts every 3 s while running, and its timeline every 1.5 s by
-  `?since=`. An unchanged refresh does not repaint; the timeline keeps the person's scroll
-  position while reading older turns and follows the end only when already at it. A failed
+  `?since=`. No refresh repaints the page: changed text/classes/lists patch in place, and the
+  timeline keeps the person's scroll position while reading older turns and follows the end
+  only when already at it. A failed
   background poll (non-401) raises a non-blocking "console unreachable — retrying" banner
   while keeping data and the action notice; the next successful poll clears it. If the
   selected session disappears (404 from detail/events or missing from a successful list
   refresh), selection, detail and polling are cleared and a notice explains why.
 - **Keyboard.** Enter connects from the token field; Enter or Space selects a session row; the
   New-session form focuses its task box and Ctrl/Command+Enter starts it. Focus and scroll
-  survive background repaints; the sidebar and detail pane keep their own positions.
+  survive background updates because their elements are never replaced; the sidebar, detail
+  pane and full-pane views keep their own positions.
 - **What the detail shows.** Task as title, session id, status/turns/spend, recorded model
   endpoint for a console launch, the model's summary, delegated subtasks, and bounded failure
   diagnostics (Pod phase, container states, recent events) after a failed launch. Nothing is
@@ -435,10 +437,10 @@ CSS build step:
     variants. The sheet is deterministic, independent of legacy global CSS registries, never
     needs re-injection on state change, and uses neither `with_vars` nor inline `style`.
   - `install_luna_styles()` (called once at startup from `ui/src/main.mbt`, before first
-    render) injects `<style id="luna-css">` into `<head>` after the base block and is a no-op
-    on a second call. `render_to` owns `#app` only, so the style survives every repaint and
-    view switch. There is no `files_css()`/`files-styles` or other runtime-injected legacy
-    stylesheet.
+    mount) injects `<style id="luna-css">` into `<head>` after the base block and is a no-op
+    on a second call. `#app` is mounted once and only subtrees switch, so the style survives
+    every update and view switch. There is no `files_css()`/`files-styles` or other
+    runtime-injected legacy stylesheet.
 - **Mapping and coverage (v0.19.3).** The 271 unique old declarations across 252 old rule
   blocks map to **239 declarations in the generated sheet + 39 in the base layer, with 7
   overlaps and 0 unaccounted**; 245 old selectors are mapped. At v0.19.3 the generated
@@ -467,19 +469,20 @@ CSS build step:
 - **Test the wiring.** Whitebox tests (`ui/src/styles_migration_wbtest.mbt`) for the
   declaration manifest, helper→atom wiring, variants and purity; wire assertions for base
   selectors/declarations, rendered atoms in `#luna-css`, and one unchanged `#luna-css` across
-  view switching/repaints.
+  view switching/updates.
 
 ### Tradeoff and test coverage
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
-  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → **1,588,168 B**
-  (current): the ADR 0035 registries — four views, forms/actions, parsing, write-only
-  credential bodies and `registries_styles.mbt` — added **+177,685 B** over v0.20.0; the
-  shared reactive components + fine-grained registry rendering added **+12,074 B**; the
-  Proposals/Tools migration reuses those helpers and nets **−7,967 B** against the
-  registry-only bundle; the Files/Projects migration (stable frames, `for_each` lists,
-  preview and Save-to-folder panels, project form/cards, source/git/push actions) nets
-  **−17,420 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
+  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
+  → **1,619,592 B** (current): the ADR 0035 registries — four views, forms/actions, parsing,
+  write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
+  v0.20.0; the shared reactive components + fine-grained registry rendering added
+  **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
+  against the registry-only bundle; the Files/Projects migration (stable frames, `for_each`
+  lists, preview and Save-to-folder panels, project form/cards, source/git/push actions) nets
+  **−17,420 B**; the final shell migration (session/auth/New form/human files/Open-a-folder
+  panel as fine-grained regions, no root effect) adds **+31,424 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -499,13 +502,16 @@ CSS build step:
   v0.19.3; 904 old labels unchanged, 6 retargeted to the base/generated split) checks
   base-layer selectors/declarations, one `#luna-css` as the last `<head>` style with generated
   rules, every rendered atom wired per view, marker+atoms across views, and one unchanged sheet
-  across view switching/repaints; no runtime-injected legacy style. P2 added 166 wire
+  across view switching/updates; no runtime-injected legacy style. P2 added 166 wire
   assertions (1,131 → 1,297); v0.21.0 adds **185** registry wire assertions (172 registry +
   13 fine-grained in-place/edit-switch assertions; 1,297 → **1,482**); the Proposals/Tools
   migration adds **12** in-place assertions (1,482 → **1,494**); the Files/Projects migration
   adds **13** in-place assertions for the same-root Files frame, tabs, preview, save panel and
-  Projects list/form (1,494 → **1,507**).
-  Totals: **101** js tests and **1,507** wire assertions (v0.19.3: 73 / 1,131).
+  Projects list/form (1,494 → **1,507**); the final shell migration adds **12** in-place shell
+  assertions (stable session row, `#detail-body`, timeline row, notice, connection banner,
+  composer and auth panel identities plus dynamic text/class/disabled and phase remount;
+  1,507 → **1,519**).
+  Totals: **106** js tests and **1,519** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -531,10 +537,10 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,507** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,519** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
-fine-grained Files/Projects in-place): the token form
+fine-grained Files/Projects in-place + 12 final in-place shell assertions): the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)
@@ -560,7 +566,7 @@ network errors; action-level and view-level 401 returning to the token form; no 
 or `[object Object]` rendered; registry markers + atoms wired in the single `#luna-css`, base
 `index.html` unchanged), the CSS architecture (base selectors/declarations, one `#luna-css` as
 the last `<head>` style with generated atomic rules, marker+atom classes across views, every
-rendered atom wired per view, one unchanged sheet across view switching/repaints, no
+rendered atom wired per view, one unchanged sheet across view switching/updates, no
 runtime-injected legacy style), and the fake-bridge Open a folder / Save to folder flows. The
 test needs no server, network or real console.
 
@@ -571,9 +577,10 @@ status/served/validation/time text, permission display, scope choices, action bo
 [Tradeoff and test coverage](#tradeoff-and-test-coverage)), `src/bridge_wbtest.mbt` (P2
 helpers), `src/registries_wbtest.mbt` (ADR 0035 parsers, request bodies, MCP tools-JSON
 validation, toolhost decisions, error text) and `src/components_wbtest.mbt` (the pure
-`action_label`/`aria_bool` wording). They run offline with the UI's **101** js-target MoonBit
-tests in `just moon-test` (and `moon test -p limes/ui/src`; v0.19.3: 73, +11 P2 bridge, +15
-registry helpers, +2 component helpers).
+`action_label`/`aria_bool` wording) and `src/shell_wbtest.mbt` (+5 js tests: session/timeline
+key lookup, meta/subtask/hint formatting, project select lookup/labels). They run offline with
+the UI's **106** js-target MoonBit tests in `just moon-test` (and `moon test -p limes/ui/src`;
+v0.19.3: 73, +11 P2 bridge, +15 registry helpers, +2 component helpers, +5 shell helpers).
 
 **jsdom proves the DOM, not the browser.** Rendering, layout, focus and a real network stack
 are not covered; a Playwright job would be the next step and belongs in CI (the development
@@ -598,37 +605,37 @@ npm install --prefix /tmp/domtest jsdom
   `async`); the `http` module takes a plain `Map` of headers and returns a `Response` with
   `status`/`ok`/`text()`. Every request is one async call whose continuation sets signals — no
   state machine in rendering; both paths end in global `fetch`, which the test stubs.
-- **Root effect for the legacy views; fine-grained Proposals, Tools artifacts, registry,
-  Files and Projects views.** The root effect still renders the session/main shell
-  (token/connection, session list/selection/detail/events, notices, view-selection flags, and
-  P2 host-bridge capability, snapshot state and the in-memory grant) as one `render_to` tree.
-  For the four ADR 0035 views, Proposals, the Tools artifacts panel, Files and Projects it
-  reads only the view-selection signals (`show_providers`, `show_mcp`, `show_skills`,
-  `show_toolhost`, `show_proposals`, `show_tools`, `show_files`, `show_projects`); their
-  lists, forms, acting, loading, error, tabs, count, preview, workspace, save-panel and
-  push state is read inside `for_each` / `show` / `text_dyn` / `attr_dynamic*` callbacks and
-  updates in place, keeping the same `#providers-view` / `#mcp-view` / `#skills-view` /
-  `#toolhost-view` / `#proposals-view` / `#tools-view` / `#files-view` / `#projects-view`
-  element. The sidebar `Tools` label is a `reactive_text` node too, so a tools load/refresh
-  patches the label in place. Because the shared `notice` and the other legacy signals are
-  still root-read, an action that calls `say` (a successful proposal or project action, for
-  example) or a background poll that changes legacy state still repaints the shell;
-  registry/tools/proposal/files/projects data-only changes do not. The detail branch still
-  reads the projects list for a session's project tag (left for the root-shell migration),
-  and the New form's project select still reads projects while the New form is open.
-  Registry form drafts are Refs
-  (typing does not repaint); the write-only key Refs are cleared when the form closes and
-  never rendered; dynamic values read the editing signal + Ref so switching the edited card
-  re-prefills the form without disturbing typing. Proposal drafts are keyed by proposal id,
-  not row index, so they survive Refresh and reloads; a `for_each` card rebuilt by a refresh
-  re-prefills its scope select and reject reason input from those Refs, while acting/loading
-  disable its controls and patch its button labels in place. Re-rendering is cheaper than the
-  plumbing. The focused element and draft message survive a repaint (input value from a
-  `Ref`, focus restored by id). A repaint replaces the subtree, so the timeline is carried to
-  its newest event only when it was already showing it (within `scroll_slack` = 40 px of the
-  end, or on first render): reading older turns keeps their place while the poll appends rows
-  below; the sidebar, detail pane and Tool artifacts view keep their own scroll positions the
-  same way.
+- **Fine-grained shell: one mount, no whole-page `render_to`.** The page is built once at
+  startup (`mount_app` → one `render_to(app.el, shell(app))`); there is no root effect and no
+  later `render_to`. The four phases (token/auth, loading, error, main) and the right-pane
+  choices (session detail vs Tools/Files/Projects/Proposals/Providers/MCP/Skills/Toolhost) are
+  `show` regions, so switching a phase or a pane mounts/unmounts only that subtree. Every
+  remaining region — auth form, sidebar count/list/New button/toggles, the New form (task and
+  model Ref drafts, source mode, staged files, repository/project inputs and select, Run
+  commands, inline notice, Open-a-folder grant/snapshot panel), session detail header and
+  facts, timeline, composer (`say_bar`), action hints, human files, global notice and
+  connection banner — reads signals only inside `text_dyn`, `show`, `for_each`/`index_each`,
+  `attr_dynamic*` or a small effect. Session rows are keyed by session id, timeline rows by
+  `seq`, staged/human-file rows by index (`index_each`), and other data lists by item
+  reference; updates patch text/classes/attributes in place and only inserted/removed/changed
+  list rows reconcile. `#detail-body`, `#notice`, `#connection-banner`, `#say-input` and the
+  auth panel survive data updates; a phase or pane switch unmounts only the old subtree.
+- **Focus and scroll.** The old per-repaint focus/scroll snapshot was deleted with the root
+  effect. Focus requests are explicit: `App::request_focus` sets the target plus a tick
+  signal and a deferred effect focuses it after the pending state-driven mount/unmount (New
+  form open/cancel, returning to the token form, registry form open); inputs keep focus
+  naturally because they are not replaced. Session-list, Files and Tools scroll positions
+  persist because their elements persist; entering a view starts at its top. The detail pane's
+  scroll effect watches `selected` and `events`: a selection change scrolls `#detail-body` to
+  the top, a timeline update follows the newest event only when the pane was already within
+  `scroll_slack` = 40 px of the end, and a person reading older turns keeps their exact
+  position. Draft Refs (`new_task`, `new_model`, `new_repo_*`, `draft`, token, project forms)
+  are written by typing and explicit prefill/clear only; New-form programmatic clears bump a
+  `new_form_epoch` signal so a small effect mirrors the Refs into the mounted inputs, while
+  unrelated polls touch nothing. The old in-place view-selection/registry/Files/Projects
+  patterns are unchanged. Remaining limits are outside the renderer: the bundle is still one
+  static ES module with no code-splitting, minification or Playwright visual pass (jsdom
+  proves the DOM, not layout).
 - **Lazy metadata.** `connect()` never calls `/api/tools`, `/api/tool-proposals`, `/api/providers`,
   `/api/mcp-servers`, `/api/skills` or `/api/toolhost`; the first opening of each view does.
   Proposals has no polling and no action on open; only `Refresh` (or a successful action)
@@ -638,20 +645,21 @@ npm install --prefix /tmp/domtest jsdom
   the four registry views, Proposals, the Tools artifacts panel, Files and Projects use: the
   pane frame/header
   (`pane_frame`, `pane_header` with a static title, dynamic count via `text_dyn` and dynamic
-  action buttons), `action_button` (dynamic label, disabled/title attributes), `dynamic_hint`
-  / `error_hint` / `state_hint` (`show` + `text_dyn` for notice/error/loading/empty),
-  `card_list` (`show` + `for_each` with a caller-chosen list class; `registry_list` wraps it
-  with the registry marker class), card shells (`list_card`, `card_head`), and form helpers
-  (`form_title`, `form_field`, `form_textarea`, `form_checkbox_row`, `form_select_row`,
-  `form_actions`, `form_hint`, `form_shell`). They keep the existing marker classes and DOM
-  ids. `reactive_text` wraps `text_dyn` in `untracked` for its construction-time read, so a
-  count/label built while the root effect runs subscribes only the text node, not the root.
-  The remaining legacy views (auth/session shell, session detail/composer/list, New form,
-  human files, the P2 Open-a-folder snapshot flow/panel read by the New form and the other
-  bridge state) still use the root-effect whole-page render and can move to these helpers
-  incrementally. The Files/Projects migration also uses the generic `tab_button`/`tab_row`
-  helpers, the optional marker-class parameters on form/state helpers and `action_button`'s
-  optional `aria_label`/static `data_attrs`.
+  action buttons), `action_button` (static class, dynamic label, disabled/title attributes),
+  `reactive_button` (dynamic class as well; used by delete, composer and folder actions),
+  `toggle_button` (dynamic pressed class and `aria-pressed`, used by the sidebar view
+  switches), `dynamic_hint` / `error_hint` / `state_hint` (`show` + `text_dyn` for
+  notice/error/loading/empty), `card_list` (`show` + `for_each` with a caller-chosen list
+  class; `registry_list` wraps it with the registry marker class), card shells (`list_card`,
+  `card_head`), and form helpers (`form_title`, `form_field`, `form_textarea`,
+  `form_checkbox_row` / generic `checkbox_row`, `form_select_row`, `form_actions`,
+  `form_hint`, `form_shell`). They keep the existing marker classes and DOM ids.
+  `reactive_text` wraps `text_dyn` in `untracked` for its construction-time read, so a
+  count/label built inside a view subscribes only the text node, not the view's root. The
+  session shell, detail, New form, human files and Open-a-folder panel now use the same
+  helpers. The Files/Projects migration also uses the generic `tab_button`/`tab_row` helpers,
+  the optional marker-class parameters on form/state helpers and `action_button`'s optional
+  `aria_label`/static `data_attrs`.
 - **Styles.** `ui/site/index.html` is a base/token layer only (1,831 B, 11 selectors); all
   view CSS is declared in
   `ui/src/{styles,shell_styles,files_styles,bridge_styles,registries_styles}.mbt` and emitted
@@ -683,8 +691,8 @@ npm install --prefix /tmp/domtest jsdom
   background poll is a non-blocking banner, not the loading/error view.
 - **The luna gotchas that cost the most time**, in case the page is ever rewritten: element
   constructors take children positionally (`div(class="x") <| []`, not `div(class="x")`); a
-  region whose *shape* changes needs `render_to` plus an `effect` (unless it is inside the
-  fine-grained `show`/`for_each` helpers), because constructors build once; `ref_?` has
+  region whose *shape* changes uses `show` / `for_each` / `index_each` (constructors build
+  once); `render_to` is only the one-time mount of `#app`; `ref_?` has
   awkward inference, so finding the container by id is simpler than capturing it. `text_dyn`
   is for changing text only, and reads its getter once at construction: build root-level
   reactive text under `untracked` (`reactive_text`) or inside `show`/`for_each`.

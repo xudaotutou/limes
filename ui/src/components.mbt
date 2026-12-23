@@ -1,21 +1,21 @@
 ///|
-/// Reusable reactive building blocks for the right-pane fine-grained views.
+/// Reusable reactive building blocks for the fine-grained views.
 ///
-/// The legacy views are still rendered by one root effect with `render_to`; the ADR 0035
-/// registry views plus Proposals and the Tools artifacts panel instead build a stable frame
-/// and let Luna update only the parts that change. Every dynamic read of their data/loading/
-/// error/acting signals happens inside a `text_dyn`, `show`, `for_each`, `dyn_class` or
-/// `attr_dynamic*` callback, never while the root effect constructs the page. This module
-/// keeps that pattern in one place so the four registry views (Providers, MCP, Skills,
-/// Toolhost), Proposals and Tools artifacts do not repeat it.
+/// The whole page is mounted once; every phase, right-pane view and dynamic region builds a
+/// stable frame and lets Luna update only the parts that change. Every dynamic read of a
+/// view's data/loading/error/acting signals happens inside a `text_dyn`, `show`, `for_each`,
+/// `dyn_class` or `attr_dynamic*` callback, never while a view frame is constructed. This
+/// module keeps that pattern in one place so the shell (session list, detail, auth, New
+/// form, composer, human files), the four registry views (Providers, MCP, Skills, Toolhost),
+/// Proposals, Tools artifacts, Files and Projects do not repeat it.
 ///
 /// Classes come from the existing style modules; no CSS is added here.
 
 ///|
 /// A reactive text node whose initial value is read untracked. Luna's `text_dyn` calls its
-/// getter once while constructing the node; if that happens directly inside the root
-/// render effect, the root would subscribe to the registry signal and re-render the whole
-/// page. The node's own render effect still tracks the getter and updates it in place.
+/// getter once while constructing the node; if that happens directly inside a view's render
+/// root, the view would subscribe to the signal and rebuild its subtree. The node's own render
+/// effect still tracks the getter and updates it in place.
 fn reactive_text(content : () -> String) -> DomNode {
   @resource.untracked(fn() { text_dyn(content) })
 }
@@ -68,12 +68,12 @@ fn action_label(active : Bool, idle : String, active_label : String) -> String {
 }
 
 ///|
-/// One action button with a reactive label and disabled state. An empty title omits the
-/// `title` attribute; a non-empty title is kept dynamic (the toolhost explains why a control
-/// is unavailable).
-fn action_button(
+/// One action button with a reactive class, label and disabled state. An empty title omits
+/// the `title` attribute; a non-empty title is kept dynamic (the toolhost explains why a
+/// control is unavailable).
+fn reactive_button(
   id : String,
-  class_ : String,
+  class_ : () -> String,
   label : () -> String,
   disabled : () -> Bool,
   on_click : () -> Unit,
@@ -101,7 +101,58 @@ fn action_button(
   for pair in data_attrs {
     dyn_attrs.push((pair.0, attr_static(pair.1)))
   }
-  button(id~, class=class_, on=events().click(fn(_) { on_click() }), dyn_attrs~) <| [
+  button(
+    id~,
+    dyn_class=fn() { class_() },
+    on=events().click(fn(_) { on_click() }),
+    dyn_attrs~,
+  ) <| [
+    reactive_text(label),
+  ]
+}
+
+///|
+/// One action button with a static class, reactive label and disabled state (the common
+/// case). An empty title omits the `title` attribute; a non-empty title is kept dynamic.
+fn action_button(
+  id : String,
+  class_ : String,
+  label : () -> String,
+  disabled : () -> Bool,
+  on_click : () -> Unit,
+  title~ : () -> String = fn() { "" },
+  aria_label~ : String = "",
+  data_attrs~ : Array[(String, String)] = [],
+) -> DomNode {
+  reactive_button(
+    id,
+    fn() { class_ },
+    label,
+    disabled,
+    on_click,
+    title~,
+    aria_label~,
+    data_attrs~,
+  )
+}
+
+///|
+/// One pressable toggle button (the sidebar's Tools / Projects / Proposals / registry
+/// switches): its class and `aria-pressed` follow the pressed state, and its label is
+/// reactive (the Tools label carries a count once loaded).
+fn toggle_button(
+  id : String,
+  class_ : (Bool) -> String,
+  pressed : () -> Bool,
+  label : () -> String,
+  on_click : () -> Unit,
+) -> DomNode {
+  button(
+    id~,
+    dyn_class=fn() { class_(pressed()) },
+    dyn_attrs=[("aria-pressed", attr_dynamic(fn() { aria_bool(pressed()) }))],
+    on=events().click(fn(_) { on_click() }),
+  ) <| [
     reactive_text(label),
   ]
 }
@@ -296,20 +347,24 @@ fn form_textarea(
 }
 
 ///|
-/// One labelled checkbox row: the checked/disabled state and the label id are dynamic, the
-/// label class and the surrounding row class stay the registry ones.
-fn form_checkbox_row(
+/// One labelled checkbox row with caller-chosen classes: the checked/disabled state is
+/// dynamic while the row, input and label classes stay fixed. The New form's "Run commands"
+/// consent and the registry forms share this shape.
+fn checkbox_row(
   id : String,
   checked : () -> Bool,
   disabled : () -> Bool,
   aria_label : String,
   label_text : String,
   on_change : (Bool) -> Unit,
+  row_class~ : String,
+  check_class~ : String,
+  label_class~ : String,
 ) -> DomNode {
-  div(class=registry_check_row_class()) <| [
+  div(class=row_class) <| [
     input(
       id~,
-      class=registry_check_class(),
+      class=check_class,
       type_="checkbox",
       on=events().change(fn(ev) {
         on_change(ev.target().as_any()._get("checked").to_string() == "true")
@@ -320,10 +375,34 @@ fn form_checkbox_row(
         ("aria-label", attr_static(aria_label)),
       ],
     ),
-    label(for_=id, class=registry_check_label_class()) <| [
+    label(for_=id, class=label_class) <| [
       text(label_text),
     ],
   ]
+}
+
+///|
+/// One labelled checkbox row in the registry forms: the checked/disabled state is dynamic,
+/// the row/input/label classes stay the registry ones.
+fn form_checkbox_row(
+  id : String,
+  checked : () -> Bool,
+  disabled : () -> Bool,
+  aria_label : String,
+  label_text : String,
+  on_change : (Bool) -> Unit,
+) -> DomNode {
+  checkbox_row(
+    id,
+    checked,
+    disabled,
+    aria_label,
+    label_text,
+    on_change,
+    row_class=registry_check_row_class(),
+    check_class=registry_check_class(),
+    label_class=registry_check_label_class(),
+  )
 }
 
 ///|

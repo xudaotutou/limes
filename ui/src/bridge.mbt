@@ -1346,6 +1346,7 @@ fn App::finish_folder_snapshot(self : App, entries : Array[StagedFile]) -> Unit 
       self.new_repo_ref.val = ""
       self.new_repo_selected.set(false)
     }
+    self.sync_new_form_drafts()
     self.staged.set(next)
     self.upload_progress.set("")
     self.folder_grant.set(None)
@@ -2248,148 +2249,175 @@ fn folder_panel_visible(app : App) -> Bool {
 }
 
 ///|
+/// The grant summary body of the Open-a-folder panel: name/counts, empty/skipped facts and
+/// the Freehand statement. Mounted only while a grant is present; every part is reactive so
+/// a replacement grant patches the existing panel.
+fn folder_grant_details(app : App) -> DomNode {
+  let grant = fn() {
+    match app.folder_grant.get() {
+      Some(found) => found
+      None =>
+        {
+          id: "",
+          name: "",
+          files: 0,
+          bytes: 0.0,
+          skipped: [],
+          truncated: false,
+        }
+    }
+  }
+  let files = fn() { grant().files }
+  let skipped = fn() { grant().skipped }
+  let skipped_lines = fn() { skipped_entry_lines(grant().skipped) }
+  fragment([
+    p(id="folder-summary", class=snapshot_summary_class()) <| [
+      reactive_text(fn() {
+        let current = grant()
+        snapshot_summary_text(
+          current.files,
+          current.bytes,
+          current.skipped.length(),
+        )
+      }),
+    ],
+    show(fn() { files() == 0 }, fn() {
+      p(id="folder-empty", class=panel_hint_class()) <| [
+        text("The folder is empty"),
+      ]
+    }),
+    show(fn() { skipped().length() > 0 }, fn() {
+      ul(id="folder-skipped", class=snapshot_skipped_class()) <| [
+        index_each(skipped_lines, fn(line, index) {
+          li(
+            class=snapshot_skipped_item_class(),
+            dyn_attrs=[
+              (
+                "data-kind",
+                attr_dynamic(fn() {
+                  let current = skipped()
+                  if index >= 0 && index < current.length() {
+                    current[index].kind
+                  } else {
+                    ""
+                  }
+                }),
+              ),
+            ],
+          ) <| [
+            reactive_text(line),
+          ]
+        }),
+      ]
+    }),
+    show(fn() { grant().truncated }, fn() {
+      p(id="folder-skipped-truncated", class=panel_hint_class()) <| [
+        text("The skipped list is truncated; only the first entries are shown."),
+      ]
+    }),
+    p(id="folder-freehand", class=panel_hint_class()) <| [
+      text(snapshot_freehand_text()),
+    ],
+  ])
+}
+
+///|
 /// The New-session **Open a folder…** summary panel: folder name, summary line, skipped list
 /// (bounded scroll; path — reason), the Freehand statement, progress and error lines, and the
-/// explicit Snapshot/Cancel actions. Empty folders disable confirm and say so.
+/// explicit Snapshot/Cancel actions. Empty folders disable confirm and say so. The panel's
+/// body reads the grant/busy/progress/error signals only inside reactive callbacks, so a
+/// picker answer or upload progress patches the mounted panel in place.
 fn folder_snapshot_panel(app : App) -> DomNode {
-  let grant = app.folder_grant.get()
-  let busy = app.folder_busy.get()
-  let uploading = app.folder_uploading.get()
-  let creating = app.creating.get()
-  let error = app.folder_error.get()
-  let progress = app.folder_progress.get()
-  let children : Array[DomNode] = []
-  let name = match grant {
-    Some(found) => found.name
-    None => "Choose a folder"
-  }
-  children.push(
-    div(class=snapshot_head_class()) <| [
-      span(id="folder-name", class=snapshot_name_class()) <| [
-        text(name),
-      ],
-    ],
-  )
-  match grant {
-    Some(found) => {
-      children.push(
-        p(id="folder-summary", class=snapshot_summary_class()) <| [
-          text(
-            snapshot_summary_text(
-              found.files,
-              found.bytes,
-              found.skipped.length(),
-            ),
-          ),
-        ],
-      )
-      if found.files == 0 {
-        children.push(
-          p(id="folder-empty", class=panel_hint_class()) <| [
-            text("The folder is empty"),
-          ],
-        )
-      }
-      if found.skipped.length() > 0 {
-        let items : Array[DomNode] = []
-        let lines = skipped_entry_lines(found.skipped)
-        for i, line in lines {
-          items.push(
-            li(
-              class=snapshot_skipped_item_class(),
-              dyn_attrs=[("data-kind", attr_static(found.skipped[i].kind))],
-            ) <| [
-              text(line),
-            ],
-          )
-        }
-        children.push(
-          ul(id="folder-skipped", class=snapshot_skipped_class()) <| items,
-        )
-      }
-      if found.truncated {
-        children.push(
-          p(id="folder-skipped-truncated", class=panel_hint_class()) <| [
-            text(
-              "The skipped list is truncated; only the first entries are shown.",
-            ),
-          ],
-        )
-      }
-      children.push(
-        p(id="folder-freehand", class=panel_hint_class()) <| [
-          text(snapshot_freehand_text()),
-        ],
-      )
+  let grant = fn() { app.folder_grant.get() }
+  let busy = fn() { app.folder_busy.get() }
+  let uploading = fn() { app.folder_uploading.get() }
+  let creating = fn() { app.creating.get() }
+  let error = fn() { app.folder_error.get() }
+  let progress = fn() { app.folder_progress.get() }
+  let has_grant = fn() {
+    match grant() {
+      Some(_) => true
+      None => false
     }
-    None =>
-      if busy {
-        children.push(
-          p(class=panel_hint_class()) <| [
-            text("Waiting for the folder picker…"),
-          ],
-        )
-      }
   }
-  if progress != "" {
-    children.push(
-      p(id="folder-progress", class=panel_hint_class()) <| [
-        text(progress),
-      ],
-    )
-  }
-  if error != "" {
-    children.push(
-      p(id="folder-error", class=notice_class(false)) <| [
-        text(error),
-      ],
-    )
-  }
-  let actions : Array[DomNode] = []
-  match grant {
-    Some(found) =>
-      actions.push(
-        button(
-          id="folder-snapshot-confirm",
-          class=snapshot_confirm_class(),
-          disabled=found.files == 0 || busy || creating,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static(
-                if found.files == 0 {
-                  "The folder is empty"
-                } else if busy {
-                  "Reading the folder…"
-                } else {
-                  "Upload the folder's files as session sources"
-                },
-              ),
-            ),
-          ],
-          on=events().click(fn(_) { app.confirm_folder_snapshot() }),
-        ) <| [
-          text(snapshot_confirm_label(found.files)),
-        ],
-      )
-    None => ()
-  }
-  actions.push(
-    button(
-      id="folder-snapshot-cancel",
-      class=snapshot_cancel_class(),
-      disabled=uploading || creating,
-      on=events().click(fn(_) { app.cancel_folder_snapshot() }),
-    ) <| [
-      text("Cancel"),
-    ],
-  )
-  children.push(div(class=snapshot_actions_class()) <| actions)
   div(
     id="folder-snapshot",
     class=snapshot_panel_class(),
-    dyn_attrs=[("data-busy", attr_static(if busy { "true" } else { "false" }))],
-  ) <| children
+    dyn_attrs=[
+      (
+        "data-busy",
+        attr_dynamic(fn() { if busy() { "true" } else { "false" } }),
+      ),
+    ],
+  ) <| [
+    div(class=snapshot_head_class()) <| [
+      span(id="folder-name", class=snapshot_name_class()) <| [
+        reactive_text(fn() {
+          match grant() {
+            Some(found) => found.name
+            None => "Choose a folder"
+          }
+        }),
+      ],
+    ],
+    show(has_grant, fn() { folder_grant_details(app) }),
+    show(fn() { !has_grant() && busy() }, fn() {
+      p(class=panel_hint_class()) <| [
+        text("Waiting for the folder picker…"),
+      ]
+    }),
+    show(fn() { progress() != "" }, fn() {
+      p(id="folder-progress", class=panel_hint_class()) <| [
+        reactive_text(progress),
+      ]
+    }),
+    show(fn() { error() != "" }, fn() {
+      p(id="folder-error", class=notice_class(false)) <| [
+        reactive_text(error),
+      ]
+    }),
+    div(class=snapshot_actions_class()) <| [
+      show(has_grant, fn() {
+        reactive_button(
+          "folder-snapshot-confirm",
+          fn() { snapshot_confirm_class() },
+          fn() {
+            match grant() {
+              Some(found) => snapshot_confirm_label(found.files)
+              None => "Snapshot"
+            }
+          },
+          fn() {
+            match grant() {
+              Some(found) => found.files == 0 || busy() || creating()
+              None => true
+            }
+          },
+          fn() { app.confirm_folder_snapshot() },
+          title=fn() {
+            match grant() {
+              Some(found) =>
+                if found.files == 0 {
+                  "The folder is empty"
+                } else if busy() {
+                  "Reading the folder…"
+                } else {
+                  "Upload the folder's files as session sources"
+                }
+              None => "The folder is empty"
+            }
+          },
+        )
+      }),
+      reactive_button(
+        "folder-snapshot-cancel",
+        fn() { snapshot_cancel_class() },
+        fn() { "Cancel" },
+        fn() { uploading() || creating() },
+        fn() { app.cancel_folder_snapshot() },
+      ),
+    ],
+  ]
 }
 
 ///|

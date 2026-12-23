@@ -5,11 +5,11 @@
 /// The `@css.Style` values in this package (`styles.mbt`, `shell_styles.mbt`,
 /// `files_styles.mbt`, `bridge_styles.mbt`, `registries_styles.mbt`) are declared once at module scope, outside every render callback: they
 /// are immutable, keep no global-registry state, and hash each declaration to a deterministic
-/// atomic class name, so a repaint reuses exactly the same classes. `luna_css()` resolves the
+/// atomic class name, so an update reuses exactly the same classes. `luna_css()` resolves the
 /// complete sheet with `@css.stylesheet` (including variants that are not active yet);
 /// `install_luna_styles()` injects that sheet once into the page head as `<style id="luna-css">`.
-/// `render_to` owns `#app` only, so the head style survives every repaint and is never injected
-/// again.
+/// `#app` is mounted once and only subtrees switch, so the head style survives every update
+/// and is never injected again.
 ///
 /// The helpers return the marker class(es) the DOM and tests depend on (`session selected`,
 /// `status status-running`, `proposal-card proposal-card-<status>`, `create proposal-grant`,
@@ -740,8 +740,8 @@ fn luna_css() -> String {
 
 ///|
 /// Inject the generated Luna stylesheet into the page head once, as `<style id="luna-css">`.
-/// `render_to` owns `#app` only, so this runs at start-up and the head style survives every
-/// repaint; a second call is a no-op.
+/// `#app` is mounted once, so this runs at start-up and the head style survives every
+/// update; a second call is a no-op.
 fn install_luna_styles() -> Unit {
   let doc = @doc.document()
   match doc.getElementById("luna-css") {

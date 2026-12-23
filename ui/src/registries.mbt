@@ -1014,7 +1014,7 @@ fn App::open_provider_add(self : App) -> Unit {
   self.clear_provider_form()
   self.provider_style.val = "auto"
   self.provider_form_open.set(true)
-  self.focus_after.val = "provider-name"
+  self.request_focus("provider-name")
 }
 
 ///|
@@ -1032,7 +1032,7 @@ fn App::open_provider_edit(self : App, name : String) -> Unit {
       self.provider_make_default.set(false)
       self.provider_editing.set(name)
       self.provider_form_open.set(true)
-      self.focus_after.val = "provider-base-url"
+      self.request_focus("provider-base-url")
       return
     }
   }
@@ -1042,7 +1042,7 @@ fn App::open_provider_edit(self : App, name : String) -> Unit {
 /// Close the provider form, discard its drafts and return focus to the Add button.
 fn App::close_provider_form(self : App) -> Unit {
   self.clear_provider_form()
-  self.focus_after.val = "provider-add"
+  self.request_focus("provider-add")
 }
 
 ///|
@@ -1105,7 +1105,7 @@ fn App::save_provider(self : App) -> Unit {
       }
       if status == 200 || status == 201 {
         self.clear_provider_form()
-        self.focus_after.val = "provider-add"
+        self.request_focus("provider-add")
         self.say(
           "provider \"" +
           label +
@@ -1316,7 +1316,7 @@ fn App::load_mcp(self : App) -> Unit {
 fn App::open_mcp_add(self : App) -> Unit {
   self.clear_mcp_form()
   self.mcp_form_open.set(true)
-  self.focus_after.val = "mcp-name"
+  self.request_focus("mcp-name")
 }
 
 ///|
@@ -1335,7 +1335,7 @@ fn App::open_mcp_edit(self : App, name : String) -> Unit {
       self.mcp_enabled.set(server.enabled)
       self.mcp_editing.set(name)
       self.mcp_form_open.set(true)
-      self.focus_after.val = "mcp-url"
+      self.request_focus("mcp-url")
       return
     }
   }
@@ -1345,7 +1345,7 @@ fn App::open_mcp_edit(self : App, name : String) -> Unit {
 /// Close the MCP form and discard its drafts.
 fn App::close_mcp_form(self : App) -> Unit {
   self.clear_mcp_form()
-  self.focus_after.val = "mcp-add"
+  self.request_focus("mcp-add")
 }
 
 ///|
@@ -1413,7 +1413,7 @@ fn App::save_mcp(self : App) -> Unit {
       }
       if status == 200 || status == 201 {
         self.clear_mcp_form()
-        self.focus_after.val = "mcp-add"
+        self.request_focus("mcp-add")
         self.say(
           "MCP server \"" +
           label +

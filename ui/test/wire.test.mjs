@@ -10045,6 +10045,178 @@ assert(
     " name=" + q2("#project-name")?.value,
 );
 
+// ---------------------------------------------------------------------------------------
+// Fine-grained shell: the page mounts once and every remaining region updates in place.
+// Capture stable DOM elements, then drive session/timeline/notice/banner/composer/auth
+// changes and assert the same elements survive (no root repaint).
+// ---------------------------------------------------------------------------------------
+await reset2([probeBase(), benchBase()]);
+click2(row2("probe"));
+await wait(320);
+const shellRootEl = q2(".app");
+const shellProbeRow = row2("probe");
+const shellBenchRow = row2("bench");
+const shellDetailBody = q2("#detail-body");
+const shellComposerInput = q2("#say-input");
+const shellSendButton = q2("#send");
+const shellNoticeElement = q2("#notice");
+const shellBannerElement = q2("#connection-banner");
+const authBefore = q2(".auth");
+assert(
+  shellRootEl !== null &&
+    shellProbeRow !== null &&
+    shellBenchRow !== null &&
+    shellDetailBody !== null &&
+    shellComposerInput !== null &&
+    shellSendButton !== null &&
+    shellNoticeElement !== null &&
+    shellBannerElement !== null,
+  "in-place shell: the session pane, composer, notice and connection banner exist with stable roots",
+);
+const shellFirstTimelineRow = qa2("#timeline li.ev")[0];
+assert(
+  shellFirstTimelineRow !== undefined &&
+    qa2("#timeline li.ev").length >= 2,
+  "in-place shell: the selected session's timeline loaded",
+  "rows=" + qa2("#timeline li.ev").length,
+);
+// A list poll changes a row's text/status class; the row element itself must survive.
+sessionList[0].status = "done";
+sessionList[0].turns = 99;
+await waitFor(
+  () =>
+    q2("#session-probe .turns")?.textContent === "99 turns" &&
+    q2("#session-probe .status")?.textContent === "done",
+  7500,
+);
+assert(
+  row2("probe") === shellProbeRow &&
+    q2("#session-probe .status")?.classList.contains("status-done") &&
+    q2("#session-probe .turns")?.textContent === "99 turns",
+  "in-place sessions: a row keeps its element while its status class/turns text update",
+  "same=" + (row2("probe") === shellProbeRow) +
+    " status=" + q2("#session-probe .status")?.className,
+);
+// The timeline poll appends rows; the existing row and the scrolling pane survive.
+await waitFor(
+  () => qa2("#timeline li.ev").length > 2,
+  3500,
+);
+assert(
+  qa2("#timeline li.ev")[0] === shellFirstTimelineRow &&
+    q2("#detail-body") === shellDetailBody &&
+    q2(".app") === shellRootEl,
+  "in-place timeline: an appended event keeps the existing row, #detail-body and the app root",
+  "sameRow=" + (qa2("#timeline li.ev")[0] === shellFirstTimelineRow) +
+    " samePane=" + (q2("#detail-body") === shellDetailBody),
+);
+// Selecting another session updates the row classes and detail content in place; the
+// composer's disabled state follows the newly loading capabilities without replacing inputs.
+click2(row2("bench"));
+assert(
+  shellSendButton === q2("#send") &&
+    shellComposerInput === q2("#say-input") &&
+    shellSendButton.disabled === true &&
+    shellNoticeElement === q2("#notice") &&
+    shellDetailBody === q2("#detail-body"),
+  "in-place selection: the composer/notice/detail elements survive and Send disables while facts load",
+  "sameSend=" + (shellSendButton === q2("#send")) +
+    " disabled=" + shellSendButton.disabled,
+);
+await waitFor(
+  () =>
+    q2("#send")?.disabled === false &&
+    q2("#bench") !== null,
+  2500,
+);
+assert(
+  row2("probe") === shellProbeRow &&
+    row2("bench") === shellBenchRow &&
+    row2("probe")?.classList.contains("selected") === false &&
+    row2("bench")?.classList.contains("selected") === true &&
+    q2("#detail-body") === shellDetailBody,
+  "in-place selection: the same row elements switch their selected class and #detail-body survives",
+  "probeSelected=" + row2("probe")?.classList.contains("selected") +
+    " benchSelected=" + row2("bench")?.classList.contains("selected"),
+);
+// The composer keeps its element across a send; the notice element updates text and class.
+type2(shellComposerInput, "ping the agent");
+click2(shellSendButton);
+await waitFor(
+  () => q2("#notice")?.textContent === "queued for the agent's next turn",
+  2000,
+);
+assert(
+  q2("#notice") === shellNoticeElement &&
+    q2("#notice")?.classList.contains("ok") &&
+    q2("#say-input") === shellComposerInput &&
+    q2(".app") === shellRootEl,
+  "in-place notice: sending updates the same notice element's text/ok class and keeps the composer",
+  "sameNotice=" + (q2("#notice") === shellNoticeElement) +
+    " class=" + q2("#notice")?.className,
+);
+// A failed poll raises the same connection-banner element; a successful reload clears it in
+// place without replacing the shell or the composer.
+failPolls = true;
+click2(row2("bench"));
+await waitFor(
+  () => (q2("#connection-banner")?.textContent ?? "").includes("unreachable"),
+  2500,
+);
+assert(
+  q2("#connection-banner") === shellBannerElement &&
+    q2("#say-input") === shellComposerInput,
+  "in-place connection banner: a failed poll updates the same banner element",
+  "sameBanner=" + (q2("#connection-banner") === shellBannerElement) +
+    " text=" + q2("#connection-banner")?.textContent,
+);
+failPolls = false;
+click2(row2("bench"));
+await waitFor(
+  () => q2("#connection-banner")?.textContent === "",
+  2500,
+);
+assert(
+  q2("#connection-banner") === shellBannerElement &&
+    q2("#detail-body") === shellDetailBody &&
+    q2(".app") === shellRootEl,
+  "in-place connection banner: recovery clears the same banner and keeps the shell",
+  "sameBanner=" + (q2("#connection-banner") === shellBannerElement),
+);
+// Auth phase: a notice change inside the token form keeps the panel, input and notice
+// elements; phase switching mounts the auth subtree only.
+click2(q2("#disconnect"));
+await wait(120);
+const authPanel = q2(".auth");
+const tokenField = q2("#token-input");
+const authNotice = q2("#auth-notice");
+assert(
+  authPanel !== null &&
+    tokenField !== null &&
+    authNotice !== null &&
+    q2(".app") === null &&
+    authPanel !== authBefore,
+  "in-place auth: the token panel mounts on the auth phase and the main shell is unmounted",
+);
+type2(tokenField, "");
+click2(q2("#connect"));
+await wait(80);
+assert(
+  q2(".auth") === authPanel &&
+    q2("#token-input") === tokenField &&
+    q2("#auth-notice") === authNotice &&
+    q2("#auth-notice")?.textContent === "Paste the console token first.",
+  "in-place auth: a token refusal updates the same panel/input/notice elements",
+  "samePanel=" + (q2(".auth") === authPanel) +
+    " text=" + q2("#auth-notice")?.textContent,
+);
+await connect2();
+await wait(180);
+assert(
+  q2(".app") !== null && q2(".auth") === null,
+  "in-place auth: reconnecting remounts the main shell and unmounts the auth panel",
+);
+
 await new Promise((resolve) => bridgeServer.close(resolve));
 
 

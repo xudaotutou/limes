@@ -686,6 +686,7 @@ fn App::add_files(self : App, files : Array[@js.Any]) -> Unit {
         self.new_repo_ref.val = ""
         self.new_repo_selected.set(false)
       }
+      self.sync_new_form_drafts()
       self.staged.set(next)
       self.upload_progress.set("")
     })
@@ -1096,24 +1097,23 @@ fn App::clear_files_data(self : App) -> Unit {
 /// The detail pane's Files button. Disabled (with the reason in its title) when `/api/host`
 /// reported no file sources; the hint below the header says so in words too.
 fn files_toggle_button(app : App) -> DomNode {
-  let enabled = app.host_files.get()
-  let title = if enabled {
-    "Browse this session's sources, workspace, outputs and diff"
-  } else {
-    files_unavailable_text()
+  let enabled = fn() { app.host_files.get() }
+  let title = fn() {
+    if enabled() {
+      "Browse this session's sources, workspace, outputs and diff"
+    } else {
+      files_unavailable_text()
+    }
   }
-  button(
-    id="files-toggle",
-    class=files_toggle_class(),
-    disabled=!enabled,
-    dyn_attrs=[
-      ("title", attr_static(title)),
-      ("aria-label", attr_static("Files")),
-    ],
-    on=events().click(fn(_) { app.toggle_files() }),
-  ) <| [
-    text("Files"),
-  ]
+  action_button(
+    "files-toggle",
+    files_toggle_class(),
+    fn() { "Files" },
+    fn() { !enabled() },
+    fn() { app.toggle_files() },
+    title~,
+    aria_label="Files",
+  )
 }
 
 ///|
@@ -1855,37 +1855,46 @@ fn App::pin_preview(self : App) -> Unit {
 // ---------------------------------------------------------------------------------------
 
 ///|
-/// One staged-file chip: name, size, state and Remove. Remove is disabled while the upload or
+/// One staged-file chip: name, size, state and Remove. The row is keyed by its index
+/// (`index_each`), and every field reads the current staged entry from the list signal so an
+/// upload-state change patches the chip in place. Remove is disabled while the upload or
 /// create is in flight (the request in flight owns that index).
-fn staged_row(app : App, index : Int32, item : StagedFile) -> DomNode {
-  let busy = app.creating.get() || item.state == "uploading"
+fn staged_row(app : App, index : Int32, item : () -> StagedFile) -> DomNode {
+  let busy = fn() { app.creating.get() || item().state == "uploading" }
   li(
     id="staged-file-" + index.to_string(),
-    class=staged_row_class(item.state),
+    dyn_class=fn() { staged_row_class(item().state) },
     dyn_attrs=[
-      ("data-file", attr_static(item.name)),
-      ("data-state", attr_static(item.state)),
+      ("data-file", attr_dynamic(fn() { item().name })),
+      ("data-state", attr_dynamic(fn() { item().state })),
       (
         "title",
-        attr_static(if item.error != "" { item.error } else { item.name }),
+        attr_dynamic(fn() {
+          let current = item()
+          if current.error != "" {
+            current.error
+          } else {
+            current.name
+          }
+        }),
       ),
     ],
   ) <| [
     span(class=staged_name_class()) <| [
-      text(item.name),
+      reactive_text(fn() { item().name }),
     ],
     span(class=staged_size_class()) <| [
-      text(size_text(item.size)),
+      reactive_text(fn() { size_text(item().size) }),
     ],
-    span(class=staged_state_class(item.state)) <| [
-      text(staged_state_text(item.state)),
+    span(dyn_class=fn() { staged_state_class(item().state) }) <| [
+      reactive_text(fn() { staged_state_text(item().state) }),
     ],
     button(
       id="staged-remove-" + index.to_string(),
       class=staged_remove_class(),
-      disabled=busy,
       dyn_attrs=[
-        ("aria-label", attr_static("Remove " + item.name)),
+        ("disabled", attr_dynamic_bool(busy)),
+        ("aria-label", attr_dynamic(fn() { "Remove " + item().name })),
         ("data-remove", attr_static(index.to_string())),
       ],
       on=events().click(fn(_) { app.remove_staged(index) }),
@@ -1896,150 +1905,152 @@ fn staged_row(app : App, index : Int32, item : StagedFile) -> DomNode {
 }
 
 ///|
-/// The attachment and "Run commands" controls of the New form. When `/api/host` says file
-/// sources are unavailable, the attach control is hidden and the one-line explanation takes its
-/// place; the Run commands checkbox stays, because shell tasks still work without files.
-fn files_attach_zone(app : App) -> Array[DomNode] {
-  let parts : Array[DomNode] = []
-  let staged = app.staged.get()
-  let files_attached = staged.length() > 0
-  if !app.host_files.get() {
-    parts.push(
-      p(id="new-files-unavailable", class=hint_class()) <| [
-        text(files_unavailable_text()),
+/// The Attach-files row of the New form (picker label, hidden multi-file input, the drop
+/// hint, and the optional Open-a-folder… button). Mounted only while `/api/host` reports file
+/// sources; the bridge button itself appears/disappears with the bridge capability.
+fn attach_row(app : App) -> DomNode {
+  let bridge_present = fn() {
+    match app.host_bridge.get() {
+      Some(_) => true
+      None => false
+    }
+  }
+  div(class=attach_row_class()) <| [
+    label(for_="new-files", id="attach-files", class=attach_button_class()) <| [
+      text("Attach files"),
+    ],
+    input(
+      id="new-files",
+      class=new_files_class(),
+      type_="file",
+      dyn_attrs=[
+        ("multiple", attr_static("multiple")),
+        ("aria-label", attr_static("Attach files to the new session")),
       ],
-    )
-  } else {
-    let attach_children : Array[DomNode] = [
-      label(for_="new-files", id="attach-files", class=attach_button_class()) <| [
-        text("Attach files"),
-      ],
-      input(
-        id="new-files",
-        class=new_files_class(),
-        type_="file",
-        dyn_attrs=[
-          ("multiple", attr_static("multiple")),
-          ("aria-label", attr_static("Attach files to the new session")),
-        ],
-        on=events().change(fn(ev) {
-          let files : Array[@js.Any] = @core.array_from(
-            ev.target().as_any()._get("files"),
-          )
-          app.add_files(files)
-        }),
-      ),
-      span(class=attach_hint_class()) <| [
-        text("or drop files on this form"),
-      ],
-    ]
+      on=events().change(fn(ev) {
+        let files : Array[@js.Any] = @core.array_from(
+          ev.target().as_any()._get("files"),
+        )
+        app.add_files(files)
+      }),
+    ),
+    span(class=attach_hint_class()) <| [
+      text("or drop files on this form"),
+    ],
     // P2: Open a folder… only exists when the console reports a usable local host bridge.
     // With no bridge the control is absent and the one-line bridge fact takes its place.
+    show(bridge_present, fn() {
+      reactive_button(
+        "open-folder",
+        fn() { open_folder_button_class() },
+        fn() { "Open a folder…" },
+        fn() { app.folder_busy.get() || app.creating.get() },
+        fn() { app.open_folder_snapshot() },
+        title=fn() {
+          if app.folder_busy.get() {
+            "Waiting for the folder picker…"
+          } else {
+            "Pick a local folder on this host and copy its files into the session as sources (nothing runs automatically)"
+          }
+        },
+      )
+    }),
+  ]
+}
+
+///|
+/// The attachment and "Run commands" controls of the New form. When `/api/host` says file
+/// sources are unavailable, the attach control is hidden and the one-line explanation takes
+/// its place; the Run commands checkbox stays, because shell tasks still work without files.
+/// Every conditional region is a `show` and the staged chips are an index-keyed list, so the
+/// whole zone updates in place while the form is open.
+fn files_attach_zone(app : App) -> Array[DomNode] {
+  let parts : Array[DomNode] = []
+  let host_files = fn() { app.host_files.get() }
+  let bridge_present = fn() {
     match app.host_bridge.get() {
-      Some(_) => {
-        let folder_busy = app.folder_busy.get()
-        let creating = app.creating.get()
-        attach_children.push(
-          button(
-            id="open-folder",
-            class=open_folder_button_class(),
-            disabled=folder_busy || creating,
-            dyn_attrs=[
-              (
-                "title",
-                attr_static(
-                  if folder_busy {
-                    "Waiting for the folder picker…"
-                  } else {
-                    "Pick a local folder on this host and copy its files into the session as sources (nothing runs automatically)"
-                  },
-                ),
-              ),
-            ],
-            on=events().click(fn(_) { app.open_folder_snapshot() }),
-          ) <| [
-            text("Open a folder…"),
-          ],
-        )
-      }
-      None => ()
+      Some(_) => true
+      None => false
     }
-    parts.push(div(class=attach_row_class()) <| attach_children)
-    match app.host_bridge.get() {
-      Some(_) => ()
-      None => {
+  }
+  let staged = fn() { app.staged.get() }
+  let files_attached = fn() { staged().length() > 0 }
+  show_push(parts, fn() { !host_files() }, fn() {
+    p(id="new-files-unavailable", class=hint_class()) <| [
+      text(files_unavailable_text()),
+    ]
+  })
+  show_push(parts, host_files, fn() { attach_row(app) })
+  show_push(parts, fn() { host_files() && !bridge_present() }, fn() {
+    p(id="open-folder-unavailable", class=hint_class()) <| [
+      reactive_text(fn() {
         let note = app.host_bridge_note.get()
-        let fact = if note != "" { note } else { bridge_unavailable_text() }
-        parts.push(
-          p(id="open-folder-unavailable", class=hint_class()) <| [
-            text(fact),
-          ],
-        )
-      }
-    }
-    if folder_panel_visible(app) {
-      parts.push(folder_snapshot_panel(app))
-    }
-  }
-  if files_attached {
-    let rows : Array[DomNode] = []
-    for i, item in staged {
-      rows.push(staged_row(app, i, item))
-    }
-    parts.push(ul(id="new-files-list", class=staged_files_class()) <| rows)
-  }
-  let progress = app.upload_progress.get()
-  if progress != "" {
-    parts.push(
-      p(id="new-upload-status", class=hint_class()) <| [
-        text(progress),
-      ],
-    )
-  }
+        if note != "" {
+          note
+        } else {
+          bridge_unavailable_text()
+        }
+      }),
+    ]
+  })
+  show_push(parts, fn() { host_files() && folder_panel_visible(app) }, fn() {
+    folder_snapshot_panel(app)
+  })
+  show_push(parts, files_attached, fn() {
+    ul(id="new-files-list", class=staged_files_class()) <| [
+      index_each(staged, fn(item, index) { staged_row(app, index, item) }),
+    ]
+  })
+  show_push(parts, fn() { app.upload_progress.get() != "" }, fn() {
+    p(id="new-upload-status", class=hint_class()) <| [
+      reactive_text(fn() { app.upload_progress.get() }),
+    ]
+  })
   // Repository URL/ref and the saved-project select: one source mode per session. All three
   // need the files capability, so they are hidden with the attach control when files are off.
-  if app.host_files.get() {
-    for node in new_repo_project_zone(app) {
-      parts.push(node)
-    }
-  }
+  show_push(parts, host_files, fn() { fragment(new_repo_project_zone(app)) })
   // The grant is the person's explicit decision: selecting any source never ticks or locks the
   // box. Files, a repository and a project are all shell sessions and share the same gate.
-  let checked = app.new_allow_shell.get()
-  let repo_selected = app.new_repo_selected.get()
-  let project_selected = app.new_project.get() != ""
-  let mode = source_mode(files_attached, repo_selected, project_selected)
-  let has_source = source_selected(
-    files_attached, repo_selected, project_selected,
-  )
-  let shell_blocked = source_needs_shell_grant(has_source, checked)
+  let checked = fn() { app.new_allow_shell.get() }
+  let repo_selected = fn() { app.new_repo_selected.get() }
+  let project_selected = fn() { app.new_project.get() != "" }
+  let mode = fn() {
+    source_mode(files_attached(), repo_selected(), project_selected())
+  }
+  let has_source = fn() {
+    source_selected(files_attached(), repo_selected(), project_selected())
+  }
+  let shell_blocked = fn() { source_needs_shell_grant(has_source(), checked()) }
   parts.push(
-    div(class=shell_toggle_class()) <| [
-      input(
-        id="new-allow-shell",
-        class=allow_shell_class(),
-        type_="checkbox",
-        checked~,
-        // While a create/upload is in flight the request owns the form; the box is otherwise
-        // always the person's to tick (selecting a source never locks it).
-        disabled=app.creating.get(),
-        dyn_attrs=[("aria-label", attr_static("Run commands"))],
-        on=events().change(fn(ev) {
-          let value = ev.target().as_any()._get("checked").to_string()
-          app.new_allow_shell.set(value == "true")
-        }),
-      ),
-      label(for_="new-allow-shell", class=shell_label_class()) <| [
-        text("Run commands"),
-      ],
-    ],
+    checkbox_row(
+      "new-allow-shell",
+      checked,
+      fn() { app.creating.get() },
+      "Run commands",
+      "Run commands",
+      fn(value) { app.new_allow_shell.set(value) },
+      row_class=shell_toggle_class(),
+      check_class=allow_shell_class(),
+      label_class=shell_label_class(),
+    ),
   )
   parts.push(
-    p(id="new-shell-hint", class=shell_hint_class(shell_blocked)) <| [
-      text(source_shell_hint(mode, checked)),
+    p(id="new-shell-hint", dyn_class=fn() { shell_hint_class(shell_blocked()) }) <| [
+      reactive_text(fn() { source_shell_hint(mode(), checked()) }),
     ],
   )
   parts
+}
+
+///|
+/// Append a `show` region to a builder's parts array. Same as `parts.push(show(...))`, kept
+/// as a tiny helper so the attachment zone stays readable.
+fn show_push(
+  parts : Array[DomNode],
+  when : () -> Bool,
+  render_fn : () -> DomNode,
+) -> Unit {
+  parts.push(show(when, render_fn))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3217,37 +3228,52 @@ fn App::load_human_files(self : App, id : String) -> Unit {
 }
 
 ///|
-/// One staged human file chip: name, size, state and Remove (plus Retry when failed).
-fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
-  let busy = app.human_attaching.get() ||
-    item.state == "uploading" ||
-    item.state == "attaching"
-  let actions : Array[DomNode] = []
-  if item.state == "failed" {
-    actions.push(
+/// One staged human file chip: name, size, state and Remove (plus Retry when failed). Keyed
+/// by its index, with every field read from the live list so a state change patches the chip.
+fn human_staged_row(
+  app : App,
+  index : Int32,
+  item : () -> HumanStaged,
+) -> DomNode {
+  let busy = fn() {
+    app.human_attaching.get() ||
+    item().state == "uploading" ||
+    item().state == "attaching"
+  }
+  let actions : Array[DomNode] = [
+    show(fn() { item().state == "failed" }, fn() {
       button(
         id="human-staged-retry-" + index.to_string(),
         class=human_retry_class(),
-        disabled=busy,
         dyn_attrs=[
-          ("aria-label", attr_static("Retry " + item.name)),
+          ("disabled", attr_dynamic_bool(busy)),
+          ("aria-label", attr_dynamic(fn() { "Retry " + item().name })),
           (
             "title",
-            attr_static(if item.error != "" { item.error } else { "Retry" }),
+            attr_dynamic(fn() {
+              let current = item()
+              if current.error != "" {
+                current.error
+              } else {
+                "Retry"
+              }
+            }),
           ),
         ],
         on=events().click(fn(_) { app.retry_human_staged(index) }),
       ) <| [
         text("Retry"),
-      ],
-    )
-  }
+      ]
+    }),
+  ]
   actions.push(
     button(
       id="human-staged-remove-" + index.to_string(),
       class=human_staged_remove_class(),
-      disabled=busy,
-      dyn_attrs=[("aria-label", attr_static("Remove " + item.name))],
+      dyn_attrs=[
+        ("disabled", attr_dynamic_bool(busy)),
+        ("aria-label", attr_dynamic(fn() { "Remove " + item().name })),
+      ],
       on=events().click(fn(_) { app.remove_human_staged(index) }),
     ) <| [
       text("Remove"),
@@ -3255,24 +3281,31 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
   )
   li(
     id="human-staged-item-" + index.to_string(),
-    class=human_staged_row_class(item.state),
+    dyn_class=fn() { human_staged_row_class(item().state) },
     dyn_attrs=[
-      ("data-file", attr_static(item.name)),
-      ("data-state", attr_static(item.state)),
+      ("data-file", attr_dynamic(fn() { item().name })),
+      ("data-state", attr_dynamic(fn() { item().state })),
       (
         "title",
-        attr_static(if item.error != "" { item.error } else { item.name }),
+        attr_dynamic(fn() {
+          let current = item()
+          if current.error != "" {
+            current.error
+          } else {
+            current.name
+          }
+        }),
       ),
     ],
   ) <| [
     span(class=staged_name_class()) <| [
-      text(item.name),
+      reactive_text(fn() { item().name }),
     ],
     span(class=staged_size_class()) <| [
-      text(size_text(item.size)),
+      reactive_text(fn() { size_text(item().size) }),
     ],
-    span(class=staged_state_class(item.state)) <| [
-      text(human_staged_text(item.state)),
+    span(dyn_class=fn() { staged_state_class(item().state) }) <| [
+      reactive_text(fn() { human_staged_text(item().state) }),
     ],
     div(class=human_staged_actions_class()) <| actions,
   ]
@@ -3280,24 +3313,39 @@ fn human_staged_row(app : App, index : Int32, item : HumanStaged) -> DomNode {
 
 ///|
 /// One human-file row: name, the agent-visible `/human/files/<name>` path and the byte size.
-fn human_file_row(index : Int32, file : HumanFileInfo) -> DomNode {
-  let name = if file.name != "" { file.name } else { path_basename(file.path) }
-  let path = if file.path != "" { file.path } else { human_agent_path(name) }
+/// Keyed by its index; its content reads the current row from the list signal.
+fn human_file_row(index : Int32, file : () -> HumanFileInfo) -> DomNode {
+  let name = fn() {
+    let current = file()
+    if current.name != "" {
+      current.name
+    } else {
+      path_basename(current.path)
+    }
+  }
+  let path = fn() {
+    let current = file()
+    if current.path != "" {
+      current.path
+    } else {
+      human_agent_path(name())
+    }
+  }
   li(
     id="human-file-" + index.to_string(),
     class=human_file_row_class(),
     dyn_attrs=[
-      ("data-file", attr_static(name)),
-      ("data-path", attr_static(path)),
-      ("data-id", attr_static(file.id)),
+      ("data-file", attr_dynamic(name)),
+      ("data-path", attr_dynamic(path)),
+      ("data-id", attr_dynamic(fn() { file().id })),
     ],
   ) <| [
     div(class=file_main_class()) <| [
       span(class=file_name_class()) <| [
-        text(name),
+        reactive_text(name),
       ],
       span(class=human_file_meta_class()) <| [
-        text(path + " · " + size_text(file.bytes)),
+        reactive_text(fn() { path() + " · " + size_text(file().bytes) }),
       ],
     ],
   ]
@@ -3305,44 +3353,44 @@ fn human_file_row(index : Int32, file : HumanFileInfo) -> DomNode {
 
 ///|
 /// The composer's human-channel area: staged chips (while uploading/attaching/failed) and the
-/// session's attached human files with the agent path hint. Empty when there is nothing to show,
-/// so the composer stays as it was on sessions without human files.
+/// session's attached human files with the agent path hint. The zone mounts only while there
+/// is something to show and its two lists are index-keyed, so a batch update patches in
+/// place and an empty composer renders no element.
 fn human_files_view(app : App) -> DomNode {
-  let parts : Array[DomNode] = []
-  let staged = app.human_staged.get()
-  if staged.length() > 0 {
-    let rows : Array[DomNode] = []
-    for i, item in staged {
-      rows.push(human_staged_row(app, i, item))
-    }
-    parts.push(ul(id="human-staged", class=human_file_list_class()) <| rows)
-    let progress = app.human_progress.get()
-    if progress != "" {
-      parts.push(
-        p(id="human-staged-status", class=hint_class()) <| [
-          text(progress),
-        ],
-      )
-    }
-  }
-  let files = app.human_files.get()
-  if files.length() > 0 {
-    let rows : Array[DomNode] = []
-    for i, file in files {
-      rows.push(human_file_row(i, file))
-    }
-    parts.push(ul(id="human-files", class=human_file_list_class()) <| rows)
-    parts.push(
-      p(id="human-files-hint", class=hint_class()) <| [
-        text("The agent can read these at /human/files/… (shell sessions)."),
-      ],
-    )
-  }
-  if parts.length() == 0 {
-    text("")
-  } else {
-    div(id="human-zone", class=human_zone_class()) <| parts
-  }
+  let staged = fn() { app.human_staged.get() }
+  let files = fn() { app.human_files.get() }
+  let has_staged = fn() { staged().length() > 0 }
+  let has_files = fn() { files().length() > 0 }
+  show(fn() { has_staged() || has_files() }, fn() {
+    div(id="human-zone", class=human_zone_class()) <| [
+      show(has_staged, fn() {
+        fragment([
+          ul(id="human-staged", class=human_file_list_class()) <| [
+            index_each(staged, fn(item, index) {
+              human_staged_row(app, index, item)
+            }),
+          ],
+          show(fn() { app.human_progress.get() != "" }, fn() {
+            p(id="human-staged-status", class=hint_class()) <| [
+              reactive_text(fn() { app.human_progress.get() }),
+            ]
+          }),
+        ])
+      }),
+      show(has_files, fn() {
+        fragment([
+          ul(id="human-files", class=human_file_list_class()) <| [
+            index_each(files, fn(file, index) { human_file_row(index, file) }),
+          ],
+          p(id="human-files-hint", class=hint_class()) <| [
+            text(
+              "The agent can read these at /human/files/… (shell sessions).",
+            ),
+          ],
+        ])
+      }),
+    ]
+  })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3465,6 +3513,33 @@ fn project_label(projects : Array[ProjectInfo], id : String) -> String {
     }
   }
   id
+}
+
+///|
+/// One project by id, or None when the list no longer carries it (the option is leaving the
+/// select in the same reconciliation).
+fn project_for_id(projects : Array[ProjectInfo], id : String) -> ProjectInfo? {
+  for project in projects {
+    if project.id == id {
+      return Some(project)
+    }
+  }
+  None
+}
+
+///|
+/// A project's `<option>` label: its name (plus the repository URL when both exist), or the
+/// repository URL when the project has no name.
+fn project_option_text(project : ProjectInfo) -> String {
+  if project.name != "" {
+    if project.repo_url != "" {
+      project.name + " — " + project.repo_url
+    } else {
+      project.name
+    }
+  } else {
+    project.repo_url
+  }
 }
 
 ///|
@@ -3665,6 +3740,7 @@ fn App::set_project_selection(self : App, id : String) -> Unit {
       self.new_repo_ref.val = ""
       self.new_repo_selected.set(false)
     }
+    self.sync_new_form_drafts()
     if self.staged.get().length() > 0 {
       self.clear_staged_files()
     }
@@ -3686,7 +3762,7 @@ fn App::use_project(self : App, id : String) -> Unit {
   self.clear_files_data()
   self.open_new()
   self.set_project_selection(id)
-  self.focus_after.val = "new-task"
+  self.request_focus("new-task")
 }
 
 ///|
@@ -4025,45 +4101,71 @@ fn App::push_session(self : App) -> Unit {
 }
 
 ///|
-/// The Project `<select>`: a blank "No project" option plus one option per loaded project. The
-/// native `<select>` is built through `jsx` because luna has no select/option factory; its
-/// `change` handler lives on the wrapping row (change events bubble).
+/// The Project `<select>`: a blank "No project" option plus one option per loaded project.
+/// The native `<select>` is built through `jsx` because luna has no select/option factory; its
+/// `change` handler lives on the wrapping row (change events bubble). Options are keyed by
+/// project id and read the current project from the list signal, so a refresh patches the
+/// existing options; the selected option follows `new_project`.
 fn project_select_node(app : App) -> DomNode {
-  let selected = app.new_project.get()
-  let options : Array[DomNode] = []
-  let blank_attrs = [("value", attr_static(""))]
-  if selected == "" {
-    blank_attrs.push(("selected", attr_static("selected")))
-  }
-  options.push(jsx("option", blank_attrs, [text("No project (plain session)")]))
-  for project in app.projects.get() {
-    let attrs = [("value", attr_static(project.id))]
-    if project.id == selected {
-      attrs.push(("selected", attr_static("selected")))
-    }
-    let label = if project.name != "" {
-      if project.repo_url != "" {
-        project.name + " — " + project.repo_url
-      } else {
-        project.name
-      }
-    } else {
-      project.repo_url
-    }
-    options.push(jsx("option", attrs, [text(label)]))
+  let selected = fn() { app.new_project.get() }
+  let projects = fn() { app.projects.get() }
+  let option_for = fn(id : String) {
+    jsx(
+      "option",
+      [
+        ("value", attr_static(id)),
+        ("selected", attr_dynamic_bool(fn() { selected() == id })),
+      ],
+      [
+        reactive_text(fn() {
+          match project_for_id(projects(), id) {
+            Some(project) => project_option_text(project)
+            None => ""
+          }
+        }),
+      ],
+    )
   }
   let attrs = [
     ("id", attr_static("new-project")),
     ("className", attr_static(new_project_class())),
     ("aria-label", attr_static("Project for the new session")),
+    (
+      "value",
+      attr_dynamic(fn() {
+        let _ = projects()
+        selected()
+      }),
+    ),
   ]
-  jsx("select", attrs, options)
+  jsx("select", attrs, [
+    jsx(
+      "option",
+      [
+        ("value", attr_static("")),
+        ("selected", attr_dynamic_bool(fn() { selected() == "" })),
+      ],
+      [text("No project (plain session)")],
+    ),
+    for_each(
+      fn() {
+        let ids : Array[String] = []
+        for project in projects() {
+          ids.push(project.id)
+        }
+        ids
+      },
+      fn(id, _) { option_for(id) },
+    ),
+  ])
 }
 
 ///|
 /// The New form's repository + project controls (plus the single-source hint). Rendered only
 /// when `/api/host` says file sources (uploads, git repos and projects all need the shared
-/// state root) are available; `files_attach_zone` shows the explanation otherwise.
+/// state root) are available; `files_attach_zone` shows the explanation otherwise. The inputs
+/// read their Refs once at mount (typing is never repainted); the project select and its hint
+/// are reactive.
 fn new_repo_project_zone(app : App) -> Array[DomNode] {
   let parts : Array[DomNode] = []
   parts.push(
@@ -4141,27 +4243,26 @@ fn new_repo_project_zone(app : App) -> Array[DomNode] {
       project_select_node(app),
     ],
   )
-  let selected_project = app.new_project.get()
-  if selected_project != "" {
-    let name = project_label(app.projects.get(), selected_project)
-    parts.push(
-      p(id="new-project-hint", class=hint_class()) <| [
-        text(
-          "Project " +
-          name +
-          ": its repository is cloned into the session and its instructions are written to /human/project.md.",
-        ),
-      ],
-    )
-  } else if app.projects_loaded.get() && app.projects.get().length() == 0 {
-    parts.push(
-      p(id="new-project-hint", class=hint_class()) <| [
-        text("No projects yet — create one under Projects."),
-      ],
-    )
-  } else {
-    parts.push(text(""))
+  let project_hint = fn() {
+    let selected = app.new_project.get()
+    if selected != "" {
+      let name = project_label(app.projects.get(), selected)
+      "Project " +
+      name +
+      ": its repository is cloned into the session and its instructions are written to /human/project.md."
+    } else if app.projects_loaded.get() && app.projects.get().length() == 0 {
+      "No projects yet — create one under Projects."
+    } else {
+      ""
+    }
   }
+  parts.push(
+    show(fn() { project_hint() != "" }, fn() {
+      p(id="new-project-hint", class=hint_class()) <| [
+        reactive_text(project_hint),
+      ]
+    }),
+  )
   parts
 }
 

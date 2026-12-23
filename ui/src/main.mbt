@@ -60,6 +60,7 @@ using @element {
   text_dyn,
   show,
   for_each,
+  index_each,
   fragment,
   type AttrValue,
   type DomNode,
@@ -85,8 +86,8 @@ let facts_poll_ms : Int32 = 3000
 let list_poll_ms : Int32 = 5000
 
 ///|
-/// How close to its last row a scrolled timeline counts as "following the end", in pixels: a
-/// repaint at or below this distance is carried to the newest event, and one further up is
+/// How close to its last row a scrolled timeline counts as "following the end", in pixels: an
+/// update at or below this distance is carried to the newest event, and one further up is
 /// held in place. Bigger than a wheel step, so a person who scrolled up even once is not
 /// yanked back.
 let scroll_slack : Int32 = 40
@@ -173,8 +174,8 @@ struct ToolArtifact {
 }
 
 ///|
-/// The page's state. Signals drive one root effect that re-renders the screen whenever any
-/// of them changes; the `Ref`s are things that must not trigger a render (the draft text,
+/// The page's state. Signals drive the page's fine-grained reactive regions (and a few small
+/// shell effects); the `Ref`s are things that must not trigger an update (the draft text,
 /// the polling handle, the last `seq` the timeline has seen).
 struct App {
   el : @doc.Element
@@ -214,6 +215,11 @@ struct App {
   new_open : @resource.Signal[Bool]
   new_task : Ref[String]
   new_model : Ref[String]
+  /// Bumped when the New form's Ref-backed drafts are changed programmatically (opening the
+  /// form, switching source mode). An effect mirrors the Refs into the mounted inputs on that
+  /// tick only, so typing is never overwritten by unrelated updates but a clear/prefill still
+  /// reaches the DOM.
+  new_form_epoch : @resource.Signal[Int32]
   creating : @resource.Signal[Bool]
   /// `GET /api/host` capability: `host_files` is whether this console can serve session file
   /// sources; `host_loaded` says the first answer arrived (before that, files are treated as
@@ -390,13 +396,16 @@ struct App {
   facts_poll : Ref[@js.Timer?]
   list_poll : Ref[@js.Timer?]
   list_polling : Ref[Bool]
-  /// The id whose detail was on screen at the last repaint. A change means the person just
-  /// picked another session, so the detail pane may start at the top instead of preserving
-  /// the previous session's scroll position.
+  /// The id whose detail was on screen at the last scroll-effect pass. A change means the
+  /// person just picked another session, so the detail pane may start at the top instead of
+  /// preserving the previous session's scroll position.
   shown_selected : Ref[String]
-  /// Element id to focus after the next repaint. Used when the focused control is replaced
-  /// by a different one (opening the New form, returning to the token form).
+  /// Element id to focus after the next render pass. Used when the focused control is
+  /// replaced by a different one (opening the New form, returning to the token form). The
+  /// tick signal makes a request for the same id run again; the target itself stays a Ref
+  /// because focus is a side effect, not rendered state.
   focus_after : Ref[String]
+  focus_tick : @resource.Signal[Int32]
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1114,6 +1123,32 @@ fn App::set_connection(self : App, down : Bool) -> Unit {
 }
 
 ///|
+/// Ask for a DOM element to receive focus after the pending render pass. The request is a
+/// separate tick signal so two requests for the same id still both run; the focus effect is
+/// deferred, so the element exists by the time it runs.
+fn App::request_focus(self : App, id : String) -> Unit {
+  self.focus_after.val = id
+  self.focus_tick.set(self.focus_tick.get() + 1)
+}
+
+///|
+/// Mirror programmatic New-form draft changes into the mounted inputs on the next effect
+/// pass. Called only when the code (not the person typing) changed a draft Ref.
+fn App::sync_new_form_drafts(self : App) -> Unit {
+  self.new_form_epoch.set(self.new_form_epoch.get() + 1)
+}
+
+///|
+/// Set one input/textarea's value property (used by the small programmatic-sync effects; the
+/// Ref-backed drafts are otherwise driven by typing events).
+fn set_input_value(id : String, value : String) -> Unit {
+  match @doc.document().getElementById(id) {
+    Some(element) => element.as_any()._set("value", @js.any(value))
+    None => ()
+  }
+}
+
+///|
 /// The token form's Connect button.
 fn App::connect(self : App) -> Unit {
   let token = self.token_draft.val.trim().to_owned()
@@ -1132,7 +1167,7 @@ fn App::connect(self : App) -> Unit {
 ///|
 /// Forget the token and go back to the form.
 fn App::disconnect(self : App) -> Unit {
-  self.focus_after.val = "token-input"
+  self.request_focus("token-input")
   clear_token()
   self.stop_polling()
   self.stop_list_polling()
@@ -1169,7 +1204,7 @@ fn App::disconnect(self : App) -> Unit {
 ///|
 /// A 401: the token is wrong or expired. Drop it and ask again instead of retrying.
 fn App::reject_token(self : App) -> Unit {
-  self.focus_after.val = "token-input"
+  self.request_focus("token-input")
   clear_token()
   self.stop_polling()
   self.stop_list_polling()
@@ -1768,14 +1803,14 @@ fn App::stop_session(self : App) -> Unit {
 // --- new session -------------------------------------------------------------------------
 //
 // The New button swaps itself for an inline form (one task textarea + Create/Cancel). The
-// form is a signal-driven shape change rendered by the same root effect, not a dialog: a
-// browser modal (`window.confirm`, `alert`) would block the page and cannot be driven from a
-// test, and the server's refusals have sentences worth showing in place.
+// form is a signal-driven shape change mounted through `show`, not a dialog: a browser modal
+// (`window.confirm`, `alert`) would block the page and cannot be driven from a test, and the
+// server's refusals have sentences worth showing in place.
 
 ///|
 /// Show the inline task form. A fresh form starts with no attached files and "Run commands" off.
 fn App::open_new(self : App) -> Unit {
-  self.focus_after.val = "new-task"
+  self.request_focus("new-task")
   self.new_task.val = ""
   self.new_model.val = ""
   self.new_repo_url.val = ""
@@ -1787,6 +1822,7 @@ fn App::open_new(self : App) -> Unit {
   self.new_allow_shell.set(false)
   self.creating.set(false)
   self.reset_folder_snapshot()
+  self.sync_new_form_drafts()
   self.new_open.set(true)
   // The Project select is filled from the projects loaded on connect and refreshed by the
   // Projects view (open, Refresh, create/delete); opening the form itself makes no request, so
@@ -1806,7 +1842,7 @@ fn App::cancel_new(self : App) -> Unit {
       self.delete_upload(item.upload_id)
     }
   }
-  self.focus_after.val = "new-session"
+  self.request_focus("new-session")
   self.clear_new_form()
   self.clear_notice()
 }
@@ -2139,112 +2175,7 @@ fn App::refresh_tools(self : App) -> Unit {
 }
 
 ///|
-/// Repaint the whole page from the current signals.
-///
-/// One root effect renders the whole screen: the panes are small, and shape-changing
-/// regions (the session list, the timeline) then need no separate container plumbing.
-/// Focus and the draft text survive the repaint because the input's value comes from
-/// `draft` and the focused element is re-focused by id afterwards.
-///
-/// The repaint replaces the subtree, so every scroll position starts at the top again. The
-/// timeline is only carried back to the newest event when it *was* at the newest event (or
-/// the person just picked a session): a person reading older turns keeps their place while
-/// the 1.5 s poll appends rows below.
-fn App::render(self : App) -> Unit {
-  let doc = @doc.document()
-  let focus_id = doc.activeElement().id()
-  let token = self.token.get()
-  let phase = self.phase.get()
-  // The detail pane (`#detail-body`) is the scroll container, not the `<ul id="timeline">`
-  // inside it: `.pane` owns the overflow. Read the pane's position before `render_to`, which
-  // replaces the whole subtree.
-  let detail_pane = doc.getElementById("detail-body")
-  let list_pane = doc.getElementById("session-list")
-  // The Tool artifacts view is its own scroll container (`#tools-view`), and a refresh repaint
-  // replaces it too: read its position here and put it back below, clamped by the browser when
-  // the list changed. A switch into the view starts at the top (there was no pane before).
-  let tools_pane = doc.getElementById("tools-view")
-  let files_pane = doc.getElementById("files-view")
-  let selected = self.selected.get()
-  let selection_changed = self.shown_selected.val != selected
-  let follow_tail = !selection_changed && should_follow_tail(detail_pane)
-  let detail_scroll = match detail_pane {
-    Some(element) => element.scrollTop()
-    None => 0
-  }
-  let list_scroll = match list_pane {
-    Some(element) => element.scrollTop()
-    None => 0
-  }
-  let tools_scroll = match tools_pane {
-    Some(element) => element.scrollTop()
-    None => 0
-  }
-  let files_scroll = match files_pane {
-    Some(element) => element.scrollTop()
-    None => 0
-  }
-  let node = if token == "" || phase == "need-token" {
-    auth_view(self)
-  } else if phase == "loading" {
-    loading_view()
-  } else if phase == "error" {
-    error_view(self)
-  } else {
-    main_view(self)
-  }
-  render_to(self.el, node)
-  // A control that is replaced by a different control (opening the New form, returning to
-  // the token form) names the element that should receive focus after the repaint.
-  let focus_after = self.focus_after.val
-  if focus_after != "" {
-    match doc.getElementById(focus_after) {
-      Some(element) => element.as_any()._call("focus", []) |> ignore
-      None => ()
-    }
-    self.focus_after.val = ""
-  } else if focus_id != "" {
-    match doc.getElementById(focus_id) {
-      Some(element) => element.as_any()._call("focus", []) |> ignore
-      None => ()
-    }
-  }
-  self.shown_selected.val = selected
-  // Keep the sidebar where the person left it even when the list refreshes.
-  match doc.getElementById("session-list") {
-    Some(element) => element.setScrollTop(list_scroll)
-    None => ()
-  }
-  // A switch to another session starts at its top (title, task, status); otherwise follow
-  // the newest event only if the pane was already at its end, and hold the reading position
-  // when it was not. The 1.5 s timeline repaint must not yank a person who scrolled up.
-  match doc.getElementById("detail-body") {
-    Some(element) =>
-      if selection_changed {
-        element.setScrollTop(0)
-      } else if follow_tail {
-        element.setScrollTop(element.scrollHeight())
-      } else {
-        element.setScrollTop(detail_scroll)
-      }
-    None => ()
-  }
-  // Keep the Tool artifacts panel where the person left it when Refresh (or any other repaint)
-  // rebuilds it; a brand-new view had no pane and therefore starts at the top.
-  match doc.getElementById("tools-view") {
-    Some(element) => element.setScrollTop(tools_scroll)
-    None => ()
-  }
-  // Same for the Files view: a background poll or a preview repaint must not throw the person
-  // back to the top of a long workspace listing.
-  match doc.getElementById("files-view") {
-    Some(element) => element.setScrollTop(files_scroll)
-    None => ()
-  }
-}
-
-///|
-/// Should the repaint carry the detail pane to its newest event?
+/// Should a timeline update carry the detail pane to its newest event?
 ///
 /// True only when the pane already had something to scroll and was at its end, so following
 /// the timeline is what the person expects. A pane shorter than its viewport is not "at the
@@ -2263,9 +2194,132 @@ fn should_follow_tail(pane : @doc.Element?) -> Bool {
   }
 }
 
+///|
+/// The session ids in the list's order. Kept pure so the sidebar's keyed `for_each` and the
+/// tests share one ordering rule.
+fn session_ids(sessions : Array[SessionInfo]) -> Array[String] {
+  let out : Array[String] = []
+  for session in sessions {
+    out.push(session.id)
+  }
+  out
+}
+
+///|
+/// One session row by id, or an empty row when the list no longer carries it (the row is
+/// being removed in the same reconciliation).
+fn session_with_id(sessions : Array[SessionInfo], id : String) -> SessionInfo {
+  for session in sessions {
+    if session.id == id {
+      return session
+    }
+  }
+  { id, status: "", turns: 0, task: "", cost_usd: 0.0, }
+}
+
+///|
+/// The timeline rows' `seq` keys in order. The key keeps a row's DOM element alive when a
+/// poll appends or updates events; the row content is read from the current event list.
+fn timeline_seq_keys(events : Array[TimelineEvent]) -> Array[Int32] {
+  let out : Array[Int32] = []
+  for event in events {
+    out.push(event.seq)
+  }
+  out
+}
+
+///|
+/// One timeline event by `seq`, or an empty event when the row is leaving the list.
+fn timeline_event_with_seq(
+  events : Array[TimelineEvent],
+  seq : Int32,
+) -> TimelineEvent {
+  for event in events {
+    if event.seq == seq {
+      return event
+    }
+  }
+  { seq, kind: "", detail: "", }
+}
+
+///|
+/// The visible action hints joined into one paragraph; "" when the session has none loaded
+/// or both actions are available.
+fn action_hints_text(meta : SessionDetail?) -> String {
+  match meta {
+    Some(loaded) => {
+      let hints : Array[String] = []
+      let send_hint = send_unavailable(loaded)
+      if send_hint != "" {
+        hints.push(send_hint)
+      }
+      let stop_hint = stop_command_unavailable(loaded)
+      if stop_hint != "" {
+        hints.push(stop_hint)
+      }
+      join_hints(hints)
+    }
+    None => ""
+  }
+}
+
 // ---------------------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------------------
+
+///|
+/// A placeholder detail used while the selected session's facts are loading or gone; every
+/// field is empty/false so a reactive getter can read it safely.
+fn empty_session_detail() -> SessionDetail {
+  {
+    running: false,
+    status: "",
+    turns: 0,
+    cost_usd: 0.0,
+    summary: "",
+    harness: "",
+    subtasks: [],
+    backend: "",
+    send_message: false,
+    stop_command: false,
+    stop_session: false,
+    endpoint: "",
+    project_id: "",
+    has_diagnostics: false,
+    failure_header: "",
+    failure_containers: [],
+    failure_events: [],
+  }
+}
+
+///|
+/// The detail header's status line: running/status, turns, spend and the loop that ran the
+/// session. Pure so the reactive text and the tests share the wording.
+fn meta_facts_text(meta : SessionDetail) -> String {
+  let state = if meta.running { "running" } else { meta.status }
+  let loop_note = if meta.harness == "" {
+    ""
+  } else {
+    " · loop " + meta.harness
+  }
+  state +
+  " · " +
+  meta.turns.to_string() +
+  " turns · $" +
+  money(meta.cost_usd) +
+  loop_note
+}
+
+///|
+/// One delegated subtask line: `kind · harness · state`, or `kind · state` for a shell task.
+fn subtask_text(task : Subtask) -> String {
+  let which = if task.harness == "" {
+    task.kind
+  } else {
+    task.kind + " · " + task.harness
+  }
+  which + " · " + task.state
+}
 
 ///|
 /// The one live notice line. It is rendered in the New form while that form is open (so a
@@ -2273,13 +2327,13 @@ fn should_follow_tail(pane : @doc.Element?) -> Bool {
 fn notice_node(app : App) -> DomNode {
   p(
     id="notice",
-    class=notice_class(app.notice_ok.get()),
+    dyn_class=fn() { notice_class(app.notice_ok.get()) },
     dyn_attrs=[
       ("aria-live", attr_static("polite")),
       ("aria-atomic", attr_static("true")),
     ],
   ) <| [
-    text(app.notice.get()),
+    reactive_text(fn() { app.notice.get() }),
   ]
 }
 
@@ -2329,75 +2383,91 @@ fn money(amount : Double) -> String {
 }
 
 ///|
-fn session_rows(app : App) -> Array[DomNode] {
-  let sessions = app.sessions.get()
-  let selected = app.selected.get()
-  let rows : Array[DomNode] = []
-  if sessions.length() == 0 {
-    rows.push(
+/// One session row, keyed by the session id. Its content reads the current row data from the
+/// list signal inside reactive callbacks, so a status/turns/spend refresh updates the text
+/// and classes in place without replacing the row element (and therefore without losing the
+/// list's scroll position or row focus).
+fn session_row(app : App, id : String) -> DomNode {
+  let current = fn() { session_with_id(app.sessions.get(), id) }
+  let is_selected = fn() { app.selected.get() == id }
+  let row_title = fn() {
+    let task = current().task
+    if task == "" {
+      id
+    } else {
+      id + " — " + task
+    }
+  }
+  li(
+    id="session-" + id,
+    dyn_class=fn() { session_row_class(is_selected()) },
+    dyn_attrs=[
+      ("tabindex", attr_static("0")),
+      ("role", attr_static("button")),
+      ("title", attr_dynamic(row_title)),
+      (
+        "aria-current",
+        attr_dynamic(fn() { if is_selected() { "true" } else { "false" } }),
+      ),
+    ],
+    on=events()
+      .click(fn(_) { app.select(id) })
+      .keydown(fn(ev) {
+        let key = ev.key
+        if key == "Enter" || key == " " {
+          // Space would otherwise scroll the page.
+          ev.preventDefault()
+          app.select(id)
+        }
+      }),
+  ) <| [
+    div(class=session_title_class()) <| [
+      span(class=session_task_class()) <| [
+        reactive_text(fn() {
+          let task = current().task
+          if task == "" {
+            "(untitled session)"
+          } else {
+            task
+          }
+        }),
+      ],
+    ],
+    div(class=session_meta_class()) <| [
+      span(class=session_id_class()) <| [
+        text(id),
+      ],
+      span(dyn_class=fn() { session_status_class(current().status) }) <| [
+        reactive_text(fn() { current().status }),
+      ],
+      span(class=session_turns_class()) <| [
+        reactive_text(fn() { current().turns.to_string() + " turns" }),
+      ],
+      span(class=session_cost_class()) <| [
+        reactive_text(fn() { compact_cost(current().cost_usd) }),
+      ],
+    ],
+  ]
+}
+
+///|
+/// The sidebar's session list: an empty-state row while there are no sessions and one keyed
+/// row per session id. The `ul` and every surviving row stay in place across refreshes.
+fn session_list(app : App) -> DomNode {
+  ul(
+    id="sessions",
+    class=sessions_list_class(),
+    dyn_attrs=[("aria-label", attr_static("Sessions"))],
+  ) <| [
+    show(fn() { app.sessions.get().length() == 0 }, fn() {
       li(class=empty_class()) <| [
         text("No sessions yet — start one with New session."),
-      ],
-    )
-  }
-  for session in sessions {
-    let is_selected = session.id == selected
-    let id = session.id
-    // The id is what a person quotes in a report, but it is not what they read: the task is
-    // the row's title, the id stays beside it in the meta line for a bug report.
-    let task = session.task
-    let title = if task == "" { id } else { id + " — " + task }
-    let status = session.status
-    rows.push(
-      li(
-        // The row keeps an id so a repaint can restore keyboard focus to it.
-        id="session-" + id,
-        class=session_row_class(is_selected),
-        // A row is the page's primary navigation, so it is reachable and operable without a
-        // mouse: focusable with `tabindex`, announced as a control, selected on Enter or Space.
-        dyn_attrs=[
-          ("tabindex", attr_static("0")),
-          ("role", attr_static("button")),
-          ("title", attr_static(title)),
-          (
-            "aria-current",
-            attr_static(if is_selected { "true" } else { "false" }),
-          ),
-        ],
-        on=events()
-          .click(fn(_) { app.select(id) })
-          .keydown(fn(ev) {
-            let key = ev.key
-            if key == "Enter" || key == " " {
-              // Space would otherwise scroll the page.
-              ev.preventDefault()
-              app.select(id)
-            }
-          }),
-      ) <| [
-        div(class=session_title_class()) <| [
-          span(class=session_task_class()) <| [
-            text(if task == "" { "(untitled session)" } else { task }),
-          ],
-        ],
-        div(class=session_meta_class()) <| [
-          span(class=session_id_class()) <| [
-            text(id),
-          ],
-          span(class=session_status_class(status)) <| [
-            text(status),
-          ],
-          span(class=session_turns_class()) <| [
-            text(session.turns.to_string() + " turns"),
-          ],
-          span(class=session_cost_class()) <| [
-            text(compact_cost(session.cost_usd)),
-          ],
-        ],
-      ],
-    )
-  }
-  rows
+      ]
+    }),
+    for_each(fn() { session_ids(app.sessions.get()) }, fn(id, _) {
+      session_row(app, id)
+    }),
+  ]
 }
 
 ///|
@@ -2455,12 +2525,37 @@ fn join_hints(hints : Array[String]) -> String {
 }
 
 ///|
-/// The top of the session list: the New button, or the inline form it opens.
+/// The top of the session list: the New button, or the inline form it opens. The two shapes
+/// are mounted through `show`, so opening or cancelling the form only mounts/unmounts that
+/// subtree and everything inside the form updates in place.
 fn new_session_zone(app : App) -> DomNode {
-  if app.new_open.get() {
-    let creating = app.creating.get()
-    let create_label = if creating {
-      if app.upload_progress.get() != "" {
+  fragment([
+    show(fn() { app.new_open.get() }, fn() { new_session_form(app) }),
+    show(fn() { !app.new_open.get() }, fn() {
+      div(class=new_zone_class()) <| [
+        button(
+          id="new-session",
+          class=new_button_class(),
+          on=events().click(fn(_) { app.open_new() }),
+        ) <| [
+          text("New session"),
+        ],
+      ]
+    }),
+  ])
+}
+
+///|
+/// The inline New-session form. Its task/model/repository drafts are Refs (typing never
+/// repaints and is never overwritten by unrelated updates); every signal it shows is read
+/// inside a reactive callback or a `show`/`for_each` region, so uploads, source-mode changes,
+/// folder snapshots and create progress patch the mounted form in place.
+fn new_session_form(app : App) -> DomNode {
+  let creating = fn() { app.creating.get() }
+  let upload_progress = fn() { app.upload_progress.get() }
+  let create_label = fn() {
+    if creating() {
+      if upload_progress() != "" {
         "Uploading…"
       } else {
         "Creating…"
@@ -2468,166 +2563,162 @@ fn new_session_zone(app : App) -> DomNode {
     } else {
       "Create"
     }
-    // Any source (files, repository or project) without a ticked Run commands cannot be
-    // submitted: selecting a source never grants shell. The button is disabled with the reason
-    // in its title, and `create_new` re-checks the same conditions for Ctrl/⌘+Enter and reports
-    // the form error. `mixed` is a defensive state the controls keep from happening.
-    let staged_count = app.staged.get().length()
-    let repo_selected = app.new_repo_selected.get()
-    let project_selected = app.new_project.get() != ""
-    let mode = source_mode(staged_count > 0, repo_selected, project_selected)
-    let mixed = source_mode_count(
-        staged_count > 0,
-        repo_selected,
-        project_selected,
-      ) >
-      1
-    let has_source = source_selected(
-      staged_count > 0,
-      repo_selected,
-      project_selected,
-    )
-    let shell_blocked = source_needs_shell_grant(
-      has_source,
-      app.new_allow_shell.get(),
-    )
-    let folder_busy = app.folder_busy.get()
-    let create_disabled = creating || shell_blocked || mixed || folder_busy
-    let create_title = if mixed {
+  }
+  // Any source (files, repository or project) without a ticked Run commands cannot be
+  // submitted: selecting a source never grants shell. The button is disabled with the reason
+  // in its title, and `create_new` re-checks the same conditions for Ctrl/⌘+Enter and reports
+  // the form error. `mixed` is a defensive state the controls keep from happening.
+  let staged_count = fn() { app.staged.get().length() }
+  let repo_selected = fn() { app.new_repo_selected.get() }
+  let project_selected = fn() { app.new_project.get() != "" }
+  let mode = fn() {
+    source_mode(staged_count() > 0, repo_selected(), project_selected())
+  }
+  let mixed = fn() {
+    source_mode_count(staged_count() > 0, repo_selected(), project_selected()) >
+    1
+  }
+  let has_source = fn() {
+    source_selected(staged_count() > 0, repo_selected(), project_selected())
+  }
+  let shell_blocked = fn() {
+    source_needs_shell_grant(has_source(), app.new_allow_shell.get())
+  }
+  let folder_busy = fn() { app.folder_busy.get() }
+  let create_disabled = fn() {
+    creating() || shell_blocked() || mixed() || folder_busy()
+  }
+  let create_title = fn() {
+    if mixed() {
       mixed_sources_error()
-    } else if shell_blocked {
-      source_shell_consent_error(mode)
-    } else if folder_busy {
+    } else if shell_blocked() {
+      source_shell_consent_error(mode())
+    } else if folder_busy() {
       "Wait for the folder picker/snapshot to finish"
     } else {
       ""
     }
-    let form_children : Array[DomNode] = []
-    form_children.push(
-      textarea(
-        id="new-task",
-        class=new_task_class(),
-        placeholder="What should this session do?",
-        dyn_attrs=[("aria-label", attr_static("Task for the new session"))],
-        on=events()
-          .input(fn(ev) {
-            app.new_task.val = ev.target().as_any()._get("value").to_string()
-          })
-          .keydown(fn(ev) {
-            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
-              ev.preventDefault()
-              app.create_new()
-            }
-          }),
-      ) <| [
-        text(app.new_task.val),
-      ],
-    )
-    form_children.push(
-      input(
-        id="new-model",
-        class=new_model_class(),
-        placeholder="Model (blank = deployment default)",
-        dyn_attrs=[("aria-label", attr_static("Model for the new session"))],
-        value=app.new_model.val,
-        on=events()
-          .input(fn(ev) {
-            app.new_model.val = ev.target().as_any()._get("value").to_string()
-          })
-          .keydown(fn(ev) {
-            if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
-              ev.preventDefault()
-              app.create_new()
-            }
-          }),
-      ),
-    )
-    // Attachments and the Run commands toggle sit between the text fields and the action row.
-    for node in files_attach_zone(app) {
-      form_children.push(node)
-    }
-    form_children.push(
-      div(class=new_actions_class()) <| [
-        button(
-          id="create-session",
-          class=create_button_class(),
-          disabled=create_disabled,
-          dyn_attrs=[("title", attr_static(create_title))],
-          on=events().click(fn(_) { app.create_new() }),
-        ) <| [
-          text(create_label),
-        ],
-        button(
-          id="cancel-new",
-          class=cancel_button_class(),
-          disabled=creating || app.folder_uploading.get(),
-          on=events().click(fn(_) { app.cancel_new() }),
-        ) <| [
-          text("Cancel"),
-        ],
-      ],
-    )
-    form_children.push(
-      p(class=form_hint_class()) <| [
-        text("Ctrl/⌘ + Enter starts the session."),
-      ],
-    )
-    if app.notice.get() != "" {
-      form_children.push(notice_node(app))
-    } else {
-      form_children.push(text(""))
-    }
-    // Dragging files anywhere over the form stages them, the same as the Attach files picker.
-    div(
-      id="new-form",
-      class=new_form_class(),
+  }
+  let form_children : Array[DomNode] = [
+    textarea(
+      id="new-task",
+      class=new_task_class(),
+      placeholder="What should this session do?",
+      dyn_attrs=[("aria-label", attr_static("Task for the new session"))],
       on=events()
-        .dragover(fn(ev) { ev.preventDefault() })
-        .drop(fn(ev) {
-          ev.preventDefault()
-          if app.host_files.get() {
-            match ev.dataTransfer.to_option() {
-              Some(data) => app.add_files(data.get_files())
-              None => ()
-            }
+        .input(fn(ev) {
+          app.new_task.val = ev.target().as_any()._get("value").to_string()
+        })
+        .keydown(fn(ev) {
+          if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+            ev.preventDefault()
+            app.create_new()
           }
         }),
-    ) <| form_children
-  } else {
-    div(class=new_zone_class()) <| [
-      button(
-        id="new-session",
-        class=new_button_class(),
-        on=events().click(fn(_) { app.open_new() }),
-      ) <| [
-        text("New session"),
-      ],
-    ]
+    ) <| [
+      text(app.new_task.val),
+    ],
+    input(
+      id="new-model",
+      class=new_model_class(),
+      placeholder="Model (blank = deployment default)",
+      dyn_attrs=[("aria-label", attr_static("Model for the new session"))],
+      value=app.new_model.val,
+      on=events()
+        .input(fn(ev) {
+          app.new_model.val = ev.target().as_any()._get("value").to_string()
+        })
+        .keydown(fn(ev) {
+          if ev.key == "Enter" && (ev.ctrlKey || ev.metaKey) {
+            ev.preventDefault()
+            app.create_new()
+          }
+        }),
+    ),
+  ]
+  // Attachments and the Run commands toggle sit between the text fields and the action row.
+  for node in files_attach_zone(app) {
+    form_children.push(node)
   }
+  form_children.push(
+    div(class=new_actions_class()) <| [
+      action_button(
+        "create-session",
+        create_button_class(),
+        create_label,
+        create_disabled,
+        fn() { app.create_new() },
+        title=create_title,
+      ),
+      action_button(
+        "cancel-new",
+        cancel_button_class(),
+        fn() { "Cancel" },
+        fn() { creating() || app.folder_uploading.get() },
+        fn() { app.cancel_new() },
+      ),
+    ],
+  )
+  form_children.push(
+    p(class=form_hint_class()) <| [
+      text("Ctrl/⌘ + Enter starts the session."),
+    ],
+  )
+  form_children.push(
+    show(fn() { app.notice.get() != "" }, fn() { notice_node(app) }),
+  )
+  // Dragging files anywhere over the form stages them, the same as the Attach files picker.
+  div(
+    id="new-form",
+    class=new_form_class(),
+    on=events()
+      .dragover(fn(ev) { ev.preventDefault() })
+      .drop(fn(ev) {
+        ev.preventDefault()
+        if app.host_files.get() {
+          match ev.dataTransfer.to_option() {
+            Some(data) => app.add_files(data.get_files())
+            None => ()
+          }
+        }
+      }),
+  ) <| form_children
 }
 
 ///|
-fn timeline_rows(events : Array[TimelineEvent]) -> Array[DomNode] {
-  let rows : Array[DomNode] = []
-  for event in events {
-    let kind = kind_class(event.kind)
-    rows.push(
-      li(class=timeline_row_class(kind)) <| [
-        span(class=timeline_seq_class()) <| [
-          text(event.seq.to_string()),
-        ],
-        span(class=timeline_kind_class(kind)) <| [
-          // The column is a fixed 70 px, so a row whose `kind` the API did not send must still
-          // say something: an empty label reads as a rendering bug, not as "unknown".
-          text(kind_label(event.kind)),
-        ],
-        span(class=timeline_detail_class(kind)) <| [
-          text(event.detail),
-        ],
-      ],
-    )
-  }
-  rows
+/// One timeline row, keyed by its `seq`. Kind, kind class and detail read the current event
+/// from the signal in reactive callbacks, so a poll that updates the event list updates the
+/// existing row in place instead of rebuilding the timeline.
+fn timeline_row(app : App, seq : Int32) -> DomNode {
+  let current = fn() { timeline_event_with_seq(app.events.get(), seq) }
+  li(dyn_class=fn() { timeline_row_class(kind_class(current().kind)) }) <| [
+    span(class=timeline_seq_class()) <| [
+      reactive_text(fn() { current().seq.to_string() }),
+    ],
+    span(dyn_class=fn() { timeline_kind_class(kind_class(current().kind)) }) <| [
+      // The column is a fixed 70 px, so a row whose `kind` the API did not send must still
+      // say something: an empty label reads as a rendering bug, not as "unknown".
+      reactive_text(fn() { kind_label(current().kind) }),
+    ],
+    span(dyn_class=fn() { timeline_detail_class(kind_class(current().kind)) }) <| [
+      reactive_text(fn() { current().detail }),
+    ],
+  ]
+}
+
+///|
+/// The timeline list. The `ul#timeline` element is created once per selected session view;
+/// rows are keyed by `seq` and patched in place as polls append or update events.
+fn timeline_list(app : App) -> DomNode {
+  ul(
+    id="timeline",
+    class=timeline_class(),
+    dyn_attrs=[("aria-label", attr_static("Session timeline"))],
+  ) <| [
+    for_each(fn() { timeline_seq_keys(app.events.get()) }, fn(seq, _) {
+      timeline_row(app, seq)
+    }),
+  ]
 }
 
 ///|
@@ -2664,6 +2755,8 @@ fn session_task(sessions : Array[SessionInfo], id : String) -> String {
 }
 
 ///|
+/// The token form. The token input's draft is a Ref (typing never repaints); the notice is
+/// the only dynamic text, so an auth error updates the existing panel in place.
 fn auth_view(app : App) -> DomNode {
   div(class=auth_class()) <| [
     h1(class=auth_title_class()) <| [
@@ -2710,7 +2803,7 @@ fn auth_view(app : App) -> DomNode {
         ("aria-atomic", attr_static("true")),
       ],
     ) <| [
-      text(app.notice.get()),
+      reactive_text(fn() { app.notice.get() }),
     ],
   ]
 }
@@ -2728,6 +2821,8 @@ fn loading_view() -> DomNode {
 }
 
 ///|
+/// The retry screen shown when the session list cannot be loaded. Only the notice text is
+/// dynamic; the Retry / Use a different token buttons stay put.
 fn error_view(app : App) -> DomNode {
   div(class=auth_class()) <| [
     h1(class=auth_title_class()) <| [
@@ -2741,7 +2836,7 @@ fn error_view(app : App) -> DomNode {
         ("aria-atomic", attr_static("true")),
       ],
     ) <| [
-      text(app.notice.get()),
+      reactive_text(fn() { app.notice.get() }),
     ],
     div(class=row_class()) <| [
       button(
@@ -2763,230 +2858,209 @@ fn error_view(app : App) -> DomNode {
 }
 
 ///|
-fn detail_view(app : App) -> DomNode {
-  let sessions = app.sessions.get()
-  let selected = app.selected.get()
-  let detail = app.detail.get()
-  let timeline = app.events.get()
-  let body : Array[DomNode] = []
-  if selected == "" {
-    body.push(
-      p(class=view_hint_class()) <| [
-        text("Select a session on the left."),
-      ],
-    )
-  } else {
-    let confirming = app.confirm_delete.get()
-    let deleting = app.deleting.get()
-    let meta = app.meta.get()
-    let project_id = match meta {
-      Some(loaded) => loaded.project_id
-      None => ""
+/// The detail pane's metadata block (status/turns/spend line, endpoint, failure evidence,
+/// summary and subtasks). Mounted only while the selected session's facts are loaded; every
+/// part reads the live `meta` through callbacks so a facts poll patches the block in place.
+fn meta_section(app : App) -> DomNode {
+  let meta = fn() {
+    match app.meta.get() {
+      Some(loaded) => loaded
+      None => empty_session_detail()
     }
-    let stop_session_reason = match meta {
-      Some(loaded) => stop_session_unavailable(loaded)
-      None => ""
+  }
+  let endpoint = fn() { meta().endpoint }
+  let summary = fn() { meta().summary }
+  let subtasks = fn() { meta().subtasks }
+  fragment([
+    p(class=meta_class()) <| [
+      reactive_text(fn() { meta_facts_text(meta()) }),
+    ],
+    show(fn() { endpoint() != "" }, fn() {
+      p(class=meta_endpoint_class()) <| [
+        reactive_text(endpoint),
+      ]
+    }),
+    show(fn() { meta().has_diagnostics }, fn() { failure_block(app) }),
+    show(fn() { summary() != "" }, fn() {
+      p(class=summary_class()) <| [
+        reactive_text(summary),
+      ]
+    }),
+    show(fn() { subtasks().length() > 0 }, fn() {
+      fragment([
+        p(class=subtasks_label_class()) <| [
+          text("subtasks"),
+        ],
+        ul(class=subtasks_list_class()) <| [
+          for_each(subtasks, fn(task, _) {
+            li(class=subtask_class()) <| [
+              text(subtask_text(task)),
+            ]
+          }),
+        ],
+      ])
+    }),
+  ])
+}
+
+///|
+/// The failure-diagnostic block of a failed launch: what the launcher reported (Pod phase,
+/// container states, recent events), shown as facts and never retried.
+fn failure_block(app : App) -> DomNode {
+  let meta = fn() {
+    match app.meta.get() {
+      Some(loaded) => loaded
+      None => empty_session_detail()
     }
-    let can_stop_session = match meta {
-      Some(loaded) => loaded.stop_session
-      None => false
+  }
+  let containers = fn() { meta().failure_containers }
+  let events = fn() { meta().failure_events }
+  div(class=failure_class()) <| [
+    p(class=failure_head_class()) <| [
+      reactive_text(fn() { meta().failure_header }),
+    ],
+    show(fn() { containers().length() > 0 }, fn() {
+      fragment([
+        p(class=subtasks_label_class()) <| [
+          text("containers"),
+        ],
+        ul(class=diagnostics_list_class("containers")) <| [
+          for_each(containers, fn(line, _) {
+            li(class=failure_subtask_class()) <| [
+              text(line),
+            ]
+          }),
+        ],
+      ])
+    }),
+    show(fn() { events().length() > 0 }, fn() {
+      fragment([
+        p(class=subtasks_label_class()) <| [
+          text("recent pod events"),
+        ],
+        ul(class=diagnostics_list_class("events")) <| [
+          for_each(events, fn(line, _) {
+            li(class=failure_subtask_class()) <| [
+              text(line),
+            ]
+          }),
+        ],
+      ])
+    }),
+    show(fn() { events().length() == 0 }, fn() {
+      p(class=failure_hint_class()) <| [
+        text("no recent pod events were reported"),
+      ]
+    }),
+  ]
+}
+
+///|
+/// The selected session's part of the detail pane: header (title, id, Files, Stop session),
+/// project tag, capability hints, metadata, timeline state lines and the timeline. Built once
+/// while a session is selected and patched in place as selection/facts/timeline change; the
+/// enclosing `#detail-body` stays the same element throughout.
+fn selected_detail(app : App) -> DomNode {
+  let selected = fn() { app.selected.get() }
+  let meta = fn() {
+    match app.meta.get() {
+      Some(loaded) => loaded
+      None => empty_session_detail()
     }
-    let delete_label = if deleting {
+  }
+  let timeline = fn() { app.events.get() }
+  let detail = fn() { app.detail.get() }
+  let confirming = fn() { app.confirm_delete.get() }
+  let deleting = fn() { app.deleting.get() }
+  let project_id = fn() { meta().project_id }
+  let stop_session_reason = fn() { stop_session_unavailable(meta()) }
+  let can_stop_session = fn() { meta().stop_session }
+  let delete_label = fn() {
+    if deleting() {
       "Stopping…"
-    } else if confirming {
+    } else if confirming() {
       "Confirm stop session?"
     } else {
       "Stop session"
     }
-    let delete_title = match meta {
-      Some(_) => stop_session_reason
+  }
+  let delete_title = fn() {
+    match app.meta.get() {
+      Some(_) => stop_session_reason()
       None => "Session details are still loading."
     }
-    let title = session_title(sessions, selected)
-    body.push(
-      div(class=detail_head_class()) <| [
-        div(class=detail_title_class()) <| [
-          h2(class=detail_head_title_class()) <| [
-            text(title),
-          ],
-          p(class=session_ref_class()) <| [
-            text(selected),
-          ],
+  }
+  let title = fn() { session_title(app.sessions.get(), selected()) }
+  let has_meta = fn() {
+    match app.meta.get() {
+      Some(_) => true
+      None => false
+    }
+  }
+  fragment([
+    div(class=detail_head_class()) <| [
+      div(class=detail_title_class()) <| [
+        h2(class=detail_head_title_class()) <| [
+          reactive_text(title),
         ],
-        div(class=detail_actions_class()) <| [
-          files_toggle_button(app),
-          button(
-            id="delete-session",
-            class=detail_delete_class(confirming),
-            disabled=deleting || !can_stop_session,
-            dyn_attrs=[("title", attr_static(delete_title))],
-            on=events().click(fn(_) { app.request_delete() }),
-          ) <| [
-            text(delete_label),
-          ],
+        p(class=session_ref_class()) <| [
+          reactive_text(selected),
         ],
       ],
-    )
+      div(class=detail_actions_class()) <| [
+        files_toggle_button(app),
+        reactive_button(
+          "delete-session",
+          fn() { detail_delete_class(confirming()) },
+          delete_label,
+          fn() { deleting() || !can_stop_session() },
+          fn() { app.request_delete() },
+          title=delete_title,
+        ),
+      ],
+    ],
     // P1b: a session created from a saved project shows its name (or the id when the project
     // is not loaded / was deleted) as a link into the Projects view.
-    if project_id != "" {
-      body.push(
-        p(class=meta_project_tag_class()) <| [
-          button(
-            id="project-tag",
-            class=project_link_class(),
-            dyn_attrs=[
-              ("title", attr_static("Open Projects")),
-              ("data-project-id", attr_static(project_id)),
-            ],
-            on=events().click(fn(_) { app.open_projects() }),
-          ) <| [
-            text("project: " + project_label(app.projects.get(), project_id)),
+    show(fn() { project_id() != "" }, fn() {
+      p(class=meta_project_tag_class()) <| [
+        button(
+          id="project-tag",
+          class=project_link_class(),
+          dyn_attrs=[
+            ("title", attr_static("Open Projects")),
+            ("data-project-id", attr_dynamic(project_id)),
           ],
+          on=events().click(fn(_) { app.open_projects() }),
+        ) <| [
+          reactive_text(fn() {
+            "project: " + project_label(app.projects.get(), project_id())
+          }),
         ],
-      )
-    }
+      ]
+    }),
     // File sources are a capability of the console, not of the session: say why the Files
     // control is off once `/api/host` has answered no.
-    if !app.host_files.get() {
-      body.push(
-        p(id="files-unavailable", class=view_hint_class()) <| [
-          text(files_unavailable_text()),
-        ],
-      )
-    }
-    if stop_session_reason != "" {
-      body.push(
-        p(id="stop-session-hint", class=view_hint_class()) <| [
-          text(stop_session_reason),
-        ],
-      )
-    }
-    match meta {
-      Some(meta) => {
-        let state = if meta.running { "running" } else { meta.status }
-        let loop_note = if meta.harness == "" {
-          ""
-        } else {
-          " · loop " + meta.harness
-        }
-        body.push(
-          p(class=meta_class()) <| [
-            text(
-              state +
-              " · " +
-              meta.turns.to_string() +
-              " turns · $" +
-              money(meta.cost_usd) +
-              loop_note,
-            ),
-          ],
-        )
-        // The effective gateway upstream this deployment configured when it launched the
-        // session. Absent for CLI sessions and pre-field launch records.
-        if meta.endpoint != "" {
-          body.push(
-            p(class=meta_endpoint_class()) <| [
-              text(meta.endpoint),
-            ],
-          )
-        }
-        // Failure evidence is shown, never retried: the UI only renders what the launcher
-        // reported (Pod phase, container states, recent events); starting again stays a
-        // person's action through the New form.
-        if meta.has_diagnostics {
-          let block : Array[DomNode] = []
-          block.push(
-            p(class=failure_head_class()) <| [
-              text(meta.failure_header),
-            ],
-          )
-          if meta.failure_containers.length() > 0 {
-            let rows : Array[DomNode] = []
-            for line in meta.failure_containers {
-              rows.push(
-                li(class=failure_subtask_class()) <| [
-                  text(line),
-                ],
-              )
-            }
-            block.push(
-              p(class=subtasks_label_class()) <| [
-                text("containers"),
-              ],
-            )
-            block.push(ul(class=diagnostics_list_class("containers")) <| rows)
-          }
-          if meta.failure_events.length() > 0 {
-            let rows : Array[DomNode] = []
-            for line in meta.failure_events {
-              rows.push(
-                li(class=failure_subtask_class()) <| [
-                  text(line),
-                ],
-              )
-            }
-            block.push(
-              p(class=subtasks_label_class()) <| [
-                text("recent pod events"),
-              ],
-            )
-            block.push(ul(class=diagnostics_list_class("events")) <| rows)
-          } else {
-            block.push(
-              p(class=failure_hint_class()) <| [
-                text("no recent pod events were reported"),
-              ],
-            )
-          }
-          body.push(div(class=failure_class()) <| block)
-        }
-        if meta.summary != "" {
-          body.push(
-            p(class=summary_class()) <| [
-              text(meta.summary),
-            ],
-          )
-        }
-        // Which loop ran each delegated subtask: the choice the model made, visible instead
-        // of living only in the transcript and the ledger.
-        if meta.subtasks.length() > 0 {
-          let rows : Array[DomNode] = []
-          for task in meta.subtasks {
-            let which = if task.harness == "" {
-              task.kind
-            } else {
-              task.kind + " · " + task.harness
-            }
-            rows.push(
-              li(class=subtask_class()) <| [
-                text(which + " · " + task.state),
-              ],
-            )
-          }
-          body.push(
-            p(class=subtasks_label_class()) <| [
-              text("subtasks"),
-            ],
-          )
-          body.push(ul(class=subtasks_list_class()) <| rows)
-        }
-      }
-      None => ()
-    }
-    if detail == "loading" && timeline.length() == 0 {
-      body.push(
-        p(class=view_hint_class()) <| [
-          text("Loading events…"),
-        ],
-      )
-    } else if detail == "error" {
-      body.push(
+    show(fn() { !app.host_files.get() }, fn() {
+      p(id="files-unavailable", class=view_hint_class()) <| [
+        text(files_unavailable_text()),
+      ]
+    }),
+    show(fn() { stop_session_reason() != "" }, fn() {
+      p(id="stop-session-hint", class=view_hint_class()) <| [
+        reactive_text(stop_session_reason),
+      ]
+    }),
+    show(has_meta, fn() { meta_section(app) }),
+    show(fn() { detail() == "loading" && timeline().length() == 0 }, fn() {
+      p(class=view_hint_class()) <| [
+        text("Loading events…"),
+      ]
+    }),
+    show(fn() { detail() == "error" }, fn() {
+      fragment([
         p(class=notice_class(false)) <| [
           text("Could not load this timeline."),
         ],
-      )
-      body.push(
         button(
           id="retry-events",
           class=connect_button_class(),
@@ -2994,24 +3068,37 @@ fn detail_view(app : App) -> DomNode {
         ) <| [
           text("Retry"),
         ],
-      )
-    } else if timeline.length() == 0 {
-      body.push(
+      ])
+    }),
+    show(
+      fn() {
+        timeline().length() == 0 && detail() != "error" && detail() != "loading"
+      },
+      fn() {
         p(class=view_hint_class()) <| [
           text("No events yet."),
-        ],
-      )
-    }
-    let rows = timeline_rows(timeline)
-    body.push(
-      ul(
-        id="timeline",
-        class=timeline_class(),
-        dyn_attrs=[("aria-label", attr_static("Session timeline"))],
-      ) <| rows,
-    )
-  }
-  div(id="detail-body", class=pane_class()) <| body
+        ]
+      },
+    ),
+    timeline_list(app),
+  ])
+}
+
+///|
+/// The scrolling session detail pane. Its root `#detail-body` is the stable scroll container;
+/// only the "select a session" hint or the selected session's content mounts inside it, so
+/// session switching, facts polls and timeline updates never replace the pane (or the panes
+/// of the enclosing shell).
+fn detail_view(app : App) -> DomNode {
+  let selected = fn() { app.selected.get() }
+  div(id="detail-body", class=pane_class()) <| [
+    show(fn() { selected() == "" }, fn() {
+      p(class=view_hint_class()) <| [
+        text("Select a session on the left."),
+      ]
+    }),
+    show(fn() { selected() != "" }, fn() { selected_detail(app) }),
+  ]
 }
 
 ///|
@@ -3202,7 +3289,8 @@ fn tools_view(app : App) -> DomNode {
 
 ///|
 /// The non-blocking connection-health banner. Always rendered so an empty signal simply
-/// hides it through CSS; `aria-live` announces an outage without stealing focus.
+/// hides it through CSS; `aria-live` announces an outage without stealing focus. The element
+/// survives every update and only its text changes.
 fn connection_banner(app : App) -> DomNode {
   p(
     id="connection-banner",
@@ -3212,53 +3300,74 @@ fn connection_banner(app : App) -> DomNode {
       ("aria-atomic", attr_static("true")),
     ],
   ) <| [
-    text(app.connection.get()),
+    reactive_text(fn() { app.connection.get() }),
   ]
 }
 
 ///|
 /// The message composer and the two person actions. Every button is disabled until the
 /// selected session's detail (and therefore its capabilities) has loaded; Send follows
-/// `send_message`, Stop command follows `stop_command` and a running session.
+/// `send_message`, Stop command follows `stop_command` and a running session. The composer
+/// element is built once for the default session pane, so the draft input keeps its DOM
+/// node (and its draft Ref) across polls and metadata updates.
 fn say_bar(app : App) -> DomNode {
-  let meta = app.meta.get()
-  let can_send = match meta {
-    Some(loaded) => loaded.send_message
-    None => false
+  let meta = fn() {
+    match app.meta.get() {
+      Some(loaded) => loaded
+      None => empty_session_detail()
+    }
   }
-  let can_stop_command = match meta {
-    Some(loaded) => loaded.stop_command && loaded.running
-    None => false
+  let has_meta = fn() {
+    match app.meta.get() {
+      Some(_) => true
+      None => false
+    }
+  }
+  let can_send = fn() { has_meta() && meta().send_message }
+  let can_stop_command = fn() {
+    has_meta() && meta().stop_command && meta().running
   }
   let loading_title = "Session details are still loading."
-  let send_title = match meta {
-    Some(loaded) => if can_send { "" } else { send_unavailable(loaded) }
-    None => loading_title
+  let send_title = fn() {
+    if !has_meta() {
+      loading_title
+    } else if can_send() {
+      ""
+    } else {
+      send_unavailable(meta())
+    }
   }
-  let stop_title = match meta {
-    Some(loaded) =>
-      if can_stop_command {
-        ""
-      } else {
-        stop_command_unavailable(loaded)
-      }
-    None => loading_title
+  let stop_title = fn() {
+    if !has_meta() {
+      loading_title
+    } else if can_stop_command() {
+      ""
+    } else {
+      stop_command_unavailable(meta())
+    }
   }
   // "Attach file": human files are read by the agent while it runs, so the session must be able
   // to receive human input and be running (and the console serve file sources). The control is
   // disabled with the reason in its title; while a batch is uploading/attaching it is disabled
   // so the two-step uploads stay sequential and a batch cannot overlap.
-  let attach_reason = match meta {
-    Some(loaded) => human_attach_unavailable(loaded, app.host_files.get())
-    None => loading_title
+  let attach_reason = fn() {
+    if !has_meta() {
+      loading_title
+    } else {
+      human_attach_unavailable(meta(), app.host_files.get())
+    }
   }
-  let attach_disabled = attach_reason != "" || app.human_attaching.get()
-  let attach_title = if attach_reason != "" {
-    attach_reason
-  } else if app.human_attaching.get() {
-    "Attaching files…"
-  } else {
-    "Attach a file for the agent to read at /human/files/…"
+  let attach_disabled = fn() {
+    attach_reason() != "" || app.human_attaching.get()
+  }
+  let attach_title = fn() {
+    if attach_reason() != "" {
+      attach_reason()
+    } else if app.human_attaching.get() {
+      "Attaching files…"
+    } else {
+      "Attach a file for the agent to read at /human/files/…"
+    }
   }
   div(class=say_class()) <| [
     input(
@@ -3268,37 +3377,34 @@ fn say_bar(app : App) -> DomNode {
       // A placeholder is not a name: a screen reader has to hear what this box is for.
       dyn_attrs=[
         ("aria-label", attr_static("Message to send to this session")),
-        ("title", attr_static(send_title)),
+        ("title", attr_dynamic(send_title)),
+        ("disabled", attr_dynamic_bool(fn() { !can_send() })),
       ],
       value=app.draft.val,
-      disabled=!can_send,
       on=events().input(fn(ev) {
         app.draft.val = ev.target().as_any()._get("value").to_string()
       }),
     ),
-    button(
-      id="human-attach",
-      class=human_attach_class(),
-      disabled=attach_disabled,
-      dyn_attrs=[
-        ("title", attr_static(attach_title)),
-        ("aria-label", attr_static("Attach file")),
-      ],
-      on=events().click(fn(_) { open_file_input("human-file-input") }),
-    ) <| [
-      text("Attach file"),
-    ],
+    reactive_button(
+      "human-attach",
+      fn() { human_attach_class() },
+      fn() { "Attach file" },
+      attach_disabled,
+      fn() { open_file_input("human-file-input") },
+      title=attach_title,
+      aria_label="Attach file",
+    ),
     input(
       id="human-file-input",
       class=human_file_input_class(),
       type_="file",
-      disabled=attach_disabled,
       dyn_attrs=[
         ("multiple", attr_static("multiple")),
         (
           "aria-label",
           attr_static("Attach files to this session's human channel"),
         ),
+        ("disabled", attr_dynamic_bool(attach_disabled)),
       ],
       on=events().change(fn(ev) {
         let files : Array[@js.Any] = @core.array_from(
@@ -3309,60 +3415,55 @@ fn say_bar(app : App) -> DomNode {
         app.add_human_files(files)
       }),
     ),
-    button(
-      id="send",
-      class=send_button_class(),
-      disabled=!can_send,
-      dyn_attrs=[("title", attr_static(send_title))],
-      on=events().click(fn(_) { app.send() }),
-    ) <| [
-      text("Send"),
-    ],
-    button(
-      id="stop",
-      class=stop_button_class(),
-      disabled=!can_stop_command,
-      dyn_attrs=[("title", attr_static(stop_title))],
-      on=events().click(fn(_) { app.stop_session() }),
-    ) <| [
-      text("Stop command"),
-    ],
+    reactive_button(
+      "send",
+      fn() { send_button_class() },
+      fn() { "Send" },
+      fn() { !can_send() },
+      fn() { app.send() },
+      title=send_title,
+    ),
+    reactive_button(
+      "stop",
+      fn() { stop_button_class() },
+      fn() { "Stop command" },
+      fn() { !can_stop_command() },
+      fn() { app.stop_session() },
+      title=stop_title,
+    ),
   ]
 }
 
 ///|
 /// Small visible hints under the composer explaining why Send or Stop command is disabled.
+/// The hint paragraph mounts only while there is something to say; its text updates in place.
 fn action_hints(app : App) -> DomNode {
-  match app.meta.get() {
-    Some(meta) => {
-      let hints : Array[String] = []
-      let send_hint = send_unavailable(meta)
-      if send_hint != "" {
-        hints.push(send_hint)
-      }
-      let stop_hint = stop_command_unavailable(meta)
-      if stop_hint != "" {
-        hints.push(stop_hint)
-      }
-      let text_value = join_hints(hints)
-      if text_value == "" {
-        text("")
-      } else {
-        p(id="action-hint", class=hint_class()) <| [
-          text(text_value),
-        ]
-      }
-    }
-    None => text("")
-  }
+  show(fn() { action_hints_text(app.meta.get()) != "" }, fn() {
+    p(id="action-hint", class=hint_class()) <| [
+      reactive_text(fn() { action_hints_text(app.meta.get()) }),
+    ]
+  })
 }
 
 ///|
+/// The default right pane: the session detail, composer, human-channel area and action hints
+/// under the connection banner and notice. The four pieces are mounted together only while
+/// no full-pane view is open; polling updates patch them in place.
+fn session_pane(app : App) -> DomNode {
+  fragment([
+    detail_view(app),
+    say_bar(app),
+    human_files_view(app),
+    action_hints(app),
+  ])
+}
+
+///|
+/// The main screen: the sidebar (session list, New form, view toggles, token link) and the
+/// right pane. Phase switching and right-pane view selection are `show` regions, so opening
+/// Tools/Files/Projects/Proposals/a registry view, or picking a session, mounts or unmounts
+/// only that subtree; the sidebar, connection banner and notice stay mounted.
 fn main_view(app : App) -> DomNode {
-  let sessions = app.sessions.get()
-  // The right pane: the connection banner and the action notice are always above whichever
-  // view is showing; the Tool artifacts panel replaces the session detail, composer and action
-  // hints while it is open, and the session list stays visible and selectable beside it.
   let right : Array[DomNode] = [
     // Background-poll health is its own non-blocking line, separate from the action notice
     // below: a failed poll never hides what an action just reported.
@@ -3371,37 +3472,109 @@ fn main_view(app : App) -> DomNode {
   // While the New form is open its notice lives in the form; otherwise this is the one notice
   // for the main screen, above the scrolling pane so an action's result is visible without
   // scrolling.
-  if !(app.new_open.get() && app.notice.get() != "") {
-    right.push(notice_node(app))
-  }
-  if app.show_tools.get() {
-    right.push(tools_view(app))
-  } else if app.show_files.get() {
-    // Files replaces the detail/composer the same way Tools does; the session list, the
-    // connection banner and the notice stay around it.
-    right.push(files_view(app))
-  } else if app.show_projects.get() {
-    // Projects replaces the detail/composer too; the sidebar stays selectable beside it.
-    right.push(projects_view(app))
-  } else if app.show_proposals.get() {
-    // The person's view for model-proposed tools (ADR 0033); separate from Tools artifacts.
-    right.push(proposals_view(app))
-  } else if app.show_providers.get() {
-    // ADR 0035: person-managed registries. Providers, MCP, Skills and Toolhost share the
-    // right pane with the views above; the session list stays selectable beside them.
-    right.push(providers_view(app))
-  } else if app.show_mcp.get() {
-    right.push(mcp_view(app))
-  } else if app.show_skills.get() {
-    right.push(skills_view(app))
-  } else if app.show_toolhost.get() {
-    right.push(toolhost_view(app))
-  } else {
-    right.push(detail_view(app))
-    right.push(say_bar(app))
-    right.push(human_files_view(app))
-    right.push(action_hints(app))
-  }
+  right.push(
+    show(fn() { !(app.new_open.get() && app.notice.get() != "") }, fn() {
+      notice_node(app)
+    }),
+  )
+  // Right-pane views share the pane in the same priority order as before: Tools, Files,
+  // Projects, Proposals, Providers, MCP, Skills, Toolhost, then the session pane.
+  right.push(show(fn() { app.show_tools.get() }, fn() { tools_view(app) }))
+  right.push(
+    show(fn() { !app.show_tools.get() && app.show_files.get() }, fn() {
+      files_view(app)
+    }),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        app.show_projects.get()
+      },
+      fn() { projects_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        app.show_proposals.get()
+      },
+      fn() { proposals_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        app.show_providers.get()
+      },
+      fn() { providers_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        app.show_mcp.get()
+      },
+      fn() { mcp_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        !app.show_mcp.get() &&
+        app.show_skills.get()
+      },
+      fn() { skills_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        !app.show_mcp.get() &&
+        !app.show_skills.get() &&
+        app.show_toolhost.get()
+      },
+      fn() { toolhost_view(app) },
+    ),
+  )
+  right.push(
+    show(
+      fn() {
+        !app.show_tools.get() &&
+        !app.show_files.get() &&
+        !app.show_projects.get() &&
+        !app.show_proposals.get() &&
+        !app.show_providers.get() &&
+        !app.show_mcp.get() &&
+        !app.show_skills.get() &&
+        !app.show_toolhost.get()
+      },
+      fn() { session_pane(app) },
+    ),
+  )
   div(class=app_class()) <| [
     section(id="session-list", class=session_list_class()) <| [
       div(class=list_head_class()) <| [
@@ -3409,122 +3582,73 @@ fn main_view(app : App) -> DomNode {
           text("Sessions"),
         ],
         span(class=count_class()) <| [
-          text(sessions.length().to_string()),
+          reactive_text(fn() { app.sessions.get().length().to_string() }),
         ],
       ],
       new_session_zone(app),
-      ul(
-        id="sessions",
-        class=sessions_list_class(),
-        dyn_attrs=[("aria-label", attr_static("Sessions"))],
-      ) <| session_rows(app),
+      session_list(app),
       // After the session list and before the token link: opening the tools view keeps the
       // list visible, so the toggle sits with the list it belongs beside.
-      button(
-        id="tools-toggle",
-        class=tools_toggle_class(app.show_tools.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_tools.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_tools() }),
-      ) <| [
-        reactive_text(fn() {
+      toggle_button(
+        "tools-toggle",
+        fn(pressed) { tools_toggle_class(pressed) },
+        fn() { app.show_tools.get() },
+        fn() {
           tools_label(
             app.tools_loaded.get(),
             app.tools_unsupported.get(),
             app.tools.get().length(),
           )
-        }),
-      ],
+        },
+        fn() { app.toggle_tools() },
+      ),
       // Projects sits beside Tools in the sidebar; opening it keeps the list visible.
-      button(
-        id="projects-toggle",
-        class=projects_toggle_class(app.show_projects.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_projects.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_projects() }),
-      ) <| [
-        text("Projects"),
-      ],
+      toggle_button(
+        "projects-toggle",
+        fn(pressed) { projects_toggle_class(pressed) },
+        fn() { app.show_projects.get() },
+        fn() { "Projects" },
+        fn() { app.toggle_projects() },
+      ),
       // Model-proposed tools (ADR 0033): the person's capability-grant view, beside
       // Tools/Projects in the sidebar.
-      button(
-        id="proposals-toggle",
-        class=proposals_toggle_class(app.show_proposals.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_proposals.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_proposals() }),
-      ) <| [
-        text("Proposals"),
-      ],
+      toggle_button(
+        "proposals-toggle",
+        fn(pressed) { proposals_toggle_class(pressed) },
+        fn() { app.show_proposals.get() },
+        fn() { "Proposals" },
+        fn() { app.toggle_proposals() },
+      ),
       // ADR 0035 (v0.21.0): person-managed registries. Providers, MCP, Skills and Toolhost
       // sit beside each other in the sidebar; opening one closes the other views.
-      button(
-        id="providers-toggle",
-        class=registry_toggle_class(
-          "providers-toggle",
-          app.show_providers.get(),
-        ),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_providers.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_providers() }),
-      ) <| [
-        text("Providers"),
-      ],
-      button(
-        id="mcp-toggle",
-        class=registry_toggle_class("mcp-toggle", app.show_mcp.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_mcp.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_mcp() }),
-      ) <| [
-        text("MCP"),
-      ],
-      button(
-        id="skills-toggle",
-        class=registry_toggle_class("skills-toggle", app.show_skills.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_skills.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_skills() }),
-      ) <| [
-        text("Skills"),
-      ],
-      button(
-        id="toolhost-toggle",
-        class=registry_toggle_class("toolhost-toggle", app.show_toolhost.get()),
-        dyn_attrs=[
-          (
-            "aria-pressed",
-            attr_static(if app.show_toolhost.get() { "true" } else { "false" }),
-          ),
-        ],
-        on=events().click(fn(_) { app.toggle_toolhost() }),
-      ) <| [
-        text("Toolhost"),
-      ],
+      toggle_button(
+        "providers-toggle",
+        fn(pressed) { registry_toggle_class("providers-toggle", pressed) },
+        fn() { app.show_providers.get() },
+        fn() { "Providers" },
+        fn() { app.toggle_providers() },
+      ),
+      toggle_button(
+        "mcp-toggle",
+        fn(pressed) { registry_toggle_class("mcp-toggle", pressed) },
+        fn() { app.show_mcp.get() },
+        fn() { "MCP" },
+        fn() { app.toggle_mcp() },
+      ),
+      toggle_button(
+        "skills-toggle",
+        fn(pressed) { registry_toggle_class("skills-toggle", pressed) },
+        fn() { app.show_skills.get() },
+        fn() { "Skills" },
+        fn() { app.toggle_skills() },
+      ),
+      toggle_button(
+        "toolhost-toggle",
+        fn(pressed) { registry_toggle_class("toolhost-toggle", pressed) },
+        fn() { app.show_toolhost.get() },
+        fn() { "Toolhost" },
+        fn() { app.toggle_toolhost() },
+      ),
       button(
         id="disconnect",
         class=link_class(),
@@ -3535,6 +3659,92 @@ fn main_view(app : App) -> DomNode {
     ],
     section(class=detail_host_class()) <| right,
   ]
+}
+
+///|
+/// The page shell: exactly one of the four phases is mounted through `show`. The phase
+/// conditions read the token/phase signals only inside those `show` callbacks, so a phase
+/// change mounts or unmounts that phase's subtree and the page is never re-rendered wholesale.
+fn shell(app : App) -> DomNode {
+  let is_auth = fn() {
+    app.token.get() == "" || app.phase.get() == "need-token"
+  }
+  let is_loading = fn() { !is_auth() && app.phase.get() == "loading" }
+  let is_error = fn() {
+    !is_auth() && !is_loading() && app.phase.get() == "error"
+  }
+  let is_main = fn() { !is_auth() && !is_loading() && !is_error() }
+  fragment([
+    show(is_auth, fn() { auth_view(app) }),
+    show(is_loading, fn() { loading_view() }),
+    show(is_error, fn() { error_view(app) }),
+    show(is_main, fn() { main_view(app) }),
+  ])
+}
+
+///|
+/// Register the two side-effect-only reactive behaviours of the fine-grained shell:
+///
+/// - a focus request (`focus_after` + tick) focuses the named element after the pending
+///   render pass, replacing the old every-repaint "refocus whatever had focus" hack;
+/// - the detail pane's scroll behaviour: switching sessions scrolls it to the top, a timeline
+///   update follows the newest event only when the pane was already at its tail, and an older
+///   reading position is left untouched. The sidebar and full-pane views keep their scroll
+///   position naturally because their elements are never replaced.
+fn install_shell_effects(app : App) -> Unit {
+  let _ = effect(fn() {
+    let _ = app.focus_tick.get()
+    let id = app.focus_after.val
+    if id == "" {
+      return
+    }
+    app.focus_after.val = ""
+    // The focus request is issued before the signal that mounts/unmounts the target (the
+    // New form opens after `request_focus`, a cancel closes it after), and effects run
+    // synchronously on updates; a zero-delay timer lands after those DOM changes.
+    let _ = @js.setTimeout(
+      fn() {
+        match @doc.document().getElementById(id) {
+          Some(element) => element.as_any()._call("focus", []) |> ignore
+          None => ()
+        }
+      },
+      0,
+    )
+  })
+  // Programmatic draft changes (open_new, switching source mode) reach the mounted New-form
+  // inputs here. The effect only listens to the epoch tick, never to typing or polls.
+  let _ = effect(fn() {
+    let _ = app.new_form_epoch.get()
+    set_input_value("new-task", app.new_task.val)
+    set_input_value("new-model", app.new_model.val)
+    set_input_value("new-repo-url", app.new_repo_url.val)
+    set_input_value("new-repo-ref", app.new_repo_ref.val)
+  })
+  let _ = effect(fn() {
+    let selected = app.selected.get()
+    let _ = app.events.get()
+    match @doc.document().getElementById("detail-body") {
+      Some(pane) =>
+        if app.shown_selected.val != selected {
+          pane.setScrollTop(0)
+          app.shown_selected.val = selected
+        } else if should_follow_tail(Some(pane)) {
+          pane.setScrollTop(pane.scrollHeight())
+        }
+      None => app.shown_selected.val = selected
+    }
+  })
+}
+
+///|
+/// Mount the shell once. This is the only `render_to` of the whole page; after it, every
+/// dynamic region updates through Luna's fine-grained primitives.
+fn mount_app(app : App) -> Unit {
+  let _ = @resource.create_root(fn(_dispose) {
+    render_to(app.el, shell(app))
+    install_shell_effects(app)
+  })
 }
 
 ///|
@@ -3564,6 +3774,7 @@ fn main {
         new_open: signal(false),
         new_task: Ref(""),
         new_model: Ref(""),
+        new_form_epoch: signal(0),
         creating: signal(false),
         host_files: signal(false),
         host_loaded: signal(false),
@@ -3697,15 +3908,18 @@ fn main {
         list_poll: Ref(None),
         list_polling: Ref(false),
         shown_selected: Ref(""),
-        focus_after: Ref(if restored == "" { "token-input" } else { "" }),
+        focus_after: Ref(""),
+        focus_tick: signal(0),
       }
-      // The generated Luna CSS styles live in the page head, outside `#app` (which every repaint
-      // replaces), injected once as `<style id="luna-css">`.
+      // The generated Luna CSS styles live in the page head, outside `#app` (which is only
+      // mounted once), injected once as `<style id="luna-css">`.
       install_luna_styles()
-      let _ = effect(fn() { app.render() })
+      mount_app(app)
       // A token kept by this tab was restored above: load without asking again.
       if restored != "" {
         app.load_sessions()
+      } else {
+        app.request_focus("token-input")
       }
     }
     None => println("console: no #app element")
