@@ -107,6 +107,9 @@ priv struct CreatePayload {
   task : String
   session : String?
   model : String?
+  /// Optional provider chosen before launch: the console writes the per-session override
+  /// before starting the session, so the gateway's first lease already uses it.
+  provider : String?
   allow_shell : Bool
   allow_forge : Bool
   request_id : String?
@@ -141,6 +144,10 @@ fn extract_create_payload(
         Err(error) => return Err(error)
       }
       let model = match optional_string_field(fields, "model", prefix) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+      let provider = match optional_string_field(fields, "provider", prefix) {
         Ok(value) => value
         Err(error) => return Err(error)
       }
@@ -260,6 +267,7 @@ fn extract_create_payload(
         task,
         session,
         model,
+        provider,
         allow_shell,
         allow_forge,
         request_id,
@@ -843,6 +851,20 @@ async fn handle_create(
   let task = payload.task
   let session = payload.session
   let model = payload.model
+  let provider : String? = match payload.provider {
+    Some(raw) => {
+      let trimmed = raw.trim().to_owned()
+      if trimmed.length() == 0 {
+        return Err(
+          api_error(
+            400, "provider must be a provider name string or null/omitted",
+          ),
+        )
+      }
+      Some(trimmed)
+    }
+    None => None
+  }
   let allow_shell = payload.allow_shell
   let allow_forge = payload.allow_forge
   let request_id = payload.request_id
@@ -891,6 +913,43 @@ async fn handle_create(
       match validate_model(value) {
         Err(error) => return Err(error)
         Ok(_) => ()
+      }
+    None => ()
+  }
+  match provider {
+    Some(name) =>
+      match @db.get_provider(state.config.home, name) {
+        Ok(Some(row)) =>
+          if !row.enabled {
+            @core.record(
+              state.config.home,
+              identity.user,
+              @core.ACTION_PROVIDER_UPDATE,
+              match session {
+                Some(id) => id
+                None => ""
+              },
+              false,
+            )
+            return Err(
+              api_error(409, "provider " + rust_quote(name) + " is disabled"),
+            )
+          }
+        Ok(None) => {
+          @core.record(
+            state.config.home,
+            identity.user,
+            @core.ACTION_PROVIDER_UPDATE,
+            match session {
+              Some(id) => id
+              None => ""
+            },
+            false,
+          )
+          return Err(api_error(404, "no provider named " + rust_quote(name)))
+        }
+        Err(error) =>
+          return Err(api_error(500, "could not read provider: " + error))
       }
     None => ()
   }
@@ -1032,6 +1091,52 @@ async fn handle_create(
     SourceProject(project) => Some(project.id)
     _ => None
   }
+  // Write the pre-launch provider override before starting the session so the gateway's
+  // first lease already sees it. `None` also clears any stale row for the resolved id.
+  let session_id_for_override = match resolved_session {
+    Some(id) => id
+    None => ""
+  }
+  match @db.set_session_provider(home, session_id_for_override, provider) {
+    Ok(_) => ()
+    Err(error) => {
+      // The seed is materialized but the session never starts: undo it like a launch failure.
+      if has_seed {
+        match mode {
+          SourceUploads(_) => {
+            let _ = @launcher.rollback_materialized_sources(
+              home, session_id_for_override, created_workspace,
+            )
+          }
+          SourceGit(_, _) | SourceProject(_) => {
+            let _ = @launcher.rollback_repo_source(
+              home, session_id_for_override,
+            )
+          }
+          SourceNone => ()
+        }
+        @core.record(
+          home,
+          identity.user,
+          @core.ACTION_ATTACH,
+          session_id_for_override,
+          false,
+        )
+      }
+      match provider {
+        Some(_) =>
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_PROVIDER_UPDATE,
+            session_id_for_override,
+            false,
+          )
+        None => ()
+      }
+      return Err(api_error(500, "could not set the session provider: " + error))
+    }
+  }
   let spec = @launcher.SessionSpec::{
     task,
     session: resolved_session,
@@ -1070,6 +1175,17 @@ async fn handle_create(
         handle.session,
         true,
       )
+      match provider {
+        Some(_) =>
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_PROVIDER_UPDATE,
+            handle.session,
+            true,
+          )
+        None => ()
+      }
       if requests.length() > 0 {
         // The seed and the DB source rows are in place and the session started: the staging
         // copies are no longer needed. A cleanup failure is only a warning (the TTL sweep
@@ -1110,11 +1226,25 @@ async fn handle_create(
       Ok(reply(201, session_handle_json(handle)))
     }
     Err(error) => {
-      if has_seed {
-        let session_id = match resolved_session {
-          Some(id) => id
-          None => ""
+      let session_id = match resolved_session {
+        Some(id) => id
+        None => ""
+      }
+      // A pre-launch override belongs to a session that never started; remove it again.
+      match provider {
+        Some(_) => {
+          let _ = @db.set_session_provider(home, session_id, None)
+          @core.record(
+            home,
+            identity.user,
+            @core.ACTION_PROVIDER_UPDATE,
+            session_id,
+            false,
+          )
         }
+        None => ()
+      }
+      if has_seed {
         match mode {
           // Keep the staging uploads for a retry, but remove the seed materialized for
           // the session that never started.

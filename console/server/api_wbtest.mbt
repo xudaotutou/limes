@@ -1707,3 +1707,139 @@ async test "socket: stop soft-stops the agent through the Engine API and audits 
   assert_true(files_audited(home, "stop", "socket-fallback", true))
   @fs.remove(home, recursive=true, allow_missing=true)
 }
+
+///|
+async test "create with provider writes the override before launch and validates it" {
+  let home = new_home("limes-console-create-provider")
+  let key_file = home + "/provider.key"
+  @fs.write_text(key_file, "test-key\n")
+  let command = install_fake_podman(home)
+  let config = config_local(home, command, key_file, 10UL)
+  let launcher = match
+    @launcher.launcher_from_config(launcher_settings_from(config), config.home) {
+    Ok(launcher) => launcher
+    Err(error) => abort("launcher: " + error)
+  }
+  with_configured_app(config, launcher, port => {
+    let token = Some(TOKEN)
+    let p1 = request_ok(
+      port,
+      "POST",
+      "/api/providers",
+      token,
+      Some("application/json"),
+      Some("{\"name\":\"p1\",\"base_url\":\"http://127.0.0.1:9/v1\"}"),
+    )
+    assert_eq(p1.status, 201, msg=p1.body)
+    let p2 = request_ok(
+      port,
+      "POST",
+      "/api/providers",
+      token,
+      Some("application/json"),
+      Some("{\"name\":\"p2\",\"base_url\":\"http://127.0.0.1:8/v1\"}"),
+    )
+    assert_eq(p2.status, 201, msg=p2.body)
+    let disabled = request_ok(
+      port,
+      "PUT",
+      "/api/providers/p2",
+      token,
+      Some("application/json"),
+      Some("{\"enabled\":false}"),
+    )
+    assert_eq(disabled.status, 200, msg=disabled.body)
+
+    let created = request_ok(
+      port,
+      "POST",
+      "/api/sessions",
+      token,
+      Some("application/json"),
+      Some(
+        "{\"task\":\"with provider\",\"session\":\"picked\",\"provider\":\"p1\"}",
+      ),
+    )
+    assert_eq(created.status, 201, msg=created.body)
+    assert_eq(
+      field_string(as_object(parse_json(created.body)), "session"),
+      "picked",
+    )
+    let override = request_ok(
+      port,
+      "GET",
+      "/api/sessions/picked/provider",
+      token,
+      None,
+      None,
+    )
+    assert_eq(override.status, 200, msg=override.body)
+    assert_eq(
+      field_string(as_object(parse_json(override.body)), "provider"),
+      "p1",
+    )
+
+    // A plain session has no override (and the default applies).
+    let plain = request_ok(
+      port,
+      "POST",
+      "/api/sessions",
+      token,
+      Some("application/json"),
+      Some("{\"task\":\"plain\",\"session\":\"plain\"}"),
+    )
+    assert_eq(plain.status, 201, msg=plain.body)
+    let plain_override = request_ok(
+      port,
+      "GET",
+      "/api/sessions/plain/provider",
+      token,
+      None,
+      None,
+    )
+    assert_eq(plain_override.status, 200, msg=plain_override.body)
+    match as_object(parse_json(plain_override.body)).get("provider") {
+      Some(@json.Json::Null) => ()
+      _ =>
+        fail(
+          "a plain session must have no provider override: " +
+          plain_override.body,
+        )
+    }
+
+    // Unknown, disabled and blank providers are refused before any session starts.
+    let unknown = request_ok(
+      port,
+      "POST",
+      "/api/sessions",
+      token,
+      Some("application/json"),
+      Some("{\"task\":\"x\",\"provider\":\"nope\"}"),
+    )
+    assert_eq(unknown.status, 404, msg=unknown.body)
+    let off = request_ok(
+      port,
+      "POST",
+      "/api/sessions",
+      token,
+      Some("application/json"),
+      Some("{\"task\":\"x\",\"provider\":\"p2\"}"),
+    )
+    assert_eq(off.status, 409, msg=off.body)
+    assert_true(
+      field_string(as_object(parse_json(off.body)), "error").contains(
+        "disabled",
+      ),
+    )
+    let blank = request_ok(
+      port,
+      "POST",
+      "/api/sessions",
+      token,
+      Some("application/json"),
+      Some("{\"task\":\"x\",\"provider\":\"  \"}"),
+    )
+    assert_eq(blank.status, 400, msg=blank.body)
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}

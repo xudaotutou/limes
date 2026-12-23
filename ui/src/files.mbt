@@ -796,6 +796,8 @@ fn App::clear_new_form(self : App) -> Unit {
   self.new_open.set(false)
   self.new_task.val = ""
   self.new_model.val = ""
+  self.new_provider.set("")
+  self.new_providers_error.set("")
   self.new_repo_url.val = ""
   self.new_repo_ref.val = ""
   self.new_repo_selected.set(false)
@@ -954,6 +956,7 @@ fn App::submit_create(self : App) -> Unit {
   }
   let task = self.new_task.val.trim().to_owned()
   let model = self.new_model.val.trim().to_owned()
+  let provider = self.new_provider.get().trim().to_owned()
   let staged = self.staged.get()
   let repo_url = self.new_repo_url.val.trim().to_owned()
   let repo_ref = self.new_repo_ref.val.trim().to_owned()
@@ -993,11 +996,18 @@ fn App::submit_create(self : App) -> Unit {
     return
   }
   let payload = if project_selected {
-    new_session_body(task, model~, allow_shell~, project_id~)
+    new_session_body(task, model~, allow_shell~, project_id~, provider~)
   } else if repo_selected {
-    new_session_body(task, model~, allow_shell~, repo_url~, repo_ref~)
+    new_session_body(
+      task,
+      model~,
+      allow_shell~,
+      repo_url~,
+      repo_ref~,
+      provider~,
+    )
   } else {
-    new_session_body(task, model~, allow_shell~, sources=upload_ids)
+    new_session_body(task, model~, allow_shell~, sources=upload_ids, provider~)
   }
   self.creating.set(true)
   self.upload_progress.set("")
@@ -4106,6 +4116,154 @@ fn App::push_session(self : App) -> Unit {
 /// `change` handler lives on the wrapping row (change events bubble). Options are keyed by
 /// project id and read the current project from the list signal, so a refresh patches the
 /// existing options; the selected option follows `new_project`.
+
+///|
+/// `GET /api/providers` for the New form's optional pre-launch provider select. Only enabled
+/// providers are offered (the console refuses a disabled one with 409 at create too). A
+/// selected provider that disappeared/disabled resets to "Use default provider".
+fn App::load_new_providers(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.new_providers_loading.get() {
+    return
+  }
+  self.new_providers_loading.set(true)
+  self.new_providers_error.set("")
+  request(
+    "GET",
+    "/api/providers",
+    token,
+    None,
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.new_providers_loading.set(false)
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let names : Array[String] = []
+        for provider in parse_providers(reply) {
+          if provider.name != "" && provider.enabled {
+            names.push(provider.name)
+          }
+        }
+        self.new_providers.set(names)
+        self.new_providers_loaded.set(true)
+        self.new_providers_error.set("")
+        let current = self.new_provider.get()
+        if current != "" {
+          let mut still_enabled = false
+          for name in names {
+            if name == current {
+              still_enabled = true
+            }
+          }
+          if !still_enabled {
+            self.new_provider.set("")
+          }
+        }
+        return
+      }
+      self.new_providers_error.set(
+        registry_error_text("load providers", status, reply),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.new_providers_loading.set(false)
+      self.new_providers_error.set(
+        registry_network_text("load providers", message),
+      )
+    },
+  )
+}
+
+///|
+/// The New form's Provider select: "Use default provider" plus enabled provider names.
+fn new_provider_select_node(app : App) -> DomNode {
+  let selected = fn() { app.new_provider.get() }
+  let names = fn() { app.new_providers.get() }
+  let attrs = [
+    ("id", attr_static("new-provider")),
+    ("className", attr_static(new_project_class())),
+    ("aria-label", attr_static("Provider for the new session")),
+    (
+      "value",
+      attr_dynamic(fn() {
+        let _ = names()
+        selected()
+      }),
+    ),
+  ]
+  jsx("select", attrs, [
+    jsx(
+      "option",
+      [
+        ("value", attr_static("")),
+        ("selected", attr_dynamic_bool(fn() { selected() == "" })),
+      ],
+      [text("Use default provider")],
+    ),
+    for_each(fn() { names() }, fn(name, _i) {
+      jsx(
+        "option",
+        [
+          ("value", attr_static(name)),
+          ("selected", attr_dynamic_bool(fn() { selected() == name })),
+        ],
+        [text(name)],
+      )
+    }),
+  ])
+}
+
+///|
+/// The optional pre-launch Provider row, loading/error hints and the no-provider fact.
+fn new_provider_zone(app : App) -> Array[DomNode] {
+  [
+    div(
+      class=new_source_row_class("new-provider-row"),
+      on=events().change(fn(ev) {
+        app.new_provider.set(ev.target().as_any()._get("value").to_string())
+      }),
+    ) <| [
+      label(for_="new-provider", class=new_source_label_class()) <| [
+        text("Provider"),
+      ],
+      new_provider_select_node(app),
+    ],
+    show(fn() { app.new_providers_error.get() != "" }, fn() {
+      p(id="new-provider-error", class=hint_class()) <| [
+        reactive_text(fn() { app.new_providers_error.get() }),
+      ]
+    }),
+    show(fn() { app.new_providers_loading.get() }, fn() {
+      p(id="new-provider-loading", class=hint_class()) <| [
+        text("Loading providers…"),
+      ]
+    }),
+    show(
+      fn() {
+        app.new_providers_loaded.get() &&
+        app.new_providers.get().length() == 0 &&
+        app.new_providers_error.get() == ""
+      },
+      fn() {
+        p(id="new-provider-empty", class=hint_class()) <| [
+          text(
+            "No enabled providers configured — add one in the Providers view. The session will use the default and cannot lease until a provider is available.",
+          ),
+        ]
+      },
+    ),
+  ]
+}
+
+///|
 fn project_select_node(app : App) -> DomNode {
   let selected = fn() { app.new_project.get() }
   let projects = fn() { app.projects.get() }

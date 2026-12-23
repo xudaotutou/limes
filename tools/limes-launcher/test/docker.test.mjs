@@ -89,10 +89,10 @@ test("buildCreateBody: env, labels, binds, socket group and loopback port", () =
   const personalised = buildCreateBody({
     ...base,
     personLabel: "alice",
-    toolhostImage: "ghcr.io/xudaotutou/limes-toolhost:0.21.0",
+    toolhostImage: "ghcr.io/xudaotutou/limes-toolhost:0.21.1",
   });
   assert.ok(personalised.Env.includes("LIMES_PERSON_LABEL=alice"));
-  assert.ok(personalised.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.0"));
+  assert.ok(personalised.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.1"));
   assert.equal(personalised.Env.length, 16);
   assert.throws(() => buildCreateBody({ ...base, socketGid: -1 }), /invalid Docker socket group id/);
   assert.throws(() => buildCreateBody({ ...base, personLabel: "   " }), /person label/);

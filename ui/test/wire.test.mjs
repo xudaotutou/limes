@@ -3088,10 +3088,11 @@ await connectWithToken();
 assert($(".app") !== null, "401: reconnecting restores the session list");
 assert(sessionIds().length === 2, "401: the list is reloaded after reconnecting", sessionIds().join(","));
 
-// POST /api/sessions -> 401
-unauthorized = true;
+// POST /api/sessions -> 401 (opening the form reads the provider list while still
+// authorized, so only the create request carries the stale token).
 click($("#new-session"));
 await wait();
+unauthorized = true;
 typeInto($("#new-task"), "will be refused");
 click($("#create-session"));
 await wait();
@@ -11198,6 +11199,54 @@ assert(
     Object.prototype.hasOwnProperty.call(mcpArtifactClearBody ?? {}, "artifact"),
   "mcp artifact edit: a blank artifact box sends artifact: null to clear it",
   JSON.stringify(mcpArtifactClearBody),
+);
+
+// New session: the optional Provider select offers only enabled providers, defaults to
+// "Use default provider", and sends `provider` when one is chosen.
+await reset2([probeBase()]);
+providersList = [
+  providerFixture("magpie", { is_default: true }),
+  providerFixture("claude", { enabled: false }),
+];
+click2(q2("#new-session"));
+await wait(320);
+assert(
+  q2("#new-provider") !== null &&
+    [...qa2("#new-provider option")].map((o) => o.value).join(",") ===
+      ",magpie" &&
+    q2("#new-provider")?.value === "" &&
+    q2("#new-provider-loading") === null &&
+    q2("#new-provider-empty") === null,
+  "new session provider: only enabled providers are offered and the default is selected",
+  JSON.stringify({
+    options: [...qa2("#new-provider option")].map((o) => o.value).join(","),
+    value: q2("#new-provider")?.value,
+  }),
+);
+type2(q2("#new-task"), "provider picked");
+setSelect(q2("#new-provider"), "magpie");
+const newProviderCreateMark = calls.length;
+click2(q2("#create-session"));
+await wait(420);
+const newProviderBody = callBody(
+  callsFor(newProviderCreateMark, "POST", "/api/sessions")[0],
+);
+assert(
+  newProviderBody?.task === "provider picked" &&
+    newProviderBody?.provider === "magpie" &&
+    q2("#new-form") === null,
+  "new session provider: Create sends the chosen provider with the task",
+  JSON.stringify(newProviderBody),
+);
+// With no enabled providers, the form says so and still sends no provider key.
+await reset2([probeBase()]);
+click2(q2("#new-session"));
+await wait(320);
+assert(
+  q2("#new-provider-empty") !== null &&
+    [...qa2("#new-provider option")].map((o) => o.value).join(",") === "",
+  "new session provider: no enabled providers shows the empty hint and only Use default",
+  q2("#new-provider-empty")?.textContent,
 );
 
 // --- H. Retention view: report, two-step prune, result/errors, disabled state --------------

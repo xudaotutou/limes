@@ -98,7 +98,7 @@ table.
 | GET, HEAD | `/api/health` | public `{"ok":true}` |
 | GET, HEAD | `/api/host` | authenticated capability report for the browser's file controls: `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"} \| null}`. `files` is true only when the launcher shares the state root with sessions; `host_bridge` is non-null only when a local host entry passed both `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (ADR 0034), and stays `null` on K8s, remote consoles or with no bridge env. The bridge pair is never in `/api/health`, errors, logs, audit or any other route |
 | GET | `/api/sessions` | all sessions + launch-only rows, newest first |
-| POST | `/api/sessions` | start via launcher; optional `sources` (uploads or one `{kind:"git",url,ref?}`) or `project_id` (one source mode; repo/project need `allow_shell` + files); 201 handle; 501 when no launcher; 400/413/403/409/500 |
+| POST | `/api/sessions` | start via launcher; optional `sources` (uploads or one `{kind:"git",url,ref?}`) or `project_id` (one source mode; repo/project need `allow_shell` + files); optional `provider` (enabled provider name written as the session override before launch; unknown 404, disabled 409, blank 400; rolled back on failed start; audits `provider_update` with the session id); 201 handle; 501 when no launcher; 400/413/403/409/500 |
 | GET | `/api/sessions/{id}` | meta + summary + owner/backend/capabilities + subtasks (+ endpoint/diagnostics) |
 | DELETE | `/api/sessions/{id}` | stop a console-launched session; 501 when no launcher; 409 for a session this console did not launch |
 | GET | `/api/sessions/{id}/events?since=N` | merged timeline, absolute `seq`, 400 on bad `since` |
@@ -182,7 +182,7 @@ file under the root (so a symlink cannot escape), and serves files with
 
 ## Request bodies
 
-`POST /api/sessions` accepts `task`, optional `session`/`model`, and the explicit
+`POST /api/sessions` accepts `task`, optional `session`/`model`/`provider`, and the explicit
 capability grants `allow_shell`/`allow_forge` (both default false). The grants are passed
 to the launcher and recorded in the child environment; the model cannot change them.
 It and `POST /api/sessions/{id}/messages` read the body through

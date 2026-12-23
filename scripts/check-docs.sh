@@ -35,7 +35,7 @@ EXPECTED_CHECKS=1891
 # the UI's js-target tests and the standalone gateway's native tests. Bump it with the test
 # sets in the same change; section 5 fails on a leftover %%MOON_TESTS%% placeholder or when
 # README/docs disagree with it.
-EXPECTED_MOON_TESTS=758
+EXPECTED_MOON_TESTS=759
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

@@ -345,11 +345,11 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   selector, `@media` block or keyframe in the shell; views (incl. P2 panels, the v0.21.0 registry/Secrets/
   Retention views and the session provider control) use the API in `styles.mbt`, `shell_styles.mbt`,
   `files_styles.mbt`, `bridge_styles.mbt` and `registries_styles.mbt` (five modules, 260 styles / 251 helpers).
-  The generated `#luna-css` sheet at v0.21.0 is **8,678 B** / **291 atomic selector rules** / **22 media
+  The generated `#luna-css` sheet at v0.21.1 is **8,678 B** / **291 atomic selector rules** / **22 media
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,731,183 B** at v0.21.0 (v0.20.0:
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,742,466 B** at v0.21.1 (v0.20.0:
   1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
@@ -360,7 +360,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   Release covers the offline suite, console smoke/golden, the toolhost image build + fixture smoke, UI
   bundle + wire test, Rust integration/edge/launcher, the runtime/console/toolhost images and the container
   console/socket-launcher smoke; the **`limes:code-moonbit` builder**, the Kiri-slim console variant and
-  `just bindings` remain main/PR CI only, and a tag relies on main CI at that commit. v0.21.0 publishes the
+  `just bindings` remain main/PR CI only, and a tag relies on main CI at that commit. v0.21.1 publishes the
   toolhost image from `release.yml` (verify/artifacts/publish) and CI `packaging` passes
   `LIMES_TOOLHOST_IMAGE=limes-toolhost:dev` to the container smoke. **P2 adds no new job or workflow
   change:** `just bridge-test` is inside `just check`, the Node bridge/launcher suite runs in CI `test` +

@@ -215,6 +215,14 @@ struct App {
   new_open : @resource.Signal[Bool]
   new_task : Ref[String]
   new_model : Ref[String]
+  /// Optional pre-launch provider for the New form: the selected enabled provider name, or
+  /// "" for the console's default. The enabled names come from `GET /api/providers` when the
+  /// form opens (never `new_provider` = a disabled provider).
+  new_provider : @resource.Signal[String]
+  new_providers : @resource.Signal[Array[String]]
+  new_providers_loaded : @resource.Signal[Bool]
+  new_providers_loading : @resource.Signal[Bool]
+  new_providers_error : @resource.Signal[String]
   /// Bumped when the New form's Ref-backed drafts are changed programmatically (opening the
   /// form, switching source mode). An effect mirrors the Refs into the mounted inputs on that
   /// tick only, so typing is never overwritten by unrelated updates but a clear/prefill still
@@ -1101,10 +1109,16 @@ fn new_session_body(
   repo_url~ : String = "",
   repo_ref~ : String = "",
   project_id~ : String = "",
+  provider~ : String = "",
 ) -> String {
   let entries : Array[(String, Json)] = [("task", Json::string(task))]
   if model != "" {
     entries.push(("model", Json::string(model)))
+  }
+  if provider != "" {
+    // Chosen before launch: the console writes the session's provider override before
+    // starting it, so the gateway's first lease already uses this provider.
+    entries.push(("provider", Json::string(provider)))
   }
   if allow_shell {
     entries.push(("allow_shell", Json::boolean(true)))
@@ -1862,6 +1876,10 @@ fn App::open_new(self : App) -> Unit {
   self.request_focus("new-task")
   self.new_task.val = ""
   self.new_model.val = ""
+  self.new_provider.set("")
+  self.new_providers_error.set("")
+  self.new_providers_loaded.set(false)
+  self.new_providers_loading.set(false)
   self.new_repo_url.val = ""
   self.new_repo_ref.val = ""
   self.new_repo_selected.set(false)
@@ -1874,8 +1892,9 @@ fn App::open_new(self : App) -> Unit {
   self.sync_new_form_drafts()
   self.new_open.set(true)
   // The Project select is filled from the projects loaded on connect and refreshed by the
-  // Projects view (open, Refresh, create/delete); opening the form itself makes no request, so
-  // an expired token only surfaces on an actual action.
+  // Projects view (open, Refresh, create/delete). The Provider select reads the enabled
+  // providers when the form opens so a newly added or disabled provider is reflected.
+  self.load_new_providers()
   self.clear_notice()
 }
 
@@ -2685,6 +2704,10 @@ fn new_session_form(app : App) -> DomNode {
         }),
     ),
   ]
+  // The optional pre-launch provider choice sits beside the model field.
+  for node in new_provider_zone(app) {
+    form_children.push(node)
+  }
   // Attachments and the Run commands toggle sit between the text fields and the action row.
   for node in files_attach_zone(app) {
     form_children.push(node)
@@ -3873,6 +3896,11 @@ fn main {
         new_open: signal(false),
         new_task: Ref(""),
         new_model: Ref(""),
+        new_provider: signal(""),
+        new_providers: signal([]),
+        new_providers_loaded: signal(false),
+        new_providers_loading: signal(false),
+        new_providers_error: signal(""),
         new_form_epoch: signal(0),
         creating: signal(false),
         host_files: signal(false),

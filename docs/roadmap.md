@@ -5,8 +5,8 @@ shape of the project and linking the document that argues it. The prototypes bef
 in here; [ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-host.md) record what
 they settled. Current track and next come first, then release history, then refused/deferred work.
 ## On this page
-- **Current position:** [What is next](#what-is-next) — v0.21.0 (person, not operator:
-  console-managed registries, secrets, skills and local toolhost) shipped 2026-12-23; next
+- **Current position:** [What is next](#what-is-next) — v0.21.1 (patch on person, not
+  operator: person-flow closure and pre-launch provider choice) shipped 2026-12-24; next
   track: security and evidence, with K8s toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
 - **Release history (oldest first):**
@@ -21,13 +21,16 @@ they settled. Current track and next come first, then release history, then refu
   [v0.19.0](#v0190--model-proposed-tool-sedimentation-phase-1) · [v0.19.1](#v0191--tool-approvals-ui) ·
   [v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles) ·
   [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2) ·
-  [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost).
+  [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost) ·
+  [v0.21.1](#v0211--person-flow-closure-patch).
 - **Other tracks:** [Loops: implemented and next](#loops-implemented-and-next) ·
   [Deliberately not built](#deliberately-not-built).
 ## What is next
-**Current position (v0.21.0, 2026-12-23).** The **person/console-managed registries release
+**Current position (v0.21.1, 2026-12-24).** The **person/console-managed registries release
 shipped** ([v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost);
-[ADR 0035](adr/0035-person-console-registries-and-toolhost.md)): one principal
+[ADR 0035](adr/0035-person-console-registries-and-toolhost.md)) and the closed-loop patch
+[v0.21.1](#v0211--person-flow-closure-patch) adds the pre-launch provider choice and the
+audit fixes: one principal
 (`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v5** with
 providers, MCP servers, skills, secret metadata and the toolhost singleton, a console-owned
 secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
@@ -846,9 +849,38 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
   `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
   mount and the person registries. Totals: **1891** shell checks, 252 Rust tests, MoonBit test
-  total **758** (116 wasm / 111 js / 531 native; console 469), UI 111 js tests / 1,569 wire
+  total **759** (116 wasm / 111 js / 532 native; console 470), UI 111 js tests / 1,572 wire
   assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
-  see [verification](verification.md) and the [release notes](releases/v0.21.0.md#verification).
+  see [verification](verification.md) and the [v0.21.1 release notes](releases/v0.21.1.md#verification)
+  ([v0.21.0 notes](releases/v0.21.0.md)).
+
+## v0.21.1 — person-flow closure patch
+
+**2026-12-24.** Patch on [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost);
+schema stays v5 (no migration). See [release notes](releases/v0.21.1.md) and
+[verification](verification.md).
+
+- **Pre-launch provider choice.** `POST /api/sessions` accepts an optional `provider`
+  (enabled provider; unknown 404, disabled 409, blank 400). The console writes the
+  `provider_sessions` override before launch so the gateway's first lease uses it; a failed
+  start removes it, and a plain create clears any stale row. The New-session form has an
+  optional **Provider** select filled from enabled providers.
+- **Closure fixes found by audit.** `/api/tool-proposals` `served` follows the managed
+  toolhost; duplicate enabled `artifact.name` is refused at create/update; disabled providers
+  cannot be overridden and disabling clears overrides (`GET` reports `null`); provider update
+  is partial; MCP form edits **Artifact JSON**; failed override reads offer Retry; the
+  `serve` secret-store default moved outside home to the sibling `<home>.secrets`; managed
+  toolhost start replaces a stale owned container when image/network changed; inline
+  credentials audit `secret_set`; skill imports preflight targets/clean staging and the host
+  skips dot directories; registry URLs require a host.
+- **Post-tag UI/API follow-ups included.** Secrets and Retention views, shared credential
+  modes (`keep`/`new`/`existing`/`clear`), provider `enabled`/`api_tags`/
+  `anthropic_version`, the session-detail Provider control (`GET,PUT
+  /api/sessions/{id}/provider`) and one-time/fine-grained rendering.
+- **Verification.** Totals on this release: **1891** shell checks, 252 Rust tests, MoonBit
+  total **759** (116 wasm / 111 js / 532 native; console 470), UI 111 js tests / 1,572 wire
+  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
+  `build/ui/app.js` 1,742,466 B; CI/release green for main and the v0.21.1 tag.
 
 ## Loops: implemented and next
 Loops, not a new runtime. Whole-task delegation and four opt-in profile harnesses are

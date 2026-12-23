@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,731,183 B release (~1.73 MB)
+build/ui/app.js       one ES module, no imports, 1,742,466 B release (~1.74 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -33,7 +33,7 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `GET /api/sessions` | the session list on the left |
 | `GET /api/sessions/{id}` | liveness, backend/capabilities, counters and the model's summary above the timeline |
 | `GET /api/sessions/{id}/events?since=N` | the timeline on the right; `N` is the last `seq` already shown, polled every 1.5 s |
-| `POST /api/sessions` `{"task":"…"}` or `{"task":"…","model":"…"}` | the **New session** form; the optional `model` key is sent only when non-empty (blank leaves the deployment default) |
+| `POST /api/sessions` `{"task":"…"}` or `{"task":"…","model":"…","provider":"…"}` | the **New session** form; optional `model` and `provider` keys are sent only when chosen (blank leaves the deployment default; only enabled providers are offered, and the console writes the override before launch) |
 | `DELETE /api/sessions/{id}` | the **Stop session** button (stop/remove a console-started session) |
 | `POST /api/sessions/{id}/messages` `{"text":"…"}` | the Send button (one line into `human/inbox.jsonl`, read by the agent on its next turn) |
 | `POST /api/sessions/{id}/stop` | the **Stop command** button (soft stop of the running command) |
@@ -94,6 +94,11 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   while keeping data and the action notice; the next successful poll clears it. If the
   selected session disappears (404 from detail/events or missing from a successful list
   refresh), selection, detail and polling are cleared and a notice explains why.
+- **New session form.** Besides the task and optional model, the form has an optional
+  **Provider** select (`#new-provider`) filled from `GET /api/providers` when the form opens:
+  "Use default provider" plus enabled providers only, with a loading/error/`#new-provider-empty`
+  hint when the list cannot be read or none is enabled. A chosen provider is sent as
+  `provider` and the selected session then shows it through the detail Provider control.
 - **Keyboard.** Enter connects from the token field; Enter or Space selects a session row; the
   New-session form focuses its task box and Ctrl/Command+Enter starts it. Focus and scroll
   survive background updates because their elements are never replaced; the sidebar, detail
@@ -561,7 +566,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,731,183 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,742,466 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -611,7 +616,9 @@ CSS build step:
   the selected session's override and shows the no-provider hint, Retry recovers a failed
   override read, and the MCP artifact JSON field creates/prefills/clears `artifact`);
   1,562 → **1,569**.
-  Totals: **111** js tests and **1,569** wire assertions (v0.19.3: 73 / 1,131).
+  The New-form Provider select adds **3** assertions (enabled-only options, chosen provider
+  sent with the task, empty-provider hint); 1,569 → **1,572**.
+  Totals: **111** js tests and **1,572** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -637,7 +644,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,569** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,572** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion

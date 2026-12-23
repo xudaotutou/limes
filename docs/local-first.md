@@ -101,7 +101,7 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
 
 - **Providers** (`Providers` view; `GET/POST /api/providers`, `PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/default`,
   `GET,PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
-  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may read, override or clear its provider for its gateway. Only **enabled** providers are offered as
+  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may choose its provider before launch (`POST /api/sessions` with an optional `provider`, or the **Provider** select in the New form — the console writes the override before starting the session), then read, override or clear it for its gateway. Only **enabled** providers are offered as
   session overrides; `PUT /api/sessions/{id}/provider` refuses a disabled provider (`409`), a session's override is cleared when its provider is disabled or deleted, and `GET` reports `null` for an
   override that names a disabled provider (the session then follows the default). `PUT /api/providers/{name}` is a partial update: omitted fields (including `base_url`) keep their value.
   Credentials are **write-only**: the form sends `credential: {label?, value}` (or you reference an existing `credential_ref: "sec_…"`); the API only ever answers `has_credential`. The secret
@@ -244,7 +244,7 @@ K8s honour their own). **Host bridge (P2):** `start` launches the local bridge b
 | `LIMES_LAUNCHER_API_BASE` / `LIMES_LAUNCHER_API_STYLE` | Optional provider base and wire style passed to launched sessions. |
 | `LIMES_PERSON_LABEL` | Person label forwarded to the console container when set (default `person`). |
 | `LIMES_CONSOLE_SECRETS_DIR` | Always set to `/config/secrets` in the console container; on the host, `<config>/secrets` is mounted there read-write. |
-| `LIMES_TOOLHOST_IMAGE` | Toolhost image for the managed local container (default `limes-toolhost:dev`; a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.0` works too). |
+| `LIMES_TOOLHOST_IMAGE` | Toolhost image for the managed local container (default `limes-toolhost:dev`; a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.1` works too). |
 | `LIMES_TOOLHOST_URL` | Optional external toolhost base URL override (the console reports mode `external` and never starts a container). |
 | `LIMES_MAX_SESSIONS_PER_OWNER` | Per-person session quota, forwarded to the console container. |
 | `LIMES_MAX_SPEND_USD_PER_OWNER` | Per-person spend quota, forwarded to the console container. |
@@ -900,7 +900,7 @@ allowed only for upload content.
 | `POST /api/uploads` | Begin staging: `{name, size, sha256?}` → `201 {upload_id, name, size, expires_at}` |
 | `PUT /api/uploads/{id}/content` | Stream raw bytes (`application/octet-stream` or absent) into staging → `200 {upload_id, name, size, bytes, state, sha256, created_at, expires_at}`; 413 over the limit, 415 for another content type, 409 when already complete, 404 unknown id |
 | `DELETE /api/uploads/{id}` | Drop a staged upload (idempotent; only staging) → `204` empty |
-| `POST /api/sessions` | Existing body + optional `sources` (`upload` or one `{kind:"git",url,ref?}`) or `project_id`; one source mode only; repository/project creation requires `allow_shell: true` and the files capability; unknown project → 400; audit `attach` (and `project_id` in the launch record) |
+| `POST /api/sessions` | Existing body + optional `sources` (`upload` or one `{kind:"git",url,ref?}`) or `project_id`; one source mode only; repository/project creation requires `allow_shell: true` and the files capability; unknown project → 400; optional `provider` names an enabled provider to write as the session's override **before launch** (unknown 404, disabled 409, blank 400; the override is removed again if the start fails; audits `provider_update` with the session id); audit `attach` (and `project_id` in the launch record) |
 | `GET /api/projects` | `{projects:[{id,name,repo_url,ref?,instructions,created_at,updated_at}]}` (newest first) |
 | `POST /api/projects` | Create `{name, repo_url, ref?, instructions?}` → 201 `{project}`; audits `project_create` |
 | `GET /api/projects/{id}` | `{project}`; 404 for an unknown id |
@@ -1419,7 +1419,7 @@ phase and soft stop (`REQUIRE=1` in CI).
 | `the config directory … is the same directory` / `is inside the console home` / `the console home … is inside the config directory` | Config dir (secrets, `git.token`) must live outside `LIMES_HOME`, and the home must not sit under the config dir. Move one or set `--config-dir`. |
 | `no config.json at …` | `start`/`down` need a config written by `setup` in the same config dir (`--config-dir`/`LIMES_CONSOLE_CONFIG_DIR`). |
 | `no provider configured` / provider lease fails | The console has no enabled provider yet: add one in the **Providers** view or `POST /api/providers` (a `provider.key` is no longer read by `setup`/`start`/`serve`). K8s keeps its legacy Secret path. |
-| Toolhost shows `failed` / active DB tools are `served:false` | The managed image is missing (`just image-toolhost`, or set `LIMES_TOOLHOST_IMAGE` to a published tag like `ghcr.io/xudaotutou/limes-toolhost:0.21.0`) or the runtime refused to start it; the view's `detail` says why. Start/restart from the **Toolhost** view or `POST /api/toolhost/start`. |
+| Toolhost shows `failed` / active DB tools are `served:false` | The managed image is missing (`just image-toolhost`, or set `LIMES_TOOLHOST_IMAGE` to a published tag like `ghcr.io/xudaotutou/limes-toolhost:0.21.1`) or the runtime refused to start it; the view's `detail` says why. Start/restart from the **Toolhost** view or `POST /api/toolhost/start`. |
 | `could not run "kiri"` / `probe timed out after 10000ms` / `engine is not ready` | Runtime not on `PATH` or its engine/VM not running. Start it or pass `--runtime`; a probe is bounded at 10 s. |
 | `Kiri on Linux needs a Docker-compatible socket …` | Kiri has no fixed socket path: pass `--socket PATH`/`LIMES_CONSOLE_SOCKET` or choose docker/podman; Windows/Kiri uses `tools/limes-launcher`. |
 | `runtime socket "…" does not exist` | Daemon not running or `config.json`'s `socket` stale: start it, or rerun `setup --socket PATH`/set `LIMES_CONSOLE_SOCKET`. |

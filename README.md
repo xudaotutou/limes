@@ -11,8 +11,8 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
 
 | | |
 |---|---|
-| version | `0.21.0`: **person, not operator (ADR 0035)** — the console owns the person-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image; one principal (`LIMES_PERSON_LABEL`, default `person`); the operator role and the old registry/provider-key file paths are gone; K8s toolhost lifecycle and skill delivery are explicitly out of scope this iteration. [Release notes](docs/releases/v0.21.0.md) |
-| checks | **1891** offline shell checks, **252** Rust tests, **758** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,569** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
+| version | `0.21.1`: patch on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closes the person-flow gaps: Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes. K8s toolhost lifecycle and skill delivery remain out of scope. [Release notes](docs/releases/v0.21.1.md) |
+| checks | **1891** offline shell checks, **252** Rust tests, **759** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,572** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
 | images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
@@ -275,7 +275,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1891** shell checks, **252** Rust tests and **758** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1891** shell checks, **252** Rust tests and **759** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |
@@ -289,7 +289,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 |---|---|
 | [Development](docs/development.md) | build loop, toolchains, repository layout, UI/CSS and CI/release workflows |
 | [AGENTS.md](AGENTS.md) | the map an AI agent reads first: layout, build commands, invariants, tests, docs rules |
-| [Release notes v0.21.0](docs/releases/v0.21.0.md) | current release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.20.0) |
+| [Release notes v0.21.1](docs/releases/v0.21.1.md) | current patch release; [v0.21.0](docs/releases/v0.21.0.md) is the feature release; earlier notes are in [docs/releases/](docs/releases/) (v0.18.0–v0.20.0) |
 | [ADRs](docs/adr/) | decisions 0001–0035: boundaries, console, tool plane, session files, SQLite store, local host bridge, person-managed registries and toolhost |
 
 ## Licence

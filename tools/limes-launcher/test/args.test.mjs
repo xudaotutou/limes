@@ -43,7 +43,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
     LIMES_LAUNCHER_API_BASE: "http://host.docker.internal:3425/v1",
     LIMES_LAUNCHER_API_STYLE: "openai",
     LIMES_PERSON_LABEL: "alice",
-    LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.0",
+    LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.1",
     APPDATA: "D:\\Roaming",
   };
   const fromEnv = parseCli(["up"], { env, homedir: "C:\\Users\\tester", platform: "win32" });
@@ -52,7 +52,7 @@ test("parseCli: flags override environment; environment overrides defaults", () 
   assert.equal(fromEnv.options.image, "limes-console:env");
   assert.equal(fromEnv.options.sessionImage, "limes:env");
   assert.equal(fromEnv.options.personLabel, "alice");
-  assert.equal(fromEnv.options.toolhostImage, "ghcr.io/xudaotutou/limes-toolhost:0.21.0");
+  assert.equal(fromEnv.options.toolhostImage, "ghcr.io/xudaotutou/limes-toolhost:0.21.1");
   assert.equal(fromEnv.options.apiBase, "http://host.docker.internal:3425/v1");
   assert.equal(fromEnv.options.apiStyle, "openai");
   assert.equal(fromEnv.options.port, 19001);
