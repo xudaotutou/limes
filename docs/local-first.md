@@ -101,16 +101,21 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
 
 - **Providers** (`Providers` view; `GET/POST /api/providers`, `PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/default`,
   `GET,PUT /api/sessions/{id}/provider`). A provider is `{name, base_url, style?, api_tags?, anthropic_version?}` plus a credential. The first enabled
-  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may read, override or clear its provider for its gateway. Credentials are **write-only**: the form sends
-  `credential: {label?, value}` (or you reference an existing `credential_ref: "sec_…"`); the API only ever answers `has_credential`. The secret
-  value lives in the console secret store, never in `console.db`.
+  provider becomes the default when none is set; a create may pass `make_default: true`, and a session may read, override or clear its provider for its gateway. Only **enabled** providers are offered as
+  session overrides; `PUT /api/sessions/{id}/provider` refuses a disabled provider (`409`), a session's override is cleared when its provider is disabled or deleted, and `GET` reports `null` for an
+  override that names a disabled provider (the session then follows the default). `PUT /api/providers/{name}` is a partial update: omitted fields (including `base_url`) keep their value.
+  Credentials are **write-only**: the form sends `credential: {label?, value}` (or you reference an existing `credential_ref: "sec_…"`); the API only ever answers `has_credential`. The secret
+  value lives in the console secret store, never in `console.db`. A provider may be saved without a credential, but a session cannot lease it until a key is added (the lease fails clearly and the card
+  shows `API key: not set`).
 - **MCP servers** (`MCP` view; `GET/POST /api/mcp-servers`, `PUT/DELETE /api/mcp-servers/{name}`). A server stores `{name, url, auth_header?,
   tools?, artifact?, credential?|credential_ref?, sessions?, enabled?}`. `tools` may be **empty** (`tools: []`): the person can store a server
   before supplying its tool list, and later discovery can fill it; there is no console-side network probe in this iteration. `sessions` is `null`
   or empty for all sessions, or an explicit allowlist. Names `limes_control` and `limes_tool_*` are reserved. Reserved names, URL/tool/artifact
-  validation and the allowlist are enforced at the API. `GET /api/tools` remains the read-only artifact view (`mcp_servers` rows with `artifact`
-  metadata); DB-proposed tools stay on `/api/tool-proposals`.
-- **Secrets** (`GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly). Values are written
+  validation and the allowlist are enforced at the API; the **MCP** form also has an optional **Artifact JSON** field for that metadata. Two enabled servers may not claim the same `artifact.name`
+  (the create/update answers `409` instead of saving a row that would be missing from `/api/tools`, catalogs and leases); a blank artifact box on edit sends `null` to clear it.
+  A non-empty `auth_header` needs a credential to lease: leave the header blank for a public server, or add a token. `GET /api/tools` remains the read-only artifact view (`mcp_servers` rows with
+  `artifact` metadata); DB-proposed tools stay on `/api/tool-proposals`.
+- **Secrets** (`Secrets` view and `GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly; an inline write is audited as `secret_set`). Values are written
   to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint. Deleting a secret
   referenced by a provider or MCP server is refused (`409`). Rotating a credential does not delete the old secret automatically.
 - **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}`). Import clones one Git repository
@@ -123,10 +128,11 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   container named `limes-toolhost` on `limes-console-net` from `LIMES_TOOLHOST_IMAGE` (default `limes-toolhost:dev`; released as
   `ghcr.io/xudaotutou/limes-toolhost`), mounting `<host_home>/tools/active` read-only at `/tools` and running `serve --tools-dir /tools --listen
   0.0.0.0:19876`. Status is `running`/`stopped`/`failed`/`unsupported`/`external` with a `detail` sentence; a missing image is a soft `failed` with
-  a build hint. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management reports `unsupported` this iteration.
+  a build hint. Starting reuses a running owned container only when its image and network match the requested ones; a stale console-managed container (for example after `LIMES_TOOLHOST_IMAGE` changed) is
+  replaced, while a foreign same-name container is refused and left untouched. `LIMES_TOOLHOST_URL` is only an external override (mode `external`); K8s management reports `unsupported` this iteration.
 
 **Secrets and keys are never in the DB, audit, catalogs, logs, argv or a session.** The console secret store is outside `$LIMES_HOME` (local
-`/config/secrets`), mounted read-write into the console container only; a launched agent never mounts it. Only `console/launcher`,
+`/config/secrets`; a hand-run `serve` defaults to the sibling `<home>.secrets`), mounted read-write into the console container only; a launched agent never mounts it. Only `console/launcher`,
 `console/src`, `console/core/provider.mbt`/`mcp.mbt` and `console/server/mcp_internal.mbt`/`registries.mbt` may name a secret; `scripts/check-console-security.sh`
 is the gate. Back up `console.db` and the secret store together (see [Backup and restore](#backup-and-restore)).
 
@@ -458,7 +464,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
   `LIMES_CONSOLE_SECRETS_DIR`, else `LIMES_CONSOLE_CONFIG_DIR`, else a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous. `LIMES_GIT_USERNAME`
   defaults to `x-access-token`. `start` mounts `/config` read-only and forwards none of the three env vars, so use `<config>/git.token` (`0600`).
 - **Secret store resolution (`LIMES_CONSOLE_SECRETS_DIR`):** explicit value; else a legacy `LIMES_PROVIDER_KEY_FILE`'s directory `secrets/` (K8s /
-  legacy); else `<home>/secrets` for `serve`/tests. The local container always sets `/config/secrets`. Files are `<dir>/<sec_<24hex>>` (`0600`,
+  legacy); else the sibling `<home>.secrets` for `serve`/tests (outside the home the agent mounts read-only). The local container always sets `/config/secrets`. Files are `<dir>/<sec_<24hex>>` (`0600`,
   dir `0700`, written atomically), values byte-for-byte. The DB, audit, catalogs, logs and argv carry only the id; `GET /api/secrets` returns
   metadata and a fingerprint.
 - **Git token (P1b and skills):** only `console/launcher/git.mbt`/`skills.mbt` read it, only into the short-lived `git` child env; never argv, logs,
@@ -1041,7 +1047,7 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | tool sedimentation (ADR 0033 Phase 1) | `console.db` → `tools`, `tool_builds`, `capability_grants`, `control_events` (append-only; separate from `console_audit`); artifact bytes/manifests in files: `<home>/tools/candidates/<tl_id>/` and `<home>/tools/active/<name>/` (active read-only for the toolhost) |
 | person registries (ADR 0035) | `console.db` → `providers` (+ `provider_sessions`), `mcp_servers` (+ `mcp_server_sessions`), `skills` (metadata + commit + manifest SHA-256), `secrets` (metadata + fingerprint only), singleton `toolhost`; secret values are files in the console secret store `<secrets_dir>/<sec_…>` (local `/config/secrets`); imported skill bytes are files under `<home>/skills/<name>/` |
 | MCP catalogs | files: global `<home>/mcp/catalog.json` and per-session `<home>/mcp/catalogs/<session>.json` (derived from DB `mcp_servers` + active DB tools + `limes_control`; the gateway's lease/policy is authoritative) |
-| provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` on the local path); DB/audit/catalogs hold only `credential_ref` ids |
+| provider/MCP credentials | files only: `<secrets_dir>/<sec_<24hex>>` (`0600`, dir `0700`, outside `<home>` by default); DB/audit/catalogs hold only `credential_ref` ids |
 | everything else | files (see [Data, sessions and stopping](#data-sessions-and-stopping)) |
 
 `console/db` reaches SQLite through `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async`,
@@ -1115,7 +1121,7 @@ up together with the secret store and the rest of the state:
   both. Do not start an old file-based binary against DB-only state expecting old files to be recreated.
 - `the console secret directory is empty; set LIMES_CONSOLE_SECRETS_DIR …` / `refusing to use the console secret directory …`: the secrets dir is
   unset, a symlink or not a directory. On the local path `start` sets `/config/secrets`; for `serve` set `LIMES_CONSOLE_SECRETS_DIR` (or let it
-  default to `<home>/secrets`); restore the real directory (do not symlink it).
+  default to `<home>.secrets`); restore the real directory (do not symlink it).
 - `the database schema version 3 is newer than this console supports (v2)`: the DB was migrated by a newer console. No automatic downgrade; restore
   the pre-upgrade backup, or let the newer console open the older DB after taking a backup.
 - **Git/push/project/human/declared failures:** see [Repository sources](#repository-sources-git-p1b),
@@ -1254,7 +1260,8 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application
 ```
 
 For a local Wasm artifact on a hand-run toolhost, add the optional `artifact` object (same metadata shape as the manifest: `name`, `version`,
-`description`, `runtime:"moonrun-v1"`, `sourceSha256`, `wasmSha256`, `visibility`; `visibility:"session"` requires a non-empty `sessions` allowlist).
+`description`, `runtime:"moonrun-v1"`, `sourceSha256`, `wasmSha256`, `visibility`; also editable as **Artifact JSON** in the MCP form). `visibility` is display metadata only — `sessions` is the
+authorization allowlist; a `session` artifact with no allowlist is still available to every session.
 `limes-toolhost register --print <manifest...> --url <url>` remains a manifest-verifying helper that prints the server entry for manual transcription;
 its `--registry` file is no longer read by the console. `GET /api/tools` remains the read-only artifact view over DB `mcp_servers` rows carrying
 `artifact` metadata; DB-proposed tools stay on `/api/tool-proposals`. Full shape and validation: [mcp.md](mcp.md#artifact-metadata-and-get-apitools).
@@ -1296,7 +1303,7 @@ auto-deopt, executor routing or workspace tools — [ADR 0033 §Freehand check](
 - **State and launching:** `LIMES_HOME`, `LIMES_UI_DIST`, `LIMES_LAUNCHER=none|socket|k8s` (`none` default, read-only; legacy
   `local|kiri|docker|podman` aliases remain), `LIMES_LAUNCHER_PROFILE`, `_SOCKET`, `_HOST_HOME`, `_NETWORK`, `_MCP_INTERNAL_URL`,
   `LIMES_MCP_INTERNAL_TOKEN`, `_CMD`, `_IMAGE`, `LIMES_PROVIDER_KEY_FILE` (K8s/legacy only), `LIMES_LAUNCHER_KEY_SECRET` (K8s), `_NAMESPACE`, the
-  PVC/API variables, `LIMES_CONSOLE_SECRETS_DIR` (default `<home>/secrets`), `LIMES_PERSON_LABEL`, `LIMES_TOOLHOST_URL`,
+  PVC/API variables, `LIMES_CONSOLE_SECRETS_DIR` (default `<home>.secrets`), `LIMES_PERSON_LABEL`, `LIMES_TOOLHOST_URL`,
   `LIMES_TOOLHOST_IMAGE`/`LIMES_TOOLHOST_CONTAINER`/runtime socket as needed by the managed toolhost, and runtime knobs `LIMES_LAUNCHER_USER`
   (`1000:1000`), `LIMES_LAUNCHER_SELINUX` (`auto|on|off`), `LIMES_LAUNCHER_PULL` (`auto|always|never`). `FileLimits` reads the nine limits;
   `GET /api/host` reports `files` (true for socket or K8s with `LIMES_LAUNCHER_STATE_PVC`; else false) with `host_bridge: null`. **Host bridge env (P2):** `LIMES_HOST_BRIDGE_URL` and `LIMES_HOST_BRIDGE_TOKEN` (both or neither; loopback URL,

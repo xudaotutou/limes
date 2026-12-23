@@ -206,7 +206,20 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   - **MCP servers are stored, not discovered.** Adding a server stores URL/auth/tools (tools may be `[]`)
     without any console-side network probe; the person supplies the tool list and later `tools/list` discovery
     is future. MCP server allowlists, reserved names (`limes_control`, `limes_tool_*`), URL/tool/artifact
-    validation are enforced at the API; an invalid update is refused and keeps the prior row.
+    validation are enforced at the API, and an `artifact.name` already used by another enabled server is
+    refused (`409`); an invalid update is refused and keeps the prior row. `artifact.visibility` is display
+    metadata only — the `sessions` allowlist is the authorization. A non-empty `auth_header` with no credential
+    can be saved (preconfiguration) but fails at lease time until a token is added; leave the header blank for a
+    public server.
+  - **Credentials may be configured before they exist.** A provider can be saved without an API key (the UI
+    shows `API key: not set` and the first enabled provider still auto-defaults); model calls fail clearly
+    with “has no credential configured” until a key is added. Secret values live in the console secret store
+    outside `<home>` (`/config/secrets` locally; the `serve` fallback is the sibling `<home>.secrets`).
+  - **Per-session policy is keyed by id.** `provider_sessions` overrides and MCP allowlist entries are not
+    validated against session directories (a stopped session's rows remain until deleted or its provider/server
+    is removed; disabling/deleting a provider clears its overrides, deleting an MCP server clears its allowlist).
+    `GET/PUT /api/sessions/{id}/provider` therefore works for any valid id; only enabled providers are offered or
+    accepted as overrides.
   - **Skills come only from Git import.** `POST /api/skills/import` clones one `https`/`http`/`file`
     repository (no SSH; console Git-token rules), validates `SKILL.md` frontmatter (`name`/`description`) at
     the root and `skills/*/`, and copies bytes to `<home>/skills/<name>/`. Limits: names match
@@ -220,7 +233,9 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     console-less single-session runs.
   - **Toolhost lifecycle is local-only.** The managed container is started/reported/stopped/restarted by the
     local socket console; status is the last real state observed (startup, on-demand, actions), not a
-    continuous health loop. A missing image is a soft `failed` with a build hint; the console keeps running.
+    continuous health loop. Starting reuses a running owned container only when its image and network match;
+    a stale console-managed container is replaced and a foreign same-name one is refused. A missing image is a
+    soft `failed` with a build hint; the console keeps running.
     `LIMES_TOOLHOST_URL` external mode leaves lifecycle to the person; K8s managed mode reports
     `unsupported`. There is no automatic rematerialization of active tool dirs if the state root is restored
     without `tools/active`.
@@ -334,7 +349,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,723,981 B** at v0.21.0 (v0.20.0:
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,731,183 B** at v0.21.0 (v0.20.0:
   1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).

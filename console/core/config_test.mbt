@@ -1100,10 +1100,10 @@ test "config: AuthSettings constructors default to the person label" {
 }
 
 ///|
-test "config: secrets_dir follows LIMES_CONSOLE_SECRETS_DIR, the legacy key dir, then the home" {
-  // Unset: <home>/secrets for serve/tests.
+test "config: secrets_dir follows LIMES_CONSOLE_SECRETS_DIR, the legacy key dir, then the sibling outside home" {
+  // Unset: the sibling `<home>.secrets`, outside the home the agent mounts read-only.
   let config = must_ok([(@core.TOKEN_VAR, "t")], Some("/home/alice/.limes"))
-  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+  assert_eq(config.secrets_dir, "/home/alice/.limes.secrets")
 
   // Explicit directory wins and is not confined to the home; it is trimmed.
   let config = must_ok(
@@ -1131,7 +1131,7 @@ test "config: secrets_dir follows LIMES_CONSOLE_SECRETS_DIR, the legacy key dir,
     [(@core.TOKEN_VAR, "t"), (@core.CONSOLE_SECRETS_DIR_VAR, "   ")],
     Some("/home/alice/.limes"),
   )
-  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+  assert_eq(config.secrets_dir, "/home/alice/.limes.secrets")
 }
 
 ///|
@@ -1171,7 +1171,7 @@ test "config: removed provider/MCP file registry variables are ignored" {
     Some("/home/alice/.limes"),
   )
   // None of those paths becomes a config field or a secrets fallback.
-  assert_eq(config.secrets_dir, "/home/alice/.limes/secrets")
+  assert_eq(config.secrets_dir, "/home/alice/.limes.secrets")
   assert_eq(config.to_string().contains("providers.json"), false)
   assert_eq(config.to_string().contains("mcp-secrets"), false)
 }

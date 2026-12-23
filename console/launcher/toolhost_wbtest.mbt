@@ -31,14 +31,20 @@ fn toolhost_inspect_body(
   labels : Array[(String, String)],
   running : Bool,
   exit_code : Int32,
+  image~ : String = "limes-toolhost:dev",
+  network~ : String = "limes-console-net",
 ) -> String {
   let fields : Array[String] = []
   for pair in labels {
     fields.push("\"" + pair.0 + "\":" + @json.Json::string(pair.1).stringify())
   }
-  "{\"Id\":\"toolhost-id\",\"Config\":{\"Labels\":{" +
+  "{\"Id\":\"toolhost-id\",\"Config\":{\"Image\":" +
+  @json.Json::string(image).stringify() +
+  ",\"Labels\":{" +
   fields.join(",") +
-  "}},\"State\":{\"Running\":" +
+  "}},\"HostConfig\":{\"NetworkMode\":" +
+  @json.Json::string(network).stringify() +
+  "},\"State\":{\"Running\":" +
   (if running { "true" } else { "false" }) +
   ",\"ExitCode\":" +
   exit_code.to_string() +
@@ -348,6 +354,32 @@ async test "toolhost engine start: idempotent reuse of a running owned container
   @debug.assert_eq(running.requests, [
     "GET /networks/limes-console-net", "GET /containers/limes-toolhost/json",
   ])
+
+  // Running owned but from a different image (for example after LIMES_TOOLHOST_IMAGE
+  // changed): not reused; replaced so the new image and network take effect.
+  let stale = toolhost_fake()
+  stale.container = Some(
+    toolhost_inspect_body(owned_labels, true, 0, image="limes-toolhost:old"),
+  )
+  let stale_status = match
+    engine_start_toolhost(
+      settings,
+      home,
+      "limes-toolhost:dev",
+      toolhost_fake_exchange(stale),
+    ) {
+    Ok(value) => value
+    Err(error) => fail("stale-image replacement failed: " + error)
+  }
+  @debug.assert_eq(stale_status.status, "running")
+  check(
+    stale.requests.contains("DELETE /containers/toolhost-id?force=1"),
+    stale.requests.join("\n"),
+  )
+  check(
+    stale.requests.contains("POST /containers/create?name=limes-toolhost"),
+    stale.requests.join("\n"),
+  )
 
   // Stopped owned: delete by captured ID, then create+start.
   let stopped = toolhost_fake()

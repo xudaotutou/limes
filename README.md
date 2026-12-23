@@ -12,7 +12,7 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
 | | |
 |---|---|
 | version | `0.21.0`: **person, not operator (ADR 0035)** — the console owns the person-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image; one principal (`LIMES_PERSON_LABEL`, default `person`); the operator role and the old registry/provider-key file paths are gone; K8s toolhost lifecycle and skill delivery are explicitly out of scope this iteration. [Release notes](docs/releases/v0.21.0.md) |
-| checks | **1884** offline shell checks, **252** Rust tests, **757** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,562** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
+| checks | **1891** offline shell checks, **252** Rust tests, **758** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,569** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
 | images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
@@ -275,7 +275,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1884** shell checks, **252** Rust tests and **757** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1891** shell checks, **252** Rust tests and **758** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |

@@ -630,6 +630,25 @@ pub fn list_provider_sessions(
 }
 
 ///|
+/// Remove every session override that names `provider`. Called when the provider is
+/// disabled so the session follows the default instead of a stale override row.
+pub fn clear_provider_sessions_for(
+  home : String,
+  provider : String,
+) -> Result[Unit, String] {
+  let prefix = "could not clear the session providers: "
+  with_control_db(home, prefix, conn => {
+    match
+      run_write(conn, "DELETE FROM provider_sessions WHERE provider = ?", [
+        Bind::Text(provider),
+      ]) {
+      Ok(_) => Ok(())
+      Err(error) => Err(prefix + error)
+    }
+  })
+}
+
+///|
 /// Set or clear a session's provider override. `Some(name)` must name an existing provider
 /// (the foreign key refuses an unknown name); `None` removes the override so the session
 /// follows the default again.

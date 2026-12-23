@@ -70,6 +70,8 @@ struct McpServerInfo {
   auth_header : String
   has_credential : Bool
   tools : Array[Json]
+  /// Stored `artifact` object, compact JSON, or "" when the server has none.
+  artifact : String
   enabled : Bool
   sessions : Array[String]?
 }
@@ -212,6 +214,7 @@ fn parse_mcp_servers(body : String) -> Array[McpServerInfo] {
       auth_header: json_string(row, "auth_header"),
       has_credential: json_bool(row, "has_credential"),
       tools: parse_mcp_tools(row),
+      artifact: parse_mcp_artifact_text(row),
       enabled: json_bool_or(row, "enabled", true),
       sessions: parse_mcp_sessions(row),
     })
@@ -485,6 +488,38 @@ fn mcp_tools_text_value(tools : Array[Json]) -> String {
     ""
   } else {
     Json::array(tools).stringify()
+  }
+}
+
+///|
+/// The stored artifact object on a server row as compact JSON, or "" when absent (the API
+/// sends `null` or omits it). Only an object is accepted; anything else is treated as none.
+fn parse_mcp_artifact_text(row : Json) -> String {
+  match json_field(row, "artifact") {
+    Object(_) => json_field(row, "artifact").stringify()
+    _ => ""
+  }
+}
+
+///|
+fn mcp_artifact_error_text() -> String {
+  "artifact must be a JSON object (or leave the box blank)"
+}
+
+///|
+/// Validate the optional artifact JSON textarea client-side. Blank means no artifact; a
+/// non-blank value must parse as a JSON object. The console validates its fields.
+fn parse_mcp_artifact_text_value(text : String) -> Result[Json?, String] {
+  let trimmed = text.trim().to_owned()
+  if trimmed == "" {
+    return Ok(None)
+  }
+  let parsed : Json = @json.parse(trimmed) catch {
+    _ => return Err(mcp_artifact_error_text())
+  }
+  match parsed {
+    Object(_) => Ok(Some(parsed))
+    _ => Err(mcp_artifact_error_text())
   }
 }
 
@@ -827,8 +862,10 @@ fn mcp_sessions_json(sessions : Array[String]) -> Json {
 }
 
 ///|
-/// The shared MCP body builder: `{url, auth_header, tools, sessions, enabled, credential?}`.
-/// Create adds `name`; update omits it and targets `/api/mcp-servers/{name}`.
+/// The shared MCP body builder: `{url, auth_header, tools, artifact?, sessions, enabled,
+/// credential?}`. Create adds `name`; update omits it and targets `/api/mcp-servers/{name}`.
+/// `artifact` is only included when the form carried one (an object) or cleared one (null), so
+/// existing requests without artifact metadata keep their exact body.
 fn mcp_body(
   name : String?,
   url : String,
@@ -839,6 +876,7 @@ fn mcp_body(
   enabled : Bool,
   credential_mode~ : String = "auto",
   secret_id~ : String = "",
+  artifact~ : Json? = None,
 ) -> String {
   let entries : Array[(String, Json)] = []
   match name {
@@ -848,6 +886,10 @@ fn mcp_body(
   entries.push(("url", Json::string(url)))
   entries.push(("auth_header", Json::string(auth_header)))
   entries.push(("tools", tools))
+  match artifact {
+    Some(value) => entries.push(("artifact", value))
+    None => ()
+  }
   entries.push(("sessions", mcp_sessions_json(sessions)))
   entries.push(("enabled", Json::boolean(enabled)))
   for
@@ -871,6 +913,7 @@ fn mcp_create_body(
   enabled : Bool,
   credential_mode~ : String = "auto",
   secret_id~ : String = "",
+  artifact~ : Json? = None,
 ) -> String {
   mcp_body(
     Some(name),
@@ -882,6 +925,7 @@ fn mcp_create_body(
     enabled,
     credential_mode~,
     secret_id~,
+    artifact~,
   )
 }
 
@@ -897,6 +941,7 @@ fn mcp_update_body(
   enabled : Bool,
   credential_mode~ : String = "auto",
   secret_id~ : String = "",
+  artifact~ : Json? = None,
 ) -> String {
   mcp_body(
     None,
@@ -908,6 +953,7 @@ fn mcp_update_body(
     enabled,
     credential_mode~,
     secret_id~,
+    artifact~,
   )
 }
 
@@ -1250,11 +1296,13 @@ fn App::reset_registries_state(self : App) -> Unit {
   self.mcp_auth_header.val = "authorization"
   self.mcp_key.val = ""
   self.mcp_tools.val = ""
+  self.mcp_artifact.val = ""
   self.mcp_sessions_text.val = ""
   self.mcp_enabled.set(true)
   self.mcp_cred_mode.set("new")
   self.mcp_secret_id.set("")
   self.mcp_editing_has_credential.set(false)
+  self.mcp_editing_has_artifact.set(false)
   self.skills.set([])
   self.skills_loaded.set(false)
   self.skills_loading.set(false)
@@ -1514,6 +1562,9 @@ fn App::save_provider(self : App) -> Unit {
         )
         self.session_provider_choices_loaded.set(false)
         if self.selected.get() != "" {
+          // The selected session's override may have been cleared (disable) or changed;
+          // re-read it so the detail control never shows a provider the lease ignores.
+          self.load_session_provider(self.selected.get())
           self.load_session_provider_choices()
         }
         self.load_providers()
@@ -1562,6 +1613,9 @@ fn App::delete_provider(self : App, name : String) -> Unit {
         self.say("provider \"" + name + "\" deleted", ok=true)
         self.session_provider_choices_loaded.set(false)
         if self.selected.get() != "" {
+          // Deleting cascades the provider's overrides; re-read the selected session's
+          // effective override so the detail control becomes "default" immediately.
+          self.load_session_provider(self.selected.get())
           self.load_session_provider_choices()
         }
         self.load_providers()
@@ -1647,11 +1701,13 @@ fn App::clear_mcp_form(self : App) -> Unit {
   self.mcp_auth_header.val = "authorization"
   self.mcp_key.val = ""
   self.mcp_tools.val = ""
+  self.mcp_artifact.val = ""
   self.mcp_sessions_text.val = ""
   self.mcp_enabled.set(true)
   self.mcp_cred_mode.set("new")
   self.mcp_secret_id.set("")
   self.mcp_editing_has_credential.set(false)
+  self.mcp_editing_has_artifact.set(false)
 }
 
 ///|
@@ -1742,10 +1798,12 @@ fn App::open_mcp_edit(self : App, name : String) -> Unit {
       self.mcp_auth_header.val = server.auth_header
       self.mcp_key.val = ""
       self.mcp_tools.val = mcp_tools_text_value(server.tools)
+      self.mcp_artifact.val = server.artifact
       self.mcp_sessions_text.val = mcp_sessions_text_value(server.sessions)
       self.mcp_enabled.set(server.enabled)
       self.mcp_secret_id.set("")
       self.mcp_editing_has_credential.set(server.has_credential)
+      self.mcp_editing_has_artifact.set(server.artifact != "")
       self.mcp_cred_mode.set("keep")
       self.mcp_editing.set(name)
       self.mcp_form_open.set(true)
@@ -1809,6 +1867,24 @@ fn App::save_mcp(self : App) -> Unit {
       return
     }
   }
+  let artifact : Json? = match
+    parse_mcp_artifact_text_value(self.mcp_artifact.val) {
+    Ok(value) =>
+      match value {
+        Some(_) => value
+        None =>
+          // Clearing an existing artifact on edit sends null; a blank new server omits it.
+          if is_edit && self.mcp_editing_has_artifact.get() {
+            Some(Json::null())
+          } else {
+            None
+          }
+      }
+    Err(message) => {
+      self.say(message)
+      return
+    }
+  }
   let sessions = parse_sessions_text(self.mcp_sessions_text.val)
   let enabled = self.mcp_enabled.get()
   let method_ = if is_edit { "PUT" } else { "POST" }
@@ -1827,6 +1903,7 @@ fn App::save_mcp(self : App) -> Unit {
       enabled,
       credential_mode=cred_mode,
       secret_id~,
+      artifact~,
     )
   } else {
     mcp_create_body(
@@ -1839,6 +1916,7 @@ fn App::save_mcp(self : App) -> Unit {
       enabled,
       credential_mode=cred_mode,
       secret_id~,
+      artifact~,
     )
   }
   let label = if is_edit { editing } else { name }
@@ -2340,11 +2418,13 @@ fn provider_card(app : App, index : Int32, provider : ProviderInfo) -> DomNode {
         "provider-default-action-" + index.to_string(),
         download_button_class(),
         fn() { action_label(defaulting(), "Set default", "Setting…") },
-        fn() { busy() || provider.is_default },
+        fn() { busy() || provider.is_default || !provider.enabled },
         fn() { app.set_default_provider(provider.name) },
         title=fn() {
           if provider.is_default {
             "This provider is already the default"
+          } else if !provider.enabled {
+            "Enable this provider before making it the default"
           } else {
             "Make this provider the default for sessions without an override"
           }
@@ -2532,7 +2612,12 @@ fn provider_form(app : App) -> DomNode {
       saving,
       "Enabled",
       "Enabled",
-      fn(value) { app.provider_enabled.set(value) },
+      fn(value) {
+        app.provider_enabled.set(value)
+        if !value {
+          app.provider_make_default.set(false)
+        }
+      },
     ),
     form_field(
       "provider-api-tags",
@@ -2561,8 +2646,8 @@ fn provider_form(app : App) -> DomNode {
     show(fn() { !is_edit() }, fn() {
       form_checkbox_row(
         "provider-make-default",
-        fn() { app.provider_make_default.get() },
-        saving,
+        fn() { app.provider_make_default.get() && app.provider_enabled.get() },
+        fn() { saving() || !app.provider_enabled.get() },
         "Make default",
         "Make default",
         fn(value) { app.provider_make_default.set(value) },
@@ -2593,6 +2678,9 @@ fn provider_form(app : App) -> DomNode {
       ),
     ]),
     form_hint("provider-key-hint", key_hint),
+    form_hint("provider-lease-hint", fn() {
+      "A provider can be saved without a key, but a session cannot lease it until a credential is added; a keyless provider cannot serve model calls."
+    }),
   ]
   form_shell("provider-form", children)
 }
@@ -2879,6 +2967,17 @@ fn mcp_form(app : App) -> DomNode {
       "MCP tools JSON (optional)",
       fn(value) { app.mcp_tools.val = value },
     ),
+    form_textarea(
+      "mcp-artifact",
+      "Artifact JSON (optional): {\"name\": \"hello_tool\", \"version\": \"1.0.0\", ...} — appears in the read-only Tools view; blank clears on edit",
+      fn() {
+        let _ = app.mcp_editing.get()
+        app.mcp_artifact.val
+      },
+      saving,
+      "MCP artifact JSON (optional)",
+      fn(value) { app.mcp_artifact.val = value },
+    ),
     form_field(
       "mcp-sessions",
       "text",
@@ -2928,6 +3027,12 @@ fn mcp_form(app : App) -> DomNode {
     form_hint("mcp-key-hint", key_hint),
     form_hint("mcp-tools-hint", fn() {
       "Adding a server stores it without any network probe. Tools may be left empty and supplied later; a re-edit replaces the stored list. Blank allowlist allows every session."
+    }),
+    form_hint("mcp-artifact-hint", fn() {
+      "Artifact metadata is optional and follows the tool-artifact schema (name, version, description, runtime, sourceSha256, wasmSha256, optional visibility/inputSchema/permissions). It only feeds the read-only Tools view; the artifact must be served separately. A blank box clears an existing artifact on edit."
+    }),
+    form_hint("mcp-credential-hint", fn() {
+      "A non-blank auth header needs a token to lease; leave the header blank for a public server, or add the token before a session calls it."
     }),
   ]
   form_shell("mcp-form", children)
@@ -3291,18 +3396,13 @@ fn toolhost_view(app : App) -> DomNode {
         text_dyn(detail),
       ]
     }),
-    state_hint("toolhost-loading", fn() { info() is None && loading() }, fn() {
+    state_hint("toolhost-loading", fn() { info() is None && error() == "" }, fn() {
       "Loading toolhost status…"
     }),
     state_hint(
       "toolhost-empty",
       fn() { info() is None && error() == "" && loaded() },
       fn() { "No toolhost status was reported." },
-    ),
-    state_hint(
-      "toolhost-loading",
-      fn() { info() is None && error() == "" && !loaded() },
-      fn() { "Loading toolhost status…" },
     ),
     div(id="toolhost-actions", class=registry_actions_spaced_class()) <| [
       action_button(
@@ -3398,6 +3498,9 @@ fn App::open_secrets(self : App) -> Unit {
   self.close_registry_views()
   self.show_secrets.set(true)
   self.secrets_error.set("")
+  self.secret_kind.val = ""
+  self.secret_label.val = ""
+  self.secret_value.val = ""
   self.load_secrets()
 }
 
@@ -3882,7 +3985,9 @@ fn App::load_session_provider_choices(self : App) -> Unit {
       if status == 200 {
         let names : Array[String] = []
         for provider in parse_providers(reply) {
-          if provider.name != "" {
+          // Only enabled providers are selectable for an override; a disabled provider is
+          // refused by the API and would be dropped by the lease control.
+          if provider.name != "" && provider.enabled {
             names.push(provider.name)
           }
         }
@@ -4024,6 +4129,7 @@ fn session_provider_control(app : App) -> DomNode {
   let acting = fn() { app.session_provider_acting.get() }
   let choices = fn() { app.session_provider_choices.get() }
   let choices_loading = fn() { app.session_provider_choices_loading.get() }
+  let choices_loaded = fn() { app.session_provider_choices_loaded.get() }
   let choices_error = fn() { app.session_provider_choices_error.get() }
   let busy = fn() { acting() != "" || loading() || !loaded() }
   let saving = fn() { acting() == "save" }
@@ -4074,7 +4180,7 @@ fn session_provider_control(app : App) -> DomNode {
         reactive_text(error),
       ]
     }),
-    show(fn() { choices_loading() && !loaded() }, fn() {
+    show(fn() { choices_loading() && !choices_loaded() }, fn() {
       p(id="session-provider-choices-loading", class=view_hint_class()) <| [
         text("Loading providers…"),
       ]
@@ -4083,6 +4189,27 @@ fn session_provider_control(app : App) -> DomNode {
       p(id="session-provider-choices-error", class=notice_class(false)) <| [
         reactive_text(choices_error),
       ]
+    }),
+    show(fn() { loaded() && choices_loaded() && choices().length() == 0 }, fn() {
+      p(id="session-provider-none", class=view_hint_class()) <| [
+        text("No providers configured — add one in the Providers view."),
+      ]
+    }),
+    show(fn() { error() != "" || choices_error() != "" }, fn() {
+      action_button(
+        "session-provider-retry",
+        download_button_class(),
+        fn() { "Retry" },
+        fn() { loading() || choices_loading() },
+        fn() {
+          if app.selected.get() != "" {
+            app.session_provider_choices_loaded.set(false)
+            app.load_session_provider(app.selected.get())
+            app.load_session_provider_choices()
+          }
+        },
+        title=fn() { "Retry loading the session provider and provider list" },
+      )
     }),
   ]
 }

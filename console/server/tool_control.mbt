@@ -110,7 +110,8 @@ fn parse_requested_permissions(text : String) -> @json.Json {
 ///|
 /// One operator view of a tool: no filesystem paths, manifest text, secrets or backend
 /// URLs. `validation` is the parsed build validation record (or null); `served` is true iff
-/// the tool is active and `LIMES_TOOLHOST_URL` is configured.
+/// the tool is active and a toolhost is serving tool artifacts (the managed local toolhost
+/// running, or an external `LIMES_TOOLHOST_URL` override).
 fn tool_view(
   state : ServerState,
   tool : @db.ToolRow,
@@ -126,7 +127,8 @@ fn tool_view(
       }
     None => @json.Json::null()
   }
-  let served = tool.status == "active" && state.config.toolhost_url.length() > 0
+  let served = tool.status == "active" &&
+    served_toolhost_url(state).length() > 0
   Ok(
     @json.Json::object({
       "id": @json.Json::string(tool.id),
@@ -936,7 +938,7 @@ async fn propose_and_activate(
       "grant_kind": @json.Json::string("auto"),
       "auto_activated": @json.Json::boolean(true),
       "toolhost_served": @json.Json::boolean(
-        state.config.toolhost_url.length() > 0,
+        served_toolhost_url(state).length() > 0,
       ),
     })
     tool_record_event_best_effort(
@@ -948,10 +950,10 @@ async fn propose_and_activate(
       activated_detail,
       now,
     )
-    let served_note = if state.config.toolhost_url.length() > 0 {
+    let served_note = if served_toolhost_url(state).length() > 0 {
       ""
     } else {
-      "; no toolhost URL is configured (LIMES_TOOLHOST_URL), so it is not served yet"
+      "; no toolhost is running (managed local toolhost or LIMES_TOOLHOST_URL), so it is not served yet"
     }
     let message = if scope == "shared" {
       "the tool is active for all sessions (shared scope)" + served_note

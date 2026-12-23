@@ -528,7 +528,19 @@ async fn engine_start_toolhost(
           ),
         )
       }
-      if info.running == Some(true) {
+      // Reuse only a container matching the requested image and network. A stale
+      // console-managed container from an earlier start (for example after
+      // LIMES_TOOLHOST_IMAGE changed) is replaced instead of silently serving the old image.
+      let image_matches = match info.image {
+        Some(value) => value == image
+        None => true
+      }
+      let network_matches = match info.network {
+        Some(value) =>
+          strip_trailing_slashes(value) == strip_trailing_slashes(network)
+        None => true
+      }
+      if info.running == Some(true) && image_matches && network_matches {
         return Ok(
           toolhost_running_status(
             image, "reused the running managed toolhost container",
@@ -540,7 +552,7 @@ async fn engine_start_toolhost(
         _ =>
           return Ok(
             toolhost_failed_status(
-              image, "could not replace the stopped toolhost container: inspect reported no container ID",
+              image, "could not replace the toolhost container: inspect reported no container ID",
             ),
           )
       }
@@ -862,7 +874,18 @@ async fn local_start_toolhost(
           ),
         )
       }
-      if info.running == Some(true) {
+      // Reuse only a container matching the requested image and network; see the Engine
+      // API path above. A stale owned container is replaced, a foreign one was refused above.
+      let image_matches = match info.image {
+        Some(value) => value == image
+        None => true
+      }
+      let network_matches = match info.network {
+        Some(value) =>
+          strip_trailing_slashes(value) == strip_trailing_slashes(network)
+        None => true
+      }
+      if info.running == Some(true) && image_matches && network_matches {
         return Ok(
           toolhost_running_status(
             image, "reused the running managed toolhost container",
@@ -874,7 +897,7 @@ async fn local_start_toolhost(
         _ =>
           return Ok(
             toolhost_failed_status(
-              image, "could not replace the stopped toolhost container: inspect reported no container ID",
+              image, "could not replace the toolhost container: inspect reported no container ID",
             ),
           )
       }
@@ -886,7 +909,7 @@ async fn local_start_toolhost(
         return Ok(
           toolhost_failed_status(
             image,
-            "could not remove the stopped toolhost container (exit \{removed.exit_code})",
+            "could not remove the stale toolhost container (exit \{removed.exit_code})",
           ),
         )
       }

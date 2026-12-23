@@ -845,8 +845,8 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
   `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
   `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
-  mount and the person registries. Totals: **1884** shell checks, 252 Rust tests, MoonBit test
-  total **757** (116 wasm / 111 js / 530 native; console 468), UI 111 js tests / 1,562 wire
+  mount and the person registries. Totals: **1891** shell checks, 252 Rust tests, MoonBit test
+  total **758** (116 wasm / 111 js / 531 native; console 469), UI 111 js tests / 1,569 wire
   assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
   see [verification](verification.md) and the [release notes](releases/v0.21.0.md#verification).
 

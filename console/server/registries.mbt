@@ -77,6 +77,20 @@ fn registry_url_is_valid(url : String) -> Bool {
   if rest.length() == 0 || url.length() > 2048 {
     return false
   }
+  // The authority (host[:port]) before any path/query/fragment must be non-empty:
+  // `https:///v1` or `http://?x` are not usable provider/MCP URLs.
+  let chars = rest.to_array()
+  let mut authority_end = chars.length()
+  for i in 0..<chars.length() {
+    let ch = chars[i]
+    if ch == '/' || ch == '?' || ch == '#' {
+      authority_end = i
+      break
+    }
+  }
+  if authority_end == 0 {
+    return false
+  }
   for ch in url {
     let code = ch.to_int()
     if code <= 0x20 || code == 0x7f {
@@ -377,7 +391,18 @@ async fn registry_resolve_credential(
         updated_at: now,
       }
       match @db.upsert_secret(home, row) {
-        Ok(_) => Ok({ ref: Some(id), created_id: Some(id), })
+        Ok(_) => {
+          // Inline credentials are a person write too: record secret_set so every secret
+          // (standalone or created by a provider/MCP credential) has a matching audit row.
+          @core.record(
+            home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_SET,
+            "",
+            true,
+          )
+          Ok({ ref: Some(id), created_id: Some(id), })
+        }
         Err(error) => {
           match @launcher.secret_delete(state.config.secrets_dir, id) {
             Ok(_) => ()
@@ -387,6 +412,13 @@ async fn registry_resolve_credential(
                 cleanup,
               )
           }
+          @core.record(
+            home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_SET,
+            "",
+            false,
+          )
           Err(api_error(500, "could not store the secret metadata: " + error))
         }
       }
@@ -405,7 +437,7 @@ async fn registry_cleanup_created_secret(
     None => ()
     Some(id) =>
       match @db.delete_secret(state.config.home, id) {
-        Ok(true) =>
+        Ok(true) => {
           match @launcher.secret_delete(state.config.secrets_dir, id) {
             Ok(_) => ()
             Err(error) =>
@@ -414,12 +446,28 @@ async fn registry_cleanup_created_secret(
                 error,
               )
           }
+          @core.record(
+            state.config.home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_DELETE,
+            "",
+            true,
+          )
+        }
         Ok(false) => ()
-        Err(error) =>
+        Err(error) => {
           eprintln(
             "limes-console: warning: could not clean up the orphan secret metadata: " +
             error,
           )
+          @core.record(
+            state.config.home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_DELETE,
+            "",
+            false,
+          )
+        }
       }
   }
 }
@@ -581,11 +629,12 @@ async fn handle_providers_list(
 }
 
 ///|
-/// Parse the common provider body. `base_url` is always required; the other fields are
-/// optional and their absence means "use the default on create, keep on update".
+/// Parse the common provider body. `base_url` is required on create and optional on
+/// update; every other field is optional and its absence means "use the default on
+/// create, keep on update".
 priv struct ProviderBody {
   name : String?
-  base_url : String
+  base_url : String?
   style : String?
   api_tags : Array[String]?
   anthropic_set : Bool
@@ -604,18 +653,20 @@ fn parse_provider_body(
     Ok(value) => value
     Err(error) => return Err(registry_error_text(error))
   }
-  let raw_base_url = match registry_opt_string(fields, "base_url") {
-    Ok(Some(value)) => value
-    Ok(None) => return Err(api_error(400, "provider \"base_url\" is required"))
+  let base_url : String? = match registry_opt_string(fields, "base_url") {
+    Ok(None) => None
+    Ok(Some(value)) => {
+      let trimmed = value.trim().to_owned()
+      if !registry_url_is_valid(trimmed) {
+        return Err(
+          api_error(
+            400, "provider base_url must be an http:// or https:// URL without whitespace",
+          ),
+        )
+      }
+      Some(trimmed)
+    }
     Err(error) => return Err(registry_error_text(error))
-  }
-  let base_url = raw_base_url.trim().to_owned()
-  if !registry_url_is_valid(base_url) {
-    return Err(
-      api_error(
-        400, "provider base_url must be an http:// or https:// URL without whitespace",
-      ),
-    )
   }
   let style = match registry_opt_string(fields, "style") {
     Ok(None) => None
@@ -752,6 +803,10 @@ async fn handle_provider_create(
       )
     }
   }
+  let base_url = match body.base_url {
+    Some(value) => value
+    None => return Err(api_error(400, "provider \"base_url\" is required"))
+  }
   let now = @launcher.now_seconds()
   let resolved = match
     registry_resolve_credential(state, "provider", body.credential, None) {
@@ -783,7 +838,7 @@ async fn handle_provider_create(
   }
   let row : @db.ProviderRow = {
     name,
-    base_url: body.base_url,
+    base_url,
     style,
     api_tags_json: tags_json,
     anthropic_version: body.anthropic_version,
@@ -886,6 +941,10 @@ async fn handle_provider_update(
     Ok(value) => value
     Err(error) => return Err(error)
   }
+  let base_url = match body.base_url {
+    Some(value) => value
+    None => existing.base_url
+  }
   let enabled = match body.enabled {
     Some(value) => value
     None => existing.enabled
@@ -910,7 +969,7 @@ async fn handle_provider_update(
   }
   let row : @db.ProviderRow = {
     name,
-    base_url: body.base_url,
+    base_url,
     style,
     api_tags_json: tags_json,
     anthropic_version,
@@ -926,6 +985,23 @@ async fn handle_provider_update(
       registry_cleanup_created_secret(state, resolved.created_id)
       @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
       return Err(api_error(500, "could not update the provider: " + error))
+    }
+  }
+  if !enabled {
+    // A disabled provider is not selectable; clear stale per-session overrides so GET and
+    // the lease control agree (the session follows the default) instead of keeping a row
+    // that reports a provider the gateway will ignore.
+    match @db.clear_provider_sessions_for(home, name) {
+      Ok(_) => ()
+      Err(error) => {
+        @core.record(home, who.user, @core.ACTION_PROVIDER_UPDATE, "", false)
+        return Err(
+          api_error(
+            500,
+            "could not clear the session provider overrides: " + error,
+          ),
+        )
+      }
     }
   }
   match @db.ensure_default_provider(home, now) {
@@ -1047,16 +1123,29 @@ async fn handle_session_provider(
   }
   if req.meth is @http.Get {
     match @db.get_session_provider(state.config.home, session_id) {
-      Ok(provider) =>
+      Ok(provider) => {
+        // A stored override naming a disabled or vanished provider is not effective: the
+        // lease control drops it and follows the default, so report that same answer.
+        let effective : String? = match provider {
+          Some(name) =>
+            match @db.get_provider(state.config.home, name) {
+              Ok(Some(row)) => if row.enabled { Some(name) } else { None }
+              Ok(None) => None
+              Err(error) =>
+                return Err(api_error(500, "could not read provider: " + error))
+            }
+          None => None
+        }
         send_json_value(
           req,
           res,
           200,
           Json::object({
             "session": Json::string(session_id),
-            "provider": json_opt_string(provider),
+            "provider": json_opt_string(effective),
           }),
         )
+      }
       Err(error) =>
         return Err(
           api_error(500, "could not read the session provider: " + error),
@@ -1090,7 +1179,19 @@ async fn handle_session_provider(
   match provider {
     Some(name) =>
       match @db.get_provider(home, name) {
-        Ok(Some(_)) => ()
+        Ok(Some(row)) =>
+          if !row.enabled {
+            @core.record(
+              home,
+              who.user,
+              @core.ACTION_PROVIDER_UPDATE,
+              session_id,
+              false,
+            )
+            return Err(
+              api_error(409, "provider " + rust_quote(name) + " is disabled"),
+            )
+          }
         Ok(None) => {
           @core.record(
             home,
@@ -1167,6 +1268,79 @@ priv struct McpServerBody {
   sessions : SessionsUpdate
   enabled : Bool?
   credential : CredentialInput
+}
+
+///|
+/// The artifact name in an already validated artifact JSON value (None for no artifact or a
+/// non-object/malformed value; callers validate before storing).
+fn registry_artifact_name(value : @json.Json) -> String? {
+  match value {
+    @json.Json::Object(map) =>
+      match map.get("name") {
+        Some(@json.Json::String(name)) if name.length() > 0 => Some(name)
+        _ => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// Parse the artifact name out of stored artifact JSON, or None when absent/unreadable.
+fn registry_artifact_name_of_json(text : String) -> String? {
+  let parsed = @json.parse(text) catch { _ => return None }
+  registry_artifact_name(parsed)
+}
+
+///|
+/// Check that an MCP server about to be stored does not reuse an artifact name already
+/// claimed by another enabled MCP server. `from_rows` refuses duplicate artifact names when
+/// building the control; catching it here keeps a 200/201 response from hiding a row that
+/// is silently absent from `/api/tools`, catalogs and leases.
+fn registry_check_artifact_conflict(
+  state : ServerState,
+  server_name : String,
+  artifact_json : String?,
+  enabled : Bool,
+) -> Result[Unit, ApiError] {
+  if !enabled {
+    return Ok(())
+  }
+  let artifact_name = match artifact_json {
+    None => return Ok(())
+    Some(text) =>
+      match registry_artifact_name_of_json(text) {
+        Some(name) => name
+        None => return Ok(())
+      }
+  }
+  let rows = match @db.list_mcp_servers(state.config.home) {
+    Ok(value) => value
+    Err(error) =>
+      return Err(api_error(500, "could not read MCP servers: " + error))
+  }
+  for row in rows {
+    if row.name == server_name || !row.enabled {
+      continue
+    }
+    let other_name = match row.artifact_json {
+      None => None
+      Some(text) => registry_artifact_name_of_json(text)
+    }
+    match other_name {
+      Some(other) if other == artifact_name =>
+        return Err(
+          api_error(
+            409,
+            "artifact name " +
+            rust_quote(artifact_name) +
+            " is already used by MCP server " +
+            rust_quote(row.name),
+          ),
+        )
+      _ => ()
+    }
+  }
+  Ok(())
 }
 
 ///|
@@ -1459,6 +1633,14 @@ async fn handle_mcp_server_create(
     created_at: now,
     updated_at: now,
   }
+  match registry_check_artifact_conflict(state, name, artifact_json, enabled) {
+    Err(error) => {
+      registry_cleanup_created_secret(state, resolved.created_id)
+      @core.record(home, who.user, @core.ACTION_MCP_SERVER_CREATE, "", false)
+      return Err(error)
+    }
+    Ok(_) => ()
+  }
   match @db.upsert_mcp_server(home, row) {
     Ok(_) => ()
     Err(error) => {
@@ -1609,6 +1791,14 @@ async fn handle_mcp_server_update(
     created_at: existing.created_at,
     updated_at: now,
   }
+  match registry_check_artifact_conflict(state, name, artifact_json, enabled) {
+    Err(error) => {
+      registry_cleanup_created_secret(state, resolved.created_id)
+      @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
+      return Err(error)
+    }
+    Ok(_) => ()
+  }
   match @db.upsert_mcp_server(home, row) {
     Ok(_) => ()
     Err(error) => {
@@ -1626,6 +1816,10 @@ async fn handle_mcp_server_update(
     match @db.set_mcp_server_allowlist(home, name, value) {
       Ok(_) => ()
       Err(error) => {
+        // Keep the previous row (and credential ref) when the allowlist cannot be stored;
+        // a new inline secret created for this update is removed as well.
+        let _ = @db.upsert_mcp_server(home, existing)
+        registry_cleanup_created_secret(state, resolved.created_id)
         @core.record(home, who.user, @core.ACTION_MCP_SERVER_UPDATE, "", false)
         return Err(
           api_error(500, "could not save the MCP server allowlist: " + error),

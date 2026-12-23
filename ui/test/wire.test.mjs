@@ -1146,6 +1146,11 @@ globalThis.fetch = async (url, init = {}) => {
       }
       const wasDefault = providersList[index].is_default;
       providersList.splice(index, 1);
+      for (const sid of Object.keys(sessionProviderOverrides)) {
+        if (sessionProviderOverrides[sid] === name) {
+          delete sessionProviderOverrides[sid];
+        }
+      }
       if (wasDefault) {
         const next = providersList.find((p) => p.enabled) ?? null;
         for (const p of providersList) p.is_default = false;
@@ -11072,6 +11077,127 @@ assert(
     disabled: q2("#session-provider")?.disabled,
     current: q2("#session-provider-current")?.textContent,
   }),
+);
+
+// Disabled providers are not offered as session overrides; deleting the provider serving
+// an override re-reads the selected session and shows the default / no-provider state.
+await reset2([probeBase()]);
+providersList = [
+  providerFixture("magpie", { is_default: true }),
+  providerFixture("claude", { enabled: false }),
+];
+sessionProviderOverrides.probe = "magpie";
+click2(row2("probe"));
+await wait(320);
+assert(
+  [...qa2("#session-provider option")].map((o) => o.value).join(",") === ",magpie" &&
+    q2("#session-provider-current")?.textContent === "Provider: magpie" &&
+    q2("#session-provider-none") === null,
+  "session provider: disabled providers are not offered as override choices",
+  JSON.stringify({
+    options: [...qa2("#session-provider option")].map((o) => o.value).join(","),
+    current: q2("#session-provider-current")?.textContent,
+  }),
+);
+click2(q2("#providers-toggle"));
+await wait(260);
+const providerDeleteIndex = cardIndex("#providers .registry-card", "magpie");
+click2(q2("#provider-delete-" + providerDeleteIndex));
+await wait(300);
+click2(row2("probe"));
+await wait(320);
+assert(
+  q2("#session-provider-current")?.textContent === "Provider: default" &&
+    [...qa2("#session-provider option")].map((o) => o.value).join(",") === "" &&
+    q2("#session-provider-none") !== null,
+  "session provider: deleting the provider clears the shown override and shows the no-provider hint",
+  JSON.stringify({
+    current: q2("#session-provider-current")?.textContent,
+    options: [...qa2("#session-provider option")].map((o) => o.value).join(","),
+    none: q2("#session-provider-none")?.textContent,
+  }),
+);
+
+// A failed override read leaves a retry control instead of a dead control.
+await reset2([probeBase()]);
+sessionProviderStatus = 500;
+click2(row2("probe"));
+await wait(320);
+assert(
+  q2("#session-provider-error") !== null &&
+    q2("#session-provider-retry") !== null &&
+    q2("#session-provider")?.disabled === true,
+  "session provider error: a failed read offers Retry instead of dead controls",
+);
+sessionProviderStatus = 200;
+click2(q2("#session-provider-retry"));
+await wait(320);
+assert(
+  q2("#session-provider-error") === null &&
+    q2("#session-provider")?.disabled === false &&
+    q2("#session-provider-current")?.textContent === "Provider: default",
+  "session provider retry: a successful Retry fills the control in place",
+  JSON.stringify({
+    error: q2("#session-provider-error")?.textContent,
+    disabled: q2("#session-provider")?.disabled,
+    current: q2("#session-provider-current")?.textContent,
+  }),
+);
+
+// MCP artifact metadata is editable from the UI (not API-only): create sends it, edit
+// prefills it, and a blank edit sends artifact: null to clear it.
+await reset2([probeBase()]);
+click2(q2("#mcp-toggle"));
+await wait(280);
+click2(q2("#mcp-add"));
+await wait(100);
+type2(q2("#mcp-name"), "artifact-srv");
+type2(q2("#mcp-url"), "https://artifact.example/mcp");
+type2(
+  q2("#mcp-artifact"),
+  JSON.stringify({
+    name: "hello_tool",
+    version: "1.0.0",
+    description: "artifact through the UI",
+    runtime: "moonrun-v1",
+    sourceSha256: "a".repeat(64),
+    wasmSha256: "b".repeat(64),
+  }),
+);
+const mcpArtifactMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(300);
+const mcpArtifactBody = callBody(
+  callsFor(mcpArtifactMark, "POST", "/api/mcp-servers")[0],
+);
+assert(
+  mcpArtifactBody?.artifact?.name === "hello_tool" &&
+    mcpArtifactBody?.artifact?.version === "1.0.0" &&
+    q2("#mcp-form") === null,
+  "mcp artifact: POST carries the artifact JSON object",
+  JSON.stringify(mcpArtifactBody),
+);
+const mcpArtifactIndex = cardIndex("#mcp-servers .registry-card", "artifact-srv");
+click2(q2("#mcp-edit-" + mcpArtifactIndex));
+await wait(120);
+assert(
+  (q2("#mcp-artifact")?.value ?? "").includes('"hello_tool"') &&
+    q2("#mcp-artifact-hint") !== null,
+  "mcp artifact edit: the form prefills the stored artifact JSON",
+  q2("#mcp-artifact")?.value,
+);
+type2(q2("#mcp-artifact"), "");
+const mcpArtifactClearMark = calls.length;
+click2(q2("#mcp-save"));
+await wait(300);
+const mcpArtifactClearBody = callBody(
+  callsFor(mcpArtifactClearMark, "PUT", "/api/mcp-servers/artifact-srv")[0],
+);
+assert(
+  mcpArtifactClearBody?.artifact === null &&
+    Object.prototype.hasOwnProperty.call(mcpArtifactClearBody ?? {}, "artifact"),
+  "mcp artifact edit: a blank artifact box sends artifact: null to clear it",
+  JSON.stringify(mcpArtifactClearBody),
 );
 
 // --- H. Retention view: report, two-step prune, result/errors, disabled state --------------

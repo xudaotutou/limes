@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,723,981 B release (~1.72 MB)
+build/ui/app.js       one ES module, no imports, 1,731,183 B release (~1.73 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -112,16 +112,20 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
 - **Session provider override.** Near the detail meta the compact **Provider** control
   (`#session-provider-control`) shows the current override in `#session-provider-current`
   ("Provider: default" or "Provider: <name>"), a `#session-provider` select ("Use default" plus
-  the provider names from `GET /api/providers`), **Save** (`#session-provider-save`) and
-  **Clear** (`#session-provider-clear`). Selecting a session reads
-  `GET /api/sessions/{id}/provider` (where the control is not loaded yet it says it is loading
-  in `#session-provider-loading`/`#session-provider-choices-loading`; errors appear in
-  `#session-provider-error`/`#session-provider-choices-error`); the provider names are cached
-  across selections and invalidated by provider changes, never fetched by a poll. **Save** sends
-  `PUT {provider: "<name>"}` (the selected name; disabled when "Use default" is selected) and
-  **Clear** sends `PUT {provider: null}`; success updates the same control in place with an ok
-  notice, a console refusal keeps the old override and shows its sentence, and a `401` returns
-  to the token form.
+  the **enabled** provider names from `GET /api/providers`; disabled providers are never offered
+  and the API refuses them with `409`), **Save** (`#session-provider-save`) and **Clear**
+  (`#session-provider-clear`). Selecting a session reads `GET /api/sessions/{id}/provider`
+  (while loading it shows `#session-provider-loading`/`#session-provider-choices-loading`;
+  errors appear in `#session-provider-error`/`#session-provider-choices-error` and offer
+  `#session-provider-retry`). With no enabled provider the control shows
+  `#session-provider-none` ("No providers configured — add one in the Providers view."). The
+  provider names are cached across selections and invalidated by provider changes, never fetched
+  by a poll. Deleting or disabling a provider re-reads the selected session's override, so the
+  control returns to "Provider: default" and the no-provider hint appears when appropriate.
+  **Save** sends `PUT {provider: "<name>"}` (the selected name; disabled when "Use default" is
+  selected) and **Clear** sends `PUT {provider: null}`; success updates the same control in
+  place with an ok notice, a console refusal keeps the old override and shows its sentence, and
+  a `401` returns to the token form.
 - **Tool artifacts.** The sidebar's **Tools** button (after the session list, before the token
   link) swaps the right pane, keeping the session list and connection/notice lines, for a
   read-only `GET /api/tools` view: one card per registered artifact in registry order (name,
@@ -275,7 +279,8 @@ hint ("Not served: start the toolhost from the Toolhost view").
 
 **Write-only credentials and credential modes.** The provider (`#provider-api-key`, "API
 key") and MCP (`#mcp-api-key`, "Token / credential") forms use password inputs, and both share
-a **Credential** `<select>` (`#provider-cred-mode` / `#mcp-cred-mode`). On add it offers
+a **Credential** `<select>` (`#provider-cred-mode` / `#mcp-cred-mode`). A provider may be saved
+without a key, but a keyless provider cannot lease until one is added (the form and card say so). On add it offers
 entering a new key/token (default) or using an existing secret; on edit it adds **Keep current
 credential** (the default; a blank key omits the credential, a typed key replaces it), **Enter
 a new key / token**, **Use an existing secret**, and **Clear the stored credential** only when
@@ -326,22 +331,27 @@ blank), credential fact (`#mcp-credential-<i>`), tool count (`#mcp-tools-count-<
 **Delete** (`#mcp-delete-<i>`). Add/edit form (`#mcp-form`): name (disabled on edit), URL, auth
 header (prefilled `authorization`; clearing it is sent as `""` = public), the shared credential
 mode and key/secret fields (`#mcp-cred-mode`, `#mcp-api-key`/`#mcp-secret`), optional **tools
-JSON** textarea (`#mcp-tools`), optional **sessions allowlist** (`#mcp-sessions`,
-comma-separated; blank = all sessions), **Enabled** checkbox (`#mcp-enabled`). The tools textarea
+JSON** textarea (`#mcp-tools`), optional **artifact JSON** textarea (`#mcp-artifact`; a
+stored artifact is prefilled on edit and a blank box sends `artifact: null` to clear it),
+optional **sessions allowlist** (`#mcp-sessions`, comma-separated; blank = all sessions),
+**Enabled** checkbox (`#mcp-enabled`). The tools textarea
 is validated client-side before any request: blank means `tools: []` (a server stored before
 discovery — no network probe is made on add), otherwise it must parse as a JSON array of
 objects each with a non-empty `name`; a bad list shows `tools must be a JSON array of objects,
 each with a non-empty "name" (or leave the box blank)` and sends nothing, keeping the form. The
 allowlist is trimmed/deduped; an empty list is sent as `sessions: null` (all sessions). Add posts
-`{name, url, auth_header, tools, sessions, enabled, credential?}` to `POST /api/mcp-servers`;
-edit sends the same fields without `name` (and the same credential mode outcomes:
+`{name, url, auth_header, tools, artifact?, sessions, enabled, credential?}` to
+`POST /api/mcp-servers` (`artifact` is omitted when the box is blank); edit sends the same
+fields without `name` (and the same credential mode outcomes:
 `credential`/`credential_ref`/omitted/`credential: null`) to `PUT /api/mcp-servers/{name}` (every
 editable field is sent). Add shows "Saving…" while in flight; success clears the form, announces
 `MCP server "x" added|updated|deleted` and reloads; `400` (reserved
 `limes_control`/`limes_tool_*`, bad URL), `409` (duplicate) and `404` sentences are shown with
 the form kept. `DELETE /api/mcp-servers/{name}` removes it.
 
-**Secrets (`#secrets-view`).** Header: count (`#secrets-count`), **Refresh**
+**Secrets (`#secrets-view`).** Opening the view discards any unsaved create-form drafts
+(kind/label/value), matching the provider/MCP forms; the value field is a password input and is
+never read back. Header: count (`#secrets-count`), **Refresh**
 (`#secrets-refresh`), **Close** (`#secrets-close`); hint (`#secrets-hint`); loading/empty/error
 states (`#secrets-loading`, `#secrets-empty`, `#secrets-error`). The create form
 (`#secret-form`) has **Kind** (`#secret-kind`), optional **Label** (`#secret-label`) and a
@@ -551,7 +561,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,723,981 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,731,183 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -596,8 +606,12 @@ CSS build step:
   api_tags/anthropic_version/enabled and credential modes (provider + MCP), the Secrets view
   (list/create/delete/409/in-place), the detail session-provider control (read/save/clear/cache/
   loading/error) and the Retention view (report/disabled/confirm/prune/result/errors/in-place);
-  1,519 → **1,562**.
-  Totals: **111** js tests and **1,562** wire assertions (v0.19.3: 73 / 1,131).
+  1,519 → **1,562**; the provider-disable/retry/artifact follow-up adds **7** assertions
+  (disabled providers omitted from the session Provider select, deleting a provider re-reads
+  the selected session's override and shows the no-provider hint, Retry recovers a failed
+  override read, and the MCP artifact JSON field creates/prefills/clears `artifact`);
+  1,562 → **1,569**.
+  Totals: **111** js tests and **1,569** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -623,7 +637,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,562** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,569** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion

@@ -119,7 +119,7 @@ else
   ok "the secret API response carries metadata only"
 fi
 check "the secret value is stored in the console secret store, 0600" "600" \
-  "$(stat -c %a "$TMP/home/secrets/$SECRET_ID" 2>/dev/null || echo missing)"
+  "$(stat -c %a "$TMP/home.secrets/$SECRET_ID" 2>/dev/null || echo missing)"
 
 PROVIDER_STATUS=$(console_http "$CONSOLE_API" POST /api/providers person-token \
   "$(python3 - "$MOCK_PORT" "$SECRET_ID" <<'PY'

@@ -115,7 +115,7 @@ The toolhost has no compiler or provider/MCP key. It verifies `wasmSha256`, caps
 
 **Adding a local Wasm artifact** is a person action in the **MCP** view or `POST /api/mcp-servers` (server `{name, url, tools[], artifact?, credential?|credential_ref?, sessions?}`); the `artifact` object carries the manifest identity + `visibility`. `limes-toolhost register --print <manifest...> --url <url>` remains a manifest-verifying helper that prints a server entry to transcribe; its `--registry` file is no longer read by the console.
 
-**Hot reload.** There is no registry file to re-read. The console rewrites catalogs from `console.db` on the next MCP-touching request — startup, `GET /api/tools`/`HEAD`, `POST /internal/mcp/lease` or `POST /internal/mcp/policy`, `POST /api/sessions` (before launch) — and after every MCP server or DB-tool change, so new entries appear without restart. Control is enabled when `limes_control` exists **or** active DB tools exist (with the managed toolhost running or an external `LIMES_TOOLHOST_URL`) **or** at least one enabled DB MCP server exists; otherwise MCP is disabled and no catalog is written. The managed toolhost is started and reported by the console; an external toolhost is the person's responsibility.
+**Hot reload.** There is no registry file to re-read. The console rewrites catalogs from `console.db` on the next MCP-touching request — startup, `GET /api/tools`/`HEAD`, `POST /internal/mcp/lease` or `POST /internal/mcp/policy`, `POST /api/sessions` (before launch) — and after every MCP server or DB-tool change, so new entries appear without restart. The DB control is always loaded and reports enabled even with zero servers, so every change rewrites `<home>/mcp/catalog.json` and the per-session catalogs; deleting or disabling the last server clears stale entries (the catalogs then contain only `limes_control` if it is offered, or an empty server list). The managed toolhost is started and reported by the console; an external toolhost is the person's responsibility.
 
 To build and add a tool manually, follow [the create-tool skill](../skills/create-tool/SKILL.md).
 
@@ -252,7 +252,7 @@ Environment and config:
 | `LIMES_TOOL_PROPOSALS` | on | `0`/`false`/`no`/`off` disables the `limes_control` server and `/mcp` proposals; existing DB tools still serve |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | empty | console self URL used for `limes_control` and leases (e.g. `http://limes-console:18991`); empty = control server not offered |
 | `LIMES_MCP_INTERNAL_TOKEN` | — | internal bearer token for `/mcp`, `/internal/mcp/*` and `/internal/provider/lease`; never the person token |
-| `LIMES_CONSOLE_SECRETS_DIR` | `<home>/secrets` (`/config/secrets` locally) | directory of secret files referenced by `credential_ref`; DB holds ids only |
+| `LIMES_CONSOLE_SECRETS_DIR` | `<home>.secrets` (`/config/secrets` locally) | directory of secret files referenced by `credential_ref`; DB holds ids only; outside `<home>` |
 | `LIMES_MCP_CONFIG_FILE`, `LIMES_MCP_SECRETS_DIR` | — | **removed** (old file-based registry/secrets); no longer read by the console |
 
 `limes-console start` forwards `LIMES_PERSON_LABEL` (when set), `LIMES_TOOLHOST_IMAGE`, `LIMES_TOOLHOST_URL` (when set), `LIMES_TOOL_AUTO_GLOBAL` and `LIMES_TOOL_PROPOSALS` into the console container, sets `LIMES_CONSOLE_SECRETS_DIR=/config/secrets`, and sets the internal URL/token; it does not forward unrelated variables.
@@ -304,12 +304,13 @@ The credential boundary: provider/MCP credential values live in the console secr
 }
 ```
 
-Required: `name`, `version`, `description`, `runtime`, `sourceSha256`, `wasmSha256`; `inputSchema` defaults `{}`, `permissions` `{}`, `visibility` `"shared"`. If present, `artifact` must be an object with the manifest identity: `runtime` exactly `moonrun-v1`; both digests 64 lowercase hex; `name` starts lowercase ASCII and continues letters/digits/`_`/`-`/`.` (≤64); `version` non-empty; `description` a string (may be empty); `visibility` `shared` or `session`; artifact `name` unique across `mcp_servers`. `visibility: "session"` requires a non-empty `sessions` allowlist. A server row's otherwise-valid `artifact` may be omitted; a server without `artifact` is not listed by `GET /api/tools` and is still governed by its `sessions` allowlist. A create/update with an invalid artifact is refused (`400`) and the prior row is kept; unknown extra fields are ignored. The person's `tools` list may be `[]`; discovery can fill it later.
+Required: `name`, `version`, `description`, `runtime`, `sourceSha256`, `wasmSha256`; `inputSchema` defaults `{}`, `permissions` `{}`, `visibility` `"shared"`. If present, `artifact` must be an object with the manifest identity: `runtime` exactly `moonrun-v1`; both digests 64 lowercase hex; `name` starts lowercase ASCII and continues letters/digits/`_`/`-`/`.` (≤64); `version` non-empty; `description` a string (may be empty); `visibility` `shared` or `session`; artifact `name` unique across `mcp_servers`. `visibility` is display metadata and never an authorization source: `sessions` is the allowlist that governs leases and catalogs, so a `session` artifact with no allowlist is still available to every session. A server row's otherwise-valid `artifact` may be omitted; a server without `artifact` is not listed by `GET /api/tools` and is still governed by its `sessions` allowlist. A create/update with an invalid artifact is refused (`400`), and an `artifact.name` already used by another enabled server is refused (`409`), keeping the prior row; unknown extra fields are ignored. The person's `tools` list may be `[]`; discovery can fill it later. The MCP form exposes the artifact as an optional **Artifact JSON** textarea (blank clears an existing artifact on edit).
 
-Visibility uses the same allowlist check that feeds `lease`, the policy/catalog JSON and `/internal/mcp/policy`:
+The allowlist check that feeds `lease`, the policy/catalog JSON and `/internal/mcp/policy` is the only authorization:
 
-- `shared` (or no `artifact`): no allowlist means every session may use the server; an explicit allowlist limits it to the listed sessions.
-- `session`: an allowlist is required; an explicit allowlist lists the allowed sessions.
+- no allowlist: every session may use the server;
+- an explicit allowlist: only the listed sessions may use it.
+`visibility` (`shared`/`session`) is shown in `/api/tools` but does not change this.
 
 `GET /api/tools` (and `HEAD`; `POST`/`DELETE` are 405 with `Allow: GET,HEAD`) requires the person bearer token and is read-only. It lists `mcp_servers` rows carrying `artifact` metadata; no such rows (or a disabled MCP control) returns `{"tools":[]}`.
 

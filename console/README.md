@@ -43,7 +43,7 @@ Contract state at v0.21.0: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests at v0.21.0: **468** (src 88, server 73, core 71, launcher 149, session 41, db 46); v0.20.0 was
+Package tests at v0.21.0: **469** (src 88, server 74, core 71, launcher 149, session 41, db 46); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -127,7 +127,7 @@ errors: [docs/local-first.md](../docs/local-first.md); command contract: `consol
   touched). Session containers and state are untouched. No Linux `status` subcommand; Windows/Kiri has one.
 - `limes-console serve` (or no command) is the in-container env-driven mode: `LIMES_CONSOLE_TOKEN` required;
   `LIMES_PERSON_LABEL` (default `person`; `LIMES_CONSOLE_TOKEN_USER` is removed); `LIMES_CONSOLE_SECRETS_DIR`
-  (default `<home>/secrets`; local `/config/secrets`); `LIMES_LAUNCHER=socket` (with
+  (default `<home>.secrets`; local `/config/secrets`); `LIMES_LAUNCHER=socket` (with
   `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`, `LIMES_LAUNCHER_SOCKET`, `LIMES_LAUNCHER_HOST_HOME`,
   `LIMES_LAUNCHER_NETWORK`, `LIMES_LAUNCHER_MCP_INTERNAL_URL`, `LIMES_MCP_INTERNAL_TOKEN`) or
   `LIMES_LAUNCHER=k8s`; quota, retention and audit variables configure the rest;
@@ -250,7 +250,9 @@ Tables (schema `user_version = 5`):
   actions: launch, stop, message, `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`,
   `project_create`, `project_update`, `project_delete`, plus `provider_create`/`update`/`delete`,
   `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`,
-  `toolhost_start`/`stop`/`restart`; never a secret value.
+  `toolhost_start`/`stop`/`restart`; never a secret value. `secret_set` also covers an inline
+  credential written by a provider/MCP create or update; console startup auto-starting the
+  toolhost and host-entry `down` are not person actions and write no `toolhost_start`/`stop` row.
 - `file_sessions(session, mode)` (`files`/`empty`/`repo`), `sources(... url, ref, commit)` (uploads or one Git
   row), `human_files(id, session, name, bytes, sha256, created_at; UNIQUE(session, name))`,
   `artifacts(... "from" IN ('outputs','pinned','declared'))`,
@@ -461,9 +463,9 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
 | `GET /api/sessions/{id}/artifacts/{aid}` | attachment; GET audits `artifact_download` (ok true/false), HEAD does not audit |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | safe preview; 415/413 |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, with the local bridge running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote stays `null` |
-| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response `has_credential` only; audits `provider_*` |
-| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names refused; no network probe; audits `mcp_server_*` |
-| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` |
+| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/partial update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response `has_credential` only; a disabled provider is refused as default/override (409), its overrides are cleared, and GET reports `null`; audits `provider_*` (inline secret also `secret_set`) |
+| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; no network probe; audits `mcp_server_*` (inline secret also `secret_set`) |
+| `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | managed local toolhost or external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` + `detail`); audits `toolhost_*` |
 

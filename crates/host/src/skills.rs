@@ -46,7 +46,16 @@ pub fn discover(dir: &Path) -> Result<Vec<Skill>, String> {
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        // Hidden directories (including a console import's `.stage-*` leftovers and
+        // `.clone-*`) are never skills: valid skill names start with [a-z0-9].
+        .filter(|path| {
+            path.is_dir()
+                && !path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with('.'))
+                    .unwrap_or(false)
+        })
         .collect();
     dirs.sort();
     let mut skills = Vec::new();

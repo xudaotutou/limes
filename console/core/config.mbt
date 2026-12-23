@@ -842,7 +842,12 @@ pub fn Config::from_source(
     None =>
       match non_empty(get(PROVIDER_KEY_FILE_VAR)) {
         Some(key_file) => join_path(dirname(key_file), "secrets")
-        None => join_path(resolved_home, "secrets")
+        None =>
+          // The secret store must stay outside the state home: local/socket agents mount
+          // the home read-only, so `<home>/secrets` would put credentials in their view.
+          // The containerized start sets LIMES_CONSOLE_SECRETS_DIR=/config/secrets; a
+          // hand-run `serve`/tests get the sibling `<home>.secrets` (0700).
+          resolved_home + ".secrets"
       }
   }
   let (host_bridge_url, host_bridge_token) = match read_host_bridge(get) {

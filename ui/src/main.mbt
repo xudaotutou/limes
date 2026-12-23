@@ -347,11 +347,13 @@ struct App {
   mcp_auth_header : Ref[String]
   mcp_key : Ref[String]
   mcp_tools : Ref[String]
+  mcp_artifact : Ref[String]
   mcp_sessions_text : Ref[String]
   mcp_enabled : @resource.Signal[Bool]
   mcp_cred_mode : @resource.Signal[String]
   mcp_secret_id : @resource.Signal[String]
   mcp_editing_has_credential : @resource.Signal[Bool]
+  mcp_editing_has_artifact : @resource.Signal[Bool]
   show_skills : @resource.Signal[Bool]
   skills : @resource.Signal[Array[SkillInfo]]
   skills_loaded : @resource.Signal[Bool]
@@ -3963,11 +3965,13 @@ fn main {
         mcp_auth_header: Ref("authorization"),
         mcp_key: Ref(""),
         mcp_tools: Ref(""),
+        mcp_artifact: Ref(""),
         mcp_sessions_text: Ref(""),
         mcp_enabled: signal(true),
         mcp_cred_mode: signal("new"),
         mcp_secret_id: signal(""),
         mcp_editing_has_credential: signal(false),
+        mcp_editing_has_artifact: signal(false),
         show_skills: signal(false),
         skills: signal([]),
         skills_loaded: signal(false),

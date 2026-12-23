@@ -1,7 +1,7 @@
 ///|
 /// Parsing one local runtime's full JSON `inspect` answer (podman/docker shape:
 /// a one-element array, or a bare object). Only the fields the console needs are
-/// kept: container ID, ownership labels and the process state.
+/// kept: container ID, ownership labels, process state, configured image and network.
 
 ///|
 #derive(Eq, Debug)
@@ -10,6 +10,8 @@ pub(all) struct InspectInfo {
   labels : Map[String, String]
   running : Bool?
   exit_code : Int32?
+  image : String?
+  network : String?
 }
 
 ///|
@@ -59,5 +61,13 @@ pub fn parse_inspect(raw : String) -> InspectInfo? {
     Some(value) => json_int32(value)
     None => None
   }
-  Some(InspectInfo::{ id, labels, running, exit_code, })
+  let image = match json_path_string(object, ["Config", "Image"]) {
+    Some(value) if value.length() > 0 => Some(value)
+    _ => None
+  }
+  let network = match json_path_string(object, ["HostConfig", "NetworkMode"]) {
+    Some(value) if value.length() > 0 => Some(value)
+    _ => None
+  }
+  Some(InspectInfo::{ id, labels, running, exit_code, image, network, })
 }

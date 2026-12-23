@@ -77,6 +77,7 @@ async test "mcp internal: service token, lease, policy and session allowlist fro
       "LIMES_CONSOLE_TOKEN" => Some(operator_token)
       "LIMES_UI_DIST" => Some(home + "/ui-dist")
       "LIMES_MCP_INTERNAL_TOKEN" => Some(service_token)
+      "LIMES_CONSOLE_SECRETS_DIR" => Some(home + "/secrets")
       _ => None
     }
   }

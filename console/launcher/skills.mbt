@@ -557,6 +557,17 @@ async fn stage_skill(
   Ok(stage)
 }
 
+///|
+/// Remove every staged skill directory (a failed import must not leave `.stage-*` dirs that
+/// a host scan could mistake for skills; the host also skips dot directories).
+async fn cleanup_skill_stages(
+  staged : Array[(ParsedSkill, String, String)],
+) -> Unit {
+  for item in staged {
+    let _ = @fs.remove(item.2, recursive=true, allow_missing=true)
+  }
+}
+
 // --- clone ----------------------------------------------------------------------------
 
 ///|
@@ -851,6 +862,30 @@ async fn import_from_clone_root(
     }
     staged.push((skill_parsed, stage, manifest_sha))
   }
+  // Preflight every target before touching any existing skill: a symlink or non-directory
+  // at one target must fail the whole import with no earlier skill replaced and no staged
+  // directory left behind.
+  for item in staged {
+    let target = join_path(skills_root, item.0.name)
+    let target_kind = @fs.kind(target, follow_symlink=false) catch {
+      _ => @fs.FileKind::Unknown
+    }
+    match target_kind {
+      Unknown | Directory => ()
+      SymLink => {
+        cleanup_skill_stages(staged)
+        return Err(
+          "refusing to replace \{debug_quote(target)}: it is a symlink, not a skill directory",
+        )
+      }
+      _ => {
+        cleanup_skill_stages(staged)
+        return Err(
+          "refusing to replace \{debug_quote(target)}: it exists but is not a directory",
+        )
+      }
+    }
+  }
   let results : Array[SkillImportResult] = []
   let now = now_seconds()
   for item in staged {
@@ -864,24 +899,28 @@ async fn import_from_clone_root(
       Directory =>
         @fs.remove(target, recursive=true, allow_missing=true) catch {
           error => {
-            let _ = @fs.remove(stage, recursive=true, allow_missing=true)
+            cleanup_skill_stages(staged)
             return Err(
               "could not replace the existing skill directory \{debug_quote(target)}: \{error.to_string()}",
             )
           }
         }
-      SymLink =>
+      SymLink => {
+        cleanup_skill_stages(staged)
         return Err(
           "refusing to replace \{debug_quote(target)}: it is a symlink, not a skill directory",
         )
-      _ =>
+      }
+      _ => {
+        cleanup_skill_stages(staged)
         return Err(
           "refusing to replace \{debug_quote(target)}: it exists but is not a directory",
         )
+      }
     }
     @fs.rename(stage, target, replace=true) catch {
       error => {
-        let _ = @fs.remove(stage, recursive=true, allow_missing=true)
+        cleanup_skill_stages(staged)
         return Err(
           "could not place the skill directory \{debug_quote(target)}: \{error.to_string()}",
         )
@@ -903,6 +942,7 @@ async fn import_from_clone_root(
       Ok(_) => ()
       Err(error) => {
         let _ = @fs.remove(target, recursive=true, allow_missing=true)
+        cleanup_skill_stages(staged)
         return Err(
           "could not record the imported skill \{debug_quote(skill_parsed.name)}: \{error}",
         )

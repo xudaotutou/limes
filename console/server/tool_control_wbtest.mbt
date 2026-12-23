@@ -1561,3 +1561,86 @@ async test "p1 tools: live 200 and pending 64 quota limits are rejected facts" {
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }
+
+///|
+async test "p1 tools: served follows a running managed toolhost, not only LIMES_TOOLHOST_URL" {
+  let home = new_home("limes-console-p1-served-managed")
+  write_at(home + "/sessions/s-managed/.keep", "")
+  let registry = home + "/servers.json"
+  @fs.write_text(registry, "{\"servers\":[" + TOOL_ARTIFACT_SERVER + "]}")
+  let config = tw_configure(
+    config_tools(home, registry, home + "/secrets"),
+    "http://console:18991",
+    "",
+    false,
+    true,
+  )
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    let path = tw_stage(
+      home,
+      "s-managed",
+      "managed",
+      "1.0.0",
+      tw_empty_permissions(),
+    )
+    let resp = tw_propose(port, "s-managed", path)
+    assert_eq(resp.status, 200, msg=resp.body)
+    let candidate = tw_candidate(tw_content(resp))
+    let tool_id = field_string(candidate, "id")
+    let now = @launcher.now_seconds()
+    let running : @db.ToolhostRow = {
+      mode: "managed",
+      url: "http://limes-toolhost:19876",
+      image: "limes-toolhost:dev",
+      status: "running",
+      detail: "",
+      updated_at: now,
+    }
+    match @db.save_toolhost(home, running) {
+      Ok(_) => ()
+      Err(error) => fail("save running toolhost: " + error)
+    }
+    let get_running = request_ok(
+      port,
+      "GET",
+      "/api/tool-proposals/" + tool_id,
+      Some(TOKEN),
+      None,
+      None,
+    )
+    assert_eq(get_running.status, 200, msg=get_running.body)
+    assert_eq(
+      field_bool(
+        as_object(as_object(parse_json(get_running.body)).get("tool").unwrap()),
+        "served",
+      ),
+      true,
+    )
+    let stopped : @db.ToolhostRow = {
+      ..running,
+      status: "stopped",
+      updated_at: now + 1L,
+    }
+    match @db.save_toolhost(home, stopped) {
+      Ok(_) => ()
+      Err(error) => fail("save stopped toolhost: " + error)
+    }
+    let get_stopped = request_ok(
+      port,
+      "GET",
+      "/api/tool-proposals/" + tool_id,
+      Some(TOKEN),
+      None,
+      None,
+    )
+    assert_eq(get_stopped.status, 200, msg=get_stopped.body)
+    assert_eq(
+      field_bool(
+        as_object(as_object(parse_json(get_stopped.body)).get("tool").unwrap()),
+        "served",
+      ),
+      false,
+    )
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+}

@@ -190,6 +190,14 @@ check "PUT /api/sessions/session-one/provider selects p1" "200|session-one|p1" \
   "$(console_http "$CONSOLE_API" PUT /api/sessions/session-one/provider person-token '{"provider":"p1"}' "$TMP/session-provider.json")|$(json_field "$TMP/session-provider.json" session)|$(json_field "$TMP/session-provider.json" provider)"
 check "PUT /api/sessions/session-one/provider refuses an unknown provider" "404" \
   "$(console_http "$CONSOLE_API" PUT /api/sessions/session-one/provider person-token '{"provider":"nope"}' "$TMP/session-provider-bad.json")"
+# Disabling a provider is a partial update; it clears overrides naming it, rejects new
+# overrides and makes GET report the effective null (the session follows the default).
+check "PUT /api/providers/p1 with only enabled:false works and clears the session override" "200|false|yes" \
+  "$(console_http "$CONSOLE_API" PUT /api/providers/p1 person-token '{"enabled":false}' "$TMP/p1-disabled.json")|$(json_field "$TMP/p1-disabled.json" provider.enabled)|$(console_http "$CONSOLE_API" GET /api/sessions/session-one/provider person-token - "$TMP/session-provider-after-disable.json" >/dev/null; if grep -qF '"provider":null' "$TMP/session-provider-after-disable.json"; then echo yes; else echo no; fi)"
+check "PUT /api/sessions/session-one/provider refuses a disabled provider with 409" "409|disabled" \
+  "$(console_http "$CONSOLE_API" PUT /api/sessions/session-one/provider person-token '{"provider":"p1"}' "$TMP/session-provider-disabled.json")|$(json_field "$TMP/session-provider-disabled.json" error | grep -o 'disabled' | head -1)"
+check "PUT /api/providers/p1 re-enables it (partial update keeps base_url)" "200|true|http://127.0.0.1:18081/v1" \
+  "$(console_http "$CONSOLE_API" PUT /api/providers/p1 person-token '{"enabled":true}' "$TMP/p1-enabled.json")|$(json_field "$TMP/p1-enabled.json" provider.enabled)|$(json_field "$TMP/p1-enabled.json" provider.base_url)"
 check "DELETE /api/providers/p2 answers 204" "204" \
   "$(console_http "$CONSOLE_API" DELETE /api/providers/p2 person-token - "$TMP/p2-del.json")"
 check "deleting the default reassigns it to the remaining provider (p1)" "p1|true" \
@@ -213,6 +221,19 @@ check "POST /api/mcp-servers refuses a non-http(s) URL" "400" \
      "$(console_mcp_body badurl 'file:///tmp/mcp' '[]' '' 'null')" "$TMP/mcp-badurl.json")"
 check "DELETE /api/mcp-servers/blank answers 204" "204" \
   "$(console_http "$CONSOLE_API" DELETE /api/mcp-servers/blank person-token - "$TMP/mcp-blank-del.json")"
+# Duplicate artifact metadata across enabled servers is refused at create/update time: it
+# would otherwise poison the effective MCP control and silently hide the second server.
+DUP_ARTIFACT='{"name":"dup_artifact","version":"1.0.0","description":"duplicate test","runtime":"moonrun-v1","sourceSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","wasmSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}'
+check "POST an MCP server with artifact metadata answers 201" "201|dup_artifact" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body art-a "$MOCK_URL/art" '[]' "$DUP_ARTIFACT" 'null')" "$TMP/mcp-art-a.json")|$(json_field "$TMP/mcp-art-a.json" server.artifact.name)"
+check "POST a second MCP server with the same artifact name is refused with 409" "409|already used" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body art-b "$MOCK_URL/art" '[]' "$DUP_ARTIFACT" 'null')" "$TMP/mcp-art-b.json")|$(json_field "$TMP/mcp-art-b.json" error | grep -o 'already used' | head -1)"
+check "the refused duplicate server was not stored" "no" \
+  "$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/mcp-after-art.json" >/dev/null; grep -qF '"name":"art-b"' "$TMP/mcp-after-art.json" && echo yes || echo no)"
+check "DELETE the artifact server answers 204" "204" \
+  "$(console_http "$CONSOLE_API" DELETE /api/mcp-servers/art-a person-token - "$TMP/mcp-art-del.json")"
 
 # --- person registries: skills imported from Git -----------------------------------------
 if command -v git >/dev/null 2>&1; then

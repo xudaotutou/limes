@@ -843,6 +843,8 @@ pub(all) struct InspectInfo {
   labels : Map[String, String]
   running : Bool?
   exit_code : Int32?
+  image : String?
+  network : String?
 }
 
 pub(all) struct K8sLauncher {

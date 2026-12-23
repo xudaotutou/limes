@@ -22,6 +22,11 @@ fn registry_config(
       "LIMES_CONSOLE_TOKEN" => Some(TOKEN)
       "LIMES_UI_DIST" => Some(home + "/ui-dist")
       "LIMES_MCP_INTERNAL_TOKEN" => Some(REG_SERVICE_TOKEN)
+      "LIMES_CONSOLE_SECRETS_DIR" =>
+        match vars.get(name) {
+          Some(value) => Some(value)
+          None => Some(home + "/secrets")
+        }
       _ => vars.get(name)
     }
   }

@@ -127,12 +127,14 @@ pub const ACTION_SECRET_SET : String = "secret_set"
 pub const ACTION_SECRET_DELETE : String = "secret_delete"
 
 ///|
-/// The managed local toolhost container was started (POST /api/toolhost/start or console
-/// start). `ok` is false when the image is missing or the runtime refused.
+/// The managed local toolhost container was started by a person (POST /api/toolhost/start).
+/// `ok` is false when the image is missing or the runtime refused. The console's own
+/// startup starts the container without a person action and writes no audit row.
 pub const ACTION_TOOLHOST_START : String = "toolhost_start"
 
 ///|
-/// The managed local toolhost container was stopped (POST /api/toolhost/stop or `down`).
+/// The managed local toolhost container was stopped (POST /api/toolhost/stop). The host
+/// entry's `down` removes the container without writing to `console.db`; it is not audited.
 pub const ACTION_TOOLHOST_STOP : String = "toolhost_stop"
 
 ///|
