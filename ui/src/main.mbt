@@ -3129,74 +3129,74 @@ fn tool_card(tool : ToolArtifact) -> DomNode {
 
 ///|
 /// The right pane's Tool artifacts view (read-only): the registry's metadata, fetched lazily
-/// from `GET /api/tools`. Exactly one body is rendered, in priority order: error, unsupported
+/// from `GET /api/tools`. The same body states are rendered by `show` and the cards by
+/// `for_each`, so a load, refresh or error patches the existing `#tools-view` root instead of
+/// rebuilding the page. Exactly one body is visible, in priority order: error, unsupported
 /// (a 404 from an older console), loading, empty, or the cards.
 fn tools_view(app : App) -> DomNode {
-  let artifacts = app.tools.get()
-  let loaded = app.tools_loaded.get()
-  let loading = app.tools_loading.get()
-  let error = app.tools_error.get()
-  let unsupported = app.tools_unsupported.get()
+  let artifacts = fn() { app.tools.get() }
+  let loaded = fn() { app.tools_loaded.get() }
+  let loading = fn() { app.tools_loading.get() }
+  let error = fn() { app.tools_error.get() }
+  let unsupported = fn() { app.tools_unsupported.get() }
+  let has_rows = fn() { artifacts().length() > 0 }
   let children : Array[DomNode] = [
     div(class=tools_head_class()) <| [
       h2(class=pane_head_title_class()) <| [
         text("Tool artifacts"),
       ],
       span(id="tools-count", class=count_class()) <| [
-        text(artifacts.length().to_string()),
+        reactive_text(fn() { artifacts().length().to_string() }),
       ],
-      button(
-        id="tools-refresh",
-        class=tools_head_cancel_class(),
-        disabled=loading,
-        on=events().click(fn(_) { app.refresh_tools() }),
-      ) <| [
-        text("Refresh"),
-      ],
+      action_button(
+        "tools-refresh",
+        tools_head_cancel_class(),
+        fn() { "Refresh" },
+        loading,
+        fn() { app.refresh_tools() },
+      ),
     ],
+    dynamic_hint(
+      "tools-error",
+      notice_class(false),
+      fn() { error() != "" },
+      error,
+    ),
+    dynamic_hint(
+      "tools-empty",
+      view_hint_class(),
+      fn() { error() == "" && unsupported() },
+      fn() {
+        "This console does not expose tool artifacts (GET /api/tools returned 404)."
+      },
+    ),
+    dynamic_hint(
+      "tools-loading",
+      view_hint_class(),
+      fn() { error() == "" && !unsupported() && (loading() || !loaded()) },
+      fn() { "Loading tool artifacts…" },
+    ),
+    dynamic_hint(
+      "tools-empty",
+      view_hint_class(),
+      fn() {
+        error() == "" && !unsupported() && !loading() && loaded() && !has_rows()
+      },
+      fn() {
+        "No tool artifacts are registered in this console's MCP registry."
+      },
+    ),
+    card_list(
+      "tools",
+      tools_list_class(),
+      fn() {
+        error() == "" && !unsupported() && !loading() && loaded() && has_rows()
+      },
+      artifacts,
+      fn(artifact, _) { tool_card(artifact) },
+    ),
   ]
-  if error != "" {
-    children.push(
-      p(id="tools-error", class=notice_class(false)) <| [
-        text(error),
-      ],
-    )
-  } else if unsupported {
-    children.push(
-      p(id="tools-empty", class=view_hint_class()) <| [
-        text(
-          "This console does not expose tool artifacts (GET /api/tools returned 404).",
-        ),
-      ],
-    )
-  } else if loading {
-    children.push(
-      p(id="tools-loading", class=view_hint_class()) <| [
-        text("Loading tool artifacts…"),
-      ],
-    )
-  } else if loaded && artifacts.length() == 0 {
-    children.push(
-      p(id="tools-empty", class=view_hint_class()) <| [
-        text("No tool artifacts are registered in this console's MCP registry."),
-      ],
-    )
-  } else if loaded {
-    let rows : Array[DomNode] = []
-    for artifact in artifacts {
-      rows.push(tool_card(artifact))
-    }
-    children.push(ul(id="tools", class=tools_list_class()) <| rows)
-  } else {
-    // `toggle_tools` opens the view and `load_tools` sets `tools_loading` in the same tick;
-    // this arm only covers a repaint before that batch lands, and still says loading.
-    children.push(
-      p(id="tools-loading", class=view_hint_class()) <| [
-        text("Loading tool artifacts…"),
-      ],
-    )
-  }
-  section(id="tools-view", class=tools_view_class()) <| children
+  pane_frame("tools-view", tools_view_class(), children)
 }
 
 ///|
@@ -3401,11 +3401,6 @@ fn main_view(app : App) -> DomNode {
     right.push(human_files_view(app))
     right.push(action_hints(app))
   }
-  let label = tools_label(
-    app.tools_loaded.get(),
-    app.tools_unsupported.get(),
-    app.tools.get().length(),
-  )
   div(class=app_class()) <| [
     section(id="session-list", class=session_list_class()) <| [
       div(class=list_head_class()) <| [
@@ -3435,7 +3430,13 @@ fn main_view(app : App) -> DomNode {
         ],
         on=events().click(fn(_) { app.toggle_tools() }),
       ) <| [
-        text(label),
+        reactive_text(fn() {
+          tools_label(
+            app.tools_loaded.get(),
+            app.tools_unsupported.get(),
+            app.tools.get().length(),
+          )
+        }),
       ],
       // Projects sits beside Tools in the sidebar; opening it keeps the list visible.
       button(

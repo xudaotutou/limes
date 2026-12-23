@@ -213,6 +213,8 @@ const freshToolsList = () => JSON.parse(JSON.stringify(originalToolsList));
 let toolsList = freshToolsList();
 let toolsStatus = 200;
 let toolsError = { error: "tools registry unavailable" };
+let deferNextToolsGet = false;
+let releaseToolsGet = null;
 
 // ---------------------------------------------------------------------------------------
 // Session file I/O fake (ADR 0031). `hostFiles` drives `GET /api/host`; uploads stage through
@@ -696,10 +698,19 @@ globalThis.fetch = async (url, init = {}) => {
   // Tool artifact metadata: `{tools: [...]}` on 200, otherwise the configured status/body.
   // `unauthorized` above already intercepted the request with the API's 401.
   if (u === "/api/tools" && method === "GET") {
-    if (toolsStatus === 200) {
-      return respond(200, { tools: toolsList });
+    const reply = () => {
+      if (toolsStatus === 200) {
+        return respond(200, { tools: toolsList });
+      }
+      return respond(toolsStatus, toolsError);
+    };
+    if (deferNextToolsGet) {
+      deferNextToolsGet = false;
+      return await new Promise((resolve) => {
+        releaseToolsGet = () => resolve(reply());
+      });
     }
-    return respond(toolsStatus, toolsError);
+    return reply();
   }
 
   // --- session file I/O (ADR 0031): /api/host, uploads and the per-session file views ---
@@ -3050,6 +3061,8 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   revokedUrls.length = 0;
   toolsList = freshToolsList();
   toolsStatus = 200;
+  deferNextToolsGet = false;
+  releaseToolsGet = null;
   retainAfterDelete.clear();
   missingSessions.clear();
   failPolls = false;
@@ -9606,6 +9619,199 @@ assert(
     q2("#toolhost-stop")?.disabled === false &&
     q2("#toolhost-restart")?.disabled === false,
   "in-place toolhost: the refreshed status badge class/text and action disabled states update inside the same root",
+);
+
+// --- I. Fine-grained Proposals and Tools artifacts views: updates stay inside the same root ---
+
+// Proposals: the same #proposals-view root survives a deferred Refresh (loading), a
+// reload/action (count/card/label changes) and an error; the drafts stay in their inputs.
+await reset2([probeBase(), benchBase()]);
+proposalsList = [proposalFixture()];
+proposalsStatus = 200;
+click2(q2("#proposals-toggle"));
+await wait(260);
+const proposalsRoot = q2("#proposals-view");
+assert(
+  proposalsRoot !== null &&
+    q2("#proposals-count")?.textContent === "1" &&
+    q2("#proposal-0") !== null,
+  "in-place proposals: the view opens with the fake proposal",
+);
+setProposalScope(0, "shared");
+type2(q2("#proposal-reason-0"), "hold while refreshing");
+await wait(60);
+proposalsList = [
+  proposalFixture(),
+  proposalFixture({ id: tlId("b"), name: "other_tool", session_id: "" }),
+];
+deferNextProposalsGet = true;
+click2(q2("#proposals-refresh"));
+await waitForRelease(() => releaseProposalsGet);
+assert(
+  q2("#proposals-view") === proposalsRoot &&
+    q2("#proposals-refresh")?.disabled === true &&
+    q2("#proposal-grant-0")?.disabled === true &&
+    q2("#proposals-count")?.textContent === "1" &&
+    q2("#proposal-scope-0")?.value === "shared" &&
+    q2("#proposal-reason-0")?.value === "hold while refreshing",
+  "in-place proposals: a deferred Refresh disables Refresh/card controls and keeps the typed drafts without replacing #proposals-view",
+  "same=" + (q2("#proposals-view") === proposalsRoot) +
+    " refresh=" + q2("#proposals-refresh")?.disabled +
+    " grant=" + q2("#proposal-grant-0")?.disabled +
+    " count=" + q2("#proposals-count")?.textContent +
+    " scope=" + q2("#proposal-scope-0")?.value +
+    " reason=" + q2("#proposal-reason-0")?.value,
+);
+await releaseAndWait(() => releaseProposalsGet);
+assert(
+  q2("#proposals-view") === proposalsRoot &&
+    q2("#proposals-count")?.textContent === "2" &&
+    qa2("#proposals .proposal-card").length === 2 &&
+    q2("#proposal-scope-0")?.value === "shared" &&
+    q2("#proposal-reason-0")?.value === "hold while refreshing" &&
+    q2("#proposal-grant-0")?.disabled === false,
+  "in-place proposals: the refreshed count/cards update inside the same root and the drafts re-prefill by proposal id",
+  "same=" + (q2("#proposals-view") === proposalsRoot) +
+    " count=" + q2("#proposals-count")?.textContent +
+    " cards=" + qa2("#proposals .proposal-card").length +
+    " scope=" + q2("#proposal-scope-0")?.value +
+    " reason=" + q2("#proposal-reason-0")?.value,
+);
+proposalsList = [proposalFixture()];
+proposalsStatus = 200;
+click2(q2("#proposals-refresh"));
+await wait(240);
+deferNextProposalAction = true;
+click2(q2("#proposal-grant-0"));
+await waitForRelease(() => releaseProposalAction);
+assert(
+  q2("#proposals-view") === proposalsRoot &&
+    q2("#proposal-grant-0")?.textContent === "Granting…" &&
+    q2("#proposal-reject-0")?.textContent === "Reject" &&
+    q2("#proposals-refresh")?.disabled === true &&
+    q2("#proposal-status-0")?.textContent === "pending",
+  "in-place proposals: an in-flight action updates the button labels/disabled state inside the same root",
+  "same=" + (q2("#proposals-view") === proposalsRoot) +
+    " grant=" + q2("#proposal-grant-0")?.textContent +
+    " reject=" + q2("#proposal-reject-0")?.textContent,
+);
+await releaseAndWait(() => releaseProposalAction);
+assert(
+  q2("#proposals-view") !== null &&
+    q2("#proposal-status-0")?.textContent === "active" &&
+    q2("#proposal-revoke-0") !== null &&
+    q2("#proposals-refresh")?.disabled === false,
+  "in-place proposals: the action result shows the active card",
+  "status=" + q2("#proposal-status-0")?.textContent,
+);
+// The success notice is still read by the root effect, so it repaints the shell once; the
+// proposal state itself is still patched inside whichever root is current afterwards.
+const proposalsAfterActionRoot = q2("#proposals-view");
+proposalsStatus = 500;
+click2(q2("#proposals-refresh"));
+await wait(240);
+assert(
+  proposalsAfterActionRoot !== null &&
+    q2("#proposals-view") === proposalsAfterActionRoot &&
+    q2("#proposals-error") !== null &&
+    (q2("#proposals-error")?.textContent ?? "").includes("tool proposals unavailable") &&
+    q2("#proposals") === null &&
+    q2("#proposals-count")?.textContent === "1",
+  "in-place proposals: the error line updates inside the same root and replaces the list",
+  "same=" + (q2("#proposals-view") === proposalsAfterActionRoot) +
+    " err=" + (q2("#proposals-error")?.textContent ?? "<none>") +
+    " list=" + (q2("#proposals") !== null),
+);
+
+// Tools artifacts: the sidebar label and #tools-view are reactive nodes now; a deferred load,
+// a refreshed count, an empty list, a 500 and a 404 all patch them in place.
+await reset2([probeBase(), benchBase()]);
+toolsList = freshToolsList();
+toolsStatus = 200;
+click2(q2("#tools-toggle"));
+await wait(260);
+const toolsRoot = q2("#tools-view");
+assert(
+  toolsRoot !== null &&
+    q2("#tools-count")?.textContent === "3" &&
+    q2("#tools-toggle")?.textContent === "Tools (3)",
+  "in-place tools: the view opens with the fake artifacts and the reactive label",
+  q2("#tools-toggle")?.textContent,
+);
+toolsList = freshToolsList().slice(0, 2);
+deferNextToolsGet = true;
+click2(q2("#tools-refresh"));
+await waitForRelease(() => releaseToolsGet);
+assert(
+  q2("#tools-view") === toolsRoot &&
+    q2("#tools-refresh")?.disabled === true &&
+    q2("#tools-loading") !== null &&
+    q2("#tools") === null &&
+    q2("#tools-count")?.textContent === "3" &&
+    q2("#tools-toggle")?.textContent === "Tools (3)",
+  "in-place tools: a deferred Refresh shows loading and disables Refresh without replacing #tools-view",
+  "same=" + (q2("#tools-view") === toolsRoot) +
+    " refresh=" + q2("#tools-refresh")?.disabled +
+    " loading=" + (q2("#tools-loading") !== null) +
+    " label=" + q2("#tools-toggle")?.textContent,
+);
+await releaseAndWait(() => releaseToolsGet);
+assert(
+  q2("#tools-view") === toolsRoot &&
+    q2("#tools-count")?.textContent === "2" &&
+    q2("#tools-refresh")?.disabled === false &&
+    q2("#tools-toggle")?.textContent === "Tools (2)" &&
+    toolCards().length === 2,
+  "in-place tools: the refreshed count/cards and sidebar label update inside the same root",
+  "same=" + (q2("#tools-view") === toolsRoot) +
+    " count=" + q2("#tools-count")?.textContent +
+    " label=" + q2("#tools-toggle")?.textContent +
+    " cards=" + toolCards().length,
+);
+toolsList = [];
+click2(q2("#tools-refresh"));
+await wait(240);
+assert(
+  q2("#tools-view") === toolsRoot &&
+    q2("#tools-count")?.textContent === "0" &&
+    q2("#tools-toggle")?.textContent === "Tools (0)" &&
+    q2("#tools-empty")?.textContent ===
+      "No tool artifacts are registered in this console's MCP registry." &&
+    toolCards().length === 0,
+  "in-place tools: the empty state and count update inside the same root",
+  "same=" + (q2("#tools-view") === toolsRoot) +
+    " count=" + q2("#tools-count")?.textContent +
+    " label=" + q2("#tools-toggle")?.textContent,
+);
+toolsStatus = 500;
+toolsError = { error: "registry exploded" };
+click2(q2("#tools-refresh"));
+await wait(240);
+assert(
+  q2("#tools-view") === toolsRoot &&
+    q2("#tools-error")?.textContent ===
+      "could not load tool artifacts (HTTP 500): registry exploded" &&
+    q2("#tools-empty") === null &&
+    q2("#tools") === null &&
+    q2("#tools-toggle")?.textContent === "Tools (0)",
+  "in-place tools: the error line updates inside the same root and keeps the label",
+  "same=" + (q2("#tools-view") === toolsRoot) +
+    " err=" + (q2("#tools-error")?.textContent ?? "<none>") +
+    " label=" + q2("#tools-toggle")?.textContent,
+);
+toolsStatus = 404;
+toolsError = { error: "no such endpoint" };
+click2(q2("#tools-refresh"));
+await wait(240);
+assert(
+  q2("#tools-view") === toolsRoot &&
+    q2("#tools-empty")?.textContent ===
+      "This console does not expose tool artifacts (GET /api/tools returned 404)." &&
+    q2("#tools-error") === null &&
+    q2("#tools-toggle")?.textContent === "Tools",
+  "in-place tools: the unsupported state updates inside the same root and drops the label count",
+  "same=" + (q2("#tools-view") === toolsRoot) +
+    " label=" + q2("#tools-toggle")?.textContent,
 );
 
 await new Promise((resolve) => bridgeServer.close(resolve));

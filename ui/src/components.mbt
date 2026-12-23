@@ -1,12 +1,13 @@
 ///|
-/// Reusable reactive building blocks for the right-pane registry views.
+/// Reusable reactive building blocks for the right-pane fine-grained views.
 ///
 /// The legacy views are still rendered by one root effect with `render_to`; the ADR 0035
-/// registry views instead build a stable frame and let Luna update only the parts that
-/// change. Every dynamic read of a registry signal in these views happens inside a
-/// `text_dyn`, `show`, `for_each`, `dyn_class` or `attr_dynamic*` callback, never while the
-/// root effect constructs the page. This module keeps that pattern in one place so the four
-/// registry views (Providers, MCP, Skills, Toolhost) do not repeat it.
+/// registry views plus Proposals and the Tools artifacts panel instead build a stable frame
+/// and let Luna update only the parts that change. Every dynamic read of their data/loading/
+/// error/acting signals happens inside a `text_dyn`, `show`, `for_each`, `dyn_class` or
+/// `attr_dynamic*` callback, never while the root effect constructs the page. This module
+/// keeps that pattern in one place so the four registry views (Providers, MCP, Skills,
+/// Toolhost), Proposals and Tools artifacts do not repeat it.
 ///
 /// Classes come from the existing style modules; no CSS is added here.
 
@@ -130,19 +131,33 @@ fn state_hint(
 }
 
 ///|
-/// The registry list: the `ul` exists while `when` is true and its rows are reconciled by
-/// `for_each` (reference identity), so a refresh changes rows without rebuilding the view.
+/// A list region with a caller-chosen class: the `ul` exists while `when` is true and its rows
+/// are reconciled by `for_each` (reference identity), so a refresh changes rows without
+/// rebuilding the view. The registry list, the Proposals list and the Tools artifacts list all
+/// use this one shape with their own marker classes.
+fn[T] card_list(
+  id : String,
+  class_ : String,
+  when : () -> Bool,
+  items : () -> Array[T],
+  render_item : (T, Int32) -> DomNode,
+) -> DomNode {
+  show(when, fn() {
+    ul(id~, class=class_) <| [
+      for_each(items, render_item),
+    ]
+  })
+}
+
+///|
+/// The registry list: the shared registry-list class of `card_list`.
 fn[T] registry_list(
   id : String,
   when : () -> Bool,
   items : () -> Array[T],
   render_item : (T, Int32) -> DomNode,
 ) -> DomNode {
-  show(when, fn() {
-    ul(id~, class=registry_list_class()) <| [
-      for_each(items, render_item),
-    ]
-  })
+  card_list(id, registry_list_class(), when, items, render_item)
 }
 
 ///|

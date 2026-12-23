@@ -1,5 +1,5 @@
 ///|
-/// White-box tests for the pure part of the shared registry components: the idle/in-flight
+/// White-box tests for the pure part of the shared fine-grained components: the idle/in-flight
 /// button wording. Everything else in `components.mbt` is DOM construction and is exercised
 /// end-to-end by `ui/test/wire.test.mjs` (jsdom).
 

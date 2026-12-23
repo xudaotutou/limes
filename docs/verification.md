@@ -31,7 +31,7 @@ below say what each suite covers, not how many lines it prints.
 skill/registry/toolhost assertions across `provider_lease_tests.sh` 19, `mcp_console_tests.sh`
 55, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
 **252** Rust tests, **746** MoonBit tests (wasm 116, js **100**, native **530**; console **468**
-= src 88, server 73, core 71, launcher 149, session 41, db 46), **100** UI js tests, **1482**
+= src 88, server 73, core 71, launcher 149, session 41, db 46), **100** UI js tests, **1494**
 wire assertions, **125** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **35** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
@@ -517,8 +517,8 @@ v5) and were not run in the local loop.
   (parsers, request bodies, toolhost button rules) and `wire.test.mjs` (write-only credential
   forms, optional mcp tools list, skill import/delete, toolhost status/actions, 401 handling,
   view switching). Counts: **100** js package tests (84 + 15 `registries_wbtest.mbt` + 1
-  `components_wbtest.mbt`), **1,482** wire assertions (1,297 + 172 registry + 13 in-place/
-  edit-switch assertions; existing 1,297 green).
+  `components_wbtest.mbt`), **1,494** wire assertions (1,297 + 172 registry + 13 registry
+  in-place/edit-switch + 12 Proposals/Tools in-place assertions; existing 1,297 green).
 - **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
   (`ui/src/styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`,
   `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`; v0.21.0 adds a
@@ -540,7 +540,8 @@ v5) and were not run in the local loop.
   media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
   `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
   the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
-  wire assertions total **1,482** (1,297 + 172 registry + 13 in-place/edit-switch assertions).
+  wire assertions total **1,494** (1,297 + 172 registry + 13 registry in-place/edit-switch +
+  12 Proposals/Tools in-place assertions).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
   [v0.20.0](releases/v0.20.0.md#verification) notes; v0.19.2 pilot in
   [its notes](releases/v0.19.2.md#verification).
@@ -669,9 +670,9 @@ offline and without a GUI:
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
   assertions. Counts at v0.21.0: **100** js tests (84 + 15 registry helper + 1 component helper),
-  **1,482** wire assertions (1,297 + 172 registry + 13 in-place/edit-switch; existing 1,297
-  green); `build/ui/app.js` **1,613,555 B** (+189,759 over v0.20.0), `build/ui/index.html`
-  stays the 1,831 B base layer.
+  **1,494** wire assertions (1,297 + 172 registry + 13 registry in-place/edit-switch + 12
+  Proposals/Tools in-place; existing 1,297 green); `build/ui/app.js` **1,605,588 B**
+  (+181,792 over v0.20.0), `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**
   `tests/console_container_tests.sh` asserts `host_bridge` is non-null after local `start`, the
   bridge answers `/health`, the state file is `0600` with a live pid and no token, a second

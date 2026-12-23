@@ -824,34 +824,59 @@ fn proposal_scope_select(
   index : Int32,
   proposal : ToolProposal,
 ) -> DomNode {
-  let busy = app.proposal_acting.get() != ""
-  let chosen = string_at(
-    app.proposal_scopes.val,
-    index,
-    proposal_default_scope(proposal.session_id),
-  )
+  let chosen = fn() {
+    string_at(
+      app.proposal_scopes.val,
+      index,
+      proposal_default_scope(proposal.session_id),
+    )
+  }
+  // A proposal without a proposing session has no session option and is always granted
+  // shared, even if an old draft somewhere still said session.
+  let effective = fn() {
+    if proposal.session_id == "" {
+      "shared"
+    } else {
+      normalize_grant_scope(chosen())
+    }
+  }
+  let busy = fn() {
+    app.proposal_acting.get() != "" || app.proposals_loading.get()
+  }
   let options : Array[DomNode] = []
   if proposal.session_id != "" {
-    let attrs = [("value", attr_static("session"))]
-    if chosen != "shared" {
-      attrs.push(("selected", attr_static("selected")))
-    }
-    options.push(jsx("option", attrs, [text("session (this session)")]))
+    options.push(
+      jsx(
+        "option",
+        [
+          ("value", attr_static("session")),
+          ("selected", attr_dynamic_bool(fn() { effective() == "session" })),
+        ],
+        [text("session (this session)")],
+      ),
+    )
   }
-  let shared_attrs = [("value", attr_static("shared"))]
-  if chosen == "shared" || proposal.session_id == "" {
-    shared_attrs.push(("selected", attr_static("selected")))
-  }
-  options.push(jsx("option", shared_attrs, [text("shared (all sessions)")]))
-  let attrs = [
-    ("id", attr_static("proposal-scope-" + index.to_string())),
-    ("className", attr_static(proposal_scope_class())),
-    ("aria-label", attr_static("Grant scope")),
-  ]
-  if busy {
-    attrs.push(("disabled", attr_static("true")))
-  }
-  jsx("select", attrs, options)
+  options.push(
+    jsx(
+      "option",
+      [
+        ("value", attr_static("shared")),
+        ("selected", attr_dynamic_bool(fn() { effective() == "shared" })),
+      ],
+      [text("shared (all sessions)")],
+    ),
+  )
+  jsx(
+    "select",
+    [
+      ("id", attr_static("proposal-scope-" + index.to_string())),
+      ("class", attr_static(proposal_scope_class())),
+      ("aria-label", attr_static("Grant scope")),
+      ("disabled", attr_dynamic_bool(busy)),
+      ("value", attr_dynamic(effective)),
+    ],
+    options,
+  )
 }
 
 ///|
@@ -859,14 +884,21 @@ fn proposal_scope_select(
 /// and **Grant capabilities** / **Reject**; active cards carry the served fact and **Revoke**;
 /// rejected and revoked cards are read-only facts. Every field is rendered as text; the
 /// requested-permissions summary is the compact JSON string (or "none (pure compute)").
+/// The card is rebuilt by the list's `for_each` on a reload, while its labels, disabled
+/// states, scope choice and reason value update in place through signals and the draft Refs.
 fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
-  let acting = app.proposal_acting.get()
-  let acting_grant = acting == proposal_acting_key("grant", proposal.id)
-  let acting_reject = acting == proposal_acting_key("reject", proposal.id)
-  let acting_revoke = acting == proposal_acting_key("revoke", proposal.id)
-  // A refresh (or the post-action reload) disables the card's controls too, so an action
-  // cannot overlap a list fetch.
-  let busy = acting != "" || app.proposals_loading.get()
+  let acting = fn() { app.proposal_acting.get() }
+  let busy = fn() { acting() != "" || app.proposals_loading.get() }
+  let acting_grant = fn() {
+    acting() == proposal_acting_key("grant", proposal.id)
+  }
+  let acting_reject = fn() {
+    acting() == proposal_acting_key("reject", proposal.id)
+  }
+  let acting_revoke = fn() {
+    acting() == proposal_acting_key("revoke", proposal.id)
+  }
+  let reason_value = fn() { string_at(app.proposal_reasons.val, index, "") }
   let status = proposal_status_text(proposal.status)
   let children : Array[DomNode] = []
   children.push(
@@ -974,7 +1006,6 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
     )
   }
   if proposal.status == "pending" {
-    let reason = string_at(app.proposal_reasons.val, index, "")
     children.push(
       div(class=proposal_actions_class()) <| [
         input(
@@ -982,162 +1013,138 @@ fn proposal_card(app : App, index : Int32, proposal : ToolProposal) -> DomNode {
           class=proposal_reason_class(),
           type_="text",
           placeholder="Optional reason for rejecting",
-          value=reason,
-          disabled=busy,
-          dyn_attrs=[
-            (
-              "aria-label",
-              attr_static("Optional reject reason for " + proposal.name),
-            ),
-          ],
           on=events().input(fn(ev) {
             app.set_proposal_reason(
               index,
               ev.target().as_any()._get("value").to_string(),
             )
           }),
+          dyn_attrs=[
+            ("value", attr_dynamic(reason_value)),
+            ("disabled", attr_dynamic_bool(busy)),
+            (
+              "aria-label",
+              attr_static("Optional reject reason for " + proposal.name),
+            ),
+          ],
         ),
-        button(
-          id="proposal-grant-" + index.to_string(),
-          class=proposal_grant_class(),
-          disabled=busy,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static(
-                "Grant the requested capabilities to this tool (no quality judgement)",
-              ),
-            ),
-          ],
-          on=events().click(fn(_) { app.grant_proposal(index) }),
-        ) <| [
-          text(if acting_grant { "Granting…" } else { "Grant capabilities" }),
-        ],
-        button(
-          id="proposal-reject-" + index.to_string(),
-          class=proposal_reject_class(),
-          disabled=busy,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static(
-                "Deny the capability request; the proposal is not activated",
-              ),
-            ),
-          ],
-          on=events().click(fn(_) { app.reject_proposal(index) }),
-        ) <| [
-          text(if acting_reject { "Rejecting…" } else { "Reject" }),
-        ],
+        action_button(
+          "proposal-grant-" + index.to_string(),
+          proposal_grant_class(),
+          fn() {
+            action_label(acting_grant(), "Grant capabilities", "Granting…")
+          },
+          busy,
+          fn() { app.grant_proposal(index) },
+          title=fn() {
+            "Grant the requested capabilities to this tool (no quality judgement)"
+          },
+        ),
+        action_button(
+          "proposal-reject-" + index.to_string(),
+          proposal_reject_class(),
+          fn() { action_label(acting_reject(), "Reject", "Rejecting…") },
+          busy,
+          fn() { app.reject_proposal(index) },
+          title=fn() {
+            "Deny the capability request; the proposal is not activated"
+          },
+        ),
       ],
     )
   } else if proposal.status == "active" {
     children.push(
       div(class=proposal_actions_class()) <| [
-        button(
-          id="proposal-revoke-" + index.to_string(),
-          class=proposal_revoke_class(),
-          disabled=busy,
-          dyn_attrs=[
-            (
-              "title",
-              attr_static(
-                "Revoke this active tool: its active artifacts are removed and it is not served",
-              ),
-            ),
-          ],
-          on=events().click(fn(_) { app.revoke_proposal(index) }),
-        ) <| [
-          text(if acting_revoke { "Revoking…" } else { "Revoke" }),
-        ],
+        action_button(
+          "proposal-revoke-" + index.to_string(),
+          proposal_revoke_class(),
+          fn() { action_label(acting_revoke(), "Revoke", "Revoking…") },
+          busy,
+          fn() { app.revoke_proposal(index) },
+          title=fn() {
+            "Revoke this active tool: its active artifacts are removed and it is not served"
+          },
+        ),
       ],
     )
   }
-  li(
-    id="proposal-" + index.to_string(),
-    class=proposal_card_class(status),
-    dyn_attrs=[
-      ("data-id", attr_static(proposal.id)),
-      ("data-name", attr_static(proposal.name)),
-      ("data-status", attr_static(proposal.status)),
-    ],
-  ) <| children
+  list_card(
+    "proposal-" + index.to_string(),
+    proposal_card_class(status),
+    proposal.name,
+    [("data-id", proposal.id), ("data-status", proposal.status)],
+    children,
+  )
 }
 
 ///|
 /// The right pane's Tool proposals view: header (count, Refresh, Close), the Freehand hint,
 /// loading/empty/error/list states and the proposal cards. The session list, notice and
-/// connection banner stay around it. No polling happens here; a repaint from the session
-/// polls rebuilds the cards from signals/Refs, so a chosen scope and a typed reason survive.
+/// connection banner stay around it. No polling happens here; every proposal signal is read
+/// inside a `text_dyn`/`show`/`for_each`/`attr_dynamic*` callback so a load, a refresh or an
+/// action patches the same `#proposals-view` root instead of rebuilding the page. A card's
+/// scope and reason drafts live in Refs, so the chosen scope and typed reason survive acting,
+/// loading and session-poll updates; a refreshed list rebuilds cards that re-prefill from the
+/// Refs by proposal id.
 fn proposals_view(app : App) -> DomNode {
-  let list = app.proposals.get()
-  let loading = app.proposals_loading.get()
-  let loaded = app.proposals_loaded.get()
-  let error = app.proposals_error.get()
-  let busy = app.proposal_acting.get() != ""
-  let children : Array[DomNode] = []
-  children.push(
-    div(class=files_head_class()) <| [
-      h2(class=pane_head_title_class()) <| [
-        text("Tool proposals"),
-      ],
-      span(id="proposals-count", class=count_class()) <| [
-        text(list.length().to_string()),
-      ],
-      div(class=files_actions_class()) <| [
-        button(
-          id="proposals-refresh",
-          class=cancel_button_class(),
-          disabled=loading || busy,
-          on=events().click(fn(_) { app.load_proposals() }),
-        ) <| [
-          text("Refresh"),
-        ],
-        button(
-          id="proposals-close",
-          class=cancel_button_class(),
-          on=events().click(fn(_) { app.show_proposals.set(false) }),
-        ) <| [
-          text("Close"),
-        ],
-      ],
-    ],
-  )
-  children.push(
+  let list = fn() { app.proposals.get() }
+  let loading = fn() { app.proposals_loading.get() }
+  let loaded = fn() { app.proposals_loaded.get() }
+  let error = fn() { app.proposals_error.get() }
+  let acting = fn() { app.proposal_acting.get() }
+  let busy = fn() { acting() != "" || loading() }
+  let has_rows = fn() { list().length() > 0 }
+  let actions : Array[DomNode] = [
+    action_button(
+      "proposals-refresh",
+      cancel_button_class(),
+      fn() { "Refresh" },
+      busy,
+      fn() { app.load_proposals() },
+    ),
+    action_button(
+      "proposals-close",
+      cancel_button_class(),
+      fn() { "Close" },
+      fn() { false },
+      fn() { app.show_proposals.set(false) },
+    ),
+  ]
+  let children : Array[DomNode] = [
+    pane_header(
+      "Tool proposals",
+      "proposals-count",
+      fn() { list().length().to_string() },
+      actions,
+    ),
     p(id="proposals-hint", class=proposal_hint_class()) <| [
       text(proposals_hint_text()),
     ],
-  )
-  if error != "" {
-    children.push(
-      p(id="proposals-error", class=proposal_notice_class()) <| [
-        text(error),
-      ],
-    )
-  } else if loading && list.length() == 0 {
-    children.push(
-      p(id="proposals-loading", class=proposal_hint_class()) <| [
-        text("Loading tool proposals…"),
-      ],
-    )
-  } else if loaded && list.length() == 0 {
-    children.push(
-      p(id="proposals-empty", class=proposal_hint_class()) <| [
-        text(proposals_empty_text()),
-      ],
-    )
-  } else if loaded {
-    let rows : Array[DomNode] = []
-    for i, proposal in list {
-      rows.push(proposal_card(app, i, proposal))
-    }
-    children.push(ul(id="proposals", class=proposal_list_class()) <| rows)
-  } else {
-    children.push(
-      p(id="proposals-loading", class=proposal_hint_class()) <| [
-        text("Loading tool proposals…"),
-      ],
-    )
-  }
-  section(id="proposals-view", class="files-view " + proposal_view_class()) <| children
+    dynamic_hint(
+      "proposals-error",
+      proposal_notice_class(),
+      fn() { error() != "" },
+      error,
+    ),
+    dynamic_hint(
+      "proposals-loading",
+      proposal_hint_class(),
+      fn() { error() == "" && ((loading() && !has_rows()) || !loaded()) },
+      fn() { "Loading tool proposals…" },
+    ),
+    dynamic_hint(
+      "proposals-empty",
+      proposal_hint_class(),
+      fn() { error() == "" && loaded() && !has_rows() && !loading() },
+      proposals_empty_text,
+    ),
+    card_list(
+      "proposals",
+      proposal_list_class(),
+      fn() { error() == "" && loaded() && has_rows() },
+      list,
+      fn(proposal, index) { proposal_card(app, index, proposal) },
+    ),
+  ]
+  pane_frame("proposals-view", "files-view " + proposal_view_class(), children)
 }

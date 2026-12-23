@@ -11,7 +11,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,613,555 B release (~1.61 MB)
+build/ui/app.js       one ES module, no imports, 1,605,588 B release (~1.61 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -472,10 +472,11 @@ CSS build step:
 ### Tradeoff and test coverage
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
-  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → **1,613,555 B** (current): the ADR 0035
-  registries — four views, forms/actions, parsing, write-only credential bodies and
-  `registries_styles.mbt` — added **+177,685 B** over v0.20.0, and the shared reactive
-  components + fine-grained registry rendering add **+12,074 B**. `build/ui/index.html` stays
+  → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → **1,605,588 B** (current):
+  the ADR 0035 registries — four views, forms/actions, parsing, write-only credential bodies
+  and `registries_styles.mbt` — added **+177,685 B** over v0.20.0; the shared reactive
+  components + fine-grained registry rendering added **+12,074 B**; the Proposals/Tools
+  migration reuses those helpers and nets **−7,967 B** against the registry-only bundle. `build/ui/index.html` stays
   the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
@@ -498,8 +499,9 @@ CSS build step:
   rules, every rendered atom wired per view, marker+atoms across views, and one unchanged sheet
   across view switching/repaints; no runtime-injected legacy style. P2 added 166 wire
   assertions (1,131 → 1,297); v0.21.0 adds **185** registry wire assertions (172 registry +
-  13 fine-grained in-place/edit-switch assertions; 1,297 → **1,482**).
-  Totals: **100** js tests and **1,482** wire assertions (v0.19.3: 73 / 1,131).
+  13 fine-grained in-place/edit-switch assertions; 1,297 → **1,482**); the Proposals/Tools
+  migration adds **12** in-place assertions (1,482 → **1,494**).
+  Totals: **100** js tests and **1,494** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -525,9 +527,9 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,482** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,494** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
-fine-grained in-place/edit-switch registry): the token form
+fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place): the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)
@@ -591,45 +593,50 @@ npm install --prefix /tmp/domtest jsdom
   `async`); the `http` module takes a plain `Map` of headers and returns a `Response` with
   `status`/`ok`/`text()`. Every request is one async call whose continuation sets signals — no
   state machine in rendering; both paths end in global `fetch`, which the test stubs.
-- **Root effect for the legacy views; fine-grained registry views.** The root effect still
-  renders the session/main shell (token/connection, session list/selection/detail/events,
-  notices, Tools and Proposals view/load state plus per-card draft/action state, and P2
-  host-bridge capability, snapshot/save panel state and the in-memory grant/destination) as
-  one `render_to` tree. For the four ADR 0035 views it reads only the selection signals
-  (`show_providers`, `show_mcp`, `show_skills`, `show_toolhost`); their lists, forms, acting,
-  loading, error and count state is read inside `for_each` / `show` / `text_dyn` /
-  `attr_dynamic*` callbacks and updates in place, keeping the same `#providers-view` /
-  `#mcp-view` / `#skills-view` / `#toolhost-view` element. Because the shared `notice` and
-  the other legacy signals are still root-read, an action that calls `say` (or a background
-  poll that changes legacy state) still repaints the shell; registry-only state changes do
-  not. Registry form drafts are Refs
+- **Root effect for the legacy views; fine-grained Proposals, Tools artifacts and registry
+  views.** The root effect still renders the session/main shell (token/connection, session
+  list/selection/detail/events, notices, view-selection flags, and P2 host-bridge capability,
+  snapshot/save panel state and the in-memory grant/destination) as one `render_to` tree. For
+  the four ADR 0035 views, Proposals and the Tools artifacts panel it reads only the
+  view-selection signals (`show_providers`, `show_mcp`, `show_skills`, `show_toolhost`,
+  `show_proposals`, `show_tools`); their lists, forms, acting, loading, error and count state
+  is read inside `for_each` / `show` / `text_dyn` / `attr_dynamic*` callbacks and updates in
+  place, keeping the same `#providers-view` / `#mcp-view` / `#skills-view` / `#toolhost-view`
+  / `#proposals-view` / `#tools-view` element. The sidebar `Tools` label is a `reactive_text`
+  node too, so a tools load/refresh patches the label in place. Because the shared `notice`
+  and the other legacy signals are still root-read, an action that calls `say` (a successful
+  proposal action, for example) or a background poll that changes legacy state still repaints
+  the shell; registry/tools/proposal data-only changes do not. Registry form drafts are Refs
   (typing does not repaint); the write-only key Refs are cleared when the form closes and
   never rendered; dynamic values read the editing signal + Ref so switching the edited card
-  re-prefills the form without disturbing typing.
-  Proposal drafts are keyed by proposal id, not row index, so they survive Refresh
-  and reloads; an in-flight action sets a per-card acting flag that disables every control and
-  Refresh. Re-rendering is cheaper than the plumbing. The focused element and draft message
-  survive a repaint (input value from a `Ref`, focus restored by id). A repaint replaces the
-  subtree, so the timeline is carried to its newest event only when it was already showing it
-  (within `scroll_slack` = 40 px of the end, or on first render): reading older turns keeps
-  their place while the poll appends rows below; the sidebar, detail pane and Tool artifacts
-  view keep their own scroll positions the same way.
+  re-prefills the form without disturbing typing. Proposal drafts are keyed by proposal id,
+  not row index, so they survive Refresh and reloads; a `for_each` card rebuilt by a refresh
+  re-prefills its scope select and reject reason input from those Refs, while acting/loading
+  disable its controls and patch its button labels in place. Re-rendering is cheaper than the
+  plumbing. The focused element and draft message survive a repaint (input value from a
+  `Ref`, focus restored by id). A repaint replaces the subtree, so the timeline is carried to
+  its newest event only when it was already showing it (within `scroll_slack` = 40 px of the
+  end, or on first render): reading older turns keeps their place while the poll appends rows
+  below; the sidebar, detail pane and Tool artifacts view keep their own scroll positions the
+  same way.
 - **Lazy metadata.** `connect()` never calls `/api/tools`, `/api/tool-proposals`, `/api/providers`,
   `/api/mcp-servers`, `/api/skills` or `/api/toolhost`; the first opening of each view does.
   Proposals has no polling and no action on open; only `Refresh` (or a successful action)
   reloads it. The registry views load on every open/Refresh and after each successful action;
   none polls. `tools_loaded` caches a reopen; a failed load stays retryable on every view.
 - **Registry components.** `ui/src/components.mbt` holds the shared reactive pieces the
-  four registry views use: the pane frame/header (`pane_frame`, `pane_header` with a static
-  title, dynamic count via `text_dyn` and dynamic action buttons), `action_button` (dynamic
-  label, disabled/title attributes), `dynamic_hint`/`error_hint`/`state_hint` (`show` +
-  `text_dyn` for notice/error/loading/empty), `registry_list` (`show` + `for_each`), card
-  shells (`list_card`, `card_head`), and form helpers (`form_title`, `form_field`,
-  `form_textarea`, `form_checkbox_row`, `form_select_row`, `form_actions`, `form_hint`,
-  `form_shell`). They keep the existing marker classes and DOM ids. `reactive_text` wraps
-  `text_dyn` in `untracked` for its construction-time read, so a count/label built while the
-  root effect runs subscribes only the text node, not the root. The legacy views (auth/session,
-  New form, detail/timeline, Files/Projects, Proposals, Tools, bridge/say) still use the
+  four registry views, Proposals and the Tools artifacts panel use: the pane frame/header
+  (`pane_frame`, `pane_header` with a static title, dynamic count via `text_dyn` and dynamic
+  action buttons), `action_button` (dynamic label, disabled/title attributes), `dynamic_hint`
+  / `error_hint` / `state_hint` (`show` + `text_dyn` for notice/error/loading/empty),
+  `card_list` (`show` + `for_each` with a caller-chosen list class; `registry_list` wraps it
+  with the registry marker class), card shells (`list_card`, `card_head`), and form helpers
+  (`form_title`, `form_field`, `form_textarea`, `form_checkbox_row`, `form_select_row`,
+  `form_actions`, `form_hint`, `form_shell`). They keep the existing marker classes and DOM
+  ids. `reactive_text` wraps `text_dyn` in `untracked` for its construction-time read, so a
+  count/label built while the root effect runs subscribes only the text node, not the root.
+  The remaining legacy views (auth/session shell, session detail/composer/list, New form,
+  Files, Projects, bridge, human files and the other legacy panels) still use the
   root-effect whole-page render and can move to these helpers incrementally.
 - **Styles.** `ui/site/index.html` is a base/token layer only (1,831 B, 11 selectors); all
   view CSS is declared in
