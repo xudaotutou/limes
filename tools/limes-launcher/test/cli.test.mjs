@@ -167,7 +167,7 @@ test("runCli up: forwards LIMES_PERSON_LABEL and LIMES_TOOLHOST_IMAGE from the h
     {
       env: {
         LIMES_PERSON_LABEL: "alice",
-        LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.1",
+        LIMES_TOOLHOST_IMAGE: "ghcr.io/xudaotutou/limes-toolhost:0.21.2",
       },
       homedir: "C:\\Users\\tester",
       platform: "win32",
@@ -183,7 +183,7 @@ test("runCli up: forwards LIMES_PERSON_LABEL and LIMES_TOOLHOST_IMAGE from the h
   assert.equal(code, 0);
   const body = fake.calls.find((call) => call.name === "createContainer").args[1];
   assert.ok(body.Env.includes("LIMES_PERSON_LABEL=alice"));
-  assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.1"));
+  assert.ok(body.Env.includes("LIMES_TOOLHOST_IMAGE=ghcr.io/xudaotutou/limes-toolhost:0.21.2"));
   assert.equal(body.Env.some((line) => line.startsWith("LIMES_CONSOLE_TOKEN_USER=")), false);
 });
 

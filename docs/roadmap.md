@@ -5,9 +5,9 @@ shape of the project and linking the document that argues it. The prototypes bef
 in here; [ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-host.md) record what
 they settled. Current track and next come first, then release history, then refused/deferred work.
 ## On this page
-- **Current position:** [What is next](#what-is-next) — v0.21.1 (patch on person, not
-  operator: person-flow closure and pre-launch provider choice) shipped 2026-12-24; next
-  track: security and evidence, with K8s toolhost/skills as the explicit follow-up.
+- **Current position:** [What is next](#what-is-next) — v0.21.2 (MCP Discover tools, on the
+  person-console registries) shipped 2026-12-24; next track: security and evidence, with K8s
+  toolhost/skills as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
 - **Release history (oldest first):**
   [v0.6.0](#v060--one-runtime-and-async-imports) → [v0.16.0](#v0160--the-harness-is-a-choice-and-the-budget-is-the-trees) →
@@ -22,15 +22,16 @@ they settled. Current track and next come first, then release history, then refu
   [v0.19.2](#v0192--frontend-luna-css-style-api-pilot-and-static-styles) ·
   [v0.19.3](#v0193--faster-cirelease--all-views-on-luna-css) · [v0.20.0](#v0200--local-host-bridge-p2) ·
   [v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost) ·
-  [v0.21.1](#v0211--person-flow-closure-patch).
+  [v0.21.1](#v0211--person-flow-closure-patch) · [v0.21.2](#v0212--mcp-tool-discovery).
 - **Other tracks:** [Loops: implemented and next](#loops-implemented-and-next) ·
   [Deliberately not built](#deliberately-not-built).
 ## What is next
-**Current position (v0.21.1, 2026-12-24).** The **person/console-managed registries release
+**Current position (v0.21.2, 2026-12-24).** The **person/console-managed registries release
 shipped** ([v0.21.0](#v0210--person-not-operator-console-managed-registries-secrets-skills-and-toolhost);
-[ADR 0035](adr/0035-person-console-registries-and-toolhost.md)) and the closed-loop patch
-[v0.21.1](#v0211--person-flow-closure-patch) adds the pre-launch provider choice and the
-audit fixes: one principal
+[ADR 0035](adr/0035-person-console-registries-and-toolhost.md)), the closed-loop patch
+[v0.21.1](#v0211--person-flow-closure-patch) added the pre-launch provider choice and audit
+fixes, and [v0.21.2](#v0212--mcp-tool-discovery) adds explicit **MCP Discover tools**
+(`initialize` → `tools/list`, JSON/SSE, paginated, saved to the server row): one principal
 (`LIMES_PERSON_LABEL`, default `person`; no operator role), `console.db` **schema v5** with
 providers, MCP servers, skills, secret metadata and the toolhost singleton, a console-owned
 secret store (values outside the DB; DB refs only), write-only secrets, Git-imported skills
@@ -878,16 +879,13 @@ schema stays v5 (no migration). See [release notes](releases/v0.21.1.md) and
   `anthropic_version`, the session-detail Provider control (`GET,PUT
   /api/sessions/{id}/provider`) and one-time/fine-grained rendering.
 - **Verification.** Totals at the v0.21.1 tag are in its [release notes](releases/v0.21.1.md#verification);
-  current main: **1909** shell checks, 252 Rust tests, MoonBit total **761** (116 wasm / 111 js
-  / 534 native; console 472), UI 111 js tests / 1,576 wire assertions, 125 Node tests, golden
-  43/43 (all candidate-recorded; strict green), 35 ADRs; `build/ui/app.js` 1,746,880 B;
-  CI/release green for main and the v0.21.1 tag.
+  current totals are in [v0.21.2](#v0212--mcp-tool-discovery) below.
 
-### Post-release on main — MCP Discover tools
+## v0.21.2 — MCP tool discovery
 
-**After the v0.21.1 tag (2026-12-24).** The explicit MCP discovery gap is closed on `main`
-(see [release notes](releases/v0.21.1.md#post-release-on-main--mcp-discover-tools)); no schema
-change (v5) and no new environment variable.
+**2026-12-24.** Release on [v0.21.1](#v0211--person-flow-closure-patch) (ADR 0035; schema
+stays v5, no migration; no new environment variable). See
+[release notes](releases/v0.21.2.md) and [verification](verification.md).
 
 - **Endpoint and button.** `POST /api/mcp-servers/{name}/discover` and the **MCP** card's
   **Discover tools** button run a bounded `initialize` → `notifications/initialized` →
@@ -902,10 +900,15 @@ change (v5) and no new environment variable.
   and the lease.
 - **Verification.** `tests/mcp_console_tests.sh` adds end-to-end discovery checks (auth,
   session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures,
-  disabled-server discovery, catalog refresh, audit); `console/server/mcp_discovery_wbtest.mbt`
-  pins response/error/page parsing; wire tests cover the card button, refusal, in-place update
-  and no list reload. Totals: **1909** shell checks, **761** MoonBit tests, **1,576** wire
-  assertions, `build/ui/app.js` **1,746,880 B**.
+  disabled-server discovery, cross-page duplicate refusal, catalog refresh, audit);
+  `console/server/mcp_discovery_wbtest.mbt` pins response/error/page parsing; wire tests cover
+  the card button, refusal, in-place update and no list reload. Totals: **1909** shell checks,
+  **252** Rust tests, **761** MoonBit tests, **111** UI js tests / **1,576** wire assertions,
+  **125** Node tests, golden 43/43 (all candidate-recorded; strict green), **35** ADRs;
+  `build/ui/app.js` **1,746,880 B**; CI/release green for main and the v0.21.2 tag.
+  Test hardening: the server whitebox test request timeout moved from 5 s to 15 s after a
+  loaded CI run timed out three `tool_control_wbtest` MCP requests (rerun and release verify
+  passed).
 
 ## Loops: implemented and next
 Loops, not a new runtime. Whole-task delegation and four opt-in profile harnesses are

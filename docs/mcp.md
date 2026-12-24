@@ -249,7 +249,7 @@ Environment and config:
 | variable | default | meaning |
 |---|---|---|
 | `LIMES_TOOLHOST_URL` | empty (managed local container) | **external override** only: base URL of a hand-run/external toolhost, e.g. `http://limes-toolhost:19876` (trailing `/` trimmed); when set the console reports mode `external` and does not start/stop a container |
-| `LIMES_TOOLHOST_IMAGE` | `limes-toolhost:dev` | image for the managed local `limes-toolhost` container (a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.1` works) |
+| `LIMES_TOOLHOST_IMAGE` | `limes-toolhost:dev` | image for the managed local `limes-toolhost` container (a published tag such as `ghcr.io/xudaotutou/limes-toolhost:0.21.2` works) |
 | `LIMES_TOOL_AUTO_GLOBAL` | off | `1`/`true`/`yes`/`on` lets empty-permission tools auto-activate as `shared`; otherwise auto-activation is `session` scope |
 | `LIMES_TOOL_PROPOSALS` | on | `0`/`false`/`no`/`off` disables the `limes_control` server and `/mcp` proposals; existing DB tools still serve |
 | `LIMES_LAUNCHER_MCP_INTERNAL_URL` | empty | console self URL used for `limes_control` and leases (e.g. `http://limes-console:18991`); empty = control server not offered |

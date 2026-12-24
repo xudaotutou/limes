@@ -38,12 +38,12 @@ depends on the Rust console.
 | `console/db/` | **sixth package**: SQLite via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), schema v1–v5 + migrations, one-time legacy importer, launches/audit/file-facts/`human_files`/`artifacts`/`projects` APIs, `tools`/`tool_builds`/`capability_grants`/`control_events` (`tools.mbt`), and the ADR 0035 registry APIs (`registry.mbt`: providers, MCP servers, skills, secret metadata, toolhost); only SQLite caller; statically linked | complete |
 | `console/tests/` | black-box 43-case harness (DB-backed: reads `console.db` for launches/audit; human files, projects, Git, push/patch are not golden cases), fixtures, fake runtimes, golden store | complete (golden mode; `--record-golden` for changes; oracle modes kept) |
 
-Contract state at v0.21.1: **43/43 golden cases pass** in candidate-only golden mode, and
+Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden mode, and
 `--strict-runtime-protocol` also passes **43/43** (0 advisory diffs): ADR 0035 re-recorded all 43 cases
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests at v0.21.1: **472** (src 88, server 77, core 71, launcher 149, session 41, db 46); v0.20.0 was
+Package tests at v0.21.2: **472** (src 88, server 77, core 71, launcher 149, session 41, db 46); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.

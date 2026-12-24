@@ -27,7 +27,7 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Main totals (v0.21.1 tag + post-release MCP discovery):** **1909** shell checks (`just check`;
+**v0.21.2 totals:** **1909** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
 `provider_lease_tests.sh` 19, `mcp_console_tests.sh` 80, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 122 and bridge 382),
 **252** Rust tests, **761** MoonBit tests on main (wasm 116, js **111**, native **534**; console **472**
@@ -443,7 +443,7 @@ v5) and were not run in the local loop.
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **v0.21.1 MoonBit totals: 761** = wasm 116 + js **111** + native **534** (console **472** =
+  **v0.21.2 MoonBit totals: 761** = wasm 116 + js **111** + native **534** (console **472** =
   src 88, server 77, core 71, launcher 149, session 41, db 46; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net).
@@ -658,7 +658,7 @@ offline and without a GUI:
   env, loopback URL validation, 64-hex token validation, variable-naming errors and token
   redaction; server tests cover `GET /api/host` with `host_bridge: null` (unset/K8s) and the
   `{"url","token"}` object when configured, auth-before-404, and that `/api/health` never
-  carries it. Counts at v0.21.1: `console/core` **71** tests and `console/server` **77** tests (148 combined;
+  carries it. Counts at v0.21.2: `console/core` **71** tests and `console/server` **77** tests (148 combined;
   ADR 0035 adds registry/config/secret/API tests; `console/src` 88, `console/launcher` 149,
   `console/session` 41, `console/db` 46).
 - **Node bridge + launcher (`tools/limes-launcher`).** `bridge.test.mjs` covers the same
@@ -684,7 +684,7 @@ offline and without a GUI:
   **Save to folder** (candidates, destination, plan warning, overwrite confirmation,
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
-  assertions. Counts at v0.21.1: **111** js tests (84 + 17 registry + 2 component + 5 session-shell
+  assertions. Counts at v0.21.2: **111** js tests (84 + 17 registry + 2 component + 5 session-shell
   + 3 retention helpers), **1,576** wire assertions (1,297 + 172 registry + 13 registry
   in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
   Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider

@@ -321,7 +321,7 @@ attachments, Files, human files, git, Projects/project form), — since v0.20.0 
 the P2 **Open a folder…** summary and **Save to folder…** panels, 24 styles / 27 class helpers) and — since
 v0.21.0 — `registries_styles.mbt` (284 lines; the Providers/MCP/Skills/Toolhost and Secrets views, 11 styles /
 25 helpers; Retention reuses shared styles), all included in `luna_styles()` so the base-only `index.html` stays
-byte-identical. The generated `#luna-css` sheet at v0.21.1 is **8,678 B** /
+byte-identical. The generated `#luna-css` sheet at v0.21.2 is **8,678 B** /
 **291 atomic selector rules** (260 plain + 31 pseudo/state atoms) / **22 media blocks**. Helpers keep marker
 classes first and append generated atomic classes;
 state/attribute variants use `.when`; hover, focus-visible, disabled, placeholder and media queries stay in the
@@ -345,7 +345,7 @@ unchanged `#luna-css`; totals **111** js tests / **1,576** wire assertions (v0.2
 fine-grained (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`); there is no root
 whole-page `render_to`. Architecture/migration:
 [ui/README.md](../ui/README.md#css-architecture-v0193). **Bundle tradeoff:** `build/ui/app.js` is
-**1,746,880 B** at v0.21.1 (1,423,796 B at
+**1,746,880 B** at v0.21.2 (1,423,796 B at
 v0.20.0 (+175,059 B over v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
 while `index.html` stays the 1,831 B base layer; follow-ups/measurements:
 [v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements), [v0.20.0](releases/v0.20.0.md#verification) release
