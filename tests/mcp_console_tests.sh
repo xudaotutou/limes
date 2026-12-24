@@ -235,6 +235,150 @@ check "the refused duplicate server was not stored" "no" \
 check "DELETE the artifact server answers 204" "204" \
   "$(console_http "$CONSOLE_API" DELETE /api/mcp-servers/art-a person-token - "$TMP/mcp-art-del.json")"
 
+# --- MCP discovery: initialize + tools/list, auth, session header, pages, SSE, failures ---
+# A saved server is probed only when the person asks; the discovered tools are saved and the
+# catalog is refreshed. The mock requires the stored credential and a session id on
+# tools/list, so this also proves the auth/transport headers the console sends.
+check "POST an MCP server for discovery stores tools: [] and its credential" "201|true|[]" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body discoverable "$MOCK_URL/discover" '[]' '' 'null' 'authorization' 'ghp_console_leased_42')" "$TMP/mcp-discoverable.json")|$(json_field "$TMP/mcp-discoverable.json" server.has_credential)|$(json_field "$TMP/mcp-discoverable.json" server.tools)"
+check "POST /api/mcp-servers/discoverable/discover discovers and saves the live tools" "200|2|echo,search" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discoverable/discover" person-token '{}' "$TMP/mcp-discoverable-done.json")|$(json_field "$TMP/mcp-discoverable-done.json" discovered)|$(python3 - "$TMP/mcp-discoverable-done.json" <<'PY'
+import json, sys
+try:
+    tools = json.load(open(sys.argv[1], encoding="utf-8")).get("server", {}).get("tools", [])
+except Exception:
+    tools = []
+print(",".join(t.get("name", "") for t in tools))
+PY
+)"
+check "discovery sends initialize -> notifications/initialized -> tools/list with auth, session and protocol headers" "yes" \
+  "$(python3 - "$TMP/$MOCK_PORT.requests.jsonl" <<'PY'
+import json, sys
+try:
+    rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+except Exception as exc:
+    print("no log: %s" % exc); sys.exit(0)
+rows = [r for r in rows if r.get("path") == "/discover"]
+methods = [json.loads(r["body"]).get("method") for r in rows]
+ok = methods == ["initialize", "notifications/initialized", "tools/list"]
+if ok:
+    init = json.loads(rows[0]["body"])
+    lst = rows[2]
+    lbody = json.loads(lst["body"])
+    headers = lst["headers"]
+    ok = (
+        init.get("params", {}).get("protocolVersion") == "2025-06-18"
+        and init.get("params", {}).get("clientInfo", {}).get("name") == "limes-console"
+        and lbody.get("method") == "tools/list"
+        and headers.get("authorization") == "Bearer ghp_console_leased_42"
+        and headers.get("mcp-session-id") == "mock-session-1"
+        and headers.get("mcp-protocol-version") == "2025-06-18"
+        and "text/event-stream" in headers.get("accept", "")
+        and headers.get("content-type") == "application/json"
+    )
+print("yes" if ok else "no: methods=%r" % (methods,))
+PY
+)"
+check "discovery refreshes the MCP catalog with the saved tools" "yes" \
+  "$([ -f "$HOME/mcp/catalog.json" ] && grep -q '"echo"' "$HOME/mcp/catalog.json" && grep -q '"search"' "$HOME/mcp/catalog.json" && echo yes || echo no)"
+
+# Pagination (public server, blank auth_header: no Authorization header is sent).
+check "POST a public MCP server for discovery" "201|0" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"discover-paged\",\"url\":\"$MOCK_URL/discover-paged\",\"auth_header\":\"\",\"tools\":[]}" "$TMP/mcp-discover-paged.json")|$(json_field "$TMP/mcp-discover-paged.json" server.tools | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
+check "discovery follows nextCursor pages and saves both pages" "200|2|alpha,beta" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-paged/discover" person-token '{}' "$TMP/mcp-discover-paged-done.json")|$(json_field "$TMP/mcp-discover-paged-done.json" discovered)|$(python3 - "$TMP/mcp-discover-paged-done.json" <<'PY'
+import json, sys
+try:
+    tools = json.load(open(sys.argv[1], encoding="utf-8")).get("server", {}).get("tools", [])
+except Exception:
+    tools = []
+print(",".join(t.get("name", "") for t in tools))
+PY
+)"
+check "pagination sends two tools/list requests with the second cursor and no auth for a public server" "yes" \
+  "$(python3 - "$TMP/$MOCK_PORT.requests.jsonl" <<'PY'
+import json, sys
+try:
+    rows = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+except Exception:
+    rows = []
+rows = [r for r in rows if r.get("path") == "/discover-paged"]
+list_rows = [r for r in rows if json.loads(r["body"]).get("method") == "tools/list"]
+cursors = [json.loads(r["body"]).get("params", {}).get("cursor") for r in list_rows]
+ok = (
+    len(rows) == 4
+    and cursors == [None, "page-2"]
+    and all("authorization" not in r["headers"] for r in rows)
+    and all(r["headers"].get("mcp-session-id") == "mock-session-1" for r in rows[1:])
+)
+print("yes" if ok else "no: rows=%d cursors=%r" % (len(rows), cursors))
+PY
+)"
+
+# A tool repeated across tools/list pages would poison the saved tools (and hide the server
+# from effective control), so discovery refuses it and saves nothing.
+check "a tool repeated across tools/list pages is refused and saves nothing" "201|502|duplicate tool|[]" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"discover-dup\",\"url\":\"$MOCK_URL/discover-dup\",\"auth_header\":\"\",\"tools\":[]}" "$TMP/mcp-discover-dup.json")|$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-dup/discover" person-token '{}' "$TMP/mcp-discover-dup-done.json")|$(json_field "$TMP/mcp-discover-dup-done.json" error | grep -o 'duplicate tool' | head -1)|$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/mcp-after-dup.json" >/dev/null; python3 - "$TMP/mcp-after-dup.json" <<'PY'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("servers", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("name") == "discover-dup"), {})
+print(json.dumps(row.get("tools", []), separators=(",", ":")))
+PY
+)"
+
+# SSE response parsing.
+check "POST a public MCP server returning SSE for discovery" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"discover-sse\",\"url\":\"$MOCK_URL/discover-sse\",\"auth_header\":\"\",\"tools\":[]}" "$TMP/mcp-discover-sse.json")"
+check "discovery reads an SSE tools/list response and saves its tool" "200|1|sse_tool" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-sse/discover" person-token '{}' "$TMP/mcp-discover-sse-done.json")|$(json_field "$TMP/mcp-discover-sse-done.json" discovered)|$(json_field "$TMP/mcp-discover-sse-done.json" server.tools.0.name)"
+
+# Failures leave the row and its tools untouched, with a sentence in the console's words.
+check "POST a public MCP server whose tools/list returns an error" "201" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"discover-error\",\"url\":\"$MOCK_URL/discover-error\",\"auth_header\":\"\",\"tools\":[{\"name\":\"kept\"}]}" "$TMP/mcp-discover-error.json")"
+check "a tools/list JSON-RPC error is a 502 sentence and keeps the old tools" "502|mock tools/list failed|kept" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-error/discover" person-token '{}' "$TMP/mcp-discover-error-done.json")|$(json_field "$TMP/mcp-discover-error-done.json" error | grep -o 'mock tools/list failed' | head -1)|$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/mcp-after-error.json" >/dev/null; python3 - "$TMP/mcp-after-error.json" <<'PY'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("servers", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("name") == "discover-error"), {})
+print(",".join(t.get("name", "") for t in row.get("tools", [])))
+PY
+)"
+check "POST an MCP server with the wrong credential for discovery" "201|true" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "$(console_mcp_body discover-badauth "$MOCK_URL/discover" '[]' '' 'null' 'authorization' 'wrong-token')" "$TMP/mcp-discover-badauth.json")|$(json_field "$TMP/mcp-discover-badauth.json" server.has_credential)"
+check "an upstream 401 is a 502 naming the server's error and saves no tools" "502|missing or bad token|[]" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-badauth/discover" person-token '{}' "$TMP/mcp-discover-badauth-done.json")|$(json_field "$TMP/mcp-discover-badauth-done.json" error | grep -o 'missing or bad token' | head -1)|$(console_http "$CONSOLE_API" GET /api/mcp-servers person-token - "$TMP/mcp-after-badauth.json" >/dev/null; python3 - "$TMP/mcp-after-badauth.json" <<'PY'
+import json, sys
+try:
+    rows = json.load(open(sys.argv[1], encoding="utf-8")).get("servers", [])
+except Exception:
+    rows = []
+row = next((r for r in rows if r.get("name") == "discover-badauth"), {})
+print(json.dumps(row.get("tools", []), separators=(",", ":")))
+PY
+)"
+check "discovery refuses an auth_header server with no credential (400) before any request" "400|no credential configured" \
+  "$(console_http "$CONSOLE_API" POST /api/mcp-servers person-token \
+     "{\"name\":\"discover-nocred\",\"url\":\"$MOCK_URL/discover\",\"tools\":[]}" "$TMP/mcp-discover-nocred.json" >/dev/null; console_http "$CONSOLE_API" POST "/api/mcp-servers/discover-nocred/discover" person-token '{}' "$TMP/mcp-discover-nocred-done.json")|$(json_field "$TMP/mcp-discover-nocred-done.json" error | grep -o 'no credential configured' | head -1)"
+check "discovery of an unknown server answers 404" "404" \
+  "$(console_http "$CONSOLE_API" POST "/api/mcp-servers/nope/discover" person-token '{}' "$TMP/mcp-discover-nope.json")"
+check "discovery of a disabled server still probes and saves" "200|2" \
+  "$(console_http "$CONSOLE_API" PUT "/api/mcp-servers/discoverable" person-token '{"enabled":false}' "$TMP/mcp-discoverable-off.json" >/dev/null; console_http "$CONSOLE_API" POST "/api/mcp-servers/discoverable/discover" person-token '{}' "$TMP/mcp-discoverable-off-done.json")|$(json_field "$TMP/mcp-discoverable-off-done.json" discovered)"
+for discovery_name in discoverable discover-paged discover-dup discover-sse discover-error discover-badauth discover-nocred; do
+  console_http "$CONSOLE_API" DELETE "/api/mcp-servers/$discovery_name" person-token - /dev/null >/dev/null || true
+done
+
 # --- person registries: skills imported from Git -----------------------------------------
 if command -v git >/dev/null 2>&1; then
   SKILL_REPO="$TMP/skill-repo"
@@ -309,7 +453,7 @@ import sys
 try:
     conn = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True, timeout=5.0)
     conn.execute("PRAGMA busy_timeout = 5000")
-    rows = conn.execute("SELECT action, user, session FROM console_audit ORDER BY rowid").fetchall()
+    rows = conn.execute("SELECT action, user, session, ok FROM console_audit ORDER BY rowid").fetchall()
     conn.close()
 except Exception as exc:
     print(json.dumps({"error": str(exc)}))
@@ -345,6 +489,18 @@ try:
 except Exception:
     rows = []
 print("yes" if any(r[0] == "provider_update" and r[2] == "session-one" for r in rows) else "no")
+PY
+)"
+check "MCP discovery is audited as mcp_server_update (ok and failed attempts)" "yes" \
+  "$(python3 - "$AUDIT_BODY" <<'PY'
+import json
+import sys
+try:
+    rows = json.loads(sys.argv[1]).get("rows", [])
+except Exception:
+    rows = []
+updates = [r for r in rows if r[0] == "mcp_server_update"]
+print("yes" if any(r[3] == 1 for r in updates) and any(r[3] == 0 for r in updates) else "no: %r" % (updates,))
 PY
 )"
 

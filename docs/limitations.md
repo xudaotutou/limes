@@ -203,13 +203,17 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     is still no reveal or history. The DB and secret store must be backed up and protected together: a DB restored without the store leaves providers/MCP
     servers without credentials (lease failures are clear, not silent). There is no encryption at rest beyond
     file permissions (`0600` files, `0700` dir) and the console token is still the only gate.
-  - **MCP servers are stored, not discovered.** Adding a server stores URL/auth/tools (tools may be `[]`)
-    without any console-side network probe; the person supplies the tool list and later `tools/list` discovery
-    is future. MCP server allowlists, reserved names (`limes_control`, `limes_tool_*`), URL/tool/artifact
-    validation are enforced at the API, and an `artifact.name` already used by another enabled server is
-    refused (`409`); an invalid update is refused and keeps the prior row. `artifact.visibility` is display
-    metadata only — the `sessions` allowlist is the authorization. A non-empty `auth_header` with no credential
-    can be saved (preconfiguration) but fails at lease time until a token is added; leave the header blank for a
+  - **MCP discovery is explicit, not automatic.** Adding/editing a server stores URL/auth/tools (tools may be
+    `[]`) without a network probe; **Discover tools** (`POST /api/mcp-servers/{name}/discover`) runs a
+    person-triggered `initialize` → `notifications/initialized` → `tools/list` probe with the stored credential
+    (JSON or SSE, `nextCursor` pages, bounded to 10 s/request, 4 MiB/response, 20 pages, 256 tools) and saves the
+    result. There is no discovery on create, no background refresh/health check, no resource/prompt/notification
+    discovery and no OAuth refresh; a server that is down fails discovery with a sentence and keeps the stored
+    tools. MCP server allowlists, reserved names (`limes_control`, `limes_tool_*`), URL/tool/artifact validation
+    are enforced at the API, and an `artifact.name` already used by another enabled server is refused (`409`);
+    an invalid update is refused and keeps the prior row. `artifact.visibility` is display metadata only — the
+    `sessions` allowlist is the authorization. A non-empty `auth_header` with no credential can be saved
+    (preconfiguration) but discovery/lease fail clearly until a token is added; leave the header blank for a
     public server.
   - **Credentials may be configured before they exist.** A provider can be saved without an API key (the UI
     shows `API key: not set` and the first enabled provider still auto-defaults); model calls fail clearly
@@ -349,7 +353,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,742,466 B** at v0.21.1 (v0.20.0:
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,746,880 B** at v0.21.1 (v0.20.0:
   1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
@@ -813,11 +817,14 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   bearer/API-key credentials work end to end. OAuth refresh-token custody and automatic refresh are the next
   increment; until then an OAuth-only MCP server needs a pre-exchanged token as its secret. MCP servers are
   person-managed rows in `console.db` (API/UI), not a file, and the secret store must be protected like the
-  DB. Server-side tool discovery (`tools/list`) is not implemented this iteration; the person supplies the
-  tool list (which may be empty).
-- **The MCP client is still one request per invocation.** The gateway forwards SSE bytes and the standard
-  `/mcp/{server}` route, but `limes-mcp` does not yet parse event streams or keep `Mcp-Session-Id` across
-  calls.
+  DB. **Discover tools** (`POST /api/mcp-servers/{name}/discover`) implements an explicit,
+  person-triggered `initialize` → `tools/list` probe (JSON or SSE, paginated) and saves the result; there is no
+  automatic/background discovery, resource/prompt/notification discovery or OAuth flow. The person can still
+  supply or hand-edit the tool list.
+- **The MCP CLI is still one request per invocation.** The gateway forwards SSE bytes and the standard
+  `/mcp/{server}` route; the console's discovery probe reads JSON/SSE and carries `Mcp-Session-Id` /
+  `MCP-Protocol-Version` for that short exchange, but `limes-mcp` itself does not parse event streams or keep a
+  session across calls.
 - **The socket MCP network path is implemented and unit-tested, not live-tested.** Console and session
   containers share `limes-console-net` (console alias `limes-console`), the gateway gets the internal URL and
   service token, and a wrong/missing session token fails closed. The console owns the DB MCP registry and

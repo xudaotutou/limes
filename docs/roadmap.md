@@ -71,7 +71,7 @@ out of this iteration** and are the platform follow-up.
   the person MCP registry in v0.21.0; follow-ons after Phase 1: capability grammar v2 with
   partial grants/effective manifests, workspace tools or a session executor, `value_ref`/
   secret broker, version upgrade/rollback beyond one row per `(name, version)` and one live
-  name, bulk approval, MCP server-side discovery (`tools/list`), OAuth refresh and
+  name, bulk approval, automatic/background MCP discovery, OAuth refresh and
   multi-node/HA. Phase 1 deliberately excludes these (see the
   [v0.19.1 release notes](releases/v0.19.1.md#not-in-this-release)); person-configured MCP
   servers cover external/manual artifacts.
@@ -94,7 +94,7 @@ next file-related work after security/evidence.
 
 **v0.21.0 is no longer pending.** Person-managed providers/MCP/skills/secrets and the
 console-managed local toolhost shipped; the remaining gaps are explicit rather than deferred
-silently: K8s toolhost lifecycle/skill delivery/secret wiring (above), MCP server discovery,
+silently: K8s toolhost lifecycle/skill delivery/secret wiring (above), automatic MCP discovery,
 OAuth refresh-token custody, and Windows/Kiri forwarding of quotas/retention/file limits
 ([limitations](limitations.md)).
 
@@ -126,7 +126,7 @@ deferred — rejected
    is an external override only); the old file registry and `register`-as-console-input path
    are gone. Phase 1 still has no auto-capture/counter/implicit `reusable`, no automatic
    deactivation, executor routing, workspace tools or partial capability narrowing. A
-   structurally separated sandbox still needs the MCP broker; server-side tool discovery,
+   structurally separated sandbox still needs the MCP broker; automatic tool discovery,
    OAuth refresh and a stateful SSE client remain
    [MCP Phase 2](mcp.md#phase-2-what-is-deliberately-missing); K8s toolhost lifecycle is
    out of scope in v0.21.0; no marketplace or OCI signing. **M2 — native calls — is
@@ -848,8 +848,8 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
   `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
   `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
-  mount and the person registries. Totals: **1891** shell checks, 252 Rust tests, MoonBit test
-  total **759** (116 wasm / 111 js / 532 native; console 470), UI 111 js tests / 1,572 wire
+  mount and the person registries. Totals: **1909** shell checks, 252 Rust tests, MoonBit test
+  total **761** (116 wasm / 111 js / 534 native; console 472), UI 111 js tests / 1,576 wire
   assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
   see [verification](verification.md) and the [v0.21.1 release notes](releases/v0.21.1.md#verification)
   ([v0.21.0 notes](releases/v0.21.0.md)).
@@ -877,10 +877,35 @@ schema stays v5 (no migration). See [release notes](releases/v0.21.1.md) and
   modes (`keep`/`new`/`existing`/`clear`), provider `enabled`/`api_tags`/
   `anthropic_version`, the session-detail Provider control (`GET,PUT
   /api/sessions/{id}/provider`) and one-time/fine-grained rendering.
-- **Verification.** Totals on this release: **1891** shell checks, 252 Rust tests, MoonBit
-  total **759** (116 wasm / 111 js / 532 native; console 470), UI 111 js tests / 1,572 wire
-  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 35 ADRs;
-  `build/ui/app.js` 1,742,466 B; CI/release green for main and the v0.21.1 tag.
+- **Verification.** Totals at the v0.21.1 tag are in its [release notes](releases/v0.21.1.md#verification);
+  current main: **1909** shell checks, 252 Rust tests, MoonBit total **761** (116 wasm / 111 js
+  / 534 native; console 472), UI 111 js tests / 1,576 wire assertions, 125 Node tests, golden
+  43/43 (all candidate-recorded; strict green), 35 ADRs; `build/ui/app.js` 1,746,880 B;
+  CI/release green for main and the v0.21.1 tag.
+
+### Post-release on main — MCP Discover tools
+
+**After the v0.21.1 tag (2026-12-24).** The explicit MCP discovery gap is closed on `main`
+(see [release notes](releases/v0.21.1.md#post-release-on-main--mcp-discover-tools)); no schema
+change (v5) and no new environment variable.
+
+- **Endpoint and button.** `POST /api/mcp-servers/{name}/discover` and the **MCP** card's
+  **Discover tools** button run a bounded `initialize` → `notifications/initialized` →
+  `tools/list` probe with the saved URL/auth/secret; JSON and SSE responses are read,
+  `Mcp-Session-Id` and `MCP-Protocol-Version` are carried, and `nextCursor` pages are followed.
+  Success saves the validated tools, refreshes catalogs and returns `200 {server, discovered}`;
+  failures (400 missing credential, 404 unknown, 502 upstream/protocol, 500 save) leave the
+  stored tools untouched. Adding/editing still makes no probe; there is no automatic/background
+  discovery, resources/prompts, OAuth or persistent SSE client.
+- **Bounds and audit.** 10 s per request, 4 MiB per response, 20 pages, 256 tools; discovery is
+  audited as `mcp_server_update` (`ok` true/false); the credential is read only for this probe
+  and the lease.
+- **Verification.** `tests/mcp_console_tests.sh` adds end-to-end discovery checks (auth,
+  session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures,
+  disabled-server discovery, catalog refresh, audit); `console/server/mcp_discovery_wbtest.mbt`
+  pins response/error/page parsing; wire tests cover the card button, refusal, in-place update
+  and no list reload. Totals: **1909** shell checks, **761** MoonBit tests, **1,576** wire
+  assertions, `build/ui/app.js` **1,746,880 B**.
 
 ## Loops: implemented and next
 Loops, not a new runtime. Whole-task delegation and four opt-in profile harnesses are

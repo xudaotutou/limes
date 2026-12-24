@@ -350,6 +350,12 @@ let mcpWriteStatus = 0;
 let mcpWriteError = { error: "mcp write refused" };
 let mcpDeleteStatus = 0;
 let mcpDeleteError = { error: "mcp delete refused" };
+let mcpDiscoverStatus = 0;
+let mcpDiscoverError = { error: "mcp discovery refused" };
+let mcpDiscoverTools = [
+  { name: "echo", description: "Echo", inputSchema: { type: "object" } },
+  { name: "search", description: "Search", inputSchema: { type: "object" } },
+];
 let deferNextMcpGet = false;
 let releaseMcpGet = null;
 let deferNextMcpSave = false;
@@ -1227,6 +1233,20 @@ globalThis.fetch = async (url, init = {}) => {
       });
     }
     return reply();
+  }
+  const mcpDiscover = pathOnly.match(/^\/api\/mcp-servers\/([^/]+)\/discover$/);
+  if (mcpDiscover && method === "POST") {
+    const name = decodeURIComponent(mcpDiscover[1]);
+    const row = mcpServersList.find((s) => s.name === name);
+    if (!row) {
+      return respond(404, { error: `no MCP server "${name}"` });
+    }
+    if (mcpDiscoverStatus !== 0) {
+      return respond(mcpDiscoverStatus, mcpDiscoverError);
+    }
+    row.tools = JSON.parse(JSON.stringify(mcpDiscoverTools));
+    row.updated_at += 1;
+    return respond(200, { server: row, discovered: row.tools.length });
   }
   const mcpItem = pathOnly.match(/^\/api\/mcp-servers\/([^/]+)$/);
   if (mcpItem) {
@@ -11199,6 +11219,48 @@ assert(
     Object.prototype.hasOwnProperty.call(mcpArtifactClearBody ?? {}, "artifact"),
   "mcp artifact edit: a blank artifact box sends artifact: null to clear it",
   JSON.stringify(mcpArtifactClearBody),
+);
+
+// MCP discovery: a failed probe keeps the stored tools and shows the console sentence; a
+// successful Discover tools updates the card in place (no list reload) and announces the count.
+await reset2([probeBase()]);
+mcpServersList = [mcpFixture("discover-srv", { has_credential: true })];
+click2(q2("#mcp-toggle"));
+await wait(300);
+mcpDiscoverStatus = 502;
+mcpDiscoverError = { error: "tools/list refused" };
+const discoverIndex = cardIndex("#mcp-servers .registry-card", "discover-srv");
+assert(
+  q2("#mcp-discover-" + discoverIndex)?.textContent === "Discover tools" &&
+    q2("#mcp-tools-count-" + discoverIndex)?.textContent === "no tools",
+  "mcp discover: the card has a Discover tools button and no tools yet",
+  q2("#mcp-discover-" + discoverIndex)?.textContent,
+);
+const discoverFailMark = calls.length;
+click2(q2("#mcp-discover-" + discoverIndex));
+await wait(320);
+assert(
+  callsFor(discoverFailMark, "POST", "/api/mcp-servers/discover-srv/discover").length === 1 &&
+    noticeText().includes("tools/list refused") &&
+    q2("#mcp-tools-count-" + discoverIndex)?.textContent === "no tools",
+  "mcp discover: a refused probe shows the console sentence and keeps the old tools",
+  noticeText(),
+);
+mcpDiscoverStatus = 0;
+const discoverOkMark = calls.length;
+click2(q2("#mcp-discover-" + discoverIndex));
+await wait(320);
+assert(
+  callsFor(discoverOkMark, "POST", "/api/mcp-servers/discover-srv/discover").length === 1 &&
+    noticeText().includes("discovered 2 tool(s)") &&
+    q2("#mcp-tools-count-" + discoverIndex)?.textContent === "2 tools" &&
+    q2("#mcp-tools-count-" + discoverIndex)?.getAttribute("title") === "echo, search",
+  "mcp discover: success updates the card tools in place and announces the count",
+  noticeText() + " | " + q2("#mcp-tools-count-" + discoverIndex)?.textContent,
+);
+assert(
+  callsFor(discoverOkMark, "GET", "/api/mcp-servers").length === 0,
+  "mcp discover: success updates in place without reloading the MCP list",
 );
 
 // New session: the optional Provider select offers only enabled providers, defaults to

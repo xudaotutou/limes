@@ -203,23 +203,44 @@ fn parse_mcp_tools(row : Json) -> Array[Json] {
 }
 
 ///|
+/// One MCP server object (`GET /api/mcp-servers`, a create/update answer or a discovery
+/// answer) as the card's view model.
+fn mcp_server_from_row(row : Json) -> McpServerInfo {
+  {
+    name: json_string(row, "name"),
+    url: json_string(row, "url"),
+    auth_header: json_string(row, "auth_header"),
+    has_credential: json_bool(row, "has_credential"),
+    tools: parse_mcp_tools(row),
+    artifact: parse_mcp_artifact_text(row),
+    enabled: json_bool_or(row, "enabled", true),
+    sessions: parse_mcp_sessions(row),
+  }
+}
+
+///|
 /// `GET /api/mcp-servers` — `{servers: [...]}` (a bare array is tolerated).
 fn parse_mcp_servers(body : String) -> Array[McpServerInfo] {
   let out : Array[McpServerInfo] = []
   let data = parse_json(body)
   for row in list_rows(data, "servers") {
-    out.push({
-      name: json_string(row, "name"),
-      url: json_string(row, "url"),
-      auth_header: json_string(row, "auth_header"),
-      has_credential: json_bool(row, "has_credential"),
-      tools: parse_mcp_tools(row),
-      artifact: parse_mcp_artifact_text(row),
-      enabled: json_bool_or(row, "enabled", true),
-      sessions: parse_mcp_sessions(row),
-    })
+    out.push(mcp_server_from_row(row))
   }
   out
+}
+
+///|
+/// `POST /api/mcp-servers/{name}/discover` — `{server: {...}, discovered: N}`: the updated
+/// server (with its discovered tools) and the count saved. A missing server leaves the count
+/// at 0 and the caller falls back to the card's existing facts.
+fn parse_mcp_discover(body : String) -> (McpServerInfo?, Int32) {
+  let data = parse_json(body)
+  let count = json_int(data, "discovered")
+  let server = match json_field(data, "server") {
+    Object(_) => Some(mcp_server_from_row(json_field(data, "server")))
+    _ => None
+  }
+  (server, count)
 }
 
 ///|
@@ -1962,6 +1983,81 @@ fn App::save_mcp(self : App) -> Unit {
 }
 
 ///|
+/// `POST /api/mcp-servers/{name}/discover` — ask the saved MCP server for its live
+/// `tools/list` and save the discovered tools. Success updates the card in place from the
+/// answer and announces the count; a refusal/network error is shown in the console's words
+/// and leaves the stored tools untouched. 401 returns to the token form.
+fn App::discover_mcp(self : App, name : String) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.mcp_acting.get() != "" {
+    return
+  }
+  self.mcp_acting.set("discover:" + name)
+  self.clear_notice()
+  request(
+    "POST",
+    "/api/mcp-servers/" + encode_component(name) + "/discover",
+    token,
+    Some("{}"),
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.mcp_acting.set("")
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        let (updated, count) = parse_mcp_discover(reply)
+        match updated {
+          Some(server) => {
+            let next : Array[McpServerInfo] = []
+            for row in self.mcp_servers.get() {
+              if row.name == server.name {
+                next.push(server)
+              } else {
+                next.push(row)
+              }
+            }
+            self.mcp_servers.set(next)
+          }
+          None => ()
+        }
+        self.say(
+          "discovered " +
+          count.to_string() +
+          " tool(s) for MCP server \"" +
+          name +
+          "\"",
+          ok=true,
+        )
+        return
+      }
+      self.say(
+        registry_error_text(
+          "discover tools for the MCP server \"" + name + "\"",
+          status,
+          reply,
+        ),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.mcp_acting.set("")
+      self.say(
+        registry_network_text(
+          "discover tools for the MCP server \"" + name + "\"",
+          message,
+        ),
+      )
+    },
+  )
+}
+
+///|
 /// `DELETE /api/mcp-servers/{name}` — remove a server and reload the list.
 fn App::delete_mcp(self : App, name : String) -> Unit {
   let token = self.token.get()
@@ -2771,6 +2867,7 @@ fn providers_view(app : App) -> DomNode {
 fn mcp_card(app : App, index : Int32, server : McpServerInfo) -> DomNode {
   let busy = fn() { app.mcp_acting.get() != "" || app.mcp_loading.get() }
   let deleting = fn() { app.mcp_acting.get() == "delete:" + server.name }
+  let discovering = fn() { app.mcp_acting.get() == "discover:" + server.name }
   let tool_title = mcp_tool_names(server.tools)
   let children : Array[DomNode] = [
     card_head(server.name, [
@@ -2809,6 +2906,16 @@ fn mcp_card(app : App, index : Int32, server : McpServerInfo) -> DomNode {
       ],
     ],
     div(class=registry_actions_class()) <| [
+      action_button(
+        "mcp-discover-" + index.to_string(),
+        download_button_class(),
+        fn() { action_label(discovering(), "Discover tools", "Discovering…") },
+        busy,
+        fn() { app.discover_mcp(server.name) },
+        title=fn() {
+          "Ask this MCP server for its live tools/list and save the discovered tools"
+        },
+      ),
       action_button(
         "mcp-edit-" + index.to_string(),
         download_button_class(),
@@ -3026,13 +3133,13 @@ fn mcp_form(app : App) -> DomNode {
     ]),
     form_hint("mcp-key-hint", key_hint),
     form_hint("mcp-tools-hint", fn() {
-      "Adding a server stores it without any network probe. Tools may be left empty and supplied later; a re-edit replaces the stored list. Blank allowlist allows every session."
+      "Adding a server stores it without any network probe. Save it, then use Discover tools on its card to fetch the live tools/list and save the result; a re-edit replaces the stored list. Blank allowlist allows every session."
     }),
     form_hint("mcp-artifact-hint", fn() {
       "Artifact metadata is optional and follows the tool-artifact schema (name, version, description, runtime, sourceSha256, wasmSha256, optional visibility/inputSchema/permissions). It only feeds the read-only Tools view; the artifact must be served separately. A blank box clears an existing artifact on edit."
     }),
     form_hint("mcp-credential-hint", fn() {
-      "A non-blank auth header needs a token to lease; leave the header blank for a public server, or add the token before a session calls it."
+      "A non-blank auth header needs a token to lease; leave the header blank for a public server, or add the token before discovery or a session call."
     }),
   ]
   form_shell("mcp-form", children)

@@ -53,8 +53,10 @@ point at a file you can open. Limes v0.21.1, Apache-2.0 ([LICENSE](LICENSE), [NO
   role and no RBAC. The console's **Providers / MCP / Skills / Toolhost / Secrets / Retention**
   views (person APIs `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`,
   `/api/toolhost`, `/api/retention`; per-session provider override read/set/clear via
-  `GET,PUT /api/sessions/{id}/provider`) manage the registries; credentials are write-only and referenced by secret id; MCP servers may be
-  stored with `tools: []`; skills are imported from Git into `<home>/skills/` and mounted
+  `GET,PUT /api/sessions/{id}/provider`; `POST /api/mcp-servers/{name}/discover`) manage the
+  registries; credentials are write-only and referenced by secret id; MCP servers may be
+  stored with `tools: []` and explicitly probed with **Discover tools** (`initialize` →
+  `tools/list`, JSON/SSE, paginated) on request — never automatically; skills are imported from Git into `<home>/skills/` and mounted
   read-only at `/skills`; the local console manages a `limes-toolhost` container from the
   dedicated `ghcr.io/xudaotutou/limes-toolhost` image (`limes-toolhost:dev`), with
   `LIMES_TOOLHOST_URL` only as an external override. K8s toolhost lifecycle and skill delivery
@@ -90,7 +92,7 @@ point at a file you can open. Limes v0.21.1, Apache-2.0 ([LICENSE](LICENSE), [NO
 | `edge/` | optional MoonBit ASGI process: OpenAI/Anthropic, ACP, A2A, Agent Skills adapters over the console API; holds the console bearer token, no provider key/loop policy; not deployed by default (`just edge-test`). |
 | `schemas/` | cross-language JSON Schemas: `session-capabilities.v1.json`, `tool-manifest.v1.json` (the schema, not a parser, is truth). `limes-forge` compiles the manifest schema in (`just schemas`, gated by `schemas-check`); the Rust verifier keeps its own parser; both pinned to `tests/fixtures/schemas/tool-manifest/`. [schemas/README.md](schemas/README.md). |
 | `tools/limes-launcher/` | Windows host entry: starts `limes-console:dev` via Kiri's WSL Docker socket (`LIMES_LAUNCHER=socket`, `LIMES_LAUNCHER_PROFILE=kiri`; `up`/`down`/`status`); Linux counterpart `limes-console setup`/`start`/`down` ([docs/kiri-local.md](docs/kiri-local.md)). Since ADR 0035 it no longer checks or mounts `provider.key` or registry/secrets files: it mounts `<config>/secrets` read-write at `/config/secrets`, forwards `LIMES_PERSON_LABEL`/`LIMES_TOOLHOST_IMAGE`/lease env, lets the console manage registries, skills and the local toolhost, and cleans up a stale console-owned `limes-toolhost` on `up`/`down` (exact labels; foreign containers untouched). **P2 host bridge**: `lib/bridge.mjs` (same protocol; pure Node stdlib) + `lib/bridge-main.mjs` (`bridge` command, token env/state file, detached child/health, `up`/`down`), `<stateDir>/host-bridge.json` (`0600`, no token), PowerShell `FolderBrowserDialog` picker (injectable; `LIMES_HOST_BRIDGE_PICKER`), `test/bridge.test.mjs` + `entry`/`args`; [tools/limes-launcher/README.md](tools/limes-launcher/README.md). |
-| `ui/` | browser UI (MoonBit + luna, one static ES module); person **Proposals** view (`proposals.mbt`, v0.19.1; separate from read-only Tools panel), ADR 0035 **Providers / MCP / Skills / Toolhost** views plus **Secrets** and **Retention** (`registries.mbt`, `retention.mbt`, `registries_styles.mbt`; shared credential modes, metadata-only secret list/create/delete, optional MCP tools list, Git skill import, toolhost status/start/stop/restart, two-step retention prune), the session provider control and the New-session pre-launch provider choice + js/wire tests. **P2** `ui/src/bridge.mbt` (wired in `main.mbt`/`files.mbt`): `GET /api/host` parsing, bridge client (CORS bearer token, never console token), **Open a folder…**/**Save to folder…** flows, fake-bridge jsdom tests. **CSS**: `index.html` is a **1,831 B** base/token layer only (11 selectors/39 declarations; no view selector, `@media`, keyframe); all views use the **Luna CSS Style API** in five modules (`styles.mbt` + shared/Proposals/registry `luna_styles()`/`luna_css()`/`install_luna_styles()`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`), one `#luna-css` sheet; `moon.pkg` imports `mizchi/luna/x/css`; the whole page is mounted once and updates fine-grained through shared reactive components in `components.mbt` (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`; no root whole-page `render_to`); Providers/MCP credential modes (`keep`/`new`/`existing`/`clear`), provider `enabled`/`api_tags`/`anthropic_version`, Secrets and Retention views, and the session provider override are included; `build/ui/app.js` is **1,742,466 B** at v0.21.1 (was **1,423,796 B** at v0.20.0); five style modules / **260** styles / **251** helpers, sheet **8,678 B** / **291** atomic rules / **22** media blocks. [ui/README.md](ui/README.md). |
+| `ui/` | browser UI (MoonBit + luna, one static ES module); person **Proposals** view (`proposals.mbt`, v0.19.1; separate from read-only Tools panel), ADR 0035 **Providers / MCP / Skills / Toolhost** views plus **Secrets** and **Retention** (`registries.mbt`, `retention.mbt`, `registries_styles.mbt`; shared credential modes, metadata-only secret list/create/delete, optional MCP tools list, Git skill import, toolhost status/start/stop/restart, two-step retention prune), the session provider control and the New-session pre-launch provider choice + js/wire tests. **P2** `ui/src/bridge.mbt` (wired in `main.mbt`/`files.mbt`): `GET /api/host` parsing, bridge client (CORS bearer token, never console token), **Open a folder…**/**Save to folder…** flows, fake-bridge jsdom tests. **CSS**: `index.html` is a **1,831 B** base/token layer only (11 selectors/39 declarations; no view selector, `@media`, keyframe); all views use the **Luna CSS Style API** in five modules (`styles.mbt` + shared/Proposals/registry `luna_styles()`/`luna_css()`/`install_luna_styles()`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`), one `#luna-css` sheet; `moon.pkg` imports `mizchi/luna/x/css`; the whole page is mounted once and updates fine-grained through shared reactive components in `components.mbt` (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`; no root whole-page `render_to`); Providers/MCP credential modes (`keep`/`new`/`existing`/`clear`), provider `enabled`/`api_tags`/`anthropic_version`, Secrets and Retention views, and the session provider override are included; `build/ui/app.js` is **1,746,880 B** at v0.21.1 (was **1,423,796 B** at v0.20.0); five style modules / **260** styles / **251** helpers, sheet **8,678 B** / **291** atomic rules / **22** media blocks. [ui/README.md](ui/README.md). |
 | `skills/`, `human/` | the shipped reference skill catalog in the repository (reference `SKILL.md` packages such as `create-tool` and `jj`, usable as a source repo for console import; not baked into the runtime/toolhost images — local/socket sessions see only `<home>/skills/`, the person's Git-imported skills, mounted read-only at `/skills`); `human/` holds the one file a person writes (`inbox.jsonl`, read-only mount). |
 | `k8s/` | Kustomize overlays (`magpie-in-cluster`, `magpie-external`) over `deploy/kustomization.yaml` (GHCR images, launcher base/style). `session-storage-single-node` adds PVs/PVCs (`limes-session-records`, `limes-usage-ledger`, `limes-human-channels`): file/repo sources take the session-records claim (`LIMES_LAUNCHER_STATE_PVC`; console `/state/workspaces` + `/state/ephemeral`; Pod `/work` = `workspaces/<session>`; single-node; repo seeds incl. `.git`); `console.db` (+`-wal`/`-shm`; v5) and snapshot blobs stay on the console's own `limes-console-state` PVC (WAL local POSIX FS); human bytes/`project.md` on the human claim; `human_files`/`projects`/Git/registry rows in `console.db`; secrets out of band (K8s secret store/Secret wiring is not updated this iteration). Sources are off without the records claim; human-file attach/messages 501 without the human claim (project sessions start; `project.md` then doesn't reach the Pod). `tools/*` + MCP catalogs on `limes-console-state`; optional `deploy/toolhost-k8s.example.yaml` mounts it read-only for `--tools-dir`; `LIMES_TOOLHOST_URL`/`LIMES_TOOL_AUTO_GLOBAL`/`LIMES_TOOL_PROPOSALS`; Git token from Secret file/env (or `/config/git.token`), never manifest/DB/source. **K8s toolhost lifecycle and skill delivery are out of scope in v0.21.0** (ADR 0035): existing K8s provider/key, toolhost-example and skills shapes stay; the DB registries work wherever the console runs. [k8s/README.md](k8s/README.md). |
 | `deploy/` | manifests + `deploy/container/` images: `Containerfile` (runtime: Alpine + `libssl3` + static `limes`/`limes-mcp`/`limes-audit`, musl gateway, components; + `.toolbox`), `Containerfile.code-moonbit` (builder: Debian + MoonBit + forge/toolhost; glibc gateway), `Containerfile.toolhost` (toolhost + `moonrun`, no compiler/key; dev tag `limes-toolhost:dev`, released as `ghcr.io/xudaotutou/limes-toolhost`), `Containerfile.console` (console + `build/ui` + curl + `git`; kubectl unless `WITH_KUBECTL=0`), `Containerfile.console-image` (builder stage), `Containerfile.sandbox` (`limes-sandbox:dev`), `entry.sh`, hardened `run.sh`; `deploy/opensandbox/` profiles; `deploy/toolhost-k8s.example.yaml` (not in Kustomize base; K8s toolhost lifecycle unchanged/out of scope in v0.21.0); `compose.sandbox.yaml` removed with `sandboxd`. |
@@ -264,15 +266,19 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   `mcp_servers` rows in `console.db` and the secret store under `LIMES_CONSOLE_SECRETS_DIR`
   (local `/config/secrets`, outside `$LIMES_HOME`; values in `<secrets_dir>/<sec_…>` `0600`,
   dir `0700`; DB/audit/catalogs carry only `credential_ref` ids). `console/core/provider.mbt`
-  and `console/core/mcp.mbt` read a secret only to answer the authenticated internal
+  and `console/core/mcp.mbt` read a secret for the authenticated internal
   `POST /internal/provider/lease` and `/internal/mcp/lease` (`console/server/mcp_internal.mbt`),
-  which return one provider's or server's lease to that session's gateway. A lease-mode
+  which return one provider's or server's lease to that session's gateway; the person-triggered
+  MCP discovery in `console/server/mcp_discovery.mbt` also reads one stored MCP credential to
+  add its auth header to the console's own bounded `initialize`/`tools/list` probe (never
+  returned, logged or written). A lease-mode
   gateway (`LIMES_PROVIDER_LEASE=1`) starts without a provider key and keeps the leased key in
   memory; the legacy `LIMES_API_KEY`/`LIMES_GATEWAY_KEY_FILE` path remains only for console-less
   Compose/manual gateway deployments. No secret is written to `config.json`, `console.db`,
   audit, logs, argv, the agent env or session records. Only `console/launcher`,
   `console/src`, `console/core/provider.mbt`, `console/core/mcp.mbt` and
-  `console/server/mcp_internal.mbt`/`registries.mbt` may name a provider/secret key; only
+  `console/server/mcp_internal.mbt`/`registries.mbt`/`mcp_discovery.mbt` may name a
+  provider/secret key; only
   `console/launcher` and `console/src` spawn a process (`console/session`/`console/db` name no
   key and spawn nothing). `scripts/check-console-security.sh` is the source gate in
   `just check`. `setup` creates `<config>/secrets` (0700) and writes no `provider.key`; a
@@ -396,14 +402,18 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   and `session_header`. ADR 0035: `tests/provider_lease_tests.sh`, `tests/mcp_console_tests.sh`
   and `tests/tool_loop_tests.sh` cover DB providers/MCP servers, write-only secrets, Git skill
   import and the managed toolhost status; `console/db`/`console/server` registry tests cover DB
-  v5 registry operations; UI wire tests cover Providers/MCP/Skills/Toolhost/Secrets/Retention,
-  the session provider control and the shared fine-grained components. UI/CSS: js +
+  v5 registry operations; `tests/mcp_console_tests.sh` covers explicit MCP discovery
+  (`initialize` → `notifications/initialized` → `tools/list`, auth/session/protocol headers,
+  pagination, SSE, JSON-RPC/401/no-credential/404 failures, disabled-server discovery, catalog
+  refresh and audit); UI wire tests cover Providers/MCP/Skills/Toolhost/Secrets/Retention,
+  Discover tools, the session provider control and the shared fine-grained components. UI/CSS: js +
   `ui/test/wire.test.mjs` cover **Proposals**, the ADR 0035 registry views and the Luna CSS
   migration (base 1,831 B; one `#luna-css`; atoms per view, marker+atom classes, one sheet
   across view switching, no runtime-injected legacy style, P2 panels) — **111** js tests /
-  **1,572** wire assertions (1,297 from v0.20.0 + 172 registry + 13 registry in-place/edit-switch
+  **1,576** wire assertions (1,297 from v0.20.0 + 172 registry + 13 registry in-place/edit-switch
   + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
-  + 7 disabled-provider/retry/artifact + 3 New-form provider assertions). Console package tests total **470** (src 88, server 75, core 71,
+  + 7 disabled-provider/retry/artifact + 3 New-form provider assertions + 4 MCP Discover tools
+  assertions). Console package tests total **472** (src 88, server 77, core 71,
   launcher 149, session 41, db 46); gateway 54, forge 8; Node **125** tests;
   `tests/host_bridge_tests.sh`
   (`just bridge-test`, **382** checks) drives the Linux bridge with `LIMES_HOST_BRIDGE_PICKER`;
@@ -479,21 +489,21 @@ The streaming change is [ADR 0027](docs/adr/0027-streaming-observations-implemen
   every component/release README (GitHub slug rules; missing targets and `#fragment`s),
   every `docs/*.md` linked from README, ADR `Status:`/`Date:`,
   README version vs `crates/host/Cargo.toml` + `kernel/src/protocol.mbt`, aggregate counts
-  (`EXPECTED_CHECKS=1891`, `EXPECTED_MOON_TESTS=759`, no leftover `%%MOON_TESTS%%`) and
+  (`EXPECTED_CHECKS=1909`, `EXPECTED_MOON_TESTS=761`, no leftover `%%MOON_TESTS%%`) and
   "session record cannot be rewritten" wording. Do not sprinkle counts: the aggregate
   `just check` total is published only in README, `docs/verification.md` and `EXPECTED_CHECKS`;
   the MoonBit total in README and `EXPECTED_MOON_TESTS`; per-suite counts stay out of prose
   (suites print their own `ok` lines). Re-measure and bump README, `docs/verification.md` and
   both `EXPECTED_*` constants together when tests change. README's version must match the crate
-  and component version lines. Current v0.21.1: **1891** shell checks, **252** Rust tests,
-  **759** MoonBit tests (wasm 116 / js **111** / native **532**; console **470** = src 88,
-  server 75, core 71, launcher 149, session 41, db 46; gateway 54; forge 8), **111** UI js
-  tests, **1,572** wire assertions, **125** Node bridge/launcher tests, golden **43/43**
+  and component version lines. Current v0.21.1: **1909** shell checks, **252** Rust tests,
+  **761** MoonBit tests (wasm 116 / js **111** / native **534**; console **472** = src 88,
+  server 77, core 71, launcher 149, session 41, db 46; gateway 54; forge 8), **111** UI js
+  tests, **1,576** wire assertions, **125** Node bridge/launcher tests, golden **43/43**
   (all candidate-recorded; strict runtime protocol green), **35** ADRs; version **0.21.1**
   (patch on ADR 0035's v0.21.0; tags run only `release.yml`; all views on the Luna CSS Style API);
-  `build/ui/app.js` **1,742,466 B**; `index.html` 1,831 B; one-time mount, all views and
+  `build/ui/app.js` **1,746,880 B**; `index.html` 1,831 B; one-time mount, all views and
   the session shell fine-grained through shared `components.mbt` (no root `render_to`),
-  including Secrets/Retention and the session provider override.
+  including Secrets/Retention, the session provider override and New-session/MCP discovery.
 - **Update conventions.** When a change alters behaviour, a command, counts or layout, update
   the affected docs **in the same change**: current release notes (or a new
   `docs/releases/vX.Y.Z.md`), `docs/roadmap.md` when a phase ships, `docs/verification.md`,

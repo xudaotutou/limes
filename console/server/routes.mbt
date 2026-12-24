@@ -56,6 +56,7 @@ priv enum RouteKind {
   ProviderDefault
   McpServers
   McpServerDetail
+  McpServerDiscover
   Secrets
   SecretDetail
   Skills
@@ -433,14 +434,31 @@ fn match_route(raw_path : String) -> RouteMatch {
   }
   if raw_path.has_prefix("/api/mcp-servers/") {
     let rest = raw_path[17:].to_owned()
-    if rest.length() > 0 && !rest.contains("/") {
-      return {
-        kind: McpServerDetail,
-        raw_id: rest,
-        raw_sid: "",
-        raw_aid: "",
-        raw_tail: "",
-        allow: "PUT,DELETE",
+    match rest.find("/") {
+      None =>
+        if rest.length() > 0 {
+          return {
+            kind: McpServerDetail,
+            raw_id: rest,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "PUT,DELETE",
+          }
+        }
+      Some(index) => {
+        let raw_id = rest[:index].to_owned()
+        let suffix = rest[index:].to_owned()
+        if raw_id.length() > 0 && suffix == "/discover" {
+          return {
+            kind: McpServerDiscover,
+            raw_id,
+            raw_sid: "",
+            raw_aid: "",
+            raw_tail: "",
+            allow: "POST",
+          }
+        }
       }
     }
   }

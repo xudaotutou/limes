@@ -29,13 +29,13 @@ section_ok() { [ "$fails" -eq "$section_fails" ] && ok "$1"; }
 # docs/verification.md publish; bump it in the same change that bumps the suite, then run
 # this script and fix whatever it names. Per-suite counts are deliberately not published in
 # prose (they rot faster than the total): the suites print their own `ok` lines.
-EXPECTED_CHECKS=1891
+EXPECTED_CHECKS=1909
 
 # The other number: the MoonBit test total `just moon-test` reports — the kernel workspace,
 # the UI's js-target tests and the standalone gateway's native tests. Bump it with the test
 # sets in the same change; section 5 fails on a leftover %%MOON_TESTS%% placeholder or when
 # README/docs disagree with it.
-EXPECTED_MOON_TESTS=759
+EXPECTED_MOON_TESTS=761
 
 tmp=$(mktemp -d) || { echo "mktemp failed" >&2; exit 1; }
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM

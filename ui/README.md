@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,742,466 B release (~1.74 MB)
+build/ui/app.js       one ES module, no imports, 1,746,880 B release (~1.74 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -43,7 +43,7 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `POST /api/tool-proposals/{id}/reject` `{"reason":"…"}` or `{}` | **Reject** a pending proposal (a non-blank reason is trimmed and sent; otherwise `{}`) |
 | `POST /api/tool-proposals/{id}/revoke` `{}` | **Revoke** an active tool |
 | `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/api tags/anthropic version/enabled and the shared credential modes), delete, set default; the credential is one of `credential: {label, value}`, `credential_ref: "sec_..."`, `credential: null` (clear) or omitted (keep), and only `has_credential` is returned |
-| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}` | the **MCP** view: list, add (possibly with `tools: []`, no discovery probe), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete |
+| `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}`, `POST /api/mcp-servers/{name}/discover` | the **MCP** view: list, add (possibly with `tools: []`; no probe on add/edit), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete, and **Discover tools** (person-triggered `tools/list` probe saving the result) |
 | `GET /api/secrets`, `POST /api/secrets`, `DELETE /api/secrets/{id}` | the **Secrets** view: metadata list (never values), create `{kind, label, value}` (write-only), delete; a referenced secret answers `409` and the sentence is shown |
 | `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}` | the **Skills** view: list imported skills, import from Git (`{url, ref?, name?}`), delete |
 | `GET /api/toolhost`, `POST /api/toolhost/start\|stop\|restart` | the **Toolhost** view: managed/external status (`mode`, `url`, `image`, `status`, `detail`) and Start/Stop/Restart (no body) |
@@ -332,7 +332,8 @@ request runs.
 (`#mcp-url-<i>`), auth-header fact (`#mcp-auth-header-<i>`; "auth header: none (public)" when
 blank), credential fact (`#mcp-credential-<i>`), tool count (`#mcp-tools-count-<i>`: "no tools" /
 "1 tool" / "N tools", with the stored tool names as the title) and allowlist
-(`#mcp-sessions-<i>`: "all sessions" or "sessions: a, b"), plus **Edit** (`#mcp-edit-<i>`) and
+(`#mcp-sessions-<i>`: "all sessions" or "sessions: a, b"), plus **Discover tools**
+(`#mcp-discover-<i>`; "Discovering…" while in flight), **Edit** (`#mcp-edit-<i>`) and
 **Delete** (`#mcp-delete-<i>`). Add/edit form (`#mcp-form`): name (disabled on edit), URL, auth
 header (prefilled `authorization`; clearing it is sent as `""` = public), the shared credential
 mode and key/secret fields (`#mcp-cred-mode`, `#mcp-api-key`/`#mcp-secret`), optional **tools
@@ -353,6 +354,15 @@ editable field is sent). Add shows "Saving…" while in flight; success clears t
 `MCP server "x" added|updated|deleted` and reloads; `400` (reserved
 `limes_control`/`limes_tool_*`, bad URL), `409` (duplicate) and `404` sentences are shown with
 the form kept. `DELETE /api/mcp-servers/{name}` removes it.
+
+**Discover tools (`#mcp-discover-<i>`).** The card action sends
+`POST /api/mcp-servers/{name}/discover` with `{}` while the other MCP actions are disabled. On
+`200 {server, discovered}` the card is replaced in place from `server` (tools count/title
+update; no list reload) and the notice says `discovered N tool(s) for MCP server "x"`. A
+refusal (`400` missing credential, `404` unknown, `502` upstream/protocol) keeps the stored
+tools and shows the console sentence; a network error shows the network sentence; `401`
+returns to the token form. The form explains that adding/editing stores without a probe and
+that **Discover tools** fetches the live list.
 
 **Secrets (`#secrets-view`).** Opening the view discards any unsaved create-form drafts
 (kind/label/value), matching the provider/MCP forms; the value field is a password input and is
@@ -566,7 +576,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,742,466 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,746,880 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -617,8 +627,11 @@ CSS build step:
   override read, and the MCP artifact JSON field creates/prefills/clears `artifact`);
   1,562 → **1,569**.
   The New-form Provider select adds **3** assertions (enabled-only options, chosen provider
-  sent with the task, empty-provider hint); 1,569 → **1,572**.
-  Totals: **111** js tests and **1,572** wire assertions (v0.19.3: 73 / 1,131).
+  sent with the task, empty-provider hint); 1,569 → **1,572**. MCP `Discover tools` adds
+  **4** assertions (the button exists, a refused probe shows the console sentence and keeps
+  the old tools, success updates the card in place and announces the count, no list reload);
+  1,572 → **1,576**.
+  Totals: **111** js tests and **1,576** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -644,7 +657,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,572** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,576** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion
@@ -666,7 +679,9 @@ empty/error, add with write-only key + make default, duplicate 409, edit prefill
 keep-vs-rotate key, set default, delete and refusal/load/network errors; MCP list with
 empty-tools and allowlist shapes, add with `tools: []`/`sessions: null`, edit token/tools/
 allowlist/enabled/auth-header-public, client-side tools-JSON validation, duplicate/reserved
-400/409, delete/refusal/load errors; Skills empty, blank-URL validation, Git import with
+400/409, delete/refusal/load errors, and **Discover tools** (button present, refused probe
+shows the console sentence and keeps tools, success updates the card in place and announces
+the count, no list reload); Skills empty, blank-URL validation, Git import with
 in-flight cloning state, name filter, 400/network errors, short commit/source rendering,
 delete/refusal/load errors; Toolhost stopped/running/starting/failed/external states, Start/
 Stop/Restart, in-flight labels, soft failure as error, external override disabled, GET/POST/

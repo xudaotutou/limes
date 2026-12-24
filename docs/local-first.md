@@ -109,7 +109,7 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
   shows `API key: not set`).
 - **MCP servers** (`MCP` view; `GET/POST /api/mcp-servers`, `PUT/DELETE /api/mcp-servers/{name}`). A server stores `{name, url, auth_header?,
   tools?, artifact?, credential?|credential_ref?, sessions?, enabled?}`. `tools` may be **empty** (`tools: []`): the person can store a server
-  before supplying its tool list, and later discovery can fill it; there is no console-side network probe in this iteration. `sessions` is `null`
+  before supplying its tool list, then click **Discover tools** on its card (`POST /api/mcp-servers/{name}/discover`) to probe the saved server (`initialize` → `notifications/initialized` → `tools/list`, JSON or SSE, following `nextCursor` pages) and save the discovered list; adding/editing a server still makes no network probe. Discovery uses the stored URL/auth/secret, is bounded (10 s/request, 4 MiB/response, 20 pages, 256 tools), leaves the stored tools untouched on failure (400 missing credential, 502 upstream/protocol, 404 unknown), refreshes catalogs and audits `mcp_server_update` (`ok` true/false). `sessions` is `null`
   or empty for all sessions, or an explicit allowlist. Names `limes_control` and `limes_tool_*` are reserved. Reserved names, URL/tool/artifact
   validation and the allowlist are enforced at the API; the **MCP** form also has an optional **Artifact JSON** field for that metadata. Two enabled servers may not claim the same `artifact.name`
   (the create/update answers `409` instead of saving a row that would be missing from `/api/tools`, catalogs and leases); a blank artifact box on edit sends `null` to clear it.
@@ -921,7 +921,8 @@ allowed only for upload content.
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | Safe preview (415 unsupported, 413 too large; not audited) |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, when the local host bridge is running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote/no-env is `null` (P2) |
 | `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | Person provider registry: list/create (201)/update/delete (204)/set default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref`, mutually exclusive; never returns a secret; audits `provider_create`/`update`/`delete` |
-| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | Person MCP server registry: `tools` optional/`[]` allowed, optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; reserved names refused; no network probe; audits `mcp_server_create`/`update`/`delete` |
+| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | Person MCP server registry: `tools` optional/`[]` allowed, optional `artifact`, allowlist `sessions`, inline credential or `credential_ref`; reserved names refused; create/update make no network probe; audits `mcp_server_create`/`update`/`delete` |
+| `POST /api/mcp-servers/{name}/discover` | Person-triggered discovery: bounded `initialize` → `tools/list` (JSON/SSE, pages) with the stored credential; saves tools → 200 `{server, discovered}`; 400 missing credential, 404 unknown, 502 upstream/protocol, 500 save; failures keep the old tools; audits `mcp_server_update` (ok) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
@@ -1240,8 +1241,7 @@ unreachable from a gateway container; Kubernetes uses a Service/Pod name (its ex
 
 The old file-based registry is gone. Add a server in the **MCP** view or with the person API: the console stores `{name, url, auth_header?,
 tools?, artifact?, credential?|credential_ref?, sessions?, enabled?}` in `console.db`, and the gateway leases a credential (if any) from the console
-secret store. The person supplies the tool list (`[{name, description?, inputSchema?}]`) — the server may be stored with `tools: []` and the list
-filled later; no console-side discovery probe runs in this release. For a hand-run or external MCP server, list its tools explicitly:
+secret store. The person supplies the tool list (`[{name, description?, inputSchema?}]`) or stores the server with `tools: []` and clicks **Discover tools** to fetch its live `tools/list` (see the MCP view below); adding/editing the server makes no network probe and nothing discovers in the background. For a hand-run or external MCP server, list its tools explicitly:
 
 ```sh
 export CONSOLE=http://127.0.0.1:18991

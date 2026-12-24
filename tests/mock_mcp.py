@@ -65,11 +65,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep the test output clean
         pass
 
-    def _respond(self, status, payload):
-        data = json.dumps(payload).encode()
+    def _respond(self, status, payload, content_type="application/json", extra_headers=None):
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
-        self.send_header("content-type", "application/json")
+        self.send_header("content-type", content_type)
         self.send_header("content-length", str(len(data)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(data)
 
@@ -84,6 +86,8 @@ class Handler(BaseHTTPRequestHandler):
         }
         with open(record_path(), "w", encoding="utf-8") as f:
             f.write(json.dumps(record))
+        with open(os.path.join(record_dir, f"{port}.requests.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
 
         request = {}
         try:
@@ -92,6 +96,140 @@ class Handler(BaseHTTPRequestHandler):
             pass
         request_id = request.get("id")
         tool = (request.get("params") or {}).get("name", "unknown")
+        rpc_method = request.get("method", "")
+        params = request.get("params") or {}
+        base_path = self.path.split("?", 1)[0]
+
+        # Discovery probe (console-side initialize / notifications/initialized / tools/list).
+        if base_path.startswith("/discover"):
+            public = base_path.startswith(
+                ("/discover-public", "/discover-paged", "/discover-sse", "/discover-error", "/discover-dup")
+            )
+            if not public and headers.get("authorization", "") != "Bearer ghp_console_leased_42":
+                self._respond(
+                    401,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32001, "message": "missing or bad token"},
+                    },
+                )
+                return
+            if rpc_method == "initialize":
+                result = {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "mock-mcp", "version": "1"},
+                }
+                self._respond(
+                    200,
+                    {"jsonrpc": "2.0", "id": request_id, "result": result},
+                    extra_headers={"Mcp-Session-Id": "mock-session-1"},
+                )
+                return
+            if rpc_method == "notifications/initialized":
+                self._respond(202, {})
+                return
+            if rpc_method == "tools/list":
+                if headers.get("mcp-session-id") != "mock-session-1":
+                    self._respond(
+                        400,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {"code": -32600, "message": "missing Mcp-Session-Id"},
+                        },
+                    )
+                    return
+                if base_path.startswith("/discover-error"):
+                    self._respond(
+                        200,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "error": {"code": -32603, "message": "mock tools/list failed"},
+                        },
+                    )
+                    return
+                if base_path.startswith("/discover-sse"):
+                    payload = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request_id,
+                            "result": {
+                                "tools": [
+                                    {
+                                        "name": "sse_tool",
+                                        "description": "From SSE",
+                                        "inputSchema": {"type": "object"},
+                                    }
+                                ]
+                            },
+                        }
+                    )
+                    body_bytes = ("event: message\ndata: " + payload + "\n\n").encode()
+                    self._respond(200, body_bytes, content_type="text/event-stream")
+                    return
+                if base_path.startswith("/discover-dup"):
+                    if params.get("cursor") == "dup-2":
+                        tools = [{"name": "alpha", "description": "Repeated", "inputSchema": {"type": "object"}}]
+                    else:
+                        tools = [{"name": "alpha", "description": "First", "inputSchema": {"type": "object"}}]
+                        self._respond(
+                            200,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": request_id,
+                                "result": {"tools": tools, "nextCursor": "dup-2"},
+                            },
+                        )
+                        return
+                    self._respond(
+                        200,
+                        {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}},
+                    )
+                    return
+                if base_path.startswith("/discover-paged"):
+                    if params.get("cursor") == "page-2":
+                        tools = [
+                            {"name": "beta", "description": "Second page", "inputSchema": {"type": "object"}}
+                        ]
+                    else:
+                        tools = [
+                            {"name": "alpha", "description": "First page", "inputSchema": {"type": "object"}}
+                        ]
+                        self._respond(
+                            200,
+                            {
+                                "jsonrpc": "2.0",
+                                "id": request_id,
+                                "result": {"tools": tools, "nextCursor": "page-2"},
+                            },
+                        )
+                        return
+                    self._respond(
+                        200,
+                        {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}},
+                    )
+                    return
+                tools = [
+                    {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+                    {"name": "search", "description": "Search", "inputSchema": {"type": "object"}},
+                ]
+                self._respond(
+                    200,
+                    {"jsonrpc": "2.0", "id": request_id, "result": {"tools": tools}},
+                )
+                return
+            self._respond(
+                200,
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32601, "message": "mock discovery: unknown method"},
+                },
+            )
+            return
 
         if self.path.startswith("/fail"):
             self._respond(

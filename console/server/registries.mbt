@@ -2476,6 +2476,7 @@ async fn handle_registry_route(
       } else {
         handle_mcp_server_update(state, req, res, who, id)
       }
+    McpServerDiscover => handle_mcp_server_discover(state, req, res, who, id)
     Secrets =>
       if req.meth is @http.Post {
         handle_secret_create(state, req, res, who)
@@ -2504,6 +2505,7 @@ fn route_is_registry(kind : RouteKind) -> Bool {
     | SessionProvider
     | McpServers
     | McpServerDetail
+    | McpServerDiscover
     | Secrets
     | SecretDetail
     | Skills

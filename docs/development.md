@@ -337,15 +337,15 @@ rules** (+14, counting `._hash` incl. `:hover`/`:focus-visible`/`:disabled` and 
 rules) and **22 media blocks** (+3: P2 520px action-fill flex, save-panel-actions width+margin, save-actions
 width). **Tests:** `styles_wbtest.mbt`, `styles_migration_wbtest.mbt` (still 6 tests; old-declaration manifest,
 helper→atom wiring, 28 P2 helper cases, purity), and `bridge_wbtest.mbt` (+11 tests) cover the CSS; `ui/test/wire.test.mjs`
-(**1,572** assertions) asserts the base layer, wired atoms per view, fake-bridge flows, the ADR 0035
+(**1,576** assertions) asserts the base layer, wired atoms per view, fake-bridge flows, the ADR 0035
 registry views, Proposals, Tools artifacts, Files and Projects, the session shell/auth/new
 form/human files (including fine-grained in-place update assertions), shared reactive
 components (`ui/src/components.mbt`), Secrets/Retention and provider-gap controls, and one
-unchanged `#luna-css`; totals **111** js tests / **1,572** wire assertions (v0.20.0: 84 / 1,297). The whole page is mounted once and updates
+unchanged `#luna-css`; totals **111** js tests / **1,576** wire assertions (v0.20.0: 84 / 1,297). The whole page is mounted once and updates
 fine-grained (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`); there is no root
 whole-page `render_to`. Architecture/migration:
 [ui/README.md](../ui/README.md#css-architecture-v0193). **Bundle tradeoff:** `build/ui/app.js` is
-**1,742,466 B** at v0.21.1 (1,423,796 B at
+**1,746,880 B** at v0.21.1 (1,423,796 B at
 v0.20.0 (+175,059 B over v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
 while `index.html` stays the 1,831 B base layer; follow-ups/measurements:
 [v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements), [v0.20.0](releases/v0.20.0.md#verification) release

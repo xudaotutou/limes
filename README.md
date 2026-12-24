@@ -11,8 +11,8 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
 
 | | |
 |---|---|
-| version | `0.21.1`: patch on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closes the person-flow gaps: Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes. K8s toolhost lifecycle and skill delivery remain out of scope. [Release notes](docs/releases/v0.21.1.md) |
-| checks | **1891** offline shell checks, **252** Rust tests, **759** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,572** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
+| version | `0.21.1`: patch on **person, not operator (ADR 0035)**. v0.21.0 gave the person the console-managed registries in `console.db` schema v5 (providers, MCP servers, skills, secret metadata and the toolhost singleton), a console-owned secret store outside the DB (values only in files, DB refs only), write-only secrets, Git-imported skills mounted read-only at `/skills`, and a local `limes-toolhost` container managed by the console from the dedicated `ghcr.io/xudaotutou/limes-toolhost` image under one principal (`LIMES_PERSON_LABEL`, default `person`; no operator role). v0.21.1 closes the person-flow gaps: Secrets/Retention/artifact UI, **pre-launch provider choice**, disabled-provider overrides, managed-toolhost `served`, duplicate artifacts, secret store outside home, stale-toolhost replacement and audit/import fixes. Since the tag, main adds **MCP `Discover tools`** (`initialize` → `tools/list`, saved to the server row). K8s toolhost lifecycle and skill delivery remain out of scope. [Release notes](docs/releases/v0.21.1.md) |
+| checks | **1909** offline shell checks, **252** Rust tests, **761** MoonBit tests (offline and key-free); plus **111** UI js tests / **1,576** wire assertions, **125** Node bridge/launcher tests, golden **43/43** and **35** ADRs — see [Verification](docs/verification.md) |
 | images | `ghcr.io/xudaotutou/limes` (runtime: static host, MCP/audit, dynamic-musl gateway, harness components), `ghcr.io/xudaotutou/limes-console` (console + browser UI + `git`) and `ghcr.io/xudaotutou/limes-toolhost` (dedicated toolhost: static `limes-toolhost` + `moonrun`, no compiler or key); the `limes-toolhost:dev` local tag is the same Containerfile; the `limes:code-moonbit` builder is dev/CI-only and not published. [Deploying](docs/deploy.md) |
 | licence | Apache-2.0 |
 
@@ -69,8 +69,10 @@ Kubernetes Deployment. [ADR 0030](docs/adr/0030-containerized-console-and-socket
   **Toolhost** views (APIs `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`,
   `/api/toolhost`) manage the person's configuration from the browser. Provider and MCP
   credentials are write-only: values live in the console's secret store, the DB holds only
-  `credential_ref` ids, and an MCP server may be stored with an empty tool list for later
-  discovery. Skills are imported from a Git repository by the person and mounted read-only at
+  `credential_ref` ids, and an MCP server may be stored with an empty tool list; **Discover
+  tools** (`POST /api/mcp-servers/{name}/discover`) probes the saved server (`initialize` →
+  `tools/list`, JSON or SSE, paginated) and saves the discovered list, while adding/editing the
+  server still makes no network probe. Skills are imported from a Git repository by the person and mounted read-only at
   `/skills`; the host indexes them per run and never injects them into the prompt
   ([ADR 0035](docs/adr/0035-person-console-registries-and-toolhost.md),
   [Skills](skills/README.md)).
@@ -242,8 +244,8 @@ and evidence** (egress control, tamper-evident evidence, a gateway spend ceiling
 credentials), with the local sandbox as the active runtime track; **P3 connectors/object
 storage** follow the security track, and the workspace-files/executor contract comes later.
 Tool-plane Phase 2 items (capability grammar v2/partial grants, workspace tools,
-`value_ref`/secret broker, version upgrade), MCP discovery, OAuth refresh and SQLite Phase 2/3
-are trigger-based/future; PR/`gh`, SSH, force push, zip bundles and marketplace/OCI signing are
+`value_ref`/secret broker, version upgrade), automatic/background MCP discovery, MCP
+resources/prompts, OAuth refresh and SQLite Phase 2/3 are trigger-based/future; PR/`gh`, SSH, force push, zip bundles and marketplace/OCI signing are
 deferred. Frontend/CI follow-ups (static CSS precompile, JS minify/split, Playwright visual
 pass, cache/branch-protection tuning) are non-blocking. **Refused by design:** a scheduler,
 per-command approval/policy, hidden prompt policy, automatic capture of model behaviour,
@@ -275,7 +277,7 @@ per-user RBAC and a loop marketplace. The order and revisit triggers are in
 | [Architecture and contract](docs/architecture.md) | the four boundaries, control plane, five imports, a turn's flow, the meter |
 | [Async WIT, in depth](docs/async-architecture.md) | what the async ABI changed, measured, and its limits |
 | [Audit](docs/audit.md) | the hash-chained ledger and exec record: what they prove and do not |
-| [Verification](docs/verification.md) | what the **1891** shell checks, **252** Rust tests and **759** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
+| [Verification](docs/verification.md) | what the **1909** shell checks, **252** Rust tests and **761** MoonBit tests cover, plus UI wire, Node, golden and P2 layers |
 | [Benchmarks](docs/benchmarks.md) | the polling tax, four harnesses on one model, and the three-arm experiment |
 | [Limitations](docs/limitations.md) | what is not solved, the measurement that shows it, and deliberate non-goals |
 | [Roadmap](docs/roadmap.md) | release by release, what is next, and what is refused |

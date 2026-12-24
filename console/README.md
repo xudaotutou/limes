@@ -43,7 +43,7 @@ Contract state at v0.21.1: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests at v0.21.1: **470** (src 88, server 75, core 71, launcher 149, session 41, db 46); v0.20.0 was
+Package tests at v0.21.1: **472** (src 88, server 77, core 71, launcher 149, session 41, db 46); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -464,7 +464,7 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | safe preview; 415/413 |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, with the local bridge running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote stays `null` |
 | `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/partial update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response `has_credential` only; a disabled provider is refused as default/override (409), its overrides are cleared, and GET reports `null`; audits `provider_*` (inline secret also `secret_set`) |
-| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; no network probe; audits `mcp_server_*` (inline secret also `secret_set`) |
+| `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}`; `POST /api/mcp-servers/{name}/discover` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; create/update make no network probe; **discover** runs a person-triggered bounded `initialize` → `tools/list` (JSON/SSE, `nextCursor` pages) with the stored credential and saves the tools (400 missing credential, 502 upstream, 404 unknown; failure keeps old tools); audits `mcp_server_*` and `mcp_server_update` for discovery (inline secret also `secret_set`) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
 | `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | managed local toolhost or external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` + `detail`); audits `toolhost_*` |
@@ -608,7 +608,7 @@ never reads `console.db`. Reserved names `limes_control`/`limes_tool_*` are reje
 `mcp_servers` rows. **Proposals** (v0.19.1) is the person capability UI; **Providers**, **MCP**,
 **Secrets**, **Skills**, **Toolhost** and **Retention** are the ADR 0035/retention views, and the
 session detail carries the per-session provider control (`GET,PUT /api/sessions/{id}/provider`). There is no auto-capture/counter/implicit `reusable`, auto-deopt,
-executor routing, workspace tools, partial narrowing, `value_ref` broker or MCP server discovery; the manual
+executor routing, workspace tools, partial narrowing, `value_ref` broker or automatic/background MCP server discovery (explicit **Discover tools** exists, as do OAuth refresh, resources/prompts and a stateful SSE client); the manual
 `serve <manifest...>` path remains for external artifacts, and `limes-toolhost register` is a manifest-verifying
 helper whose registry file is no longer a console input. See
 [docs/mcp.md](../docs/mcp.md#model-proposed-tools-adr-0033-phase-1),
@@ -746,7 +746,7 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
 - **ADR 0035 registries on K8s are partial by plan.** `console.db` holds providers/MCP servers/skills/secret
   metadata wherever the console runs, but K8s toolhost lifecycle, K8s skill delivery and the K8s secret-store/
   Secret wiring for the new registry credentials are out of scope this iteration (the manifests keep the
-  pre-v0.21 provider-key/toolhost-example/skills shape). MCP server-side discovery, OAuth refresh-token
+  pre-v0.21 provider-key/toolhost-example/skills shape). Automatic/background MCP discovery, OAuth refresh-token
   custody, secret reveal/history, per-user RBAC, non-Git skill sources and migrating old v4 registry files are
   not implemented. The managed toolhost status is reported state (startup/actions), not a health supervisor.
   See [docs/limitations.md](../docs/limitations.md#tools-toolhost-and-wasm).
