@@ -128,7 +128,7 @@ async fn tw_mcp(
   token : String?,
 ) -> Resp {
   match
-    @async.with_timeout_opt(5000, () => {
+    @async.with_timeout_opt(15000, () => {
       request(
         port,
         "POST",

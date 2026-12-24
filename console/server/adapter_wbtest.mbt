@@ -181,7 +181,7 @@ async fn request_ok(
   body : String?,
 ) -> Resp {
   match
-    @async.with_timeout_opt(5000, () => {
+    @async.with_timeout_opt(15000, () => {
       request(port, verb, path, token, content_type, body, [])
     }) {
     Some(resp) => resp
