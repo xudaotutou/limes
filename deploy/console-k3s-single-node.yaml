@@ -92,10 +92,11 @@
 #   subPath shapes.
 #
 #   The console keeps its existing `limes-console-state` PVC for its own files: console.db
-#   (+ transient -wal/-shm), schema v3, with launches/console audit/file-facts/human_files/
-#   projects metadata, artifact snapshots (outputs, declared, pinned) under
-#   files/<id>/artifacts/, and disposable workspace copies. A v1/v2 database migrates to v3
-#   on first open; an older console refuses v2/v3 (back up before upgrading/downgrading).
+#   (+ transient -wal/-shm), schema v6, with launches/console audit (including the v6 target
+#   detail)/file-facts/human_files/projects/tool/registry metadata, artifact snapshots
+#   (outputs, declared, pinned) under files/<id>/artifacts/, and disposable workspace copies.
+#   A v1–v5 database migrates to v6 on first open; an older console refuses a newer DB (back
+#   up before upgrading/downgrading).
 #   Legacy launches.jsonl,
 #   console-audit.jsonl and files/<id>/{sources,artifacts}.json are imported once and renamed
 #   .imported. It gains five extra mounts on top of it:

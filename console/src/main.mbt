@@ -74,7 +74,7 @@ async fn print_banner(config : @core.Config, actual : String) -> Unit {
       )
     @core.LauncherBackend::K8s =>
       print_line(
-        "  launcher: k8s (\{config.launcher.command}; image \{config.launcher.image}; namespace \{opt(config.launcher.namespace, "the current context")}; key from \{if config.launcher.key_secret is Some(_) { "a Secret reference" } else { "the key file, inlined into the Pod spec" }})",
+        "  launcher: k8s (\{config.launcher.command}; image \{config.launcher.image}; namespace \{opt(config.launcher.namespace, "the current context")}; key from \{if config.launcher.provider_lease { "the console provider lease (a configured key source is ignored)" } else if config.launcher.key_secret is Some(_) { "a Secret reference" } else { "the key file, inlined into the Pod spec" }})",
       )
   }
   if config.retention_days > 0 {

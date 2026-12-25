@@ -38,7 +38,7 @@
 #     workspaces/<session> subPath (read-only). With the component installed,
 #     GET /api/host reports files:true; deploy/console.yaml alone leaves file sources off
 #     (files:false). File-facts metadata (including human_files) lives in /state/console.db
-#     (schema v2; artifacts.from = outputs|pinned|declared) and artifact snapshots under
+#     (schema v6; artifacts.from = outputs|pinned|declared) and artifact snapshots under
 #     /state/files/<session>/artifacts/; both stay on limes-console-state (not on the claim,
 #     never mounted into a session Pod, so the agent cannot rewrite them), and only the seed
 #     and work copy are shared. Declared artifacts come from the model-written
@@ -54,7 +54,7 @@
 #     or local /config/git.token), never part of this component. console.db is SQLite WAL
 #     and needs a local POSIX filesystem: keep it on the console's RWO state PVC, never on the
 #     RWX/NFS claim; the install is single-node only (multi-node/HA is Phase 2/Postgres). A
-#     v1/v2 database migrates to v3 on first open; an older console refuses v2/v3. Back it up
+#     v1–v5 database migrates to v6 on first open; an older console refuses a newer DB. Back it up
 #     with sqlite3 ".backup"/"VACUUM INTO" (or a consistent DB+WAL/SHM copy) plus the
 #     snapshots and the human-channels host dir.
 #

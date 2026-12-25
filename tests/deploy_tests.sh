@@ -309,10 +309,29 @@ if awk '
   /^[[:space:]]*initContainers:[[:space:]]*$/ { f=1; next }
   f && /^[[:space:]]*containers:[[:space:]]*$/ { exit }
   f { print }
-' "$CONSOLE" | grep -qF -- 'mountPath: /config/secrets'; then
-  ok "console: an init container owns the secret-store volume for uid 1000 (chown 1000:1000 + chmod 0700) before the non-root console starts"
+' "$CONSOLE" | grep -qF -- 'mountPath: /config/secrets' &&
+   awk '
+  /^[[:space:]]*initContainers:[[:space:]]*$/ { f=1; next }
+  f && /^[[:space:]]*containers:[[:space:]]*$/ { exit }
+  f { print }
+' "$CONSOLE" | grep -qF -- 'name: limes-console-secrets-perms'; then
+  ok "console: the limes-console-secrets-perms init container owns the secret-store volume for uid 1000 (chown 1000:1000 + chmod 0700) before the non-root console starts"
 else
-  bad "console: deploy/console.yaml lacks the secret-store permission init container (PVC roots are root-owned; ensure_secrets_dir cannot chmod a foreign directory)"
+  bad "console: deploy/console.yaml lacks the limes-console-secrets-perms init container (PVC roots are root-owned; ensure_secrets_dir cannot chmod a foreign directory)"
+fi
+key_env_block=$(awk '
+  /name: LIMES_LAUNCHER_KEY_SECRET/ { f=1 }
+  f { print; n++ }
+  n >= 7 { exit }
+' "$CONSOLE")
+if printf '%s\n' "$key_env_block" | grep -qF -- 'secretKeyRef' &&
+   printf '%s\n' "$key_env_block" | grep -qF -- 'name: limes-credentials' &&
+   printf '%s\n' "$key_env_block" | grep -qF -- 'key: provider-key' &&
+   printf '%s\n' "$key_env_block" | grep -qF -- 'optional: true' &&
+   ! grep -qF -- '- { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }' "$CONSOLE"; then
+  ok "console: the provider-key Secret is an optional secretKeyRef, so a lease-only install needs no limes-credentials Secret and lacks the env (no CreateContainerConfigError)"
+else
+  bad "console: LIMES_LAUNCHER_KEY_SECRET must be an optional secretKeyRef to limes-credentials/provider-key so lease-only installs work without the Secret"
 fi
 secret_pvc_block=$(awk '
   /^[[:space:]]*name:[[:space:]]*limes-console-secrets[[:space:]]*$/ { f=1; next }

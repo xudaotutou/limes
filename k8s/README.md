@@ -76,10 +76,12 @@ kubectl --context <context> -n limes create secret generic limes-console-token \
   --from-literal=token="$(openssl rand -hex 32)"
 
 # 3. the provider key every session gateway reads (data key: provider-key).
-#    Required for the default provider-key mode. If you enable console provider leasing
-#    (LIMES_LAUNCHER_MCP_INTERNAL_URL + LIMES_MCP_INTERNAL_TOKEN, which also switches the MCP
-#    lease on), no key source is needed; a still-configured limes-credentials is then ignored
-#    with a startup warning. The console secret store (below) must be writable either way.
+#    Required for the default provider-key mode; OPTIONAL for a lease-only install. The console
+#    Deployment references it with `optional: true`, so omitting the Secret in lease mode leaves
+#    the env unset instead of blocking the Pod. Enable console leasing with
+#    LIMES_LAUNCHER_MCP_INTERNAL_URL + LIMES_MCP_INTERNAL_TOKEN (which also switches the MCP
+#    lease on); a still-configured limes-credentials is then ignored with a startup warning.
+#    The console secret store (below) must be writable either way.
 kubectl --context <context> -n limes create secret generic limes-credentials \
   --from-file=provider-key=/secure/limes-provider-key
 
@@ -95,8 +97,11 @@ kubectl --context <context> apply -k k8s/overlays/magpie-in-cluster
 A missing host directory does not stop the console (its own `/state` is on
 `limes-console-state`), but session Pods then fail to write record and ledger and no human
 inbox can be written; `console.db` and snapshots are not there either
-([Control-plane database](#control-plane-database-consoledb)). A missing Secret leaves a Pod
-in `CreateContainerConfigError`, hence the order.
+([Control-plane database](#control-plane-database-consoledb)). A missing `limes-console-token`
+leaves the console Pod in `CreateContainerConfigError`; the key Secret is referenced with
+`optional: true` on the console, so lease-only installs can omit `limes-credentials`. In key
+mode a missing `limes-credentials` makes the console fail startup validation with a clear
+log sentence and leaves session Pods unable to mount their key — create it before applying.
 `limes-credentials` is only referenced — the console hands the Secret *name* to each session
 Pod's gateway, never the key. Under console provider leasing the gateway receives no key or
 API base; the lease supplies the provider's base URL/wire style at call time. Enabling the
@@ -358,7 +363,7 @@ lifecycle: [operations](../docs/operations.md#local-host-bridge)):
   uploads, one Git repo/clone or a Project, the shared session-storage claim, the human claim
   and `limes-console-state`.
 - **No bridge DB/audit change.** The bridge adds no table, column, migration, audit action or
-  Service; `console.db` is schema v6 since ADR 0035 and its 24 audit actions are unchanged by
+  Service; `console.db` is schema v6 since ADR 0036 [v5 since ADR 0035] and its 24 audit actions are unchanged by
   P2. The container smoke asserts `host_bridge: null` where no bridge exists (K8s/`serve`) and
   the local lifecycle only on `start`/`down`.
 
@@ -635,8 +640,9 @@ before upgrading; an older console refuses a v2/v3/v4/v5/v6 database.
 kubectl --context <context> delete -k k8s/overlays/magpie-in-cluster
 ```
 
-deletes the Namespace (with every session Pod), console Deployment, Service and RBAC, all four
-PVCs, and the three cluster-scoped `PersistentVolume` objects (which can stay pending until
+deletes the Namespace (with every session Pod), console Deployment, Service and RBAC, all five
+PVCs (`limes-console-state`, `limes-console-secrets`, and the three session-storage claims), and
+the three cluster-scoped `PersistentVolume` objects (which can stay pending until
 claims are released). PVs use reclaim `Retain` and Kubernetes never deletes a `hostPath`
 directory: **the session records (including `workspaces/` and `ephemeral/`), usage ledger and
 human channel (inbox, human files, `project.md`) under

@@ -697,10 +697,28 @@ async fn handle_mcp_server_discover(
   let home = state.config.home
   let row = match @db.get_mcp_server(home, name) {
     Ok(Some(value)) => value
-    Ok(None) =>
+    Ok(None) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, None),
+      )
       return Err(api_error(404, "no MCP server named " + rust_quote(name)))
-    Err(error) =>
+    }
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_discover(name, None),
+      )
       return Err(api_error(500, "could not read the MCP server: " + error))
+    }
   }
   let tools = match discover_mcp_server_tools(state, row) {
     Ok(value) => value

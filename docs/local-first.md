@@ -545,7 +545,7 @@ session, takes deliverables out, saves chosen files to a local folder, exports a
   `<home>/workspaces/<session>/` (`.git` included), or a **Project** (repo + person instructions); seed read-only to the agent; metadata in
   `console.db` (`file_sessions`, `sources`, `projects`; schema v6; legacy `files/<session>/sources.json` imported once).
 - **Human files** — attached to a **running** session on the human channel (`<home>/human/<session>/files/<relpath>`, read-only at
-  `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, schema v2). See [Human
+  `/human/files/<relpath>`); not sources, no seed copy, no restart, no auto message; metadata in `console.db` (`human_files`, since schema v2; current v6). See [Human
   files](#human-files-in-a-running-session-humanfiles).
 - **Workspace** — ephemeral copy `<home>/ephemeral/<session>/work` which the agent edits; `workspace.diff` sits next to it.
 - **Artifacts** — files under `outputs/` snapshotted once the session is not running, pinned workspace files (**Keep as output**), and model-declared
@@ -770,7 +770,7 @@ read them (storage and permission detail: [architecture](architecture.md#session
   session Pod mounts its `<session>` subPath read-only at `/human`. Attaching needs `LIMES_LAUNCHER_HUMAN_PVC` and the same reachable-human-channel
   check as `POST /messages` (`501` when the launch record's `human_claim` is missing/mismatched; local/socket have no such check). The `human_files`
   rows are in `console.db` on the console's own PVC.
-- **Record and audit.** `console.db` schema v2 records `human_files` rows (`id` `hf_<24 hex>`, `session`, `name`, `bytes`, `sha256`, `created_at`,
+- **Record and audit.** `console.db` (current schema v6) records `human_files` rows since v2 (`id` `hf_<24 hex>`, `session`, `name`, `bytes`, `sha256`, `created_at`,
   unique per session+name); the seventh console audit action is `human_file`, recording success and failed attempts with the session id, never file
   bytes or tokens.
 
@@ -1066,8 +1066,9 @@ live name, unique `(name, version)`, one live grant per tool, scope/session chec
 `ON DELETE CASCADE`, singleton `toolhost`). Schema is `PRAGMA user_version = 6`: **v2** added `human_files` and widened `artifacts.from` to
 `declared`; **v3** added nullable `sources.url/ref/commit`, rebuilt `file_sessions` for mode `repo`, and created `projects`; **v4** added `tools`,
 `tool_builds`, `capability_grants`, `control_events`; **v5** adds `providers`, `provider_sessions`, `mcp_servers`, `mcp_server_sessions`, `skills`,
-`secrets` and `toolhost`. A v1–v4 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
-tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v6; an older console refuses a v5 DB (no downgrade).
+`secrets` and `toolhost`; **v6** (ADR 0036) adds `console_audit.detail` (`TEXT NOT NULL DEFAULT ''`; existing rows `''`, append-only triggers kept) and
+`GET,HEAD /api/audit` reads it. A v1–v5 DB migrates on first open with rows preserved (legacy rows get `NULL` Git columns; v3→v4 and v4→v5 start the new
+tables empty — there is no import from the removed file-based registry files); a fresh DB ends at v6; an older console refuses a v6 DB (no downgrade).
 `request_id` is not unique (stop copies repeat it; replay uses the newest row). Per-table schema: [operations: Console state
 store](operations.md#console-state-store-sqlite-wal).
 
@@ -1125,7 +1126,7 @@ up together with the secret store and the rest of the state:
 - `the console secret directory is empty; set LIMES_CONSOLE_SECRETS_DIR …` / `refusing to use the console secret directory …`: the secrets dir is
   unset, a symlink or not a directory. On the local path `start` sets `/config/secrets`; for `serve` set `LIMES_CONSOLE_SECRETS_DIR` (or let it
   default to `<home>.secrets`); restore the real directory (do not symlink it).
-- `the database schema version 3 is newer than this console supports (v2)`: the DB was migrated by a newer console. No automatic downgrade; restore
+- `the database schema version 7 is newer than this console supports (v6)`: the DB was migrated by a newer console. No automatic downgrade; restore
   the pre-upgrade backup, or let the newer console open the older DB after taking a backup.
 - **Git/push/project/human/declared failures:** see [Repository sources](#repository-sources-git-p1b),
   [Export/push](#export-a-patch-and-push-a-branch), [Projects](#projects), [Human files](#human-files-in-a-running-session-humanfiles) and [declared
@@ -1419,7 +1420,7 @@ phase and soft stop (`REQUIRE=1` in CI).
 |---|---|
 | `the config directory … is the same directory` / `is inside the console home` / `the console home … is inside the config directory` | Config dir (secrets, `git.token`) must live outside `LIMES_HOME`, and the home must not sit under the config dir. Move one or set `--config-dir`. |
 | `no config.json at …` | `start`/`down` need a config written by `setup` in the same config dir (`--config-dir`/`LIMES_CONSOLE_CONFIG_DIR`). |
-| `no provider configured` / provider lease fails | The console has no enabled provider yet: add one in the **Providers** view or `POST /api/providers` (a `provider.key` is no longer read by `setup`/`start`/`serve`). K8s keeps its legacy Secret path. |
+| `no provider configured` / provider lease fails | The console has no enabled provider yet: add one in the **Providers** view or `POST /api/providers` (a `provider.key` is no longer read by `setup`/`start`/`serve`). On K8s the key Secret reference is optional: lease-only installs need no `limes-credentials`, and a configured key source is ignored with a warning under lease. |
 | Toolhost shows `failed` / active DB tools are `served:false` | The managed image is missing (`just image-toolhost`, or set `LIMES_TOOLHOST_IMAGE` to a published tag like `ghcr.io/xudaotutou/limes-toolhost:0.21.2`) or the runtime refused to start it; the view's `detail` says why. Start/restart from the **Toolhost** view or `POST /api/toolhost/start`. |
 | `could not run "kiri"` / `probe timed out after 10000ms` / `engine is not ready` | Runtime not on `PATH` or its engine/VM not running. Start it or pass `--runtime`; a probe is bounded at 10 s. |
 | `Kiri on Linux needs a Docker-compatible socket …` | Kiri has no fixed socket path: pass `--socket PATH`/`LIMES_CONSOLE_SOCKET` or choose docker/podman; Windows/Kiri uses `tools/limes-launcher`. |

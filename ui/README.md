@@ -596,7 +596,10 @@ CSS build step:
   panel as fine-grained regions, no root effect) adds **+31,424 B**; the feature-completion
   pass (provider api tags/anthropic version/enabled and shared credential modes, the Secrets
   view and stored-secret picker, the detail session-provider control and the Retention view)
-  adds **+104,389 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
+  adds **+104,389 B**; the v0.21.1 closure pass (pre-launch provider select,
+  disabled-provider/Retry fixes and provider-gap controls) adds **+18,485 B**; v0.21.2's
+  Discover tools adds **+4,414 B**; post-v0.21.2 on main (Proposals pending badge/toolhost
+  refresh and credential-health warnings) adds **+7,817 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -640,7 +643,8 @@ CSS build step:
   sent with the task, empty-provider hint); 1,569 → **1,572**. MCP `Discover tools` adds
   **4** assertions (the button exists, a refused probe shows the console sentence and keeps
   the old tools, success updates the card in place and announces the count, no list reload);
-  1,572 → **1,583**.
+  1,572 → **1,576** (the v0.21.2 tag). Post-release on main adds **4** Proposals badge/served
+  refresh assertions and **3** credential-health assertions; 1,576 → **1,583**.
   Totals: **111** js tests and **1,583** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
@@ -778,10 +782,13 @@ npm install --prefix /tmp/domtest jsdom
   patterns are unchanged. Remaining limits are outside the renderer: the bundle is still one
   static ES module with no code-splitting, minification or Playwright visual pass (jsdom
   proves the DOM, not layout).
-- **Lazy metadata.** `connect()` never calls `/api/tools`, `/api/tool-proposals`, `/api/providers`,
-  `/api/mcp-servers`, `/api/skills`, `/api/toolhost`, `/api/secrets` or `/api/retention`; the
-  first opening of each view does. Proposals has no polling and no action on open; only
-  `Refresh` (or a successful action) reloads it. The registry/Secrets/Retention views load on
+- **Lazy metadata.** `connect()` never calls `/api/tools`, `/api/providers`, `/api/mcp-servers`,
+  `/api/skills`, `/api/toolhost`, `/api/secrets` or `/api/retention`; the first opening of each
+  view does. The one connect-time read is the closed-view Proposals pending badge
+  (`GET /api/tool-proposals`, repeated by the session-list poll while the view is closed; the
+  list is not refetched while the view is open). Opening Proposals refreshes
+  `GET /api/toolhost` before loading the list so `served` is current; `Refresh` reloads the
+  list (and a successful action reloads it). The registry/Secrets/Retention views load on
   every open/Refresh and after each successful action; none polls. `tools_loaded` caches a
   reopen; a failed load stays retryable on every view. Selecting a session reads
   `GET /api/sessions/{id}/provider` and (once per connection, cached across selections and

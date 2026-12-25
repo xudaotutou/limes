@@ -691,6 +691,17 @@ async test "audit API: MCP discovery update detail differs from manual update an
         None,
       )
       assert_eq(failed.status, 502, msg=failed.body)
+      // Unknown server 404 is a discovery failure too: audited false with the target name and
+      // source=discover (same rule as the other discovery failures).
+      let missing = request_ok(
+        port,
+        "POST",
+        "/api/mcp-servers/ghost/discover",
+        token,
+        None,
+        None,
+      )
+      assert_eq(missing.status, 404, msg=missing.body)
 
       let audit_resp = request_ok(
         port,
@@ -705,6 +716,7 @@ async test "audit API: MCP discovery update detail differs from manual update an
       let mut manual_event : Map[String, @json.Json]? = None
       let mut discovered_event : Map[String, @json.Json]? = None
       let mut failed_event : Map[String, @json.Json]? = None
+      let mut missing_event : Map[String, @json.Json]? = None
       for event in events {
         if field_string(event, "action") == "mcp_server_update" {
           let detail = audit_detail_of(event)
@@ -717,6 +729,9 @@ async test "audit API: MCP discovery update detail differs from manual update an
           }
           if field_string(detail, "name") == "bad" {
             failed_event = Some(event)
+          }
+          if field_string(detail, "name") == "ghost" {
+            missing_event = Some(event)
           }
         }
       }
@@ -734,6 +749,11 @@ async test "audit API: MCP discovery update detail differs from manual update an
       assert_eq(field_string(failed_detail, "source"), "discover")
       assert_eq(failed_detail.get("tools"), None)
       assert_eq(field_bool(failed_event.unwrap(), "ok"), false)
+      let missing_detail = audit_detail_of(missing_event.unwrap())
+      assert_eq(field_string(missing_detail, "name"), "ghost")
+      assert_eq(field_string(missing_detail, "source"), "discover")
+      assert_eq(missing_detail.get("tools"), None)
+      assert_eq(field_bool(missing_event.unwrap(), "ok"), false)
     })
   })
   @fs.remove(home, recursive=true, allow_missing=true)

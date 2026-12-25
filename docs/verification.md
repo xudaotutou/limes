@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1920 shell checks + 252 Rust tests + 771 MoonBit tests, all offline
+just check   # 1921 shell checks + 252 Rust tests + 771 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,11 +27,11 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1920** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1921** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 85, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 128 and bridge 382; 5 of the mcp-console checks cover secret-file health and 6 deploy checks cover the K8s secret-store PVC/lease/init container),
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 85, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 129 and bridge 382; 5 of the mcp-console checks cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
 **252** Rust tests, **771** MoonBit tests on main (wasm 116, js **111**, native **544**; console **482**
-= src 88, server 82, core 73, launcher 150, session 41, db 48), **111** UI js tests, **1583**
+= src 88, server 82, core 73, launcher 150, session 41, db 48), **111** UI js tests, **1,583**
 wire assertions, **125** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
@@ -228,7 +228,7 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   and K8s deploy tests cover the K8s secret PVC, lease-only validation and ignored-key warning.
 - **Model-proposed tool sedimentation (ADR 0033 Phase 1)**: `console/db` tests cover schema
   v4 (tables, columns, indexes, CHECKs, foreign keys, append-only `control_events` triggers),
-  fresh-v5 creation, v1/v2/v3/v4→v5 migrations preserving rows and refusing newer versions, the
+  fresh-v6 creation, v1–v5→v6 migrations preserving rows and refusing newer versions, the
   tool/build/grant/event APIs, one-live-name / one-row-per-`(name, version)` / one-live-grant
   constraints, status transitions (`pending`→`active`/`rejected`, `active`→`revoked`), counts,
   grant revoke and failure atomicity; the ADR 0035 `console/db/registry` tests cover the seven
@@ -521,8 +521,9 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the view is reopened, and selecting a session closing it.
 - **The UI Proposals view** (`ui/src/proposals.mbt`, js package tests + `ui/test/wire.test.mjs`):
   the sidebar toggle and view switching (opening Proposals closes Tools/Files/Projects and vice
-  versa; selecting a session closes it), lazy `GET /api/tool-proposals` on open/refresh (no
-  polling, no action on open), header count/Refresh/Close, loading/empty/error states and a 401
+  versa; selecting a session closes it), `GET /api/tool-proposals` on open/Refresh plus the
+  closed-view pending badge read from the session-list poll (the list is not refetched while
+  open), toolhost-state refresh before the list on open, header count/Refresh/Close, loading/empty/error states and a 401
   returning to the token form, cards (name/version, status, description, proposing session,
   requested permissions with the full-grammar empty display, validation presence,
   created/activated/revoked times), grant in `session` and `shared` scope, reject with a
@@ -541,7 +542,8 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,583** wire assertions (1,297 + 172
   registry + 13 registry in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12
   session-shell + 43 Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact
-  + 3 New-form provider + 4 MCP Discover tools assertions; existing 1,297 green).
+  + 3 New-form provider + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health
+  assertions; existing 1,297 green).
 - **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
   (`ui/src/styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`,
   `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`; v0.21.0 adds a
@@ -563,9 +565,11 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
   `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
   the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
-  wire assertions total **1,583** (1,297 + 172 registry + 13 registry in-place/edit-switch +
-  12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43 Secrets/Retention/provider-gap
-  + 7 disabled-provider/retry/artifact + 3 New-form provider assertions).
+  wire assertions total **1,583** on main after v0.21.2 (1,297 + 172 registry + 13 registry
+  in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
+  Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider
+  + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health assertions; the v0.21.2
+  tag had 1,576).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
   [v0.20.0](releases/v0.20.0.md#verification) notes; v0.19.2 pilot in
   [its notes](releases/v0.19.2.md#verification).
@@ -684,7 +688,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1920** shell checks in `just check`).
+  assertions (part of the **1921** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
@@ -693,12 +697,13 @@ offline and without a GUI:
   **Save to folder** (candidates, destination, plan warning, overwrite confirmation,
   changed-since-snapshot, success/error, no-bridge hides controls and shows the
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
-  assertions. Counts at v0.21.2: **111** js tests (84 + 17 registry + 2 component + 5 session-shell
+  assertions. Counts on main (post-v0.21.2; the v0.21.2 tag was **1,576** wire assertions and
+  `app.js` **1,746,880 B**): **111** js tests (84 + 17 registry + 2 component + 5 session-shell
   + 3 retention helpers), **1,583** wire assertions (1,297 + 172 registry + 13 registry
   in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
   Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider
-  + 4 MCP Discover tools assertions; existing 1,297 green); `build/ui/app.js` **1,754,697 B**
-  (+323,084 over v0.20.0),
+  + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health assertions; existing
+  1,297 green); `build/ui/app.js` **1,754,697 B** (+330,901 over v0.20.0),
   `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**
   `tests/console_container_tests.sh` asserts `host_bridge` is non-null after local `start`, the

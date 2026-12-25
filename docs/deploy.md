@@ -595,13 +595,16 @@ kubectl --context <context> -n limes create secret generic limes-console-token \
   --from-literal=token="$(openssl rand -hex 32)"
 
 # The provider key each session Pod's gateway reads (data key: provider-key).
+# Required for the default provider-key mode; optional under console provider leasing
+# (LIMES_LAUNCHER_MCP_INTERNAL_URL + LIMES_MCP_INTERNAL_TOKEN, or
+# LIMES_LAUNCHER_PROVIDER_LEASE=1; a still-configured Secret is then ignored with a warning).
 kubectl --context <context> -n limes create secret generic limes-credentials \
   --from-file=provider-key=/secure/limes-provider-key
 
 kubectl --context <context> apply -f deploy/console.yaml
 ```
 
-`deploy/console.yaml` defines no Secret: `kubectl apply -f deploy/console.yaml` cannot overwrite a real token. [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) shows `limes-console-token`'s shape, but it is a template — never apply it over an existing Secret, which would replace the token with the placeholder. Create Secrets before the apply: a missing Secret leaves the console Pod or a session Pod in `CreateContainerConfigError`.
+`deploy/console.yaml` defines no Secret: `kubectl apply -f deploy/console.yaml` cannot overwrite a real token. [`deploy/console-secret.example.yaml`](../deploy/console-secret.example.yaml) shows `limes-console-token`'s shape, but it is a template — never apply it over an existing Secret, which would replace the token with the placeholder. Create Secrets before the apply: a missing `limes-console-token` leaves the console Pod in `CreateContainerConfigError`; `limes-credentials` is required in provider-key mode (the console fails startup validation without a key source and session Pods reference the Secret) but optional in console-lease mode, because the console Deployment's `secretKeyRef` is `optional: true` (the env is simply unset, and a present key Secret is ignored with a startup warning).
 
 **P1b Git token (optional).** For private HTTPS remotes, create a third Secret (e.g. `limes-git-token`, key `token`) and set it on the console Deployment: mount it as a file (e.g. `/secure/git.token`) with `LIMES_GIT_TOKEN_FILE=/secure/git.token`, or pass `LIMES_GIT_TOKEN` via `secretKeyRef`; commented examples are in `deploy/console.yaml`, and the base ships neither so public clones run anonymously. Never put the token in the image, a manifest value, `console.db`, a source row or a session Pod env. SSH remotes are unsupported; clone/push need console egress (HTTPS/HTTP; `file://` local tests).
 

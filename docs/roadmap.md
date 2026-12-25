@@ -6,8 +6,10 @@ in here; [ADR 0001](adr/0001-kernel-boundary.md) and [ADR 0002](adr/0002-rust-ho
 they settled. Current track and next come first, then release history, then refused/deferred work.
 ## On this page
 - **Current position:** [What is next](#what-is-next) — v0.21.2 (MCP Discover tools, on the
-  person-console registries) shipped 2026-12-24; next track: security and evidence, with K8s
-  toolhost/skills as the explicit follow-up.
+  person-console registries) shipped 2026-12-24; **post-release on main** (2026-12-25) adds
+  schema-v6 audit detail/API, the K8s secret store + lease-only provider wiring, Proposals
+  alerts and secret-file health. Next track: security and evidence, with K8s toolhost/skills
+  as the explicit follow-up.
   [Deferred, adopt later](#deferred-adopt-later) lists trigger-gated work.
 - **Release history (oldest first):**
   [v0.6.0](#v060--one-runtime-and-async-imports) → [v0.16.0](#v0160--the-harness-is-a-choice-and-the-budget-is-the-trees) →
@@ -101,8 +103,9 @@ next file-related work after security/evidence.
 
 **v0.21.0 is no longer pending.** Person-managed providers/MCP/skills/secrets and the
 console-managed local toolhost shipped; the remaining gaps are explicit rather than deferred
-silently: K8s toolhost lifecycle/skill delivery/secret wiring (above), automatic MCP discovery,
-OAuth refresh-token custody, and Windows/Kiri forwarding of quotas/retention/file limits
+silently: K8s toolhost lifecycle/skill delivery (above; the K8s secret store/lease wiring landed
+post-v0.21.2), automatic MCP discovery, OAuth refresh-token custody, and Windows/Kiri forwarding
+of quotas/retention/file limits
 ([limitations](limitations.md)).
 
 The **local sandbox** (item 2) remains the active runtime track, the security stack of
@@ -855,11 +858,9 @@ current docs/UI/audit labels, while historical ADRs and release notes keep their
   (`provider_lease_tests.sh`, `mcp_console_tests.sh`, `tool_loop_tests.sh`,
   `tool_artifact_tests.sh`); the container smoke now starts with no `provider.key`, checks the
   `/config/secrets` mount, schema v5 tables, the managed `limes-toolhost` container, skills
-  mount and the person registries. Totals: **1920** shell checks, 252 Rust tests, MoonBit test
-  total **771** (116 wasm / 111 js / 534 native; console 482), UI 111 js tests / 1,583 wire
-  assertions, 125 Node tests, golden 43/43 (all candidate-recorded; strict green), 36 ADRs;
-  see [verification](verification.md) and the [v0.21.1 release notes](releases/v0.21.1.md#verification)
-  ([v0.21.0 notes](releases/v0.21.0.md)).
+  mount and the person registries. Totals at the v0.21.0 tag are in its
+  [release notes](releases/v0.21.0.md#verification); see [verification](verification.md) and
+  the [v0.21.1 notes](releases/v0.21.1.md).
 
 ## v0.21.1 — person-flow closure patch
 
@@ -894,7 +895,8 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 
 - **Audit target detail and read API (ADR 0036).** `console_audit.detail` (JSON object string,
   never a secret value) names the provider/MCP/skill/secret/toolhost target; MCP discovery is
-  `source:"discover"` and manual updates `source:"api"`; `GET,HEAD /api/audit?limit=&before=`
+  `source:"discover"` and manual updates `source:"api"` (unknown-server discovery 404 audited
+  false too); `GET,HEAD /api/audit?limit=&before=`
   returns newest-first events with `next_before`, default 100 / max 500, authenticated like
   every `/api/*` route. Schema v5→v6 is one `ALTER TABLE`, rows preserved; older consoles
   refuse a v6 DB. No browser Audit view yet.
@@ -902,8 +904,10 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   (no key Secret required); a configured key source under lease is ignored with a startup
   warning. `deploy/console.yaml` adds the `limes-console-secrets` RWO PVC at `/config/secrets`
   (`LIMES_CONSOLE_SECRETS_DIR`), mounted console-only and owned/chmodded to `1000:1000` `0700`
-  by the `limes-console-secrets-perms` init container. Back it up with `console.db`. K8s
-  toolhost lifecycle/skill delivery stay out of scope.
+  by the `limes-console-secrets-perms` init container. `LIMES_LAUNCHER_KEY_SECRET` is an
+  `optional: true` secretKeyRef, so lease-only installs need no `limes-credentials` Secret;
+  key mode still requires it. Back it up with `console.db`. K8s toolhost lifecycle/skill
+  delivery stay out of scope.
 - **Proposals discoverability.** The sidebar **Proposals** button shows a pending count badge
   and `aria-label` while pending proposals exist and the view is closed (the session-list poll
   refreshes it; the proposal list is never refetched while the view is open). Opening
@@ -915,7 +919,9 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   regular file); errors never include a value or a path.
 - **Still open from the audit:** skills enable/disable/update lifecycle, skill import/delete
   rollback and DB-first delete, managed-toolhost durable idempotency state, narrow
-  create/update/discovery races, a browser Audit view and filters, and real external
+  create/update/discovery races, remaining audit failure paths (inline credential write, secret
+  delete 404, post-mutation re-reads, default-vs-update and override provider detail), in-view
+  Proposals `served` refresh, a browser Audit view and filters, and real external
   MCP/Windows/K8s runs (declared coverage gaps).
 
 ## v0.21.2 — MCP tool discovery
@@ -939,10 +945,9 @@ stays v5, no migration; no new environment variable). See
   session/protocol headers, pagination, SSE, JSON-RPC/401/no-credential/404 failures,
   disabled-server discovery, cross-page duplicate refusal, catalog refresh, audit);
   `console/server/mcp_discovery_wbtest.mbt` pins response/error/page parsing; wire tests cover
-  the card button, refusal, in-place update and no list reload. Totals: **1920** shell checks,
-  **252** Rust tests, **771** MoonBit tests, **111** UI js tests / **1,583** wire assertions,
-  **125** Node tests, golden 43/43 (all candidate-recorded; strict green), **36** ADRs;
-  `build/ui/app.js` **1,754,697 B**; CI/release green for main and the v0.21.2 tag.
+  the card button, refusal, in-place update and no list reload. Totals at the v0.21.2 tag are
+  in its [release notes](releases/v0.21.2.md#verification); current main totals are in
+  [verification](verification.md). CI/release green for main and the v0.21.2 tag.
   Test hardening: the server whitebox test request timeout moved from 5 s to 15 s after a
   loaded CI run timed out three `tool_control_wbtest` MCP requests (rerun and release verify
   passed).

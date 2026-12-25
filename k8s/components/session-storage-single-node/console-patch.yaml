@@ -51,7 +51,7 @@ spec:
             # are what enable file sources and repo/project sessions (GET /api/host reports
             # files:true); without them the file APIs are unavailable and the UI hides
             # attach/Files. File-facts metadata (including projects) lives in
-            # /state/console.db (schema v3; declared artifacts come from the model-written
+            # /state/console.db (schema v6; declared artifacts come from the model-written
             # outputs/artifacts.json) and artifact snapshots under /state/files/<id>/artifacts/;
             # both stay on the console's own state volume (SQLite WAL needs a local POSIX FS,
             # never this RWX/NFS claim) and are never mounted into a session Pod. Legacy

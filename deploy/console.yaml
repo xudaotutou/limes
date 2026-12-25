@@ -42,8 +42,8 @@
 #                            capability_grants, control_events; ADR 0033), and the
 #                            person-managed registry tables (providers, provider_sessions,
 #                            mcp_servers, mcp_server_sessions, skills, secrets metadata only,
-#                            toolhost; ADR 0035). A v1/v2/v3/v4 database migrates on first
-#                            open.
+#                            toolhost; ADR 0035). A v1–v5 database migrates on first
+#                            open (v5→v6 adds console_audit.detail, ADR 0036).
 #     sessions/<id>/         session records the host/Pod writes (meta.json, transcript,
 #                            exec.jsonl, ...); the session Pod mounts this directory
 #     files/<id>/            host-only artifact snapshot bytes for outputs, declared
@@ -77,8 +77,8 @@
 #   and copy console.db with its -wal/-shm consistently), together with the files/ snapshots,
 #   the tools/ candidates+active artifacts, the human-channels host directory (human
 #   messages and files) and the console secret store on its own limes-console-secrets PVC
-#   (`/config/secrets`; see below); never copy only console.db while the console runs. A v1/v2/v3/v4 database migrates to v6 automatically on first
-#   open (v5 adds the seven registry tables empty, with no v4 file-registry import; v4 adds
+#   (`/config/secrets`; see below); never copy only console.db while the console runs. A v1–v5 database migrates to v6 automatically on first
+#   open (v6 adds console_audit.detail, ADR 0036; v5 adds the seven registry tables empty, with no v4 file-registry import; v4 adds
 #   tools/tool_builds/capability_grants/control_events; v2 adds human_files and
 #   artifacts.from='declared'; v3 adds Git columns, mode='repo' and projects); an older
 #   console refuses a newer schema, so back up before upgrading/downgrading. The workspaces/ and ephemeral/ entries
@@ -232,8 +232,10 @@
 #   Two wiring modes exist. The default manifest below uses the pre-v0.21 provider-key
 #   Secret: Session Pods get the key from the Secret named by LIMES_LAUNCHER_KEY_SECRET,
 #   referenced as a `secretKeyRef` in the session gateway container's environment — the
-#   kubelet resolves it, not the console, so this Role grants no access to Secrets. Create
-#   it before applying this manifest, in the same namespace:
+#   kubelet resolves it, not the console, so this Role grants no access to Secrets. The
+#   console Deployment references the key Secret with `optional: true`: in key mode create
+#   it before applying this manifest, in the same namespace (the console's startup
+#   validation refuses key mode without a key source; session Pods also need the Secret):
 #
 #     kubectl --context <context> -n limes create secret generic limes-credentials \
 #       --from-file=provider-key=/secure/limes-provider-key
@@ -256,8 +258,11 @@
 #   LIMES_PROVIDER_KEY_FILE are ignored — remove the stale source so an old Secret cannot
 #   mislead. This manifest leaves the internal URL/token pair commented out, so the default
 #   stays in provider-key mode; set both (and create the limes-mcp-internal Secret) to switch
-#   to console leasing, then configure providers in the UI/API. No provider-key Secret is
-#   then needed.
+#   to console leasing, then configure providers in the UI/API. Because the key reference is
+#   `optional: true`, no provider-key Secret is then needed: the env is simply unset and the
+#   console leases providers from the secret store (a leftover Secret is ignored with a
+#   one-time warning; in key mode the Secret is required and its absence fails startup with
+#   a clear validation error rather than CreateContainerConfigError).
 #
 #   The console secret store is a dedicated PVC (`limes-console-secrets`, mounted at
 #   `/config/secrets`; see the PVC and env below): one 0600 file per secret, outside
@@ -428,7 +433,7 @@ spec:
       # here). On clusters that forbid a root init container, provide a pre-owned volume or
       # relax Pod Security for this namespace.
       initContainers:
-        - name: console-secrets-perms
+        - name: limes-console-secrets-perms
           image: ghcr.io/xudaotutou/limes-console:edge
           imagePullPolicy: IfNotPresent
           command:
@@ -519,12 +524,19 @@ spec:
             # API style for that endpoint: openai | anthropic | auto (lower-case exactly);
             # unset leaves the gateway's own default.
             # - { name: LIMES_LAUNCHER_API_STYLE, value: "openai" }
-            # The provider key: a Secret reference, so the console never reads it. Create the
-            # Secret first (see the header), or use LIMES_PROVIDER_KEY_FILE with a mounted
-            # file. Setting BOTH LIMES_LAUNCHER_MCP_INTERNAL_URL and LIMES_MCP_INTERNAL_TOKEN
-            # below switches to console provider leasing, in which case this key source is
-            # ignored (startup warns once) and session gateways lease from the console.
-            - { name: LIMES_LAUNCHER_KEY_SECRET, value: "limes-credentials" }
+            # The provider key: an OPTIONAL Secret reference, so the console never reads the
+            # key and a lease-only install does not need the Secret at all. In key mode create
+            # it first (see the header); in lease mode (setting BOTH
+            # LIMES_LAUNCHER_MCP_INTERNAL_URL and LIMES_MCP_INTERNAL_TOKEN below) it is ignored
+            # with a startup warning when present, and its absence is fine. Without the Secret
+            # in key mode the console fails validate_k8s_settings at startup (clear log) and a
+            # session Pod would fail to mount its key, so create it for key mode.
+            - name: LIMES_LAUNCHER_KEY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: limes-credentials
+                  key: provider-key
+                  optional: true
             - { name: LIMES_LAUNCHER_IMAGE, value: "ghcr.io/xudaotutou/limes:edge" }
             - { name: LIMES_LAUNCHER_PULL_POLICY, value: "IfNotPresent" }
             # Session Pod ceilings (the console's requests are below).

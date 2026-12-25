@@ -345,7 +345,7 @@ unchanged `#luna-css`; totals **111** js tests / **1,583** wire assertions (v0.2
 fine-grained (`for_each`/`index_each`/`show`/`text_dyn`/`attr_dynamic*`); there is no root
 whole-page `render_to`. Architecture/migration:
 [ui/README.md](../ui/README.md#css-architecture-v0193). **Bundle tradeoff:** `build/ui/app.js` is
-**1,754,697 B** at v0.21.2 (1,423,796 B at
+**1,754,697 B** on main after v0.21.2 (v0.21.2 tag: 1,746,880 B; 1,423,796 B at
 v0.20.0 (+175,059 B over v0.19.3's 1,248,737 B; v0.19.3 was +138,762 B over v0.19.2 and +257,304 B over v0.19.1)
 while `index.html` stays the 1,831 B base layer; follow-ups/measurements:
 [v0.19.3](releases/v0.19.3.md#tradeoffs-and-measurements), [v0.20.0](releases/v0.20.0.md#verification) release

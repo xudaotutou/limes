@@ -173,7 +173,10 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     call is one shell + CLI round trip; the typed `tools` sixth import was rejected
     ([ADR 0029](adr/0029-wasm-tools-closed-loop-and-no-typed-tools-import.md)) and the five imports stay
     final. `LIMES_TOOLHOST_STATE` (or `LIMES_TOOLHOST_STATE_DIR`, using `<dir>/idempotency.json`) is needed for
-    idempotency records across restarts.
+    idempotency records across restarts. The **console-managed local toolhost container sets neither** and
+    mounts only tmpfs `/tmp`, so a managed-container restart/recreate loses idempotency records (a key
+    replays only within that container's lifetime); a hand-run or external toolhost can set the env/volume
+    itself. A managed-container state mount is follow-up work.
   - **The builder is `limes:code-moonbit` only.** `limes:dev` has no `limes-forge` or MoonBit toolchain;
     `limes:code-moonbit` is still not published by `release.yml` (no GHCR tag), so a deployment builds it out of
     band. The toolhost image is published (`ghcr.io/xudaotutou/limes-toolhost`) and also built locally as
@@ -231,7 +234,14 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     the root and `skills/*/`, and copies bytes to `<home>/skills/<name>/`. Limits: names match
     `[a-z0-9][a-z0-9_-]*` (≤64 bytes), description ≤2000 bytes, 4 MiB/file, 16 MiB/skill,
     256 files/skill, no symlinks/special files; a re-import replaces the
-    same name; delete removes row + directory. There is no per-skill editor, no edit/rename UI, no other
+    same name (and always writes `enabled = true`). Import preflights every target before replacing any
+    existing skill and cleans staging on failure, but placement/upsert is per skill: a failure after an
+    earlier skill was placed can leave that skill applied until retried (no multi-skill transaction).
+    Delete removes the directory before the DB row, so a row-delete failure leaves a row with missing
+    bytes. `skills.enabled`
+    is stored/reported, but there is no enable/disable API or UI and the host mounts every directory
+    under `<home>/skills` (dot directories skipped), so an imported skill is always active until
+    deleted. There is no per-skill editor, no edit/rename UI, no other
     source kind, no automatic index refresh beyond the host's once-per-run scan into
     `<session>/skills/index.json`, and no prompt injection or model write path. Local/socket sessions mount
     `<home>/skills` read-only at `/skills`; **K8s skill delivery is unchanged/out of scope** this iteration
@@ -355,8 +365,8 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,754,697 B** at v0.21.2 (v0.20.0:
-  1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,754,697 B** on main after v0.21.2
+  (v0.21.2 tag: 1,746,880 B; v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
 
@@ -537,7 +547,7 @@ picker path is unproven live. Limits and boundaries:
   stored in `console.db`, audit or logs. The `0600` `<home>/host-bridge.json` holds only
   `{pid,url,origins,started_at}`. `down` is best-effort on the recorded pid: SIGTERMs it and removes the state
   file without a command-line or pid-reuse check. The bridge adds no migration and no audit action (`console.db`
-  is schema v6 since ADR 0035; its 24 audit actions are unchanged by P2):
+  is schema v6 since ADR 0036 [v5 since ADR 0035]; its 24 audit actions are unchanged by P2):
   bridge export writes are host-side and **not** console audit rows (snapshot uploads use existing `attach`;
   artifact downloads `artifact_download`).
 - **No zip/archive, no Git via the bridge, no model access.** No archive bundle or extraction, no Git clone/push
@@ -557,7 +567,7 @@ picker path is unproven live. Limits and boundaries:
 - **The control-plane store is Phase 1 of ADR 0032 — one SQLite WAL database (`console.db`), with these
   limits.** Since 2026-12-21 ([ADR 0032](adr/0032-sqlite-wal-control-plane-store.md)) launches, `request_id`
   idempotency, quota/retention inputs, console audit and file-facts metadata live in `<home>/console.db`
-  (schema **v5** since ADR 0035, adding the person registries; tables and migration detail in
+  (schema **v6** since ADR 0036; **v5** since ADR 0035, adding the person registries; tables and migration detail in
   [console/README.md](../console/README.md#control-plane-store-consoledb)); old JSON/JSONL files are imported
   once and renamed `.imported`. Out of scope or unproven:
   - **Phase 1 only.** `session.db`/`usage.db` are not built (records and `audit/usage.jsonl` stay files); Postgres
@@ -588,6 +598,20 @@ picker path is unproven live. Limits and boundaries:
     candidate artifacts; revoke removes the active directory. No `limes-console db` inspect/backup command;
     use `sqlite3`. The source gate `scripts/check-console-security.sh` is static; it does not replace a
     runtime or cluster smoke.
+  - **Audit failure-path coverage is partial; there is no browser Audit view.** Unknown-server and
+    DB-read failures of MCP discovery are audited `mcp_server_update` false with `{name,source:"discover"}`
+    (the 404/500 paths), but some other failure paths return without an audit row: inline credential
+    allocation/write failing before `secret_set`, secret delete of an unknown/invalid id, and
+    post-mutation re-reads that fail after the write already succeeded. `POST /api/providers/{name}/default`
+    and a manual `PUT` both audit `provider_update` with `{"name":…}` (the action does not distinguish
+    "set default"), and a session-scoped provider override records the session id with empty `detail` (the
+    provider name is not in the audit row). `GET,HEAD /api/audit` is the read entry; filters, pagination
+    beyond the `before` cursor and a browser view are follow-up UI work.
+  - **Proposals `served` can stay stale while the view stays open.** Opening/reopening Proposals refreshes
+    `GET /api/toolhost` before the list, but the in-view **Refresh** button and post-action list reloads
+    reload only `/api/tool-proposals`; if the managed toolhost starts, stops or dies while Proposals is
+    open, `served` reflects the last observed state until the view is reopened. If a toolhost refresh is
+    already in flight when the view opens, the list can load before that refresh finishes.
   - **Catalogs, secret values, config, keys, Git token and byte stores stay files.** `config.json`, the
     console **secret store** (`<secrets_dir>/<sec_…>`; local `/config/secrets`), `git.token`/
     `LIMES_GIT_TOKEN[_FILE]`, derived MCP catalogs, `<home>/tools/` bytes and imported `<home>/skills/` bytes

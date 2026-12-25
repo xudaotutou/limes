@@ -110,9 +110,14 @@ Containerfile.
   for MoonBack/`moonbitlang/x`; the host needs neither Rust nor a cross linker.
 - Runtime stage in both: `alpine:3.20` + kubectl, static console at
   `/usr/local/bin/limes-console`, `build/ui` at `/ui`, uid 1000, no provider key baked in. On
-  K8s the provider/key Secret wiring and toolhost/skills delivery keep their pre-v0.21 shape
-  (ADR 0035 leaves K8s management out of scope this iteration); the DB registries work wherever
-  the console runs, and the console leases a provider to each session gateway.
+  K8s the console supports provider leasing without a key Secret (the key Secret reference is
+  `optional: true`; a configured key source under lease warns once), wires the console secret
+  store as the `limes-console-secrets` PVC at `/config/secrets`, and keeps only toolhost/skills
+  delivery in the pre-v0.21 shape (ADR 0035); the DB registries work wherever the console runs,
+  and the console leases a provider to each session gateway. The image-update script
+  (`scripts/kiri-deploy-console.ps1`) patches only the console image; a manifest change such as
+  the new PVC/init container requires re-applying the Deployment/kustomization once, then
+  `up`/the script can roll the image.
 - The builder compiles for its own architecture; the console image is amd64-only. An arm64
   target needs its own builder/target setup.
 - The self-check still proves the binary is the console rather than a stub: it checks
@@ -266,9 +271,13 @@ mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-i
   K8s stays single-node for the DB in Phase 1. `tools/` candidates/active, imported `skills/`
   and MCP catalogs are there too; the optional K8s toolhost
   (`deploy/toolhost-k8s.example.yaml`, unchanged this iteration) mounts it read-only.
-  If the console uses DB-managed provider/MCP credentials on K8s, the secret store
-  (`LIMES_CONSOLE_SECRETS_DIR`) must be a separate protected volume/directory on the console
-  side and is not covered by the pre-v0.21 Secret wiring.
+  The console-owned secret store (`LIMES_CONSOLE_SECRETS_DIR=/config/secrets`) is the
+  dedicated `limes-console-secrets` RWO PVC, mounted console-only; the
+  `limes-console-secrets-perms` init container owns/chmods it to `1000:1000` `0700` before the
+  non-root console starts. Back it up together with `console.db`; a DB restore without it
+  leaves `credential_health: missing` and leases/discovery fail clearly. Provider lease on K8s
+  needs no key Secret (`LIMES_LAUNCHER_KEY_SECRET` is optional and ignored with a warning
+  under lease).
   `human_files` rows are in the DB while bytes are on the human claim — back up and restore the
   pair together; declared-artifact rows/blobs stay on the console PVC.
 - P1b: the console image carries `git`; repo/project seeds (incl. `.git`) live on the
@@ -338,12 +347,13 @@ human claim messages/files fail; without all three mounts and `LIMES_LAUNCHER_ST
 3. **`console.db` stays on the console's own PVC — schema v6, WAL and backups.** The console's
    `/state` root (on `limes-console-state`) holds `console.db` (+ `-wal`/`-shm`), snapshots,
    `tools/`, `skills/` and `uploads/`; the claim is mounted only at the three `/state` subPaths.
-   v1–v4 migrate on first open with rows preserved; a fresh DB ends at v6; v4→v5 adds the seven
-   ADR 0035 registry tables empty (no file-registry import); an older console refuses a newer
+   v1–v5 migrate on first open with rows preserved; a fresh DB ends at v6; v4→v5 adds the seven
+   ADR 0035 registry tables empty (no file-registry import); v5→v6 adds `console_audit.detail`
+   (ADR 0036; existing rows `''`); an older console refuses a newer
    DB, so keep a pre-upgrade backup to run the old binary. WAL needs local POSIX storage:
    `limes-console-state` stays node-local (not NFS/RWX), one console replica, multi-node/HA DB
-   is Phase 3 Postgres. Back up `console.db` (+ the console secret store if it is used on K8s)
-   + snapshots + `tools/` + `skills/` **and** the human claim (`inbox.jsonl`, `files/`,
+   is Phase 3 Postgres. Back up `console.db` + the `limes-console-secrets` secret-store PVC +
+   snapshots + `tools/` + `skills/` **and** the human claim (`inbox.jsonl`, `files/`,
    `project.md`) together: restoring the DB without the human channel leaves dangling
    `human_files` rows and missing instructions. Human bytes are on
    `limes-human-channels`, seeds/work copies on `limes-session-records`; claims delete

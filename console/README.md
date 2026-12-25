@@ -43,7 +43,7 @@ Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests at v0.21.2: **472** (src 88, server 82, core 73, launcher 150, session 41, db 48); v0.20.0 was
+Package tests on main after v0.21.2: **482** (src 88, server 82, core 73, launcher 150, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -471,7 +471,7 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
 | `GET /api/sessions/{id}/artifacts/{aid}` | attachment; GET audits `artifact_download` (ok true/false), HEAD does not audit |
 | `GET /api/sessions/{id}/artifacts/{aid}/preview` | safe preview; 415/413 |
 | `GET /api/host` | `{"files": <bool>, "host_bridge": null}` or, with the local bridge running, `{"files": <bool>, "host_bridge": {"url":"http://127.0.0.1:<port>","token":"<64hex>"}}`; K8s/remote stays `null` |
-| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/partial update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response `has_credential` only; a disabled provider is refused as default/override (409), its overrides are cleared, and GET reports `null`; audits `provider_*` (inline secret also `secret_set`) |
+| `GET,POST /api/providers`; `PUT,DELETE /api/providers/{name}`; `POST /api/providers/{name}/default`; `GET,PUT /api/sessions/{id}/provider` | person provider registry: list/create/partial update/delete/default/per-session override (read/set/clear); inline `credential:{label?,value}` or `credential_ref` (mutually exclusive); response carries `has_credential` and `credential_health` (never the value); a disabled provider is refused as default/override (409), its overrides are cleared, and GET reports `null`; audits `provider_*` (inline secret also `secret_set`) |
 | `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}`; `POST /api/mcp-servers/{name}/discover` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; create/update make no network probe; **discover** runs a person-triggered bounded `initialize` → `tools/list` (JSON/SSE, `nextCursor` pages) with the stored credential and saves the tools (400 missing credential, 502 upstream, 404 unknown; failure keeps old tools); audits `mcp_server_*` and `mcp_server_update` for discovery (inline secret also `secret_set`) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list plus `available`/`problem` for the value file; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target `detail` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
 | `GET,HEAD /api/audit` | audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; `{"events":[{seq,ts,user,action,session,ok,detail}],"next_before":...}`; auth like every `/api/*` route; no browser view yet |
@@ -646,8 +646,10 @@ helper whose registry file is no longer a console input. See
   and starts the container on `limes-console-net` (no `provider.key`; `/config/secrets` rw; the console starts
   the managed `limes-toolhost` container); `start` prints the token once (never on disk or in a URL);
   `serve` is the in-container entry and starts without a provider; K8s runs the same image with
-  `LIMES_LAUNCHER=k8s` and keeps its pre-v0.21 provider-key/toolhost/skills shape (ADR 0035 leaves K8s
-  management out of scope this iteration)
+  `LIMES_LAUNCHER=k8s`: provider leasing is supported without a key Secret (lease-only validation; a
+  configured key source is ignored with a startup warning), the console secret store is the
+  `limes-console-secrets` PVC at `/config/secrets` (init container `limes-console-secrets-perms`), and
+  only K8s toolhost lifecycle/skill delivery stay pre-v0.21 (out of scope, ADR 0035)
   ([ADR 0030](../docs/adr/0030-containerized-console-and-socket-launcher.md)).
 - **Launcher backends**: socket launcher (`LIMES_LAUNCHER=socket`, alias `kiri-socket`) speaks the Engine API
   over a Unix socket (`LIMES_LAUNCHER_PROFILE=kiri|docker|podman`); shared `limes-console-net`;
@@ -681,7 +683,7 @@ helper whose registry file is no longer a console input. See
   `commit`); `mode="repo"`. Projects: `projects` rows (`prj_<24 hex>`) + `project_id` in launch record +
   `project.md` on the human channel (not prompt-injected; no live checkout; delete row only). Push is
   person-only (no force; 409s; `git_push` audit); no PR/`gh`, SSH, force, zip or model push.
-- **SQLite WAL `console.db` (Phase 1 + schema v2/v3/v4/v5, ADR 0032/0033/0035).** `console/db` (sixth
+- **SQLite WAL `console.db` (Phase 1 + schema v2/v3/v4/v5/v6, ADR 0032/0033/0035/0036).** `console/db` (sixth
   package, eighteen interfaces) is the only SQLite caller; schema v1–v6, migrations, importer; WAL needs local
   POSIX FS and one writer (one replica; K8s single-node Phase 1); DB/snapshots on `limes-console-state`, human
   bytes/`project.md` on the human claim, seeds on the shared claim. Session records, usage ledger, human
@@ -738,7 +740,7 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
   pruning (full list in [limitations](../docs/limitations.md)). Session records stay model-writable; file
   facts/human files do not. Windows/Kiri `tools/limes-launcher` does not forward file-limit env vars yet. See
   [docs/limitations.md](../docs/limitations.md).
-- **The control-plane store is Phase 1 + schema v2/v3/v4/v5 (`console.db`).** Session records and the usage
+- **The control-plane store is Phase 1 + schema v2/v3/v4/v5/v6 (`console.db`).** Session records and the usage
   ledger are files (`session.db`/`usage.db` are Phase 2); Postgres and multi-node/HA are Phase 3; K8s is
   single-node with one console replica (the toolhost's RWO `limes-console-state` mount is single-node too).
   WAL needs local POSIX FS (no NFS/SMB/RWX; Windows/Kiri state root on WSL ext4/Kiri, not DrvFs). Legacy
@@ -753,9 +755,10 @@ defined the contract. The MoonBit adapter owns current behaviour; golden transcr
   (Proposals is the person capability UI); the toolhost image is published (`ghcr.io/xudaotutou/limes-toolhost`)
   and managed locally by the console. See [docs/limitations.md](../docs/limitations.md).
 - **ADR 0035 registries on K8s are partial by plan.** `console.db` holds providers/MCP servers/skills/secret
-  metadata wherever the console runs, but K8s toolhost lifecycle, K8s skill delivery and the K8s secret-store/
-  Secret wiring for the new registry credentials are out of scope this iteration (the manifests keep the
-  pre-v0.21 provider-key/toolhost-example/skills shape). Automatic/background MCP discovery, OAuth refresh-token
+  metadata wherever the console runs; K8s wires the console secret store (`limes-console-secrets` PVC at
+  `/config/secrets`) and supports provider leasing without a key Secret, while K8s toolhost lifecycle and
+  skill delivery remain out of scope (the manifests keep the toolhost-example and skills ConfigMap shape).
+  Automatic/background MCP discovery, OAuth refresh-token
   custody, secret reveal/history, per-user RBAC, non-Git skill sources and migrating old v4 registry files are
   not implemented. The managed toolhost status is reported state (startup/actions), not a health supervisor.
   See [docs/limitations.md](../docs/limitations.md#tools-toolhost-and-wasm).
