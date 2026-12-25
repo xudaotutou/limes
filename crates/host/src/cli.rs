@@ -441,19 +441,37 @@ fn watch(args: &[String]) -> Result<()> {
     let dir = sessions::session_dir(&id);
     let session = limes_session::Session::open(&dir)?;
     let mut live = LiveTail::new(dir.join("log/live-command.txt"));
-    let mut seen = 0usize;
+    // The timeline is rebuilt on every read from transcript + exec + ledger, so a row
+    // appended to an earlier source (for example the guest's turn status in the transcript)
+    // shifts the `seq` of every row after it. A cursor on `seq` can therefore miss or repeat
+    // rows while a session is live. Track the rows already printed by (kind, detail) and
+    // print the suffix that changed; an insertion in the middle may repeat the rows that
+    // moved, but no row is lost.
+    let mut printed: Vec<(String, String)> = Vec::new();
     // Printable rows first, so a person who attaches late still sees the story.
     let mut quiet_since_finish = 0usize;
     loop {
-        let events = session.timeline(Some(seen.saturating_sub(1)));
-        for event in &events {
-            seen = event.seq + 1;
+        let events = session.timeline(None);
+        let rows: Vec<(String, String)> = events
+            .iter()
+            .map(|event| {
+                (
+                    format!("{:?}", event.kind).to_lowercase(),
+                    event.detail.clone(),
+                )
+            })
+            .collect();
+        let mut prefix = 0usize;
+        while prefix < printed.len() && prefix < rows.len() && printed[prefix] == rows[prefix] {
+            prefix += 1;
+        }
+        for (event, (kind, _)) in events.iter().zip(rows.iter()).skip(prefix) {
             if json {
                 println!(
                     "{}",
                     serde_json::json!({
                         "seq": event.seq,
-                        "kind": format!("{:?}", event.kind).to_lowercase(),
+                        "kind": kind,
                         "detail": event.detail,
                         "at": event.at,
                     })
@@ -462,16 +480,14 @@ fn watch(args: &[String]) -> Result<()> {
                 println!("{}", event.detail);
             }
         }
+        printed = rows;
         // New bytes from the command in flight, if the host is publishing a live log. Text
         // mode prints them raw; --json tags them `kind: "live"` so a consumer can tell live
         // output from a timeline row.
         if let Some(bytes) = live.read_new() {
             if json {
                 let text = String::from_utf8_lossy(&bytes).into_owned();
-                println!(
-                    "{}",
-                    serde_json::json!({ "kind": "live", "detail": text })
-                );
+                println!("{}", serde_json::json!({ "kind": "live", "detail": text }));
             } else {
                 let mut stdout = std::io::stdout().lock();
                 let _ = stdout.write_all(&bytes);

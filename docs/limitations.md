@@ -709,6 +709,12 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   writer-side parser for the lock, `meta.json` and the session list. All three parse the same small layout, so
   a new field must be added in all and every suite must pass (golden harness + shared fixtures are the
   conformance gate); unifying the CLI and console on one reader is future work, not a silent rewrite.
+- **Timeline `seq` is a list index, not a stable id.** The transcript comes first, then `exec.jsonl`
+  sorted by time, then the task ledger; a row appended to an earlier source shifts the `seq` of later rows.
+  `limes watch` now reconciles by row content (printing the changed suffix, so an insertion may repeat a
+  moved row but never loses the tail), and the console UI already detects renumbering and re-reads the full
+  timeline. Stable server-assigned ids remain the real fix and a follow-up; `GET /api/sessions/{id}/events?since=`
+  keeps the index-based cursor contract.
 
 ## Session records, evidence and gateway
 

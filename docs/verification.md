@@ -472,7 +472,8 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   secret-perms init container to the local tag), shell +1 (`tests/workspace_tests.sh` applies
   the host diff with `git apply --check`), UI wire +1 (deleting the skill being updated
   clears update mode; headerless diff parsing) and endpoint assertions for a skill named
-  `import`.
+  `import`. The CLI `watch` live-tail test also covers the timeline-renumbering race: `watch`
+  now reconciles by row content, so the final turn/status rows are not lost when `seq` shifts.
 - **LLM provider/MCP management (ADR 0035)**: `tests/provider_lease_tests.sh` starts a real
   console with a DB provider and a console-store secret (created through the write-only API), a
   real gateway with no provider key and a mock upstream. It checks that the gateway leases the
