@@ -49,6 +49,8 @@ pub const ACTION_SKILL_DELETE : String = "skill_delete"
 
 pub const ACTION_SKILL_IMPORT : String = "skill_import"
 
+pub const ACTION_SKILL_UPDATE : String = "skill_update"
+
 pub const ACTION_STOP : String = "stop"
 
 pub const ACTION_TOOLHOST_RESTART : String = "toolhost_restart"

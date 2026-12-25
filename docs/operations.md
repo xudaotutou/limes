@@ -90,7 +90,7 @@ startup error naming the variable (never the value), and config Debug output red
 **No DB rows, no audit action, no folder paths.** Grants are in memory only (at most 64 live, oldest evicted; ids 32 lower-case hex; restart loses
 them). The bridge never reads or writes `console.db`, never touches `audit/`, and holds no console token or provider key; no folder path, destination
 name, grant or bridge token is stored in the DB, audit, logs or launch records. The bridge adds no DB migration and no audit action (`console.db` is
-schema v6 since ADR 0036 [v5 since ADR 0035]; its 24 audit actions are unchanged by P2): **Open a folder** enters through the existing upload/create path (the `attach` audit is recorded by Create; staging
+schema v6 since ADR 0036 [v5 since ADR 0035]; its 25 audit actions are unchanged by P2): **Open a folder** enters through the existing upload/create path (the `attach` audit is recorded by Create; staging
 uploads themselves are not audited); **Save to folder** fetches artifacts through `GET /api/sessions/{id}/artifacts/{aid}` (audited
 `artifact_download`) and changed files through the workspace download route (unaudited); the bridge's writes into the person's chosen folder happen on
 the host and are **not console audit rows**. The console server remains read-only/no-spawn and never calls the bridge. See [Session files and
@@ -423,12 +423,16 @@ directory or a launch row) before serving file routes; snapshotting `outputs/` a
   on failure before success), requires a running session (409), refuses an existing name (409), enforces shared source limits (count/total 409; bytes
   413), and on K8s needs a reachable human claim (501 when `human_claim` is missing/mismatched). No message, no source/seed/workspace change, no
   delete/rename/overwrite in P1a. Full behavior/UI: [local-first](local-first.md#human-files-in-a-running-session-humanfiles).
-- **Audit actions.** `console_audit` in `console.db` is append-only (the old `console-audit.jsonl` is imported once). There are **24** actions: the
+- **Audit actions.** `console_audit` in `console.db` is append-only (the old `console-audit.jsonl` is imported once). There are **25** actions: the
   eleven session/file actions `launch`, `stop`, `message`, `attach` (session created with sources or a repo/project), `artifact_pin`, `artifact_download`,
-  `human_file`, `git_push`, `project_create`, `project_update`, `project_delete`, plus the thirteen ADR 0035 person registry actions
-  `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`,
+  `human_file`, `git_push`, `project_create`, `project_update`, `project_delete`, plus the fourteen ADR 0035 person registry actions
+  `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`, `secret_set`/`delete`,
   `toolhost_start`/`stop`/`restart`; each records the acting person and success, never file bytes, secret values, instructions or tokens. Registry rows
   use an empty session (a per-session provider override uses the session id); read/set/clear it with `GET,PUT /api/sessions/{id}/provider` or the session detail control.
+  Schema v6 adds `detail` (JSON object): provider/MCP/skill/secret/toolhost target names or ids; `source:"discover"` for MCP discovery vs `source:"api"`
+  for manual edits, `source:"default"` for `POST /provider/default`, `{"provider":name|null}` for a session override, `{"name","enabled"}` for
+  `skill_update`; never a secret value. Inline credential failures and unknown secret deletes are audited false; remaining failure-path limits are in
+  [limitations](limitations.md).
   `human_file` records `ok: false` for a failed attach after auth/scope; `git_push` likewise for a failed push; project create/update/delete record `ok:
   false` on a failed store step or missing id after body validation (validation refusals are not audited). Source downloads, previews, `GET
   …/human-files`, `GET/HEAD …/export/patch` and `GET /api/projects[/{id}]` are not audited. **P2 adds no audit action:** Open a folder enters through
@@ -476,7 +480,7 @@ Since 2026-12-21 (Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.
 | table | holds | notes |
 |---|---|---|
 | `launches` | launch records, newest launch per session, `request_id` idempotency, quota/retention inputs | append-only (`seq`, `ts`, `session`, `request_id`, `record_json`); `request_id` is not unique (stop copies repeat it; replay uses the newest row); `record_json` is the exact launch-record JSON |
-| `console_audit` | console audit rows (`seq, ts, user, action, session, ok, detail`; v6 `detail` is the target JSON) | append-only; 24 actions: the eleven session/file actions (`launch`, `stop`, `message`, `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`, `project_create`, `project_update`, `project_delete`) plus `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`; never a secret value |
+| `console_audit` | console audit rows (`seq, ts, user, action, session, ok, detail`; v6 `detail` is the target JSON) | append-only; 25 actions: the eleven session/file actions (`launch`, `stop`, `message`, `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`, `project_create`, `project_update`, `project_delete`) plus `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`; never a secret value |
 | `file_sessions`, `sources`, `artifacts` | file-facts metadata (attached sources, artifact entries) | mutable, replaced transactionally; `file_sessions.mode` is `files`/`empty`/`repo`; `sources` upload rows or one Git row (`url`/`ref`/`commit`); `artifacts.from` is `outputs`/`pinned`/`declared`; snapshot bytes are files under `files/<session>/artifacts/`; repo bytes are in the seed |
 | `projects` | P1b project templates (`id`, `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`) | person-authored rows; created/updated/deleted via `/api/projects`; no FK from sessions (`project_id` lives in the launch record) |
 | `human_files` | human-file metadata (`id`, `session`, `name`, `bytes`, `sha256`, `created_at`; unique per session+name) | inserted per attach; bytes are on the human channel (`human/<session>/files/…`), not in the DB; no overwrite/delete in P1a |
@@ -485,7 +489,7 @@ Since 2026-12-21 (Phase 1 of [ADR 0032](adr/0032-sqlite-wal-control-plane-store.
 | `control_events` | ADR 0033 control transitions | append-only (`seq`, `ts`, `actor`, `action`, `tool_id`, `session_id`, `detail_json`); six actions: `tool_propose_denied`, `tool_proposed`, `tool_activated`, `tool_granted`, `tool_rejected`, `tool_revoked` — separate from `console_audit` |
 | `providers`, `provider_sessions` | ADR 0035 provider metadata and per-session overrides | `providers`: `name` PK, `base_url`, `style`, `api_tags_json`, `anthropic_version`, `credential_ref` → `secrets(id)` `ON DELETE RESTRICT`, `is_default` (one default via partial unique index), `enabled`, timestamps; `provider_sessions`: `session` PK, `provider` → `providers(name)` `ON DELETE CASCADE` |
 | `mcp_servers`, `mcp_server_sessions` | ADR 0035 MCP server metadata, optional tools/artifact and allowlists | `mcp_servers`: `name` PK, `url`, `auth_header`, `credential_ref`, `tools_json` (array, may be `[]`), `artifact_json?`, `enabled`, timestamps; `mcp_server_sessions`: `(server, session)` PK, cascade on server delete; no row = all sessions |
-| `skills` | ADR 0035 Git-imported skill metadata | `name` PK, `description`, `source` (`git`), `source_url`, `source_ref?`, `commit`, `manifest_sha256`, `enabled`, timestamps; bytes under `<home>/skills/<name>/` |
+| `skills` | ADR 0035 Git-imported skill metadata | `name` PK, `description`, `source` (`git`), `source_url`, `source_ref?`, `commit`, `manifest_sha256`, `enabled`, timestamps; enabled bytes under `<home>/skills/<name>/`, disabled bytes under the hidden `.disabled-<name>` (not mounted/indexed by the host) |
 | `secrets` | ADR 0035 secret **metadata only** | `id` (`sec_<24 hex>`) PK, `kind`, `label`, `fingerprint` (SHA-256 of the value), timestamps; **never the value** (files under `<secrets_dir>/<id>`, `0600`) |
 | `toolhost` | ADR 0035 managed-toolhost singleton | `id = 1`, `mode` (`managed`/`external`), `url`, `image`, `status`, `detail`, `updated_at` |
 | `meta` | migration flags (`legacy_imported`) | schema version is `PRAGMA user_version = 6` |

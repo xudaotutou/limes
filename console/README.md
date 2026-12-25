@@ -32,7 +32,7 @@ depends on the Rust console.
 |---|---|---|
 | `console/src/` | executable: CLI/help (`cli.mbt`), path/config/UI rules (`paths.mbt`), host `setup`/`start`/`down` (no `provider.key`; creates the secret dir; mounts `/config/secrets`; `down` best-effort stops the owned `limes-toolhost`), banner, listener, signals, env-driven `serve`; **P2 bridge** (`bridge.mbt`) and lifecycle | complete |
 | `console/server/` | **only package importing MoonBack**: adapter, routing, middleware, static files, bounded bodies, JSON responses; file handlers (`files.mbt`: upload streaming, sources/workspace/diff/artifacts, P1a `/human-files`, P1b `/export/patch`/`/push`, `/api/host`) and `projects.mbt` (`/api/projects`); `/mcp` (`tool.propose`), `/api/tool-proposals` and the schema-v6 audit read API `GET,HEAD /api/audit` (`audit.mbt`); ADR 0035 person APIs (`registries.mbt`: `/api/providers`, `/api/mcp-servers`, `/api/secrets`, `/api/skills`, `/api/toolhost`; `GET,PUT /api/sessions/{id}/provider`); reads from launcher/`db`, streams bytes into launcher, writes no files; DB rows via `console/db`, artifact/secret/skill/toolhost work via `console/launcher/{tools,secrets,skills,toolhost}.mbt`; never calls/spawns the P2 bridge or learns a path | complete |
-| `console/core/` | config (incl. `LIMES_PERSON_LABEL`, `LIMES_CONSOLE_SECRETS_DIR`, `LIMES_TOOLHOST_*`, `LIMES_TOOL_*`; P2 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` both-or-neither/loopback/64-hex validation, redacted Debug), ids, token auth, console audit (24 actions with optional schema-v6 `detail`, via `console/db`), quota, retention, DB-backed provider/MCP control over DB rows + the secret store, shared secret-store read validation `secrets.mbt` (id shape/no symlink/regular file/health), effective control/catalog helpers | complete |
+| `console/core/` | config (incl. `LIMES_PERSON_LABEL`, `LIMES_CONSOLE_SECRETS_DIR`, `LIMES_TOOLHOST_*`, `LIMES_TOOL_*`; P2 `LIMES_HOST_BRIDGE_URL`/`_TOKEN` both-or-neither/loopback/64-hex validation, redacted Debug), ids, token auth, console audit (25 actions with optional schema-v6 `detail`, via `console/db`), quota, retention, DB-backed provider/MCP control over DB rows + the secret store, shared secret-store read validation `secrets.mbt` (id shape/no symlink/regular file/health), effective control/catalog helpers | complete |
 | `console/launcher/` | socket launcher (Engine API over a Unix socket; `kiri`/`docker`/`podman` profiles) + soft stop, legacy host-CLI profiles, K8s, launch records/file-facts metadata (via `console/db`), labels, probes, image policy, key passing; **file store** (`files.mbt`), **human files** (`human_files.mbt`), **manifest reader** (`artifact_manifest.mbt`), **P1b Git** (`git.mbt`), **Phase 1 tool artifacts** (`tools.mbt`), ADR 0035 **secret store** (`secrets.mbt`: write/read/delete `<secrets_dir>/<sec_…>`, 0600/0700), **Git-imported skills** (`skills.mbt`: clone, `SKILL.md` validation, safe copy, delete, manifest digest) and **managed local toolhost** (`toolhost.mbt`: inspect/start/stop/restart the owned `limes-toolhost` container, labels, external/unsupported modes) | complete |
 | `console/session/` | session reader: meta, transcript, timeline, tasks, exec, human channel, soft stop | complete |
 | `console/db/` | **sixth package**: SQLite via `moonbit-community/sqlite3@0.2.5` (Apache-2.0; SQLite 3.49.1; native+wasm; transitive `moonbitlang/async` 0.22.7→0.22.11), schema v1–v6 + migrations, one-time legacy importer, launches/audit/file-facts/`human_files`/`artifacts`/`projects` APIs, `tools`/`tool_builds`/`capability_grants`/`control_events` (`tools.mbt`), and the ADR 0035 registry APIs (`registry.mbt`: providers, MCP servers, skills, secret metadata, toolhost); only SQLite caller; statically linked | complete |
@@ -43,7 +43,7 @@ Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests on main after v0.21.2: **482** (src 88, server 82, core 73, launcher 150, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
+Package tests on main after v0.21.2: **484** (src 88, server 83, core 73, launcher 151, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -206,7 +206,7 @@ limes-console bridge [--listen ADDR] [--allow-origin URL[,URL...]] [--picker CMD
   are untouched. `setup`/`serve` are unchanged.
 - **No DB or audit work.** Grants live in bridge memory (max 64, oldest evicted; ids 32 hex; restart drops
   them); the bridge reads no `console.db`, writes no audit row and holds no console/provider token.
-  the bridge adds no migration and no audit action (`console.db` is schema v6 since ADR 0036; v5 since ADR 0035; its 24
+  the bridge adds no migration and no audit action (`console.db` is schema v6 since ADR 0036; v5 since ADR 0035; its 25
   `console_audit` actions are unchanged by P2). Open a folder enters
   through the existing upload/create path (`attach` audit on Create; staging uploads unaudited); Save to
   folder fetches artifacts through `GET /api/sessions/{id}/artifacts/{aid}` (`artifact_download` audit) and
@@ -246,13 +246,16 @@ Tables (schema `user_version = 6`):
 - `launches(seq, ts, session, request_id, record_json)` — append-only (triggers reject `UPDATE`/`DELETE`);
   indexes on `(session, seq)` and `(request_id, seq) WHERE request_id IS NOT NULL`. `record_json` is the exact
   launch-record JSON; `request_id` is not unique (stop copies repeat it; replay selects the newest row).
-- `console_audit(seq, ts, user, action, session, ok, detail)` — append-only; replaces `console-audit.jsonl`; **24**
+- `console_audit(seq, ts, user, action, session, ok, detail)` — append-only; replaces `console-audit.jsonl`; **25**
   actions: launch, stop, message, `attach`, `artifact_pin`, `artifact_download`, `human_file`, `git_push`,
   `project_create`, `project_update`, `project_delete`, plus `provider_create`/`update`/`delete`,
-  `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`,
+  `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`, `secret_set`/`delete`,
   `toolhost_start`/`stop`/`restart`; never a secret value. `detail` (schema v6, ADR 0036) is a JSON object
   target string: provider/MCP/skill/secret/toolhost names or ids (never values), `source:"discover"` for MCP
-  discovery vs `source:"api"` for manual edits; legacy/session rows carry `''`. `secret_set` also covers an
+  discovery vs `source:"api"` for manual edits, `source:"default"` for a provider default change,
+  `{"provider":...}` for a session override and `{"name","enabled"}` for `skill_update`; legacy/session rows
+  carry `''` (or the override detail above). Inline credential failures and unknown secret deletes are
+  audited false; failure-path coverage limits are in [docs/limitations.md](../docs/limitations.md). `secret_set` also covers an
   inline credential written by a provider/MCP create or update; console startup auto-starting the
   toolhost and host-entry `down` are not person actions and write no `toolhost_start`/`stop` row.
 - `file_sessions(session, mode)` (`files`/`empty`/`repo`), `sources(... url, ref, commit)` (uploads or one Git
@@ -431,15 +434,16 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
   `text/plain; charset=utf-8` or raster images only; HTML/SVG are source text, PDFs/Office download-only. IDs
   are `up_`/`src_`/`art_`/`hf_`/`prj_` + 24 lowercase hex (malformed → 400); `created_at`/`expires_at`/`mtime`
   are numeric Unix seconds.
-- **Audit.** `console_audit` (append-only; legacy `console-audit.jsonl` imported once) holds **24** actions:
+- **Audit.** `console_audit` (append-only; legacy `console-audit.jsonl` imported once) holds **25** actions:
   the eleven session/file actions launch, stop, message, `attach`, `artifact_pin`, `artifact_download`,
   `human_file`, `git_push`, `project_create`, `project_update`, `project_delete` (session/project id +
-  success; never bytes, instructions or tokens), plus the thirteen ADR 0035 person registry actions
-  (`provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`,
+  success; never bytes, instructions or tokens), plus the fourteen ADR 0035 person registry actions
+  (`provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`,
   `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`; session column empty except a per-session
-  provider override). Schema v6 (ADR 0036) adds a `detail` JSON object naming the target (provider/MCP/
-  skill/secret/toolhost name or id; MCP discovery `source:"discover"` vs manual `source:"api"`; never a
-  secret value), readable through `GET,HEAD /api/audit?limit=&before=` (newest first, default 100, max 500,
+  provider override; `skill_update` is the 25th action). Schema v6 (ADR 0036) adds a `detail` JSON object
+  naming the target (provider/MCP/skill/secret/toolhost name or id; MCP discovery `source:"discover"` vs
+  manual `source:"api"`, provider default `source:"default"`, override `{"provider":...}`, skill
+  `{"name","enabled"}`; never a secret value), readable through `GET,HEAD /api/audit?limit=&before=` (newest first, default 100, max 500,
   exclusive seq cursor, `{"events":[...],"next_before":...}`); there is no browser Audit view yet. An
   artifact download `GET` audits `artifact_download` with `ok` true/false; `HEAD`
   is metadata only. `human_file` records `ok: true` on success and `ok: false` on a failed attach that reached
@@ -475,7 +479,7 @@ snapshot bytes remain files, human-file bytes and `project.md` stay on the human
 | `GET,POST /api/mcp-servers`; `PUT,DELETE /api/mcp-servers/{name}`; `POST /api/mcp-servers/{name}/discover` | person MCP servers: `tools` optional/`[]`, `artifact?`, allowlist `sessions`, inline credential or `credential_ref`, `enabled`; reserved names and duplicate `artifact.name` across enabled servers refused; create/update make no network probe; **discover** runs a person-triggered bounded `initialize` → `tools/list` (JSON/SSE, `nextCursor` pages) with the stored credential and saves the tools (400 missing credential, 502 upstream, 404 unknown; failure keeps old tools); audits `mcp_server_*` and `mcp_server_update` for discovery (inline secret also `secret_set`) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | write-only secret store: metadata/fingerprint list plus `available`/`problem` for the value file; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target `detail` (inline credentials also audit `secret_set`; cleanup after a failed owner write audits `secret_delete`) |
 | `GET,HEAD /api/audit` | audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; `{"events":[{seq,ts,user,action,session,ok,detail}],"next_before":...}`; auth like every `/api/*` route; no browser view yet |
-| `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
+| `GET /api/skills`; `POST /api/skills/import`; `PUT /api/skills/{name}`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` → 201 `{imported, skills}` (preflight + rollback on failure; re-import replaces/re-enables); `PUT {enabled}` moves bytes to/from `.disabled-<name>` and returns `{skill}`; delete stages dirs, deletes row, restores on DB failure and removes bytes after success; audits `skill_import`/`skill_update`/`skill_delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | managed local toolhost or external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` + `detail`); audits `toolhost_*` |
 
 The person guide for flow, limits and views is
@@ -535,7 +539,7 @@ yet.
   `exec.jsonl`, `host.pid`/`.lock`; P1a human-file bytes under `human/<session>/files/<relpath>`
   (`0755`/`0644`; read-only `/human/files/<relpath>`; not secret); P1b `project.md` under
   `human/<session>/project.md` (`0644`, person-authored, read-only `/human/project.md`); `console.db` (+
-  `-wal`/`-shm`; schema v6 tables `launches` (optional `project_id`), `console_audit` (24 actions),
+  `-wal`/`-shm`; schema v6 tables `launches` (optional `project_id`), `console_audit` (25 actions),
   `file_sessions` (`files`/`empty`/`repo`), `sources` (uploads or one Git row with `url`/`ref`/`commit`),
   `projects`, `human_files`, `artifacts` (`from` ∈ `outputs`/`pinned`/`declared`),
   `tools`/`tool_builds`/`capability_grants`/append-only `control_events`, `providers`/`provider_sessions`,
@@ -616,7 +620,10 @@ the managed toolhost itself and reports status at `GET /api/toolhost` / the **To
 never reads `console.db`. Reserved names `limes_control`/`limes_tool_*` are rejected on person-created
 `mcp_servers` rows. **Proposals** (v0.19.1) is the person capability UI; **Providers**, **MCP**,
 **Secrets**, **Skills**, **Toolhost** and **Retention** are the ADR 0035/retention views, and the
-session detail carries the per-session provider control (`GET,PUT /api/sessions/{id}/provider`). There is no auto-capture/counter/implicit `reusable`, auto-deopt,
+session detail carries the per-session provider control (`GET,PUT /api/sessions/{id}/provider`).
+**Skills** supports **Disable/Enable** (hidden `.disabled-<name>` bytes are not mounted) and
+**Update** (prefilled re-import); multi-skill imports roll back earlier skills on failure and deletes
+stage bytes hidden until the row is gone. There is no auto-capture/counter/implicit `reusable`, auto-deopt,
 executor routing, workspace tools, partial narrowing, `value_ref` broker or automatic/background MCP server discovery (explicit **Discover tools** exists, as do OAuth refresh, resources/prompts and a stateful SSE client); the manual
 `serve <manifest...>` path remains for external artifacts, and `limes-toolhost register` is a manifest-verifying
 helper whose registry file is no longer a console input. See

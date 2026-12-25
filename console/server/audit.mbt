@@ -142,8 +142,9 @@ fn handle_audit(
 // returns them as objects under `detail`):
 //
 //   provider_create / provider_update / provider_delete   {"name":"<provider>"}
-//     (provider_update also covers POST /api/providers/{name}/default; the session-scoped
-//      provider override keeps the session id as its target and an empty detail)
+//     (POST /api/providers/{name}/default records provider_update with
+//      {"name":"<provider>","source":"default"}; the session-scoped provider override keeps
+//      the session id as its target and records {"provider":"<name>"|null} in detail)
 //   mcp_server_create / mcp_server_delete                 {"name":"<server>"}
 //   mcp_server_update (manual PUT)                        {"name":"<server>","source":"api"}
 //   mcp_server_update (POST .../discover)                 {"name":"<server>","source":"discover","tools":N}
@@ -151,6 +152,7 @@ fn handle_audit(
 //     before a tool count was known.
 //   skill_import (success)                                {"skills":["<name>",...],"commit":"<40-hex>"}
 //   skill_import (failed before a skill list)             {"source_url":"<validated-url>"}
+//   skill_update                                          {"name":"<skill>","enabled":true|false}
 //   skill_delete                                          {"name":"<skill>"}
 //   secret_set / secret_delete                            {"id":"<sec_...>","kind":"<kind>","label":"<label>"}
 //   toolhost_start / toolhost_stop / toolhost_restart     {"action":"start|stop|restart","mode":"managed|external","status":"<status>"}
@@ -158,9 +160,40 @@ fn handle_audit(
 // Secret values, bearer tokens and provider/MCP credential values never enter a detail.
 
 ///|
+/// `{"name":"<provider>","source":"default"}` for `POST /api/providers/{name}/default`, so a
+/// default change is distinguishable from a manual `PUT /api/providers/{name}`.
+fn audit_detail_provider_default(name : String) -> String {
+  @json.Json::object({
+    "name": @json.Json::string(name),
+    "source": @json.Json::string("default"),
+  }).stringify()
+}
+
+///|
+/// `{"provider":"<name>"|null}` for a session-scoped provider override
+/// (`PUT /api/sessions/{id}/provider`); the session id stays the audit `session` target.
+fn audit_detail_provider_override(provider : String?) -> String {
+  @json.Json::object({
+    "provider": match provider {
+      Some(name) => @json.Json::string(name)
+      None => @json.Json::null()
+    },
+  }).stringify()
+}
+
+///|
 /// `{"name":"<name>"}` for provider/MCP server/skill targets.
 fn audit_detail_name(name : String) -> String {
   @json.Json::object({ "name": @json.Json::string(name) }).stringify()
+}
+
+///|
+/// `{"name":"<skill>","enabled":true|false}` for `PUT /api/skills/{name}`.
+fn audit_detail_skill_update(name : String, enabled : Bool) -> String {
+  @json.Json::object({
+    "name": @json.Json::string(name),
+    "enabled": @json.Json::boolean(enabled),
+  }).stringify()
 }
 
 ///|

@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,754,697 B release (~1.74 MB)
+build/ui/app.js       one ES module, no imports, 1,763,807 B release (~1.74 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -45,7 +45,7 @@ The page talks to the JSON API in [`console/`](../console/README.md):
 | `GET /api/providers`, `POST /api/providers`, `PUT /api/providers/{name}`, `DELETE /api/providers/{name}`, `POST /api/providers/{name}/default` | the **Providers** view: list, add, edit (base URL/style/api tags/anthropic version/enabled and the shared credential modes), delete, set default; the credential is one of `credential: {label, value}`, `credential_ref: "sec_..."`, `credential: null` (clear) or omitted (keep), and only `has_credential` and `credential_health` (`ok`/`missing`/`symlink`/`not-regular`/`invalid-id`/`no-dir`/`none`) are returned |
 | `GET /api/mcp-servers`, `POST /api/mcp-servers`, `PUT /api/mcp-servers/{name}`, `DELETE /api/mcp-servers/{name}`, `POST /api/mcp-servers/{name}/discover` | the **MCP** view: list, add (possibly with `tools: []`; no probe on add/edit), edit (URL/auth header/credential modes/tools JSON/allowlist/enabled), delete, and **Discover tools** (person-triggered `tools/list` probe saving the result); rows carry `has_credential` + `credential_health` |
 | `GET /api/secrets`, `POST /api/secrets`, `DELETE /api/secrets/{id}` | the **Secrets** view: metadata list (never values) with `available` + `problem` for the value file, create `{kind, label, value}` (write-only), delete; a referenced secret answers `409` and the sentence is shown |
-| `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}` | the **Skills** view: list imported skills, import from Git (`{url, ref?, name?}`), delete |
+| `GET /api/skills`, `POST /api/skills/import`, `PUT /api/skills/{name}`, `DELETE /api/skills/{name}` | the **Skills** view: list imported skills, import/update from Git (`{url, ref?, name?}`), enable/disable (`{enabled}`), delete |
 | `GET /api/toolhost`, `POST /api/toolhost/start\|stop\|restart` | the **Toolhost** view: managed/external status (`mode`, `url`, `image`, `status`, `detail`) and Start/Stop/Restart (no body) |
 | `GET /api/sessions/{id}/provider`, `PUT /api/sessions/{id}/provider` `{"provider":"…"\|null}` | the detail pane's compact **Provider** control: read the session's override (`{session, provider}`), save a named provider or clear to the default (`{provider: null}`) |
 | `GET /api/retention`, `POST /api/retention/prune` | the **Retention** view: candidates/facts (`{candidates, cutoff, days, enabled, root}`) and the confirmed prune (`{bytes_freed, cutoff, days, errors, removed}`) |
@@ -170,9 +170,11 @@ second click within 3 s sends the request (a state change, not `window.confirm`)
   `shared (all sessions)`; forced shared without a session), optional reason
   (`#proposal-reason-<i>`), **Grant capabilities** (`#proposal-grant-<i>`), **Reject**
   (`#proposal-reject-<i>`). **Active** cards: **Revoke** (`#proposal-revoke-<i>`).
-  Rejected/revoked cards are read-only. Every action reloads the list, shows an ok notice and
-  clears that card's draft; errors keep the card, scope and reason, do not reload, re-enable
-  controls and show the API/network sentence; `401` returns to the token form. While an action
+  Rejected/revoked cards are read-only. Every action refreshes `GET /api/toolhost` then reloads
+  the list (so `served` is current), shows an ok notice and clears that card's draft; the in-view
+  **Refresh** does the same toolhost-then-list refresh; errors keep the card, scope and reason,
+  do not reload, re-enable controls and show the API/network sentence; `401` returns to the
+  token form. While an action
   runs, all card controls and **Refresh** are disabled and the clicked button reads
   **Granting…**/**Rejecting…**/**Revoking…**. Drafts are keyed by proposal id and survive
   Refresh, list reloads and background polling; polling while the view is open never refetches
@@ -396,15 +398,22 @@ rendered, prefilled, logged or kept in a cleared field.
 **Skills (`#skills-view`).** Header: count, **Refresh** (`#skills-refresh`), **Close**
 (`#skills-close`). Git import form (`#skill-import-form`): repository URL (`#skill-url`,
 required), optional ref (`#skill-ref`) and optional skill-name filter (`#skill-name`), **Import
-skills** (`#skill-import`). While the clone runs the button reads "Importing…", the form controls
-disable and `#skills-importing` says "Cloning and importing skills from Git… this can take a few
-seconds."; success clears the form, announces the imported names (`imported 2 skills: analytics,
-triage` / `imported 1 skill: x` / `no skills were imported`) and reloads; a Git/token/validation
-refusal keeps the typed fields and shows the console's sentence in the notice. One `registry-card`
-per skill (`#skill-<i>`, `data-name`): name, optional `disabled` badge, description
+skills** (`#skill-import`). **Update** on a card (`#skill-update-<i>`) prefills URL/ref/name from
+that skill and switches the form to **Update skill** (title "Update skill from Git", a
+`#skill-edit-hint` warning that the existing bytes/record are replaced and a disabled skill is
+re-enabled, plus **Cancel** `#skill-cancel`); submitting sends the same `POST /api/skills/import`
+and announces `updated 1 skill: <name>`. While the clone runs the button reads "Importing…" /
+"Updating…", the form controls disable and `#skills-importing` says cloning/updating may take a
+few seconds; success clears the form/update mode, announces the imported/updated names
+(`imported 2 skills: analytics, triage` / `imported 1 skill: x` / `updated 1 skill: x` / `no
+skills were imported`) and reloads; a Git/token/validation refusal keeps the typed fields and
+shows the console's sentence in the notice. One `registry-card` per skill (`#skill-<i>`,
+`data-name`, `data-enabled`): name, optional `disabled` badge, description
 (`#skill-description-<i>`; "No description" when empty), source (`#skill-source-<i>`:
 `git <url> [@ <ref>]`), short commit (`#skill-commit-<i>`, first 8 hex chars, full 40-hex in the
-title; "commit unknown" when empty) and **Delete** (`#skill-delete-<i>` ->
+title; "commit unknown" when empty), **Update**, **Disable/Enable** (`#skill-toggle-<i>` ->
+`PUT /api/skills/{name} {enabled}`, in-place card update from `{skill}`, no list reload, notice
+`skill "<name>" disabled/enabled`) and **Delete** (`#skill-delete-<i>` ->
 `DELETE /api/skills/{name}`). Import is `POST /api/skills/import {url, ref?, name?}` (blank
 optional fields omitted). The hint says skills are mounted read-only at `/skills`, that the
 prompt only points at the derived index and that the model reads a skill only when it decides it
@@ -586,7 +595,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,754,697 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,763,807 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -599,7 +608,8 @@ CSS build step:
   adds **+104,389 B**; the v0.21.1 closure pass (pre-launch provider select,
   disabled-provider/Retry fixes and provider-gap controls) adds **+18,485 B**; v0.21.2's
   Discover tools adds **+4,414 B**; post-v0.21.2 on main (Proposals pending badge/toolhost
-  refresh and credential-health warnings) adds **+7,817 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
+  refresh and credential-health warnings) adds **+7,817 B**; the skills lifecycle/update
+  pass adds **+8,202 B**; the in-view Proposals served refresh adds **+908 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -644,8 +654,10 @@ CSS build step:
   **4** assertions (the button exists, a refused probe shows the console sentence and keeps
   the old tools, success updates the card in place and announces the count, no list reload);
   1,572 → **1,576** (the v0.21.2 tag). Post-release on main adds **4** Proposals badge/served
-  refresh assertions and **3** credential-health assertions; 1,576 → **1,583**.
-  Totals: **111** js tests and **1,583** wire assertions (v0.19.3: 73 / 1,131).
+  refresh assertions and **3** credential-health assertions (1,576 → **1,583**), then **7**
+  skills lifecycle/update assertions and **2** in-view Proposals served-refresh assertions
+  (1,583 → **1,592**).
+  Totals: **111** js tests and **1,592** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -671,7 +683,7 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,583** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,592** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion

@@ -600,6 +600,8 @@ pub let skill_max_name_bytes : Int32
 
 pub let skill_max_total_bytes : Int64
 
+pub async fn skill_set_enabled(String, String, Bool) -> Result[Unit, String]
+
 pub let skill_source_git : String
 
 pub fn skills_dir(String) -> String

@@ -114,6 +114,10 @@ pub const ACTION_MCP_SERVER_DELETE : String = "mcp_server_delete"
 pub const ACTION_SKILL_IMPORT : String = "skill_import"
 
 ///|
+/// An imported skill was enabled or disabled (PUT /api/skills/{name}).
+pub const ACTION_SKILL_UPDATE : String = "skill_update"
+
+///|
 /// An imported skill was deleted (DELETE /api/skills/{name}).
 pub const ACTION_SKILL_DELETE : String = "skill_delete"
 

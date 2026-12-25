@@ -612,9 +612,12 @@ async test "secrets API: metadata only, write to the secret store, 409 while ref
     assert_eq(sets[0].session, "")
     assert_eq(sets[0].ok, true)
     let dels = registry_audit_actions(audits, "secret_delete")
-    assert_eq(dels.length(), 2)
+    // 409 referenced, unknown-id 404, invalid-id 404 (all false), then the successful delete.
+    assert_eq(dels.length(), 4)
     assert_eq(dels[0].ok, false)
-    assert_eq(dels[1].ok, true)
+    assert_eq(dels[1].ok, false)
+    assert_eq(dels[2].ok, false)
+    assert_eq(dels[3].ok, true)
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }
@@ -1083,6 +1086,56 @@ async test "skills API: list/delete from the DB, import validation and audit" {
     assert_eq(field_string(skill, "commit"), commit)
     assert_eq(field_string(skill, "manifest_sha256"), "manifest-sha")
     assert_eq(field_bool(skill, "enabled"), true)
+    // PUT /api/skills/{name}: disable moves the directory to .disabled-alpha and reports the
+    // new state; bad bodies are 400, unknown names 404 (audited false); enabling moves it back.
+    let disabled = reg_json(
+      port, "PUT", "/api/skills/alpha", token, "{\"enabled\":false}",
+    )
+    assert_eq(disabled.status, 200, msg=disabled.body)
+    assert_eq(
+      field_bool(
+        rj_object(as_object(parse_json(disabled.body)), "skill"),
+        "enabled",
+      ),
+      false,
+    )
+    assert_eq(read_text_or_empty(home + "/skills/alpha/SKILL.md"), "")
+    assert_eq(
+      read_text_or_empty(home + "/skills/.disabled-alpha/SKILL.md"),
+      "# alpha\n",
+    )
+    let disabled_list = as_object(
+      parse_json(request_ok(port, "GET", "/api/skills", token, None, None).body),
+    )
+    assert_eq(
+      field_bool(as_object(rj_array(disabled_list, "skills")[0]), "enabled"),
+      false,
+    )
+    assert_eq(
+      reg_json(port, "PUT", "/api/skills/alpha", token, "{}").status,
+      400,
+    )
+    assert_eq(
+      reg_json(port, "PUT", "/api/skills/alpha", token, "{\"enabled\":\"no\"}").status,
+      400,
+    )
+    assert_eq(
+      reg_json(port, "PUT", "/api/skills/nope", token, "{\"enabled\":true}").status,
+      404,
+    )
+    let enabled = reg_json(
+      port, "PUT", "/api/skills/alpha", token, "{\"enabled\":true}",
+    )
+    assert_eq(enabled.status, 200, msg=enabled.body)
+    assert_eq(
+      field_bool(
+        rj_object(as_object(parse_json(enabled.body)), "skill"),
+        "enabled",
+      ),
+      true,
+    )
+    assert_eq(read_text_or_empty(home + "/skills/alpha/SKILL.md"), "# alpha\n")
+    assert_eq(read_text_or_empty(home + "/skills/.disabled-alpha/SKILL.md"), "")
     // DELETE removes the row and directory; a second delete is 404.
     let deleted = request_ok(
       port,
@@ -1115,6 +1168,11 @@ async test "skills API: list/delete from the DB, import validation and audit" {
     assert_eq(dels.length(), 2)
     assert_eq(dels[0].ok, true)
     assert_eq(dels[1].ok, false)
+    let updates = registry_audit_actions(audits, "skill_update")
+    assert_eq(updates.length(), 3)
+    assert_eq(updates[0].ok, true)
+    assert_eq(updates[1].ok, false)
+    assert_eq(updates[2].ok, true)
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }

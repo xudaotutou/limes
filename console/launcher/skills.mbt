@@ -564,7 +564,8 @@ async fn cleanup_skill_stages(
   staged : Array[(ParsedSkill, String, String)],
 ) -> Unit {
   for item in staged {
-    let _ = @fs.remove(item.2, recursive=true, allow_missing=true)
+    // `staged` entries are (parsed skill, stage path, manifest sha): the stage is field 1.
+    let _ = @fs.remove(item.1, recursive=true, allow_missing=true)
   }
 }
 
@@ -839,7 +840,7 @@ async fn import_from_clone_root(
       Ok(_) => ()
       Err(error) => {
         for item in staged {
-          let _ = @fs.remove(item.2, recursive=true, allow_missing=true)
+          let _ = @fs.remove(item.1, recursive=true, allow_missing=true)
         }
         return Err(error)
       }
@@ -855,7 +856,7 @@ async fn import_from_clone_root(
       Ok(value) => value
       Err(error) => {
         for item in staged {
-          let _ = @fs.remove(item.2, recursive=true, allow_missing=true)
+          let _ = @fs.remove(item.1, recursive=true, allow_missing=true)
         }
         return Err(error)
       }
@@ -863,69 +864,206 @@ async fn import_from_clone_root(
     staged.push((skill_parsed, stage, manifest_sha))
   }
   // Preflight every target before touching any existing skill: a symlink or non-directory
-  // at one target must fail the whole import with no earlier skill replaced and no staged
-  // directory left behind.
+  // at one target (enabled or disabled) must fail the whole import with no earlier skill
+  // replaced and no staged directory left behind. Both locations existing at once is an
+  // inconsistent store state; refuse rather than guess which one is real.
   for item in staged {
-    let target = join_path(skills_root, item.0.name)
-    let target_kind = @fs.kind(target, follow_symlink=false) catch {
-      _ => @fs.FileKind::Unknown
+    let name = item.0.name
+    let enabled_target = join_path(skills_root, name)
+    let disabled_target = disabled_skill_path(skills_root, name)
+    let mut dirs = 0
+    for target in [enabled_target, disabled_target] {
+      let target_kind = @fs.kind(target, follow_symlink=false) catch {
+        _ => @fs.FileKind::Unknown
+      }
+      match target_kind {
+        Unknown => ()
+        Directory => dirs += 1
+        SymLink => {
+          cleanup_skill_stages(staged)
+          return Err(
+            "refusing to replace \{debug_quote(target)}: it is a symlink, not a skill directory",
+          )
+        }
+        _ => {
+          cleanup_skill_stages(staged)
+          return Err(
+            "refusing to replace \{debug_quote(target)}: it exists but is not a directory",
+          )
+        }
+      }
     }
-    match target_kind {
-      Unknown | Directory => ()
-      SymLink => {
-        cleanup_skill_stages(staged)
-        return Err(
-          "refusing to replace \{debug_quote(target)}: it is a symlink, not a skill directory",
-        )
-      }
-      _ => {
-        cleanup_skill_stages(staged)
-        return Err(
-          "refusing to replace \{debug_quote(target)}: it exists but is not a directory",
-        )
-      }
+    if dirs > 1 {
+      cleanup_skill_stages(staged)
+      return Err(
+        "refusing to replace skill \{debug_quote(name)}: both the enabled and disabled skill directories exist; resolve the duplicate under <home>/skills first",
+      )
     }
   }
+  place_staged_skills(
+    home, skills_root, staged, clean_url, requested_ref, commit,
+  )
+}
+
+///|
+/// `<home>/skills/.disabled-<name>`: where a disabled skill's bytes live. The leading dot is
+/// skipped by the host's `discover` scan and by every session mount view, so a disabled
+/// skill is not delivered; enabling moves it back to `<home>/skills/<name>`.
+fn disabled_skill_path(skills_root : String, name : String) -> String {
+  join_path(skills_root, ".disabled-" + name)
+}
+
+///|
+/// One planned/attempted skill placement, kept so a later failure can restore the previous
+/// directory and DB row exactly (including a previously disabled skill).
+priv struct SkillPlacement {
+  name : String
+  target : String
+  original : String
+  backup : String?
+  prior : @db.SkillRow?
+  mut placed : Bool
+  mut row_written : Bool
+}
+
+///|
+/// Undo the placements recorded so far (reverse order), then remove every remaining staged
+/// directory. Best effort: the caller is already returning the original failure; a failed
+/// restore is reported on stderr and never hides that error.
+async fn rollback_skill_placements(
+  home : String,
+  staged : Array[(ParsedSkill, String, String)],
+  placements : Array[SkillPlacement],
+) -> Unit {
+  let mut i = placements.length() - 1
+  while i >= 0 {
+    let placement = placements[i]
+    if placement.placed {
+      @fs.remove(placement.target, recursive=true, allow_missing=true) catch {
+        error =>
+          eprintln(
+            "limes-console: warning: could not remove the rolled-back skill directory \{debug_quote(placement.target)}: \{error.to_string()}",
+          )
+      }
+    }
+    match placement.backup {
+      Some(backup) =>
+        @fs.rename(backup, placement.original, replace=true) catch {
+          error =>
+            eprintln(
+              "limes-console: warning: could not restore the previous skill directory \{debug_quote(placement.original)}: \{error.to_string()}",
+            )
+        }
+      None => ()
+    }
+    if placement.row_written {
+      match placement.prior {
+        Some(row) =>
+          match @db.upsert_skill(home, row) {
+            Ok(_) => ()
+            Err(error) =>
+              eprintln(
+                "limes-console: warning: could not restore the previous skill record \{debug_quote(placement.name)}: \{error}",
+              )
+          }
+        None =>
+          match @db.delete_skill(home, placement.name) {
+            Ok(_) => ()
+            Err(error) =>
+              eprintln(
+                "limes-console: warning: could not remove the rolled-back skill record \{debug_quote(placement.name)}: \{error}",
+              )
+          }
+      }
+    }
+    i -= 1
+  }
+  cleanup_skill_stages(staged)
+}
+
+///|
+/// Place every staged skill into `<home>/skills/<name>/`, backing up an existing directory
+/// first and upserting the DB row, so a failure at any skill (including the DB write) rolls
+/// back every earlier skill in this import and restores any previously enabled/disabled
+/// directory and row. On success the backups are removed and the results are sorted by name.
+async fn place_staged_skills(
+  home : String,
+  skills_root : String,
+  staged : Array[(ParsedSkill, String, String)],
+  clean_url : String,
+  requested_ref : String?,
+  commit : String,
+) -> Result[Array[SkillImportResult], String] {
   let results : Array[SkillImportResult] = []
+  let placements : Array[SkillPlacement] = []
   let now = now_seconds()
   for item in staged {
     let (skill_parsed, stage, manifest_sha) = item
     let target = join_path(skills_root, skill_parsed.name)
-    let target_kind = @fs.kind(target, follow_symlink=false) catch {
+    let disabled = disabled_skill_path(skills_root, skill_parsed.name)
+    let prior = match @db.get_skill(home, skill_parsed.name) {
+      Ok(value) => value
+      Err(error) => {
+        rollback_skill_placements(home, staged, placements)
+        return Err(
+          "could not read the existing skill record \{debug_quote(skill_parsed.name)}: \{error}",
+        )
+      }
+    }
+    let enabled_kind = @fs.kind(target, follow_symlink=false) catch {
       _ => @fs.FileKind::Unknown
     }
-    match target_kind {
-      Unknown => ()
-      Directory =>
-        @fs.remove(target, recursive=true, allow_missing=true) catch {
+    let disabled_kind = @fs.kind(disabled, follow_symlink=false) catch {
+      _ => @fs.FileKind::Unknown
+    }
+    let original = match (enabled_kind, disabled_kind) {
+      (Directory, _) => target
+      (_, Directory) => disabled
+      _ => target
+    }
+    let mut backup : String? = None
+    match (enabled_kind, disabled_kind) {
+      (Unknown, Unknown) => ()
+      (Directory, _) | (_, Directory) => {
+        let backup_path = join_path(
+          skills_root,
+          ".rollback-" + skill_parsed.name + "-" + random_hex(8),
+        )
+        @fs.rename(original, backup_path, replace=true) catch {
           error => {
-            cleanup_skill_stages(staged)
+            rollback_skill_placements(home, staged, placements)
             return Err(
-              "could not replace the existing skill directory \{debug_quote(target)}: \{error.to_string()}",
+              "could not replace the existing skill directory \{debug_quote(original)}: \{error.to_string()}",
             )
           }
         }
-      SymLink => {
-        cleanup_skill_stages(staged)
-        return Err(
-          "refusing to replace \{debug_quote(target)}: it is a symlink, not a skill directory",
-        )
+        backup = Some(backup_path)
       }
       _ => {
-        cleanup_skill_stages(staged)
+        rollback_skill_placements(home, staged, placements)
         return Err(
-          "refusing to replace \{debug_quote(target)}: it exists but is not a directory",
+          "refusing to replace \{debug_quote(original)}: the existing path is not a skill directory",
         )
       }
     }
+    placements.push({
+      name: skill_parsed.name,
+      target,
+      original,
+      backup,
+      prior,
+      placed: false,
+      row_written: false,
+    })
     @fs.rename(stage, target, replace=true) catch {
       error => {
-        cleanup_skill_stages(staged)
+        rollback_skill_placements(home, staged, placements)
         return Err(
           "could not place the skill directory \{debug_quote(target)}: \{error.to_string()}",
         )
       }
     }
+    placements[placements.length() - 1].placed = true
     let row : @db.SkillRow = {
       name: skill_parsed.name,
       description: skill_parsed.description,
@@ -939,10 +1077,9 @@ async fn import_from_clone_root(
       updated_at: now,
     }
     match @db.upsert_skill(home, row) {
-      Ok(_) => ()
+      Ok(_) => placements[placements.length() - 1].row_written = true
       Err(error) => {
-        let _ = @fs.remove(target, recursive=true, allow_missing=true)
-        cleanup_skill_stages(staged)
+        rollback_skill_placements(home, staged, placements)
         return Err(
           "could not record the imported skill \{debug_quote(skill_parsed.name)}: \{error}",
         )
@@ -960,6 +1097,19 @@ async fn import_from_clone_root(
       manifest_sha256: manifest_sha,
     })
   }
+  // Everything was placed and recorded: the pre-import copies are no longer needed.
+  for placement in placements {
+    match placement.backup {
+      Some(backup) =>
+        @fs.remove(backup, recursive=true, allow_missing=true) catch {
+          error =>
+            eprintln(
+              "limes-console: warning: could not remove the pre-import skill backup \{debug_quote(backup)}: \{error.to_string()}",
+            )
+        }
+      None => ()
+    }
+  }
   let mut i = 1
   while i < results.length() {
     let current = results[i]
@@ -975,19 +1125,163 @@ async fn import_from_clone_root(
 }
 
 ///|
-/// Delete one imported skill's directory `<home>/skills/<name>`. Missing is success
-/// (delete is idempotent); the caller removes the DB row. A symlink at the target is
-/// removed itself (never followed), and a validated name cannot escape the skills root.
+/// Enable or disable one imported skill. Disabling moves `<home>/skills/<name>` to the hidden
+/// `.disabled-<name>` directory the host scan skips; enabling moves it back. The DB row is
+/// updated only after a successful rename and the rename is undone if the DB write fails.
+/// Re-importing a skill always replaces it in the enabled location (a previously disabled
+/// directory is backed up and replaced), and the service code reads `enabled` from the row.
+pub async fn skill_set_enabled(
+  home : String,
+  name : String,
+  enabled : Bool,
+) -> Result[Unit, String] {
+  let enabled_dir = match skill_dir(home, name) {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let skills_root = skills_dir(home)
+  let disabled_dir = disabled_skill_path(skills_root, name)
+  let row = match @db.get_skill(home, name) {
+    Ok(Some(value)) => value
+    Ok(None) => return Err("no skill named " + debug_quote(name))
+    Err(error) => return Err("could not read the skill record: " + error)
+  }
+  let (from, to) = if enabled {
+    (disabled_dir, enabled_dir)
+  } else {
+    (enabled_dir, disabled_dir)
+  }
+  let destination_kind = @fs.kind(to, follow_symlink=false) catch {
+    _ => @fs.FileKind::Unknown
+  }
+  if row.enabled == enabled {
+    // Already in the requested state: still verify the bytes are where the row says they
+    // are, so a missing directory is reported instead of silently "succeeding".
+    match destination_kind {
+      Directory => return Ok(())
+      _ =>
+        return Err(
+          "the skill directory for \{debug_quote(name)} is missing or not a directory; re-import the skill",
+        )
+    }
+  }
+  let source_kind = @fs.kind(from, follow_symlink=false) catch {
+    _ => @fs.FileKind::Unknown
+  }
+  match source_kind {
+    Directory => ()
+    SymLink =>
+      return Err(
+        "refusing to move skill \{debug_quote(name)}: its directory is a symlink",
+      )
+    _ =>
+      return Err(
+        "the skill directory for \{debug_quote(name)} is missing; re-import the skill before changing its enabled state",
+      )
+  }
+  match destination_kind {
+    Unknown => ()
+    _ =>
+      return Err(
+        "cannot change skill \{debug_quote(name)}: the destination path already exists; resolve the duplicate under <home>/skills first",
+      )
+  }
+  @fs.rename(from, to, replace=true) catch {
+    error =>
+      return Err(
+        "could not move the skill directory for \{debug_quote(name)}: \{error.to_string()}",
+      )
+  }
+  let updated : @db.SkillRow = { ..row, enabled, updated_at: now_seconds(), }
+  match @db.upsert_skill(home, updated) {
+    Ok(_) => Ok(())
+    Err(error) => {
+      let _ = @fs.rename(to, from, replace=true) catch { _ => () }
+      Err("could not update the skill record: " + error)
+    }
+  }
+}
+
+///|
+/// Delete one imported skill's directory and DB row. The directories (enabled and disabled)
+/// are first renamed to hidden `.deleting-*` staging paths, then the DB row is deleted, and
+/// only then are the staged directories removed: a DB failure restores the directories, so a
+/// failed delete leaves the skill intact; a successful delete never leaves a row whose bytes
+/// are gone. A symlink at a target is removed itself (never followed), and a validated name
+/// cannot escape the skills root.
 pub async fn skill_delete(home : String, name : String) -> Result[Unit, String] {
   let target = match skill_dir(home, name) {
     Ok(value) => value
     Err(error) => return Err(error)
   }
-  @fs.remove(target, recursive=true, allow_missing=true) catch {
-    error =>
-      return Err(
-        "could not remove the skill directory \{debug_quote(target)}: \{error.to_string()}",
-      )
+  let skills_root = skills_dir(home)
+  let disabled = disabled_skill_path(skills_root, name)
+  let staged : Array[(String, String)] = []
+  for original in [target, disabled] {
+    let kind = @fs.kind(original, follow_symlink=false) catch {
+      _ => @fs.FileKind::Unknown
+    }
+    match kind {
+      Unknown => ()
+      SymLink =>
+        // A symlink is never a valid skill directory; unlink the link itself (never follow).
+        @fs.remove(original, recursive=false, allow_missing=true) catch {
+          error => {
+            restore_staged_skill_deletes(staged)
+            return Err(
+              "could not remove the skill symlink \{debug_quote(original)}: \{error.to_string()}",
+            )
+          }
+        }
+      _ => {
+        let stage = join_path(
+          skills_root,
+          ".deleting-" + name + "-" + random_hex(8),
+        )
+        @fs.rename(original, stage, replace=true) catch {
+          error => {
+            restore_staged_skill_deletes(staged)
+            return Err(
+              "could not stage the skill directory \{debug_quote(original)} for deletion: \{error.to_string()}",
+            )
+          }
+        }
+        staged.push((original, stage))
+      }
+    }
+  }
+  match @db.delete_skill(home, name) {
+    Ok(_) => ()
+    Err(error) => {
+      restore_staged_skill_deletes(staged)
+      return Err("could not delete the skill record: " + error)
+    }
+  }
+  for pair in staged {
+    let stage = pair.1
+    @fs.remove(stage, recursive=true, allow_missing=true) catch {
+      error =>
+        eprintln(
+          "limes-console: warning: deleted skill \{debug_quote(name)} but could not remove its staged directory \{debug_quote(stage)}: \{error.to_string()}",
+        )
+    }
   }
   Ok(())
+}
+
+///|
+/// Undo the `.deleting-*` renames after a failed skill delete (reverse order; best effort).
+async fn restore_staged_skill_deletes(staged : Array[(String, String)]) -> Unit {
+  let mut i = staged.length() - 1
+  while i >= 0 {
+    let original = staged[i].0
+    let stage = staged[i].1
+    @fs.rename(stage, original, replace=true) catch {
+      error =>
+        eprintln(
+          "limes-console: warning: could not restore the skill directory \{debug_quote(original)} after a failed delete: \{error.to_string()}",
+        )
+    }
+    i -= 1
+  }
 }

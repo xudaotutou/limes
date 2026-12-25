@@ -42,6 +42,54 @@ fn skill_md(name : String, description : String, body : String) -> String {
 }
 
 ///|
+/// Run SQL against the test home's console.db through python3 (used to install a blocking
+/// trigger and induce a real DB failure mid-import).
+async fn skill_db_exec(home : String, sql : String) -> Bool {
+  let db_path = join_path(home, @db.control_db_file)
+  let script = "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.executescript(sys.argv[2]); c.commit(); c.close()"
+  match
+    run_program(
+      "python3",
+      ["-c", script, db_path, sql],
+      filtered_env(),
+      None,
+      Some(10000),
+    ) {
+    Ok(output) => output.exit_code == 0
+    Err(_) => false
+  }
+}
+
+///|
+
+///|
+/// List a directory through python3 (the launcher's async fs has no readdir).
+async fn skill_list_dir(path : String) -> Array[String] {
+  let script = "import os,sys; print('\\n'.join(sorted(os.listdir(sys.argv[1]))))"
+  let out : Array[String] = []
+  match
+    run_program(
+      "python3",
+      ["-c", script, path],
+      filtered_env(),
+      None,
+      Some(10000),
+    ) {
+    Ok(output) =>
+      if output.exit_code == 0 {
+        for line in output.stdout.split("\n") {
+          let name = line.trim().to_owned()
+          if name != "" {
+            out.push(name)
+          }
+        }
+      }
+    Err(_) => ()
+  }
+  out
+}
+
+///|
 async fn skill_write_repo(
   home : String,
   name : String,
@@ -423,7 +471,7 @@ async test "skills: invalid repositories, frontmatter, names, duplicates, symlin
 }
 
 ///|
-async test "skills: skill_delete removes only the directory and is idempotent; invalid names are refused" {
+async test "skills: skill_delete removes directory and row atomically and is idempotent; invalid names are refused" {
   git_lock()
   defer git_unlock()
   let root = temp_root("limes-skills-delete")
@@ -450,7 +498,7 @@ async test "skills: skill_delete removes only the directory and is idempotent; i
   let beta_dir = join_path(join_path(home, "skills"), "beta")
   check(@fs.exists(alpha_dir), "alpha imported")
   check(@fs.exists(beta_dir), "beta imported")
-  // Delete alpha's directory; beta stays. The DB row is the caller's to delete.
+  // Delete alpha's directory and row; beta stays.
   match skill_delete(home, "alpha") {
     Ok(_) => ()
     Err(error) => fail("skill_delete failed: " + error)
@@ -458,12 +506,8 @@ async test "skills: skill_delete removes only the directory and is idempotent; i
   @debug.assert_eq(@fs.exists(alpha_dir), false)
   check(@fs.exists(beta_dir), "beta still imported")
   match @db.get_skill(home, "alpha") {
-    Ok(Some(_)) => ()
-    _ => fail("the DB row is removed by the caller, not by skill_delete")
-  }
-  match @db.delete_skill(home, "alpha") {
-    Ok(_) => ()
-    Err(error) => fail("delete_skill: " + error)
+    Ok(None) => ()
+    _ => fail("skill_delete must remove the DB row too")
   }
   // Deleting again (directory and row) is idempotent.
   match skill_delete(home, "alpha") {
@@ -501,6 +545,204 @@ async test "skills: skill_delete removes only the directory and is idempotent; i
       Err(_) => ()
     }
   }
+  cleanup(root)
+}
+
+///|
+async test "skills: enable/disable moves bytes, re-import re-enables, and failed imports roll back" {
+  git_lock()
+  defer git_unlock()
+  let root = temp_root("limes-skills-lifecycle")
+  let home = join_path(root, "home")
+  let (bare, work) = skill_repo_new(root, "life")
+  fh_write_text_file(
+    join_path(work, "skills/alpha/SKILL.md"),
+    skill_md("alpha", "Alpha v1", "alpha body v1"),
+  )
+  fh_write_text_file(
+    join_path(work, "skills/beta/SKILL.md"),
+    skill_md("beta", "Beta v1", "beta body v1"),
+  )
+  let _ = skill_commit(work, "v1")
+  skill_push(work, bare)
+  let url = "file://" + bare
+  let skills_root = join_path(home, "skills")
+  let alpha_dir = join_path(skills_root, "alpha")
+  let disabled_alpha = join_path(skills_root, ".disabled-alpha")
+  let _ = match import_skill_repo(home, url, None, None) {
+    Ok(value) => value
+    Err(error) => {
+      fail("v1 import failed: " + error)
+      []
+    }
+  }
+  // Disable: bytes move to the hidden .disabled-<name> directory the host scan skips; the row
+  // records enabled=false. A second disable is an idempotent success; enable moves them back.
+  match skill_set_enabled(home, "alpha", false) {
+    Ok(_) => ()
+    Err(error) => fail("disable failed: " + error)
+  }
+  @debug.assert_eq(@fs.exists(alpha_dir), false)
+  check(
+    @fs.exists(join_path(disabled_alpha, "SKILL.md")),
+    "disabled bytes live under .disabled-alpha",
+  )
+  match @db.get_skill(home, "alpha") {
+    Ok(Some(row)) => @debug.assert_eq(row.enabled, false)
+    _ => fail("alpha row after disable")
+  }
+  match skill_set_enabled(home, "alpha", false) {
+    Ok(_) => ()
+    Err(error) => fail("second disable must be idempotent: " + error)
+  }
+  match skill_set_enabled(home, "alpha", true) {
+    Ok(_) => ()
+    Err(error) => fail("enable failed: " + error)
+  }
+  @debug.assert_eq(@fs.exists(disabled_alpha), false)
+  check(
+    @fs.exists(join_path(alpha_dir, "SKILL.md")),
+    "enabled bytes are back under alpha",
+  )
+  match @db.get_skill(home, "alpha") {
+    Ok(Some(row)) => @debug.assert_eq(row.enabled, true)
+    _ => fail("alpha row after enable")
+  }
+  for bad in ["", "../escape", "Bad", "a/b"] {
+    match skill_set_enabled(home, bad, false) {
+      Ok(_) =>
+        fail("skill_set_enabled accepted invalid name " + debug_quote(bad))
+      Err(_) => ()
+    }
+  }
+  // Re-import while disabled replaces the disabled copy and re-enables the skill.
+  match skill_set_enabled(home, "alpha", false) {
+    Ok(_) => ()
+    Err(error) => fail("disable before re-import: " + error)
+  }
+  fh_write_text_file(
+    join_path(work, "skills/alpha/SKILL.md"),
+    skill_md("alpha", "Alpha v2", "alpha body v2"),
+  )
+  fh_write_text_file(
+    join_path(work, "skills/beta/SKILL.md"),
+    skill_md("beta", "Beta v2", "beta body v2"),
+  )
+  let commit2 = skill_commit(work, "v2")
+  skill_push(work, bare)
+  let _ = match import_skill_repo(home, url, None, None) {
+    Ok(value) => value
+    Err(error) => {
+      fail("v2 import failed: " + error)
+      []
+    }
+  }
+  @debug.assert_eq(@fs.exists(disabled_alpha), false)
+  check(
+    (@fs.read_text(join_path(alpha_dir, "SKILL.md")) catch { _ => "" }).contains(
+      "alpha body v2",
+    ),
+    "re-import replaces the disabled copy with enabled v2 bytes",
+  )
+  match @db.get_skill(home, "alpha") {
+    Ok(Some(row)) => {
+      @debug.assert_eq(row.enabled, true)
+      @debug.assert_eq(row.commit, commit2)
+    }
+    _ => fail("alpha row after re-import")
+  }
+  // A DB failure on the second skill must roll back the first skill's new bytes and row.
+  let alpha_before = @fs.read_text(join_path(alpha_dir, "SKILL.md")) catch {
+    _ => ""
+  }
+  fh_write_text_file(
+    join_path(work, "skills/alpha/SKILL.md"),
+    skill_md("alpha", "Alpha v3", "alpha body v3"),
+  )
+  fh_write_text_file(
+    join_path(work, "skills/beta/SKILL.md"),
+    skill_md("beta", "Beta v3", "beta body v3"),
+  )
+  let _ = skill_commit(work, "v3")
+  skill_push(work, bare)
+  check(
+    skill_db_exec(
+      home, "CREATE TRIGGER block_beta_update BEFORE UPDATE ON skills WHEN NEW.name='beta' BEGIN SELECT RAISE(ABORT, 'blocked beta update'); END;",
+    ),
+    "installed the blocking trigger",
+  )
+  match import_skill_repo(home, url, None, None) {
+    Ok(_) => fail("a DB failure on the second skill must fail the import")
+    Err(error) =>
+      check(
+        error.contains("could not record the imported skill"),
+        "rollback error names the failed record: " + error,
+      )
+  }
+  @debug.assert_eq(
+    @fs.read_text(join_path(alpha_dir, "SKILL.md")) catch {
+      _ => ""
+    },
+    alpha_before,
+  )
+  check(
+    (@fs.read_text(join_path(skills_root, "beta/SKILL.md")) catch { _ => "" }).contains(
+      "beta body v2",
+    ),
+    "the second skill's old bytes are unchanged",
+  )
+  match @db.get_skill(home, "alpha") {
+    Ok(Some(row)) => @debug.assert_eq(row.commit, commit2)
+    _ => fail("alpha row after rollback")
+  }
+  match @db.get_skill(home, "beta") {
+    Ok(Some(row)) => @debug.assert_eq(row.commit, commit2)
+    _ => fail("beta row after rollback")
+  }
+  // No hidden backup/stage leftovers after the rollback.
+  for name in skill_list_dir(skills_root) {
+    check(
+      !name.has_prefix(".rollback-") && !name.has_prefix(".stage-"),
+      "no hidden leftovers: " + name,
+    )
+  }
+  let _ = skill_db_exec(home, "DROP TRIGGER block_beta_update;")
+  let _ = match import_skill_repo(home, url, None, None) {
+    Ok(value) => value
+    Err(error) => {
+      fail("v3 import after dropping the trigger failed: " + error)
+      []
+    }
+  }
+  // A first-import insert failure must remove the earlier skill's row and directory too.
+  let (bare2, work2) = skill_repo_new(root, "newtwo")
+  fh_write_text_file(
+    join_path(work2, "skills/gamma/SKILL.md"),
+    skill_md("gamma", "Gamma", "gamma body"),
+  )
+  fh_write_text_file(
+    join_path(work2, "skills/delta/SKILL.md"),
+    skill_md("delta", "Delta", "delta body"),
+  )
+  let _ = skill_commit(work2, "gamma delta")
+  skill_push(work2, bare2)
+  check(
+    skill_db_exec(
+      home, "CREATE TRIGGER block_delta_insert BEFORE INSERT ON skills WHEN NEW.name='delta' BEGIN SELECT RAISE(ABORT, 'blocked delta insert'); END;",
+    ),
+    "installed the blocking insert trigger",
+  )
+  match import_skill_repo(home, "file://" + bare2, None, None) {
+    Ok(_) => fail("a DB failure on a new second skill must fail the import")
+    Err(_) => ()
+  }
+  @debug.assert_eq(@fs.exists(join_path(skills_root, "gamma")), false)
+  @debug.assert_eq(@fs.exists(join_path(skills_root, "delta")), false)
+  match @db.get_skill(home, "gamma") {
+    Ok(None) => ()
+    _ => fail("gamma row must be rolled back")
+  }
+  let _ = skill_db_exec(home, "DROP TRIGGER block_delta_insert;")
   cleanup(root)
 }
 

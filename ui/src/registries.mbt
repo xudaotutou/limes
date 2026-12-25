@@ -273,21 +273,37 @@ fn parse_mcp_discover(body : String) -> (McpServerInfo?, Int32) {
 
 ///|
 /// `GET /api/skills` — `{skills: [...]}` (a bare array is tolerated).
+fn skill_from_row(row : Json) -> SkillInfo {
+  {
+    name: json_string(row, "name"),
+    description: json_string(row, "description"),
+    source: json_string(row, "source"),
+    source_url: json_string(row, "source_url"),
+    source_ref: json_string(row, "source_ref"),
+    commit: json_string(row, "commit"),
+    enabled: json_bool_or(row, "enabled", true),
+  }
+}
+
+///|
 fn parse_skills(body : String) -> Array[SkillInfo] {
   let out : Array[SkillInfo] = []
   let data = parse_json(body)
   for row in list_rows(data, "skills") {
-    out.push({
-      name: json_string(row, "name"),
-      description: json_string(row, "description"),
-      source: json_string(row, "source"),
-      source_url: json_string(row, "source_url"),
-      source_ref: json_string(row, "source_ref"),
-      commit: json_string(row, "commit"),
-      enabled: json_bool_or(row, "enabled", true),
-    })
+    out.push(skill_from_row(row))
   }
   out
+}
+
+///|
+/// `PUT /api/skills/{name}` and `POST /api/skills/import` — one skill object from the
+/// response's `skill` field (a toggle/update answer), or `None` when it is missing.
+fn parse_skill_response(body : String) -> SkillInfo? {
+  let data = parse_json(body)
+  match json_field(data, "skill") {
+    Object(_) => Some(skill_from_row(json_field(data, "skill")))
+    _ => None
+  }
 }
 
 ///|
@@ -1058,6 +1074,15 @@ fn mcp_update_body(
 ///|
 /// `POST /api/skills/import` body: `{url, ref?, name?}` — blank optional fields are omitted so
 /// the console applies its own default (repository default branch / every skill in the repo).
+fn skill_update_body(enabled : Bool) -> String {
+  if enabled {
+    "{\"enabled\":true}"
+  } else {
+    "{\"enabled\":false}"
+  }
+}
+
+///|
 fn skill_import_body(url : String, git_ref : String, name : String) -> String {
   let entries : Array[(String, Json)] = [("url", Json::string(url))]
   if git_ref != "" {
@@ -1119,14 +1144,46 @@ fn skill_description_text(description : String) -> String {
 /// The success notice for a Git import: the names the console actually imported, with a
 /// singular/plural noun. "no skills were imported" is the fact when the answer's `imported`
 /// list is empty.
-fn imported_skills_text(names : Array[String]) -> String {
+fn imported_skills_text(
+  names : Array[String],
+  updated~ : Bool = false,
+) -> String {
+  let verb = if updated { "updated" } else { "imported" }
   if names.length() == 0 {
-    "no skills were imported"
+    if updated {
+      "no skills were updated"
+    } else {
+      "no skills were imported"
+    }
   } else if names.length() == 1 {
-    "imported 1 skill: " + names[0]
+    verb + " 1 skill: " + names[0]
   } else {
-    "imported " + names.length().to_string() + " skills: " + names.join(", ")
+    verb + " " + names.length().to_string() + " skills: " + names.join(", ")
   }
+}
+
+///|
+/// Replace the matching skill row in place (from a toggle/update response); append it when
+/// the list did not have it. Leaves `skills_loaded` and the view state untouched, so a
+/// background refresh cannot race the in-place update.
+fn replace_skill(
+  list : Array[SkillInfo],
+  updated : SkillInfo,
+) -> Array[SkillInfo] {
+  let out : Array[SkillInfo] = []
+  let mut found = false
+  for item in list {
+    if item.name == updated.name {
+      out.push(updated)
+      found = true
+    } else {
+      out.push(item)
+    }
+  }
+  if !found {
+    out.push(updated)
+  }
+  out
 }
 
 ///|
@@ -1409,6 +1466,7 @@ fn App::reset_registries_state(self : App) -> Unit {
   self.skill_url.val = ""
   self.skill_ref.val = ""
   self.skill_name.val = ""
+  self.skill_editing.set("")
   self.toolhost.set(None)
   self.toolhost_loaded.set(false)
   self.toolhost_loading.set(false)
@@ -2288,12 +2346,14 @@ fn App::import_skills(self : App) -> Unit {
       }
       if status == 201 || status == 200 {
         let imported = parse_imported_names(reply)
+        let was_update = self.skill_editing.get() != ""
         // Clear the drafts before the acting signal: the field getters read that signal.
         self.skill_url.val = ""
         self.skill_ref.val = ""
         self.skill_name.val = ""
+        self.skill_editing.set("")
         self.skills_acting.set("")
-        self.say(imported_skills_text(imported), ok=true)
+        self.say(imported_skills_text(imported, updated=was_update), ok=true)
         self.load_skills()
         return
       }
@@ -2352,6 +2412,102 @@ fn App::delete_skill(self : App, name : String) -> Unit {
   )
 }
 
+///|
+/// `PUT /api/skills/{name} {enabled}` — enable or disable one skill. The card is updated in
+/// place from the returned `{skill}` (no list reload), so another card's draft/state is not
+/// disturbed; 401 returns to the token form, other failures show the console sentence.
+fn App::toggle_skill(self : App, name : String, enable : Bool) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.skills_acting.get() != "" {
+    return
+  }
+  self.skills_acting.set("toggle:" + name)
+  self.clear_notice()
+  request(
+    "PUT",
+    "/api/skills/" + encode_component(name),
+    token,
+    Some(skill_update_body(enable)),
+    fn(status, reply) {
+      if self.token.get() != token {
+        return
+      }
+      self.skills_acting.set("")
+      if status == 401 {
+        self.reject_token()
+        return
+      }
+      if status == 200 {
+        match parse_skill_response(reply) {
+          Some(updated) => {
+            self.skills.set(replace_skill(self.skills.get(), updated))
+            self.say(
+              "skill \"" +
+              name +
+              "\" " +
+              (if updated.enabled { "enabled" } else { "disabled" }),
+              ok=true,
+            )
+          }
+          None => {
+            self.say("skill \"" + name + "\" updated", ok=true)
+            self.load_skills()
+          }
+        }
+        return
+      }
+      self.say(
+        registry_error_text(
+          (if enable { "enable" } else { "disable" }) +
+          " skill \"" +
+          name +
+          "\"",
+          status,
+          reply,
+        ),
+      )
+    },
+    fn(message) {
+      if self.token.get() != token {
+        return
+      }
+      self.skills_acting.set("")
+      self.say(
+        registry_network_text(
+          (if enable { "enable" } else { "disable" }) +
+          " skill \"" +
+          name +
+          "\"",
+          message,
+        ),
+      )
+    },
+  )
+}
+
+///|
+/// Prefill the import form from an existing skill and switch it to update mode (the same
+/// import endpoint replaces the skill; the form warns that re-importing replaces it).
+fn App::begin_skill_update(self : App, skill : SkillInfo) -> Unit {
+  if self.skills_acting.get() != "" {
+    return
+  }
+  self.skill_url.val = skill.source_url
+  self.skill_ref.val = skill.source_ref
+  self.skill_name.val = skill.name
+  self.skill_editing.set(skill.name)
+  self.clear_notice()
+}
+
+///|
+/// Leave update mode and clear the prefilled drafts.
+fn App::cancel_skill_update(self : App) -> Unit {
+  self.skill_url.val = ""
+  self.skill_ref.val = ""
+  self.skill_name.val = ""
+  self.skill_editing.set("")
+}
+
 // --- toolhost ----------------------------------------------------------------------------
 
 ///|
@@ -2384,6 +2540,9 @@ fn App::toggle_toolhost(self : App) -> Unit {
 fn App::load_toolhost(self : App, then_proposals~ : Bool = false) -> Unit {
   let token = self.token.get()
   if token == "" || self.toolhost_loading.get() {
+    if then_proposals && self.show_proposals.get() {
+      self.proposal_refresh_pending.val = true
+    }
     return
   }
   self.toolhost_loading.set(true)
@@ -2399,6 +2558,7 @@ fn App::load_toolhost(self : App, then_proposals~ : Bool = false) -> Unit {
       }
       self.toolhost_loading.set(false)
       if status == 401 {
+        self.proposal_refresh_pending.val = false
         self.reject_token()
         return
       }
@@ -2414,17 +2574,13 @@ fn App::load_toolhost(self : App, then_proposals~ : Bool = false) -> Unit {
               "could not read toolhost status: unexpected response",
             )
         }
-        if then_proposals && self.show_proposals.get() {
-          self.load_proposals()
-        }
+        self.finish_proposal_toolhost_refresh(then_proposals)
         return
       }
       self.toolhost_error.set(
         registry_error_text("load toolhost status", status, reply),
       )
-      if then_proposals && self.show_proposals.get() {
-        self.load_proposals()
-      }
+      self.finish_proposal_toolhost_refresh(then_proposals)
     },
     fn(message) {
       if self.token.get() != token {
@@ -2434,9 +2590,7 @@ fn App::load_toolhost(self : App, then_proposals~ : Bool = false) -> Unit {
       self.toolhost_error.set(
         registry_network_text("load toolhost status", message),
       )
-      if then_proposals && self.show_proposals.get() {
-        self.load_proposals()
-      }
+      self.finish_proposal_toolhost_refresh(then_proposals)
     },
   )
 }
@@ -3317,13 +3471,37 @@ fn mcp_view(app : App) -> DomNode {
 fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
   let busy = fn() { app.skills_acting.get() != "" || app.skills_loading.get() }
   let deleting = fn() { app.skills_acting.get() == "delete:" + skill.name }
+  let toggling = fn() { app.skills_acting.get() == "toggle:" + skill.name }
   let head : Array[DomNode] = []
   if !skill.enabled {
     head.push(
-      span(class=registry_badge_class("muted")) <| [
+      span(
+        class=registry_badge_class("muted"),
+        dyn_attrs=[
+          (
+            "title",
+            attr_static(
+              "Disabled skills stay stored but are not mounted into sessions",
+            ),
+          ),
+        ],
+      ) <| [
         text("disabled"),
       ],
     )
+  }
+  let toggle_label = fn() {
+    if toggling() {
+      if skill.enabled {
+        "Disabling…"
+      } else {
+        "Enabling…"
+      }
+    } else if skill.enabled {
+      "Disable"
+    } else {
+      "Enable"
+    }
   }
   let children : Array[DomNode] = [
     card_head(skill.name, head),
@@ -3347,6 +3525,30 @@ fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
     ],
     div(class=registry_actions_class()) <| [
       action_button(
+        "skill-update-" + index.to_string(),
+        cancel_button_class(),
+        fn() { "Update" },
+        busy,
+        fn() { app.begin_skill_update(skill) },
+        title=fn() {
+          "Prefill the import form to re-import this skill; the existing bytes and record are replaced"
+        },
+      ),
+      action_button(
+        "skill-toggle-" + index.to_string(),
+        cancel_button_class(),
+        toggle_label,
+        busy,
+        fn() { app.toggle_skill(skill.name, !skill.enabled) },
+        title=fn() {
+          if skill.enabled {
+            "Disabled skills stay stored but are not mounted into sessions; you can enable them again"
+          } else {
+            "Enable this skill so sessions mount it read-only at /skills"
+          }
+        },
+      ),
+      action_button(
         "skill-delete-" + index.to_string(),
         delete_button_class(),
         fn() { action_label(deleting(), "Delete", "Deleting…") },
@@ -3362,7 +3564,7 @@ fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
     "skill-" + index.to_string(),
     registry_card_class(false),
     skill.name,
-    [],
+    [("data-enabled", if skill.enabled { "true" } else { "false" })],
     children,
   )
 }
@@ -3375,14 +3577,23 @@ fn skill_card(app : App, index : Int32, skill : SkillInfo) -> DomNode {
 fn skill_import_form(app : App) -> DomNode {
   let importing = fn() { app.skills_acting.get() == "import" }
   let busy = fn() { app.skills_acting.get() != "" || app.skills_loading.get() }
+  let editing = fn() { app.skill_editing.get() != "" }
+  let editing_name = fn() { app.skill_editing.get() }
   form_shell("skill-import-form", [
-    form_title("", fn() { "Import skills from Git" }),
+    form_title("", fn() {
+      if editing() {
+        "Update skill from Git"
+      } else {
+        "Import skills from Git"
+      }
+    }),
     form_field(
       "skill-url",
       "text",
       fn() { "https://host/owner/skills-repo.git" },
       fn() {
         let _ = app.skills_acting.get()
+        let _ = app.skill_editing.get()
         app.skill_url.val
       },
       importing,
@@ -3395,6 +3606,7 @@ fn skill_import_form(app : App) -> DomNode {
       fn() { "Branch, tag, or commit (optional)" },
       fn() {
         let _ = app.skills_acting.get()
+        let _ = app.skill_editing.get()
         app.skill_ref.val
       },
       importing,
@@ -3404,9 +3616,16 @@ fn skill_import_form(app : App) -> DomNode {
     form_field(
       "skill-name",
       "text",
-      fn() { "Only import this skill name (optional)" },
+      fn() {
+        if editing() {
+          "Skill name to update"
+        } else {
+          "Only import this skill name (optional)"
+        }
+      },
       fn() {
         let _ = app.skills_acting.get()
+        let _ = app.skill_editing.get()
         app.skill_name.val
       },
       importing,
@@ -3417,13 +3636,47 @@ fn skill_import_form(app : App) -> DomNode {
       action_button(
         "skill-import",
         create_button_class(),
-        fn() { action_label(importing(), "Import skills", "Importing…") },
+        fn() {
+          if importing() {
+            if editing() {
+              "Updating…"
+            } else {
+              "Importing…"
+            }
+          } else if editing() {
+            "Update skill"
+          } else {
+            "Import skills"
+          }
+        },
         busy,
         fn() { app.import_skills() },
       ),
+      show(editing, fn() {
+        action_button(
+          "skill-cancel",
+          cancel_button_class(),
+          fn() { "Cancel" },
+          importing,
+          fn() { app.cancel_skill_update() },
+        )
+      }),
     ]),
+    show(editing, fn() {
+      p(id="skill-edit-hint", class=registry_hint_class()) <| [
+        text(
+          "Updating \"" +
+          editing_name() +
+          "\" re-clones the repository and replaces the existing skill bytes and record; a disabled skill is re-enabled by the re-import.",
+        ),
+      ]
+    }),
     form_hint("", fn() {
-      "The console clones the repository, validates each skill directory (SKILL.md with a name and description) and copies it under its skill store. Skills are mounted read-only at /skills in every session; the model sees only the derived index and nothing is selected automatically."
+      if editing() {
+        "The console clones the repository, validates each skill directory and replaces the matching skill under its skill store. Skills are mounted read-only at /skills in every session; disabled skills stay stored but are not mounted."
+      } else {
+        "The console clones the repository, validates each skill directory (SKILL.md with a name and description) and copies it under its skill store. Skills are mounted read-only at /skills in every session; the model sees only the derived index and nothing is selected automatically."
+      }
     }),
   ])
 }
@@ -3469,7 +3722,11 @@ fn skills_view(app : App) -> DomNode {
     ],
     skill_import_form(app),
     state_hint("skills-importing", fn() { acting() == "import" }, fn() {
-      "Cloning and importing skills from Git… this can take a few seconds."
+      if app.skill_editing.get() != "" {
+        "Cloning and updating the skill from Git… this can take a few seconds."
+      } else {
+        "Cloning and importing skills from Git… this can take a few seconds."
+      }
     }),
     error_hint("skills-error", error),
     state_hint(

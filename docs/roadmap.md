@@ -43,12 +43,14 @@ mounted at `/skills`, and a console-managed local `limes-toolhost` from the dedi
 (`LIMES_PROVIDER_CONFIG_FILE`/`LIMES_PROVIDER_SECRETS_DIR`, `LIMES_MCP_CONFIG_FILE`/
 `LIMES_MCP_SECRETS_DIR`, `provider.key` setup, local skills ConfigMap path,
 `LIMES_CONSOLE_TOKEN_USER`) are deleted without migration. **Post-release on main** added
-schema-v6 audit target detail + `GET,HEAD /api/audit`, the K8s `limes-console-secrets` PVC +
-lease-only provider wiring + secret-store init container, the Proposals pending badge and
-toolhost-state refresh, and secret-file health (`credential_health`/`available`/`problem`) with
-one shared read validation. **K8s toolhost lifecycle and skill delivery remain the platform
-follow-up**; skills enable/disable/update lifecycle, a browser Audit view and managed-toolhost
-idempotency state are also still open.
+schema-v6 audit target detail + `GET,HEAD /api/audit` (with failure/default/override details),
+the K8s `limes-console-secrets` PVC + lease-only provider wiring + secret-store init container,
+the Proposals pending badge and toolhost refresh on open/Refresh/actions, secret-file health
+(`credential_health`/`available`/`problem`) with one shared read validation, and the Skills
+lifecycle (enable/disable, prefilled update, rollback-safe multi-skill import, staged atomic
+delete). **K8s toolhost lifecycle and skill delivery remain the platform follow-up**; a browser
+Audit view, managed-toolhost idempotency state and narrow concurrency/real-runtime coverage are
+still open.
 
 - **Next main track — security and evidence.** With the local file story complete through P2
   and the console registries person-managed in v0.21.0, the next main track is the
@@ -896,10 +898,12 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
 - **Audit target detail and read API (ADR 0036).** `console_audit.detail` (JSON object string,
   never a secret value) names the provider/MCP/skill/secret/toolhost target; MCP discovery is
   `source:"discover"` and manual updates `source:"api"` (unknown-server discovery 404 audited
-  false too); `GET,HEAD /api/audit?limit=&before=`
-  returns newest-first events with `next_before`, default 100 / max 500, authenticated like
-  every `/api/*` route. Schema v5→v6 is one `ALTER TABLE`, rows preserved; older consoles
-  refuse a v6 DB. No browser Audit view yet.
+  false too); `POST /provider/default` is `source:"default"`, a session provider override
+  records `{"provider":name|null}`, skills record `skill_update {"name","enabled"}` (25
+  actions), and inline credential failures / unknown secret deletes are audited false;
+  `GET,HEAD /api/audit?limit=&before=` returns newest-first events with `next_before`, default
+  100 / max 500, authenticated like every `/api/*` route. Schema v5→v6 is one `ALTER TABLE`,
+  rows preserved; older consoles refuse a v6 DB. No browser Audit view yet.
 - **K8s provider lease and secret store.** `validate_k8s_settings` accepts lease-only config
   (no key Secret required); a configured key source under lease is ignored with a startup
   warning. `deploy/console.yaml` adds the `limes-console-secrets` RWO PVC at `/config/secrets`
@@ -910,19 +914,24 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   delivery stay out of scope.
 - **Proposals discoverability.** The sidebar **Proposals** button shows a pending count badge
   and `aria-label` while pending proposals exist and the view is closed (the session-list poll
-  refreshes it; the proposal list is never refetched while the view is open). Opening
-  Proposals refreshes `GET /api/toolhost` before the list so `served` is current.
+  refreshes it; the proposal list is never refetched while the view is open). Opening,
+  in-view **Refresh** and successful actions refresh `GET /api/toolhost` before the list (and
+  an open waits for an in-flight refresh), so `served` stays current while the view is open.
 - **Secret-file health and one read validation.** `GET /api/secrets` adds `available`/`problem`;
   provider/MCP views add `credential_health`; the UI shows "set (value file missing)" and
   "value file: missing" instead of claiming "set" after a DB-only restore. Provider/MCP leases,
   MCP discovery and the health checks share `console/core/secrets.mbt` (id shape, no symlink,
   regular file); errors never include a value or a path.
-- **Still open from the audit:** skills enable/disable/update lifecycle, skill import/delete
-  rollback and DB-first delete, managed-toolhost durable idempotency state, narrow
-  create/update/discovery races, remaining audit failure paths (inline credential write, secret
-  delete 404, post-mutation re-reads, default-vs-update and override provider detail), in-view
-  Proposals `served` refresh, a browser Audit view and filters, and real external
-  MCP/Windows/K8s runs (declared coverage gaps).
+- **Skills lifecycle and atomicity.** `PUT /api/skills/{name} {enabled}` disables by moving the
+  bytes to the hidden `.disabled-<name>` directory the host scan skips (enable moves them
+  back); a re-import replaces/re-enables; **Update** prefills the import form. Multi-skill
+  import backs up existing directories/rows and rolls back earlier skills on a later failure;
+  delete stages directories hidden, deletes the row, restores on DB failure and only then
+  removes the staged bytes. Staging cleanup (`cleanup_skill_stages` was removing the manifest
+  hash instead of the stage path) is fixed.
+- **Still open from the audit:** managed-toolhost durable idempotency state, narrow
+  create/update/discovery races, some post-mutation re-read audit failures, a browser Audit
+  view and filters, and real external MCP/Windows/K8s runs (declared coverage gaps).
 
 ## v0.21.2 — MCP tool discovery
 

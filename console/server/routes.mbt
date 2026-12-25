@@ -497,7 +497,7 @@ fn match_route(raw_path : String) -> RouteMatch {
         raw_sid: "",
         raw_aid: "",
         raw_tail: "",
-        allow: "DELETE",
+        allow: "DELETE,PUT",
       }
     }
   }

@@ -369,6 +369,15 @@ async test "audit API: registry actions record target detail and never secret va
       "\"}}",
     )
     assert_eq(updated.status, 200, msg=updated.body)
+    let defaulted = request_ok(
+      port,
+      "POST",
+      "/api/providers/p1/default",
+      token,
+      None,
+      None,
+    )
+    assert_eq(defaulted.status, 200, msg=defaulted.body)
     let deleted = request_ok(
       port,
       "DELETE",
@@ -403,6 +412,32 @@ async test "audit API: registry actions record target detail and never secret va
       None,
     )
     assert_eq(deleted_secret.status, 204, msg=deleted_secret.body)
+    // Unknown secret ids are audited false with `{id}` too.
+    let missing_secret_id = "sec_" + "0".repeat(24)
+    let missing_secret = request_ok(
+      port,
+      "DELETE",
+      "/api/secrets/" + missing_secret_id,
+      token,
+      None,
+      None,
+    )
+    assert_eq(missing_secret.status, 404, msg=missing_secret.body)
+
+    // Session-scoped provider override: the session id stays the audit target and detail
+    // names the provider (or null when clearing). Create p2 for the override.
+    let p2 = reg_json(
+      port, "POST", "/api/providers", token, "{\"name\":\"p2\",\"base_url\":\"https://p2.example/v1\"}",
+    )
+    assert_eq(p2.status, 201, msg=p2.body)
+    let override_set = reg_json(
+      port, "PUT", "/api/sessions/sess-audit/provider", token, "{\"provider\":\"p2\"}",
+    )
+    assert_eq(override_set.status, 200, msg=override_set.body)
+    let override_clear = reg_json(
+      port, "PUT", "/api/sessions/sess-audit/provider", token, "{\"provider\":null}",
+    )
+    assert_eq(override_clear.status, 200, msg=override_clear.body)
 
     // MCP server create/update/delete; the inline credential is write-only.
     let mcp_created = reg_json(
@@ -485,12 +520,30 @@ async test "audit API: registry actions record target detail and never secret va
     let events = audit_events(audit_resp)
     let provider_create = audit_event_named(events, "provider_create", "p1")
     assert_eq(field_string(audit_detail_of(provider_create), "name"), "p1")
-    assert_eq(
-      field_string(
-        audit_detail_of(audit_event_named(events, "provider_update", "p1")),
-        "name",
-      ),
-      "p1",
+    let mut p1_update_manual = false
+    let mut p1_update_default = false
+    for event in events {
+      if field_string(event, "action") == "provider_update" &&
+        field_string(event, "session") == "" {
+        let detail = audit_detail_of(event)
+        if field_string(detail, "name") == "p1" {
+          match detail.get("source") {
+            Some(@json.Json::String(value)) =>
+              if value == "default" {
+                p1_update_default = true
+              }
+            _ => p1_update_manual = true
+          }
+        }
+      }
+    }
+    assert_true(
+      p1_update_manual,
+      msg="a manual provider PUT has no source discriminator",
+    )
+    assert_true(
+      p1_update_default,
+      msg="POST /provider/default is marked source=default",
     )
     assert_eq(
       field_string(
@@ -499,8 +552,28 @@ async test "audit API: registry actions record target detail and never secret va
       ),
       "p1",
     )
-    // Provider update also covers the default action when no other update is present; here
-    // the PUT update is the one with source absent and target p1.
+    // Session-scoped override rows: session target + provider (or null) in detail; the
+    // newest-first order puts the clear first.
+    let override_events : Array[Map[String, @json.Json]] = []
+    for event in events {
+      if field_string(event, "action") == "provider_update" &&
+        field_string(event, "session") == "sess-audit" {
+        override_events.push(event)
+      }
+    }
+    assert_eq(override_events.length(), 2)
+    assert_eq(field_string(override_events[0], "action"), "provider_update")
+    assert_true(field_bool(override_events[0], "ok"))
+    let cleared_provider = match
+      audit_detail_of(override_events[0]).get("provider") {
+      Some(@json.Json::Null) => true
+      _ => false
+    }
+    assert_true(cleared_provider)
+    assert_eq(
+      field_string(audit_detail_of(override_events[1]), "provider"),
+      "p2",
+    )
     assert_eq(
       field_string(
         audit_detail_of(audit_event_named(events, "mcp_server_create", "m1")),
@@ -538,6 +611,15 @@ async test "audit API: registry actions record target detail and never secret va
       events, "secret_delete", "standalone-audit",
     )
     assert_eq(field_string(audit_detail_of(standalone_delete), "id"), secret_id)
+    // The unknown-id delete is audited false with its id (no metadata row exists).
+    let mut missing_delete_ok : Bool? = None
+    for event in events {
+      if field_string(event, "action") == "secret_delete" &&
+        field_string(audit_detail_of(event), "id") == missing_secret_id {
+        missing_delete_ok = Some(field_bool(event, "ok"))
+      }
+    }
+    assert_eq(missing_delete_ok, Some(false))
     // Inline credentials also produce secret_set rows with id/kind/label.
     let inline_set = audit_event_secret(events, "secret_set", "p1 key")
     let inline_detail = audit_detail_of(inline_set)
@@ -573,6 +655,69 @@ async test "audit API: registry actions record target detail and never secret va
     }
   })
   @fs.remove(home, recursive=true, allow_missing=true)
+}
+
+///|
+async test "audit API: inline credential store failure audits secret_set and owner false" {
+  let home = new_home("limes-console-audit-inline-fail")
+  let blocking = home + ".secrets-file"
+  @fs.write_text(blocking, "not a directory") catch {
+    error => abort("write blocking file: " + error.to_string())
+  }
+  let config = registry_config(home, [("LIMES_CONSOLE_SECRETS_DIR", blocking)])
+  with_configured_app(config, @launcher.Launcher::Noop, port => {
+    let token = Some(TOKEN)
+    let sentinel = "sk-inline-failure-sentinel-5d9e"
+    let resp = reg_json(
+      port,
+      "POST",
+      "/api/providers",
+      token,
+      "{\"name\":\"p-fail\",\"base_url\":\"https://fail.example/v1\",\"credential\":{\"label\":\"fail key\",\"value\":\"" +
+      sentinel +
+      "\"}}",
+    )
+    assert_eq(resp.status, 500, msg=resp.body)
+    let audit_resp = request_ok(
+      port,
+      "GET",
+      "/api/audit?limit=500",
+      token,
+      None,
+      None,
+    )
+    assert_eq(audit_resp.status, 200)
+    let events = audit_events(audit_resp)
+    let mut secret_failure : Map[String, @json.Json]? = None
+    let mut provider_failure : Map[String, @json.Json]? = None
+    for event in events {
+      if field_string(event, "action") == "secret_set" {
+        let detail = audit_detail_of(event)
+        if field_string(detail, "label") == "fail key" {
+          secret_failure = Some(event)
+        }
+      }
+      if field_string(event, "action") == "provider_create" {
+        let detail = audit_detail_of(event)
+        if field_string(detail, "name") == "p-fail" {
+          provider_failure = Some(event)
+        }
+      }
+    }
+    let sf = secret_failure.unwrap()
+    assert_eq(field_bool(sf, "ok"), false)
+    let sd = audit_detail_of(sf)
+    assert_eq(field_string(sd, "kind"), "provider")
+    assert_eq(field_string(sd, "label"), "fail key")
+    assert_eq(sd.get("value"), None)
+    let pf = provider_failure.unwrap()
+    assert_eq(field_bool(pf, "ok"), false)
+    assert_eq(field_string(audit_detail_of(pf), "name"), "p-fail")
+    // The failed inline value appears nowhere in the audit API response.
+    assert_true(!audit_resp.body.contains(sentinel))
+  })
+  @fs.remove(home, recursive=true, allow_missing=true)
+  @fs.remove(blocking, recursive=true, allow_missing=true)
 }
 
 ///|

@@ -321,6 +321,10 @@ struct App {
   /// discoverable without the person opening the view.
   proposal_pending : @resource.Signal[Int32]
   proposal_badge_polling : Ref[Bool]
+  /// Set when Proposals opens/refreshes while a `GET /api/toolhost` refresh is already in
+  /// flight; that refresh's callback then loads the list, so the list is never read before
+  /// the fresh toolhost state is applied.
+  proposal_refresh_pending : Ref[Bool]
   /// ADR 0035 (v0.21.0): person-managed registries. Four right-pane views (Providers, MCP
   /// servers, Skills, Toolhost) share the pane with Tools/Files/Projects/Proposals and are
   /// loaded lazily on open (and on Refresh/after an action). `*_acting` is the in-flight
@@ -376,6 +380,9 @@ struct App {
   skill_url : Ref[String]
   skill_ref : Ref[String]
   skill_name : Ref[String]
+  /// Name of the skill being updated by the import form ("" = a fresh import). Set by the
+  /// card's Update action, which prefills URL/ref/name; cleared on success/cancel.
+  skill_editing : @resource.Signal[String]
   show_toolhost : @resource.Signal[Bool]
   toolhost : @resource.Signal[ToolhostInfo?]
   toolhost_loaded : @resource.Signal[Bool]
@@ -3997,6 +4004,7 @@ fn main {
         proposal_acting: signal(""),
         proposal_pending: signal(0),
         proposal_badge_polling: Ref(false),
+        proposal_refresh_pending: Ref(false),
         show_providers: signal(false),
         providers: signal([]),
         providers_loaded: signal(false),
@@ -4045,6 +4053,7 @@ fn main {
         skill_url: Ref(""),
         skill_ref: Ref(""),
         skill_name: Ref(""),
+        skill_editing: signal(""),
         show_toolhost: signal(false),
         toolhost: signal(None),
         toolhost_loaded: signal(false),

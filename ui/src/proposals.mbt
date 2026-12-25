@@ -489,6 +489,7 @@ fn App::reset_proposals_state(self : App) -> Unit {
   self.proposal_reasons.val = []
   self.proposal_pending.set(0)
   self.proposal_badge_polling.val = false
+  self.proposal_refresh_pending.val = false
 }
 
 ///|
@@ -561,11 +562,35 @@ fn App::open_proposals(self : App) -> Unit {
   self.proposal_reasons.val = []
   // Refresh the toolhost's live state first so `served` is not stale (for example a managed
   // container that finished starting or died since the DB row was written), then load the
-  // list from the refreshed state. If a toolhost refresh is already in flight, load directly.
-  if self.toolhost_loading.get() {
+  // list from the refreshed state. If a toolhost refresh is already in flight, load_toolhost
+  // marks this pending and that refresh's callback loads the list.
+  self.load_toolhost(then_proposals=true)
+}
+
+///|
+/// Reload Proposals after refreshing `GET /api/toolhost` (used by both the view's Refresh
+/// button and a successful action), so `served` does not stay stale while the view is open.
+/// If a toolhost refresh is already running, the callback reloads the list once it finishes.
+fn App::refresh_proposals(self : App) -> Unit {
+  let token = self.token.get()
+  if token == "" || self.proposals_loading.get() {
+    return
+  }
+  self.load_toolhost(then_proposals=true)
+}
+
+///|
+/// Called at the end of every terminal `load_toolhost` path: when the refresh was requested
+/// for Proposals (or a concurrent open/refresh waited for it), load the list after the fresh
+/// toolhost state is applied. A closed view simply clears the pending marker.
+fn App::finish_proposal_toolhost_refresh(
+  self : App,
+  then_proposals : Bool,
+) -> Unit {
+  let wanted = then_proposals || self.proposal_refresh_pending.val
+  self.proposal_refresh_pending.val = false
+  if wanted && self.show_proposals.get() {
     self.load_proposals()
-  } else {
-    self.load_toolhost(then_proposals=true)
   }
 }
 
@@ -680,7 +705,9 @@ fn App::proposal_action_ok(
     return
   }
   self.say(message, ok=true)
-  self.load_proposals()
+  // A successful action can change the served fact (for example granting a tool): refresh
+  // toolhost state before reloading the list, so the card is not stale.
+  self.refresh_proposals()
 }
 
 ///|
@@ -1165,7 +1192,7 @@ fn proposals_view(app : App) -> DomNode {
       cancel_button_class(),
       fn() { "Refresh" },
       busy,
-      fn() { app.load_proposals() },
+      fn() { app.refresh_proposals() },
     ),
     action_button(
       "proposals-close",

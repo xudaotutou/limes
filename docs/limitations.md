@@ -233,20 +233,22 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     repository (no SSH; console Git-token rules), validates `SKILL.md` frontmatter (`name`/`description`) at
     the root and `skills/*/`, and copies bytes to `<home>/skills/<name>/`. Limits: names match
     `[a-z0-9][a-z0-9_-]*` (≤64 bytes), description ≤2000 bytes, 4 MiB/file, 16 MiB/skill,
-    256 files/skill, no symlinks/special files; a re-import replaces the
-    same name (and always writes `enabled = true`). Import preflights every target before replacing any
-    existing skill and cleans staging on failure, but placement/upsert is per skill: a failure after an
-    earlier skill was placed can leave that skill applied until retried (no multi-skill transaction).
-    Delete removes the directory before the DB row, so a row-delete failure leaves a row with missing
-    bytes. `skills.enabled`
-    is stored/reported, but there is no enable/disable API or UI and the host mounts every directory
-    under `<home>/skills` (dot directories skipped), so an imported skill is always active until
-    deleted. There is no per-skill editor, no edit/rename UI, no other
-    source kind, no automatic index refresh beyond the host's once-per-run scan into
-    `<session>/skills/index.json`, and no prompt injection or model write path. Local/socket sessions mount
-    `<home>/skills` read-only at `/skills`; **K8s skill delivery is unchanged/out of scope** this iteration
-    (the old ConfigMap path is not used by local flows). Compose keeps its own `SKILLS_DIR` bind for
-    console-less single-session runs.
+    256 files/skill, no symlinks/special files. `PUT /api/skills/{name} {enabled}` enables/disables a
+    skill: disabling moves `<home>/skills/<name>` to the hidden `.disabled-<name>` directory that the host
+    scan skips (so it is not delivered), enabling moves it back; the row records `enabled` and the move is
+    undone if the DB update fails. A re-import replaces the same name in the enabled location and writes
+    `enabled = true` (a disabled copy is replaced/re-enabled); the UI's **Update** action prefills the
+    import form for that skill. Multi-skill import preflights every target (enabled and disabled), backs up
+    existing directories and DB rows, and rolls back every earlier skill if a later placement/DB write
+    fails; delete stages the directories as hidden `.deleting-*` names, deletes the DB row, restores the
+    directories if the DB delete fails, and only then removes the staged bytes. Cleanup of hidden
+    `.stage-*`/`.rollback-*`/`.deleting-*` directories is best-effort after a failure: a leftover is never
+    mounted or indexed by the host (dot directories are skipped) but stays on disk until removed. There is
+    no per-skill editor, no edit/rename UI, no other source kind, no automatic index refresh beyond the
+    host's once-per-run scan into `<session>/skills/index.json`, and no prompt injection or model write
+    path. Local/socket sessions mount `<home>/skills` read-only at `/skills`; **K8s skill delivery is
+    unchanged/out of scope** (the old ConfigMap path is not used by local flows). Compose keeps its own
+    `SKILLS_DIR` bind for console-less single-session runs.
   - **Toolhost lifecycle is local-only.** The managed container is started/reported/stopped/restarted by the
     local socket console; status is the last real state observed (startup, on-demand, actions), not a
     continuous health loop. Starting reuses a running owned container only when its image and network match;
@@ -365,7 +367,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,754,697 B** on main after v0.21.2
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,763,807 B** on main after v0.21.2
   (v0.21.2 tag: 1,746,880 B; v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
@@ -547,7 +549,7 @@ picker path is unproven live. Limits and boundaries:
   stored in `console.db`, audit or logs. The `0600` `<home>/host-bridge.json` holds only
   `{pid,url,origins,started_at}`. `down` is best-effort on the recorded pid: SIGTERMs it and removes the state
   file without a command-line or pid-reuse check. The bridge adds no migration and no audit action (`console.db`
-  is schema v6 since ADR 0036 [v5 since ADR 0035]; its 24 audit actions are unchanged by P2):
+  is schema v6 since ADR 0036 [v5 since ADR 0035]; its 25 audit actions are unchanged by P2):
   bridge export writes are host-side and **not** console audit rows (snapshot uploads use existing `attach`;
   artifact downloads `artifact_download`).
 - **No zip/archive, no Git via the bridge, no model access.** No archive bundle or extraction, no Git clone/push
@@ -599,19 +601,20 @@ picker path is unproven live. Limits and boundaries:
     use `sqlite3`. The source gate `scripts/check-console-security.sh` is static; it does not replace a
     runtime or cluster smoke.
   - **Audit failure-path coverage is partial; there is no browser Audit view.** Unknown-server and
-    DB-read failures of MCP discovery are audited `mcp_server_update` false with `{name,source:"discover"}`
-    (the 404/500 paths), but some other failure paths return without an audit row: inline credential
-    allocation/write failing before `secret_set`, secret delete of an unknown/invalid id, and
-    post-mutation re-reads that fail after the write already succeeded. `POST /api/providers/{name}/default`
-    and a manual `PUT` both audit `provider_update` with `{"name":…}` (the action does not distinguish
-    "set default"), and a session-scoped provider override records the session id with empty `detail` (the
-    provider name is not in the audit row). `GET,HEAD /api/audit` is the read entry; filters, pagination
-    beyond the `before` cursor and a browser view are follow-up UI work.
-  - **Proposals `served` can stay stale while the view stays open.** Opening/reopening Proposals refreshes
-    `GET /api/toolhost` before the list, but the in-view **Refresh** button and post-action list reloads
-    reload only `/api/tool-proposals`; if the managed toolhost starts, stops or dies while Proposals is
-    open, `served` reflects the last observed state until the view is reopened. If a toolhost refresh is
-    already in flight when the view opens, the list can load before that refresh finishes.
+    DB-read failures of MCP discovery are audited `mcp_server_update` false with `{name,source:"discover"}`;
+    inline credential allocation/store failures audit `secret_set` false and the owner action false;
+    unknown/invalid secret deletes are audited `secret_delete` false; `POST /api/providers/{name}/default`
+    records `{"name","source":"default"}` (manual PUT has no source); a session provider override records
+    `{"provider":"<name>"|null}` with the session id; skill enable/disable records `skill_update`
+    `{"name","enabled"}` (25 actions total). Still missing: some post-mutation re-read failures (for
+    example a provider/MCP view read failing after the write succeeded) and an explicit audit when the
+    secret value-file unlink fails after the metadata row was deleted (the delete reports success and
+    logs a warning; the orphan file is not tracked). `GET,HEAD /api/audit` is the read entry; filters,
+    pagination beyond the `before` cursor and a browser view are follow-up UI work.
+  - **Proposals does not poll toolhost while idle.** Opening, the in-view **Refresh** button and a
+    successful action refresh `GET /api/toolhost` before the list (an open waits for an in-flight
+    toolhost refresh), so `served` updates on every person action; a toolhost change made externally while
+    Proposals sits idle is reflected on the next Refresh/reopen.
   - **Catalogs, secret values, config, keys, Git token and byte stores stay files.** `config.json`, the
     console **secret store** (`<secrets_dir>/<sec_…>`; local `/config/secrets`), `git.token`/
     `LIMES_GIT_TOKEN[_FILE]`, derived MCP catalogs, `<home>/tools/` bytes and imported `<home>/skills/` bytes

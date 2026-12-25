@@ -265,7 +265,7 @@ mount shapes match the Kustomize install ([deploy](../docs/deploy.md#kustomize-i
   when the human claim is shared (otherwise the project session still runs, no refusal).
 - **Host-only facts** (`sources`/`artifacts` rows in `console.db`, snapshots under
   `files/<session>/artifacts/`) and **`console.db`** (SQLite WAL, schema v6: launches,
-  idempotency, 24-action audit, file-facts/`human_files`, `projects`, Git rows, tool tables and
+  idempotency, 25-action audit, file-facts/`human_files`, `projects`, Git rows, tool tables and
   the ADR 0035 person registries) stay on the console's own `/state` PVC (`limes-console-state`),
   never the shared claim: the Pod never sees them, and WAL needs a local POSIX filesystem, so
   K8s stays single-node for the DB in Phase 1. `tools/` candidates/active, imported `skills/`

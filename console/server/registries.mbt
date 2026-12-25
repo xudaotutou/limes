@@ -372,15 +372,33 @@ async fn registry_resolve_credential(
     CredentialInput::Inline(label, value) => {
       let id = match registry_fresh_secret_id(home) {
         Ok(value) => value
-        Err(error) =>
+        Err(error) => {
+          @core.record(
+            home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_SET,
+            "",
+            false,
+            detail=audit_detail_secret("", kind, label),
+          )
           return Err(api_error(500, "could not allocate a secret id: " + error))
+        }
       }
       let now = @launcher.now_seconds()
       let fingerprint = @launcher.sha256_hex(@utf8.encode(value))
       match @launcher.secret_write(state.config.secrets_dir, id, value) {
         Ok(_) => ()
-        Err(error) =>
+        Err(error) => {
+          @core.record(
+            home,
+            state.config.auth.token_user,
+            @core.ACTION_SECRET_SET,
+            "",
+            false,
+            detail=audit_detail_secret(id, kind, label),
+          )
           return Err(api_error(500, "could not store the secret: " + error))
+        }
       }
       let row : @db.SecretRow = {
         id,
@@ -850,7 +868,17 @@ async fn handle_provider_create(
   let resolved = match
     registry_resolve_credential(state, "provider", body.credential, None) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
+      return Err(error)
+    }
   }
   let enabled = match body.enabled {
     Some(value) => value
@@ -1001,7 +1029,17 @@ async fn handle_provider_update(
       existing.credential_ref,
     ) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_PROVIDER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
+      return Err(error)
+    }
   }
   let base_url = match body.base_url {
     Some(value) => value
@@ -1199,7 +1237,7 @@ async fn handle_provider_default(
         @core.ACTION_PROVIDER_UPDATE,
         "",
         true,
-        detail=audit_detail_name(name),
+        detail=audit_detail_provider_default(name),
       )
       send_json_value(
         req,
@@ -1216,7 +1254,7 @@ async fn handle_provider_default(
         @core.ACTION_PROVIDER_UPDATE,
         "",
         false,
-        detail=audit_detail_name(name),
+        detail=audit_detail_provider_default(name),
       )
       if error.contains("does not exist") {
         Err(api_error(404, "no provider named " + rust_quote(name)))
@@ -1307,6 +1345,7 @@ async fn handle_session_provider(
               @core.ACTION_PROVIDER_UPDATE,
               session_id,
               false,
+              detail=audit_detail_provider_override(Some(name)),
             )
             return Err(
               api_error(409, "provider " + rust_quote(name) + " is disabled"),
@@ -1319,11 +1358,21 @@ async fn handle_session_provider(
             @core.ACTION_PROVIDER_UPDATE,
             session_id,
             false,
+            detail=audit_detail_provider_override(Some(name)),
           )
           return Err(api_error(404, "no provider named " + rust_quote(name)))
         }
-        Err(error) =>
+        Err(error) => {
+          @core.record(
+            home,
+            who.user,
+            @core.ACTION_PROVIDER_UPDATE,
+            session_id,
+            false,
+            detail=audit_detail_provider_override(Some(name)),
+          )
           return Err(api_error(500, "could not read provider: " + error))
+        }
       }
     None => ()
   }
@@ -1336,6 +1385,7 @@ async fn handle_session_provider(
         @core.ACTION_PROVIDER_UPDATE,
         session_id,
         true,
+        detail=audit_detail_provider_override(provider),
       )
       send_json_value(
         req,
@@ -1355,6 +1405,7 @@ async fn handle_session_provider(
         @core.ACTION_PROVIDER_UPDATE,
         session_id,
         false,
+        detail=audit_detail_provider_override(provider),
       )
       Err(api_error(500, "could not set the session provider: " + error))
     }
@@ -1748,7 +1799,17 @@ async fn handle_mcp_server_create(
   let resolved = match
     registry_resolve_credential(state, "mcp", body.credential, None) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_CREATE,
+        "",
+        false,
+        detail=audit_detail_name(name),
+      )
+      return Err(error)
+    }
   }
   let row : @db.McpServerRow = {
     name,
@@ -1912,7 +1973,17 @@ async fn handle_mcp_server_update(
       existing.credential_ref,
     ) {
     Ok(value) => value
-    Err(error) => return Err(error)
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_MCP_SERVER_UPDATE,
+        "",
+        false,
+        detail=audit_detail_mcp_update_manual(name),
+      )
+      return Err(error)
+    }
   }
   let url = match body.url {
     Some(value) => value
@@ -2241,19 +2312,55 @@ async fn handle_secret_delete(
 ) -> Result[Unit, ApiError] {
   let home = state.config.home
   if !@launcher.is_secret_id(id) {
+    @core.record(
+      home,
+      who.user,
+      @core.ACTION_SECRET_DELETE,
+      "",
+      false,
+      detail=audit_detail_secret_id(id),
+    )
     return Err(api_error(404, "no secret with id " + rust_quote(id)))
   }
   let existing = match @db.get_secret(home, id) {
     Ok(Some(row)) => row
-    Ok(None) =>
+    Ok(None) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        false,
+        detail=audit_detail_secret_id(id),
+      )
       return Err(api_error(404, "no secret with id " + rust_quote(id)))
-    Err(error) => return Err(api_error(500, "could not read secret: " + error))
+    }
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        false,
+        detail=audit_detail_secret_id(id),
+      )
+      return Err(api_error(500, "could not read secret: " + error))
+    }
   }
   let detail = audit_detail_secret(existing.id, existing.kind, existing.label)
   let refs = match @db.secret_references(home, id) {
     Ok(value) => value
-    Err(error) =>
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SECRET_DELETE,
+        "",
+        false,
+        detail~,
+      )
       return Err(api_error(500, "could not read secret references: " + error))
+    }
   }
   if refs.length() > 0 {
     @core.record(home, who.user, @core.ACTION_SECRET_DELETE, "", false, detail~)
@@ -2450,6 +2557,108 @@ async fn handle_skills_import(
 }
 
 ///|
+async fn handle_skill_update(
+  state : ServerState,
+  req : @moonback.Request,
+  res : @moonback.Responder,
+  who : @core.Identity,
+  name : String,
+) -> Result[Unit, ApiError] {
+  let home = state.config.home
+  let fields = match registry_json_object(req, "a skill update") {
+    Ok(value) => value
+    Err(error) => return Err(error)
+  }
+  let enabled = match registry_opt_bool(fields, "enabled") {
+    Ok(Some(value)) => value
+    Ok(None) =>
+      return Err(api_error(400, "skill update \"enabled\" is required"))
+    Err(error) => return Err(registry_error_text(error))
+  }
+  match @db.get_skill(home, name) {
+    Ok(Some(_)) => ()
+    Ok(None) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_UPDATE,
+        "",
+        false,
+        detail=audit_detail_skill_update(name, enabled),
+      )
+      return Err(api_error(404, "no skill named " + rust_quote(name)))
+    }
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_UPDATE,
+        "",
+        false,
+        detail=audit_detail_skill_update(name, enabled),
+      )
+      return Err(api_error(500, "could not read skill: " + error))
+    }
+  }
+  match @launcher.skill_set_enabled(home, name, enabled) {
+    Ok(_) => ()
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_UPDATE,
+        "",
+        false,
+        detail=audit_detail_skill_update(name, enabled),
+      )
+      return Err(api_error(500, "could not update skill: " + error))
+    }
+  }
+  let updated = match @db.get_skill(home, name) {
+    Ok(Some(value)) => value
+    Ok(None) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_UPDATE,
+        "",
+        false,
+        detail=audit_detail_skill_update(name, enabled),
+      )
+      return Err(
+        api_error(
+          500, "the skill disappeared after it was updated; re-read skills",
+        ),
+      )
+    }
+    Err(error) => {
+      @core.record(
+        home,
+        who.user,
+        @core.ACTION_SKILL_UPDATE,
+        "",
+        false,
+        detail=audit_detail_skill_update(name, enabled),
+      )
+      return Err(api_error(500, "could not read skill: " + error))
+    }
+  }
+  @core.record(
+    home,
+    who.user,
+    @core.ACTION_SKILL_UPDATE,
+    "",
+    true,
+    detail=audit_detail_skill_update(name, enabled),
+  )
+  send_json_value(req, res, 200, Json::object({ "skill": skill_json(updated) }))
+  Ok(())
+}
+
+///|
+/// `DELETE /api/skills/{name}` — remove the skill's directory and DB row atomically (see
+/// `launcher::skill_delete`: dirs are staged hidden, the DB row is deleted, and a DB failure
+/// restores the dirs; a successful delete removes the staged bytes afterwards).
 async fn handle_skill_delete(
   state : ServerState,
   req : @moonback.Request,
@@ -2471,10 +2680,6 @@ async fn handle_skill_delete(
       )
       return Err(api_error(404, "no skill named " + rust_quote(name)))
     }
-    Err(error) => return Err(api_error(500, "could not read skill: " + error))
-  }
-  match @launcher.skill_delete(home, name) {
-    Ok(_) => ()
     Err(error) => {
       @core.record(
         home,
@@ -2484,12 +2689,10 @@ async fn handle_skill_delete(
         false,
         detail=audit_detail_name(name),
       )
-      return Err(
-        api_error(500, "could not remove the skill directory: " + error),
-      )
+      return Err(api_error(500, "could not read skill: " + error))
     }
   }
-  match @db.delete_skill(home, name) {
+  match @launcher.skill_delete(home, name) {
     Ok(_) => {
       @core.record(
         home,
@@ -2511,7 +2714,7 @@ async fn handle_skill_delete(
         false,
         detail=audit_detail_name(name),
       )
-      Err(api_error(500, "could not delete the skill row: " + error))
+      Err(api_error(500, "could not delete the skill: " + error))
     }
   }
 }
@@ -2803,7 +3006,12 @@ async fn handle_registry_route(
     SecretDetail => handle_secret_delete(state, req, res, who, id)
     Skills => handle_skills_list(state, req, res, who)
     SkillImport => handle_skills_import(state, req, res, who)
-    SkillDetail => handle_skill_delete(state, req, res, who, id)
+    SkillDetail =>
+      if req.meth is @http.Put {
+        handle_skill_update(state, req, res, who, id)
+      } else {
+        handle_skill_delete(state, req, res, who, id)
+      }
     Toolhost => handle_toolhost_get(state, req, res, who)
     ToolhostStart => handle_toolhost_action(state, req, res, who, "start")
     ToolhostStop => handle_toolhost_action(state, req, res, who, "stop")

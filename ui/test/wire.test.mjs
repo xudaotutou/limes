@@ -275,6 +275,7 @@ let proposalRejectError = { error: "could not reject the tool: store busy" };
 let proposalRevokeStatus = 200;
 let proposalRevokeError = { error: "could not remove the active tool: disk full" };
 let proposalServedOnGrant = true;
+let proposalServedFromToolhost = false;
 let deferNextProposalsGet = false;
 let releaseProposalsGet = null;
 let deferNextProposalAction = false;
@@ -366,6 +367,8 @@ let skillImportStatus = 0; // 0 = normal (201)
 let skillImportError = { error: "skill import refused" };
 let skillDeleteStatus = 0;
 let skillDeleteError = { error: "skill delete refused" };
+let skillUpdateStatus = 0;
+let skillUpdateError = { error: "skill update refused" };
 let deferNextSkillsGet = false;
 let releaseSkillsGet = null;
 let deferNextSkillImport = false;
@@ -922,6 +925,17 @@ globalThis.fetch = async (url, init = {}) => {
       if (proposalsStatus !== 200) {
         return respond(proposalsStatus, { error: "tool proposals unavailable" });
       }
+      if (proposalServedFromToolhost) {
+        const running =
+          toolhostState.mode === "external" ||
+          (toolhostState.mode === "managed" && toolhostState.status === "running");
+        return respond(200, {
+          tools: proposalsList.map((row) => ({
+            ...row,
+            served: row.status === "active" ? running : false,
+          })),
+        });
+      }
       return respond(200, { tools: proposalsList });
     };
     if (deferNextProposalsGet) {
@@ -1366,6 +1380,26 @@ globalThis.fetch = async (url, init = {}) => {
     return reply();
   }
   const skillItem = pathOnly.match(/^\/api\/skills\/([^/]+)$/);
+  if (skillItem && method === "PUT") {
+    const name = decodeURIComponent(skillItem[1]);
+    if (skillUpdateStatus !== 0) {
+      return respond(skillUpdateStatus, skillUpdateError);
+    }
+    let body = {};
+    try {
+      body = JSON.parse(init.body ?? "{}");
+    } catch {}
+    if (typeof body.enabled !== "boolean") {
+      return respond(400, { error: 'field "enabled" must be a boolean' });
+    }
+    const row = skillsList.find((s) => s.name === name);
+    if (!row) {
+      return respond(404, { error: `no skill "${name}"` });
+    }
+    row.enabled = body.enabled;
+    row.updated_at += 1;
+    return respond(200, { skill: row });
+  }
   if (skillItem && method === "DELETE") {
     const name = decodeURIComponent(skillItem[1]);
     if (skillDeleteStatus !== 0) {
@@ -3321,6 +3355,7 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   proposalRevokeStatus = 200;
   proposalRevokeError = { error: "could not remove the active tool: disk full" };
   proposalServedOnGrant = true;
+  proposalServedFromToolhost = false;
   deferNextProposalsGet = false;
   releaseProposalsGet = null;
   deferNextProposalAction = false;
@@ -3354,6 +3389,8 @@ const reset2 = async (list, overrides = {}, options = {}) => {
   skillImportError = { error: "skill import refused" };
   skillDeleteStatus = 0;
   skillDeleteError = { error: "skill delete refused" };
+  skillUpdateStatus = 0;
+  skillUpdateError = { error: "skill update refused" };
   deferNextSkillsGet = false;
   releaseSkillsGet = null;
   deferNextSkillImport = false;
@@ -6613,6 +6650,49 @@ assert(
   "proposals badge: closing after granting the last pending card leaves no badge",
   q2("#proposals-toggle")?.textContent,
 );
+// 12. In-view Refresh refreshes toolhost state before reloading the list, so an active
+//     card's served fact updates while Proposals stays open (the fake derives served from
+//     toolhostState only when proposalServedFromToolhost is set).
+await reset2([probeBase()]);
+proposalServedFromToolhost = true;
+proposalsList = [
+  proposalFixture({
+    status: "active",
+    activated_at: 1797812100,
+    served: false,
+  }),
+];
+toolhostState = managedToolhost("stopped");
+click2(q2("#proposals-toggle"));
+await wait(300);
+assert(
+  q2("#proposal-served-0")?.textContent?.startsWith("Not served") === true,
+  "proposals served refresh: the active card starts unserved while the toolhost is stopped",
+  q2("#proposal-served-0")?.textContent,
+);
+toolhostState = managedToolhost("running");
+const servedRefreshMark = calls.length;
+click2(q2("#proposals-refresh"));
+await wait(340);
+const servedRefreshCalls = calls.slice(servedRefreshMark);
+const servedToolhostIndex = servedRefreshCalls.findIndex(
+  (call) => call.method === "GET" && call.url === "/api/toolhost",
+);
+const servedListIndex = servedRefreshCalls.findIndex(
+  (call) => call.method === "GET" && call.url === "/api/tool-proposals",
+);
+assert(
+  servedToolhostIndex >= 0 &&
+    servedListIndex > servedToolhostIndex &&
+    q2("#proposal-served-0")?.textContent === "Served" &&
+    q2("#proposals-view") !== null,
+  "proposals served refresh: in-view Refresh refreshes toolhost before the list and flips served to current",
+  JSON.stringify(servedRefreshCalls.map((call) => call.method + " " + call.url)) +
+    " served=" +
+    q2("#proposal-served-0")?.textContent,
+);
+proposalServedFromToolhost = false;
+
 // Restore the open pending-card state the CSS section below inspects.
 await reset2([probeBase(), benchBase()]);
 proposalsList = [proposalFixture()];
@@ -9196,6 +9276,111 @@ assert(
   "skills import name filter: the body carries name and the re-imported skill replaces the matching row",
   JSON.stringify(skillFilterBody),
 );
+
+// Update prefill: the card's Update action fills the import form, changes its title/button
+// and warns that the existing skill is replaced; Cancel restores a fresh import; submitting
+// re-imports the same name and notices "updated".
+assert(
+  q2("#skill-update-1") !== null &&
+    q2("#skill-toggle-0") !== null &&
+    q2("#skill-toggle-0")?.textContent === "Disable",
+  "skills cards: Update and Disable controls are present",
+);
+click2(q2("#skill-update-1"));
+await wait(160);
+assert(
+  q2("#skill-url")?.value === "https://git.example/skills.git" &&
+    q2("#skill-ref")?.value === "main" &&
+    q2("#skill-name")?.value === "triage" &&
+    q2("#skill-import")?.textContent === "Update skill" &&
+    q2("#skill-cancel") !== null &&
+    (q2("#skill-edit-hint")?.textContent ?? "").includes("replaces the existing skill") &&
+    (q2("#skills-view")?.textContent ?? "").includes("Update skill from Git"),
+  "skills update: Update prefills url/ref/name and switches the form to update mode",
+  JSON.stringify({
+    url: q2("#skill-url")?.value,
+    ref: q2("#skill-ref")?.value,
+    name: q2("#skill-name")?.value,
+    button: q2("#skill-import")?.textContent,
+    cancel: q2("#skill-cancel") !== null,
+    hint: q2("#skill-edit-hint")?.textContent,
+    title: q2("#skill-import-form")?.textContent?.slice(0, 40),
+  }),
+);
+click2(q2("#skill-cancel"));
+await wait(120);
+assert(
+  q2("#skill-url")?.value === "" &&
+    q2("#skill-ref")?.value === "" &&
+    q2("#skill-name")?.value === "" &&
+    q2("#skill-import")?.textContent === "Import skills" &&
+    q2("#skill-cancel") === null &&
+    q2("#skill-edit-hint") === null,
+  "skills update: Cancel clears the prefill and returns to import mode",
+);
+click2(q2("#skill-update-1"));
+await wait(120);
+const skillUpdateImportMark = calls.length;
+click2(q2("#skill-import"));
+await wait(300);
+const skillUpdateImportBody = callBody(
+  callsFor(skillUpdateImportMark, "POST", "/api/skills/import")[0],
+);
+assert(
+  skillUpdateImportBody?.url === "https://git.example/skills.git" &&
+    skillUpdateImportBody?.ref === "main" &&
+    skillUpdateImportBody?.name === "triage" &&
+    noticeText() === "updated 1 skill: triage" &&
+    noticeIsOk() &&
+    q2("#skill-import")?.textContent === "Import skills" &&
+    q2("#skill-cancel") === null &&
+    qa2("#skills .registry-card").length === 2,
+  "skills update: submitting the prefilled form re-imports the same name and says updated",
+  noticeText() + " body=" + JSON.stringify(skillUpdateImportBody),
+);
+
+// Enable/disable: PUT /api/skills/{name} {enabled}, in-place card update (no list reload),
+// disabled badge + Enable button, then re-enable; errors keep the state and show the sentence.
+const skillToggleMark = calls.length;
+click2(q2("#skill-toggle-0"));
+await wait(240);
+const skillToggleCall = callsFor(skillToggleMark, "PUT", "/api/skills/analytics")[0];
+assert(
+  skillToggleCall !== undefined &&
+    JSON.stringify(callBody(skillToggleCall)) === '{"enabled":false}' &&
+    callsFor(skillToggleMark, "GET", "/api/skills").length === 0 &&
+    noticeText() === 'skill "analytics" disabled' &&
+    noticeIsOk() &&
+    q2("#skill-0")?.getAttribute("data-enabled") === "false" &&
+    (q2("#skill-0")?.textContent ?? "").includes("disabled") &&
+    q2("#skill-toggle-0")?.textContent === "Enable",
+  "skills toggle: disabling PUTs {enabled:false}, updates the card in place and shows the disabled badge",
+  noticeText() + " enabled=" + q2("#skill-0")?.getAttribute("data-enabled"),
+);
+click2(q2("#skill-toggle-0"));
+await wait(240);
+assert(
+  noticeText() === 'skill "analytics" enabled' &&
+    noticeIsOk() &&
+    q2("#skill-0")?.getAttribute("data-enabled") === "true" &&
+    q2("#skill-toggle-0")?.textContent === "Disable",
+  "skills toggle: enabling again restores the active card",
+  noticeText(),
+);
+skillUpdateStatus = 409;
+skillUpdateError = { error: "could not move the skill directory" };
+click2(q2("#skill-toggle-0"));
+await wait(220);
+assert(
+  noticeText() === 'could not disable skill "analytics" (HTTP 409): could not move the skill directory' &&
+    !noticeIsOk() &&
+    q2("#skill-0")?.getAttribute("data-enabled") === "true" &&
+    q2("#skill-toggle-0")?.textContent === "Disable",
+  "skills toggle error: the console sentence is shown and the card keeps its state",
+  noticeText(),
+);
+skillUpdateStatus = 0;
+skillUpdateError = { error: "skill update refused" };
 
 // Network error: reported as a fact and retryable.
 type2(q2("#skill-url"), "https://git.example/net.git");

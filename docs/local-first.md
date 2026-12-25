@@ -118,10 +118,10 @@ MCP-touching request). The browser views — **Providers**, **MCP**, **Skills**,
 - **Secrets** (`Secrets` view and `GET/POST /api/secrets`, `DELETE /api/secrets/{id}`; entered inline in the provider/MCP forms, or directly; an inline write is audited as `secret_set` with target detail). Values are written
   to `<secrets_dir>/<sec_<24hex>>` (`0600`; directory `0700`) and never returned; `GET` shows metadata + a SHA-256 fingerprint plus `available`/`problem` for the value file. A DB row can outlive its file (DB-only restore or a deleted file): the Secrets card says `value file: missing`, provider/MCP cards say `set (value file missing)` (via `credential_health`), and leases/discovery refuse it through the shared `console/core/secrets.mbt` read validation (id shape, no symlink, regular file) — no value or path in the error. Deleting a secret
   referenced by a provider or MCP server is refused (`409`). Rotating a credential does not delete the old secret automatically.
-- **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `DELETE /api/skills/{name}`). Import clones one Git repository
+- **Skills** (`Skills` view; `GET /api/skills`, `POST /api/skills/import`, `PUT /api/skills/{name}`, `DELETE /api/skills/{name}`). Import clones one Git repository
   (`https://`, `http://` or `file://`; the console's Git token rules apply) and validates skill directories (`SKILL.md` frontmatter with
   `name`/`description`) at the repository root and under `skills/*/`. Bytes are host-owned under `<home>/skills/<name>/`; the DB stores name,
-  description, source URL/ref, resolved commit and a manifest digest; `name` selects one skill by its frontmatter name when a repo holds several. A re-import replaces the same name; delete removes row and directory. Limits:
+  description, source URL/ref, resolved commit and a manifest digest; `name` selects one skill by its frontmatter name when a repo holds several. A re-import replaces the same name and re-enables it; the card's **Update** action prefills the import form for that skill. **Disable/Enable** (`PUT {enabled}`) moves the bytes to/from the hidden `.disabled-<name>` directory the host scan skips — a disabled skill stays stored but is not mounted into sessions; enabling moves them back. Multi-skill import rolls back every earlier skill if a later placement/DB write fails; delete stages the directories hidden, deletes the row, restores them on DB failure and removes the staged bytes after success. Limits:
   safe lowercase names ≤64 bytes, ≤4 MiB/file, ≤16 MiB/skill, ≤256 files/skill, no symlinks. Local/socket sessions mount `<home>/skills`
   read-only at `/skills`; the host still indexes it once per run into `<session>/skills/index.json` and only points the prompt at that index.
 - **Toolhost** (`Toolhost` view; `GET /api/toolhost`, `POST /api/toolhost/start|stop|restart`). Locally the console's socket launcher manages one
@@ -474,7 +474,7 @@ as files in `secrets/` and referenced from `console.db`; the gateway always leas
 
 | what | default | contains |
 |---|---|---|
-| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 24-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
+| home | `$LIMES_HOME`, else `~/.limes` (`%USERPROFILE%\.limes` on Windows) | `console.db` (+ `-wal`/`-shm`; SQLite WAL, schema v6: launches, idempotency, 25-action console audit, file-facts metadata, projects, tool rows/control events, and the registry tables for providers/MCP servers/skills/secrets metadata/toolhost), `sessions/` (the session record), `files/` (host-owned snapshot blobs; legacy `.imported` markers), `tools/` (candidate/active tool artifacts), `skills/` (Git-imported skill bytes), `ephemeral/`, `human/`, `workspaces/` (including `sources/`), `uploads/` staging, `audit/usage.jsonl`, `mcp/catalog.json` + `mcp/catalogs/<session>.json`; `launches.jsonl` / `console-audit.jsonl` are legacy import inputs only |
 | config dir | `--config-dir`, `LIMES_CONSOLE_CONFIG_DIR`, else `$HOME/.config/limes` (Windows `%APPDATA%\limes`) | `config.json`, `secrets/` (secret values, `0700`; `/config/secrets` in the container), optional `git.token` (`0600`) |
 
 The host, `limes-session`, the launcher and the console share the home rule. A deployment that relied on the old relative `./.limes` default moves the
@@ -925,7 +925,7 @@ allowed only for upload content.
 | `POST /api/mcp-servers/{name}/discover` | Person-triggered discovery: bounded `initialize` → `tools/list` (JSON/SSE, pages) with the stored credential; saves tools → 200 `{server, discovered}`; 400 missing credential, 404 unknown, 502 upstream/protocol, 500 save; failures keep the old tools; audits `mcp_server_update` (ok) |
 | `GET,POST /api/secrets`; `DELETE /api/secrets/{id}` | Write-only secret store: list metadata only plus `available`/`problem`; create `{kind,label,value}` → 201 metadata; delete 204, 409 while referenced; audits `secret_set`/`delete` with target detail |
 | `GET,HEAD /api/audit` | Schema-v6 audit read API (ADR 0036): newest first, `limit` default 100/max 500, exclusive `before` seq cursor; events carry `detail` with the target name/id (`source:"discover"` for MCP discovery); never a secret value |
-| `GET /api/skills`; `POST /api/skills/import`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}`; delete row + bytes; audits `skill_import`/`delete` |
+| `GET /api/skills`; `POST /api/skills/import`; `PUT /api/skills/{name}`; `DELETE /api/skills/{name}` | Git-imported skills: list; import `{url, ref?, name?}` (`name` selects one skill by frontmatter name) → 201 `{imported, skills}` (preflight + rollback; re-import replaces/re-enables); `PUT {enabled}` moves bytes between `<name>` and `.disabled-<name>`, returns `{skill}`; delete removes row + bytes atomically (staged, restore on DB failure); audits `skill_import`/`skill_update`/`skill_delete` |
 | `GET /api/toolhost`; `POST /api/toolhost/start|stop|restart` | Managed local toolhost / external override: `{mode,url,image,status,detail,updated_at}`; actions return the same object (200 even for a soft `failed`/`unsupported` with `detail`); audits `toolhost_start`/`stop`/`restart` |
 
 Validation errors are `400`; missing sessions, sources, artifacts, human files, files, diffs and projects are `404`; duplicates/conflicts (source
@@ -939,7 +939,7 @@ Unix seconds. See [the console](../console/README.md#session-files-uploads-sourc
 ```text
 <home>/
   console.db (+ -wal, -shm)           SQLite WAL (schema v6): launches, idempotency,
-                                      console_audit (24 actions), file_sessions/sources/artifacts
+                                      console_audit (25 actions), file_sessions/sources/artifacts
                                       metadata, human_files metadata, projects, tools/tool_builds/
                                       capability_grants/control_events, providers/provider_sessions,
                                       mcp_servers/mcp_server_sessions, skills, secrets metadata,
@@ -1040,7 +1040,7 @@ SQLite database, `<home>/console.db`, not in JSON/JSONL files:
 | data | where |
 |---|---|
 | launch records, newest launch per session, `request_id` idempotency, quota/retention inputs | `console.db` → `launches` (append-only; `record_json` is the exact record) |
-| console audit (24 actions: the eleven session/file actions launch/stop/message/`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, plus `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`) | `console.db` → `console_audit` (append-only; never a secret value) |
+| console audit (25 actions: the eleven session/file actions launch/stop/message/`attach`/`artifact_pin`/`artifact_download`/`human_file`/`git_push`/`project_create`/`project_update`/`project_delete`, plus `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`) | `console.db` → `console_audit` (append-only; never a secret value) |
 | attached-source, human-file, project and artifact metadata | `console.db` → `file_sessions`, `sources` (Git rows carry `url`/`ref`/`commit`), `projects`, `human_files`, `artifacts` (`from` ∈ `outputs`/`pinned`/`declared`) |
 | artifact snapshot bytes | files: `<home>/files/<session>/artifacts/<artifact-id>/<relpath>` |
 | human-file bytes | files on the human channel: `<home>/human/<session>/files/<relpath>` (dirs `0755`, files `0644`; readable at `/human/files/…` even for a different uid; read-only mount; not private/secret) |
@@ -1178,7 +1178,7 @@ limes-mcp call limes_control tool.propose '{"manifest_path":"dist/tool.manifest.
 The console reads only `<home>/ephemeral/<session>/work/<manifest_path>` and copies candidates to `<home>/tools/candidates/<tl_id>/`. Limits: manifest
 ≤ 256 KiB, Wasm 1 B–32 MiB, 200 live/64 pending tools, one live name and one row per `(name, version)`; invalid proposals are not stored and append
 `tool_propose_denied`. Pure-compute tools auto-activate (**session** scope; `LIMES_TOOL_AUTO_GLOBAL=1` pre-authorises **shared**; the model cannot
-widen scope); pending proposals show a count badge on the sidebar **Proposals** button while the view is closed (the session-list poll refreshes it; the list itself is not refetched while the view is open), and opening Proposals refreshes toolhost state before loading so `served` is current. Capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
+widen scope); pending proposals show a count badge on the sidebar **Proposals** button while the view is closed (the session-list poll refreshes it; the list itself is not refetched while the view is open), and opening, in-view **Refresh** and successful actions refresh toolhost state before loading so `served` is current (an open waits for an in-flight refresh). Capability-bearing tools (`fs`/`net`/`env`/`process`) stay `pending` until the person grants the full set in **Proposals** (facts,
 grant/reject/revoke, no ranking) or via the API (404/409/400/500). Person actions append `control_events` (six actions, separate from
 `console_audit`):
 
@@ -1373,7 +1373,7 @@ watch`) and MoonBit `console/session` — pinned by shared fixtures and the gold
   instructions** are person-authored at `/human/project.md`, not prompt injection or host policy.
 - **Skills are read-only to the agent.** Imported bytes under `<home>/skills/` are host-owned; local/socket sessions mount them read-only at `/skills`;
   the host indexes them per run and points the prompt only at the index. There is no model write path and no prompt injection; delete/import are
-  person actions in the console (audited `skill_import`/`skill_delete`).
+  person actions in the console (audited `skill_import`/`skill_update`/`skill_delete`).
 - **Source gates:** `scripts/check-console-security.sh` (in `just check`) enforces key-naming, process-spawn, write allow-list and MoonBack
   confinement rules; tests/harness/CI smoke cover auth-before-404, constant-time token comparison, allow-listed writes and no-key-in-agent. **Agent
   downweighting is part of the deployment, not a console switch** — quotas and audit are guardrails, not isolation ([limitations](limitations.md), [ADR

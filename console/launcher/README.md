@@ -39,7 +39,7 @@ records and file-fact metadata), so it can be tested and used on its own.
 | `artifact_manifest.mbt` | P1a model-declared artifacts: tolerant reader for the optional `outputs/artifacts.json` (256 KiB cap, `version`/`artifacts` shape, declared titles, duplicate/missing/symlink/outside/self skips, `LIMES_MAX_ARTIFACTS` entry cap) consumed by `snapshot_outputs` |
 | `git.mbt` | P1b Git: token resolution/redaction (`LIMES_GIT_TOKEN` → `LIMES_GIT_TOKEN_FILE` → config-dir `git.token` (parent of `LIMES_CONSOLE_SECRETS_DIR`, then `LIMES_CONSOLE_CONFIG_DIR`, then a legacy `LIMES_PROVIDER_KEY_FILE` sibling) → anonymous; `LIMES_GIT_USERNAME`), URL/ref/branch validation (`https`/`http`/`file` only), `materialize_repo_source` (clone, commit resolve, seed-size/timeout, rollback), `materialize_project_source`/`project.md`, `push_session_branch` (stage/commit/push without force), `rollback_repo_source`, `GitSource`/`PushResult` and error predicates |
 | `secrets.mbt` | ADR 0035 console secret store: `secret_id` validation (`sec_<24 hex>`), ensure `<secrets_dir>` (`0700`, refuse symlink/non-dir), atomic `secret_write`/`secret_read`/`secret_delete` (`0600` files, values byte-for-byte, SHA-256 fingerprint); the only reader/writer of secret values |
-| `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/`; manifest SHA-256 over commit + sorted files), `skill_delete` (remove row directory), `skills_dir` |
+| `skills.mbt` | ADR 0035 Git-imported skills: `import_skill_repo` (clone with the Git token rules, `https`/`http`/`file`; discover `SKILL.md` at root and `skills/*/`; validate frontmatter `name`/`description`; safe lowercase names ≤64 bytes; limits 4 MiB/file, 16 MiB/skill, 256 files/skill; no symlinks/special files; copy under `<home>/skills/<name>/` with backup + multi-skill rollback; manifest SHA-256 over commit + sorted files), `skill_set_enabled` (`.disabled-<name>` rename + row update with rollback), `skill_delete` (staged dirs + DB row + restore on DB failure), `skills_dir` |
 | `toolhost.mbt` | ADR 0035 managed local toolhost: `limes-toolhost` container on `limes-console-net` from `LIMES_TOOLHOST_IMAGE`, `<host_home>/tools/active:/tools:ro`, `serve --tools-dir /tools --listen 0.0.0.0:19876`, no host port, ownership labels; inspect/start (idempotent)/stop/restart seeing only owned containers; external `LIMES_TOOLHOST_URL` mode and K8s `unsupported`; status/detail and `toolhost` singleton row |
 | `records.mbt` | launch records in `console.db` (`launches`: append/read/stop/`request_id` queries, via `console/db`), owner file, human channel; legacy `launches.jsonl` is import-only |
 | `probe.mbt` | `probe` / `probe_runtime`: 10 s timeout, version/info/image matrix, Kiri fallback |
@@ -283,6 +283,7 @@ pub async fn secret_write(secrets_dir, id, value) -> Result[Unit, String]
 pub async fn secret_read(secrets_dir, id) -> Result[String, String]
 pub async fn secret_delete(secrets_dir, id) -> Result[Unit, String]
 pub async fn import_skill_repo(home, url, ref?, name?, limits?) -> Result[Array[SkillImportResult], String]
+pub async fn skill_set_enabled(home, name, enabled) -> Result[Unit, String]
 pub async fn skill_delete(home, name) -> Result[Unit, String]
 pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart(...) -> ...
 ```
@@ -290,8 +291,9 @@ pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart
 - **Secret store (`secrets.mbt`):** `<secrets_dir>/<sec_<24 hex>>` (`0600`, directory `0700`,
   atomically written via a private temp file + rename; values byte-for-byte, no newline
   added). The id is validated before any path is formed, so an HTTP-supplied id cannot
-  escape. `secret_read` is called only by `console/core` to build an internal provider/MCP
-  lease; `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
+  escape. The read side used by provider/MCP leases, discovery and health is
+  `console/core/secrets.mbt` (shared sync validation); the launcher's `secret_read` remains for
+  its own tests. `console/db`, audit and catalogs never see a value. `secrets_dir` comes from
   `LIMES_CONSOLE_SECRETS_DIR` (local container `/config/secrets`); the agent never mounts it.
   The local `start`/`up` entry mounts `<config>/secrets` rw at `/config/secrets`; `down`
   removes nothing from the store.
@@ -299,9 +301,13 @@ pub async fn toolhost_status / toolhost_start / toolhost_stop / toolhost_restart
   token rules and timeout, finds skill directories at the root and under `skills/*/`
   (`SKILL.md` frontmatter must carry non-empty `name`/`description` ≤2000 bytes), enforces
   the name rule (`[a-z0-9][a-z0-9_-]*`, ≤64 bytes), file-count/byte/per-file limits and no symlinks or special files, copies
-  each under `<home>/skills/<name>/` (atomic replace for the same name), and returns metadata
-  including the resolved commit and manifest SHA-256; `skill_delete` removes the directory
-  (the caller deletes the DB row). There is no model write path. The local/socket launcher
+  each under `<home>/skills/<name>/` (backup + replace, with rollback of every earlier skill
+  if a later placement or DB upsert fails), and returns metadata including the resolved commit
+  and manifest SHA-256. `skill_set_enabled` moves bytes between `<home>/skills/<name>` and the
+  hidden `.disabled-<name>` (host scan skips dot directories) and updates the row, rolling the
+  rename back if the DB write fails. `skill_delete` stages the enabled/disabled directories as
+  hidden `.deleting-*`, deletes the DB row, restores on DB failure and removes the staged bytes
+  only after success. There is no model write path. The local/socket launcher
   mounts `<home>/skills` read-only at `/skills` in every session and sets `LIMES_SKILLS=/skills`
   (legacy local uses `<home>/skills`); the host still scans once per run into
   `<session>/skills/index.json`.
@@ -653,8 +659,9 @@ and @@BT@@Not a directory (os error 20)@@BT@@ wording for the error details both
   console PVC; no live Docker/Podman/K8s run is recorded from this tree.
 - **ADR 0035 limits (secrets/skills/toolhost):** the console secret store is files (`0600` in a
   `0700` dir) outside `$LIMES_HOME`; a DB restored without it leaves providers/MCP servers
-  without credentials. Skills are Git-imported only (one repository per import, no editor,
-  no other source kind); bytes live under `<home>/skills/`. The managed toolhost is local/ socket
+  without credentials. Skills are Git-imported only (one repository per import, no editor, no
+  rename/other source kind); bytes live under `<home>/skills/` (disabled ones under hidden
+  `.disabled-<name>`, which the host scan skips). The managed toolhost is local/ socket
   only: K8s reports `unsupported` (its Deployment/Service is separately applied and unchanged),
   `LIMES_TOOLHOST_URL` external mode has no lifecycle, status is reported state rather than a
   health loop, and a missing image is a soft `failed`. Windows `up`/`down` clean up a stale

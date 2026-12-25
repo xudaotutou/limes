@@ -363,7 +363,7 @@ lifecycle: [operations](../docs/operations.md#local-host-bridge)):
   uploads, one Git repo/clone or a Project, the shared session-storage claim, the human claim
   and `limes-console-state`.
 - **No bridge DB/audit change.** The bridge adds no table, column, migration, audit action or
-  Service; `console.db` is schema v6 since ADR 0036 [v5 since ADR 0035] and its 24 audit actions are unchanged by
+  Service; `console.db` is schema v6 since ADR 0036 [v5 since ADR 0035] and its 25 audit actions are unchanged by
   P2. The container smoke asserts `host_bridge: null` where no bridge exists (K8s/`serve`) and
   the local lifecycle only on `start`/`down`.
 
@@ -378,7 +378,7 @@ on `session-records` and not in a session Pod:
 | table | holds |
 |---|---|
 | `launches` | every launch record (append-only, including stop-marked copies); `record_json` is the exact record JSON |
-| `console_audit` | one row per control action (24 actions: the eleven session/file actions `launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`, `git_push`, `project_create`, `project_update`, `project_delete`, plus ADR 0035's `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`): `ts, user, action, session, ok, detail`, never a secret value; `detail` is the schema-v6 JSON target (provider/MCP/skill/secret/toolhost name/id, `source:"discover"` for MCP discovery), readable via `GET,HEAD /api/audit` ([ADR 0036](../docs/adr/0036-console-audit-detail.md)) |
+| `console_audit` | one row per control action (25 actions: the eleven session/file actions `launch`, `stop`, `message`, `attach`, `human_file`, `artifact_pin`, `artifact_download`, `git_push`, `project_create`, `project_update`, `project_delete`, plus ADR 0035's `provider_create`/`update`/`delete`, `mcp_server_create`/`update`/`delete`, `skill_import`/`update`/`delete`, `secret_set`/`delete`, `toolhost_start`/`stop`/`restart`): `ts, user, action, session, ok, detail`, never a secret value; `detail` is the schema-v6 JSON target (provider/MCP/skill/secret/toolhost name/id, `source:"discover"` for MCP discovery, `source:"default"` for a provider default, `{"provider":...}` for a session override, `{"name","enabled"}` for `skill_update`), readable via `GET,HEAD /api/audit` ([ADR 0036](../docs/adr/0036-console-audit-detail.md)) |
 | `file_sessions`, `sources`, `artifacts` | file mode (`files`, `repo` or `empty`), source metadata (upload rows plus git rows with `url`/`ref`/`commit`; git rows have `path:""`, `bytes:0`, `sha256:""`) and artifact metadata (`artifacts.from` is `outputs`, `pinned` or `declared`); artifact snapshot bytes remain files under `files/<session>/artifacts/<artifact-id>/<relpath>` |
 | `human_files` | human files attached to a running session: `id` (`hf_…`), `session`, `name`, `bytes`, `sha256`, `created_at`; the bytes live under `<home>/human/<session>/files/<relpath>` on the human-channels claim |
 | `projects` | persistent Projects: `id` (`prj_…`), `name`, `repo_url`, `ref`, `instructions`, `created_at`, `updated_at`; a session created from a project carries `project_id` in its launch record (no FK), and the instructions are written to `<home>/human/<session>/project.md` on the human-channels claim |

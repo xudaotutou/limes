@@ -419,10 +419,16 @@ MD
     check "re-importing the same skill replaces it and keeps one row" "201|1" \
       "$(console_http "$CONSOLE_API" POST /api/skills/import person-token \
          "$(console_skill_body "$SKILL_URL")" "$TMP/skills-reimport.json")|$(json_field "$TMP/skills-reimport.json" skills | python3 -c 'import json,sys; print(len(json.loads(sys.stdin.read() or "[]")))')"
+    check "PUT /api/skills/<name> disables the skill: row enabled=false and bytes move to .disabled-<name>" "200|no|yes|false" \
+      "$(console_http "$CONSOLE_API" PUT "/api/skills/$SKILL_NAME" person-token '{"enabled":false}' "$TMP/skill-disable.json")|$([ -e "$HOME/skills/$SKILL_NAME" ] && echo yes || echo no)|$([ -e "$HOME/skills/.disabled-$SKILL_NAME/SKILL.md" ] && echo yes || echo no)|$(json_field "$TMP/skill-disable.json" skill.enabled)"
+    check "PUT /api/skills/<name> re-enables the skill: row enabled=true and bytes move back" "200|yes|no|true" \
+      "$(console_http "$CONSOLE_API" PUT "/api/skills/$SKILL_NAME" person-token '{"enabled":true}' "$TMP/skill-enable.json")|$([ -e "$HOME/skills/$SKILL_NAME/SKILL.md" ] && echo yes || echo no)|$([ -e "$HOME/skills/.disabled-$SKILL_NAME" ] && echo yes || echo no)|$(json_field "$TMP/skill-enable.json" skill.enabled)"
+    check "PUT /api/skills/<name> disables the skill again before delete" "200" \
+      "$(console_http "$CONSOLE_API" PUT "/api/skills/$SKILL_NAME" person-token '{"enabled":false}' "$TMP/skill-disable2.json")"
     check "DELETE /api/skills/<name> answers 204" "204" \
       "$(console_http "$CONSOLE_API" DELETE "/api/skills/$SKILL_NAME" person-token - "$TMP/skill-del.json")"
-    check "deleting the skill removes its <home>/skills/<name> directory" "no" \
-      "$([ -e "$HOME/skills/$SKILL_NAME" ] && echo yes || echo no)"
+    check "deleting a disabled skill removes both the enabled and disabled directories" "no|no" \
+      "$([ -e "$HOME/skills/$SKILL_NAME" ] && echo yes || echo no)|$([ -e "$HOME/skills/.disabled-$SKILL_NAME" ] && echo yes || echo no)"
   fi
 else
   echo "skip skills import check: git unavailable" >&2
