@@ -20,6 +20,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -316,6 +317,7 @@ impl Ephemeral {
                     path: path.clone(),
                     kind: ChangeKind::Removed,
                 });
+                push_delete_patch(&mut patch, &self.source.join(path), path)?;
             }
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -377,50 +379,71 @@ fn same_bytes(a: &Path, b: &Path) -> Result<bool> {
     Ok(a == b)
 }
 
-/// Append a unified diff for one file to `out`.
+/// The git mode string for a file (`100755` when any execute bit is set, else `100644`),
+/// used by `new file mode` / `deleted file mode` lines so `git apply` accepts the patch.
+fn git_file_mode(path: &Path) -> &'static str {
+    match fs::metadata(path) {
+        Ok(meta) if meta.permissions().mode() & 0o111 != 0 => "100755",
+        _ => "100644",
+    }
+}
+
+/// Start one file's patch with the standard git-style header so both a person and the
+/// console's changed-file parser can identify the path from the first line.
+fn push_diff_header(out: &mut String, rel: &Path) {
+    out.push_str(&format!("diff --git a/{0} b/{0}\n", rel.display()));
+}
+
+/// Append a unified diff for an added or modified file to `out`.
 ///
-/// Text is compared line by line with `similar`; a binary file is reported as a single
-/// "binary differs" line rather than a megabyte of replacement.
+/// Text is compared line by line with `similar`; a binary or non-UTF-8 file is reported as
+/// "Binary files differ" rather than a megabyte of replacement. The `---`/`+++` header is
+/// written once per file, followed by every hunk.
 fn push_patch(out: &mut String, from: &Path, to: &Path, rel: &Path) -> Result<()> {
-    let old = if from.as_os_str().is_empty() {
-        String::new()
+    let added = from.as_os_str().is_empty();
+    let old_bytes = if added { Vec::new() } else { fs::read(from)? };
+    let new_bytes = fs::read(to)?;
+    push_diff_header(out, rel);
+    if added {
+        out.push_str(&format!("new file mode {}\n", git_file_mode(to)));
+        out.push_str("--- /dev/null\n");
     } else {
-        fs::read_to_string(from).unwrap_or_default()
-    };
-    let new = fs::read_to_string(to).unwrap_or_default();
-    if old.is_empty() && !from.as_os_str().is_empty() && !to.is_file() {
+        out.push_str(&format!("--- a/{}\n", rel.display()));
+    }
+    out.push_str(&format!("+++ b/{}\n", rel.display()));
+    let old_text = String::from_utf8(old_bytes.clone());
+    let new_text = String::from_utf8(new_bytes.clone());
+    if old_bytes.contains(&0) || new_bytes.contains(&0) || old_text.is_err() || new_text.is_err() {
+        out.push_str("Binary files differ\n");
         return Ok(());
     }
-    if old.is_empty() && !new.is_empty() && from.as_os_str().is_empty() {
-        // A new file: the whole thing is the patch.
-        out.push_str(&format!("--- /dev/null\n+++ b/{}\n", rel.display()));
-        for line in new.lines() {
-            out.push('+');
-            out.push_str(line);
-            out.push('\n');
-        }
-        return Ok(());
-    }
-    if old.contains('\0') || new.contains('\0') {
-        out.push_str(&format!(
-            "--- a/{}\n+++ b/{}\nBinary files differ\n",
-            rel.display(),
-            rel.display()
-        ));
-        return Ok(());
-    }
+    let old = old_text.unwrap_or_default();
+    let new = new_text.unwrap_or_default();
     let diff = similar::TextDiff::from_lines(&old, &new);
-    let mut any = false;
     for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
-        any = true;
-        out.push_str(&format!(
-            "--- a/{}\n+++ b/{}\n{}",
-            rel.display(),
-            rel.display(),
-            hunk
-        ));
+        out.push_str(&format!("{}", hunk));
     }
-    let _ = any;
+    Ok(())
+}
+
+/// Append a unified diff for a removed file (`+++ /dev/null`), so a deletion is reviewable in
+/// `workspace.diff` and in the console's patch export instead of being a summary count only.
+fn push_delete_patch(out: &mut String, from: &Path, rel: &Path) -> Result<()> {
+    let old_bytes = fs::read(from)?;
+    push_diff_header(out, rel);
+    out.push_str(&format!("deleted file mode {}\n", git_file_mode(from)));
+    out.push_str(&format!("--- a/{}\n+++ /dev/null\n", rel.display()));
+    let old_text = String::from_utf8(old_bytes.clone());
+    if old_bytes.contains(&0) || old_text.is_err() {
+        out.push_str("Binary files differ\n");
+        return Ok(());
+    }
+    let old = old_text.unwrap_or_default();
+    let empty = String::new();
+    let diff = similar::TextDiff::from_lines(&old, &empty);
+    for hunk in diff.unified_diff().context_radius(3).iter_hunks() {
+        out.push_str(&format!("{}", hunk));
+    }
     Ok(())
 }
 
@@ -480,11 +503,64 @@ mod tests {
 
         let d = ws.diff().unwrap();
         assert_eq!(d.counts(), (1, 1, 0));
+        // The deletion is a real patch hunk, not just a summary count.
+        assert!(d.patch.contains("diff --git a/gone.txt b/gone.txt"));
+        assert!(d.patch.contains("--- a/gone.txt\n+++ /dev/null\n"));
+        assert!(d.patch.contains("-x"));
+        assert!(d.patch.contains("diff --git a/new.txt b/new.txt"));
+        assert!(d
+            .patch
+            .contains("new file mode 100644\n--- /dev/null\n+++ b/new.txt\n"));
+        assert!(d.patch.contains("+y"));
+        assert!(d
+            .patch
+            .contains("deleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n"));
 
         // apply() makes the source match the copy: deletion included.
         ws.apply(&d).unwrap();
         assert!(!src.join("gone.txt").exists());
         assert_eq!(fs::read_to_string(src.join("new.txt")).unwrap(), "y");
+
+        let _ = ws.discard();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn multi_hunk_edit_has_one_file_header_and_deleted_binary_is_reported() {
+        let root = tmp("multihunk");
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let mut lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+        fs::write(src.join("many.txt"), lines.join("\n") + "\n").unwrap();
+        fs::write(src.join("blob.bin"), [0u8, 1, 2, 3]).unwrap();
+
+        let ws = prepare(&format!("s7-{}", std::process::id()), &src).unwrap();
+        lines[0] = "changed first".to_string();
+        lines[29] = "changed last".to_string();
+        fs::write(ws.workdir.join("many.txt"), lines.join("\n") + "\n").unwrap();
+        fs::remove_file(ws.workdir.join("blob.bin")).unwrap();
+
+        let d = ws.diff().unwrap();
+        assert_eq!(
+            d.patch.matches("diff --git a/many.txt b/many.txt").count(),
+            1,
+            "one git header per file"
+        );
+        assert_eq!(
+            d.patch.matches("--- a/many.txt").count(),
+            1,
+            "one --- header per file, not one per hunk"
+        );
+        assert_eq!(
+            d.patch.matches("@@ -").count(),
+            2,
+            "two hunks for two distant edits"
+        );
+        assert!(d.patch.contains("diff --git a/blob.bin b/blob.bin"));
+        assert!(d
+            .patch
+            .contains("deleted file mode 100644\n--- a/blob.bin\n+++ /dev/null\n"));
+        assert!(d.patch.contains("Binary files differ"));
 
         let _ = ws.discard();
         let _ = fs::remove_dir_all(root);

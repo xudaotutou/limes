@@ -329,6 +329,17 @@ pub async fn K8sLauncher::start(
     }
     None => ()
   }
+  // The state claim likewise mounts `subPath: workspaces/<session>` at /work for every
+  // session Pod (plain sessions included), so its directory must exist before create too.
+  match self.settings.state_pvc {
+    Some(_) => {
+      let _ = match ensure_workspace_dir(self.home, session) {
+        Ok(value) => value
+        Err(error) => return Err(error)
+      }
+    }
+    None => ()
+  }
   let key = match gateway_key_source(self.settings) {
     Ok(value) => value
     Err(error) => return Err(error)

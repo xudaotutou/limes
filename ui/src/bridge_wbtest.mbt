@@ -251,8 +251,7 @@ test "parse_changed_paths: diff --git lines, spaces, duplicates and malformed li
   let diff = "diff --git a/notes.md b/notes.md\nindex 111..222 100644\n--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-hello\n+hello world\ndiff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x\ndiff --git a/docs/my file.txt b/docs/my file.txt\n--- a/docs/my file.txt\n+++ b/docs/my file.txt\n@@ -1 +1 @@\n-a\ndiff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ b/notes.md\n"
   let paths = parse_changed_paths(diff)
   assert_eq(paths.join(","), "notes.md,src/app.py,docs/my file.txt,notes.md")
-  // Non-diff header lines never contribute; CRLF endings are tolerated.
-  assert_eq(parse_changed_paths("--- a/x\n+++ b/x\n").length(), 0)
+  // CRLF endings are tolerated.
   assert_eq(
     parse_changed_paths(
       "diff --git a/win.txt b/win.txt\r\ndiff --git a/two words.md b/two words.md\r\n",
@@ -272,6 +271,37 @@ test "parse_changed_paths: diff --git lines, spaces, duplicates and malformed li
   assert_eq(parse_changed_paths("diff --git a/one b/\n").length(), 0)
   assert_eq(parse_changed_paths("diff --git a/ b/\n").length(), 0)
   assert_eq(parse_changed_paths("").length(), 0)
+  // Headerless unified diffs (older sessions, or a diff without git headers): modified,
+  // added (`--- /dev/null`), removed (`+++ /dev/null`), spaces, CRLF and repeated headers.
+  assert_eq(parse_changed_paths("--- a/x\n+++ b/x\n").join(","), "x")
+  assert_eq(
+    parse_changed_paths(
+      "--- /dev/null\n+++ b/new.md\n@@ -0,0 +1 @@\n+hi\n--- a/old name.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+    ).join(","),
+    "new.md,old name.txt",
+  )
+  assert_eq(
+    parse_changed_paths(
+      "--- a/multi.txt\n+++ b/multi.txt\n@@ -1 +1 @@\n-a\n+b\n--- a/multi.txt\n+++ b/multi.txt\n@@ -9 +9 @@\n-c\n+d\n",
+    ).join(","),
+    "multi.txt",
+  )
+  assert_eq(
+    parse_changed_paths(
+      "--- a/win.txt\r\n+++ b/win.txt\r\n--- a/gone.txt\r\n+++ /dev/null\r\n",
+    ).join(","),
+    "win.txt,gone.txt",
+  )
+  // Malformed headerless lines never contribute.
+  assert_eq(parse_changed_paths("--- a/\n+++ b/\n").length(), 0)
+  assert_eq(parse_changed_paths("+++ b/orphan.txt\n").length(), 0)
+  // The host's actual deletion shape, with the git header.
+  assert_eq(
+    parse_changed_paths(
+      "diff --git a/notes.md b/notes.md\n--- a/notes.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-hi\n",
+    ).join(","),
+    "notes.md",
+  )
 }
 
 ///|

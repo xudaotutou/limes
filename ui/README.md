@@ -12,7 +12,7 @@ bundler, no npm in production; the console service serves two static files:
 
 ```
 build/ui/index.html   the page shell (public: a browser cannot send a header before it loads), 1,831 B base/token layer
-build/ui/app.js       one ES module, no imports, 1,763,807 B release (~1.74 MB)
+build/ui/app.js       one ES module, no imports, 1,767,609 B release (~1.74 MB)
 ```
 
 Styles are a base/token layer in `ui/site/index.html` plus every view — including the P2
@@ -237,7 +237,8 @@ restart hint. Code: `ui/src/bridge.mbt` (wired in `main.mbt`/`files.mbt`), style
 1. Opens `#save-folder-panel` (inline, `#save-panel-title`, `#save-folder-unavailable` when no
    bridge). Candidates: artifacts from `GET /api/sessions/{id}/artifacts` (checked by default;
    per-row `#save-file-<i>` plus `.save-check`/`.save-candidate-label`; label includes the
-   artifact path), then changed files from `GET /api/sessions/{id}/diff` (default unchecked;
+   artifact path), then changed files from `GET /api/sessions/{id}/diff` — parsed from `diff --git` headers, or from `---`/`+++` pairs in a
+   headerless diff (`+++ /dev/null` for a deletion, `--- /dev/null` for an addition; default unchecked;
    artifacts win on duplicate paths) in `#save-candidates`; none → `#save-empty` "Nothing to
    save yet — pin or produce an artifact, or change workspace files." `#save-refresh` reloads;
    `#save-loading`/`#save-error` cover load states; `#save-freehand` says "Only the files you
@@ -598,7 +599,7 @@ CSS build step:
 
 - **Bundle cost.** `build/ui/app.js` grew 991,433 → 1,109,975 (v0.19.2) → 1,248,737 (v0.19.3)
   → 1,423,796 B (v0.20.0) → 1,601,481 B (v0.21.0) → 1,613,555 B → 1,605,588 B → 1,588,168 B
-  → **1,763,807 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
+  → **1,767,609 B** (current): the ADR 0035 registries — the initial four views, forms/actions, parsing,
   write-only credential bodies and `registries_styles.mbt` — added **+177,685 B** over
   v0.20.0; the shared reactive components + fine-grained registry rendering added
   **+12,074 B**; the Proposals/Tools migration reuses those helpers and nets **−7,967 B**
@@ -612,7 +613,9 @@ CSS build step:
   disabled-provider/Retry fixes and provider-gap controls) adds **+18,485 B**; v0.21.2's
   Discover tools adds **+4,414 B**; post-v0.21.2 on main (Proposals pending badge/toolhost
   refresh and credential-health warnings) adds **+7,817 B**; the skills lifecycle/update
-  pass adds **+8,202 B**; the in-view Proposals served refresh adds **+908 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
+  pass adds **+8,202 B**; the in-view Proposals served refresh adds **+908 B**; the
+  core-closure pass (headerless diff parsing for Save-to-folder and clearing update mode
+  when the edited skill is deleted) adds **+3,802 B**. `build/ui/index.html` stays the **1,831 B** base/token layer;
   the generated `#luna-css` is **8,678 B** (260 plain + 31 pseudo atomic rules, 22 media
   blocks). Static compilation (`luna css compile`, Node 24) is a future option, not adopted: an
   earlier v0.19.2 pilot experiment recovered only ~45 KB. JS minification, code-splitting, a
@@ -659,8 +662,8 @@ CSS build step:
   1,572 → **1,576** (the v0.21.2 tag). Post-release on main adds **4** Proposals badge/served
   refresh assertions and **3** credential-health assertions (1,576 → **1,583**), then **7**
   skills lifecycle/update assertions and **2** in-view Proposals served-refresh assertions
-  (1,583 → **1,592**).
-  Totals: **111** js tests and **1,592** wire assertions (v0.19.3: 73 / 1,131).
+  (1,583 → **1,592**), then **1** skills delete-while-editing assertion (1,592 → **1,593**).
+  Totals: **111** js tests and **1,593** wire assertions (v0.19.3: 73 / 1,131).
 
 ## Run it against a real console
 
@@ -686,13 +689,14 @@ page notices the 401, drops the old token and asks again.
 
 ## Test
 
-`node ui/test/wire.test.mjs` runs **1,592** assertions against jsdom with a stubbed `fetch`
+`node ui/test/wire.test.mjs` runs **1,593** assertions against jsdom with a stubbed `fetch`
 (a fake bridge HTTP server for the P2 flows; 1,131 at v0.19.3 + 166 P2 + 172 registry + 13
 fine-grained in-place/edit-switch registry + 12 fine-grained Proposals/Tools in-place + 13
 fine-grained Files/Projects in-place + 12 final in-place shell + 43 feature-completion
 + 7 disabled-provider/retry/artifact + 3 New-form provider + 4 MCP Discover tools + 4
 Proposals badge/served + 3 secret-health + 7 skills lifecycle/update + 2 in-view Proposals
-served-refresh assertions; the full per-pass breakdown is above): the token form
+served-refresh + 1 skills delete-while-editing assertion; the full per-pass breakdown is above):
+the token form
 (including Enter), focus management, `sessionStorage`, `?since=` polling and scroll
 preservation, list/facts refresh, capability-gated Send/Stop command/Stop session (Kubernetes
 and CLI/foreign capabilities and explanations), the create flow (with and without `model`)

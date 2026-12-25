@@ -9397,7 +9397,16 @@ assert(
 );
 type2(q2("#skill-url"), "");
 
-// Delete: DELETE /api/skills/{name}, ok notice, reload; a 404 keeps the card and shows the sentence.
+// Delete: DELETE /api/skills/{name}, ok notice, reload; deleting the skill currently being
+// updated clears update mode; a 404 keeps the card and shows the sentence.
+click2(q2("#skill-update-0"));
+await wait(140);
+assert(
+  q2("#skill-name")?.value === "analytics" &&
+    q2("#skill-import")?.textContent === "Update skill",
+  "skills delete while editing: Update mode is active for analytics before delete",
+  q2("#skill-name")?.value,
+);
 const skillDeleteMark = calls.length;
 click2(q2("#skill-delete-0"));
 await wait(280);
@@ -9407,9 +9416,20 @@ assert(
     noticeIsOk() &&
     qa2("#skills .registry-card").length === 1 &&
     q2("#skills-count")?.textContent === "1" &&
-    q2("#skill-0")?.getAttribute("data-name") === "triage",
-  "skills delete: DELETE /api/skills/analytics, ok notice and the reloaded list drops the card",
-  noticeText(),
+    q2("#skill-0")?.getAttribute("data-name") === "triage" &&
+    q2("#skill-url")?.value === "" &&
+    q2("#skill-ref")?.value === "" &&
+    q2("#skill-name")?.value === "" &&
+    q2("#skill-import")?.textContent === "Import skills" &&
+    q2("#skill-cancel") === null,
+  "skills delete: DELETE /api/skills/analytics, ok notice, reloaded list drops the card, and update mode is cleared",
+  noticeText() +
+    " form=" +
+    JSON.stringify({
+      url: q2("#skill-url")?.value,
+      name: q2("#skill-name")?.value,
+      button: q2("#skill-import")?.textContent,
+    }),
 );
 skillDeleteStatus = 404;
 skillDeleteError = { error: 'no skill "triage"' };

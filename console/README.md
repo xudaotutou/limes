@@ -43,7 +43,7 @@ Contract state at v0.21.2: **43/43 golden cases pass** in candidate-only golden 
 from the MoonBit candidate (the store holds 43 candidate-recorded transcripts, 0 oracle captures;
 `recordedFrom` per manifest entry; provenance in [tests/README.md](tests/README.md)). API, filesystem and
 semantic checks are strict and pass 43/43.
-Package tests on main after v0.21.2: **484** (src 88, server 83, core 73, launcher 151, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
+Package tests on main after v0.21.2: **486** (src 88, server 83, core 73, launcher 153, session 41, db 48; the v0.21.2 tag was 472); v0.20.0 was
 436 (src 89, server 67, core 67, launcher 132, session 41, db 40). ADR 0035 adds registry/secret/skill/
 toolhost tests across db/launcher/core/server/src. `just moon-test` runs them; `just console-test` for the
 console packages only.
@@ -505,10 +505,11 @@ yet.
   `DELETE /api/uploads/{id}`), `/api/sessions/{id}/sources*`, `/api/sessions/{id}/workspace*`,
   `/api/sessions/{id}/diff`, `/api/sessions/{id}/artifacts*`, `/api/sessions/{id}/human-files`,
   `/api/sessions/{id}/export/patch`, `/api/sessions/{id}/push`, `/api/projects`, `/api/projects/{id}`,
-  `/api/retention*`, `GET /api/tools`, `GET,HEAD /api/tool-proposals`, `GET,HEAD /api/tool-proposals/{id}`,
+  `/api/retention*`, `GET,HEAD /api/audit`, `GET /api/tools`, `GET,HEAD /api/tool-proposals`, `GET,HEAD /api/tool-proposals/{id}`,
   `POST /api/tool-proposals/{id}/grant|reject|revoke`, `GET /api/host`, and the ADR 0035 person APIs
   `/api/providers*`, `/api/mcp-servers*`, `/api/secrets*`, `/api/skills*`, `/api/toolhost*` (also `HEAD`
-  where reads; person bearer token for everything except health; `POST /api/uploads` allows `POST` only,
+  where reads; a skill named literally `import` is addressed by `PUT`/`DELETE /api/skills/import`, while
+  `POST /api/skills/import` remains the import endpoint; person bearer token for everything except health; `POST /api/uploads` allows `POST` only,
   `PUT` only for upload content). `POST /mcp` is the separate model-facing control endpoint: internal bearer
   `LIMES_MCP_INTERNAL_TOKEN` plus `x-limes-session-id`, not the person token; any non-POST gets 405
   `Allow: POST` after auth. The proposal POSTs return 200 `{"tool": view}`; `GET /api/tools` is the artifact

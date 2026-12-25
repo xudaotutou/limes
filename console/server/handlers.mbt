@@ -1574,7 +1574,12 @@ async fn handle_messages(
             ),
           )
       }
-      let outcome = state.launcher.continue_session(handle, text, record.owner)
+      let outcome = state.launcher.continue_session(
+        handle,
+        text,
+        record.owner,
+        project_id=record.project_id,
+      )
       @core.record(
         state.config.home,
         identity.user,

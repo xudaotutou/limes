@@ -2394,6 +2394,11 @@ fn App::delete_skill(self : App, name : String) -> Unit {
         return
       }
       if status == 204 || status == 200 {
+        // Deleting the skill the import form is updating must leave update mode too;
+        // otherwise the form stays prefilled for a skill that no longer exists.
+        if self.skill_editing.get() == name {
+          self.cancel_skill_update()
+        }
         self.say("skill \"" + name + "\" deleted", ok=true)
         self.load_skills()
         return

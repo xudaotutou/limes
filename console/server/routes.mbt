@@ -486,7 +486,16 @@ fn match_route(raw_path : String) -> RouteMatch {
     return route_match(Skills, "GET,HEAD")
   }
   if raw_path == "/api/skills/import" {
-    return route_match(SkillImport, "POST")
+    // POST is the import endpoint; PUT/DELETE address a skill named literally "import"
+    // through the normal detail handler, so that valid name is not shadowed by the route.
+    return {
+      kind: SkillImport,
+      raw_id: "import",
+      raw_sid: "",
+      raw_aid: "",
+      raw_tail: "",
+      allow: "POST,DELETE,PUT",
+    }
   }
   if raw_path.has_prefix("/api/skills/") {
     let rest = raw_path[12:].to_owned()

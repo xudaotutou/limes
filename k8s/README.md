@@ -234,11 +234,16 @@ workspace, diff and artifacts:
 - `LIMES_LAUNCHER_STATE_PVC=limes-session-records` makes each session Pod's `/work` the
   claim's `workspaces/<session>` subPath (read-only) and its `/state` the whole claim
   (`k8s_manifest.mbt`); without it the Pod gets `emptyDir` and a plain `/work`, and file
-  sources are refused.
+  sources are refused. The launcher **pre-creates `workspaces/<session>` before `create` for
+  every session, plain sessions included** — the Pod mounts that subPath at `/work`, and a
+  plain session with no uploads/repo/project creates no seed directory otherwise.
 - The console patch mounts the claim at `/state/workspaces` (`subPath: workspaces`) and
   `/state/ephemeral` (`subPath: ephemeral`) beside `/state/sessions`; `limes-session-records`
   is writable by uid 1000, so the console writes `workspaces/` and `ephemeral/` and each Pod
-  writes `sessions/<id>`, `/state` and `/work`. The console materializes the seed at
+  writes `sessions/<id>`, `/state` and `/work`. Because `/state` is the whole claim mounted
+  read-write inside the Pod, the seed (and other sessions on the claim) is writable via
+  `/state/workspaces/...` even though `/work` is read-only; the claim is a single-node
+  storage boundary, not per-session isolation. The console materializes the seed at
   `<home>/workspaces/<session>/sources/<relpath>`; the host copies it to
   `<home>/ephemeral/<session>/work`, where the agent writes and the host records
   `workspace.diff`. File-fact metadata is in `console.db` and snapshots under

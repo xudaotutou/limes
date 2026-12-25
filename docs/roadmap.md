@@ -929,9 +929,15 @@ Schema **v6** (ADR 0036). [verification](verification.md), [limitations](limitat
   delete stages directories hidden, deletes the row, restores on DB failure and only then
   removes the staged bytes. Staging cleanup (`cleanup_skill_stages` was removing the manifest
   hash instead of the stage path) is fixed.
-- **Still open from the audit:** managed-toolhost durable idempotency state, narrow
-  create/update/discovery races, some post-mutation re-read audit failures, a browser Audit
-  view and filters, and real external MCP/Windows/K8s runs (declared coverage gaps).
+- **Core-loop closure pass.** Console continuation recovers grants, model, spend ceiling and
+  `project_id`; `workspace.diff` deletion hunks + standard headers + file modes (git-apply
+  checked) fix real-diff Save-to-folder candidates; K8s pre-creates `workspaces/<session>` for plain state-PVC sessions; Kiri deploy
+  pins the init container image; skill delete-while-editing and a skill named `import` are fixed.
+- **Still open from the audit:** console-launched sessions run only the minimal root loop and
+  cannot select harnesses, sub-agents or sandbox settings; providers have no default model;
+  managed-toolhost durable idempotency state; narrow create/update/discovery races; some
+  post-mutation re-read audit failures; a browser Audit view and filters; and real external
+  MCP/Windows/K8s runs (declared coverage gaps).
 
 ## v0.21.2 — MCP tool discovery
 

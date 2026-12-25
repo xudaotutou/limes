@@ -115,9 +115,10 @@ Containerfile.
   store as the `limes-console-secrets` PVC at `/config/secrets`, and keeps only toolhost/skills
   delivery in the pre-v0.21 shape (ADR 0035); the DB registries work wherever the console runs,
   and the console leases a provider to each session gateway. The image-update script
-  (`scripts/kiri-deploy-console.ps1`) patches only the console image; a manifest change such as
-  the new PVC/init container requires re-applying the Deployment/kustomization once, then
-  `up`/the script can roll the image.
+  (`scripts/kiri-deploy-console.ps1`) points the console image and, when the Deployment has one,
+  the `limes-console-secrets-perms` init container at the same local tag with `imagePullPolicy:
+  Never`; a manifest change such as the new PVC/init container still requires re-applying the
+  Deployment/kustomization once, then `up`/the script can roll both images.
 - The builder compiles for its own architecture; the console image is amd64-only. An arm64
   target needs its own builder/target setup.
 - The self-check still proves the binary is the console rather than a stub: it checks

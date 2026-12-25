@@ -914,3 +914,93 @@ async test "k8s human PVC: creates subPath dir, records claim, mounts shared cla
   cleanup(fake.root)
   cleanup(blocked_fake.root)
 }
+
+///|
+#cfg(not(platform="windows"))
+async test "k8s state PVC: creates the workspaces/<session> subPath dir for a plain session; failure blocks create" {
+  let fake = install_kubectl("limes-launcher-k8s-state")
+  let _ = write_key(fake)
+  let home = new_home(fake, "home")
+  let settings = k8s_settings(fake)
+  settings.state_pvc = Some("limes-state")
+  let launcher = match K8sLauncher::new(settings, home) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  let spec = SessionSpec::new("plain session with a state claim")
+  spec.session = Some("plain-pod-1")
+  let handle = match launcher.start(spec) {
+    Ok(value) => value
+    Err(error) => fail("start failed: \{error}")
+  }
+  let id = handle.session
+  let seed_dir = join_path(join_path(home, "workspaces"), id)
+  check(
+    @fs.exists(seed_dir),
+    "the launcher creates workspaces/<session> before create even with no sources",
+  )
+  let create = calls_with(fake, "create")[0]
+  let manifest = parse_json(stdin_text(fake, create.number))
+  let containers = k8s_manifest_containers(manifest)
+  let agent = k8s_container(containers, "agent")
+  let mut workspace_mount : Json? = None
+  match json_get(agent, "volumeMounts") {
+    Some(value) =>
+      match json_array(value) {
+        Some(mounts) =>
+          for mount in mounts {
+            if json_get_string(mount, "name") == Some("workspace") {
+              workspace_mount = Some(mount)
+            }
+          }
+        None => fail("agent mounts not array")
+      }
+    None => fail("agent has no mounts")
+  }
+  let workspace_mount = match workspace_mount {
+    Some(value) => value
+    None => fail("agent has no workspace mount")
+  }
+  @debug.assert_eq(
+    json_get_string(workspace_mount, "subPath"),
+    Some("workspaces/" + id),
+  )
+  @debug.assert_eq(
+    json_bool(
+      match json_get(workspace_mount, "readOnly") {
+        Some(v) => v
+        None => Json::null()
+      },
+    ),
+    Some(true),
+  )
+  // A file where the workspaces root must be makes the directory creation fail before create.
+  let blocked_fake = install_kubectl("limes-launcher-k8s-state-blocked")
+  let _ = write_key(blocked_fake)
+  let blocked_home = new_home(blocked_fake, "home")
+  @fs.write_text(join_path(blocked_home, "workspaces"), "not a directory")
+  let blocked = k8s_settings(blocked_fake)
+  blocked.state_pvc = Some("limes-state")
+  let blocked_launcher = match K8sLauncher::new(blocked, blocked_home) {
+    Ok(value) => value
+    Err(error) => fail(error)
+  }
+  let blocked_spec = SessionSpec::new("cannot mount workspace")
+  blocked_spec.session = Some("blocked-state-1")
+  let error = match blocked_launcher.start(blocked_spec) {
+    Ok(_) => fail("blocked workspace directory must fail the launch")
+    Err(error) => error
+  }
+  check(
+    error.contains("workspace seed directory"),
+    "workspace seed dir error: \{error}",
+  )
+  check(
+    error.contains("LIMES_LAUNCHER_STATE_PVC"),
+    "names the variable: \{error}",
+  )
+  @debug.assert_eq(calls_with(blocked_fake, "create").length(), 0)
+  @debug.assert_eq(db_launch_lines(blocked_home).length(), 0)
+  cleanup(fake.root)
+  cleanup(blocked_fake.root)
+}

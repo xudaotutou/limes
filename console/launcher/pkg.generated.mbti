@@ -134,6 +134,8 @@ pub let download_content_type : String
 
 pub async fn ensure_human_dir(String, String) -> Result[String, String]
 
+pub async fn ensure_workspace_dir(String, String) -> Result[String, String]
+
 pub fn env_pair(String, String) -> @json.Json
 
 pub fn env_with_key(String) -> Map[String, String]
@@ -883,7 +885,7 @@ pub(all) enum Launcher {
   Socket(SocketLauncher)
   K8s(K8sLauncher)
 }
-pub async fn Launcher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
+pub async fn Launcher::continue_session(Self, SessionHandle, String, String?, project_id? : String?) -> Result[SessionHandle, String]
 pub async fn Launcher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
 pub async fn Launcher::soft_stop(Self, SessionHandle) -> Result[Unit, String]
 pub async fn Launcher::start(Self, SessionSpec) -> Result[SessionHandle, String]
@@ -1084,7 +1086,7 @@ pub(all) struct SocketLauncher {
   audit_file : String
   exchange : async (SocketRequest) -> Result[SocketResponse, String]
 }
-pub async fn SocketLauncher::continue_session(Self, SessionHandle, String, String?) -> Result[SessionHandle, String]
+pub async fn SocketLauncher::continue_session(Self, SessionHandle, String, String?, project_id? : String?) -> Result[SessionHandle, String]
 pub async fn SocketLauncher::diagnose(Self, SessionHandle) -> Result[SessionDiagnostics?, String]
 pub fn SocketLauncher::new(LauncherSettings, String) -> Self
 pub async fn SocketLauncher::soft_stop(Self, SessionHandle) -> Result[Unit, String]

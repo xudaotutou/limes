@@ -4,7 +4,7 @@ Everything below is offline: no network, no model API, no container. Real-runtim
 at the end.
 
 ```bash
-just check   # 1924 shell checks + 252 Rust tests + 773 MoonBit tests, all offline
+just check   # 1927 shell checks + 253 Rust tests + 775 MoonBit tests, all offline
 just moon-test   # the kernel, gateway, UI, console and edge MoonBit tests
 just provider-test  # DB provider/MCP registries, write-only secrets + keyless gateway lease
 just journal-test  # host-owned durable journal + explicit resume
@@ -27,11 +27,11 @@ total is published beside them. Every shell suite prints one `ok` line per check
 is visible in the output instead of being repeated in prose where it would rot. The sections
 below say what each suite covers, not how many lines it prints.
 
-**Totals on main (post-v0.21.2):** **1924** shell checks (`just check`;
+**Totals on main (post-v0.21.2):** **1927** shell checks (`just check`;
 ADR 0035 adds provider/secret/MCP/skill/registry/toolhost assertions across
-`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 129 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
-**252** Rust tests, **773** MoonBit tests on main (wasm 116, js **111**, native **546**; console **484**
-= src 88, server 83, core 73, launcher 151, session 41, db 48), **111** UI js tests, **1,592**
+`provider_lease_tests.sh` 19, `mcp_console_tests.sh` 88, `tool_artifact_tests.sh` 37 and `tool_loop_tests.sh` 284, with deploy 130 and bridge 382; 5 mcp-console checks cover the skill enable/disable/delete lifecycle (3 new enable/disable checks plus 2 delete checks), 5 cover secret-file health and 7 deploy checks cover the K8s secret-store PVC/lease/init container/optional key ref),
+**253** Rust tests, **775** MoonBit tests on main (wasm 116, js **111**, native **548**; console **486**
+= src 88, server 83, core 73, launcher 153, session 41, db 48), **111** UI js tests, **1,593**
 wire assertions, **125** Node bridge/launcher tests (`node --test
 tools/limes-launcher/test/*.test.mjs`), golden **43/43**, and **36** ADRs. The managed toolhost
 image, container smoke and release-image checks run in Docker/CI only (CI `packaging` +
@@ -457,14 +457,22 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   the P2 host bridge, the ADR 0035 registries/secrets/skills/toolhost, and the containerized
   bootstrap CLI logic (below). They run before the shell suites, so a broken workspace fails
   first. Offline and key-free like everything else here.
-  **MoonBit totals on main: 773** = wasm 116 + js **111** + native **546** (console **484** =
-  src 88, server 83, core 73, launcher 151, session 41, db 48; gateway 54; forge 8). ADR 0035
+  **MoonBit totals on main: 775** = wasm 116 + js **111** + native **548** (console **486** =
+  src 88, server 83, core 73, launcher 153, session 41, db 48; gateway 54; forge 8). ADR 0035
   adds the registry/secret/skill/toolhost package and UI tests (`registries_wbtest.mbt` +15,
   console packages +32 net); post-release adds audit detail/API (db +2, core +1, server +5),
   K8s lease-only validation (launcher +1), the shared secret-store validation (core +1),
   skills lifecycle/rollback (launcher +1; server skills assertions are added inside existing
-  tests) and audit failure-path coverage (server +1 test, the inline credential failure;
-  further assertions in existing tests).
+  tests), audit failure-path coverage (server +1 test, the inline credential failure;
+  further assertions in existing tests) and the core-loop closure pass: Rust workspace tests
+  +1 (deletion hunk, one header per multi-hunk file, deleted binary, `new/deleted file mode`
+  and `git apply --check` over a real diff), launcher +2 (socket
+  continuation recovers grants/model/spend ceiling/project_id; K8s state-PVC seeds
+  `workspaces/<session>` for a plain session), deploy +1 (Kiri deploy script pins the
+  secret-perms init container to the local tag), shell +1 (`tests/workspace_tests.sh` applies
+  the host diff with `git apply --check`), UI wire +1 (deleting the skill being updated
+  clears update mode; headerless diff parsing) and endpoint assertions for a skill named
+  `import`.
 - **LLM provider/MCP management (ADR 0035)**: `tests/provider_lease_tests.sh` starts a real
   console with a DB provider and a console-store secret (created through the write-only API), a
   real gateway with no provider key and a mock upstream. It checks that the gateway leases the
@@ -549,11 +557,12 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   import/update/enable/disable/delete, toolhost status/actions, Secrets list/create/delete/409, session provider
   read/save/clear, Retention report/confirm/prune, 401 handling, view switching). Counts:
   **111** js package tests (84 + 17 `registries_wbtest.mbt` + 2 `components_wbtest.mbt` + 5
-  `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,592** wire assertions (1,297 + 172
+  `shell_wbtest.mbt` + 3 `retention_wbtest.mbt`), **1,593** wire assertions (1,297 + 172
   registry + 13 registry in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12
   session-shell + 43 Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact
   + 3 New-form provider + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health
-  + 7 skills lifecycle + 2 in-view Proposals served-refresh assertions; existing 1,297 green).
+  + 7 skills lifecycle + 2 in-view Proposals served-refresh + 1 skills delete-while-editing
+  assertion; existing 1,297 green).
 - **The UI CSS migration (v0.19.2 pilot + v0.19.3 complete + v0.20.0 P2 panels)**
   (`ui/src/styles.mbt`, `shell_styles.mbt`, `files_styles.mbt`, `bridge_styles.mbt`,
   `styles_wbtest.mbt`, `styles_migration_wbtest.mbt`, `ui/test/wire.test.mjs`; v0.21.0 adds a
@@ -575,11 +584,12 @@ release `verify`/`publish`); they were updated for ADR 0035 (no `provider.key`, 
   media blocks**, +406 B / +14 / +3 over v0.19.3). v0.21.0 adds a fifth module
   `registries_styles.mbt` (11 styles / 25 helpers; five modules now 260 styles / 251 helpers):
   the generated sheet is **8,678 B** / **291 atomic selector rules** / **22 media blocks**;
-  wire assertions total **1,592** on main after v0.21.2 (1,297 + 172 registry + 13 registry
+  wire assertions total **1,593** on main after v0.21.2 (1,297 + 172 registry + 13 registry
   in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
   Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider
   + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health + 7 skills lifecycle
-  + 2 in-view Proposals served-refresh assertions; the v0.21.2 tag had 1,576).
+  + 2 in-view Proposals served-refresh + 1 skills delete-while-editing assertion; the
+  v0.21.2 tag had 1,576).
   Detail: [v0.19.3](releases/v0.19.3.md#verification) and
   [v0.20.0](releases/v0.20.0.md#verification) notes; v0.19.2 pilot in
   [its notes](releases/v0.19.2.md#verification).
@@ -698,7 +708,7 @@ offline and without a GUI:
   `LIMES_HOST_BRIDGE_PICKER`: `/health`, token/CORS/Host refusals, snapshot walk/read and
   changed-since-snapshot `409`, save plan/write/overwrite confirmation, traversal/symlink
   refusal, limits, state file `0600` and SIGTERM cleanup. Counts: **382** host-bridge
-  assertions (part of the **1924** shell checks in `just check`).
+  assertions (part of the **1927** shell checks in `just check`).
 - **UI js + wire.** `ui/src/bridge_wbtest.mbt`/parsing helpers cover host-capability parsing
   (`{files, host_bridge}` with `null`/missing compatibility), skipped summary, changed-path
   parsing, save candidates, plan/warning text and bridge error mapping; the jsdom wire test
@@ -709,12 +719,12 @@ offline and without a GUI:
   `#open-folder-unavailable`/`#save-folder-unavailable` fact), plus the existing 1,131 v0.19.3
   assertions. Counts on main (post-v0.21.2; the v0.21.2 tag was **1,576** wire assertions and
   `app.js` **1,746,880 B**): **111** js tests (84 + 17 registry + 2 component + 5 session-shell
-  + 3 retention helpers), **1,592** wire assertions (1,297 + 172 registry + 13 registry
+  + 3 retention helpers), **1,593** wire assertions (1,297 + 172 registry + 13 registry
   in-place/edit-switch + 12 Proposals/Tools + 13 Files/Projects + 12 session-shell + 43
   Secrets/Retention/provider-gap + 7 disabled-provider/retry/artifact + 3 New-form provider
   + 4 MCP Discover tools + 4 Proposals badge/served + 3 secret-health + 7 skills lifecycle
-  + 2 in-view Proposals served-refresh assertions; existing
-  1,297 green); `build/ui/app.js` **1,763,807 B** (+340,011 over v0.20.0),
+  + 2 in-view Proposals served-refresh + 1 skills delete-while-editing assertion; existing
+  1,297 green); `build/ui/app.js` **1,767,609 B** (+343,813 over v0.20.0),
   `build/ui/index.html` stays the 1,831 B base layer.
 - **Container smoke (Docker/CI-only; CI `packaging` + release `publish`).**
   `tests/console_container_tests.sh` asserts `host_bridge` is non-null after local `start`, the

@@ -64,6 +64,11 @@ check "the diff shows the change, not just the size" "yes" \
   "$(grep -q '^-hello' "$diff" && grep -q '^+edited' "$diff" && echo yes || echo no)"
 check "the diff records the new file" "yes" \
   "$(grep -q 'b/src/b.txt' "$diff" && echo yes || echo no)"
+check "the diff records the deletion as a patch hunk, not just a count" "yes" \
+  "$(grep -q 'diff --git a/notes.md b/notes.md' "$diff" && grep -q -- '--- a/notes.md' "$diff" && grep -q -- '+++ /dev/null' "$diff" && grep -q '^-keep me' "$diff" && echo yes || echo no)"
+cp -r "$proj" "$TMP/apply-check"
+check "the diff applies cleanly with git apply" "yes" \
+  "$( (cd "$TMP/apply-check" && git apply --check "$diff") >/dev/null 2>&1 && echo yes || echo no)"
 check "the summary line counts what changed" "yes" \
   "$(grep -q 'workspace: 1 added, 1 removed, 1 modified' "$TMP/err.s1" && echo yes || echo no)"
 

@@ -665,3 +665,170 @@ async test "socket: the recursive ownership handoff never follows symlinks out o
   @debug.assert_eq(stat_owner(outside), before)
   cleanup(root)
 }
+
+///|
+async test "socket: continuation keeps grants, model, spend ceiling and project id" {
+  let root = temp_root("limes-socket-continue")
+  @fs.write_text(join_path(root, "provider.key"), "sk-socket-continue-secret")
+  let settings = socket_test_settings(root)
+  settings.pull = PullPolicy::Never
+  let session = "socket-cont-1"
+  let project_id = "prj_" + "c".repeat(24)
+  let grants_json = @json.Json::object({
+    "tools": @json.Json::boolean(true),
+    "shell": @json.Json::boolean(true),
+    "forge": @json.Json::boolean(true),
+    "fsRead": @json.Json::boolean(true),
+    "fsWrite": @json.Json::boolean(true),
+    "network": @json.Json::boolean(true),
+    "subagents": @json.Json::boolean(true),
+  }).stringify()
+  let labels = @json.Json::object({
+    "app.kubernetes.io/name": @json.Json::string("limes"),
+    "limes/session": @json.Json::string(session),
+    "limes/managed-by": @json.Json::string("console"),
+  })
+  let inspect = fn(id : String) {
+    @json.Json::object({
+      "Id": @json.Json::string(id),
+      "Config": @json.Json::object({
+        "Env": @json.Json::array([
+          @json.Json::string("PATH=/bin"),
+          @json.Json::string("LIMES_MODEL=zai/glm-5.3"),
+          @json.Json::string("LIMES_MAX_COST=1.5"),
+          @json.Json::string("LIMES_TOOL_GRANTS=" + grants_json),
+        ]),
+        "Labels": labels,
+      }),
+      "State": @json.Json::object({ "Running": @json.Json::boolean(false) }),
+    }).stringify()
+  }
+  let agent_inspect = inspect("agent-id")
+  let gateway_inspect = inspect("gateway-id")
+  let requests : Array[SocketRequest] = []
+  let mut removed = false
+  let exchange = async fn(request : SocketRequest) {
+    let _ = @async.sleep(0)
+    requests.push(SocketRequest::{
+      verb: request.verb,
+      path: request.path,
+      body: request.body,
+    })
+    if request.verb == "GET" {
+      if request.path.has_prefix("/images/") {
+        return Ok(SocketResponse::{ status: 200, body: "{}", })
+      }
+      if request.path.contains("/containers/") {
+        if removed {
+          return Ok(SocketResponse::{ status: 404, body: "{}", })
+        }
+        if request.path.contains("agent-cont") {
+          return Ok(SocketResponse::{ status: 200, body: agent_inspect, })
+        }
+        if request.path.contains("gateway-cont") {
+          return Ok(SocketResponse::{ status: 200, body: gateway_inspect, })
+        }
+        return Ok(SocketResponse::{ status: 404, body: "{}", })
+      }
+    }
+    if request.verb == "DELETE" {
+      removed = true
+      return Ok(SocketResponse::{ status: 204, body: "", })
+    }
+    if request.verb == "POST" &&
+      request.path.has_prefix("/containers/create?name=") {
+      if request.path.contains("gateway") {
+        return Ok(SocketResponse::{
+          status: 201,
+          body: "{\"Id\":\"gateway-id\"}",
+        })
+      }
+      return Ok(SocketResponse::{ status: 201, body: "{\"Id\":\"agent-id\"}", })
+    }
+    if request.verb == "POST" && request.path.has_suffix("/start") {
+      return Ok(SocketResponse::{ status: 204, body: "", })
+    }
+    Ok(SocketResponse::{ status: 404, body: "not found", })
+  }
+  let launcher = SocketLauncher::with_exchange(
+    settings,
+    join_path(root, "state"),
+    join_path(join_path(root, "state"), "audit/usage.jsonl"),
+    exchange,
+  )
+  let handle = SessionHandle::{
+    session,
+    backend: "local",
+    containers: ["agent-cont", "gateway-cont"],
+    runtime: Some("kiri"),
+  }
+  match
+    launcher.continue_session(
+      handle,
+      "a follow-up task",
+      Some("person"),
+      project_id=Some(project_id),
+    ) {
+    Ok(_) => ()
+    Err(error) => fail("continuation failed: \{error}")
+  }
+  let mut agent_create = ""
+  for request in requests {
+    if request.verb == "POST" &&
+      request.path.has_prefix("/containers/create?name=") &&
+      !request.path.contains("gateway") {
+      match request.body {
+        Some(body) => agent_create = body
+        None => ()
+      }
+    }
+  }
+  check(
+    agent_create.contains("LIMES_MODEL=zai/glm-5.3"),
+    "continuation keeps the previous model",
+  )
+  check(
+    agent_create.contains("LIMES_ALLOW_SHELL=1"),
+    "continuation keeps the shell grant (does not silently become tool-first)",
+  )
+  check(
+    agent_create.contains("LIMES_MAX_COST=1.5"),
+    "continuation keeps the spend ceiling",
+  )
+  check(
+    agent_create.contains("\\\"shell\\\":true") &&
+    agent_create.contains("\\\"fsWrite\\\":true") &&
+    agent_create.contains("\\\"forge\\\":true") &&
+    agent_create.contains("\\\"subagents\\\":true"),
+    "continuation keeps the full grant set: " + agent_create,
+  )
+  let state_home = join_path(root, "state")
+  let rows = db_launch_lines(state_home)
+  let mut carried = false
+  for row in rows {
+    if row.contains("\"session\":\"" + session + "\"") &&
+      row.contains("\"project_id\":\"" + project_id + "\"") {
+      carried = true
+    }
+  }
+  check(carried, "continuation launch row keeps project_id")
+  // Older containers without LIMES_TOOL_GRANTS fall back to the individual flags.
+  let fallback_body = @json.Json::object({
+    "Config": @json.Json::object({
+      "Env": @json.Json::array([
+        @json.Json::string("LIMES_ALLOW_SHELL=1"),
+        @json.Json::string("LIMES_ALLOW_FORGE=1"),
+        @json.Json::string("LIMES_ALLOW_NETWORK=0"),
+      ]),
+    }),
+  }).stringify()
+  let fallback = socket_grants_from_agent_json(fallback_body)
+  check(fallback.shell, "fallback recovers shell")
+  check(fallback.forge, "fallback recovers forge")
+  check(fallback.fs_write, "fallback sets fs_write with shell")
+  check(!fallback.network, "fallback keeps network off")
+  @fs.remove(join_path(root, "provider.key")) catch {
+    _ => ()
+  }
+  cleanup(root)
+}

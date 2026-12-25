@@ -4,10 +4,11 @@
 # reads that directory READ-ONLY at /tools/active and serves each tool at /mcp/<name>.
 #
 # Why it is an example and not installed by default:
-#   * `limes-toolhost:dev` is built locally (`just image-toolhost`) and is NOT published to
-#     GHCR by release.yml, unlike the runtime and console images. Build it and load it into
-#     the node's container runtime (e.g. `k3s ctr images import`, `k3d image import`, or
-#     `docker save | k3s ctr images import -`) before applying this file.
+#   * `limes-toolhost:dev` is the local tag built by `just image-toolhost`; release.yml also
+#     publishes the same Containerfile as `ghcr.io/xudaotutou/limes-toolhost`. This example
+#     uses the local tag; build/load it into the node's container runtime (e.g.
+#     `k3s ctr images import`, `k3d image import`, or `docker save | k3s ctr images import -`)
+#     or change `image:` to the published GHCR image before applying this file.
 #   * The toolhost is operator-provisioned and the console NEVER starts it. Phase 1 is
 #     single-node: both Pods must mount the console's RWO limes-console-state PVC on the
 #     same node (multi-node needs Phase 2+ storage/the Phase 3 Postgres store).

@@ -376,47 +376,101 @@ fn parse_folder_manifest(body : String) -> Array[FolderFile]? {
 }
 
 ///|
-/// Parse a changed workspace file list from a unified diff: every `diff --git a/<p> b/<p>` line
-/// contributes `<p>`. The path is recovered by the symmetric `a/<p> b/<p>` shape, so spaces in
-/// a path survive; a malformed line is ignored. Order is the diff's order (candidate building
-/// dedupes).
+/// Parse a changed workspace file list from a unified diff. The host now writes standard
+/// `diff --git a/<p> b/<p>` headers; older diffs start directly at `--- a/<p>` / `+++ b/<p>`
+/// (or `/dev/null` for an added/removed file), so both forms are accepted. Paths are recovered
+/// from the symmetric `a/<p> b/<p>` shape first, so spaces survive; malformed lines are
+/// ignored. Order is the diff's order (candidate building dedupes).
 fn parse_changed_paths(diff : String) -> Array[String] {
   let out : Array[String] = []
-  let prefix = "diff --git a/"
+  let lines : Array[String] = []
   for raw_line in diff.split("\n") {
-    let line = raw_line.to_owned().trim_end(chars="\r").to_owned()
-    if line.has_prefix(prefix) {
-      let rest = line[prefix.length():].to_owned()
-      let total = rest.length()
-      let symmetric = if total >= 3 && (total - 3) % 2 == 0 {
-        let path_len = (total - 3) / 2
-        let left = rest[:path_len].to_owned()
-        let middle = rest[path_len:path_len + 3].to_owned()
-        let right = rest[path_len + 3:].to_owned()
-        if middle == " b/" && left == right && left != "" {
-          Some(left)
+    lines.push(raw_line.to_owned().trim_end(chars="\r").to_owned())
+  }
+  let mut has_git_header = false
+  for line in lines {
+    if line.has_prefix("diff --git ") {
+      has_git_header = true
+      break
+    }
+  }
+  if has_git_header {
+    let prefix = "diff --git a/"
+    for line in lines {
+      if line.has_prefix(prefix) {
+        let rest = line[prefix.length():].to_owned()
+        let total = rest.length()
+        let symmetric = if total >= 3 && (total - 3) % 2 == 0 {
+          let path_len = (total - 3) / 2
+          let left = rest[:path_len].to_owned()
+          let middle = rest[path_len:path_len + 3].to_owned()
+          let right = rest[path_len + 3:].to_owned()
+          if middle == " b/" && left == right && left != "" {
+            Some(left)
+          } else {
+            None
+          }
         } else {
           None
         }
+        match symmetric {
+          Some(path) => out.push(path)
+          None =>
+            // A rename/copy line (`a/<old> b/<new>`) is asymmetric; the destination path is
+            // the one present in the workspace, so take the `b/` side when it is non-empty.
+            match rest.find(" b/") {
+              Some(index) => {
+                let old = rest[:index].to_owned()
+                let fresh = rest[index + 3:].to_owned()
+                if old != "" && fresh != "" {
+                  out.push(fresh)
+                }
+              }
+              None => ()
+            }
+        }
+      }
+    }
+    return out
+  }
+  // Headerless unified diff: pair `---` with the following `+++`. For a deletion
+  // (`+++ /dev/null`) the old path is the changed file; for an addition (`--- /dev/null`) the
+  // new path is. Repeated file headers (a multi-hunk older diff) are deduped, and a `+++`
+  // without its preceding `---` is ignored.
+  let mut old_path : String? = None
+  let mut saw_old = false
+  for line in lines {
+    if line.has_prefix("--- ") {
+      let raw = line[4:].to_owned()
+      old_path = if raw == "/dev/null" {
+        None
+      } else if raw.has_prefix("a/") {
+        Some(raw[2:].to_owned())
       } else {
         None
       }
-      match symmetric {
-        Some(path) => out.push(path)
-        None =>
-          // A rename/copy line (`a/<old> b/<new>`) is asymmetric; the destination path is the
-          // one present in the workspace, so take the `b/` side when it is non-empty.
-          match rest.find(" b/") {
-            Some(index) => {
-              let old = rest[:index].to_owned()
-              let fresh = rest[index + 3:].to_owned()
-              if old != "" && fresh != "" {
-                out.push(fresh)
-              }
-            }
-            None => ()
-          }
+      saw_old = true
+    } else if line.has_prefix("+++ ") {
+      if saw_old {
+        let raw = line[4:].to_owned()
+        let fresh = if raw == "/dev/null" {
+          None
+        } else if raw.has_prefix("b/") {
+          Some(raw[2:].to_owned())
+        } else {
+          None
+        }
+        let chosen = match fresh {
+          Some(path) => Some(path)
+          None => old_path
+        }
+        match chosen {
+          Some(path) if path != "" => if !out.contains(path) { out.push(path) }
+          _ => ()
+        }
       }
+      old_path = None
+      saw_old = false
     }
   }
   out

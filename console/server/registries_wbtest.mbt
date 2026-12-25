@@ -1162,17 +1162,60 @@ async test "skills API: list/delete from the DB, import validation and audit" {
       request_ok(port, "DELETE", "/api/skills/alpha", token, None, None).status,
       404,
     )
+    // A skill whose name is literally `import` is not shadowed by POST /api/skills/import:
+    // PUT/DELETE reach the detail handler for it.
+    let import_row : @db.SkillRow = {
+      name: "import",
+      description: "Skill named import",
+      source: "git",
+      source_url: "https://example.com/skills.git",
+      source_ref: Some("main"),
+      commit,
+      manifest_sha256: "manifest-sha",
+      enabled: true,
+      created_at: 11L,
+      updated_at: 11L,
+    }
+    match @db.upsert_skill(home, import_row) {
+      Ok(_) => ()
+      Err(error) => fail("seed import skill: " + error)
+    }
+    @fs.mkdir(home + "/skills/import", recursive=true, allow_existing=true)
+    @fs.write_text(home + "/skills/import/SKILL.md", "# import\n")
+    let import_disabled = reg_json(
+      port, "PUT", "/api/skills/import", token, "{\"enabled\":false}",
+    )
+    assert_eq(import_disabled.status, 200, msg=import_disabled.body)
+    assert_eq(
+      read_text_or_empty(home + "/skills/.disabled-import/SKILL.md"),
+      "# import\n",
+    )
+    let import_deleted = request_ok(
+      port,
+      "DELETE",
+      "/api/skills/import",
+      token,
+      None,
+      None,
+    )
+    assert_eq(import_deleted.status, 204, msg=import_deleted.body)
+    assert_eq(
+      read_text_or_empty(home + "/skills/.disabled-import/SKILL.md"),
+      "",
+    )
     let audits = registry_audit(home)
     assert_eq(registry_audit_actions(audits, "skill_import").length(), 0)
     let dels = registry_audit_actions(audits, "skill_delete")
-    assert_eq(dels.length(), 2)
+    assert_eq(dels.length(), 3)
     assert_eq(dels[0].ok, true)
     assert_eq(dels[1].ok, false)
+    assert_eq(dels[2].ok, true)
     let updates = registry_audit_actions(audits, "skill_update")
-    assert_eq(updates.length(), 3)
+    assert_eq(updates.length(), 4)
     assert_eq(updates[0].ok, true)
     assert_eq(updates[1].ok, false)
     assert_eq(updates[2].ok, true)
+    assert_eq(updates[3].ok, true)
   })
   @fs.remove(home, recursive=true, allow_missing=true)
 }

@@ -623,8 +623,9 @@ creates, deletes and uses projects; the UI has **no edit form** — full-replace
   `DELETE` returns 204. Audit actions: `project_create`, `project_update`, `project_delete`.
 - **Using a project for a new session.** Pick it in the New form (or `POST /api/sessions` with `{"project_id": "prj_…"}` and no `sources`). The
   session clones the project's `repo_url`/`ref` into its own seed; `project_id` is recorded in the launch record and session API JSON (list/detail), and
-  the detail header shows a project tag button; the sidebar does not show it (it is not a DB foreign key). An unknown id is 400 (`project "<id>" does
-  not exist`). There is **no live shared checkout**: every session gets its own seed and ephemeral copy.
+  the detail header shows a project tag button; the sidebar does not show it (it is not a DB foreign key). An unknown id on session create is 400
+  (`project "<id>" does not exist`); `GET/PUT/DELETE /api/projects/{id}` answer 404 for an unknown or malformed id. There is **no live shared
+  checkout**: every session gets its own seed and ephemeral copy.
 - **Instructions at `/human/project.md`.** Non-empty instructions are written verbatim to `<home>/human/<session>/project.md` (`0644` in `0755` dirs,
   like human files; on K8s the Pod sees it only when the human claim is shared), read-only at `/human/project.md`. They are **person-authored
   environment input**, not injected into the model's prompt; the model decides whether to read the file.
@@ -633,7 +634,12 @@ creates, deletes and uses projects; the UI has **no edit form** — full-replace
 
 ### Export a patch and push a branch
 
-`workspace.diff` is the review unit; a repo session's seed/remote are only touched by the person's push action.
+`workspace.diff` is the review unit; a repo session's seed/remote are only touched by the person's push action. It is a standard unified diff:
+one `diff --git a/<path> b/<path>` header and one `---`/`+++` pair per file, followed by every hunk; modified and added files use `a/`/`b/` paths
+(added files carry `new file mode 100644|100755` and `--- /dev/null`), **deleted files carry `deleted file mode 100644|100755` and full removal
+hunks with `+++ /dev/null`**, and a binary/non-UTF-8 file is `Binary files differ`. The text patch passes `git apply --check` for the covered
+modified/added/deleted cases (paths with spaces are not quoted, so those still need care). Deletions appear both as a `changes` entry (`removed`) and
+in the patch text, so patch export and Save-to-folder see them.
 
 - **Download patch.** `GET /api/sessions/{id}/export/patch` (and `HEAD`) returns the host-written `workspace.diff` as an attachment (`text/plain;
   charset=utf-8`, `Content-Disposition: attachment; filename="limes-<id>.patch"`, `nosniff`). **404 only before the host has written `workspace.diff`**
@@ -666,7 +672,8 @@ live sync:
 - **Open a folder…** (New session) — pick a local folder in a host-owned native picker, review the summary (including skipped entries), confirm, and
   the files are staged and attached to the new session as ordinary **sources** under their relative names. Nothing runs until the person ticks **Run
   commands** and Creates.
-- **Save to folder…** (Files view) — pick artifacts and/or changed workspace files, choose a destination folder in the native picker, review overwrite
+- **Save to folder…** (Files view) — pick artifacts and/or changed workspace files (parsed from the session's `/diff`, accepting both `diff --git` and
+  headerless `---`/`+++` unified diffs, including deletion-only and added files), choose a destination folder in the native picker, review overwrite
   / changed-since-snapshot warnings, confirm, and the chosen files are written there with workspace-relative paths preserved.
 
 Contract: [ADR 0034](adr/0034-local-host-bridge.md). Lifecycle, state file, picker, env, limits, write safety and troubleshooting: [Operations: Local
@@ -728,7 +735,7 @@ it reads `No files were written. Skipped (no longer in the workspace): <path>` (
   sha256; `upload_finish` marks staging complete. A staged upload is not a source yet; it expires after the TTL (one hour), is removed by the TTL sweep
   (opportunistic when a new upload begins) or by `DELETE /api/uploads/{id}`.
 2. **Create, run, after.** `POST /api/sessions` validates the ids, normalizes names to `sources/<relpath>`, enforces limits and refuses duplicate
-  target names (409; the UI renames), then resolves the session and materializes the seed plus `file_sessions`/`sources` rows **before**
+  target names (409; the UI keeps the form and shows the sentence, so the person renames and retries), then resolves the session and materializes the seed plus `file_sessions`/`sources` rows **before**
   `launcher.start` creates any container or Pod — an existing materialized target (or a session already in `file_sessions`) is refused, never
   overwritten. The launcher seeds `<home>/ephemeral/<session>/work`; the agent runs with `/work` read-only (so `/work/sources/…`) and edits only the
   ephemeral copy, seeing no difference between a source and an ordinary seed file. On launch success consumed staging is deleted and an `attach` audit
@@ -744,7 +751,9 @@ model's own commands decide what to read. The console records what was attached,
 P1a adds **human files** (2026-12-21): in the message composer of a running session, **Attach file** uploads through the same two-step staging flow
 and attaches to the session's human channel with `POST /api/sessions/{id}/human-files`. Attaching is not an edit to the sources: no seed copy, no
 `sources`/`file_sessions` row, no restart and no change to the source list; the person remains the source authority and the model decides whether to
-read them (storage and permission detail: [architecture](architecture.md#session-files-sources-workspace-artifacts)).
+read them (storage and permission detail: [architecture](architecture.md#session-files-sources-workspace-artifacts)). This slice is **attach + list
+only**: there is no human-file content/preview/download route or UI control; the person reads attached files through the workspace/agent (or the
+`/human/files/…` path inside the session).
 
 - **Running session only.** The attach control and API require a running session (a launch record with no `stopped_at` and non-terminal `meta.json`);
   otherwise the launcher refuses with `409` and a message starting `human files need a running session: …`.
@@ -930,7 +939,7 @@ allowed only for upload content.
 
 Validation errors are `400`; missing sessions, sources, artifacts, human files, files, diffs and projects are `404`; duplicates/conflicts (source
 names, human-file names, count limits, completed upload, not-running human-file attach, push conflicts) are `409`; byte limits `413`; unsupported
-preview `415`. IDs are `up_`/`src_`/`art_`/`hf_`/`prj_` + 24 lowercase hex (a malformed id is `400`); `created_at`, `expires_at` and tree `mtime` are
+preview `415`. IDs are `up_`/`src_`/`art_`/`hf_`/`prj_` + 24 lowercase hex; a malformed session/upload/source/artifact/human-file id is `400` (project item routes look the id up and answer `404` for unknown or malformed ids, including `prj_missing`); `created_at`, `expires_at` and tree `mtime` are
 Unix seconds. See [the console](../console/README.md#session-files-uploads-sources-artifacts) for the contract and
 [operations](operations.md#session-files-and-outputs) for audit actions and storage.
 
@@ -1344,7 +1353,7 @@ A console-started session is an ordinary session directory plus a launch record.
 `LIMES_LAUNCHER=none`); **soft-stop** a socket session (`POST /api/sessions/{id}/stop`; 409 when not running/live; 501 for K8s; legacy local uses
 `host.pid` + `SIGUSR1`); **delete/stop** (`DELETE /api/sessions/{id}` removes the containers/Pods after checking labels/ownership and keeps the
 session record; a local gateway can outlive its agent until then); **message** through the read-only human channel (for a finished socket session a
-message replaces the exited containers and resumes the session); **attach human files** (running only; no message/sources change); **prune** only
+message replaces the exited containers and resumes the session, keeping its model, grants, spend ceiling and `project_id`); **attach human files** (running only; no message/sources change); **prune** only
 `ephemeral/` (`GET /api/retention` candidates; `POST /api/retention/prune`; token holder; rows/snapshots are not pruned; staging is TTL-swept);
 **attach files** / **keep deliverables** ([Files and outputs](#files-and-outputs)); and **create from a repo/project, manage Projects, export a patch
 and push a branch** ([Repository sources](#repository-sources-git-p1b), [Projects](#projects), [Export/push](#export-a-patch-and-push-a-branch)).
@@ -1444,7 +1453,7 @@ phase and soft stop (`REQUIRE=1` in CI).
 | `POST /api/sessions` with `sources` returns 400 about `allow_shell` | Sources need shell commands: pass `allow_shell: true` (tick **Run commands**; attaching never ticks it) or remove the files; tool-first sessions cannot read sources. |
 | `POST /api/sessions` with a `git` source or `project_id` is refused | One source mode per session (400 if mixed); a git/project create needs `allow_shell: true` and the files capability; failures are 400 (URL/ref/clone/auth), 409 (seed conflict), 413 (seed over cap) or 500 (missing `git`, token-file config, DB/`project.md` failure). See [Repository sources](#repository-sources-git-p1b). |
 | "file sources are not available on this console" (400) / `GET /api/host` shows `files: false` | No shared session storage: on K8s set `LIMES_LAUNCHER_STATE_PVC` to the claim and mount it at `/state/workspaces` and `/state/ephemeral` in the console (single-node Kustomize does both); default `deploy/console.yaml` emptyDir reports off. Legacy local launcher reports off and refuses 400; `LIMES_LAUNCHER=none` answers create with **501** (uploads still 400). DB/snapshots stay on the console's own PVC. |
-| `POST /api/sessions` returns 409 for duplicate source names, or upload returns 413/415 | Duplicate names conflict (rename); 413 = over `LIMES_MAX_UPLOAD_BYTES`/`LIMES_MAX_SESSION_SOURCE_BYTES` or preview over `LIMES_MAX_PREVIEW_BYTES`; 415 = preview type not text/raster — download instead. |
+| `POST /api/sessions` returns 409 for duplicate source names, or upload returns 413/415 | Duplicate names conflict (rename and retry; the UI keeps the form and shows the 409); 413 = over `LIMES_MAX_UPLOAD_BYTES`/`LIMES_MAX_SESSION_SOURCE_BYTES` or preview over `LIMES_MAX_PREVIEW_BYTES`; 415 = preview type not text/raster — download instead. |
 | A source or output is "missing" after retention | Retention prunes only `ephemeral/`; seeds, `sources`/`artifacts` rows and snapshots persist. `outputs/` snapshot when the artifacts list is read after stop; pin (**Keep as output**) or list before `DELETE`/retention. |
 | Human-file attach fails (409/413/400/501) | **Attach file** needs a running session, a complete unexpired staged upload, an unused name, room under shared source limits and `files: true` (400 when off); on K8s also the human claim (`LIMES_LAUNCHER_HUMAN_PVC`; 501 if `human_claim` missing/mismatched). No message, no delete/overwrite. |
 | The agent cannot read `/human/files/<name>` (`permission denied`) | Dirs are `0755`, files `0644` (`inbox.jsonl` too); a **pre-existing** dir keeps its mode, so make `<home>/human/<session>` (and `files/`) traversable. `/human` is read-only; human files are not secret. |

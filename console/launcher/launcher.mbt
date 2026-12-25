@@ -126,10 +126,11 @@ pub async fn Launcher::continue_session(
   handle : SessionHandle,
   message : String,
   owner : String?,
+  project_id~ : String? = None,
 ) -> Result[SessionHandle, String] {
   match self {
     Launcher::Socket(socket_launcher) =>
-      socket_launcher.continue_session(handle, message, owner)
+      socket_launcher.continue_session(handle, message, owner, project_id~)
     Launcher::Noop | Launcher::Local(_) | Launcher::K8s(_) =>
       Err("continuing a finished session is not supported by this launcher")
   }

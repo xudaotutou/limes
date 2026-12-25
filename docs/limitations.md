@@ -367,7 +367,7 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
   blocks**; it is produced at runtime once before first render, not statically compiled; `luna css compile`
   (Node 24 build step) is a measured-only option (earlier ~45 KB recovery for the pilot only), and there is no
   JS minification/code-splitting or further style-runtime trimming. The page is mounted once and updated
-  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,763,807 B** on main after v0.21.2
+  fine-grained via `ui/src/components.mbt`; `build/ui/app.js` is **1,767,609 B** on main after v0.21.2
   (v0.21.2 tag: 1,746,880 B; v0.20.0: 1,423,796 B; v0.19.3: 1,248,737 B). The jsdom wire test proves DOM/rules, not real-browser
   rendering, layout or focus; a Playwright pass remains missing (item 8 in
   [roadmap](roadmap.md)).
@@ -497,11 +497,14 @@ sub-agents take about a second, and a sandbox wait does not block siblings).
     declared manifest is data, never instructions.
   - **Host file facts, human files, repo seeds and Projects are host-owned; session records remain
     model-writable.** Metadata in `console.db` and snapshot bytes under `<home>/files/<session>/artifacts/`
-    are outside the agent-writable session directory; repo seed (incl. `.git`) on the shared claim and
-    `project.md` on the human channel are read-only to the agent. The Git token is a config-dir/container
-    secret, never DB/sources/seed/agent env. Local socket: agent `/state` bind read-only; K8s: both on the
-    console's own `/state` PVC (the Pod does not see them); human-file bytes on the human channel, read-only
-    at `/human/files/…`. DB `0600`; the console re-validates every stored path (`sources/`, `artifacts/<id>/`,
+    are outside the agent-writable session directory; the seed is mounted read-only at `/work` and
+    `project.md` on the human channel is read-only to the agent. The Git token is a config-dir/container
+    secret, never DB/sources/seed/agent env. Local socket: agent `/state` bind read-only. **K8s: the Pod
+    mounts the whole `limes-session-records` claim read-write at `/state`** (and its own
+    `workspaces/<session>` subPath read-only at `/work`), so on K8s the seed and other sessions on the
+    claim are reachable writable through `/state`; the claim is a single-node storage boundary, not a
+    per-session isolation boundary. Console-owned snapshot blobs stay on the console's own PVC (not seen
+    by the Pod); human-file bytes on the human channel, read-only at `/human/files/…`. DB `0600`; the console re-validates every stored path (`sources/`, `artifacts/<id>/`,
     `human/files/`; normalized, no symlinks or traversal). Remains: `sessions/<id>/` (incl. `meta.json`,
     `exec.jsonl`, transcript) is still agent-writable, so those files are the host's word, not tamper-proof
     evidence. Human-file bytes live at `human/<session>/files/`, `project.md` at
@@ -806,6 +809,19 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   `limes-console down` removes it (no restart policy is installed for the detached container). Neither entry
   is a health supervisor: an unhealthy-but-running console is not restarted, and `start`/`up` probes health at
   start only. Session containers are one-shot and never auto-restarted.
+- **Console-launched sessions use the minimal root loop; harnesses, sub-agents and sandbox are CLI/direct
+  deployment features.** The create body and socket/K8s launchers do not forward `LIMES_HARNESSES`/
+  `LIMES_HARNESS_NAME`, `--allow-subagents`, `LIMES_SANDBOX` or `LIMES_LOCAL_SANDBOX`; the console's
+  `SessionGrants.subagents` flag is not consumed by the host. So from the console the model cannot delegate
+  to `plan`/experimental loops or spawn sub-agents, and the console always runs `local` without bwrap unless
+  the operator changes the deployment. CLI `limes run --allow-subagents` with `LIMES_HARNESSES` remains the
+  supported path for those. The console continuation path recovers the model, grants, spend ceiling and
+  `project_id` from the previous container/launch record; it does not change this harness/sub-agent boundary.
+- **Providers have no default model.** A session created without `model` falls back to the host's built-in
+  `gpt-4o-mini` regardless of the provider's `base_url`/style; the provider row has no model field and the
+  console does not forward `LIMES_MODEL` from the environment. Non-OpenAI-compatible providers therefore
+  need an explicit per-session `model` (CLI: `LIMES_MODEL`/`--model`); the UI create form offers a model
+  field but no provider-derived default.
 - **The console starts sessions but does not supervise them.** A launched container or Pod is recorded in
   `console.db` (`launches`) and can be stopped from the UI; no restart, no health reconciliation. Session
   count and spend have per-person start-time guardrails (`LIMES_MAX_SESSIONS_PER_OWNER`,
@@ -848,8 +864,9 @@ oracle-captured and 25 candidate-recorded cases; 22 re-recorded on
   `LIMES_LAUNCHER_PROFILE=kiri|docker|podman`; those profiles, Linux `start`, root/non-root users, `down` and
   soft stop via Engine API `kill` are covered by fake-Engine unit tests and the Docker/CI-only smoke, not a
   recorded live run. Automatic continuation is socket-launcher-only (Kiri: a later message replaces exited
-  containers and resumes the session, verified with a remembered `42`); other launchers use the inbox-only
-  path. The socket mount gives the console runtime control (single-person trust model); Kiri is
+  containers and resumes the session; grants, model, spend ceiling and `project_id` are now recovered and
+  unit-tested, but there is no automated live console-to-host continuation E2E); other launchers use the
+  inbox-only path. The socket mount gives the console runtime control (single-person trust model); Kiri is
   root-equivalent (its added root group does not change the UID); the Windows entry targets Windows/Kiri only.
   See [Console on Windows and Kiri](kiri-local.md).
 

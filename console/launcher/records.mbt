@@ -35,6 +35,34 @@ pub async fn ensure_human_dir(
 }
 
 ///|
+/// Ensure the per-session workspace seed directory exists under `<home>/workspaces`. With
+/// `LIMES_LAUNCHER_STATE_PVC` every session Pod mounts `subPath: workspaces/<session>`
+/// read-only at `/work`, including a plain session with no uploads/repo/project (which
+/// otherwise creates no seed directory), so the launcher pre-creates it before `create`.
+pub async fn ensure_workspace_dir(
+  home : String,
+  session : String,
+) -> Result[String, String] {
+  let dir = join_path(join_path(home, "workspaces"), session)
+  let mkdir_error = try {
+    @fs.mkdir(dir, recursive=true, allow_existing=true)
+    None
+  } catch {
+    error => Some(error.to_string())
+  }
+  match mkdir_error {
+    None => Ok(dir)
+    Some(error) => {
+      let detail = rust_io_detail(error)
+      let suffix = if detail.length() > 0 { ": " + detail } else { "" }
+      Err(
+        "could not create the workspace seed directory \{dir} for \{launcher_state_pvc_var}; the session Pod mounts subPath \{debug_quote("workspaces/" + session)} from the shared claim and needs that directory to exist\{suffix}",
+      )
+    }
+  }
+}
+
+///|
 /// Append one line to a session's human channel, creating the directory if needed.
 /// The file is opened append-only, so a console restart never truncates a conversation.
 pub async fn append_human(dir : String, text : String) -> Result[Unit, String] {

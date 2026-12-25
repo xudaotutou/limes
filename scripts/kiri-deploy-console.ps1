@@ -1,4 +1,4 @@
-# Deploy the console UI to the local kiri k3s cluster in one command.
+﻿# Deploy the console UI to the local kiri k3s cluster in one command.
 #
 #   pwsh scripts/kiri-deploy-console.ps1                       # build + import + deploy + verify
 #   pwsh scripts/kiri-deploy-console.ps1 -Step import          # only the image hop (idempotent)
@@ -295,6 +295,17 @@ if ($doDeploy) {
     Kube @("set", "image", "deploy/$Deployment", "console=$Tag") | Out-Null
     Kube @("patch", "deploy", $Deployment, "--type", "strategic", "-p",
            '{"spec":{"template":{"spec":{"containers":[{"name":"console","imagePullPolicy":"Never"}]}}}}') | Out-Null
+    # The secret-store permission init container runs the same locally built image. If the
+    # Deployment has it (the current deploy/console.yaml does), point it at $Tag too instead
+    # of leaving it on the GHCR edge tag, which an offline/local Kiri install cannot pull.
+    $initNames = Kube @("get", "deploy", $Deployment,
+                        "-o", "jsonpath={.spec.template.spec.initContainers[*].name}")
+    if ($initNames -match 'limes-console-secrets-perms') {
+        Kube @("set", "image", "deploy/$Deployment", "limes-console-secrets-perms=$Tag") | Out-Null
+        Kube @("patch", "deploy", $Deployment, "--type", "strategic", "-p",
+               '{"spec":{"template":{"spec":{"initContainers":[{"name":"limes-console-secrets-perms","imagePullPolicy":"Never"}]}}}}') | Out-Null
+        Info "init container limes-console-secrets-perms pinned to $Tag"
+    }
     Kube @("annotate", "deploy", $Deployment, "limes.local/deployed-image=$Tag",
            "limes.local/image-id=$localId", "--overwrite") | Out-Null
     $stampPatch = @{ spec = @{ template = @{ metadata = @{ annotations = @{

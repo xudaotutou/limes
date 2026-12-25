@@ -3005,7 +3005,14 @@ async fn handle_registry_route(
       }
     SecretDetail => handle_secret_delete(state, req, res, who, id)
     Skills => handle_skills_list(state, req, res, who)
-    SkillImport => handle_skills_import(state, req, res, who)
+    SkillImport =>
+      if req.meth is @http.Post {
+        handle_skills_import(state, req, res, who)
+      } else if req.meth is @http.Put {
+        handle_skill_update(state, req, res, who, "import")
+      } else {
+        handle_skill_delete(state, req, res, who, "import")
+      }
     SkillDetail =>
       if req.meth is @http.Put {
         handle_skill_update(state, req, res, who, id)

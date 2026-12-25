@@ -968,6 +968,109 @@ pub async fn SocketLauncher::start(
 }
 
 ///|
+/// Read one `KEY=value` entry from the previous agent container's Config.Env.
+fn socket_env_value_from_agent_json(body : String, prefix : String) -> String? {
+  let parsed = @json.parse(body) catch { _ => return None }
+  let env_value = match json_path(parsed, ["Config", "Env"]) {
+    Some(value) => value
+    None => return None
+  }
+  let entries = match env_value {
+    Array(items) => items
+    _ => return None
+  }
+  for item in entries {
+    match item {
+      String(line) =>
+        if line.has_prefix(prefix) {
+          let value = line[prefix.length():].trim().to_owned()
+          if value.length() > 0 {
+            return Some(value)
+          }
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+/// Recover the capability grants the previous agent container ran with. A continuation
+/// replaces the containers while keeping the session directory, so losing these would
+/// silently turn a shell/file session into a tool-first one (LIMES_ALLOW_SHELL=0). The full
+/// grant set is in `LIMES_TOOL_GRANTS`; containers from older builds fall back to the
+/// individual LIMES_ALLOW_* flags. Absent or malformed values stay at the safe default.
+fn socket_grants_from_agent_json(body : String) -> SessionGrants {
+  let grants = SessionGrants::new()
+  let fallback = fn() {
+    let shell = match
+      socket_env_value_from_agent_json(body, "LIMES_ALLOW_SHELL=") {
+      Some(value) => value == "1"
+      None => false
+    }
+    grants.shell = shell
+    grants.fs_write = shell
+    match socket_env_value_from_agent_json(body, "LIMES_ALLOW_FORGE=") {
+      Some(value) => grants.forge = value == "1"
+      None => ()
+    }
+    match socket_env_value_from_agent_json(body, "LIMES_ALLOW_NETWORK=") {
+      Some(value) => grants.network = value == "1"
+      None => ()
+    }
+  }
+  match socket_env_value_from_agent_json(body, "LIMES_TOOL_GRANTS=") {
+    Some(raw) => {
+      let parsed = @json.parse(raw) catch {
+        _ => {
+          fallback()
+          return grants
+        }
+      }
+      match parsed {
+        Object(fields) => {
+          let apply = fn(key : String, set : (Bool) -> Unit) {
+            match fields.get(key) {
+              Some(value) =>
+                match json_bool(value) {
+                  Some(flag) => set(flag)
+                  None => ()
+                }
+              None => ()
+            }
+          }
+          apply("tools", fn(value) { grants.tools = value })
+          apply("shell", fn(value) { grants.shell = value })
+          apply("forge", fn(value) { grants.forge = value })
+          apply("fsRead", fn(value) { grants.fs_read = value })
+          apply("fsWrite", fn(value) { grants.fs_write = value })
+          apply("network", fn(value) { grants.network = value })
+          apply("subagents", fn(value) { grants.subagents = value })
+        }
+        _ => fallback()
+      }
+    }
+    None => fallback()
+  }
+  grants
+}
+
+///|
+/// Recover the previous container's LIMES_MAX_COST spend ceiling, when it had one.
+fn socket_max_cost_from_agent_json(body : String) -> Double? {
+  match socket_env_value_from_agent_json(body, "LIMES_MAX_COST=") {
+    Some(raw) => {
+      let parsed = @json.parse(raw) catch { _ => return None }
+      match parsed {
+        Number(value, ..) => Some(value)
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
+///|
 /// Pull the LIMES_MODEL value the previous agent container received. A resumed
 /// limes run --session <id> appends its new task to the transcript, but the model
 /// choice is only carried by that environment; recover it before removing the container.
@@ -1006,6 +1109,7 @@ pub async fn SocketLauncher::continue_session(
   handle : SessionHandle,
   message : String,
   owner : String?,
+  project_id~ : String? = None,
 ) -> Result[SessionHandle, String] {
   if message.trim().length() == 0 {
     return Err("a continuation message needs a non-blank task")
@@ -1049,6 +1153,10 @@ pub async fn SocketLauncher::continue_session(
       )
   }
   let model = socket_model_from_agent_json(reply.body)
+  // A continuation keeps the session's grants and spend ceiling; otherwise a finished
+  // shell/file session would silently resume tool-first and without its budget.
+  let grants = socket_grants_from_agent_json(reply.body)
+  let max_cost_usd = socket_max_cost_from_agent_json(reply.body)
   match self.stop(handle) {
     Ok(_) => ()
     Err(error) => return Err(error)
@@ -1058,12 +1166,12 @@ pub async fn SocketLauncher::continue_session(
     session: Some(handle.session),
     workspace: None,
     model,
-    max_cost_usd: None,
+    max_cost_usd,
     owner,
     session_token: "",
-    grants: SessionGrants::new(),
+    grants,
     request_id: None,
-    project_id: None,
+    project_id,
   }
   self.start(spec)
 }

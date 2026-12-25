@@ -576,6 +576,15 @@ else
   bad "kustomize storage: console patch data drifted from deploy/console-k3s-console-patch.yaml"
 fi
 
+# ---- Kiri console deploy script: local tag also covers the secret-perms init container ---
+if grep -qF 'limes-console-secrets-perms=$Tag' "$ROOT/scripts/kiri-deploy-console.ps1" &&
+   grep -qF '"name":"limes-console-secrets-perms","imagePullPolicy":"Never"' "$ROOT/scripts/kiri-deploy-console.ps1" &&
+   grep -qF 'initContainers[*].name' "$ROOT/scripts/kiri-deploy-console.ps1"; then
+  ok "kiri deploy script: pins the secret-perms init container to the same local tag and Never pull policy"
+else
+  bad "kiri deploy script: the secret-perms init container image/pull policy is not pinned to the local tag"
+fi
+
 # ---- Kiri storage script and doc: all three host dirs and claims -------------------------
 for f in "$KIRI_STORAGE_SCRIPT" "$KIRI_DOC"; do
   if [ -f "$f" ]; then ok "kiri storage: ${f#"$ROOT"/} exists"; else bad "kiri storage: missing ${f#"$ROOT"/}"; fi
@@ -1029,7 +1038,8 @@ else
 fi
 
 # ---- Phase 1 tool sedimentation: optional toolhost example + console env/README -----------
-# The toolhost is operator-provisioned and its image is not released, so its manifests are an
+# The toolhost is operator-provisioned and the example uses the local `limes-toolhost:dev` tag
+# (release also publishes `ghcr.io/xudaotutou/limes-toolhost`), so its manifests are an
 # applyable example outside the Kustomize base (the base must never reference it), mounting
 # the console's own state PVC read-only at /tools/active. The console gets commented env
 # examples and the K8s README documents the mount, env, reserved names and single-node limit.
