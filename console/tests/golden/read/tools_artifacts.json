@@ -16,6 +16,8 @@
             "kind": "mcp",
             "label": "limes_tools_token",
             "fingerprint": "0299430326171b80d73fdcb085c95817f526857bfc4d18ab7954a8fdf575596c",
+            "available": true,
+            "problem": "",
             "created_at": "<TS>",
             "updated_at": "<TS>"
           }
@@ -32,6 +34,7 @@
             "url": "http://127.0.0.1:<PORT>/mcp",
             "auth_header": "Authorization",
             "has_credential": true,
+            "credential_health": "ok",
             "tools": [
               {
                 "name": "hello_tool",
@@ -94,6 +97,7 @@
             "url": "http://127.0.0.1:<PORT>/mcp",
             "auth_header": "",
             "has_credential": false,
+            "credential_health": "none",
             "tools": [
               {
                 "name": "chat",
@@ -130,6 +134,7 @@
             "url": "http://127.0.0.1:<PORT>/mcp",
             "auth_header": "",
             "has_credential": false,
+            "credential_health": "none",
             "tools": [
               {
                 "name": "legacy_tool",
